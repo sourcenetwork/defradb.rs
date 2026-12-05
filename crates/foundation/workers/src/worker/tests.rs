@@ -53,7 +53,7 @@ fn settle(worker: &mut Worker) {
 }
 
 /// Polls a completion once with a no-op waker.
-fn ready<T>(completion: &mut Completion<T>) -> Option<Result<T, Error>> {
+fn ready<T>(completion: &mut Completion<T>) -> Option<crate::Result<T>> {
     match Pin::new(completion).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(value) => Some(value),
         Poll::Pending => None,
@@ -62,7 +62,7 @@ fn ready<T>(completion: &mut Completion<T>) -> Option<Result<T, Error>> {
 
 fn job<F, Fut>(shared: &Arc<WorkerShared>, key: Option<u64>, make: F) -> Completion<Fut::Output>
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future + 'static,
     Fut::Output: Send + 'static,
 {

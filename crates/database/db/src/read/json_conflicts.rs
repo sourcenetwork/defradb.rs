@@ -52,7 +52,7 @@ where
     }
     let heads = crate::block::builder::DocHeadsSnapshot::load(&txn.headstore()?, doc.doc_short_id)
         .await
-        .map_err(Error::InvalidDocument)?
+        .map_err(|error| Error::InvalidDocument(error.to_string()))?
         .field_heads(&field.name);
     let wanted: Vec<(u64, &[u8])> = conflicts
         .iter()
@@ -92,7 +92,7 @@ async fn block_cids(
         let bytes = blockstore
             .get(&cid.to_bytes())
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::InvalidDocument(format!("block {cid} not found")))?;
         Block::from_dag_cbor(&bytes).map_err(|e| Error::Serialization(e.to_string()))
     };

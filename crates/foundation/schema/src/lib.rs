@@ -17,6 +17,7 @@ mod embedding;
 mod error;
 mod field;
 mod field_kind;
+mod field_rename;
 mod index;
 mod kept;
 mod policy;
@@ -57,6 +58,10 @@ pub use embedding::{template_reads, VectorEmbeddingDescription};
 pub use error::{Result, SchemaError};
 pub use field::FieldDescription;
 pub use field_kind::{FieldKind, ScalarArrayKind, ScalarKind};
+pub use field_rename::{
+    carried_embedding, carried_fulltext, carried_index, carry_field_renames, field_renames,
+    fulltext_index_name, FULLTEXT_INDEX_PREFIX,
+};
 pub use index::{
     DiskAnnParams, DistanceMetric, EncryptedIndexDescription, EncryptedIndexType,
     FullTextIndexDescription, HnswParams, IndexDescription, IndexKind, IndexedFieldDescription,

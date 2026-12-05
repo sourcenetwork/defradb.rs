@@ -54,7 +54,7 @@ impl Job {
         admitted: Admitted,
     ) -> (Job, Completion<Fut::Output>)
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {

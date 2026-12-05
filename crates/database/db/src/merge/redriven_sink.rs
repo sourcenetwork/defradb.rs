@@ -17,17 +17,18 @@ use p2p::transport::P2PTransport;
 
 use crate::merge::governance::{RedrivenMerge, RedrivenMergeSink};
 
-pub struct SyncRedrivenSink<
+pub struct SyncRedrivenSink<B, T>
+where
     B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
     T: P2PTransport + 'static,
-> {
+{
     sync: Arc<SyncCoordinator<B, T>>,
 }
 
-impl<
-        B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-        T: P2PTransport + 'static,
-    > SyncRedrivenSink<B, T>
+impl<B, T> SyncRedrivenSink<B, T>
+where
+    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
+    T: P2PTransport + 'static,
 {
     pub fn new(sync: Arc<SyncCoordinator<B, T>>) -> Self {
         Self { sync }

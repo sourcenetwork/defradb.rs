@@ -26,6 +26,10 @@
 \* through observe_push_head_for_incarnation. Both marker writes check the incarnation
 \* inside peerstore.rs RegisterScopeMarkerAttempt and RefreshPushFailureAttempt.
 \* Allocation happens outside the deciding transaction, so callers can arrive out of order.
+\* Public merge and replay boundaries own DB errors. Their original bodies
+\* live in private _merge helpers; this protocol's actions and guards do not move.
+\* Replay admission forwards its caller's error; the public caller selects
+\* the DB error and internal callers keep ReplayPushSendError. The order stays.
 EXTENDS Naturals
 \* Stale: "retry", "error" or "rollback" decides a stale allocation's fate.
 \* ReplayMode: "fenced" flips the status in one transaction fenced by the

@@ -73,7 +73,7 @@ fn open_with_steps(
     path: &Path,
     engine: Options,
     options: &RegolithStoreOptions,
-    step: &mut dyn FnMut(Step),
+    step: &mut RewriteStep<'_>,
 ) -> Result<OptimisticTransactionDb> {
     let env = options.files_env();
     // A store kept in memory or in a browser was never written by the wrapper,
@@ -272,7 +272,7 @@ fn rewrite(
     names: &Names,
     options: &RegolithStoreOptions,
     env: &dyn regolith::Env,
-    step: &mut dyn FnMut(Step),
+    step: &mut RewriteStep<'_>,
 ) -> Result<()> {
     let options = &options.engine_with_keys();
     names.discard_copy(env)?;
@@ -303,3 +303,5 @@ fn rewrite(
     );
     Ok(())
 }
+
+pub(super) type RewriteStep<'callback> = dyn FnMut(Step) + 'callback;

@@ -572,6 +572,13 @@ Gossip has no reply and no retry, so a gossip head a node refuses for its per-pe
 
 A create or an update whose head block is larger than one pinc topic message holds (64 KiB) reaches the same peers a small one would, every subscriber of the collection connected to the writer: a document of a 160-field collection whose long field names make its head about 75 KB, created with every field set or updated in every field on one node, is queried with the same values on the other. Such an update goes to every connected peer as a signed direct PushLog request instead of a topic message; a peer that does not subscribe declines it, and the write's broadcast reports any subscriber that did not take it.
 
+# `defra.p2p.peerless_broadcast`: A write no peer subscribes to is not a failed broadcast
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::peerless_writes::writes_on_a_networked_node_with_no_peer_succeed", "net::peerless_writes::writes_reach_a_peer_subscribed_to_the_collection_topic_alone", "db::merge::broadcast_mutator_broadcast::a_write_whose_gossip_is_not_admitted_is_counted_as_failed"]
+
+A node with P2P on announces each committed write on its document and collection topics. A topic no peer subscribes to reaches no one, which is not a failure, as Go publishes such a write silently. On a node with no other peer, creates, a batched create (one `add_` field given a list of documents, each of which is announced) and an update all succeed and read back, and the node's `p2p status` counts each of their broadcasts in `broadcast_announced_total` and none in `broadcast_failed_total`. When a peer subscribes to the collection topic but none to the document's, the usual case until a peer subscribes to that document, the write reaches that peer and its broadcast is not counted as failed either. A broadcast that does fail is counted in `broadcast_failed_total` and logged at WARN or ERROR; so is each root of a write whose gossip is dropped because the pending-gossip budget stayed full past its wait deadline. Its write still succeeds, since a write is announced once, when it commits, and gossip never retries it.
+
 # `defra.p2p.cid_check`: A block that does not hash to its CID is refused on every arrival path
 
 - **Parents:** ["defra"]

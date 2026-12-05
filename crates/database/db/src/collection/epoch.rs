@@ -32,7 +32,7 @@ impl EpochedCollections {
     }
 
     /// Read the map without cloning it.
-    pub(crate) fn peek<R>(&self, f: impl FnOnce(&CollectionMap) -> R) -> R {
+    pub(crate) fn peek<R>(&self, f: impl PeekCallback<R>) -> R {
         self.map.peek(|versioned| f(&versioned.map))
     }
 
@@ -44,7 +44,7 @@ impl EpochedCollections {
     /// Swap the map and its epoch in one RCU publication.
     pub(crate) fn rcu<F>(&self, mut f: F)
     where
-        F: FnMut(&CollectionMap) -> CollectionMap,
+        F: RcuCallback,
     {
         self.map.rcu(|old| VersionedMap {
             map: f(&old.map),
@@ -115,7 +115,7 @@ impl EpochedCollections {
     /// Publish a reload only if no cache update has landed since it began.
     pub(crate) fn rcu_if_epoch<F>(&self, expected: u64, mut f: F) -> bool
     where
-        F: FnMut(&CollectionMap) -> CollectionMap,
+        F: RcuCallback,
     {
         let mut applied = false;
         self.map.rcu(|old| {
@@ -147,6 +147,20 @@ impl EpochedCollections {
     pub(crate) fn epoch(&self) -> u64 {
         self.map.peek(|versioned| versioned.epoch)
     }
+}
+
+pub(crate) trait PeekCallback<R>: FnOnce(&CollectionMap) -> R {}
+
+impl<CallbackImplementation, R> PeekCallback<R> for CallbackImplementation where
+    CallbackImplementation: FnOnce(&CollectionMap) -> R + ?Sized
+{
+}
+
+pub(crate) trait RcuCallback: FnMut(&CollectionMap) -> CollectionMap {}
+
+impl<CallbackImplementation> RcuCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&CollectionMap) -> CollectionMap + ?Sized
+{
 }
 
 #[cfg(test)]

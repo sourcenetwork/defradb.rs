@@ -9,6 +9,7 @@ use crate::error::Result;
 mod pinc;
 
 type WireKms = Option<Box<dyn FnOnce(Arc<dyn kms::KmsService>) + Send>>;
+type ConnectBootstrap = Box<dyn FnOnce() + Send>;
 
 pub(super) struct P2PSetup {
     pub(super) p2p_tasks: Option<P2PTasks>,
@@ -53,7 +54,7 @@ pub(super) struct P2PSetup {
     pub(super) manage_requester: Option<Arc<dyn defra_p2p_adapter::ManageRequester>>,
     /// Dials `net.peers` in the background. Called once node access control
     /// is wired, so no peer connects before it.
-    pub(super) connect_bootstrap: Option<Box<dyn FnOnce() + Send>>,
+    pub(super) connect_bootstrap: Option<ConnectBootstrap>,
 }
 
 impl Node {

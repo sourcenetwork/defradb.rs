@@ -55,7 +55,14 @@ impl NodeCore<'_> {
             self.node.txn_owner(&context),
         );
         self.node
-            .on_pool(move || async move { ops.add_collection(&context, &sdl, if_exists).await })
+            .on_pool(move || async move {
+                ops.add_collection(&context, &sdl, if_exists)
+                    .await
+                    .map_err(|error| match error {
+                        db::Error::AddCollection(source) => Error::AddCollection(source),
+                        source => Error::Db(source),
+                    })
+            })
             .await
     }
 

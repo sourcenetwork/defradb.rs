@@ -10,15 +10,16 @@ use crate::database::DB;
 use crate::index::vector::index::VectorIndex;
 use schema::VectorAlgorithm;
 
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
-
 /// How often the sweep looks for due rebuilds. A due check is one meta read
 /// per HNSW index, so a short interval would be cheap; this stays deliberate
 /// because a rebuild that fires is anything but.
 #[cfg(not(target_arch = "wasm32"))]
 const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-impl<S: Store + 'static> DB<S> {
+impl<S> DB<S>
+where
+    S: Store + 'static,
+{
     /// Starts the vector index rebuild job on the database's pool: a sweep
     /// now, then one every `SWEEP_INTERVAL` on its worker's deadline queue,
     /// until it is aborted or its worker stops.
@@ -31,7 +32,7 @@ impl<S: Store + 'static> DB<S> {
     /// graph owed one (last written before self-link-free inserts, or heavy
     /// with tombstones) is rebuilt on the sweep's own transaction.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_vector_rebuild_task(self: Arc<Self>) -> workers::Background {
+    pub fn start_vector_rebuild_task(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
         workers::spawn_background(pool.as_ref(), "db::vector_rebuild", move || async move {
             let sweep = || async {
@@ -43,6 +44,7 @@ impl<S: Store + 'static> DB<S> {
             let Err(error) = workers::every(SWEEP_INTERVAL, sweep).await;
             tracing::error!(%error, "the vector rebuild job stopped: it runs only on a worker");
         })
+        .into()
     }
 
     /// Rebuilds every HNSW index whose engine says a rebuild is due, and
@@ -168,11 +170,11 @@ impl<S: Store + 'static> DB<S> {
     /// Plans on a read-only snapshot and applies the plan on a write
     /// transaction, so writers appending to the pending set meanwhile neither
     /// abort the merge nor are aborted by it. False when nothing was due.
-    async fn merge_diskann_once(&self, index: &VectorIndex) -> Result<bool, BoxError> {
+    async fn merge_diskann_once(&self, index: &VectorIndex) -> crate::Result<bool> {
         let snapshot = self.new_txn(true).await?;
-        let plan: Result<_, BoxError> = match snapshot.datastore() {
-            Ok(mut view) => index.merge_plan(&mut view).await.map_err(Into::into),
-            Err(error) => Err(error.into()),
+        let plan: crate::Result<_> = match snapshot.datastore() {
+            Ok(mut view) => index.merge_plan(&mut view).await,
+            Err(error) => Err(error),
         };
         let _ = snapshot.discard();
         let Some(plan) = plan? else {
@@ -180,9 +182,9 @@ impl<S: Store + 'static> DB<S> {
         };
 
         let txn = self.new_txn(false).await?;
-        let merged: Result<_, BoxError> = match txn.datastore() {
-            Ok(mut view) => index.merge(&mut view, plan).await.map_err(Into::into),
-            Err(error) => Err(error.into()),
+        let merged: crate::Result<_> = match txn.datastore() {
+            Ok(mut view) => index.merge(&mut view, plan).await,
+            Err(error) => Err(error),
         };
         if let Err(error) = merged {
             let _ = txn.discard();

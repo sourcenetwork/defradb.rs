@@ -13,26 +13,41 @@
 
 use std::future::Future;
 
-use crate::provider::ProviderError;
-
 /// How often a read is asked again after a term overtook it. A term starts
 /// only when the account's operators certify one, so a second one arriving
 /// within the same read is refused like any unchecked term.
 const ASKED_AGAIN: usize = 1;
 
+pub(super) trait ReadAttempt<Value, AttemptFuture>: Fn() -> AttemptFuture
+where
+    AttemptFuture: Future<Output = crate::Result<Value>>,
+{
+}
+
+impl<Callback, Value, AttemptFuture> ReadAttempt<Value, AttemptFuture> for Callback
+where
+    Callback: Fn() -> AttemptFuture,
+    AttemptFuture: Future<Output = crate::Result<Value>>,
+{
+}
+
+pub(super) trait CheckTerm: Fn(u64) -> crate::Result<()> {}
+
+impl<Callback> CheckTerm for Callback where Callback: Fn(u64) -> crate::Result<()> {}
+
 /// The answer of `read`, admitted by `admitted` before it and unchanged in
 /// `still` after it. A read a term overtook is asked again, at most
 /// [`ASKED_AGAIN`] times; every other failure is returned as it is.
-pub(super) async fn at_one_term<T, A, AF, R, RF>(
-    admitted: A,
-    still: impl Fn(u64) -> Result<(), ProviderError>,
-    read: R,
-) -> Result<T, ProviderError>
+pub(super) async fn at_one_term<Value, Admit, Admission, Read, ReadFuture>(
+    admitted: Admit,
+    still: impl CheckTerm,
+    read: Read,
+) -> crate::Result<Value>
 where
-    A: Fn() -> AF,
-    AF: Future<Output = Result<u64, ProviderError>>,
-    R: Fn() -> RF,
-    RF: Future<Output = Result<T, ProviderError>>,
+    Admit: ReadAttempt<u64, Admission>,
+    Admission: Future<Output = crate::Result<u64>>,
+    Read: ReadAttempt<Value, ReadFuture>,
+    ReadFuture: Future<Output = crate::Result<Value>>,
 {
     let mut asked = 0;
     loop {
@@ -53,6 +68,7 @@ mod tests {
     use futures::executor::block_on;
 
     use super::*;
+    use crate::provider::ProviderError;
 
     fn unchecked() -> ProviderError {
         ProviderError::Unavailable("a term is being checked".into())

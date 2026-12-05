@@ -32,6 +32,18 @@ struct DriverFailure {
 impl CompositeMergeHook for DriverFailure {
     async fn on_protected_composite(
         &self,
+        argument_0: &str,
+        argument_1: &CollectionVersion,
+        argument_2: &BlockMetadata<'_>,
+    ) -> crate::Result<Option<MergeOutcome>> {
+        self.on_protected_composite_merge(argument_0, argument_1, argument_2)
+            .await
+            .map_err(crate::Error::from)
+    }
+}
+impl DriverFailure {
+    pub(crate) async fn on_protected_composite_merge(
+        &self,
         _: &str,
         _: &CollectionVersion,
         _: &BlockMetadata<'_>,
@@ -96,7 +108,10 @@ fn standalone_collection_preserves_linked_driver_errors() {
                 .process_collection_delta(&cid, &carrier, &payload, &metadata, 0)
                 .await
                 .unwrap_err();
-            match (kind, error) {
+            let crate::Error::Merge(error) = error else {
+                panic!("expected the owning merge error, got {error:?}");
+            };
+            match (kind, *error) {
                 (0, MergeError::HistoryRequired) => {}
                 (1, MergeError::HistoryAborted(rejection)) => {
                     assert_eq!(rejection.root, root);

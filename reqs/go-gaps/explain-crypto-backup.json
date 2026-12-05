@@ -689,66 +689,73 @@
   },
   {
     "id": "go.encryption.peer.key_fetch",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::public_doc_fetch_key_decrypt",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::public_doc_encrypted_field_fetch_key_decrypt",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::encrypted_public_doc_encrypted_field",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::all_fields_individually_encrypted",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::all_fields_of_public_doc_individually_encrypted",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::sync_encrypted_dag",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::peer_no_key_should_not_fetch",
-      "tools/integration-test/tests/legacy/encryption/cross_runtime_p2p.rs::rust_rust_encrypted_p2p_replication",
-      "crates/database/p2p/src/kms/pubsub_transport.rs::empty_reply_does_not_hide_later_key_reply"
+      "crates/database/p2p/src/kms/pubsub_transport.rs::empty_reply_does_not_hide_later_key_reply",
+      "tools/integration-test/tests/testo/encryption/peer_multipeer.rs::doc_encryption_peer_multiple_peers_on_encryption_topic_should_fetch_key_from_holder",
+      "tools/integration-test/tests/testo/encryption/peer_two_hops.rs::doc_encryption_peer_fetches_key_two_hops_away_through_a_peer_without_it",
+      "tools/integration-test/tests/testo/encryption/peer_share.rs::doc_encryption_peer_if_all_fields_of_encrypted_public_doc_are_individually_encrypted_should_fetch_keys_and_decrypt",
+      "tools/integration-test/tests/testo/encryption/peer_share.rs::doc_encryption_peer_if_all_fields_of_public_doc_are_individually_encrypted_should_fetch_keys_and_decrypt",
+      "tools/integration-test/tests/testo/encryption/peer_share.rs::doc_encryption_peer_if_doc_is_public_should_fetch_key_and_decrypt",
+      "tools/integration-test/tests/testo/encryption/peer_share.rs::doc_encryption_peer_if_encrypted_public_doc_has_encrypted_field_should_fetch_keys_and_decrypt",
+      "tools/integration-test/tests/testo/encryption/peer_share.rs::doc_encryption_peer_if_public_doc_has_encrypted_field_should_fetch_key_and_decrypt",
+      "tools/integration-test/tests/testo/encryption/peer_subscription.rs::doc_encryption_peer_with_subscription_should_deliver_decrypted_doc",
+      "tools/integration-test/tests/testo/encryption/peer.rs::doc_encryption_peer_if_peer_did_not_receive_key_should_not_fetch",
+      "tools/integration-test/tests/testo/encryption/peer.rs::doc_encryption_peer_upon_sync_should_sync_encrypted_dag"
     ],
-    "evidence": "p2p_iroh/schema/encryption.rs:92,111,130,149,168 assert the receiver reads John/21 for doc-, field- and doc+field-encrypted public docs; :391-417 assert the receiver has >=3 commits with non-null field deltas; :555-565 accept empty or fully decrypted before key sync; cross_runtime_p2p.rs:86-94 assert decrypted fields over libp2p; pubsub_transport.rs:1031 asserts an empty KMS reply does not hide a later key reply",
-    "note": "Unverified: receiver deltas equal the source's encrypted deltas (only non-null is checked); the pre-key empty result is race-tolerant, not asserted; multi-peer holder fetch is only a transport unit test, not a 3-node run; no test of a GraphQL subscription on the receiver delivering the decrypted doc."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.encryption.peer.merge",
     "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::updates_encrypted_delta_crdt_field",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::updates_delta_crdt_field_of_encrypted_doc",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::updates_set_empty_string",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::updates_set_string_to_null"
+      "tools/integration-test/tests/testo/encryption/peer_share.rs::doc_encryption_peer_with_updates_on_delta_based_crdt_field_of_encrypted_doc_should_decrypt_and_correctly_merge",
+      "tools/integration-test/tests/testo/encryption/peer_share.rs::doc_encryption_peer_with_updates_on_encrypted_delta_based_crdt_field_should_decrypt_and_correctly_merge",
+      "tools/integration-test/tests/testo/encryption/peer_share.rs::doc_encryption_peer_with_updates_that_sets_empty_string_should_decrypt_and_correctly_merge",
+      "tools/integration-test/tests/testo/encryption/peer_share.rs::doc_encryption_peer_with_updates_that_sets_string_to_null_should_decrypt_and_correctly_merge"
     ],
-    "evidence": "p2p_iroh/schema/encryption.rs:210 and :248 assert receiver pcounter age 26 after 21+3+2 (field-encrypted and doc-encrypted); :289 asserts name \"\" then :302 \"John\"; :339 asserts name null then :352 \"John\"",
-    "note": "Iroh transport only; Rust ports name the Go tests."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.encryption.peer.index",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::encrypted_doc_indexed_field",
-      "tools/integration-test/tests/legacy/p2p_iroh/schema/encryption.rs::doc_encrypted_indexed_field"
+      "tools/integration-test/tests/testo/encryption/peer_sec_index.rs::doc_encryption_peer_if_doc_doc_has_encrypted_indexed_field_should_index_after_decryption",
+      "tools/integration-test/tests/testo/encryption/peer_sec_index.rs::doc_encryption_peer_if_encrypted_doc_has_indexed_field_should_index_after_decryption"
     ],
-    "evidence": "p2p_iroh/schema/encryption.rs:461-470 and :509-518 assert `Users(filter: {age: {_eq: 21}})` on the receiver returns exactly Andy and John for doc-encrypted and age-encrypted docs",
-    "note": "Unverified: that the query uses the index (Go asserts 2 index fetches via explain execute); results alone would also pass with a full scan."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.encryption.peer.acp",
     "verdict": "partial",
     "rust_tests": [
-      "tools/integration-test/tests/vera/encryption_acp.rs::encryption_acp_user_and_node_access",
-      "tools/integration-test/tests/vera/encryption_acp.rs::encryption_acp_user_access_not_node",
-      "tools/integration-test/tests/vera/encryption_acp.rs::encryption_acp_node_partial_access",
-      "tools/integration-test/tests/legacy/encryption/acp.rs::rust_encrypted_branchable_collection_grant_merges_on_peer"
+      "tools/integration-test/tests/testo/encryption/peer_acp.rs::doc_encryption_acp_if_client_node_has_doc_permission_but_server_node_is_not_available_should_not_fetch",
+      "tools/integration-test/tests/testo/encryption/peer_acp.rs::doc_encryption_acp_if_node_has_access_to_some_docs_should_fetch_only_them",
+      "tools/integration-test/tests/testo/encryption/peer_acp.rs::doc_encryption_acp_if_user_and_node_have_access_should_fetch",
+      "tools/integration-test/tests/testo/encryption/peer_acp.rs::doc_encryption_acp_if_user_has_access_but_not_node_should_not_fetch",
+      "tools/integration-test/tests/testo/encryption/peer_acp_branchable.rs::doc_encryption_acp_branchable_collection_authorized_peer_can_fetch",
+      "tools/integration-test/tests/testo/encryption/peer_acp_branchable.rs::doc_encryption_acp_branchable_collection_with_remote_dac_authorized_peer_can_fetch"
     ],
-    "evidence": "vera/encryption_acp.rs:241 asserts the user on node1 sees Fred when user and node1 hold reader (remote DAC); :303 asserts the user sees 0 docs when only the user holds reader; :413 and :418 assert node1, granted reader on two of six docs, sees exactly those two (Fred, John), also after 8 more seconds; encryption/acp.rs:263 polls until the granted peer reads Fred on a private @branchable collection (local DAC)",
-    "note": "Unverified: node1 holding no commits when it lacks access (not asserted); public docs among what a partially granted node sees (vera.rs denies an unregistered document, so the Rust test expects the two shared private docs only; see the requirement's Scope); key holder closed means a newly authorised peer gets nothing (no Rust test: the Go-chain port encryption_acp_server_not_available was removed with the Cosmos provider); branchable collection with remote DAC."
+    "evidence": "The six testo ports of the leaf's Go tests run on pinc nodes. Four pass in-process (#3755); the partial-access port and the branchable remote-DAC port fail on every Rust client (#3553).",
+    "note": "Pending #3553: a node granted some documents fetching only those, and a branchable collection under remote DAC, are unverified until those ports pass."
   },
   {
     "id": "go.encryption.peer.nac",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_sync_branchable_authorized",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_sync_branchable_no_identity",
-      "tools/integration-test/tests/legacy/p2p_iroh/acp/nac.rs::nac_sync_branchable_wrong_identity",
-      "tools/integration-test/tests/legacy/nac/operations.rs::nac_operations_gate_test"
+      "tools/integration-test/tests/legacy/nac/operations.rs::nac_operations_gate_test",
+      "tools/integration-test/tests/testo/encryption/peer_nac.rs::doc_encryption_nac_gossip_sync_authorized_node_identity_allow_access",
+      "tools/integration-test/tests/testo/encryption/peer_nac.rs::doc_encryption_nac_sync_branchable_collection_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/encryption/peer_nac.rs::doc_encryption_nac_sync_branchable_collection_granted_relation_allow_access",
+      "tools/integration-test/tests/testo/encryption/peer_nac.rs::doc_encryption_nac_sync_branchable_collection_no_identity_deny_access",
+      "tools/integration-test/tests/testo/encryption/peer_nac.rs::doc_encryption_nac_sync_branchable_collection_revoked_relation_deny_access",
+      "tools/integration-test/tests/testo/encryption/peer_nac.rs::doc_encryption_nac_sync_branchable_collection_unauthorized_identity_deny_access"
     ],
-    "evidence": "p2p_iroh/acp/nac.rs:694-698 asserts admin passes the NAC gate on SyncBranchableCollection; :710 and :722 assert anonymous and outsider calls fail; nac/operations.rs:292-300 the same gate over libp2p",
-    "note": "Unverified: any of this with an encrypted doc actually syncing; the `not authorized to perform operation` text (only is_err); success after granting an admin relation and failure after revoking it; gossip sync of an encrypted doc with an authorised subscriber node identity."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.encryption.peer.diverged_versions",
@@ -798,78 +805,91 @@
   },
   {
     "id": "go.searchable_encryption.query.schema",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
       "crates/surfaces/http/src/handlers/graphql/query.rs::encrypted_field_preparse_uses_configured_query_depth_limit",
-      "tools/integration-test/tests/legacy/encryption/se_cross_runtime.rs::rust_rust_se_cross_node"
+      "tools/integration-test/tests/testo/searchable_encryption/peer_delete.rs::doc_encryption_peer_after_deleting_index_se_query_should_return_error",
+      "tools/integration-test/tests/testo/searchable_encryption/query.rs::encrypted_index_new_if_p2_p_is_disabled_can_not_do_se_query",
+      "tools/integration-test/tests/testo/searchable_encryption/peer_add.rs::encrypted_index_new_peer_after_add_request_should_generate_gql",
+      "tools/integration-test/tests/testo/searchable_encryption/peer_add.rs::encrypted_index_new_peer_schema_with_encrypted_index_should_generate_gql",
+      "tools/integration-test/tests/testo/searchable_encryption/peer_query.rs::doc_encryption_if_there_is_index_but_on_another_field_encrypted_query_should_error",
+      "tools/integration-test/tests/testo/searchable_encryption/peer_query.rs::doc_encryption_if_there_is_no_index_encrypted_query_should_error"
     ],
-    "evidence": "http/src/handlers/graphql/query.rs:512 asserts `Cannot query field \"encrypted_User\"` when the node has no P2P; se_cross_runtime.rs:162 (assert at :72) shows `encrypted_User` resolves with P2P and an index added later",
-    "note": "Unverified: failure with no encrypted index, failure after the index is deleted, field generated from SDL `@encryptedIndex`, and `Argument \"filter\" has invalid value` for a field without an encrypted index. The P2P-disabled check is a unit test against a mock executor, not a node."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.searchable_encryption.query.results",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/encryption/se_cross_runtime.rs::rust_rust_se_cross_node",
-      "tools/integration-test/tests/legacy/encryption/se_merge_scope.rs::merged_and_self_written_docs_both_hit_on_same_name"
+      "tools/integration-test/tests/testo/searchable_encryption/peer_query.rs::doc_encryption_peer_with_multiple_docs_should_filter_correctly",
+      "tools/integration-test/tests/testo/searchable_encryption/peer_query.rs::doc_encryption_peer_with_multiple_encrypted_fields_query_should_succeed",
+      "tools/integration-test/tests/testo/searchable_encryption/peer_query.rs::doc_encryption_peer_with_query_on_multiple_fields_should_return_intersection",
+      "tools/integration-test/tests/testo/searchable_encryption/peer_query.rs::doc_encryption_peer_with_simple_request_should_fetch_successfully"
     ],
-    "evidence": "se_cross_runtime.rs:72 (via wait_for_se_query at :162) asserts the owner's `encrypted_User(filter: {name: {_eq: \"John\"}})` returns the replicated docID; se_merge_scope.rs:333-347 asserts two docs with the same name both come back",
-    "note": "Unverified: only matching docs are returned (tests check inclusion, never exclusion of a non-matching doc); querying each of several encrypted fields; a two-field filter returning the intersection."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.searchable_encryption.replication",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/encryption/se_cross_runtime.rs::rust_rust_se_replicator_restart_retries_artifacts",
-      "crates/database/db/tests/collection/truncate.rs::filtered_truncate_removes_only_matching_searchable_encryption_records"
+      "crates/database/db/tests/collection/truncate.rs::filtered_truncate_removes_only_matching_searchable_encryption_records",
+      "tools/integration-test/tests/testo/searchable_encryption/peer_acp.rs::doc_encryption_peer_with_acp_replicator_should_not_have_access",
+      "tools/integration-test/tests/testo/searchable_encryption/replicator.rs::se_replicator_if_doc_added_while_replicator_is_offline_should_retry",
+      "tools/integration-test/tests/testo/searchable_encryption/truncate.rs::truncate_removes_searchable_encryption_artifacts",
+      "tools/integration-test/tests/testo/searchable_encryption/unfiltered_truncate.rs::unfiltered_truncate_removes_searchable_encryption_artifacts"
     ],
-    "evidence": "se_cross_runtime.rs:365-373 asserts both docs written while the replicator was down arrive after restart and :378 that `encrypted_User` then finds John; truncate.rs:163-164 asserts truncate removes the matching doc's SE record and keeps the other",
-    "note": "Truncate is checked at the datastore key level, not as an empty `encrypted_User` result on the replicator. Missing: a replicator without ACP access answers the source's encrypted query while holding neither the doc nor its commits."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.signature.commits.create",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::branchable_collection_signed",
       "crates/entry-points/defra-node/tests/transaction_signing_test.rs::embedded_transaction_mutation_uses_node_signer",
-      "crates/entry-points/cli/tests/node_identity_tests.rs::generated_identity_signs_commits_unless_signing_is_disabled"
+      "crates/entry-points/cli/tests/node_identity_tests.rs::generated_identity_signs_commits_unless_signing_is_disabled",
+      "tools/integration-test/tests/testo/signature/commit.rs::signature_with_commit_query_should_be_hex_encoded",
+      "tools/integration-test/tests/testo/signature/commit.rs::signature_with_commit_query_should_include_signature_data",
+      "tools/integration-test/tests/testo/signature/commit.rs::signature_with_ed25519_key_type_should_include_signature_data",
+      "tools/integration-test/tests/testo/signature/branchable.rs::signature_with_branchable_collection_should_sign_collection_blocks"
     ],
-    "evidence": "signature.rs:466-496 asserts every _commits row of a @branchable doc has non-empty type/identity/value and type ES256K; transaction_signing_test.rs:108-129 asserts the _C block has type EdDSA, identity == node public key hex, and verifies; node_identity_tests.rs:178-182 asserts each signed commit's identity == hex of the node public key",
-    "note": "Not asserted: that the branchable collection block (fieldName nil) is actually among the returned commits; that field-block signature values verify over their blocks (only the _C block is verified); explicit per-field-block coverage on a non-branchable collection with secp256k1."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.signature.commits.update_delete",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/vera/policy_generations/strict_replication.rs::native_replicated_update_accepts_granted_writer",
-      "tools/integration-test/tests/vera/policy_generations/strict_replication.rs::native_replicated_delete_accepts_granted_writer"
+      "tools/integration-test/tests/testo/signature/commit.rs::signature_with_deleted_doc_and_commit_query_should_include_signature_data",
+      "tools/integration-test/tests/testo/signature/commit.rs::signature_with_updated_docs_and_commit_query_should_sign_only_first_field_blocks"
     ],
-    "evidence": "strict_replication.rs:129-136 (via exercise) asserts the height-2 _C commit after an update or delete carries a signature object",
-    "note": "Not asserted: field blocks at heights 2 and 3 have signature nil (Rust implements this in crates/database/db/src/block/builder/mod.rs compute_signature, priority > 1, but no test checks it); same identity with distinct values across _C blocks; delete _C signed with the node identity on a plain (non-Vera) node."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.signature.signer",
     "verdict": "partial",
     "rust_tests": [
-      "crates/entry-points/ffi/src/signing_override_tests.rs::signing_override_disabled_leaves_blocks_unsigned",
-      "crates/entry-points/ffi/src/signing_override_tests.rs::signing_override_disabled_in_txn_leaves_blocks_unsigned",
-      "crates/entry-points/ffi/src/signing_override_tests.rs::signing_override_default_signs_on_signing_node"
+      "tools/integration-test/tests/testo/signature/commit.rs::signature_with_per_op_signing_disabled_should_not_sign_any_commit",
+      "tools/integration-test/tests/testo/signature/commit.rs::signature_with_per_op_signing_override_on_update",
+      "tools/integration-test/tests/testo/signature/fallback_signer.rs::signature_if_identity_has_no_private_key_should_use_node_identity"
     ],
-    "evidence": "signing_override_tests.rs:136-139 asserts an add with per-op signing disabled leaves every commit signature null",
-    "note": "Not asserted: per-op override on an update (that update's _C unsigned, next update signed again); fallback to the node identity when the HTTP/CLI client identity has no private key. Signing with a client identity's own key is asserted for secp256k1 in-process by defra.signature.embedded_caller_key (signature::caller_key); Go's Ed25519 client-key test stays skipped (#3573)."
+    "evidence": "commit.rs:506 and :580 run on pinc nodes and pass in-process (#3755): per-op signing disabled signs no commit, and a per-op override applies to its update; fallback_signer.rs:15 shows an identity without a private key signs with the node identity, over rust-http and the CLI (an HTTP-client node is unsupported in-process).",
+    "note": "Unverified: signing with the client identity. Its port, commit.rs::signature_with_client_identity_should_use_it_for_signing, sets `skip` unconditionally (commit.rs:130, 'signing with client identity is not supported yet'), so its signer assertions never run."
   },
   {
     "id": "go.signature.verify.basic",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::verify_valid_data",
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::verify_different_key_type",
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::verify_wrong_identity_error",
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::verify_wrong_cid_error",
-      "crates/entry-points/defra-node/tests/transaction_signing_test.rs::embedded_transaction_mutation_uses_node_signer"
+      "crates/entry-points/defra-node/tests/transaction_signing_test.rs::embedded_transaction_mutation_uses_node_signer",
+      "tools/integration-test/tests/testo/signature/verify.rs::signature_verify_with_different_key_type_should_verify",
+      "tools/integration-test/tests/testo/signature/verify.rs::signature_verify_with_valid_data_should_verify",
+      "tools/integration-test/tests/testo/signature/verify.rs::signature_verify_with_wrong_cid_should_error",
+      "tools/integration-test/tests/testo/signature/verify.rs::signature_verify_with_wrong_identity_should_error"
     ],
-    "evidence": "signature.rs:526-531 and 562-567 expect verify-signature to succeed (secp256k1, ed25519); signature.rs:601-606 and 633-637 assert is_err for wrong identity and unknown CID; transaction_signing_test.rs:243-245 asserts 'could not find block' for a missing CID (embedded API)",
-    "note": "Not asserted: the wrong-identity error text 'signature was created by a different key' (only is_err); verification of update and delete blocks (only the first commit of a create is verified)."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.signature.verify.acp",
@@ -886,24 +906,25 @@
   },
   {
     "id": "go.signature.transparency",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::peers_secp256k1_sync"
+      "tools/integration-test/tests/testo/signature/query.rs::doc_signature_with_enabled_signing_should_query_commits_without_signature",
+      "tools/integration-test/tests/testo/signature/query.rs::doc_signature_with_enabled_signing_should_query"
     ],
-    "evidence": "signature.rs:101-120 asserts a doc created with signing enabled reads back as {name: John, age: 21} (on the replica)",
-    "note": "Not asserted: that _docID equals the docID returned by the signed create, and _version { height } with signing on. Signed docIDs differing from unsigned ones is expected (signature feeds the CID the docID derives from), matching Go."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.signature.peer",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::peers_secp256k1_sync",
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::peers_ed25519_sync",
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::peers_different_key_types_sync",
-      "tools/integration-test/tests/legacy/p2p_iroh/connection/signature.rs::peers_different_key_types_same_doc_sync"
+      "tools/integration-test/tests/testo/signature/peer.rs::doc_signature_with_peers_an_different_key_types_should_sync",
+      "tools/integration-test/tests/testo/signature/peer.rs::doc_signature_with_peers_an_different_key_types_updating_same_doc_should_sync",
+      "tools/integration-test/tests/testo/signature/peer.rs::doc_signature_with_peers_and_ed25519_key_type_should_sync",
+      "tools/integration-test/tests/testo/signature/peer.rs::doc_signature_with_peers_and_secp256k1_key_type_should_sync"
     ],
-    "evidence": "signature.rs:101-120 and 166-185 assert replication for secp256k1 and ed25519; signature.rs:269-272 asserts an ES256K _C on the ed25519 peer; signature.rs:411-424 asserts >=3 _C blocks with both ES256K and EdDSA present after cross-peer updates",
-    "note": "Per-block mapping (each _C block's type matches the node that wrote it, by height) is not asserted, only that both types are present; Rust-only nodes (no Go/Rust mix)."
+    "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
+    "note": ""
   },
   {
     "id": "go.backup.export.content",

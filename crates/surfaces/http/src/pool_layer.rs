@@ -34,8 +34,9 @@ use crate::error::pool_failure;
 
 /// The route prefixes, under each API prefix (`go_paths::API_PREFIXES`),
 /// whose requests run on the pool.
-pub const ON_POOL: [&str; 10] = [
+pub const ON_POOL: [&str; 11] = [
     "/collections",
+    "/encrypted-indexes",
     "/backup",
     "/views",
     "/view",
@@ -68,7 +69,7 @@ pub fn is_acp_route(path: &str) -> bool {
 }
 
 /// Whether `path`, below one of the API prefixes, is a route `matches`.
-fn api_route(path: &str, matches: impl Fn(&str) -> bool) -> bool {
+fn api_route(path: &str, matches: impl ApiRouteCallback) -> bool {
     crate::go_paths::API_PREFIXES
         .iter()
         .filter_map(|api| path.strip_prefix(api))
@@ -178,6 +179,13 @@ where
     }
 }
 
+trait ApiRouteCallback: Fn(&str) -> bool {}
+
+impl<CallbackImplementation> ApiRouteCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> bool + ?Sized
+{
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +198,7 @@ mod tests {
             "/api/v0/collections/{name}/indexes",
             "/api/v0/backup/export",
             "/api/v0/view/refresh",
+            "/api/v0/encrypted-indexes",
             "/api/v0/acp/node/status",
             "/api/v0/schema",
             "/api/v0/purge",

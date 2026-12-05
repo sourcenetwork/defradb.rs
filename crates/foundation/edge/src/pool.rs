@@ -76,8 +76,8 @@ impl Edge {
 /// before it yields to the page), and a browser timer wakes it for its next
 /// deadline. The worker measures its own polls against the stuck limit.
 #[cfg(target_arch = "wasm32")]
-pub fn page_pool(config: workers::Config) -> Result<workers::Pool, workers::Error> {
-    page::start(config)
+pub fn page_pool(config: workers::Config) -> crate::Result<workers::Pool> {
+    page::start(config).map_err(crate::EdgeError::from)
 }
 
 #[cfg(target_arch = "wasm32")]

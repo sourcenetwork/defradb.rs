@@ -20,12 +20,12 @@ use crate::{clock, os, placement, Error};
 
 /// What each worker thread reports back while the pool starts.
 struct Startup {
-    placed: Box<[OnceCell<Result<ThreadPlacement, Error>>]>,
+    placed: Box<[OnceCell<crate::Result<ThreadPlacement>>]>,
     ready: Latch,
 }
 
 impl Startup {
-    fn report(&self, index: usize, placed: Result<ThreadPlacement, Error>) {
+    fn report(&self, index: usize, placed: crate::Result<ThreadPlacement>) {
         let _ = self.placed[index].set(placed);
         self.ready.count_down();
     }
@@ -48,12 +48,12 @@ impl Pool {
     /// assert_eq!(answer, 42);
     /// # Ok::<(), workers::Error>(())
     /// ```
-    pub fn start(config: Config) -> Result<Pool, Error> {
+    pub fn start(config: Config) -> crate::Result<Pool> {
         Pool::start_in(config, Ledger::process())
     }
 
     /// [`start`](Pool::start), holding its CPUs in `ledger`.
-    pub(crate) fn start_in(config: Config, ledger: Ledger<'static>) -> Result<Pool, Error> {
+    pub(crate) fn start_in(config: Config, ledger: Ledger<'static>) -> crate::Result<Pool> {
         config.validate()?;
         if crate::worker::on_worker() {
             return Err(Error::OnWorker);
@@ -185,7 +185,7 @@ struct ReportIn<'a> {
 }
 
 impl ReportIn<'_> {
-    fn send(&mut self, placed: Result<ThreadPlacement, Error>) {
+    fn send(&mut self, placed: crate::Result<ThreadPlacement>) {
         if !std::mem::replace(&mut self.sent, true) {
             self.startup.report(self.index, placed);
         }

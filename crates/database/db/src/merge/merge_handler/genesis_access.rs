@@ -1,10 +1,24 @@
 //! The read access a verified, signed document genesis grants when this node
 //! registers the document for the first time. The host opts a collection in
-//! through `DocumentMutationProjector::genesis_read_access`; the model is
+//! through the document projection's genesis access hook; the model is
 //! `proofs/tla/GenesisReadAccess.tla` with `proofs/lean/EnrollmentGenesis.lean`.
 
 use datastore::multistore::GenesisReadAccess;
 use identity::Did;
+
+/// Reads the immutable genesis field identified by its name.
+pub trait ReadGenesisField<'value, Value>: FnOnce(&str) -> Option<&'value Value>
+where
+    Value: ?Sized + 'value,
+{
+}
+
+impl<'value, Value, Callback> ReadGenesisField<'value, Value> for Callback
+where
+    Value: ?Sized + 'value,
+    Callback: FnOnce(&str) -> Option<&'value Value> + ?Sized,
+{
+}
 
 /// The relation an initial reader is granted.
 pub const GENESIS_READER_RELATION: &str = "reader";
@@ -13,13 +27,13 @@ pub const GENESIS_READER_RELATION: &str = "reader";
 /// `immutable_field` returns a field's encoded value only when the genesis
 /// holds it as immutable; `receiver` is this node's DID. An address that is
 /// absent, mutable or not a CBOR string names nobody.
-pub fn genesis_reader<'a, F>(
+pub fn genesis_reader<'value, F>(
     access: Option<GenesisReadAccess>,
     immutable_field: F,
     receiver: Option<&Did>,
 ) -> Option<Did>
 where
-    F: FnOnce(&str) -> Option<&'a [u8]>,
+    F: ReadGenesisField<'value, [u8]>,
 {
     match access? {
         GenesisReadAccess::Public => Some(Did::wildcard()),
@@ -40,9 +54,9 @@ where
 /// document's addressed field only when the collection holds it immutable;
 /// an address that is not a DID (the wildcard included) names nobody
 /// (`isDid` in the same Lean file).
-pub fn creator_reader<'a, F>(access: Option<GenesisReadAccess>, address: F) -> Option<Did>
+pub fn creator_reader<'value, F>(access: Option<GenesisReadAccess>, address: F) -> Option<Did>
 where
-    F: FnOnce(&str) -> Option<&'a str>,
+    F: ReadGenesisField<'value, str>,
 {
     match access? {
         GenesisReadAccess::Public => Some(Did::wildcard()),
@@ -61,15 +75,23 @@ pub async fn register_signed_genesis(
     resource: &str,
     doc_id: &str,
     reader: Option<&Did>,
-) -> acp::Result<()> {
+) -> crate::Result<()> {
     let initial_reader = match reader {
-        Some(reader) if !acp.is_doc_registered(policy_id, resource, doc_id).await? => Some(reader),
+        Some(reader)
+            if !acp
+                .is_doc_registered(policy_id, resource, doc_id)
+                .await
+                .map_err(crate::Error::DocumentAcp)? =>
+        {
+            Some(reader)
+        }
         _ => None,
     };
     // Only a provider that registers in the merge's transaction, the local
     // engine, registers here; it ignores derived relationships.
     acp.register_doc_object(signer, policy_id, resource, doc_id, &[])
-        .await?;
+        .await
+        .map_err(crate::Error::DocumentAcp)?;
     if let Some(reader) = initial_reader {
         acp.add_actor_relationship(
             signer,
@@ -80,7 +102,8 @@ pub async fn register_signed_genesis(
             GENESIS_READER_RELATION,
             &[],
         )
-        .await?;
+        .await
+        .map_err(crate::Error::DocumentAcp)?;
     }
     Ok(())
 }

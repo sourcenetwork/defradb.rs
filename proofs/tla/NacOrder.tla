@@ -86,6 +86,20 @@
 \*                                       engine; the model's FirstMissingIn(snap, ...) is that lookup);
 \*                                       crates/engine/acp/src/nac/node_acp/snapshot.rs NodeACP::copy_into;
 \*                                       crates/database/db/src/nac/write.rs NacManager::in_write
+\* HTTP operation traits return HttpError and delegate to private _message
+\* helpers containing their original bodies. Routes unwrap only that legacy
+\* relay before the existing status mapping. No transaction, authority, index
+\* work, permission order or publication step moves.
+\* NodeACP::transact in crates/engine/acp/src/nac/node_acp/transaction.rs owns only
+\* the outer ACP error and forwards the caller's typed value or refusal. The
+\* same callback, future and payload boxes move from crates/database/db/src/nac/write.rs
+\* NacManager::in_write to that facade, once each. ZanzibarStore::transact keeps
+\* its dyn-compatible caller-owned boxes. Downcasts happen without a new await.
+\* A bad committed value becomes ScopeValueType: the DB's armed RefreshGuard
+\* still withdraws the edge snapshot. A bad refusal becomes ScopeRefusalType:
+\* the DB disarms the guard as before, since nothing committed. Other errors,
+\* conflicts, no-scope outcomes, reload, publication and refresh are unchanged.
+\* No retry, store call, callback, transaction or authority decision moves.
 EXTENDS Naturals, Sequences, TLC
 
 CONSTANTS

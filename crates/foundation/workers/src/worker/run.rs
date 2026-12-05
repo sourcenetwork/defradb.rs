@@ -88,7 +88,7 @@ impl Worker {
         clock: Arc<dyn Clock>,
         tuning: Tuning,
         hook: Option<Box<dyn Hook>>,
-    ) -> Result<Worker, Error> {
+    ) -> crate::Result<Worker> {
         if on_worker() {
             return Err(Error::OnWorker);
         }
@@ -126,7 +126,7 @@ impl Worker {
 
     /// Spawns a task from outside any task (the driving thread in driven
     /// mode).
-    pub(crate) fn spawn<F>(&self, future: F) -> Result<Completion<F::Output>, Error>
+    pub(crate) fn spawn<F>(&self, future: F) -> crate::Result<Completion<F::Output>>
     where
         F: Future + 'static,
         F::Output: 'static,

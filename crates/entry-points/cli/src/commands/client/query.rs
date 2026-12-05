@@ -39,7 +39,9 @@ impl QueryArgs {
         let client = HttpClient::new(&ctx.url, &ctx.edge)?
             .with_auth_token(ctx.auth_token.clone())
             .with_verbose(ctx.verbose);
-        let response = client.graphql(&query, variables, ctx.tx_id.clone()).await?;
+        let response = client
+            .graphql(&query, variables, self.operation.clone(), ctx.tx_id.clone())
+            .await?;
 
         println!("{}", printed(&response)?);
         // A failed mutation's errors carry its commit outcome, which names

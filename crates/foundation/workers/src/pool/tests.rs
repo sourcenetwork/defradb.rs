@@ -430,8 +430,8 @@ fn a_one_worker_pool_serves_every_target_and_measures_its_own_polls() {
         std::thread::sleep(Duration::from_millis(20));
     });
     assert_eq!(blocked, Ok(()));
-    assert!(pool.stats().workers[0].long_polls >= 1);
     pool.shutdown_blocking().unwrap();
+    assert!(pool.stats().workers[0].long_polls >= 1);
 }
 
 struct Count(AtomicUsize);

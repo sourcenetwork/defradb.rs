@@ -2,35 +2,57 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::sync::RwLock;
-use std::error::Error;
-use std::fmt;
-use serde::Deserialize;
 use lens_sdk::StreamOption;
 use lens_sdk::error::LensError;
+use serde::Deserialize;
+use serde_json::Value;
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
-lens_sdk::define!(PARAMETERS: Parameters, try_transform, try_inverse);
+lens_sdk::define!(PARAMETERS: Parameters, sdk_transform, sdk_inverse);
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
-enum ModuleError {
-    PropertyNotFoundError{requested: String},
-    PropertyNotNumberError{requested: String},
-    InvalidIncrementValueError,
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error("{0}")]
+    ParametersLock(#[from] PoisonError<RwLockReadGuard<'static, Option<Parameters>>>),
+    #[error("{0}")]
+    Lens(#[from] LensError),
+    #[error("{0}")]
+    Input(#[from] lens_sdk::error::Error),
+    #[error("The requested property was not found. Requested: {requested}")]
+    PropertyNotFound { requested: String },
+    #[error("The requested property is not a number. Requested: {requested}")]
+    PropertyNotNumber { requested: String },
+    #[error("The increment value must be a number")]
+    InvalidIncrementValue,
 }
 
-impl Error for ModuleError { }
+type Result<T, E = Error> = std::result::Result<T, E>;
+type Operation = fn(i64, i64) -> i64;
 
-impl fmt::Display for ModuleError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &*self {
-            ModuleError::PropertyNotFoundError { requested } =>
-                write!(f, "The requested property was not found. Requested: {}", requested),
-            ModuleError::PropertyNotNumberError { requested } =>
-                write!(f, "The requested property is not a number. Requested: {}", requested),
-            ModuleError::InvalidIncrementValueError =>
-                write!(f, "The increment value must be a number"),
-        }
-    }
+#[cfg_attr(
+    dylint_lib = "defra_code_shape",
+    expect(
+        erased_error_signature,
+        reason = "lens_sdk::next requires this exact boxed-error callback signature"
+    )
+)]
+fn sdk_transform(
+    iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Value>>>,
+) -> std::result::Result<StreamOption<Value>, Box<dyn std::error::Error>> {
+    try_transform(iter).map_err(Into::into)
+}
+
+#[cfg_attr(
+    dylint_lib = "defra_code_shape",
+    expect(
+        erased_error_signature,
+        reason = "lens_sdk::next requires this exact boxed-error callback signature"
+    )
+)]
+fn sdk_inverse(
+    iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Value>>>,
+) -> std::result::Result<StreamOption<Value>, Box<dyn std::error::Error>> {
+    try_inverse(iter).map_err(Into::into)
 }
 
 #[derive(Deserialize, Clone)]
@@ -42,27 +64,27 @@ pub struct Parameters {
 static PARAMETERS: RwLock<Option<Parameters>> = RwLock::new(None);
 
 fn try_transform(
-    iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<serde_json::Value>>>,
-) -> Result<StreamOption<serde_json::Value>, Box<dyn Error>> {
+    iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Value>>>,
+) -> Result<StreamOption<Value>> {
     apply_increment(iter, |current, increment| current + increment)
 }
 
 fn try_inverse(
-    iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<serde_json::Value>>>,
-) -> Result<StreamOption<serde_json::Value>, Box<dyn Error>> {
+    iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Value>>>,
+) -> Result<StreamOption<Value>> {
     apply_increment(iter, |current, increment| current - increment)
 }
 
 fn apply_increment(
-    iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<serde_json::Value>>>,
-    operation: fn(i64, i64) -> i64,
-) -> Result<StreamOption<serde_json::Value>, Box<dyn Error>> {
-    let params = PARAMETERS.read()?
+    iter: &mut dyn Iterator<Item = lens_sdk::Result<Option<Value>>>,
+    operation: Operation,
+) -> Result<StreamOption<Value>> {
+    let params = PARAMETERS
+        .read()?
         .clone()
         .ok_or(LensError::ParametersNotSetError)?;
 
-    let increment = params.value.as_i64()
-        .ok_or(ModuleError::InvalidIncrementValueError)?;
+    let increment = params.value.as_i64().ok_or(Error::InvalidIncrementValue)?;
 
     for item in iter {
         let mut input = match item? {
@@ -70,20 +92,32 @@ fn apply_increment(
             None => return Ok(StreamOption::None),
         };
 
-        let obj = input.as_object_mut()
-            .ok_or(ModuleError::PropertyNotFoundError{requested: params.field.clone()})?;
+        let obj = input
+            .as_object_mut()
+            .ok_or_else(|| Error::PropertyNotFound {
+                requested: params.field.clone(),
+            })?;
 
-        let field_value = obj.get_mut(&params.field)
-            .ok_or(ModuleError::PropertyNotFoundError{requested: params.field.clone()})?;
+        let field_value = obj
+            .get_mut(&params.field)
+            .ok_or_else(|| Error::PropertyNotFound {
+                requested: params.field.clone(),
+            })?;
 
-        let current_value = field_value.as_i64()
-            .ok_or(ModuleError::PropertyNotNumberError{requested: params.field.clone()})?;
+        let current_value = field_value
+            .as_i64()
+            .ok_or_else(|| Error::PropertyNotNumber {
+                requested: params.field.clone(),
+            })?;
 
         let new_value = operation(current_value, increment);
 
-        obj.insert(params.field.clone(), serde_json::Value::Number(new_value.into()));
+        obj.insert(
+            params.field.clone(),
+            serde_json::Value::Number(new_value.into()),
+        );
 
-        return Ok(StreamOption::Some(input))
+        return Ok(StreamOption::Some(input));
     }
 
     Ok(StreamOption::EndOfStream)

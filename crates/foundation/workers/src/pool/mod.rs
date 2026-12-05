@@ -178,7 +178,7 @@ impl PoolShared {
         &self,
         target: Target,
         bytes: usize,
-    ) -> Result<Option<crate::worker::Admitted>, Error> {
+    ) -> crate::Result<Option<crate::worker::Admitted>> {
         if self.closing.load(Ordering::Acquire) {
             return Err(Error::ShutDown);
         }
@@ -219,7 +219,7 @@ impl PoolShared {
 
 /// Builds a worker's hook on the calling thread; a factory that panics is
 /// an error, not a dead thread.
-fn build_hook(factory: Option<&HookFactory>, id: WorkerId) -> Result<Option<Box<dyn Hook>>, Error> {
+fn build_hook(factory: Option<&HookFactory>, id: WorkerId) -> crate::Result<Option<Box<dyn Hook>>> {
     let Some(factory) = factory else {
         return Ok(None);
     };
@@ -342,9 +342,9 @@ impl Pool {
         &self,
         target: Target,
         make: F,
-    ) -> Result<Completion<Fut::Output>, Error>
+    ) -> crate::Result<Completion<Fut::Output>>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
@@ -357,9 +357,9 @@ impl Pool {
         target: Target,
         options: Submit,
         make: F,
-    ) -> Result<Completion<Fut::Output>, Error>
+    ) -> crate::Result<Completion<Fut::Output>>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
@@ -380,9 +380,9 @@ impl Pool {
         target: Target,
         options: Submit,
         make: F,
-    ) -> Result<Completion<Fut::Output>, Error>
+    ) -> crate::Result<Completion<Fut::Output>>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
@@ -403,7 +403,7 @@ impl Pool {
         make: F,
     ) -> Completion<Fut::Output>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
@@ -421,7 +421,7 @@ impl Pool {
         make: F,
     ) -> (Job, Completion<Fut::Output>)
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
@@ -442,9 +442,9 @@ impl Pool {
     /// Submits from a plain thread and waits for the result: for the C FFI, a
     /// CLI's main, a test. Errors with [`Error::OnWorker`] on a worker.
     #[cfg(not(target_family = "wasm"))]
-    pub fn submit_and_wait<F, Fut>(&self, target: Target, make: F) -> Result<Fut::Output, Error>
+    pub fn submit_and_wait<F, Fut>(&self, target: Target, make: F) -> crate::Result<Fut::Output>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: crate::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
@@ -455,9 +455,9 @@ impl Pool {
     /// lowest-priority threads, off the workers. Waits while its queue is
     /// full. A pool with no threads (wasm) runs it on its worker. Counted in
     /// [`Stats::blocking_spawned`].
-    pub async fn spawn_blocking<F, T>(&self, f: F) -> Result<Completion<T>, Error>
+    pub async fn spawn_blocking<F, T>(&self, f: F) -> crate::Result<Completion<T>>
     where
-        F: FnOnce() -> T + Send + 'static,
+        F: crate::ValueFactory<T> + Send + 'static,
         T: Send + 'static,
     {
         let shared = &self.handle.shared;
@@ -514,7 +514,7 @@ impl Pool {
     /// the deadline it abandons what is left and returns
     /// [`Error::TimedOut`]. Called on a worker it returns
     /// [`Error::OnWorker`] at once: a worker cannot wait for itself to stop.
-    pub async fn stop(&self) -> Result<(), Error> {
+    pub async fn stop(&self) -> crate::Result<()> {
         if crate::worker::on_worker() {
             return Err(Error::OnWorker);
         }
@@ -533,7 +533,7 @@ impl Pool {
     /// [`Error::TimedOut`]; workers still inside a poll are left to stop when
     /// it returns.
     #[cfg(not(target_family = "wasm"))]
-    pub fn shutdown_blocking(&self) -> Result<(), Error> {
+    pub fn shutdown_blocking(&self) -> crate::Result<()> {
         self.shutdown();
         let result = match crate::completion::block_on_timeout(
             self.stopped(),

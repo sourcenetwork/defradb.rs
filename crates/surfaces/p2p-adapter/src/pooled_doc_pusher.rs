@@ -43,7 +43,7 @@ impl PooledDocPusher {
     /// Runs `call` on `inner` on the least-loaded worker.
     async fn on_pool<T, F, Fut>(&self, call: F) -> P2PResult<T>
     where
-        F: FnOnce(Arc<dyn TransportDocPusher>) -> Fut + Send + 'static,
+        F: OnPoolCallback<T, Fut> + Send + 'static,
         Fut: Future<Output = P2PResult<T>> + 'static,
         T: Send + 'static,
     {
@@ -312,6 +312,23 @@ impl TransportDocPusher for PooledDocPusher {
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()> {
         self.inner.validate_branchable_collection(collection_id)
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn TransportDocPusher>) -> Fut
+where
+    Fut: Future<Output = P2PResult<T>> + 'static,
+    T: Send + 'static,
+{
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
+where
+    Fut: Future<Output = P2PResult<T>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce(Arc<dyn TransportDocPusher>) -> Fut + ?Sized,
+{
 }
 
 #[cfg(test)]

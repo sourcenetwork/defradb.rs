@@ -138,7 +138,7 @@ mod pinc {
     /// Polls `read` until it answers `want`, or fails after 20 seconds.
     fn eventually<R>(want: Value, read: R)
     where
-        R: Fn() -> Value,
+        R: EventuallyCallback,
     {
         wait_for(Duration::from_secs(20), || {
             let got = read();
@@ -361,5 +361,12 @@ mod pinc {
         let node = node_with(options());
         assert_eq!(peer_id(node), first);
         close(node);
+    }
+
+    trait EventuallyCallback: Fn() -> Value {}
+
+    impl<CallbackImplementation> EventuallyCallback for CallbackImplementation where
+        CallbackImplementation: Fn() -> Value + ?Sized
+    {
     }
 }

@@ -2,7 +2,10 @@ use crate::corekv::Store;
 use bytes::Bytes;
 
 /// Test drop_all clears all data
-pub async fn test_drop_all<S: Store + crate::corekv::Dropable>(store: &S) {
+pub async fn test_drop_all<S>(store: &S)
+where
+    S: Store + crate::corekv::Dropable,
+{
     // Add some data
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"key1", b"value1").await.unwrap();
@@ -36,7 +39,10 @@ pub async fn test_drop_all<S: Store + crate::corekv::Dropable>(store: &S) {
 }
 
 /// Test drop_all followed by new writes
-pub async fn test_drop_all_then_write<S: Store + crate::corekv::Dropable>(store: &S) {
+pub async fn test_drop_all_then_write<S>(store: &S)
+where
+    S: Store + crate::corekv::Dropable,
+{
     // Add initial data
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"old_key", b"old_value").await.unwrap();
@@ -64,7 +70,10 @@ pub async fn test_drop_all_then_write<S: Store + crate::corekv::Dropable>(store:
 }
 
 /// Test drop_all on empty store (should succeed)
-pub async fn test_drop_all_empty_store<S: Store + crate::corekv::Dropable>(store: &S) {
+pub async fn test_drop_all_empty_store<S>(store: &S)
+where
+    S: Store + crate::corekv::Dropable,
+{
     // Drop all on empty store should succeed
     store.drop_all().await.unwrap();
 

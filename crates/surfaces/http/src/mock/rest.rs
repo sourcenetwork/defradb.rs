@@ -92,13 +92,41 @@ impl MockRestOperations {
 
 #[async_trait]
 impl RestOperations for MockRestOperations {
-    async fn list_collections(&self) -> RestResult<Vec<String>> {
+    async fn list_collections(&self) -> query::Result<Vec<String>> {
+        self.list_collections_rest()
+            .await
+            .map_err(query::error::QueryError::from)
+    }
+
+    async fn get_collection_doc_ids(
+        &self,
+        collection: &str,
+        _identity: Option<&Did>,
+    ) -> query::Result<Vec<String>> {
+        self.get_collection_doc_ids_rest(collection, _identity)
+            .await
+            .map_err(query::error::QueryError::from)
+    }
+
+    async fn get_document(
+        &self,
+        collection: &str,
+        doc_id: &str,
+        _identity: Option<&Did>,
+    ) -> query::Result<Option<JsonValue>> {
+        self.get_document_rest(collection, doc_id, _identity)
+            .await
+            .map_err(query::error::QueryError::from)
+    }
+}
+impl MockRestOperations {
+    async fn list_collections_rest(&self) -> RestResult<Vec<String>> {
         let mut names: Vec<String> = self.collections.keys().collect();
         names.sort();
         Ok(names)
     }
 
-    async fn get_collection_doc_ids(
+    async fn get_collection_doc_ids_rest(
         &self,
         collection: &str,
         _identity: Option<&Did>,
@@ -108,7 +136,7 @@ impl RestOperations for MockRestOperations {
             .peek(|docs| docs.iter().map(|d| d.doc_id.clone()).collect()))
     }
 
-    async fn get_document(
+    async fn get_document_rest(
         &self,
         collection: &str,
         doc_id: &str,
@@ -171,11 +199,39 @@ impl FailingMockRestOperations {
 
 #[async_trait]
 impl RestOperations for FailingMockRestOperations {
-    async fn list_collections(&self) -> RestResult<Vec<String>> {
-        Err(self.error.clone())
+    async fn list_collections(&self) -> query::Result<Vec<String>> {
+        self.list_collections_rest()
+            .await
+            .map_err(query::error::QueryError::from)
     }
 
     async fn get_collection_doc_ids(
+        &self,
+        _collection: &str,
+        _identity: Option<&Did>,
+    ) -> query::Result<Vec<String>> {
+        self.get_collection_doc_ids_rest(_collection, _identity)
+            .await
+            .map_err(query::error::QueryError::from)
+    }
+
+    async fn get_document(
+        &self,
+        _collection: &str,
+        _doc_id: &str,
+        _identity: Option<&Did>,
+    ) -> query::Result<Option<JsonValue>> {
+        self.get_document_rest(_collection, _doc_id, _identity)
+            .await
+            .map_err(query::error::QueryError::from)
+    }
+}
+impl FailingMockRestOperations {
+    async fn list_collections_rest(&self) -> RestResult<Vec<String>> {
+        Err(self.error.clone())
+    }
+
+    async fn get_collection_doc_ids_rest(
         &self,
         _collection: &str,
         _identity: Option<&Did>,
@@ -183,7 +239,7 @@ impl RestOperations for FailingMockRestOperations {
         Err(self.error.clone())
     }
 
-    async fn get_document(
+    async fn get_document_rest(
         &self,
         _collection: &str,
         _doc_id: &str,

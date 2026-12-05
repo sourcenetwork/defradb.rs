@@ -15,11 +15,7 @@ use axum::http::request::Parts;
 use defra_core::RequestContext;
 use query::rest::RestOperations;
 
-use crate::router::{
-    BackupOperations, BlockOperations, CollectionManagementOperations, CollectionOperations,
-    DocumentAcpOperations, EncryptedIndexOperations, IndexOperations, P2POperations,
-    ViewOperations,
-};
+use crate::router::{CollectionManagementOperations, IndexOperations, P2POperations};
 
 /// The context of the request a handler serves: the one the auth middleware
 /// built, or [`RequestContext::ambient`] on a route served without it.
@@ -63,16 +59,10 @@ macro_rules! for_request {
 }
 
 for_request!(
-    BackupOperations,
-    BlockOperations,
     CollectionManagementOperations,
-    DocumentAcpOperations,
-    EncryptedIndexOperations,
     IndexOperations,
     P2POperations,
     RestOperations,
-    CollectionOperations,
-    ViewOperations,
 );
 
 /// `handle` serving the request `context` serves.

@@ -6,8 +6,8 @@ use serde_json::{json, Map, Value};
 use super::branchable::branchable_create_graph;
 use super::explain::{match_explain_graph, match_explain_scan};
 use super::scalar::{
-    match_current_timestamp, match_length, match_nonempty, match_similarity, not_plain_cbor_string,
-    valid_doc_id,
+    match_current_timestamp, match_length, match_nonempty, match_pinc_address, match_similarity,
+    not_plain_cbor_string, valid_doc_id,
 };
 use super::{contains_matcher, Bindings, Options};
 use crate::scenario::number::json_eq;
@@ -15,14 +15,14 @@ use crate::scenario::ScenarioError;
 
 const MAX_VISITS: u64 = 1_000_000;
 
-type Next<'n> = &'n dyn Fn(Bindings) -> bool;
+type Next<'continuation> = &'continuation dyn Fn(Bindings) -> bool;
 
 pub fn match_relational(
     expected: &Value,
     actual: &Value,
     options: Options<'_>,
     bindings: &mut Bindings,
-) -> Result<bool, ScenarioError> {
+) -> crate::Result<bool> {
     let engine = Engine {
         options,
         visits: Cell::new(0),
@@ -160,6 +160,7 @@ impl Engine<'_> {
             "similarityScore" => match_similarity(w, got) && next(current),
             "currentTimestamp" => match_current_timestamp(got, Utc::now()) && next(current),
             "nonemptyString" => got.as_str().is_some_and(|s| !s.is_empty()) && next(current),
+            "pincAddress" => match_pinc_address(got) && next(current),
             "nonempty" => match_nonempty(got) && next(current),
             "positive" => got.as_f64().is_some_and(|n| n > 0.0) && next(current),
             "atLeast" => {

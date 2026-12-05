@@ -15,7 +15,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Replication filter",
         name: "INV_RefusedNothingStored / INV_KeptMerged / INV_MergedOnce / INV_BranchableUnfiltered",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/composite_fields.rs process_linked_field_blocks; crates/database/db/src/replication_filter.rs add_field_values; crates/database/db/src/merge/merge_handler/batch.rs try_batch_merge",
+        anchor: "crates/database/db/src/merge/merge_handler/composite_fields.rs process_linked_field_blocks; crates/database/db/src/replication_filter.rs add_field_values; crates/database/db/src/merge/merge_handler/batch.rs try_batch_merge_merge",
         model_ref: "MC_ReplicationFilter_{Green,Green_Branchable,Red_AfterPersist,Red_WholeBatch,Red_Retry,Red_FilterBranchable,Red_Alone}.cfg",
         tiers: &[Boundary],
         bound_by: "",

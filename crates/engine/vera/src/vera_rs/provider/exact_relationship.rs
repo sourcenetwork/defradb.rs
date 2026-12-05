@@ -13,10 +13,8 @@ use vera_modules::acp::{
 };
 use vera_permission::RecordResponse;
 
-use super::verified::{BoxedCause, RootCacheSync};
+use super::verified::{ProofReadError as Failure, RootCacheSync};
 use crate::provider::{ActorRelationshipQuery, ProviderError};
-
-pub(super) type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 pub(super) async fn query(
     client: &Arc<AcpLightClient>,
@@ -28,7 +26,7 @@ pub(super) async fn query(
     let fresh = client
         .header_chain()
         .fresh_state()
-        .map_err(|e| Box::new(BoxedCause(e)) as Failure)?;
+        .map_err(Failure::report)?;
 
     // Wave 1: fetch the policy, owner, and object-incarnation proofs in
     // parallel so all three land in a single network RTT.
@@ -134,7 +132,7 @@ pub(super) async fn sentinel(
     let fresh = client
         .header_chain()
         .fresh_state()
-        .map_err(|e| Box::new(BoxedCause(e)) as Failure)?;
+        .map_err(Failure::report)?;
 
     // Wave 1: fetch the policy ONCE concurrently with all 4 (owner, object)
     // proof pairs (1 network RTT instead of 12 serial RPCs).
@@ -265,7 +263,7 @@ async fn fetch_owner_and_object(
             .proof_client()
             .read_current_object_owner(policy_id, &target.owner_object, minimum)
             .await
-            .map_err(|e| Box::new(BoxedCause(e)) as Failure)
+            .map_err(Failure::report)
     };
     let object_fut = async {
         match &target.object_key {
@@ -274,7 +272,7 @@ async fn fetch_owner_and_object(
                     .proof_client()
                     .fetch_and_verify_record(ModuleId::Acp, key, minimum)
                     .await
-                    .map_err(|e| Box::new(BoxedCause(e)) as Failure),
+                    .map_err(Failure::report),
             ),
             Err(_) => None,
         }
@@ -359,7 +357,7 @@ async fn resolve_target<'a>(
                 .proof_client()
                 .verify_current_permission(policy_id, request, minimum)
                 .await
-                .map_err(|e| Box::new(BoxedCause(e)) as Failure)
+                .map_err(Failure::report)
         }))
         .await;
         let mut authorized = false;
@@ -383,7 +381,7 @@ async fn resolve_target<'a>(
                         Ok(()) => {}
                         Err(error) => {
                             if first_error.is_none() {
-                                first_error = Some(Box::new(error) as Failure);
+                                first_error = Some(error.into());
                             }
                         }
                     }
@@ -539,9 +537,9 @@ where
         if let Some(head) = sync.head() {
             sync.invalidate_stale(head.module_state_root);
         }
-        Box::new(ProviderError::ProofsOvertaken(what))
+        ProviderError::ProofsOvertaken(what).into()
     } else {
-        Box::new(BoxedCause(error))
+        Failure::report(error)
     }
 }
 
@@ -753,7 +751,7 @@ mod tests {
                 };
                 at_policy_root_synced(client, policy, 10, found, height, Some(0), "relationship")
                     .map(|()| true)
-                    .map_err(|error| Box::new(error) as Failure)
+                    .map_err(Failure::from)
             }
         })
         .await;
@@ -772,8 +770,8 @@ mod tests {
         let (outcome, asked) = asked_through_verified(usize::MAX).await;
         let error = outcome.unwrap_err();
         assert!(matches!(
-            error.downcast_ref::<ProviderError>(),
-            Some(ProviderError::ProofsOvertaken("relationship"))
+            error,
+            Failure::Provider(ProviderError::ProofsOvertaken("relationship"))
         ));
         assert_eq!(
             asked,
@@ -839,7 +837,7 @@ mod tests {
                     "ownership",
                 )
                 .map(|()| owner_root)
-                .map_err(|error| Box::new(error) as Failure)
+                .map_err(Failure::from)
             }
         })
         .await;
@@ -884,7 +882,7 @@ mod tests {
                     "ownership",
                 )
                 .map(|()| owner_root)
-                .map_err(|error| Box::new(error) as Failure)
+                .map_err(Failure::from)
             }
         })
         .await;
@@ -938,21 +936,22 @@ mod tests {
             "fresher proof must evict stale cached policy"
         );
 
-        let genuine: Failure = "ACP state changed during verification; retry the request".into();
+        let genuine: Box<dyn std::error::Error + Send + Sync> =
+            "ACP state changed during verification; retry the request".into();
         let mapped = light_client_err(&client, "relationship", genuine);
         assert!(matches!(
-            mapped.downcast_ref::<ProviderError>(),
-            Some(ProviderError::ProofsOvertaken("relationship"))
+            mapped,
+            Failure::Provider(ProviderError::ProofsOvertaken("relationship"))
         ));
 
-        let spoofed_rpc: Failure = Box::new(TransportError::Rpc {
+        let spoofed_rpc: Box<dyn std::error::Error + Send + Sync> = Box::new(TransportError::Rpc {
             method: "vera_getCurrentRecordProof",
             code: -32000,
             message: "ACP state changed during verification; retry the request".into(),
         });
         let not_overtaken = light_client_err(&client, "relationship", spoofed_rpc);
         assert!(
-            not_overtaken.downcast_ref::<ProviderError>().is_none(),
+            matches!(&not_overtaken, Failure::Report(_)),
             "server-controlled RPC error must never spoof ProofsOvertaken"
         );
         assert!(!super::super::verified::late(&not_overtaken));
@@ -967,7 +966,7 @@ mod tests {
         populated
             .cache
             .insert("policy", Some(Arc::from(&b"policy"[..])), 10, r_old);
-        let spoofed_rpc: Failure = Box::new(TransportError::Rpc {
+        let spoofed_rpc: Box<dyn std::error::Error + Send + Sync> = Box::new(TransportError::Rpc {
             method: "vera_getCurrentRecordProof",
             code: -32000,
             message: "ACP state changed during verification; retry the request".into(),
@@ -978,11 +977,12 @@ mod tests {
             1,
             "spoofed RPC error must not evict cache"
         );
-        let genuine: Failure = "ACP state changed during verification; retry the request".into();
+        let genuine: Box<dyn std::error::Error + Send + Sync> =
+            "ACP state changed during verification; retry the request".into();
         let mapped = light_client_err(&populated, "policy", genuine);
         assert!(matches!(
-            mapped.downcast_ref::<ProviderError>(),
-            Some(ProviderError::ProofsOvertaken("policy"))
+            mapped,
+            Failure::Provider(ProviderError::ProofsOvertaken("policy"))
         ));
         assert_eq!(
             populated.cache.len(),
@@ -993,7 +993,7 @@ mod tests {
 
     /// A `-32002` busy `TransportError::Rpc` returned by a proof RPC inside
     /// `exact_relationship` keeps its `TransportError` cause through
-    /// `light_client_err` / `BoxedCause`, triggers `verified` busy retries,
+    /// `light_client_err`, triggers `verified` busy retries,
     /// and maps to `ProviderError::Unavailable` (never `Query`) via
     /// `reach::read_error` if retries exhaust.
     #[nuclei::test]
@@ -1009,7 +1009,7 @@ mod tests {
         })
         .await;
         let busy_report = || -> Failure {
-            let err: Failure = Box::new(TransportError::Rpc {
+            let err: Box<dyn std::error::Error + Send + Sync> = Box::new(TransportError::Rpc {
                 method: "vera_getCurrentPolicyPrefixProof",
                 code: -32002,
                 message: "proof slots taken".into(),
@@ -1034,6 +1034,13 @@ mod tests {
         assert_eq!(asked.get(), 2, "busy -32002 must retry through verified");
 
         let exhausted = busy_report();
+        let cause = std::error::Error::source(&exhausted).expect("proof report");
+        assert!(matches!(
+            cause
+                .source()
+                .and_then(|root| root.downcast_ref::<TransportError>()),
+            Some(TransportError::Rpc { code: -32002, .. })
+        ));
         assert!(super::super::verified::late(&exhausted));
         let mapped = super::super::reach::read_error(&client, "transport sentinel", exhausted);
         assert!(
@@ -1257,8 +1264,8 @@ mod tests {
             .expect("unauthorized requester must be denied");
         assert!(
             matches!(
-                err.downcast_ref::<ProviderError>(),
-                Some(ProviderError::RelationshipObservationDenied)
+                &err,
+                Failure::Provider(ProviderError::RelationshipObservationDenied)
             ),
             "expected RelationshipObservationDenied, got {err}"
         );
@@ -1304,8 +1311,8 @@ mod tests {
         .expect("unauthorized requester with invalid object key must be denied");
         assert!(
             matches!(
-                err.downcast_ref::<ProviderError>(),
-                Some(ProviderError::RelationshipObservationDenied)
+                &err,
+                Failure::Provider(ProviderError::RelationshipObservationDenied)
             ),
             "expected RelationshipObservationDenied, got {err}"
         );

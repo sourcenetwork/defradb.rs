@@ -96,7 +96,7 @@ pub(super) fn failed(status: c_int, asynchronous: bool) -> SignFailure {
 /// they passed the checks every answer gets.
 pub(super) fn signature<R>(len: usize, read: R) -> Result<Vec<u8>, SignFailure>
 where
-    R: FnOnce() -> Vec<u8>,
+    R: SignatureCallback,
 {
     if len == 0 {
         return Err(SignFailure::refused(
@@ -110,4 +110,11 @@ where
         )));
     }
     Ok(read())
+}
+
+pub(super) trait SignatureCallback: FnOnce() -> Vec<u8> {}
+
+impl<CallbackImplementation> SignatureCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> Vec<u8> + ?Sized
+{
 }

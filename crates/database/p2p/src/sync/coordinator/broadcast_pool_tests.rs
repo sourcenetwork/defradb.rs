@@ -146,7 +146,7 @@ fn a_committed_writes_gossip_waits_for_room_instead_of_being_shed() {
                 drop(hold);
             }
         );
-        assert_eq!(waited, Ok(()), "freed room takes the waiting broadcast");
+        assert!(waited.is_ok(), "freed room takes the waiting broadcast");
         done.recv_async().await.unwrap();
     })
     .unwrap();
@@ -162,7 +162,10 @@ fn past_the_wait_deadline_the_gossip_is_dropped_counted_and_returned() {
                 panic!("a dropped broadcast must not run");
             })
             .await;
-        assert_eq!(late, Err(crate::network::Elapsed));
+        assert!(matches!(
+            late,
+            Err(crate::Error::Elapsed(crate::network::Elapsed))
+        ));
         assert_eq!(
             coordinator
                 .runtime

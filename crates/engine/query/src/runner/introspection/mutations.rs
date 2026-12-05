@@ -129,6 +129,10 @@ pub(super) fn build_explain_enum() -> Enum {
             "Deeper explanation - insights gathered by executing the plan graph.",
         ))
         .item(
+            EnumItem::new("predict")
+                .description("Predicted explanation - estimated plan costs without execution."),
+        )
+        .item(
             EnumItem::new("debug")
                 .description("Like simple explain, but more verbose nodes (no attributes)."),
         )

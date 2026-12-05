@@ -19,7 +19,9 @@ mod os;
 mod placement;
 mod poll_watch;
 mod pool;
+mod task;
 pub mod topology;
+mod value_factory;
 mod worker;
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -33,6 +35,9 @@ pub use config::{
     Smt, ThreadClass, Workers,
 };
 pub use error::Error;
+
+/// A result from a worker operation.
+pub type Result<Value> = std::result::Result<Value, Error>;
 pub use hook::{Hook, HookFactory, HookProgress};
 pub use os::{current_affinity, ContextSwitches, Outcome};
 #[cfg(not(target_family = "wasm"))]
@@ -42,9 +47,11 @@ pub use pool::{
     timeout_on, Background, Delay, Driver, Monitor, MonitorDriver, PlacedEnv, Pool, Report, Stats,
     Submit, Target, ThreadPlacement, TopologySummary, WorkerReport,
 };
+pub use task::TaskFactory;
+pub use value_factory::ValueFactory;
 pub use worker::{
-    current_worker, every, on_worker, sleep, spawn_daemon, spawn_local, yield_now, Budget, Sleep,
-    WorkerStats, YieldNow,
+    current_worker, every, on_worker, sleep, spawn_daemon, spawn_local, yield_now, Budget,
+    EveryCallback, Sleep, WorkerStats, YieldNow,
 };
 
 /// A worker's identity: its index in the pool and the NUMA node it runs on.

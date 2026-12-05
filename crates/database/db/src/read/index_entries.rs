@@ -11,6 +11,7 @@ use rapidhash::RapidHashSet;
 use storage::index::{IndexEntry, IndexIterator};
 
 use crate::collection::Collection;
+use crate::error::index_read_query_error;
 use crate::index::manager::IndexRead;
 use crate::index::IndexManager;
 
@@ -46,7 +47,7 @@ pub(crate) async fn prefix_entries(
         let entries = index
             .scan_prefix(datastore, prefix, false)
             .await
-            .map_err(|e| QueryError::execution(format!("index error: {e}")))?
+            .map_err(|e| index_read_query_error(e, Some("index error")))?
             .collect_all()
             .await
             .map_err(|e| QueryError::execution(format!("index iteration error: {e}")))?;
@@ -92,7 +93,7 @@ pub(crate) async fn entries_outside(
     let mut entries = index
         .scan(datastore, false)
         .await
-        .map_err(|e| QueryError::execution(format!("index error: {e}")))?;
+        .map_err(|e| index_read_query_error(e, Some("index error")))?;
     let mut budget = workers::Budget::new(YIELD_EVERY);
     let mut outside = Vec::new();
     while outside.len() < limit {

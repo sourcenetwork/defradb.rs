@@ -33,7 +33,17 @@ pub enum NodeAcpError {
     Nac(crate::nac::Error),
     /// The caller may not run the operation.
     #[error(transparent)]
-    Db(#[from] Error),
+    Db(Error),
+}
+
+impl From<Error> for NodeAcpError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::NodeAcp(source) => *source,
+            Error::Nac(source) => Self::from(source),
+            source => Self::Db(source),
+        }
+    }
 }
 
 impl From<crate::nac::Error> for NodeAcpError {

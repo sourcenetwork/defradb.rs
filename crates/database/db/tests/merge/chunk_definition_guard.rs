@@ -197,7 +197,10 @@ fn a_first_version_on_a_splitter_version_this_node_lacks_is_kept_but_not_cut() {
         let body = stored.schema().chunked_field("body").unwrap().clone();
         assert_eq!(body.splitter_version, unknown_splitter());
         match db::chunk::chunk_config("Article", &body) {
-            Err(db::error::Error::UnknownSplitterVersion { source, .. }) => {
+            Err(db::error::Error::UnknownSplitterVersion {
+                source: chunk_split::Error::UnknownSplitterVersion(source),
+                ..
+            }) => {
                 assert_eq!(source.version, unknown_splitter())
             }
             other => panic!("expected an unknown splitter version, got {other:?}"),
@@ -376,7 +379,7 @@ fn an_honest_patch_that_keeps_the_chunk_settings_is_accepted() {
 /// node that merged it before the merge checked them would hold it.
 async fn store_drifted_version<F>(peer: &Node, first: &CollectionVersion, drift: F) -> String
 where
-    F: FnOnce(&mut CollectionVersion),
+    F: StoreDriftedVersionCallback,
 {
     let mut drifted = first.clone();
     drifted.version_id = "bafyreidriftedchunksettingsversion".to_string();
@@ -434,7 +437,7 @@ fn activating_a_renamed_version_is_refused() {
 
 fn activating_a_drifted_version_is_refused<F>(drift: F)
 where
-    F: FnOnce(&mut CollectionVersion),
+    F: StoreDriftedVersionCallback,
 {
     workers::block_on(async {
         let (_author, peer, created) = synced().await;
@@ -458,4 +461,11 @@ where
         assert_eq!(active.schema().version_id, created[PARENT].version_id);
     })
     .unwrap()
+}
+
+trait StoreDriftedVersionCallback: FnOnce(&mut CollectionVersion) {}
+
+impl<CallbackImplementation> StoreDriftedVersionCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&mut CollectionVersion) + ?Sized
+{
 }

@@ -50,4 +50,8 @@ pub use event::{
     SEArtifactReceivedData, TopicPeerEventData, UniqueIndexConflictData, Update,
 };
 pub use noop_bus::NoOpBus;
+pub use subscription::TryRecvError as Error;
 pub use subscription::{Subscription, TryRecvError};
+
+/// A result from an event subscription.
+pub type Result<Value> = std::result::Result<Value, Error>;

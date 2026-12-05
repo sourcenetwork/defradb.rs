@@ -127,7 +127,7 @@ impl Local {
         future: F,
         daemon: bool,
         watched: bool,
-    ) -> Result<Completion<F::Output>, Error>
+    ) -> crate::Result<Completion<F::Output>>
     where
         F: Future + 'static,
         F::Output: 'static,

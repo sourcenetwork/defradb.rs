@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use defra_core::signing::{SigningConfig, SigningKeyType};
 use kovan::Atom;
-use query::{QueryRequest, TransactionError, TransactionHandle};
+use query::{QueryRequest, TransactionHandle};
 
 use super::tests::{TestRemoteSigner, SIGNING_STORE_GUARD};
 use super::{Node, QueryExecutor};
@@ -58,15 +58,15 @@ impl QueryExecutor for IdentityRecordingExecutor {
         query::QueryResponse::success(serde_json::json!({"ok": true}))
     }
 
-    async fn begin_txn(&self, _readonly: bool) -> Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         Ok(TransactionHandle::new("identity-test-txn".to_string()))
     }
 
-    async fn commit_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         Ok(())
     }
 
-    async fn discard_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         Ok(())
     }
 

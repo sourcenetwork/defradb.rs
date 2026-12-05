@@ -21,7 +21,7 @@ use crate::router::AppState;
 pub async fn batch_start(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<()>, HttpError> {
+) -> crate::Result<Json<()>> {
     let config = resolve_signing_config(&state, &identity)
         .ok_or_else(|| HttpError::BadRequest("no signing identity available".into()))?;
 
@@ -49,7 +49,7 @@ pub struct BatchSignResponse {
 pub async fn batch_sign(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<BatchSignResponse>, HttpError> {
+) -> crate::Result<Json<BatchSignResponse>> {
     let config = resolve_signing_config(&state, &identity)
         .ok_or_else(|| HttpError::BadRequest("no signing identity available".into()))?;
 
@@ -88,7 +88,7 @@ pub struct BatchVerifyRequest {
 /// POST /api/v0/batch/verify
 ///
 /// Verifies a batch signature against the provided CID list.
-pub async fn batch_verify(Json(req): Json<BatchVerifyRequest>) -> Result<Json<()>, HttpError> {
+pub async fn batch_verify(Json(req): Json<BatchVerifyRequest>) -> crate::Result<Json<()>> {
     let cids: Vec<cid::Cid> = req
         .cids
         .iter()

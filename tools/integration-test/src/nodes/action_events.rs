@@ -32,6 +32,16 @@ impl ActionEvents {
         &self,
         expected: &ExpectedAction,
         deadline: Duration,
+    ) -> crate::Result<()> {
+        self.arrived_harness(expected, deadline)
+            .await
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) async fn arrived_harness(
+        &self,
+        expected: &ExpectedAction,
+        deadline: Duration,
     ) -> Result<(), String> {
         let until = Instant::now() + deadline;
         loop {

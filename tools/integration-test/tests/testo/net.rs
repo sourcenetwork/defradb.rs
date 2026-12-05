@@ -3,6 +3,7 @@ mod disjoint_groups;
 mod gossip_admission;
 mod large_update;
 mod nac_bootstrap;
+mod peerless_writes;
 mod pinc_bind;
 mod pinc_relay;
 mod pinc_sticky_disconnect;
@@ -14,6 +15,7 @@ mod info {
     mod connect_peers;
     mod disconnect_peers;
     mod disconnect_reconnect;
+    mod pinc_address;
 }
 mod one_to_many {
     mod peer {
@@ -103,6 +105,7 @@ mod sync {
         mod versions;
     }
     mod collection_version {
+        mod field_mutation;
         mod migration_transform;
         mod patch;
         mod simple;

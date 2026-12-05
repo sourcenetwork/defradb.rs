@@ -86,7 +86,7 @@ impl Walk {
         let remote = verifier
             .object_owner(term, &fact.policy_id, &fact.resource_name, &fact.object_id)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(recovery_read_error)?;
         if report && slot.unanswered.is_some() {
             self.unrestored.push(format!(
                 "{}: the provider never answered its registration",
@@ -209,7 +209,7 @@ impl Walk {
                         subject,
                     )
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(recovery_read_error)?;
                 match (observed, *held) {
                     (Observed::Absent, true) => self.grant(slot, actor, relation, subject),
                     (Observed::Held, false) => {
@@ -234,6 +234,14 @@ impl Walk {
     }
 }
 
+// RecoverySource historically exposes failed verifier observations as storage errors.
+fn recovery_read_error(error: Error) -> Error {
+    match error {
+        Error::RecoveryObservation(message) => Error::Storage(message),
+        other => other,
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl<S> RecoverySource for ExternalDocumentAcp<S>
@@ -241,7 +249,7 @@ where
     S: storage::corekv::Store + 'static,
 {
     async fn next(&self, verifier: &dyn RecoveryVerifier) -> Result<RecoveryStep> {
-        let term = verifier.term().await.map_err(Error::Storage)?;
+        let term = verifier.term().await.map_err(recovery_read_error)?;
         let txn = self.begin(true).await?;
         let ledger = RecoveryLedger::new(txn.acpstore());
         let page = self.walk(verifier, term, &ledger).await;

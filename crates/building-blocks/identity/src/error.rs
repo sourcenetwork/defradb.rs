@@ -63,5 +63,5 @@ pub enum Error {
 
     /// Underlying crypto error
     #[error("crypto error: {0}")]
-    Crypto(#[from] defra_core::Error),
+    Crypto(#[from] crypto::Error),
 }
