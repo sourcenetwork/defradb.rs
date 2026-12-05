@@ -37,6 +37,25 @@ pub fn peak_rss_bytes() -> Option<u64> {
     None
 }
 
+/// User plus system CPU time this process has spent on every thread since it
+/// started. `None` where `getrusage` is unavailable.
+pub fn process_cpu_time() -> Option<std::time::Duration> {
+    #[cfg(unix)]
+    {
+        // SAFETY: as in `peak_rss_bytes`.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } != 0 {
+            return None;
+        }
+        let micros = |time: libc::timeval| time.tv_sec as u64 * 1_000_000 + time.tv_usec as u64;
+        Some(std::time::Duration::from_micros(
+            micros(usage.ru_utime) + micros(usage.ru_stime),
+        ))
+    }
+    #[cfg(not(unix))]
+    None
+}
+
 pub fn median(samples: &mut [f64]) -> f64 {
     assert!(!samples.is_empty(), "median of an empty sample");
     samples.sort_by(f64::total_cmp);
@@ -69,7 +88,10 @@ pub fn min_max(samples: &[f64]) -> (f64, f64) {
 ///
 /// The range is what lets a comparison refuse to call an overlap a change, so
 /// a repeated measurement should always report through here.
-pub fn repeat<F: FnMut() -> f64>(name: impl Into<String>, reps: usize, mut f: F) -> Row {
+pub fn repeat<F>(name: impl Into<String>, reps: usize, mut f: F) -> Row
+where
+    F: RepeatCallback,
+{
     assert!(reps > 0, "a measurement needs at least one repetition");
     let mut samples: Vec<f64> = (0..reps).map(|_| f()).collect();
     let (lo, hi) = min_max(&samples);
@@ -77,7 +99,10 @@ pub fn repeat<F: FnMut() -> f64>(name: impl Into<String>, reps: usize, mut f: F)
 }
 
 /// Operations per second from a closure that performs `ops` operations.
-pub fn ops_per_s<F: FnMut()>(ops: u64, mut f: F) -> f64 {
+pub fn ops_per_s<F>(ops: u64, mut f: F) -> f64
+where
+    F: Workload,
+{
     let start = Instant::now();
     f();
     let secs = start.elapsed().as_secs_f64();
@@ -158,7 +183,10 @@ pub fn taken() -> Allocs {
 }
 
 /// Allocations attributable to one operation, averaged over `ops` of them.
-pub fn per_op<F: FnMut()>(ops: u64, mut f: F) -> f64 {
+pub fn per_op<F>(ops: u64, mut f: F) -> f64
+where
+    F: Workload,
+{
     assert!(
         ops > 0,
         "allocations per operation needs at least one operation"
@@ -166,4 +194,18 @@ pub fn per_op<F: FnMut()>(ops: u64, mut f: F) -> f64 {
     reset();
     f();
     taken().count as f64 / ops as f64
+}
+
+pub trait RepeatCallback: FnMut() -> f64 {}
+
+impl<CallbackImplementation> RepeatCallback for CallbackImplementation where
+    CallbackImplementation: FnMut() -> f64 + ?Sized
+{
+}
+
+pub trait Workload: FnMut() {}
+
+impl<CallbackImplementation> Workload for CallbackImplementation where
+    CallbackImplementation: FnMut() + ?Sized
+{
 }

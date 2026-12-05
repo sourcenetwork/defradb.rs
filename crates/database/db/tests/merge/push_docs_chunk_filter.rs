@@ -28,8 +28,9 @@ const ABSENT_PARENT: &str = "bae-00000000-0000-0000-0000-000000000000";
 const REQUEST_CAPACITY: usize = 32;
 /// Paragraphs of 64 characters or less, so each is a chunk of its own.
 const PARAGRAPHS: [&str; 3] = ["First paragraph.", "Second paragraph.", "Third paragraph."];
-/// Two articles, each checked once as itself and once for all its chunks.
-const FILTER_CHECKS_FOR_TWO_ARTICLES: usize = 4;
+/// Two articles, each checked once as itself and once for all its chunks; the
+/// matching one is checked again at the snapshot its heads are read from.
+const FILTER_CHECKS_FOR_TWO_ARTICLES: usize = 5;
 
 struct Node {
     db: Arc<DB<RegolithStore>>,
@@ -268,7 +269,7 @@ async fn retry_through(
         regolith::sync::BoundedReceiver<p2p::PushLogRequest>,
     ),
     replicated: &[String],
-) -> (Result<(), String>, Vec<p2p::PushLogRequest>) {
+) -> (db::Result<()>, Vec<p2p::PushLogRequest>) {
     let mut replicator = node.replicator.clone();
     if !replicated.is_empty() {
         replicator.collections = replicated.to_vec();
@@ -295,7 +296,7 @@ async fn retry_marker(
         regolith::sync::BoundedReceiver<p2p::PushLogRequest>,
     ),
     replicator: &p2p::ReplicatorInfo,
-) -> (Result<(), String>, Vec<p2p::PushLogRequest>) {
+) -> (db::Result<()>, Vec<p2p::PushLogRequest>) {
     let generation = node
         .db
         .peerstore()
@@ -545,7 +546,9 @@ fn a_chunk_is_not_sent_and_keeps_its_marker_when_its_parent_fails_to_send() {
 
         let error = result.unwrap_err();
         assert!(
-            error.starts_with(p2p::error::TRANSPORT_UNAVAILABLE_PREFIX),
+            error
+                .to_string()
+                .starts_with(p2p::error::TRANSPORT_UNAVAILABLE_PREFIX),
             "a dead peer stays recognisable: {error}"
         );
         let sent: Vec<String> = sent.into_iter().map(|request| request.doc_id).collect();

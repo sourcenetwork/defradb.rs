@@ -108,7 +108,7 @@ impl MergeValidator for Probe {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         if candidate.collection.name == "Grants" {
             let fields = view
                 .composite_fields(candidate.cid)
@@ -128,7 +128,8 @@ impl MergeValidator for Probe {
             for field in self.fields {
                 let mut found = view
                     .find_documents("Grants", field, &NormalValue::String(value.clone()))
-                    .await;
+                    .await
+                    .map_err(|error| error.to_string());
                 if let Ok(ids) = &mut found {
                     ids.sort();
                 }
@@ -360,7 +361,7 @@ impl MergeValidator for JoinedProbe {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         if candidate.collection.name == "Grants" {
             return Ok(MergeVerdict::Accept);
         }
@@ -373,7 +374,8 @@ impl MergeValidator for JoinedProbe {
             futures::future::join_all(probes.into_iter().map(|(field, value)| async move {
                 let mut found = view
                     .find_documents("Grants", field, &NormalValue::String(value.clone()))
-                    .await;
+                    .await
+                    .map_err(|error| error.to_string());
                 if let Ok(ids) = &mut found {
                     ids.sort();
                 }

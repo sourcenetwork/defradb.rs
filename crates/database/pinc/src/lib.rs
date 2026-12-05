@@ -33,6 +33,7 @@ mod direct_push;
 mod directory;
 mod disconnect_gate;
 mod endpoint;
+mod error;
 mod exchange;
 mod fetch_stats;
 mod hub;
@@ -60,6 +61,7 @@ pub use addr::{
 pub use admission::AdmissionAuthority;
 pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use endpoint::spawn_endpoint;
+pub use error::{Error, Result};
 pub use hub::{spawn_hub, HubConfig};
 pub use inbound_budget::peer_share_bytes;
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};

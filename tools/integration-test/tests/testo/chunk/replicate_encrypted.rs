@@ -11,9 +11,9 @@ use super::support::{
     body, eventually, on, texts, update_article_on, without_default_node, CHUNKS, SCHEMA,
 };
 
-const PARAGRAPHS: usize = 3;
+pub(super) const PARAGRAPHS: usize = 3;
 
-fn two_kms_nodes() -> Vec<Actions> {
+pub(super) fn two_kms_nodes(sdl: Text) -> Vec<Actions> {
     let mut actions = Vec::new();
     for node in ["db0", "db1"] {
         actions.push(
@@ -29,7 +29,7 @@ fn two_kms_nodes() -> Vec<Actions> {
     for node in ["db0", "db1"] {
         actions.push(
             AddCollection {
-                sdl: SCHEMA.into(),
+                sdl: sdl.clone(),
                 common: on(Some(node)),
                 ..Default::default()
             }
@@ -47,7 +47,7 @@ fn two_kms_nodes() -> Vec<Actions> {
     actions
 }
 
-fn add_encrypted_article(text: &str) -> Actions {
+pub(super) fn add_encrypted_article(text: &str) -> Actions {
     let mut common = on(Some("db0"));
     common.capture = captures([("article", "/docID")]);
     AddDoc {
@@ -61,7 +61,7 @@ fn add_encrypted_article(text: &str) -> Actions {
 }
 
 /// Takes one document short ID on `db1` that `db0` does not take.
-fn pad_short_ids() -> Vec<Actions> {
+pub(super) fn pad_short_ids() -> Vec<Actions> {
     vec![
         AddCollection {
             sdl: "type Pad { n: Int }".into(),
@@ -104,7 +104,7 @@ fn chunk_ids_differ() -> Actions {
 }
 
 /// `db1` stores `db0`'s copy of the first chunk next to its own.
-fn holds_db0_copy() -> Actions {
+pub(super) fn holds_db0_copy() -> Actions {
     eventually(
         Request {
             request: Text::concat([
@@ -120,7 +120,7 @@ fn holds_db0_copy() -> Actions {
     )
 }
 
-fn disconnect() -> Actions {
+pub(super) fn disconnect() -> Actions {
     DisconnectPeers {
         targets: vec!["db1".into()],
         common: on(Some("db0")),
@@ -130,7 +130,7 @@ fn disconnect() -> Actions {
 }
 
 /// Names the chunk documents `node` shows `<prefix>0` to `<prefix><n-1>`.
-fn read_chunk_ids(prefix: &str, node: &str) -> Actions {
+pub(super) fn read_chunk_ids(prefix: &str, node: &str) -> Actions {
     let common = Common {
         capture: (0..PARAGRAPHS)
             .map(|i| (format!("{prefix}{i}"), format!("/data/{CHUNKS}/{i}/_docID")))
@@ -167,7 +167,7 @@ fn both_chunk_ids() -> Text {
 
 /// The six stored documents contain three visible chunks: each pair of copies
 /// has one shown member, and a direct lookup of the other member returns none.
-fn hidden_copies_are_not_addressable() -> Actions {
+pub(super) fn hidden_copies_are_not_addressable() -> Actions {
     Request {
         request: both_chunk_ids(),
         expected_data: json!({ CHUNKS: integration_test::m::length(PARAGRAPHS as u64) }),
@@ -199,7 +199,7 @@ fn chunks_are(text: &str, node: &str) -> Actions {
 #[mantra_macros::req_test("defra.chunk.replicate.encrypted")]
 fn encrypting_peers_that_write_the_same_text_show_each_chunk_once() {
     let shared = body(PARAGRAPHS, "shared");
-    let mut actions = two_kms_nodes();
+    let mut actions = two_kms_nodes(SCHEMA.into());
     // Each node encrypts its chunks with a key of its own, so the two copies
     // of one chunk get different documents. Test keys are derived from the
     // node's own short IDs, so db1 draws one first to make its keys differ.

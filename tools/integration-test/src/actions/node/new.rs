@@ -1,4 +1,4 @@
-use crate::actions::shared::{IndexGate, KeyType, NodeClient, RefuseWrites};
+use crate::actions::shared::{IndexGate, KeyType, NodeClient, RefuseReplication, RefuseWrites};
 use crate::client_type::ClientType;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +31,16 @@ pub struct AdmissionSpec {
     pub max_doc_sync_request_doc_ids: Option<usize>,
 }
 
+/// How a Rust node paces the initial replay it sends a newly added
+/// replicator: a per-peer bucket of `burst` documents refilled at `rate` per
+/// second. Live pushes and what the node receives keep their own limits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayPacing {
+    pub burst: u32,
+    pub rate: f64,
+}
+
 /// Starts a node. Without options it is a plain in-process node; every option below is one of the corpus's ways to start one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,10 +65,28 @@ pub struct NewNode {
     pub tick_millis: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_millis: Option<u64>,
+    /// Whether the direct Rust client acts as a trusted host for transaction IDs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embedder_transactions: bool,
     /// A Rust node that re-runs a transaction that lost a race at most this
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
+    /// The sweep interval of a Rust node hosted by the test harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_index_sweep_ms: Option<u64>,
+    /// A Rust node whose vector indexes may keep this many bytes in memory
+    /// between searches, in place of the default budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_memory_budget: Option<u64>,
+    /// A Rust node whose general join (`_join`) indexes at most this many
+    /// target documents before refusing the query, in place of the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_max_join_rows: Option<usize>,
+    /// A Rust node whose query timeout, the bound on preparing a request and
+    /// on each attempt at running it, is this many seconds; 0 means no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_timeout_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -91,10 +119,20 @@ pub struct NewNode {
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<AdmissionSpec>,
+    /// A Rust node that paces its initial replays as given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_pacing: Option<ReplayPacing>,
     /// A Rust node whose app read validator refuses every read of this
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// Install an in-process validator that accepts (`true`) or refuses (`false`)
+    /// truncate requests. `None` leaves truncate without a validator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_truncate: Option<bool>,
+    /// Expected truncate filter conditions, in callback order; `null` means no filter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_truncate_filters: Vec<Value>,
     /// A Rust node that takes its node identity from the process's signing
     /// registry, where the test registers it first as an FFI host does,
     /// rather than loading it from a key it is given.
@@ -139,6 +177,11 @@ pub struct NewNode {
     /// it is not networked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_validator: Option<RefuseWrites>,
+    /// A Rust node whose embedder's replication filter refuses the
+    /// replicated documents this describes. Boxed to keep `Actions` within
+    /// clippy's `large_enum_variant` bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replication_filter: Option<Box<RefuseReplication>>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,7 +203,7 @@ impl Op for NewNode {
         self.expected_error.as_deref()
     }
 
-    fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
+    fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         if self.is_document_acp_test {
             return self.start_shared_vera(state);
@@ -172,7 +215,10 @@ impl Op for NewNode {
         probe.network = false;
         probe.database_dir = None;
         probe.admission = None;
+        probe.replay_pacing = None;
         probe.refuse_reads = None;
+        probe.accept_truncate = None;
+        probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
         probe.without_node_identity = false;
         probe.go_config = None;
@@ -192,12 +238,18 @@ impl Op for NewNode {
         // harness sets up for them.
         probe.kms = false;
         (probe.ttl_millis, probe.tick_millis, probe.buckets) = (None, None, None);
+        probe.embedder_transactions = false;
         probe.index_gate = None;
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
+        probe.deferred_index_sweep_ms = None;
+        probe.vector_memory_budget = None;
+        probe.query_timeout_secs = None;
+        probe.query_max_join_rows = None;
         probe.own_process = false;
         probe.write_validator = None;
+        probe.replication_filter = None;
         if probe != Self::default() {
             let options = serde_json::to_string(&probe).unwrap_or_default();
             return Err(Failure::unsupported(format!("{} {options}", Self::name())));
@@ -234,7 +286,28 @@ impl Op for NewNode {
         }
         self.check_own_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
+        let client = state.client_type();
+        if self.accept_truncate.is_some() && client != ClientType::InProcess {
+            return Err(Failure::unsupported(format!(
+                "{} argument acceptTruncate under {client:?}",
+                Self::name()
+            )));
+        }
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
+        if self.deferred_index_sweep_ms.is_some()
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "deferredIndexSweepMs requires a Rust node hosted by the test harness",
+            ));
+        }
+        let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
+        if self.query_timeout_secs.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument queryTimeoutSecs under GoHttp",
+                Self::name()
+            )));
+        }
         let registered_identity = self.registered_identity(state.client_type())?;
         let fault = self.commit_fault(state.client_type())?;
         let dir = match (self.database_dir.is_some() || self.go_datastore, &fault) {
@@ -260,36 +333,45 @@ impl Op for NewNode {
             };
             state.check_p2p_peers(self.common.node(), &rust)?;
         }
-        let (network, pinc_bind, pinc_public_addrs, bootstrap_peers) = match cli_config {
+        let start = match cli_config {
             true => {
                 let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
-                cli_config_network(self.go_config.as_deref(), &args)?
+                cli_config_start(self.go_config.as_deref(), &args)?
             }
-            false => (
-                self.network,
-                self.default_pinc_bind
+            false => CliStart {
+                network: self.network,
+                pinc_bind: self
+                    .default_pinc_bind
                     .then(|| defra_node::PincConfig::default().bind),
-                Vec::new(),
-                Vec::new(),
-            ),
+                pinc_public_addrs: Vec::new(),
+                bootstrap_peers: Vec::new(),
+                development: None,
+                node_acp_owner: None,
+            },
         };
         let spec = NodeSpec {
-            network,
+            network: start.network,
             dir,
-            pinc_bind,
-            pinc_public_addrs,
+            pinc_bind: start.pinc_bind,
+            pinc_public_addrs: start.pinc_public_addrs,
             go_config: cli_config,
-            bootstrap_peers,
+            bootstrap_peers: start.bootstrap_peers,
+            development: start.development,
+            node_acp_owner: start.node_acp_owner,
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
+            replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
+            accept_truncate: self.accept_truncate,
+            expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
             default_identity: self.default_identity_seed,
             registered_identity,
             go_index: Some(go_index),
             signing,
             txn_ttl,
+            embedder_transactions: self.embedder_transactions,
             se_key: self.searchable_encryption_key()?,
             index_gate,
             backfill_batch_docs: (self.index_gate == Some(IndexGate::Watermark))
@@ -300,11 +382,18 @@ impl Op for NewNode {
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
+            deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
+            vector_memory_budget,
+            query_timeout: self.query_timeout_secs.map(Duration::from_secs),
+            max_join_rows: self.query_max_join_rows,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
                 Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+            }),
+            replication_filter: self.replication_filter.clone().map(|filter| {
+                Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>
             }),
             ..Default::default()
         };
@@ -323,23 +412,32 @@ const GO_BADGER_MANIFEST: [u8; 32] = [
     0x00, 0x00, 0x00, 0x08, 0xb1, 0xdb, 0xb0, 0x99, 0x0a, 0x06, 0x08, 0x01, 0x20, 0x01, 0x30, 0x01,
 ];
 
-/// Whether a node runs P2P, its pinc bind, the public addresses it lists and
-/// the peers it dials at start.
-type CliNetwork = (
-    bool,
-    Option<std::net::SocketAddr>,
-    Vec<std::net::SocketAddr>,
-    Vec<String>,
-);
+/// What `defradb start` would run a node with, as far as the harness's node
+/// takes it from the CLI's config.
+struct CliStart {
+    /// Whether the node runs P2P.
+    network: bool,
+    /// Where its pinc endpoint binds.
+    pinc_bind: Option<std::net::SocketAddr>,
+    /// The addresses it lists first.
+    pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// The peers it dials at start.
+    bootstrap_peers: Vec<String>,
+    /// `--development`; `None` keeps the harness's default.
+    development: Option<bool>,
+    /// `--node-acp-owner`: node ACP on at start, owned by this DID.
+    node_acp_owner: Option<String>,
+}
 
 /// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
 /// (when given) through the CLI's loader, as `defradb --rootdir <dir> start
 /// <flags>` does, and answers whether the node runs P2P, where `defradb
 /// start` binds its pinc endpoint for it, the public addresses it lists
-/// first and the peers (`net.peers`, `--peers`) it dials once started. Go's
-/// listen addresses are libp2p's, which a pinc node has no use for, so the
-/// bind is the CLI's own: loopback unless `net.pinc_bind_addr` names another.
-fn cli_config_network(body: Option<&str>, start_args: &[&str]) -> Result<CliNetwork, Failure> {
+/// first, the peers (`net.peers`, `--peers`) it dials once started, whether
+/// it runs in development mode and who owns its node ACP. Go's listen
+/// addresses are libp2p's, which a pinc node has no use for, so the bind is
+/// the CLI's own: loopback unless `net.pinc_bind_addr` names another.
+fn cli_config_start(body: Option<&str>, start_args: &[&str]) -> Result<CliStart, Failure> {
     use clap::Parser;
     let root = tempfile::tempdir()
         .map_err(|e| Failure::operation(format!("could not make the node's rootdir: {e}")))?;
@@ -366,12 +464,14 @@ fn cli_config_network(body: Option<&str>, start_args: &[&str]) -> Result<CliNetw
             .and_then(|()| config.validate())
             .map_err(|e| Failure::operation(format!("invalid start flags: {e}")))?;
     }
-    Ok((
-        !config.net.p2p_disabled,
-        Some(config.net.pinc_bind()),
-        config.net.pinc_public_addrs.clone(),
-        config.net.peers.clone(),
-    ))
+    Ok(CliStart {
+        network: !config.net.p2p_disabled,
+        pinc_bind: Some(config.net.pinc_bind()),
+        pinc_public_addrs: config.net.pinc_public_addrs.clone(),
+        bootstrap_peers: config.net.peers.clone(),
+        development: Some(config.development),
+        node_acp_owner: config.acp.node_owner.clone(),
+    })
 }
 
 impl NewNode {
@@ -404,8 +504,7 @@ impl NewNode {
                 Self::name()
             )));
         }
-        let vera = crate::shared_vera::SharedVera::start(&crate::client_type::network_edge())
-            .map_err(Failure::operation)?;
+        let vera = crate::shared_vera::SharedVera::start(&crate::client_type::network_edge())?;
         state.vera = Some(Arc::new(vera));
         Ok(json!({}))
     }
@@ -442,7 +541,7 @@ impl NewNode {
 
     /// A key of the node's own when the scenario turns searchable encryption
     /// on, as Go's harness generates one per node.
-    fn searchable_encryption_key(&self) -> Result<Option<[u8; 32]>, Failure> {
+    fn searchable_encryption_key(&self) -> crate::Result<Option<[u8; 32]>> {
         if !self.enable_searchable_encryption {
             return Ok(None);
         }
@@ -458,7 +557,7 @@ impl NewNode {
     fn index_gate(
         &self,
         client: ClientType,
-    ) -> Result<Option<Arc<crate::index_gate::TestIndexGate>>, Failure> {
+    ) -> crate::Result<Option<Arc<crate::index_gate::TestIndexGate>>> {
         let Some(kind) = self.index_gate else {
             return Ok(None);
         };
@@ -587,11 +686,23 @@ impl NewNode {
         Ok(self.max_txn_retries)
     }
 
+    /// The bytes the node's vector indexes may keep in memory between
+    /// searches. Go has no such setting, so a Go node cannot take it.
+    fn vector_memory_budget(&self, client: ClientType) -> Result<Option<u64>, Failure> {
+        if self.vector_memory_budget.is_some() && client == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument vectorMemoryBudget under {client:?}",
+                Self::name()
+            )));
+        }
+        Ok(self.vector_memory_budget)
+    }
+
     /// How long an idle explicit transaction lives and how often the node
     /// sweeps for idle ones, Go's `TxnTTL` and `TxnTTLTick`. Rust sweeps on
     /// its tick, so Go's bucket count has nothing to set. Every Rust node
     /// sweeps, with or without an HTTP server.
-    fn txn_ttl(&self, client: ClientType) -> Result<Option<(Duration, Duration)>, Failure> {
+    fn txn_ttl(&self, client: ClientType) -> crate::Result<Option<(Duration, Duration)>> {
         let Some(ttl) = self.ttl_millis else {
             return Ok(None);
         };
@@ -610,7 +721,7 @@ impl NewNode {
 
     /// A scenario pinned to one client runs only under that client, as Go's
     /// harness skips it under the others.
-    fn check_client(&self, running: ClientType) -> Result<(), Failure> {
+    fn check_client(&self, running: ClientType) -> crate::Result<()> {
         let fits = match self.client_type {
             None => true,
             Some(NodeClient::Http) => matches!(running, ClientType::RustHttp | ClientType::GoHttp),
@@ -654,7 +765,7 @@ mod tests {
             ..Default::default()
         };
         let failure = NewNode::check_own_process_node(ClientType::GoHttp, &rust).unwrap_err();
-        assert_eq!(failure.kind, FailureKind::Unsupported);
+        assert_eq!(failure.failure_kind(), FailureKind::Unsupported);
         let go = NodeSpec {
             own_process: true,
             ..Default::default()

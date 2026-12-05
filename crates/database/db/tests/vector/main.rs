@@ -3,6 +3,7 @@
 mod diskann_back_edges;
 mod diskann_clusters;
 mod diskann_engine;
+mod diskann_memory_budget;
 mod diskann_pending_cache;
 mod diskann_resident;
 mod diskann_resident_back_edges;
@@ -18,6 +19,7 @@ mod ivfpq_engine;
 mod ivfpq_recall_baseline;
 mod ivfpq_recall_gate;
 mod kmeans_real_corpus;
+mod pending_entry;
 mod quantize_kmeans;
 mod quantize_pq;
 mod quantize_sample;

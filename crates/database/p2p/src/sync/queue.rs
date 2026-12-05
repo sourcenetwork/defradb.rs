@@ -36,6 +36,28 @@ struct ProcessQueueInner {
     owners: HopscotchMap<Cid, Arc<Event>, RandomState>,
 }
 
+/// The caller owns the CID or can await its current owner.
+#[derive(Debug)]
+pub enum ProcessClaim {
+    Owned(ProcessGuard),
+    Busy(ProcessWait),
+}
+
+impl ProcessClaim {
+    /// The guard when this caller owns the CID.
+    pub fn into_guard(self) -> Option<ProcessGuard> {
+        match self {
+            Self::Owned(guard) => Some(guard),
+            Self::Busy(_) => None,
+        }
+    }
+
+    /// Whether this caller owns the CID.
+    pub fn is_owned(&self) -> bool {
+        matches!(self, Self::Owned(_))
+    }
+}
+
 /// A wait for the current owner of a CID to let it go.
 #[derive(Debug)]
 pub struct ProcessWait {
@@ -122,8 +144,8 @@ impl ProcessQueue {
     /// Claim a CID, or learn who owns it.
     ///
     /// Returns:
-    /// - `Ok(ProcessGuard)` if this caller owns the CID now
-    /// - `Err(ProcessWait)` if another caller does; await
+    /// - `ProcessClaim::Owned(ProcessGuard)` if this caller owns the CID now
+    /// - `ProcessClaim::Busy(ProcessWait)` if another caller does; await
     ///   `ProcessWait::released` to know when it lets go
     ///
     /// # Example
@@ -132,30 +154,30 @@ impl ProcessQueue {
     /// let queue = ProcessQueue::new();
     ///
     /// match queue.try_acquire(&cid) {
-    ///     Ok(guard) => {
+    ///     ProcessClaim::Owned(guard) => {
     ///         fetch(&cid).await;
     ///         // Dropping the guard lets the CID go and wakes its waiters.
     ///     }
-    ///     Err(wait) => wait.released().await,
+    ///     ProcessClaim::Busy(wait) => wait.released().await,
     /// }
     /// ```
-    pub fn try_acquire(&self, cid: &Cid) -> Result<ProcessGuard, ProcessWait> {
+    pub fn try_acquire(&self, cid: &Cid) -> ProcessClaim {
         match self
             .inner
             .owners
             .insert_if_absent(*cid, Arc::new(Event::new()))
         {
-            None => Ok(ProcessGuard {
+            None => ProcessClaim::Owned(ProcessGuard {
                 cid: *cid,
                 queue: self.clone(),
             }),
-            Some(event) => Err(ProcessWait { event }),
+            Some(event) => ProcessClaim::Busy(ProcessWait { event }),
         }
     }
 
     /// Claim a CID, or return `None` at once when another caller owns it.
     pub fn try_acquire_nowait(&self, cid: &Cid) -> Option<ProcessGuard> {
-        self.try_acquire(cid).ok()
+        self.try_acquire(cid).into_guard()
     }
 
     /// Try to acquire exclusive processing rights for every CID without
@@ -239,6 +261,14 @@ impl Drop for ProcessGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn busy(claim: ProcessClaim) -> ProcessWait {
+        let ProcessClaim::Busy(wait) = claim else {
+            panic!("expected the existing owner to hold the CID");
+        };
+        wait
+    }
+
     use std::future::Future;
     use std::pin::pin;
     use std::str::FromStr;
@@ -257,7 +287,7 @@ mod tests {
     fn test_first_caller_acquires() {
         let queue = ProcessQueue::new();
         assert!(
-            queue.try_acquire(&test_cid()).is_ok(),
+            queue.try_acquire(&test_cid()).is_owned(),
             "First caller should acquire"
         );
     }
@@ -266,9 +296,9 @@ mod tests {
     fn test_second_caller_waits() {
         let queue = ProcessQueue::new();
         let cid = test_cid();
-        let _guard = queue.try_acquire(&cid).unwrap();
+        let _guard = queue.try_acquire(&cid).into_guard().unwrap();
         assert!(
-            queue.try_acquire(&cid).is_err(),
+            !queue.try_acquire(&cid).is_owned(),
             "Second caller should wait"
         );
     }
@@ -286,9 +316,9 @@ mod tests {
     #[test]
     fn test_different_cids_independent() {
         let queue = ProcessQueue::new();
-        let _guard1 = queue.try_acquire(&test_cid()).unwrap();
+        let _guard1 = queue.try_acquire(&test_cid()).into_guard().unwrap();
         assert!(
-            queue.try_acquire(&test_cid2()).is_ok(),
+            queue.try_acquire(&test_cid2()).is_owned(),
             "Different CIDs should be independent"
         );
     }
@@ -327,9 +357,9 @@ mod tests {
     fn a_wait_completes_when_its_owner_lets_go_without_a_runtime() {
         let queue = ProcessQueue::new();
         let cid = test_cid();
-        let guard = queue.try_acquire(&cid).unwrap();
-        let first = queue.try_acquire(&cid).unwrap_err();
-        let second = queue.try_acquire(&cid).unwrap_err();
+        let guard = queue.try_acquire(&cid).into_guard().unwrap();
+        let first = busy(queue.try_acquire(&cid));
+        let second = busy(queue.try_acquire(&cid));
 
         let mut cx = Context::from_waker(Waker::noop());
         let mut waiting = pin!(first.released());
@@ -342,7 +372,7 @@ mod tests {
             Poll::Ready(()),
             "a wait taken before the release and polled after it completes at once"
         );
-        assert!(queue.try_acquire(&cid).is_ok());
+        assert!(queue.try_acquire(&cid).is_owned());
     }
 
     #[nuclei::test]
@@ -350,8 +380,8 @@ mod tests {
         let queue = ProcessQueue::new();
         let cid = test_cid();
 
-        let guard = queue.try_acquire(&cid).unwrap();
-        let wait = queue.try_acquire(&cid).unwrap_err();
+        let guard = queue.try_acquire(&cid).into_guard().unwrap();
+        let wait = busy(queue.try_acquire(&cid));
         let waiter = crate::rt::spawn(async move {
             wait.released().await;
             true
@@ -372,10 +402,10 @@ mod tests {
         let queue = ProcessQueue::new();
         let cid = test_cid();
 
-        let guard = queue.try_acquire(&cid).unwrap();
+        let guard = queue.try_acquire(&cid).into_guard().unwrap();
         let handles: Vec<_> = (0..5)
             .map(|_| {
-                let wait = queue.try_acquire(&cid).unwrap_err();
+                let wait = busy(queue.try_acquire(&cid));
                 crate::rt::spawn(wait.released())
             })
             .collect();
@@ -392,9 +422,9 @@ mod tests {
     fn test_reacquire_after_release() {
         let queue = ProcessQueue::new();
         let cid = test_cid();
-        drop(queue.try_acquire(&cid).unwrap());
+        drop(queue.try_acquire(&cid).into_guard().unwrap());
         assert!(
-            queue.try_acquire(&cid).is_ok(),
+            queue.try_acquire(&cid).is_owned(),
             "Should be able to reacquire after release"
         );
     }
@@ -404,19 +434,19 @@ mod tests {
         let queue = ProcessQueue::new();
         let cid = test_cid();
 
-        let guard = queue.try_acquire(&cid).unwrap();
-        drop(queue.try_acquire(&cid).unwrap_err());
+        let guard = queue.try_acquire(&cid).into_guard().unwrap();
+        drop(busy(queue.try_acquire(&cid)));
         let mut cx = Context::from_waker(Waker::noop());
         {
             // A wait polled once and then cancelled.
-            let mut cancelled = pin!(queue.try_acquire(&cid).unwrap_err().released());
+            let mut cancelled = pin!(busy(queue.try_acquire(&cid)).released());
             assert!(cancelled.as_mut().poll(&mut cx).is_pending());
         }
 
         drop(guard);
 
         assert!(
-            queue.try_acquire(&cid).is_ok(),
+            queue.try_acquire(&cid).is_owned(),
             "Queue should be clean after handling cancelled waiters"
         );
     }
@@ -429,7 +459,7 @@ mod tests {
         let mut released = pin!(queue.released());
         assert!(released.as_mut().poll(&mut cx).is_pending());
 
-        drop(queue.try_acquire(&cid).unwrap());
+        drop(queue.try_acquire(&cid).into_guard().unwrap());
 
         assert!(released.as_mut().poll(&mut cx).is_ready());
     }
@@ -438,8 +468,8 @@ mod tests {
     fn force_release_sets_the_owner_event() {
         let queue = ProcessQueue::new();
         let cid = test_cid();
-        let _stuck = queue.try_acquire(&cid).unwrap();
-        let wait = queue.try_acquire(&cid).unwrap_err();
+        let _stuck = queue.try_acquire(&cid).into_guard().unwrap();
+        let wait = busy(queue.try_acquire(&cid));
 
         assert!(queue.force_release(&cid));
         assert!(!queue.force_release(&cid));

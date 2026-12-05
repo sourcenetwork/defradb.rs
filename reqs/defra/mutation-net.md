@@ -261,6 +261,13 @@ Over pinc, after node A runs `DisconnectPeers` for node B, A's `ConnectPeers` to
 
 Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other way (the peer restarts, stops or times out), peer exchange dials the peer again as soon as a list names it. A restart forgets every disconnect the restarted node ran.
 
+# `defra.net.peers.pinc_address`: Peer addresses are pinc addresses, not multiaddrs
+
+- **Parents:** ["go.net.peers"]
+- **Scenarios:** ["net::info::pinc_address::peer_info_and_active_peers_list_pinc_addresses"]
+
+A node's peer info lists its addresses as pinc writes them, `<peer id>@<ip>:<port>`, one per address it can be reached at, where the peer ID is the 64 lowercase hex digits of the node's 32-byte Ed25519 public key and `<ip>:<port>` is one socket address (an IPv6 address in brackets, `[::1]:9171`). Its active peers list each connected peer the same way, at the address it was dialed at or the one it connected from (the bare peer ID when neither is known). None of them is a libp2p multiaddr (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`), which a Go node lists. A Go node speaks libp2p and a Rust node speaks pinc, so the two cannot connect and documents do not replicate between them.
+
 # `defra.replicator_filter`: A replicator that pushes only matching documents
 
 - **Parents:** ["defra"]
@@ -270,9 +277,9 @@ Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other 
 # `defra.replicator_filter.push`: Only matching documents are pushed
 
 - **Parents:** ["defra.replicator_filter"]
-- **Scenarios:** ["net::simple::replicator::with_filter::an_in_filter_pushes_only_the_listed_values", "net::simple::replicator::with_filter::a_filter_on_two_fields_pushes_documents_matching_both", "net::simple::replicator::with_filter::an_and_of_filters_pushes_documents_matching_every_one"]
+- **Scenarios:** ["net::simple::replicator::with_filter::an_in_filter_pushes_only_the_listed_values", "net::simple::replicator::with_filter::a_filter_on_two_fields_pushes_documents_matching_both", "net::simple::replicator::with_filter::an_and_of_filters_pushes_documents_matching_every_one", "net::simple::replicator::with_filter::a_relay_filters_a_document_it_received_from_a_peer"]
 
-With `{agent_did: {_in: ["did:a", "did:b"]}}`, documents for `did:a` and `did:b` reach the target and one for `did:c`, written before them, does not. With `{agent_did: {_eq: "did:a"}, kind: {_eq: "x"}}`, only the document matching both fields reaches it; `(did:a, y)` and `(did:b, x)` do not. `{_and: [{agent_did: {_eq: "did:a"}}, {kind: {_eq: "x"}}]}` composes filters the same way.
+With `{agent_did: {_in: ["did:a", "did:b"]}}`, documents for `did:a` and `did:b` reach the target and one for `did:c`, written before them, does not. With `{agent_did: {_eq: "did:a"}, kind: {_eq: "x"}}`, only the document matching both fields reaches it; `(did:a, y)` and `(did:b, x)` do not. `{_and: [{agent_did: {_eq: "did:a"}}, {kind: {_eq: "x"}}]}` composes filters the same way. A relay with a filtered replicator applies that filter to a document it received from an unfiltered replicator just as it does to its own write: in a `db0 -> db1 -> db2` chain where `db1 -> db2` matches `agent_did: did:a`, the matching documents written on `db0` and `db1` both reach `db2`, while a non-matching document written on `db0` stops at `db1`. When `db0` later deletes its matching document, the delete reaches `db2` and removes it there too.
 
 # `defra.replicator_filter.validation`: A filter the schema cannot satisfy is refused
 
@@ -356,7 +363,7 @@ A node that holds none of a document with 31 updates, told of its next head, fet
 - **Parents:** ["go.net.sync.documents"]
 - **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged"]
 
-`SyncDocuments` on an iroh node, asking one peer for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
+`SyncDocuments` on a node, asking one peer over pinc for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
 
 The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
 
@@ -365,7 +372,7 @@ The wait is per document, not per head, and in that it differs from Go. Go's `Sy
 - **Parents:** ["defra.net.sync.documents_complete"]
 - **Scenarios:** ["net::sync::documents_complete::a_document_already_held_does_not_hold_up_the_sync"]
 
-A sync on an iroh node that asks for six documents, one of which it already holds and has merged at the head the peer advertises, returns as soon as the other five merge, well before the sync's 3 second idle timeout: a peer's answer whose every head of a document is already merged on the node and belongs to that document counts as that document merged. A head paired with another document's ID does not count, so a peer cannot complete one document with another's head. Go answers the held case at once too, since its merge of a head it holds returns right away.
+A sync that asks one peer over pinc for six documents, one of which the node already holds and has merged at the head the peer advertises, returns as soon as the other five merge, well before the sync's 3 second idle timeout: a peer's answer whose every head of a document is already merged on the node and belongs to that document counts as that document merged. A head paired with another document's ID does not count, so a peer cannot complete one document with another's head. Go answers the held case at once too, since its merge of a head it holds returns right away.
 
 # `defra.net.replicator.list_shape`: Replicator list response shape
 
@@ -374,6 +381,13 @@ A sync on an iroh node that asks for six documents, one of which it already hold
 
 Listing replicators returns each entry as `{ID, Addresses, CollectionIDs, Status, LastStatusChange}`, with `Addresses` as an array and `Status` as Go's numeric status.
 Adding a new replicator records the current time as `LastStatusChange`; updating its collections retains its existing status and timestamp.
+
+# `defra.net.push.replay_overlap_ack`: A write overlapping initial replay is acknowledged promptly
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["db::merge::push_docs_replay::a_live_write_overlapping_initial_replay_is_not_deferred_after_ack", "net::replay_overlap::a_live_write_to_an_unreplayed_document_is_delivered_before_retry"]
+
+When a replicator is added for a collection that already has documents and a new write to one of those documents overlaps the initial history replay, the write is delivered through either the replay or its live push before the default retry interval. Once the live push has acknowledged the current heads, the replay finishing with the older heads leaves no retry marker behind and keeps the replicator active. If the current heads were not delivered, the replay still leaves a durable retry marker under the configured schedule.
 
 # `defra.net.sync.fetch_slots`: A node's P2P status reports what holds its fetch slots
 
@@ -414,3 +428,31 @@ A node holding none of a document with 11 updates, told of its next head, fetche
 - **Scenarios:** ["net::simple::replicator::with_offline_push::a_push_to_a_stopped_peer_is_parked_until_it_restarts"]
 
 A replicator pushes a document to a stopped target without treating the offline target as a failed job: before the target starts again, the source's `push_backlog.failed_total` is no more than zero and `push_backlog.parked_total` is at least one. When the target restarts with its data, it receives the document.
+
+# `defra.net.upsert_counter_merge`: A peer receives the sums of upserted counters
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::upsert::counter_replication::a_peer_converges_on_an_upserted_counter_sum"]
+
+The first upsert of a score creates one document using the add input, setting its positive counter and positive-negative counter to five. A second upsert matching the same score adds ten to the positive counter and subtracts three from the positive-negative counter. The writing node and its replica both read the same document with totals fifteen and two.
+
+# `defra.net.branchable_aliased_create`: A collection subscriber receives every aliased create
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::branchable_batch::a_subscriber_receives_every_aliased_create"]
+
+With a peer subscribed to a branchable collection, a GraphQL mutation with three aliased creates returns the three named results. The writer and subscriber both read all three documents once, with the same document IDs.
+
+# `defra.net.branchable_aliased_create_atomic`: An aliased create that fails publishes none of the request's creates
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::branchable_batch::a_failed_alias_publishes_none_of_the_creates"]
+
+With a peer subscribed to a branchable collection, a GraphQL mutation whose second aliased create repeats the first document fails with `a document with the given ID already exists`. The writer keeps neither create, and after a later create of another document both the writer and the subscriber read only that later document.
+
+# `defra.net.replicator.symmetric_restart`: A restarted target keeps accepting a symmetric peer's updates
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::simple::replicator::with_symmetric_restart::a_restarted_replicator_target_keeps_accepting_its_peers_updates"]
+
+Two nodes that each list the other as a replicator for a collection continue to converge after one of them, as the other's target, restarts. The restart does not add the replicated collection to the target's P2P collection subscriptions. A document pushed before the restart is present on both. After the restarted target returns and reconnects, an update made on the node that did not restart reaches the restarted node.

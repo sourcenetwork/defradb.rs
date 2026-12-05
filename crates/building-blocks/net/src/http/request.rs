@@ -42,14 +42,14 @@ pub struct RequestBuilder {
 }
 
 impl RequestBuilder {
-    pub(crate) fn new(client: Client, parts: Result<Parts, Error>) -> Self {
+    pub(crate) fn new(client: Client, parts: crate::Result<Parts>) -> Self {
         Self {
             client,
             parts: parts.map_err(|error| error.to_string()),
         }
     }
 
-    fn map(mut self, change: impl FnOnce(&mut Parts) -> Result<(), String>) -> Self {
+    fn map(mut self, change: impl MapCallback) -> Self {
         if let Ok(parts) = &mut self.parts {
             if let Err(error) = change(parts) {
                 self.parts = Err(error);
@@ -151,8 +151,15 @@ impl RequestBuilder {
         Some(self.clone())
     }
 
-    pub async fn send(self) -> Result<Response, Error> {
+    pub async fn send(self) -> crate::Result<Response> {
         let parts = self.parts.map_err(Error::Builder)?;
-        self.client.execute(parts).await
+        Ok(self.client.execute(parts).await?)
     }
+}
+
+trait MapCallback: FnOnce(&mut Parts) -> Result<(), String> {}
+
+impl<CallbackImplementation> MapCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&mut Parts) -> Result<(), String> + ?Sized
+{
 }

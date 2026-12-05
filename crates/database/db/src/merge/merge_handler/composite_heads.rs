@@ -2,7 +2,11 @@ use super::composite::{CompositeMergeContext, CompositeMergeState};
 use super::*;
 use storage::keys::headstore::HeadstoreDocKey;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Publish the composite and each field block it merged into the
     /// document's head set, in one operand.
     pub(crate) async fn update_heads(
@@ -28,7 +32,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             context.block.heads.as_deref().unwrap_or_default(),
         )
         .await
-        .map_err(storage_error)?;
+        .map_err(MergeError::from_storage_boundary)?;
 
         if let Some(links) = &context.block.links {
             for link in links {
@@ -59,7 +63,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                         .unwrap_or_default(),
                 )
                 .await
-                .map_err(storage_error)?;
+                .map_err(MergeError::from_storage_boundary)?;
                 if published {
                     for other in others {
                         write.add(
@@ -72,7 +76,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         }
         crate::block::heads::document::commit(headstore, context.doc_short_id, &write)
             .await
-            .map_err(storage_error)?;
+            .map_err(MergeError::from_storage_boundary)?;
         state.reads.wrote_heads(context.doc_short_id, &write);
         Ok(())
     }

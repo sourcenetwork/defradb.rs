@@ -72,7 +72,7 @@ pub extern "C" fn defra_node_set_identity(node_ptr: usize, identity_ptr: usize) 
         });
         match updated {
             Some(Ok(())) => DefraResult::ok(),
-            Some(Err(error)) => DefraResult::error(error),
+            Some(Err(error)) => error.into(),
             None => DefraResult::error(crate::target::ERR_INVALID_HANDLE),
         }
     }

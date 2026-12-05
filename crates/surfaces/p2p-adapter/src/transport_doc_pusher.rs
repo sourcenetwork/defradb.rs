@@ -172,16 +172,26 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
 }
 
 /// Database-backed `TransportDocPusher` with an embedded transport.
-pub struct DbTransportDocPusher<S: storage::corekv::Store, T: P2PTransport> {
+pub struct DbTransportDocPusher<S, T>
+where
+    S: storage::corekv::Store,
+    T: P2PTransport,
+{
     db: Arc<db::DB<S>>,
     transport: T,
     car_authority: p2p::sync::HeadHintCarAuthority,
     retry_schedule: storage::stores::RetrySchedule,
+    replay_rate_limit_burst: u32,
+    replay_rate_limit_rate: f64,
     document_acp: regolith::sync::OnceCell<Arc<dyn acp::DocumentACP>>,
     installs: Arc<crate::replicator_installs::ReplicatorInstalls>,
 }
 
-impl<S: storage::corekv::Store + 'static, T: P2PTransport> DbTransportDocPusher<S, T> {
+impl<S, T> DbTransportDocPusher<S, T>
+where
+    S: storage::corekv::Store + 'static,
+    T: P2PTransport,
+{
     pub fn new(
         db: Arc<db::DB<S>>,
         transport: T,
@@ -196,6 +206,8 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> DbTransportDocPusher<
             transport,
             car_authority,
             retry_schedule: storage::stores::RetrySchedule::default(),
+            replay_rate_limit_burst: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_BURST,
+            replay_rate_limit_rate: db::merge::push_docs_replay::DEFAULT_REPLAY_RATE_LIMIT_RATE,
             document_acp: regolith::sync::OnceCell::new(),
             installs,
         }
@@ -214,14 +226,22 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> DbTransportDocPusher<
         self
     }
 
+    pub fn with_replay_pacing(mut self, burst: u32, rate: f64) -> Self {
+        self.replay_rate_limit_burst = burst;
+        self.replay_rate_limit_rate = rate;
+        self
+    }
+
     pub fn set_document_acp(&self, acp: Arc<dyn acp::DocumentACP>) {
         let _ = self.document_acp.set(acp);
     }
 }
 
 #[async_trait]
-impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
-    for DbTransportDocPusher<S, T>
+impl<S, T> TransportDocPusher for DbTransportDocPusher<S, T>
+where
+    S: storage::corekv::Store + 'static,
+    T: P2PTransport,
 {
     async fn prepare_replicator_install(
         &self,
@@ -303,7 +323,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
     ) -> P2PResult<Vec<bool>> {
         db::merge::replication_acknowledged(&self.db, peer_id, collection_name, doc_ids)
             .await
-            .map_err(P2PError::internal)
+            .map_err(|error| P2PError::internal(error.to_string()))
     }
 
     async fn document_heads_acknowledged(
@@ -314,7 +334,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
     ) -> P2PResult<Vec<bool>> {
         db::merge::document_heads_acknowledged(&self.db, peer_id, collection_name, doc_ids)
             .await
-            .map_err(P2PError::internal)
+            .map_err(|error| P2PError::internal(error.to_string()))
     }
 
     async fn push_existing_docs(
@@ -340,13 +360,15 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             db::merge::ReplayPushConfig {
                 retry_schedule: self.retry_schedule.clone(),
                 install_incarnation: Some(install_incarnation),
+                per_peer_rate_limit_burst: self.replay_rate_limit_burst,
+                per_peer_rate_limit_rate: self.replay_rate_limit_rate,
                 ..Default::default()
             },
             &replication_filter::QueryReplicationFilterMatcher::new(),
             &self.car_authority,
         )
         .await
-        .map_err(P2PError::from)
+        .map_err(|error| P2PError::from(error.to_string()))
     }
 
     async fn push_existing_docs_by_id(
@@ -364,6 +386,8 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             db::merge::PushExistingDocsSeOptions::default(),
             db::merge::ReplayPushConfig {
                 retry_schedule: self.retry_schedule.clone(),
+                per_peer_rate_limit_burst: self.replay_rate_limit_burst,
+                per_peer_rate_limit_rate: self.replay_rate_limit_rate,
                 ..Default::default()
             },
             &replication_filter::QueryReplicationFilterMatcher::new(),
@@ -371,7 +395,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             stop,
         )
         .await
-        .map_err(P2PError::from)
+        .map_err(|error| P2PError::from(error.to_string()))
     }
 
     async fn retry_doc(
@@ -432,7 +456,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             &self.car_authority,
         )
         .await
-        .map_err(P2PError::from)
+        .map_err(|error| P2PError::from(error.to_string()))
     }
 
     async fn retry_collection_commit(
@@ -450,13 +474,13 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
             &self.car_authority,
         )
         .await
-        .map_err(P2PError::from)
+        .map_err(|error| P2PError::from(error.to_string()))
     }
 
     async fn load_document_head_blocks(&self, doc_id: &str) -> P2PResult<Vec<(Cid, Bytes)>> {
         db::merge::load_document_head_blocks(&self.db, doc_id)
             .await
-            .map_err(P2PError::internal)
+            .map_err(|error| P2PError::internal(error.to_string()))
     }
 
     async fn load_doc_creator_did(
@@ -566,7 +590,7 @@ impl<S: storage::corekv::Store + 'static, T: P2PTransport> TransportDocPusher
                 collection_id,
                 filter,
             )
-            .map_err(P2PError::invalid_input)?;
+            .map_err(|error| P2PError::invalid_input(error.to_string()))?;
         }
         Ok(())
     }

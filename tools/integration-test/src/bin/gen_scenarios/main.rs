@@ -38,6 +38,9 @@ use tree::Tree;
 /// Go test files that are ported by hand, with their own test file. They are
 /// not generated, but stay in the module tree.
 const HAND_PORTED: &[&str] = &[
+    // These scenarios use a gate to list a real action while it is held.
+    "tests/integration/collection/refresh/list_actions_test.go",
+    "tests/integration/collection/truncate/list_actions_test.go",
     "tests/integration/collection_version/similarity_test.go",
     // The peer-leave wait is maintained until the generator can emit it.
     "tests/integration/net/simple/peer/subscribe/document/with_add_remove_test.go",

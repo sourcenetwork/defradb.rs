@@ -1,5 +1,5 @@
 //! Dispatcher for [`TransportEvent::GossipRawMessage`] that routes the KMS
-//! encryption topic to the KMS transport and pubsub_rpc gossipsub payloads to
+//! encryption topic to the KMS transport and pubsub_rpc topic payloads to
 //! the appropriate `TopicHandler`.
 
 use blockstore::Blockstore;
@@ -9,7 +9,11 @@ use super::super::SyncCoordinator;
 use crate::error::Result;
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// `publisher` is the peer that published the message, not the neighbour
     /// that relayed it: a request is answered on its publisher's `_response`
     /// topic, and a relay's topic reaches no one waiting for the reply (#2773).

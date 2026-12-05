@@ -4,7 +4,7 @@
 /// delegation can be signed with.
 fn registered_signer(
     signing_config: &defra_core::signing::SigningConfig,
-) -> Option<Result<Box<dyn super::signer::DelegationSigner>, super::signer::SignerError>> {
+) -> Option<vera_delegation::Result<Box<dyn super::signer::DelegationSigner>>> {
     use defra_core::signing::SigningKeyType;
 
     use super::signer::{DelegationSigner, Ed25519Signer, P256Signer, Secp256k1Signer};
@@ -50,7 +50,7 @@ pub(crate) async fn resolve_registered_or_passthrough_bearer_token(
     did: &str,
     submitter: &str,
     deployment_id: u64,
-) -> Result<Option<String>, crate::provider::ProviderError> {
+) -> crate::Result<Option<String>> {
     resolve_registered_or_passthrough_bearer_token_as(
         &defra_core::RequestContext::ambient(),
         did,
@@ -69,11 +69,9 @@ pub(crate) async fn resolve_registered_or_passthrough_bearer_token_as(
     did: &str,
     submitter: &str,
     deployment_id: u64,
-) -> Result<Option<String>, crate::provider::ProviderError> {
+) -> crate::Result<Option<String>> {
     if let Some(signer) = registered_key(did).as_ref().and_then(registered_signer) {
-        let signer = signer.map_err(|e| {
-            crate::provider::ProviderError::Config(format!("invalid signing key: {}", e))
-        })?;
+        let signer = signer?;
         let issuer = super::did_spelling::wire(did);
         return super::bearer::create_bearer_token(
             signer.as_ref(),
@@ -84,9 +82,7 @@ pub(crate) async fn resolve_registered_or_passthrough_bearer_token_as(
         )
         .await
         .map(Some)
-        .map_err(|e| {
-            crate::provider::ProviderError::Config(format!("bearer token creation failed: {}", e))
-        });
+        .map_err(Into::into);
     }
 
     Ok(context.bearer_token_for(did))

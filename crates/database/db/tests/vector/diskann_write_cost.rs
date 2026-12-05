@@ -75,6 +75,7 @@ fn description(dimensions: usize) -> IndexDescription {
         ivfflat: None,
         ssg: None,
         diskann: Some(schema::DiskAnnParams::default()),
+        maintenance: Default::default(),
     })
 }
 
@@ -153,7 +154,7 @@ impl Run {
 async fn race<C, F, Fut>(writers: u64, first: u64, last: u64, context: C, insert: F) -> Run
 where
     C: Clone + Send + 'static,
-    F: Fn(C, u64, u64) -> Fut + Clone + Send + 'static,
+    F: RaceCallback<C, Fut> + Clone + Send + 'static,
     Fut: std::future::Future<Output = bool>,
 {
     let next = Arc::new(AtomicU64::new(first));
@@ -333,4 +334,19 @@ fn diskann_write_cost() {
         }
     })
     .unwrap();
+}
+
+trait RaceCallback<C, Fut>: Fn(C, u64, u64) -> Fut
+where
+    C: Clone + Send + 'static,
+    Fut: std::future::Future<Output = bool>,
+{
+}
+
+impl<CallbackImplementation, C, Fut> RaceCallback<C, Fut> for CallbackImplementation
+where
+    C: Clone + Send + 'static,
+    Fut: std::future::Future<Output = bool>,
+    CallbackImplementation: Fn(C, u64, u64) -> Fut + ?Sized,
+{
 }

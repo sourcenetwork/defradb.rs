@@ -4,20 +4,110 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("{0}")]
+    ChunkMerge(#[from] crate::chunk::guard::ChunkMergeError),
+    #[error("{0}")]
+    CreateGate(#[from] crate::collection::create_gate::CreateGateError),
+    #[error("Failed to read previous block {head}: {source}")]
+    ReadPreviousBlock {
+        head: Box<cid::Cid>,
+        source: datastore::Error,
+    },
+    #[error("Previous block {0} not found")]
+    PreviousBlockNotFound(cid::Cid),
+    #[error("Failed to decode previous block {head}: {source}")]
+    DecodePreviousBlock {
+        head: Box<cid::Cid>,
+        source: defra_core::Error,
+    },
+
+    #[error("{0}")]
+    Merge(#[source] Box<crate::merge::MergeError>),
+    #[error("{0}")]
+    ReplayPush(#[from] crate::merge::push_docs_replay::ReplayPushSendError),
+    #[error(transparent)]
+    AddCollection(#[from] crate::AddCollectionError),
+    #[error(transparent)]
+    Backup(#[from] crate::backup::BackupError),
+    #[error(transparent)]
+    Block(#[from] crate::block::BlockError),
+    #[error(transparent)]
+    View(Box<crate::ViewError>),
+    #[error(transparent)]
+    Truncate(Box<crate::TruncateError>),
+    #[error(transparent)]
+    EmbeddingConfig(#[from] crate::search::embedding::MissingEmbeddingConfig),
+    #[error("{0}")]
+    /// A query API keeps its original display at the owning DB boundary.
+    QueryBoundary(#[source] query::error::QueryError),
+    #[error("{0}")]
+    SeArtifactStorage(#[source] storage::corekv::Error),
+    #[error(transparent)]
+    SeArtifactDeserialize(#[from] crate::merge::se::receiver::DeserializeError),
+    #[error(transparent)]
+    SeArtifactValidation(#[from] crate::merge::se::validate::ValidationError),
+    #[error("{0}")]
+    DocumentAcp(#[source] acp::Error),
+    #[error(transparent)]
+    DocAcp(#[from] Box<crate::DocAcpError>),
+    #[error(transparent)]
+    EncryptedIndex(Box<crate::EncryptedIndexError>),
+    #[error(transparent)]
+    ClientCreate(#[from] crate::block::builder::ClientCreateError),
+    #[error(transparent)]
+    ClientDelete(#[from] crate::block::builder::ClientDeleteError),
+    #[error(transparent)]
+    ClientUpdate(#[from] crate::block::builder::ClientUpdateError),
+    #[error(transparent)]
+    VerifiedMutation(#[from] crate::block::builder::VerifiedMutationError),
+
+    #[error(
+        "transaction owner context cannot be used for database projection; create the transaction through DB::new_txn"
+    )]
+    ForeignProjectionOwner,
+    #[error(transparent)]
+    Embedding(inputs::embeddings::EmbeddingCallError),
+    #[error(transparent)]
+    EmbeddingCall(#[from] inputs::Error),
+    #[error(transparent)]
+    Worker(#[from] workers::Error),
+    #[error(transparent)]
+    Nac(#[from] crate::nac::error::Error),
+    #[error(transparent)]
+    DacPolicy(Box<crate::DacPolicyError>),
+    #[error(transparent)]
+    NodeAcp(Box<crate::NodeAcpError>),
     #[error("storage error: {0}")]
     Storage(#[from] storage::Error),
 
     #[error("datastore error: {0}")]
-    Datastore(#[from] datastore::Error),
+    Datastore(#[source] datastore::Error),
 
     #[error("schema error: {0}")]
-    Schema(#[from] schema::SchemaError),
+    Schema(schema::SchemaError),
+
+    #[error(transparent)]
+    SchemaValidation(schema::SchemaError),
+
+    #[error("invalid patch: {0}")]
+    InvalidSchemaPatch(#[source] schema::SchemaError),
 
     #[error("document error: {0}")]
     Document(#[from] document::Error),
 
     #[error("the database open did not run on its worker pool: {0}")]
     OpenOffPool(#[source] workers::Error),
+
+    #[error(transparent)]
+    Crdt(crdt::Error),
+
+    /// Go's `newErrMalformedPending`.
+    #[error("malformed vector pending entry. NodeID: {node}, Length: {length}")]
+    MalformedVectorPending { node: u64, length: usize },
+
+    /// Go's `newErrUnknownPendingOp`.
+    #[error("unknown vector pending entry op. NodeID: {node}, Op: {op}")]
+    UnknownVectorPendingOp { node: u64, op: u8 },
 
     #[error("failed to deserialize document at key {key:?}: {source}")]
     DocumentAtKey {
@@ -98,16 +188,48 @@ pub enum Error {
     #[error("invalid document: {0}")]
     InvalidDocument(String),
 
-    /// A local write of a value a unique index already holds, naming the
-    /// writer ([`crate::index::Error::UniqueViolation`]).
-    #[error("{0}")]
-    UniqueViolation(String),
+    /// Names the writer and its values, never the document holding the value,
+    /// which the writer may not be allowed to read.
+    #[error("can not index a doc's field(s) that violates unique index. DocID: {doc_id}{fields}")]
+    UniqueViolation { doc_id: String, fields: String },
 
-    /// A reindex that stopped because a migration gave a value of the unique
-    /// index `index_id` to two documents
-    /// ([`crate::index::Error::RebuildUniqueViolation`]).
-    #[error("{message}")]
-    ReindexUniqueViolation { index_id: u32, message: String },
+    #[error("failed to update index: {source}. IndexName: {index}")]
+    UpdateIndex { index: String, source: Box<Error> },
+
+    #[error("vector index entry point {entry_point} is not in the store")]
+    VectorEntryPointNotFound { entry_point: u64 },
+
+    #[error("invalid document: {0}")]
+    VectorDimensionMismatch(#[from] crate::index::error::VectorDimensionMismatch),
+
+    #[error("DiskANN code of node {id} is {got} bytes, the index's codes are {expected}")]
+    DiskAnnCodeLength {
+        id: u64,
+        expected: usize,
+        got: usize,
+    },
+
+    #[error("deferred index {index_id} of collection '{collection}' did not drain: {source}")]
+    DeferredDrain {
+        collection: String,
+        index_id: u32,
+        source: Box<Error>,
+    },
+
+    #[error("document {doc}: {source}")]
+    DeferredDrainDocument { doc: String, source: Box<Error> },
+
+    #[error("DiskANN resident codes outgrow a u32 slot at node {id}")]
+    DiskAnnCodeSlots { id: u64 },
+
+    /// A rebuild that cannot fill a unique index because two documents
+    /// now have the same value after a migration.
+    #[error("can not index a doc's field(s) that violates unique index. DocID: {doc_id}{fields}")]
+    RebuildUniqueViolation {
+        index_id: u32,
+        doc_id: String,
+        fields: String,
+    },
 
     #[error("invalid collection name: {0}")]
     InvalidCollectionName(String),
@@ -132,6 +254,9 @@ pub enum Error {
 
     #[error("an open reader, writer or iterator still holds the transaction")]
     TxnInUse,
+
+    #[error("a failed statement could not be undone: the transaction can only be discarded")]
+    TxnStatementNotUndone,
 
     #[error("explicit transaction must use force_commit/force_discard")]
     ExplicitTxnMustUseForce,
@@ -162,8 +287,28 @@ pub enum Error {
         source: std::string::FromUtf8Error,
     },
 
+    #[error("{context}: {source}")]
+    ReplicationRetryTransport {
+        context: String,
+        #[source]
+        source: p2p::Error,
+    },
+
+    #[error("{0}")]
+    ReplicationRetryFilter(#[source] Box<crate::merge::push_docs::FollowError>),
+
+    #[error("{source} (parent {parent} of chunk {chunk})")]
+    ReplicationRetryParent {
+        parent: String,
+        chunk: String,
+        source: Box<Error>,
+    },
+
     #[error("query error: {0}")]
     Query(#[from] query::error::QueryError),
+
+    #[error(transparent)]
+    Transaction(query::QueryError),
 
     #[error("transaction not found: {0}")]
     TransactionNotFound(String),
@@ -178,10 +323,6 @@ pub enum Error {
 
     #[error("{0}")]
     Other(String),
-
-    /// Adding collections was refused.
-    #[error(transparent)]
-    AddCollection(crate::AddCollectionError),
 
     /// An admin change to a chunk collection, which follows its parent.
     #[error(
@@ -201,7 +342,7 @@ pub enum Error {
     #[error("cannot cut or check the chunks of {field}: {source}")]
     UnknownSplitterVersion {
         field: String,
-        source: chunk_split::split::UnknownSplitterVersion,
+        source: chunk_split::Error,
     },
 
     /// A view names a lens transform CID with no committed lens config.
@@ -221,6 +362,43 @@ pub enum Error {
     Lens(String),
 }
 
+impl From<crate::DacPolicyError> for Error {
+    fn from(error: crate::DacPolicyError) -> Self {
+        match error {
+            crate::DacPolicyError::Db(source) => source,
+            source => Self::DacPolicy(Box::new(source)),
+        }
+    }
+}
+
+impl From<crate::ViewError> for Error {
+    fn from(error: crate::ViewError) -> Self {
+        match error {
+            crate::ViewError::Db(source) => source,
+            source => Self::View(Box::new(source)),
+        }
+    }
+}
+
+impl From<crate::NodeAcpError> for Error {
+    fn from(error: crate::NodeAcpError) -> Self {
+        match error {
+            crate::NodeAcpError::Db(source) => source,
+            crate::NodeAcpError::Nac(source) => Self::Nac(source),
+            source => Self::NodeAcp(Box::new(source)),
+        }
+    }
+}
+
+impl From<schema::SchemaError> for Error {
+    fn from(error: schema::SchemaError) -> Self {
+        match error {
+            schema::SchemaError::ChunkSettings(cause) => Self::ChunkSettings(*cause),
+            cause => Self::Schema(cause),
+        }
+    }
+}
+
 impl From<acp::Error> for Error {
     fn from(err: acp::Error) -> Self {
         Error::Acp(err.to_string())
@@ -233,28 +411,11 @@ impl From<lens::Error> for Error {
     }
 }
 
-impl From<crate::index::Error> for Error {
-    fn from(err: crate::index::Error) -> Self {
-        match err {
-            crate::index::Error::Storage(e) => Error::Storage(e),
-            crate::index::Error::InvalidDocument(msg) => Error::InvalidDocument(msg),
-            other @ (crate::index::Error::VectorEntryPointNotFound { .. }
-            | crate::index::Error::DiskAnnCodeLength { .. }
-            | crate::index::Error::DiskAnnCodeSlots { .. }
-            | crate::index::Error::DeferredDrain { .. }
-            | crate::index::Error::DeferredDrainDocument { .. }) => Error::Other(other.to_string()),
-            other @ crate::index::Error::VectorDimensionMismatch { .. } => {
-                Error::InvalidDocument(other.to_string())
-            }
-            crate::index::Error::Other(msg) => Error::Other(msg),
-            other @ (crate::index::Error::UniqueViolation { .. }
-            | crate::index::Error::UpdateIndex { .. }) => Error::UniqueViolation(other.to_string()),
-            other @ crate::index::Error::RebuildUniqueViolation { index_id, .. } => {
-                Error::ReindexUniqueViolation {
-                    index_id,
-                    message: other.to_string(),
-                }
-            }
+impl From<crdt::Error> for Error {
+    fn from(error: crdt::Error) -> Self {
+        match error {
+            crdt::Error::Stored(cause) => Self::Document(cause),
+            cause => Self::Crdt(cause),
         }
     }
 }
@@ -268,36 +429,77 @@ impl Error {
         matches!(
             self,
             Error::Storage(storage::corekv::Error::TxnRetryExhausted(_))
+                | Error::SeArtifactStorage(storage::corekv::Error::TxnRetryExhausted(_))
         ) || matches!(
             self,
             Error::Datastore(datastore::Error::Storage(
                 storage::corekv::Error::TxnRetryExhausted(_)
             ))
+        ) || matches!(
+            self.transaction_storage(),
+            Some(storage::Error::TxnRetryExhausted(_))
+        ) || matches!(
+            self,
+            Self::QueryBoundary(query::QueryError::TransactionRetryExhausted(_))
         )
     }
 
     pub fn is_txn_conflict(&self) -> bool {
         matches!(self, Error::OwnerChanged(_))
-            || matches!(self, Error::Storage(source) if source.is_txn_conflict())
+            || matches!(self, Error::Storage(source) | Error::SeArtifactStorage(source) if source.is_txn_conflict())
             || matches!(
                 self,
                 Error::Datastore(datastore::Error::Storage(source))
                     if source.is_txn_conflict()
             )
+            || self
+                .transaction_storage()
+                .is_some_and(storage::Error::is_txn_conflict)
+            || matches!(
+                self,
+                Self::Transaction(query::QueryError::Transaction(
+                    query::TransactionError::Conflict(_)
+                )) | Self::QueryBoundary(query::QueryError::TransactionConflict(_))
+                    | Self::QueryBoundary(query::QueryError::Transaction(
+                        query::TransactionError::Conflict(_)
+                    ))
+            )
     }
 
     pub fn is_unique_constraint_violation(&self) -> bool {
-        matches!(self, Error::Storage(source) if source.is_unique_constraint_violation())
-            || matches!(self, Error::UniqueViolation(_))
-            || matches!(self, Error::ReindexUniqueViolation { .. })
+        matches!(self, Error::Storage(source) | Error::SeArtifactStorage(source) if source.is_unique_constraint_violation())
+            || matches!(
+                self,
+                Error::UniqueViolation { .. } | Error::RebuildUniqueViolation { .. }
+            )
+            || matches!(self, Error::UpdateIndex { source, .. } if source.is_unique_constraint_violation())
+            || self
+                .transaction_storage()
+                .is_some_and(storage::Error::is_unique_constraint_violation)
     }
 
     pub fn is_storage_full(&self) -> bool {
         match self {
-            Self::Storage(source) | Self::Datastore(datastore::Error::Storage(source)) => {
-                source.is_storage_full()
-            }
-            _ => false,
+            Self::Storage(source)
+            | Self::SeArtifactStorage(source)
+            | Self::Datastore(datastore::Error::Storage(source)) => source.is_storage_full(),
+            _ => self
+                .transaction_storage()
+                .is_some_and(storage::Error::is_storage_full),
+        }
+    }
+
+    fn transaction_storage(&self) -> Option<&storage::Error> {
+        match self {
+            Self::Transaction(query::QueryError::Storage(source))
+            | Self::QueryBoundary(query::QueryError::Storage(source))
+            | Self::QueryBoundary(query::QueryError::Transaction(
+                query::TransactionError::Storage(source),
+            ))
+            | Self::Transaction(query::QueryError::Transaction(
+                query::TransactionError::Storage(source),
+            )) => Some(source),
+            _ => None,
         }
     }
 
@@ -305,6 +507,13 @@ impl Error {
         Self::DocumentAtKey {
             key: String::from_utf8_lossy(key).into_owned(),
             source,
+        }
+    }
+
+    pub fn crdt_at_key(key: &[u8], source: crdt::Error) -> Self {
+        match source {
+            crdt::Error::Stored(source) => Self::document_at_key(key, source),
+            source => Self::Crdt(source),
         }
     }
 
@@ -331,8 +540,16 @@ impl Error {
 }
 
 pub fn index_write_query_error(operation: &str, error: Error) -> query::error::QueryError {
-    if let Error::UniqueViolation(message) = error {
-        query::error::QueryError::UniqueViolation(message)
+    let error = match error {
+        Error::QueryBoundary(source) => return source,
+        error => error,
+    };
+    let error = query_storage_context(error);
+    if matches!(
+        error,
+        Error::UniqueViolation { .. } | Error::UpdateIndex { .. }
+    ) {
+        query::error::QueryError::UniqueViolation(error.to_string())
     } else if error.is_unique_constraint_violation() {
         query::error::QueryError::UniqueViolation(
             storage::corekv::UNIQUE_CONSTRAINT_VIOLATION_MESSAGE.to_owned(),
@@ -343,6 +560,11 @@ pub fn index_write_query_error(operation: &str, error: Error) -> query::error::Q
 }
 
 pub fn commit_query_error(error: Error) -> query::error::QueryError {
+    let error = match error {
+        Error::QueryBoundary(source) => return source,
+        error => error,
+    };
+    let error = query_storage_context(error);
     let message = format!("commit error: {error}");
     if error.is_txn_retry_exhausted() {
         query::error::QueryError::transaction_retry_exhausted(message)
@@ -353,9 +575,44 @@ pub fn commit_query_error(error: Error) -> query::error::QueryError {
     }
 }
 
-fn storage_query_error(error: Error, context: &str) -> query::error::QueryError {
+fn query_storage_context(error: Error) -> Error {
     match error {
+        Error::SeArtifactStorage(source) => Error::Storage(source),
+        error => error,
+    }
+}
+
+pub(crate) fn storage_query_error(error: Error, context: &str) -> query::error::QueryError {
+    map_storage_query_error(error, Some(context), |error| format!("{context}: {error}"))
+}
+
+/// An index read reports the engine's text, with the scan's context if any.
+pub(crate) fn index_read_query_error(error: Error, context: Option<&str>) -> query::QueryError {
+    map_storage_query_error(error, context, |error| {
+        let detail = storage_detail(&error);
+        match context {
+            Some(context) => format!("{context}: {detail}"),
+            None => detail.to_string(),
+        }
+    })
+}
+
+trait StorageErrorMessage: FnOnce(Error) -> String {}
+
+impl<Message> StorageErrorMessage for Message where Message: FnOnce(Error) -> String {}
+
+fn map_storage_query_error<Message>(
+    error: Error,
+    context: Option<&str>,
+    message: Message,
+) -> query::QueryError
+where
+    Message: StorageErrorMessage,
+{
+    match error {
+        Error::QueryBoundary(source) => source,
         Error::Storage(storage::Error::ProjectionAcpInput(request))
+        | Error::SeArtifactStorage(storage::Error::ProjectionAcpInput(request))
         | Error::Datastore(datastore::Error::Storage(storage::Error::ProjectionAcpInput(
             request,
         ))) => query::error::QueryError::NeedsInput(query::prepared::PreparedInputRequest::new(
@@ -363,25 +620,36 @@ fn storage_query_error(error: Error, context: &str) -> query::error::QueryError 
             request.into_bytes(),
         )),
         Error::Storage(storage::Error::ProjectionPermissionDenied)
+        | Error::SeArtifactStorage(storage::Error::ProjectionPermissionDenied)
         | Error::Datastore(datastore::Error::Storage(storage::Error::ProjectionPermissionDenied)) => {
             query::error::QueryError::permission_denied(
                 storage::Error::ProjectionPermissionDenied.to_string(),
             )
         }
         Error::Storage(storage::Error::Io(cause))
+        | Error::SeArtifactStorage(storage::Error::Io(cause))
         | Error::Datastore(datastore::Error::Storage(storage::Error::Io(cause))) => {
-            query::error::QueryError::Storage(storage::Error::Io(cause.with_context(context)))
+            let cause = match context {
+                Some(context) => cause.with_context(context),
+                None => cause,
+            };
+            query::error::QueryError::Storage(storage::Error::Io(cause))
         }
         Error::Storage(cause @ storage::Error::CommitIndeterminate(_))
+        | Error::SeArtifactStorage(cause @ storage::Error::CommitIndeterminate(_))
         | Error::Datastore(datastore::Error::Storage(
             cause @ storage::Error::CommitIndeterminate(_),
         )) => query::error::QueryError::Storage(cause),
-        other => query::error::QueryError::execution(format!("{context}: {other}")),
+        other => query::error::QueryError::execution(message(other)),
     }
 }
 
-pub(crate) fn transaction_error(error: Error) -> query::error::TransactionError {
-    match error {
+pub(crate) fn transaction_error(error: Error) -> query::error::QueryError {
+    let error = match error {
+        Error::QueryBoundary(source) | Error::Transaction(source) => return source,
+        error => query_storage_context(error),
+    };
+    let cause = match error {
         Error::Storage(
             cause @ (storage::Error::Io(_) | storage::Error::CommitIndeterminate(_)),
         )
@@ -389,46 +657,78 @@ pub(crate) fn transaction_error(error: Error) -> query::error::TransactionError 
             cause @ (storage::Error::Io(_) | storage::Error::CommitIndeterminate(_)),
         )) => query::error::TransactionError::Storage(cause),
         other => query::error::TransactionError::execution(other.to_string()),
-    }
+    };
+    cause.into()
 }
 
 /// Result type for database operations.
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[cfg(test)]
-mod storage_failure_tests {
-    use super::*;
-
-    #[test]
-    fn commit_and_index_errors_keep_the_storage_full_wire_code() {
-        for datastore in [false, true] {
-            for commit in [false, true] {
-                let cause = storage::Error::from(std::io::Error::new(
-                    std::io::ErrorKind::StorageFull,
-                    "full",
-                ));
-                let error = if datastore {
-                    Error::Datastore(datastore::Error::Storage(cause))
-                } else {
-                    Error::Storage(cause)
-                };
-                assert!(error.is_storage_full());
-                let error = if commit {
-                    commit_query_error(error)
-                } else {
-                    index_write_query_error("index write", error)
-                };
-                let response = query::QueryResponseError::from_query_error(error);
-                assert_eq!(
-                    response.code(),
-                    Some(query::executor::STORAGE_FULL_ERROR_CODE)
-                );
-                assert!(response.message.contains(if commit {
-                    "commit error"
-                } else {
-                    "index write error"
-                }));
+impl From<datastore::Error> for Error {
+    fn from(error: datastore::Error) -> Self {
+        match error {
+            datastore::Error::Engine(source) => Self::Storage(source),
+            datastore::Error::Exhausted(conflict) => {
+                Self::Storage(storage::Error::TxnRetryExhausted(conflict))
             }
+            other => Self::Datastore(other),
         }
     }
 }
+
+impl From<crate::DocAcpError> for Error {
+    fn from(error: crate::DocAcpError) -> Self {
+        Self::DocAcp(Box::new(error))
+    }
+}
+
+impl From<crate::EncryptedIndexError> for Error {
+    fn from(error: crate::EncryptedIndexError) -> Self {
+        match error {
+            crate::EncryptedIndexError::Db(source) => source,
+            error => Self::EncryptedIndex(Box::new(error)),
+        }
+    }
+}
+
+/// Render an engine failure at a text port that already supplies its context.
+pub(crate) fn storage_detail(error: &Error) -> &dyn std::fmt::Display {
+    match error {
+        Error::Storage(source) | Error::SeArtifactStorage(source) => source,
+        other => other,
+    }
+}
+
+pub(crate) fn retry_io_error(error: Error) -> storage::corekv::RetryAttemptError {
+    match error {
+        Error::Storage(source) | Error::SeArtifactStorage(source) => {
+            storage::corekv::RetryAttemptError::Storage(source)
+        }
+        other => storage::corekv::RetryAttemptError::Abort(Box::new(other)),
+    }
+}
+
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<crate::TruncateError> for Error {
+    fn from(error: crate::TruncateError) -> Self {
+        match error {
+            crate::TruncateError::Db(error) => error,
+            error => Self::Truncate(Box::new(error)),
+        }
+    }
+}
+
+impl From<crate::merge::MergeError> for Error {
+    fn from(error: crate::merge::MergeError) -> Self {
+        Self::Merge(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/error/query_boundary.rs"]
+mod query_boundary_tests;

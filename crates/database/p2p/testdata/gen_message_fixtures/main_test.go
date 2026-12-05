@@ -6,7 +6,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-// Rust Iroh publishers add endpoint-origin authentication to the lightweight
+// Rust publishers add peer-origin authentication to the lightweight
 // gossip shape. Go's existing PushLogRequest decoder must keep accepting the
 // core head hint during a rolling mixed deployment and ignore those additive
 // fields; it must not treat SourcePeerID as authenticated message metadata.
@@ -27,7 +27,7 @@ func TestPushLogOriginEnvelopeIsAdditiveForGo(t *testing.T) {
 		CollectionID:    "bafy-collection",
 		Creator:         "did:key:zRust",
 		Block:           []byte{0xa1, 0x61, 0x78, 0x01},
-		SourcePeerID:    "iroh-endpoint-id",
+		SourcePeerID:    "rust-pinc-peer-id",
 		OriginSignature: []byte{0x03, 0x04},
 	})
 	if err != nil {

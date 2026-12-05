@@ -207,6 +207,10 @@ name = "query_e2e"
 harness = false
 
 [[bench]]
+name = "subscription_event"
+harness = false
+
+[[bench]]
 name = "join_indexed_side"
 harness = false
 
@@ -252,6 +256,14 @@ harness = false
 
 [[bench]]
 name = "chunk_rank"
+harness = false
+
+[[bench]]
+name = "chunk_read"
+harness = false
+
+[[bench]]
+name = "historical_relation"
 harness = false
 
 [lints]

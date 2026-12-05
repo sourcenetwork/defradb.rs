@@ -124,9 +124,12 @@ unsafe fn import(
 
 /// Registers `identity` and answers with its handle.
 fn insert(identity: Result<RawIdentity, String>) -> DefraNewIdentityResult {
-    match identity.and_then(|identity| IdentityState::register(&identity)) {
+    match identity
+        .map_err(crate::Error::from)
+        .and_then(|identity| IdentityState::register(&identity))
+    {
         Ok(state) => DefraNewIdentityResult::success(IDENTITIES.insert(state)),
-        Err(error) => DefraNewIdentityResult::error(error),
+        Err(error) => DefraNewIdentityResult::error(error.to_string()),
     }
 }
 

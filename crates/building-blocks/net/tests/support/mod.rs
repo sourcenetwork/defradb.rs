@@ -1,7 +1,6 @@
 //! A test server on a nuclei listener, plain or over TLS.
 
 use std::convert::Infallible;
-use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -89,7 +88,7 @@ pub async fn start(tls: Option<Arc<ServerConfig>>) -> SocketAddr {
 pub struct Served {
     pub address: SocketAddr,
     /// Serves until its edge stops accepting and its connections end.
-    pub task: edge::Task<io::Result<()>>,
+    pub task: edge::Task<net::Result<()>>,
     slow_started: Arc<AtomicUsize>,
 }
 

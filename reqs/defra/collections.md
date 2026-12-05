@@ -50,7 +50,7 @@ After adding one or several fields (in one or successive patches) the new versio
 # `go.collection_version.patch.add_field.atomicity`: A failing patch changes nothing
 
 - **Parents:** ["go.collection_version.patch.add_field"]
-- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-introspection-does-not-amend-gql-types-given-bad-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch-partial-success"]
+- **Scenarios:** ["collection_version.updates.add.field.collection-version-updates-add-field-introspection-does-not-amend-gql-types-given-bad-patch", "collection_version.updates.add.field.collection-version-updates-add-field-multiple-in-patch-partial-success", "txn::patch_collection::txn_failed_patch_rolls_back_only_its_own_changes"]
 
 When one operation in a patch fails (`no type found for given name. Type: 111`), none of its operations apply: the valid field is not queryable, the original definition remains and the GraphQL types are not amended.
 
@@ -173,12 +173,26 @@ Patching identity properties fails: empty `CollectionID` with `collection ID can
 
 Removing a field (or all fields) or replacing it by a different field creates a version in which the old field is no longer queryable (`Cannot query field "name" on type "Users".`) while other fields still are.
 
-# `go.collection_version.patch.field_mutation_errors`: Existing field properties are immutable
+# `go.collection_version.patch.field_mutation_errors`: Unsupported field property changes are refused
 
 - **Parents:** ["go.collection_version.patch"]
 - **Scenarios:** ["collection_version.updates.remove.col-version-update-field-field-size-contraint-should-error", "collection_version.updates.remove.fields.collection-version-updates-remove-field-kind-errors", "collection_version.updates.remove.fields.collection-version-updates-remove-field-name-errors", "collection_version.updates.remove.fields.collection-version-updates-remove-field-typ-errors", "collection_version.updates.replace.col-version-update-replace-default-value-errors", "collection_version.updates.replace.col-version-update-replace-field-size-contraint-should-error", "collection_version.updates.replace.col-version-update-replace-fields-errors"]
 
-Removing or replacing a property of an existing field (name, kind, CRDT type, default value, size constraint) fails with `mutating an existing field is not supported` (with `ProposedName: ...`); replacing the whole fields list with an invalid entry fails with `no type found for given name. Type: 0`.
+Removing the required name, kind or CRDT type of an existing field, changing its default value or size constraint, or changing relation metadata fails with `mutating an existing field is not supported. ProposedName: ...`; replacing the whole fields list with an invalid entry fails with `no type found for given name. Type: 0`.
+
+# `defra.collection_version.patch.field_migration`: Existing field name, kind and CRDT changes use a lens migration
+
+- **Parents:** ["go.collection_version.patch"]
+- **Scenarios:** ["collection_version::updates::replace::field::mutation::collection_version_update_rename_field_with_lens", "collection_version::updates::replace::field::mutation::collection_version_update_crdt_with_an_empty_lens", "collection_version::updates::replace::field::mutation::collection_version_update_kind_with_an_empty_lens_is_refused", "collection_version::updates::replace::field::mutation::collection_version_update_making_a_field_non_nillable_is_refused", "collection_version::updates::replace::field::mutation::collection_version_update_renaming_an_indexed_field_carries_the_index", "collection_version::updates::replace::field::mutation::collection_version_update_rename_with_an_empty_lens_registered_later_is_refused", "collection_version::updates::replace::field::mutation::collection_version_update_existing_field_change_requires_lens", "collection_version::updates::replace::field::mutation::collection_version_update_rename_with_an_empty_lens_is_refused", "collection_version::updates::replace::field::mutation::collection_version_update_kind_with_a_preregistered_empty_lens_is_refused", "collection_version::updates::replace::field::mutation::collection_version_update_kind_with_an_empty_lens_registered_in_the_txn_is_refused", "collection_version::updates::replace::field::mutation::collection_version_update_making_list_elements_non_nillable_is_refused", "collection_version::updates::replace::field::mutation::collection_version_update_added_version_cannot_rename_a_field", "net::sync::collection_version::field_mutation::a_synced_renamed_field_replaces_the_old_field_definition"]
+
+Changing an existing non-relation field's name, kind or CRDT type creates a new collection version and requires a lens migration from the old version; stored documents are read through that migration with the new field definition. A change with no lens on its version edge fails with `existing field changes require a lens migration. Field: <name>`. An empty lens carries a CRDT change, but neither a kind change, which needs a lens that converts the values, nor a rename, which needs a lens that moves them to the new name: a kind change with an empty lens fails with `changing an existing field's kind requires a lens that converts its values; this lens is empty. Field: <name>`, and a rename with one fails with `renaming an existing field requires a lens that moves its values to the new name; this lens is empty. Field: <name>`. The lens is the one the patch carries, else one registered for the new version beforehand (`SetMigration`), in an earlier transaction or in the one that patches, and an empty one is refused either way. A registered lens that cannot be read back fails the patch with `existing field changes require a lens migration; the lens registered for this version was not found. Lens: <id>`. A nillable field cannot become non-nillable (`Int` to `Int!`), nor a list of nillable elements one of non-nillable elements (`[Int]` to `[Int!]`), since documents that never set it would read null from it, as a field added to an existing collection must be nillable: that fails with `making an existing nillable field non-nillable is not supported, since documents without a value would read null from it. Field: <name>`. Renaming an indexed field fails with the index check's `index '<index>' references field '<old name>' which does not exist in schema`; an index does not follow a rename. A version a patch adds under a new version ID carries no lens, so any change to an existing field there is refused with `mutating an existing field is not supported. ProposedName: <name>`. The field keeps its stable `FieldID`, and the new field definition block names the field's original definition block, the one its `FieldID` names, as its head, so replicas replace the same field by identity. A synced field block that omits the field's name, kind or CRDT type keeps the value the replaced field holds, so only a block that states a member changes it; a synced new field whose name the version already has is dropped. A later migration registered over such an edge is held to the same rule as the patch that made it: it replaces the edge's lens, so an empty lens there fails with the kind or rename refusal above, whichever the edge's field change is.
+
+# `defra.collection_version.patch.field_rename.indexes`: An index follows a renamed field
+
+- **Parents:** ["defra.collection_version.patch.field_migration"]
+- **Scenarios:** ["collection_version::updates::replace::field::mutation::collection_version_update_renaming_an_indexed_field_carries_the_index"]
+
+A lensed rename of an existing field carries every index that names the field to its new name, in the new version: a secondary index's field reference, a full-text index's field, and a vector embedding's generation field. The new version's indexes name the new field, so a query filtering on the new name reads the index and returns the documents it did before the rename, and a replica that syncs the renamed definition ends up with the same indexes. An index over a field the patch *drops* still names a field the version does not have, and is refused with `index '<name>' references field '<field>' which does not exist in schema` (resp. the full-text message).
 
 # `go.collection_version.patch.embeddings.valid`: Valid embedding patches apply
 
@@ -253,9 +267,9 @@ Filters are evaluated against migrated values (also when the migration sits betw
 # `go.collection_version.migrations.query.txn`: Migrations inside transactions
 
 - **Parents:** ["go.collection_version.migrations.query"]
-- **Scenarios:** ["collection_version.migrations.query.collection-migration-query-with-txn", "collection_version.migrations.query.collection-migration-query-with-txn-and-commit"]
+- **Scenarios:** ["collection_version.migrations.query.collection-migration-query-with-txn", "collection_version.migrations.query.collection-migration-query-with-txn-and-commit", "txn::patch_collection::txn_patch_collection_uses_its_lens_before_commit"]
 
-A migration configured in a transaction applies to queries in that transaction, and after commit to queries outside it.
+A migration configured in a transaction applies to queries in that transaction, and after commit to queries outside it. The same rule applies to a lens attached by a collection patch in that transaction.
 
 # `go.collection_version.migrations.query.update`: Migrations and updates
 
@@ -410,6 +424,11 @@ A document re-added after truncate gets the same docID and the same head CID as 
 
 A truncate limited to certain documents removes only those (idempotently on retry), matches large integers exactly (2^53 vs 2^53+1), works through plain and unique secondary indexes, and frees a unique value so a document with it can be created again.
 
+For GraphQL requests on an embedded Rust node, the node-local write validator
+may refuse the operation before removal (`defra.write_validator.truncate`).
+Acceptance leaves the effective selection unchanged, including intersected
+document-ID and filter constraints.
+
 # `defra.collection.truncate.filter_branchable`: A filtered truncate of a branchable collection keeps its history
 
 - **Parents:** ["go.collection.truncate"]
@@ -455,6 +474,20 @@ A view's items are not indexed, so a unique index a view declares refuses nothin
 
 `AddView`, `RefreshViews` and the downsample GC answer the same through the embedded node, FFI, the CLI, the embedded node's HTTP server and the HTTP server `defradb start` runs. `AddView` checks, in this order, and stops at the first refusal: the caller holds `add-view`; the SDL parses against the known collections, those the transaction created included (`view SDL parse error: <reason>`); the source query parses and selects exactly one source (`view query parse error: <reason>`, `invalid view query: no selections found`, `invalid view query: multiple selections found`); a lens CID, when given, is not blank (`cid too short`); no view field is a chunk; each downsample definition is valid (`invalid downsample definition: <reason>`); on a node with document ACP, each `@policy` names a policy and resource the node holds (`schema policy validation error: policyID specified does not exist with acp` for an unknown policy); and the acting identity is a DID (`malformed acting identity: <reason>`). It then creates every view of the SDL or none (`create view collection error: <reason>`; a lens CID the node holds no lens for fails with `lens CID not found: <cid>`), and builds the materialized views and bootstraps the downsamples once that commit lands (`refresh materialized views error: <reason>`, `bootstrap downsample collections error: <reason>`). `RefreshViews` checks `refresh-view` and fails with `refresh materialized views error: <reason>`; the GC checks `gc-view`.
 
+# `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
+
+- **Scenarios:** ["view::simple::refresh_atomic::failed_refresh_preserves_previous_rows", "view::simple::refresh_atomic::refresh_replaces_previous_rows"]
+
+A materialized view continues serving its previous rows until a refresh
+publishes the complete replacement. A smaller result removes obsolete rows,
+and a result with no rows empties the cache. If the source
+collection `ReceiptSource` has been removed, refresh fails with `failed to execute view query: collection not found: ReceiptSource`
+and leaves the previous rows visible.
+
+Concurrent refreshes can evaluate different source snapshots. An older
+evaluation can still publish after a newer one, including when its cache write
+retries. Preserving source snapshot order at publication is follow-up work.
+
 # `defra.wasm.collection_objects`: The wasm client returns Go-shaped collection version objects
 
 - **Parents:** ["go.collection_version"]
@@ -462,3 +495,77 @@ A view's items are not indexed, so a unique index a view declares refuses nothin
 - **Scope:** "wasm client only; this requirement is exempt from testo because no testo client runs the published browser client, and the serializer and real JavaScript object are checked by crate tests"
 
 The browser client's `getCollections()` returns data-only `client.CollectionVersion` objects with the JavaScript shape Go produces by `json.Marshal` on the untagged struct. This is deliberately different from Go's `getCollections()`, which returns collection handles with methods. The wasm client returns the same version-object shape Go uses in `addCollection` and `version` responses. Its keys are, in this order: `Name`, `VersionID`, `CollectionID`, `CollectionSet`, `Query`, `PreviousVersion`, `Fields`, `Indexes`, `EncryptedIndexes`, `Policy`, `IsActive`, `IsMaterialized`, `IsBranchable`, `IsEmbeddedOnly`, `IsPlaceholder`, `VectorEmbeddings`, and no others. An unset `CollectionSet`, `Query`, `PreviousVersion` or `Policy` is `null`, never missing or `undefined`. Each entry of `Fields` has the keys `FieldID`, `Name`, `Kind`, `Typ`, `RelationName`, `IsPrimary`, `DefaultValue`, `Size`, in that order. `Kind` is the scalar kind's number (`Int` is `4`, `String` is `11`, `[Float32!]` is `9`) or, for a relation, `{"Array": false, "CollectionID": "<id>"}` or `{"RelativeID": "<id>", "Array": true}`. `Typ` is the CRDT type's number (`0` none, `1` lww, `4` pncounter, `5` pcounter), not its name. `RelationName` and `DefaultValue` are `null` when unset. Integer defaults use JavaScript Number with the same rounding as parsing the Go JSON response, including integers outside the safe-integer range. Each entry of `Indexes` is `{Name, ID, Fields, Kind, KindDescription, Unique}`, with `Kind` `0` and `KindDescription` `{Unique}` for an ordered index, and `Kind` `1` and `KindDescription` `{Fields, Algorithm, Metric, Dimensions}` plus the selected algorithm's `HNSW`, `IVFPQ`, `IVFFLAT`, `SSG` or `DISKANN` block for a vector index. Unselected algorithm blocks are absent, and `Fields` there is the list of field names. `Policy` is `{ID, ResourceName}`, `CollectionSet` `{CollectionSetID, RelativeID}`, `PreviousVersion` `{SourceCollectionID, Transform}`, `Query` `{Query, Transform}`, each `Transform` `null` when unset. A wasm client is not a testo client, so the shape is checked by the crate's native unit tests over the serializer and a browser test over the JavaScript object.
+
+# `defra.collection_version.merge_reindex_settlement`: Off-version merges settle their indexes after commit
+
+- **Scenarios:** ["index::owed_reindex::off_version_merge_settles_indexes", "index::owed_reindex::maintenance_retries_a_failed_rebuild_without_another_schema_change"]
+
+An off-version merge across a lens commits before rebuilding the active collection's indexes. At most one settlement rebuild runs per collection, and each turn attempts one token. A newer owed token re-arms maintenance rather than starting a parallel rebuild; completion clears only its own token. Failure does not fail the committed merge: debt survives, and periodic maintenance and reopening retry it. A unique-index clash records the failure and resets page progress, and automatic retries of that clash are spaced by at least one minute. Once settlement succeeds, indexed filters use the rebuilt index without another schema change or restart.
+
+# `defra.collection_version.define.if_missing`: Adding collections only when they are missing
+
+- **Parents:** ["go.collection_version.define"]
+
+An app that keeps its data across restarts can add its schema on every start without listing its collections first. Adding collections takes an option to add them only if missing: `?if-missing=true` on `POST /api/v0/collections`, `--if-missing` on `defradb client collection add`, `add_collection_if_missing` on an embedded node (`Node`, `ScopedNode`, `TxnNode`), `if_missing: 1` in the C API's `DefraCollectionAddOptions`, and `addCollectionIfMissing` on the browser client. It works the same in an explicit transaction. Without the option nothing changes: an existing collection fails with `collection already exists. Name: <name>`, as in Go, which has no such option. A Go node has none of these.
+
+A collection of the SDL exists when an active collection has its name. Its definition is the same when the active version and the SDL's version are equal after leaving out what the store or the collection's history assigns: version, collection, field and index IDs, the collection set, the previous version and the active flag. Fields, indexes, encrypted and full-text indexes, embeddings and `@chunk` fields are compared whatever their order, and a relation by the name of the collection it points to. Everything else must match exactly: each field's name, kind, CRDT type, relation name, primary side, `@default`, size and `@immutable`; each index's name, fields, directions, uniqueness and vector settings, including the ones a relation adds; `@policy`, `@branchable`, `@governed`, embeddings and `@chunk` settings. So an index added later with `index create` makes the definition different, and an SDL that describes a patched collection's current version is the same.
+
+The primary side of a relation, and the index a one-to-one relation adds, follow from both of its sides. When the SDL leaves out the collection on the other side, the stored one's side is used.
+
+# `defra.collection_version.define.if_missing.missing`: A missing collection is added
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::a_missing_collection_is_added"]
+
+With the option, a collection that does not exist is added exactly as without it, and the answer lists it.
+
+# `defra.collection_version.define.if_missing.same`: A same collection is kept and returned
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::a_same_collection_is_kept_and_returned", "collection_version::if_missing::a_same_collection_is_kept_in_a_transaction"]
+
+With the option, a collection that exists with the same definition is left alone: no new version, its documents untouched. The answer lists its active version as if it had just been added, with its existing version ID. Field order and spacing in the SDL do not matter.
+
+# `defra.collection_version.define.if_missing.different`: A different collection fails the add
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::a_different_collection_fails_and_changes_nothing", "collection_version::if_missing::a_same_collection_is_kept_in_a_transaction"]
+
+With the option, a collection that exists with a different definition fails the whole add with `collection already exists with a different definition. Name: <name>` (status 409 over HTTP), and nothing is added or changed. It is not migrated.
+
+# `defra.collection_version.define.if_missing.partial`: Missing collections are added beside kept ones
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::missing_collections_are_added_beside_a_kept_one", "collection_version::if_missing::a_kept_name_that_starts_with_a_new_one_does_not_change_its_identity"]
+
+With the option, an SDL whose collections partly exist adds the missing ones and keeps the same ones, in one transaction. A new collection's relation to a kept one points to the kept collection. Its collection and version IDs are the ones it gets when it is added on its own beside the kept collections, also when a kept collection was patched and keeps an ID its SDL no longer parses to, and when a kept collection's name starts with the new one's, such as `AuthorContact` kept beside a new `Author`. The answer lists every collection of the SDL in the order an add without the option would.
+
+# `defra.collection_version.define.if_missing.counterpart`: The other side of a relation may be left out
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::a_collection_is_kept_without_the_other_side_of_its_relation"]
+
+With the option, an SDL may define one stored collection and leave out the one its relation points to. The collection is the same when it is what it was when both were added: after `type Author { name: String book: Book @primary } type Book { name: String author: Author }`, adding `type Book { name: String author: Author }` alone keeps `Book`. An SDL that states another side still differs: `type Book { name: String author: Author @primary }` fails with `collection already exists with a different definition. Name: Book`.
+
+# `defra.collection_version.define.if_missing.concurrent`: Two adds of a missing collection at once
+
+- **Parents:** ["defra.collection_version.define.if_missing"]
+- **Scenarios:** ["collection_version::if_missing::concurrent_adds_of_a_missing_collection_all_succeed", "collection_version::if_missing::a_transaction_that_loses_the_race_gets_the_conflict"]
+- **Scope:** "a client cannot order the two commits, so which add loses, and what it meets then, is checked by the database tests in crates/database/db/tests/collection/if_missing/race.rs"
+
+With the option, two adds of the same missing collection at once both succeed: one adds it, and the other decides again against it, keeping it when it is the same and failing with `collection already exists with a different definition. Name: <name>` when it differs. A collection the other add created, patched or deleted meanwhile counts as it is then, also for the IDs of the new collections that relate to it, whether or not the SDL defines it. An add whose stored collections change every time it decides again stops after as many tries as the transaction retries allow, with `the stored collections kept changing while these were added: transaction conflict. Please retry` (status 409 over HTTP). Without the option, the add that loses fails with a transaction conflict. In an explicit transaction the conflict goes to its caller when it commits.
+
+# `go.collection.truncate.actions`: Truncate in the actions list
+
+- **Parents:** ["go.collection.truncate"]
+- **Scenarios:** ["collection.truncate.list_actions.truncate_collection_list_action_does_not_list_completed_truncates", "collection.truncate.list_actions.truncate_collection_list_action_lists_uncompleted_truncates"]
+
+`ListActions` shows a truncate with status 1 and its collection ID after its action record is written and before the truncate completes and no longer lists it once complete.
+
+# `go.collection.refresh_actions`: View refresh in the actions list
+
+- **Parents:** ["go.collection"]
+- **Scenarios:** ["collection.refresh.list_actions.refresh_collection_list_action_does_not_list_completed_refreshes", "collection.refresh.list_actions.refresh_collection_list_action_lists_uncompleted_refresh", "collection.refresh.list_actions.refresh_collection_list_action_records_error_against_refresh_action"]
+- **Scope:** "the uncompleted and failed refresh tests run only with materialized views"
+
+`ListActions` shows a materialized view refresh with status 1 and its collection ID after its action record is written and before the refresh completes, records a failed refresh with its error (`collection not found`) and no longer lists completed refreshes.

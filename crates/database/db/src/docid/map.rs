@@ -32,13 +32,19 @@ struct ReservedRange {
 /// The sequence stores the end of the latest reserved range. A crash, or two
 /// callers reserving at once where only one reservation is installed, can leave
 /// gaps, but every returned ID remains unique across restarts and DB instances.
-pub struct DocShortIdAllocator<S: Store> {
+pub struct DocShortIdAllocator<S>
+where
+    S: Store,
+{
     systemstore: Systemstore<S>,
     range: Atom<ReservedRange>,
     reservation_size: u64,
 }
 
-impl<S: Store> DocShortIdAllocator<S> {
+impl<S> DocShortIdAllocator<S>
+where
+    S: Store,
+{
     pub(crate) fn new(store: Arc<S>) -> Self {
         Self::with_reservation_size(store, DOC_SHORT_ID_RESERVATION_SIZE)
     }
@@ -125,12 +131,12 @@ pub fn decode_sequence(value: Option<Bytes>) -> Result<u64> {
 /// sequence is not part of the caller's conflict set.
 pub async fn next_doc_short_id(systemstore: &NamespaceView) -> Result<u64> {
     let key = DocShortIDSequenceKey::new().bytes();
-    let current = decode_sequence(systemstore.get(&key).await.map_err(Error::Storage)?)?;
+    let current = decode_sequence(systemstore.get(&key).await.map_err(Error::from)?)?;
     let next = current + 1;
     systemstore
         .set(&key, &next.to_be_bytes())
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     Ok(next)
 }
 
@@ -144,12 +150,12 @@ pub async fn ensure_doc_short_id_sequence_at_least(
     minimum: u64,
 ) -> Result<()> {
     let key = DocShortIDSequenceKey::new().bytes();
-    let current = decode_sequence(systemstore.get(&key).await.map_err(Error::Storage)?)?;
+    let current = decode_sequence(systemstore.get(&key).await.map_err(Error::from)?)?;
     if current < minimum {
         systemstore
             .set(&key, &minimum.to_be_bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
     }
     Ok(())
 }
@@ -167,7 +173,7 @@ pub async fn set_doc_id_mapping(
             doc_id.as_bytes(),
         )
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     if collection_short_id == 0 || doc_short_id == 0 || doc_id.is_empty() {
         return Ok(());
@@ -179,7 +185,7 @@ pub async fn set_doc_id_mapping(
             &DocRef::new(collection_short_id, doc_short_id).encode(),
         )
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     systemstore
         .set(
@@ -187,7 +193,7 @@ pub async fn set_doc_id_mapping(
             doc_id.as_bytes(),
         )
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// Resolve a short ID back to its public DocID.
@@ -195,7 +201,7 @@ pub async fn get_doc_id(systemstore: &NamespaceView, doc_short_id: u64) -> Resul
     match systemstore
         .get(&DocShortIDToDocIDKey::new(doc_short_id).bytes())
         .await
-        .map_err(Error::Storage)?
+        .map_err(Error::from)?
     {
         Some(bytes) => Ok(Some(String::from_utf8(bytes.into()).map_err(|e| {
             Error::InvalidDocument(format!("invalid utf-8 in doc-ID mapping: {e}"))
@@ -252,7 +258,7 @@ pub async fn get_doc_ref(systemstore: &NamespaceView, doc_id: &str) -> Result<Op
     let stored = systemstore
         .get(&DocIDToDocRefKey::new(doc_id).bytes())
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     decode_doc_ref(stored)
 }
 
@@ -262,7 +268,7 @@ pub async fn peek_doc_ref(systemstore: &NamespaceView, doc_id: &str) -> Result<O
     let stored = systemstore
         .get_parts(&DocIDToDocRefKey::new(doc_id).bytes(), &[])
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     decode_doc_ref(stored)
 }
 
@@ -330,7 +336,7 @@ pub async fn set_doc_id_alias(
             &new_ref.encode(),
         )
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     systemstore
         .set(
@@ -338,7 +344,7 @@ pub async fn set_doc_id_alias(
             alias_doc_id.as_bytes(),
         )
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// Return every public DocID mapped to a document short ID.
@@ -353,7 +359,7 @@ pub async fn get_doc_id_aliases(
     let mut iter = systemstore
         .iterator(IterOptions::new().with_prefix(prefix))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     let mut aliases = Vec::new();
     while let Some(kv) = iter.next().await.map_err(Error::Storage)? {
@@ -384,7 +390,7 @@ pub async fn set_block_doc_id_mapping(
     systemstore
         .set(&BlockCIDToDocIDKey::bytes_for(block_cid, doc_id), &[])
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// Whether `doc_id` owns `block_cid` here: its write or merge has committed.
@@ -395,8 +401,7 @@ pub async fn owns_block(
 ) -> Result<bool> {
     Ok(systemstore
         .get(&BlockCIDToDocIDKey::bytes_for(block_cid, doc_id))
-        .await
-        .map_err(Error::Storage)?
+        .await?
         .is_some())
 }
 
@@ -416,7 +421,7 @@ pub async fn get_doc_ids_for_block(
     let mut iter = systemstore
         .iterator(IterOptions::new().with_prefix(prefix))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     let mut doc_ids = Vec::new();
     while let Some(kv) = iter.next().await.map_err(Error::Storage)? {
@@ -445,7 +450,7 @@ pub async fn block_has_owners(systemstore: &NamespaceView, block_cid: &str) -> R
                 .with_validation(true),
         )
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut owned = false;
     while let Some(kv) = iter.next().await.map_err(Error::Storage)? {
         if kv.key.len() > prefix_len {
@@ -505,7 +510,7 @@ pub async fn delete_block_doc_id_mapping(
     systemstore
         .delete(&BlockCIDToDocIDKey::bytes_for(block_cid, doc_id))
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// Delete every mapping owned by a short ID (purge path): the
@@ -521,14 +526,14 @@ pub async fn delete_doc_id_mappings(systemstore: &NamespaceView, doc_short_id: u
     systemstore
         .delete(&DocShortIDToDocIDKey::new(doc_short_id).bytes())
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     let prefix = DocShortIDToDocIDAliasKey::short_id_prefix(doc_short_id);
     let prefix_len = prefix.len();
     let mut iter = systemstore
         .iterator(IterOptions::new().with_prefix(prefix))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     // Recover each alias DocID from the KEY suffix, not the value: the key
     // is authoritative, so a malformed value can never orphan the reverse
@@ -551,9 +556,9 @@ pub async fn delete_doc_id_mappings(systemstore: &NamespaceView, doc_short_id: u
             systemstore
                 .delete(&DocIDToDocRefKey::new(&doc_id).bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         }
-        systemstore.delete(&key).await.map_err(Error::Storage)?;
+        systemstore.delete(&key).await.map_err(Error::from)?;
     }
     Ok(())
 }

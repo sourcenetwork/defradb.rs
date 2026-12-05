@@ -100,17 +100,11 @@ struct Lost;
 
 #[async_trait]
 impl RecoveryVerifier for Lost {
-    async fn term(&self) -> Result<u64, String> {
+    async fn term(&self) -> acp::Result<u64> {
         Ok(0)
     }
 
-    async fn object_owner(
-        &self,
-        _: u64,
-        _: &str,
-        _: &str,
-        _: &str,
-    ) -> Result<Option<String>, String> {
+    async fn object_owner(&self, _: u64, _: &str, _: &str, _: &str) -> acp::Result<Option<String>> {
         Ok(None)
     }
 
@@ -123,7 +117,7 @@ impl RecoveryVerifier for Lost {
         _: &str,
         _: &str,
         _: &OwedSubject,
-    ) -> Result<Observed, String> {
+    ) -> acp::Result<Observed> {
         Ok(Observed::Absent)
     }
 }

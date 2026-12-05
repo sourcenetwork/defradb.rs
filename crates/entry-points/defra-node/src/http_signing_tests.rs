@@ -95,7 +95,7 @@ fn http_client_signs_the_complete_agent_create_graph() {
                 let error = defra_http::client_signed_create::execute(
                     "ws://127.0.0.1:1/api/v0/graphql/client-sign", &authorization, invalid, None, &mut graph,
                 ).await.unwrap_err();
-                assert!(matches!(error, defra_http::client_signed_create::ClientSignedCreateError::InputMismatch), "{error:?}");
+                assert!(matches!(&error, defra_http::HttpError::ClientSigning(source) if matches!(source.as_ref(), defra_http::client_signed_create::ClientSignedCreateError::InputMismatch)), "{error:?}");
             }
             let txn = if explicit {
                 let response: Value = http.post(format!("http://{address}/api/v0/tx"))
@@ -126,7 +126,7 @@ fn http_client_signs_the_complete_agent_create_graph() {
             let mut update = db::block::builder::ClientUpdateSignatures::from_input(
                 &storage::Crdts::default(), &schema, doc_id, &patch, &snapshot, &signing,
             ).unwrap();
-            let request = query::QueryRequest::new("mutation($id:ID!, $input:AgentMutationInputArg!) { update_Agent(docID:$id,input:$input) { _docID _version { cid } } }")
+            let request = query::QueryRequest::new("mutation($id:[ID!], $input:AgentMutationInputArg!) { update_Agent(docID:$id,input:$input) { _docID _version { cid } } }")
                 .with_variables(json!({"id":doc_id,"input":patch}));
             let updated = defra_http::client_signed_update::execute(
                 &format!("ws://{address}/api/v0/graphql/client-sign"), &authorization, request, None, &mut update,
@@ -307,7 +307,7 @@ resources:
         &signer,
     )
     .unwrap();
-    let request = query::QueryRequest::new("mutation($input: AgentMutationInputArg!) { add_Agent(input:$input) { _docID _version { cid } } }").with_variables(json!({"input":input}));
+    let request = query::QueryRequest::new("mutation($input: [AgentMutationInputArg!]) { add_Agent(input:$input) { _docID _version { cid } } }").with_variables(json!({"input":input}));
     let handshake = defra_http::client_signed_create::websocket_request(
         &format!("ws://{address}/api/v0/graphql/client-sign"),
         &format!("Bearer {token}"),
@@ -437,7 +437,7 @@ fn http_client_signs_a_single_document_update() {
         let mut create = ClientCreateSignatures::from_input(&storage::Crdts::default(), &schema, &initial, &signing).unwrap();
         let created = defra_http::client_signed_create::execute(
             &url, &authorization,
-            query::QueryRequest::new("mutation($input: SettingsMutationInputArg!) { add_Settings(input:$input) { _docID } }")
+            query::QueryRequest::new("mutation($input: [SettingsMutationInputArg!]) { add_Settings(input:$input) { _docID } }")
                 .with_variables(json!({"input":initial})), None, &mut create,
         ).await.unwrap();
         assert!(created.errors.is_empty(), "{:?}", created.errors);
@@ -455,7 +455,7 @@ fn http_client_signs_a_single_document_update() {
 
         let patch = json!({"name":"after", "tags":null, "host":{"url":"after"}});
         let mut graph = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &snapshot, &signing).unwrap();
-        let request = query::QueryRequest::new("mutation Other { update_Settings(docID:\"invalid\", input:{name:\"x\"}) { _docID } } mutation Chosen($id:ID!, $input:SettingsMutationInputArg!) { changed: update_Settings(docID:$id, input:$input) { _docID _version { cid } } }")
+        let request = query::QueryRequest::new("mutation Other { update_Settings(docID:\"invalid\", input:{name:\"x\"}) { _docID } } mutation Chosen($id:[ID!], $input:SettingsMutationInputArg!) { changed: update_Settings(docID:$id, input:$input) { _docID _version { cid } } }")
             .with_operation_name("Chosen").with_variables(json!({"id":doc_id, "input":patch}));
         let response = defra_http::client_signed_update::execute(&url, &authorization, request, None, &mut graph).await.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -466,10 +466,10 @@ fn http_client_signs_a_single_document_update() {
         assert_ne!(Some(caller.as_str()), node.node_identity_did());
         let stale_patch = json!({"name":"stale-attempt"});
         let mut stale = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &stale_patch, &snapshot, &signing).unwrap();
-        let stale_request = query::QueryRequest::new("mutation($id:ID!, $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
+        let stale_request = query::QueryRequest::new("mutation($id:[ID!], $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
             .with_variables(json!({"id":doc_id,"input":stale_patch}));
         let result = defra_http::client_signed_update::execute(&url, &authorization, stale_request, None, &mut stale).await;
-        assert!(matches!(result, Err(defra_http::client_signed_create::ClientSignedCreateError::UpdateChallenge(_))), "{result:?}");
+        assert!(matches!(&result, Err(defra_http::HttpError::ClientSigning(source)) if matches!(source.as_ref(), defra_http::client_signed_create::ClientSignedCreateError::UpdateChallenge(_))), "{result:?}");
         let current = node.execute_request(query::QueryRequest::new("query { Settings { name } }").with_identity(Some(identity.did().unwrap()))).await;
         assert!(!current.has_errors(), "{:?}", current.errors);
         assert_eq!(current.data.unwrap()["Settings"][0]["name"], "after");
@@ -485,7 +485,7 @@ fn http_client_signs_a_single_document_update() {
         }
         for (txn, patch) in transactions.iter().zip([json!({"name":"disjoint"}), json!({"extra":"first"})]) {
             let mut graph = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &latest, &signing).unwrap();
-            let request = query::QueryRequest::new("mutation($id:ID!, $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
+            let request = query::QueryRequest::new("mutation($id:[ID!], $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
                 .with_variables(json!({"id":doc_id,"input":patch}));
             let response = defra_http::client_signed_update::execute(&url, &authorization, request, Some(txn), &mut graph).await.unwrap();
             assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -508,7 +508,7 @@ fn http_client_signs_a_single_document_update() {
         }
         for (txn, patch) in transactions.iter().zip([json!({"name":"winner"}), json!({"name":"loser"})]) {
             let mut graph = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &merged, &signing).unwrap();
-            let request = query::QueryRequest::new("mutation($id:ID!, $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
+            let request = query::QueryRequest::new("mutation($id:[ID!], $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
                 .with_variables(json!({"id":doc_id,"input":patch}));
             let response = defra_http::client_signed_update::execute(&url, &authorization, request, Some(txn), &mut graph).await.unwrap();
             assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -540,7 +540,7 @@ fn http_client_signs_a_single_document_update() {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let competing_patch = json!({"name":"changed"});
         let mut competing = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &competing_patch, &latest, &signing).unwrap();
-        let request = query::QueryRequest::new("mutation($id:ID!, $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
+        let request = query::QueryRequest::new("mutation($id:[ID!], $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
             .with_variables(json!({"id":doc_id,"input":competing_patch}));
         let response = defra_http::client_signed_update::execute(&url, &authorization, request, Some(&transactions[1]), &mut competing).await.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -559,7 +559,7 @@ fn http_client_signs_a_single_document_update() {
             .with_variables(json!({"id":doc_id,"input":patch}));
         let mut denied = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &current, &signing).unwrap();
         let denied = defra_http::client_signed_update::execute(&url, &authorization, request("winner"), None, &mut denied).await;
-        assert!(matches!(denied, Err(defra_http::client_signed_create::ClientSignedCreateError::Incomplete)), "{denied:?}");
+        assert!(matches!(&denied, Err(defra_http::HttpError::ClientSigning(source)) if matches!(source.as_ref(), defra_http::client_signed_create::ClientSignedCreateError::Incomplete)), "{denied:?}");
         let mut graph = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &current, &signing).unwrap();
         let response = defra_http::client_signed_update::execute(&url, &authorization, request("changed"), None, &mut graph).await.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -621,7 +621,7 @@ resources:
         let initial = json!({"name":"before"});
         let mut create = ClientCreateSignatures::from_input(&storage::Crdts::default(), &schema, &initial, &owner_signing).unwrap();
         let created = defra_http::client_signed_create::execute(&url, &format!("Bearer {owner_token}"),
-            query::QueryRequest::new("mutation($input:ProtectedSettingsMutationInputArg!) { add_ProtectedSettings(input:$input) { _docID } }").with_variables(json!({"input":initial})), None, &mut create).await.unwrap();
+            query::QueryRequest::new("mutation($input:[ProtectedSettingsMutationInputArg!]) { add_ProtectedSettings(input:$input) { _docID } }").with_variables(json!({"input":initial})), None, &mut create).await.unwrap();
         assert!(created.errors.is_empty(), "{:?}", created.errors);
         let doc_id = created.data.unwrap()["add_ProtectedSettings"][0]["_docID"].as_str().unwrap().to_owned();
         let query = defra_http::client_signed_update::history_request(&doc_id);
@@ -631,7 +631,7 @@ resources:
         let snapshot = defra_http::client_signed_update::snapshot_from_response(&doc_id, &history).unwrap();
         node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_dac_actor_relationship("ProtectedSettings", &doc_id, "reader", &editor_did).await.unwrap();
         let patch = json!({"name":"after"});
-        let request = || query::QueryRequest::new("mutation($id:ID!, $input:ProtectedSettingsMutationInputArg!) { update_ProtectedSettings(docID:$id,input:$input) { _docID _version { cid } } }")
+        let request = || query::QueryRequest::new("mutation($id:[ID!], $input:ProtectedSettingsMutationInputArg!) { update_ProtectedSettings(docID:$id,input:$input) { _docID _version { cid } } }")
             .with_variables(json!({"id":doc_id,"input":patch}));
         let graph = || ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &snapshot, &editor_signing).unwrap();
         let mut denied_graph = graph();
@@ -690,7 +690,7 @@ resources:
         let handshake = defra_http::client_signed_create::websocket_request(&url, &format!("Bearer {editor_token}")).unwrap();
         let stream = net::connect(handshake.uri()).await.unwrap();
         let (mut socket, _) = async_tungstenite::client_async_with_config(handshake, stream, Some(defra_http::client_signed_create::websocket_config())).await.unwrap();
-        let operation = query::QueryRequest::new("mutation($id:ID!, $input:ProtectedSettingsMutationInputArg!) { update_ProtectedSettings(docID:$id,input:$input) { _docID } }")
+        let operation = query::QueryRequest::new("mutation($id:[ID!], $input:ProtectedSettingsMutationInputArg!) { update_ProtectedSettings(docID:$id,input:$input) { _docID } }")
             .with_variables(json!({"id":doc_id,"input":patch}));
         socket.send(Message::Text(json!({"query":operation.query,"variables":operation.variables,"operationName":operation.operation_name,"txn_id":null,"public_key_hex":editor_signing.public_key_hex}).to_string().into())).await.unwrap();
         let frame = edge::testing::edge().timeout(Duration::from_secs(5), socket.next()).await.unwrap().unwrap().unwrap();

@@ -54,7 +54,7 @@
 \*     when the collection topic has none, PartialCollectionOnly when the
 \*     document topic has none) with that topic's `*_is_no_topic_peer`
 \*     flag set; when the other publish fails too, it returns
-\*     GossipSubPublish. broadcast_with_creator
+\*     TopicPublish. broadcast_with_creator
 \*     reports Success for NoSubscribers and for a partial result whose
 \*     flag is set. That decides what is logged and reported, never who
 \*     receives the write, so it cannot break INV_GoAudience; the

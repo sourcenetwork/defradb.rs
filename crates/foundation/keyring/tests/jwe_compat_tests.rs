@@ -86,7 +86,7 @@ fn tokens_we_write_are_readable_by_josekit() {
 /// Rebuild a token with `mutate` applied to its protected header. The header is
 /// the AEAD's AAD, so these tokens cannot authenticate; they exist to prove the
 /// header is rejected *before* any key material is derived or returned.
-fn token_with_header(mutate: impl FnOnce(&mut serde_json::Value)) -> String {
+fn token_with_header(mutate: impl TokenWithHeaderCallback) -> String {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -143,4 +143,11 @@ fn token_with_undersized_salt_is_rejected() {
 
     let err = keyring.get(FIXTURE_KEY_NAME).unwrap_err().to_string();
     assert!(err.contains("p2s"), "expected a p2s rejection, got: {err}");
+}
+
+trait TokenWithHeaderCallback: FnOnce(&mut serde_json::Value) {}
+
+impl<CallbackImplementation> TokenWithHeaderCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&mut serde_json::Value) + ?Sized
+{
 }

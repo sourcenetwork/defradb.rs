@@ -24,7 +24,7 @@ fn counter_value_kind(kind: &FieldKind) -> Option<ValueKind> {
     }
 }
 
-fn kind_of(field: &FieldDescription) -> Result<ValueKind, FieldCrdtError> {
+fn kind_of(field: &FieldDescription) -> crate::Result<ValueKind> {
     counter_value_kind(&field.kind)
         .ok_or_else(|| FieldCrdtError::UnsupportedKind(field.name.clone()))
 }
@@ -91,7 +91,7 @@ impl CounterField {
         kind: ValueKind,
         priority: u64,
         value: &NormalValue,
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         let bytes = match kind {
             ValueKind::Int64 => value.as_int().map(|v| v.to_be_bytes().to_vec()),
             ValueKind::Float32 => value
@@ -131,7 +131,7 @@ impl FieldCrdt for CounterField {
         true
     }
 
-    fn op(&self, input: NormalValue, _creating: bool) -> Result<FieldOp, FieldCrdtError> {
+    fn op(&self, input: NormalValue, _creating: bool) -> crate::Result<FieldOp> {
         if !self.ctype.allows_decrement() && is_negative(&input) {
             return Err(FieldCrdtError::NegativeIncrement);
         }
@@ -140,7 +140,7 @@ impl FieldCrdt for CounterField {
 
     /// Two peers setting a counter at once would each add their own gap, so
     /// a client names increments only.
-    fn named_op(&self, op: FieldOp) -> Result<FieldOp, FieldCrdtError> {
+    fn named_op(&self, op: FieldOp) -> crate::Result<FieldOp> {
         match op {
             FieldOp::Increment(by) => self.op(by, false),
             FieldOp::Set(_) => Err(FieldCrdtError::SetOnCounter { crdt: self.ctype }),
@@ -156,7 +156,7 @@ impl FieldCrdt for CounterField {
         field: &FieldDescription,
         current: Option<&NormalValue>,
         op: &FieldOp,
-    ) -> Result<NormalValue, FieldCrdtError> {
+    ) -> crate::Result<NormalValue> {
         let by = match op {
             FieldOp::Set(value) => return Ok(value.clone()),
             FieldOp::Increment(by) => by,
@@ -209,7 +209,7 @@ impl FieldCrdt for CounterField {
     }
 
     /// Go encodes an increment as the CBOR number of the field's kind.
-    fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError> {
+    fn decode(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<NormalValue> {
         let decode = |error: ciborium::de::Error<std::io::Error>| FieldCrdtError::Decode {
             field: field.name.clone(),
             message: error.to_string(),
@@ -243,7 +243,7 @@ impl FieldCrdt for CounterField {
         field: &FieldDescription,
         priority: u64,
         value: &NormalValue,
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         Self::stored(field.name.clone(), kind_of(field)?, priority, value)
     }
 

@@ -39,6 +39,7 @@ where
                 return;
             }
             for peer in &peers {
+                self.track_doc_sync_request(peer, &request);
                 if let Err(error) = self
                     .runtime
                     .transport

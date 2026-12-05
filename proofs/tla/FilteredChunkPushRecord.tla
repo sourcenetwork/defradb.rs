@@ -25,7 +25,10 @@
 \*   - the sender writes an article and its chunk, and the live push decides
 \*     both by the article's document;
 \*   - an article or a chunk merged from another node is forwarded with no
-\*     article document at hand; bitswap serves chunk blocks the same way;
+\*     article document at hand; a CAR fetch's serving filter
+\*     (filter_car_response_blocks in
+\*     crates/database/p2p/src/sync/coordinator/event_handler/car.rs) decides
+\*     chunk blocks without it too;
 \*   - a lost push is retried, reading the record on disk, also for a
 \*     collection that was removed since.
 \*

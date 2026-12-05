@@ -23,11 +23,15 @@ const SDL: &str = r#"
 
 type Node = Arc<DB<FailingWriteStore>>;
 
+trait RacingWrite: Fn(Node) + Send + Sync + 'static {}
+
+impl<Callback> RacingWrite for Callback where Callback: Fn(Node) + Send + Sync + 'static {}
+
 /// A node where, once `armed` is set to n, the n-th write a transaction
 /// stages from then on first lets `race` commit a write of its own.
 async fn racing_node<F>(retries: u32, race: F) -> (Node, Arc<AtomicUsize>)
 where
-    F: Fn(Node) + Send + Sync + 'static,
+    F: RacingWrite,
 {
     let node: Arc<OnceCell<Node>> = Arc::new(OnceCell::new());
     let armed = Arc::new(AtomicUsize::new(0));

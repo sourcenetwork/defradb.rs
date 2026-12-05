@@ -37,6 +37,8 @@ pub struct AcpRead {
     pub strict: bool,
     pub policy_id: String,
     pub resource_name: String,
+    pub collection_id: String,
+    pub is_branchable: bool,
 }
 
 #[derive(Clone)]
@@ -47,6 +49,8 @@ pub(crate) struct AcpReadCheck {
     strict: bool,
     policy_id: Arc<str>,
     resource_name: Arc<str>,
+    collection_id: Arc<str>,
+    is_branchable: bool,
     retry_inputs: Option<crate::prepared::PreparedInputMemo>,
     projection: Option<Arc<AcpRegistrationProjection>>,
 }
@@ -64,6 +68,8 @@ impl AcpReadCheck {
             strict: read.strict,
             policy_id: Arc::from(read.policy_id),
             resource_name: Arc::from(read.resource_name),
+            collection_id: Arc::from(read.collection_id),
+            is_branchable: read.is_branchable,
             retry_inputs,
             projection,
         }
@@ -82,19 +88,34 @@ impl AcpReadCheck {
         if self.identity.is_authenticated() && self.dac_bypass {
             return Ok(true);
         }
-        match crate::txn::check_doc_access_with_prepared_inputs(
-            self.acp.as_ref(),
-            self.projection.as_deref(),
-            self.identity.as_ref(),
-            DocumentPermission::Read,
-            self.policy_id.as_ref(),
-            self.resource_name.as_ref(),
-            doc_id,
-            false,
-            self.retry_inputs.as_ref(),
-        )
-        .await
-        {
+        let decision = if self.is_branchable {
+            crate::txn::check_doc_read_access_with_prepared_inputs(
+                self.acp.as_ref(),
+                self.projection.as_deref(),
+                self.identity.as_ref(),
+                self.policy_id.as_ref(),
+                self.resource_name.as_ref(),
+                self.collection_id.as_ref(),
+                true,
+                doc_id,
+                self.retry_inputs.as_ref(),
+            )
+            .await
+        } else {
+            crate::txn::check_doc_access_with_prepared_inputs(
+                self.acp.as_ref(),
+                self.projection.as_deref(),
+                self.identity.as_ref(),
+                DocumentPermission::Read,
+                self.policy_id.as_ref(),
+                self.resource_name.as_ref(),
+                doc_id,
+                false,
+                self.retry_inputs.as_ref(),
+            )
+            .await
+        };
+        match decision {
             Ok(allowed) => Ok(allowed),
             Err(error @ crate::error::QueryError::NeedsInput(_)) => Err(error),
             Err(error) if self.strict => {
@@ -141,7 +162,7 @@ pub struct PermissionFilterNode {
     app: Option<AppReadCheck>,
 
     /// Set for a `@chunk` collection, whose chunks are as readable as their parent.
-    chunk: Option<super::chunk_gate::ChunkGate>,
+    chunk: Option<super::chunk_read::ChunkReadCheck>,
 
     /// Where a row holds a chunk's parent, text and hash, when the scan carries them.
     chunk_row: Option<[usize; 3]>,
@@ -197,6 +218,8 @@ impl PermissionFilterNode {
                 strict: false,
                 policy_id: Arc::from(policy_id.into()),
                 resource_name: Arc::from(resource_name.into()),
+                collection_id: Arc::from(""),
+                is_branchable: false,
                 retry_inputs: None,
                 projection: None,
             }),
@@ -264,7 +287,10 @@ impl PermissionFilterNode {
     }
 
     /// A filter for a `@chunk` collection, which checks each chunk against its parent.
-    pub(crate) fn inherited(source: Box<dyn PlanNode>, gate: super::chunk_gate::ChunkGate) -> Self {
+    pub(crate) fn inherited(
+        source: Box<dyn PlanNode>,
+        check: super::chunk_read::ChunkReadCheck,
+    ) -> Self {
         let document_mapping = source.document_map().clone();
         let index = |name| document_mapping.first_index_of_name(name);
         let chunk_row = index(CHUNK_SOURCE_ID_FIELD)
@@ -275,7 +301,7 @@ impl PermissionFilterNode {
             source,
             acp: None,
             app: None,
-            chunk: Some(gate),
+            chunk: Some(check),
             chunk_row,
             current_doc: Doc::default(),
             document_mapping,
@@ -310,6 +336,14 @@ impl PermissionFilterNode {
     ) -> Self {
         if let Some(acp) = &mut self.acp {
             acp.retry_inputs = inputs;
+        }
+        self
+    }
+
+    fn with_collection(mut self, collection_id: impl Into<Arc<str>>, is_branchable: bool) -> Self {
+        if let Some(acp) = &mut self.acp {
+            acp.collection_id = collection_id.into();
+            acp.is_branchable = is_branchable;
         }
         self
     }
@@ -350,6 +384,7 @@ impl PermissionFilterNode {
                     read.policy_id,
                     read.resource_name,
                 )
+                .with_collection(read.collection_id, read.is_branchable)
                 .with_dac_bypass(read.dac_bypass)
                 .with_strict_access(read.strict)
                 .with_app_check(app)
@@ -376,8 +411,7 @@ impl PermissionFilterNode {
 
         Box::pin(async move {
             if let Some(chunk) = chunk {
-                let allowed =
-                    chunk.allows(&doc_id, row).await? && app_allows(app.as_ref(), &doc_id).await?;
+                let allowed = chunk.allows(&doc_id, row).await?;
                 return Ok((doc, allowed));
             }
             let allowed = match &acp {

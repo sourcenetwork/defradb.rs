@@ -31,7 +31,7 @@ impl Op for AddDACPolicy {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.acting_identity(Self::name(), state)?;
         state
             .block_on(
@@ -79,7 +79,7 @@ impl CliRun for AddDACPolicy {
             let identity = action.common.acting_identity(Self::name(), state)?;
             let args = ["acp", "document", "policy", "add", action.policy.as_str()];
             let printed = state
-                .defra_client_as(action.common.node(), None, identity, &args)
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map_err(Failure::operation)?;
             match printed.get("PolicyID").and_then(Value::as_str) {
                 Some(policy_id) => Ok(added(policy_id.to_owned())),

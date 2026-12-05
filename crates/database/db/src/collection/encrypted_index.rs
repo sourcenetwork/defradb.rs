@@ -17,7 +17,7 @@ use schema::{CollectionVersion, EncryptedIndexDescription};
 use storage::corekv::{IterOptions, Key, OnCommit, Store};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 
-use crate::collection::loader::load_collection_from_systemstore;
+use crate::collection::loader::load_collection_from_systemstore_query;
 use crate::collection::Collection;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
@@ -285,7 +285,7 @@ where
         change: F,
     ) -> Result<()>
     where
-        F: FnOnce(&mut CollectionVersion) -> Result<()>,
+        F: RewriteDefinitionInCallback,
     {
         let found = definition_in(txn, collection).await?;
         crate::chunk::ensure_admin_changeable(found.schema())?;
@@ -327,7 +327,7 @@ where
     let mut iter = systemstore
         .iterator(IterOptions::new().with_prefix(prefix.clone()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut names = Vec::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         let name = pair
@@ -349,7 +349,14 @@ async fn definition_in<S>(txn: &DbTxn<S>, collection: &str) -> Result<Collection
 where
     S: Store,
 {
-    load_collection_from_systemstore(&txn.systemstore()?, collection)
+    load_collection_from_systemstore_query(&txn.systemstore()?, collection)
         .await?
         .ok_or_else(|| Error::CollectionNotFound(collection.to_owned()))
+}
+
+trait RewriteDefinitionInCallback: FnOnce(&mut CollectionVersion) -> Result<()> {}
+
+impl<CallbackImplementation> RewriteDefinitionInCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&mut CollectionVersion) -> Result<()> + ?Sized
+{
 }

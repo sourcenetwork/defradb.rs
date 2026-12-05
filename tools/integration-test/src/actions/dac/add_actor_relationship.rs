@@ -53,7 +53,7 @@ impl Op for AddDACActorRelationship {
 }
 
 impl AddDACActorRelationship {
-    fn relationship(&self, state: &State) -> Result<Relationship<'_>, Failure> {
+    fn relationship(&self, state: &State) -> crate::Result<Relationship<'_>> {
         let target = match &self.target_identity_node {
             Some(node) => state
                 .node_identity_of(node)

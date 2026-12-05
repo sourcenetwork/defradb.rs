@@ -14,9 +14,9 @@
 //!
 //! Each page commits its cursor with its work ([`progress`]), so a rebuild a
 //! failure or a crash stops resumes after the last page that committed, the
-//! next time the reindex is settled (after the next schema change, at every
-//! open) or asked for. Until the last page commits, the owed record stands and
-//! no index of the collection answers queries, which plan scans instead.
+//! next time the reindex is settled (by maintenance, after a schema change,
+//! at every open) or asked for. Until the last page commits, the owed record
+//! stands and no index of the collection answers queries, which plan scans instead.
 //!
 //! Writers keep every index that takes writes current for their own documents
 //! throughout. A document whose entries the clear removed was committed before
@@ -33,6 +33,11 @@ mod failure;
 mod owed;
 mod page;
 mod progress;
+mod settlement;
+mod task;
+
+pub(crate) use settlement::Settlements;
+pub(crate) use task::ReindexBackoff;
 
 use std::sync::Arc;
 
@@ -59,14 +64,23 @@ where
         &self,
         collection: &crate::collection::Collection,
         migration_destination: Option<&str>,
+        commit: Option<&crate::txn::fence::CommitToken>,
     ) -> Result<bool> {
-        if collection.get_indexes().is_empty() {
+        // A full-text index names its field in its derived identity, so a
+        // rename leaves the old one's entries behind and the new one empty
+        // until a rebuild fills it. An owed reindex rebuilds it, but a rename
+        // that leaves the collection with only full-text indexes must still
+        // owe one: `get_indexes` alone would report nothing to rebuild.
+        if collection.get_indexes().is_empty() && collection.schema().fulltext_indexes.is_empty() {
             return Ok(false);
         }
         let Some(destination) = migration_destination else {
             return Ok(true);
         };
-        let read_txn = self.new_txn(true).await?;
+        let read_txn = match commit {
+            Some(token) => self.new_txn_after_commit(true, token).await?,
+            None => self.new_txn(true).await?,
+        };
         let versions = {
             let systemstore = read_txn.systemstore()?;
             get_collections_by_collection_id(&systemstore, collection.collection_id()).await?

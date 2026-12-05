@@ -127,6 +127,18 @@ impl<'n> TxnNode<'n> {
         }
     }
 
+    /// This scope's requests tagged with `origin` instead, or with none for
+    /// `None`. See [`Node::with_origin`].
+    pub fn with_origin<O>(self, origin: O) -> Self
+    where
+        O: Into<Option<String>>,
+    {
+        Self {
+            scope: self.scope.with_origin(origin.into()),
+            ..self
+        }
+    }
+
     /// The node acting for `actor`, an identity the embedding process has
     /// authenticated, in this transaction: the transaction stays the node's,
     /// checked as the node's principal, while native NAC and DAC check
@@ -247,11 +259,12 @@ impl<'n> TxnNode<'n> {
         doc_ids: &[String],
         actor: Did,
         mode: query::owners::DocumentAccessMode,
-    ) -> query::error::Result<Vec<query::owners::DocumentAccessDecision>> {
+    ) -> Result<Vec<query::owners::DocumentAccessDecision>> {
         self.node
             .core()
             .observe_document_access(self.id, collection, doc_ids, actor, mode)
             .await
+            .map_err(crate::Error::from)
     }
 
     /// Read authenticated owners in this transaction, with its rows. The
@@ -263,11 +276,12 @@ impl<'n> TxnNode<'n> {
         collection: &str,
         doc_ids: &[String],
         identity: Option<Did>,
-    ) -> query::error::Result<Vec<query::owners::DocumentOwnerObservation>> {
+    ) -> Result<Vec<query::owners::DocumentOwnerObservation>> {
         self.node
             .core()
             .observe_document_owners(self.id, collection, doc_ids, identity)
             .await
+            .map_err(crate::Error::from)
     }
 
     transactional_ops!(forward);

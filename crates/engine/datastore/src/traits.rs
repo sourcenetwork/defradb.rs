@@ -35,7 +35,7 @@ pub trait Txn: MaybeSendSync {
     fn is_readonly(&self) -> bool;
 
     /// Register `callback` to run once if the transaction commits.
-    fn on_commit(&mut self, callback: OnCommit) -> storage::corekv::Result<()>;
+    fn on_commit(&mut self, callback: OnCommit) -> crate::Result<()>;
 
     /// Register `callback` to run once if the transaction ends without
     /// committing.

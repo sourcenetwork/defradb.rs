@@ -3,6 +3,8 @@
 //! This module provides common functions for loading collections from the SystemStore,
 //! used by both DbDocFetcher and DbDocMutator.
 
+use std::sync::Arc;
+
 use datastore::NamespaceView;
 use schema::CollectionVersion;
 use storage::corekv::{Key, Store};
@@ -164,8 +166,133 @@ pub(crate) async fn load_collection_for_write_attempt(
 pub async fn load_collection_from_systemstore(
     systemstore: &NamespaceView,
     name: &str,
+) -> crate::Result<Option<Collection>> {
+    load_collection_from_systemstore_query(systemstore, name)
+        .await
+        .map_err(crate::Error::QueryBoundary)
+}
+pub(crate) async fn load_collection_from_systemstore_query(
+    systemstore: &NamespaceView,
+    name: &str,
 ) -> query::error::Result<Option<Collection>> {
     load_collection_from_systemstore_impl(systemstore, name, None).await
+}
+
+/// Load a collection's query-side schema by name from `systemstore`.
+///
+/// Performs every systemstore read (`CollectionNameKey`, `CollectionKey`,
+/// `CollectionID`, and `IndexStatuses`) through the transaction so SSI
+/// validation and uncommitted in-transaction changes are preserved. When the
+/// persisted definition bytes and short ID match `expected`, reuses
+/// `expected`'s prebuilt query schema `Arc` without JSON decoding, definition
+/// wire serialization, or index-vector clones.
+pub(crate) async fn load_query_schema_from_systemstore(
+    systemstore: &NamespaceView,
+    name: &str,
+    expected: Option<&Collection>,
+) -> query::error::Result<Option<Arc<CollectionVersion>>> {
+    let name_key = CollectionNameKey::new(name);
+    let Some(data) = systemstore
+        .get(&name_key.bytes())
+        .await
+        .map_err(query_exec_error)?
+    else {
+        return Ok(None);
+    };
+    let version_id = match std::str::from_utf8(&data) {
+        Ok(vid) if !vid.starts_with('{') => vid.to_string(),
+        _ => {
+            let mut schema: CollectionVersion =
+                serde_json::from_slice(&data).map_err(query_exec_error)?;
+            populate_collection_root_id(systemstore, &mut schema)
+                .await
+                .map_err(query_exec_error)?;
+            let statuses = crate::collection::IndexStatuses::load_for(systemstore, &schema)
+                .await
+                .map_err(query_exec_error)?;
+            return Ok(Some(Collection::query_schema_with_index_actions(
+                schema,
+                &statuses,
+                systemstore.crdts(),
+            )));
+        }
+    };
+
+    let collection_key = CollectionKey::new(&version_id);
+    let Some(data) = systemstore
+        .get(&collection_key.bytes())
+        .await
+        .map_err(query_exec_error)?
+    else {
+        return Ok(None);
+    };
+    decode_query_schema_definition(systemstore, &version_id, &data, expected)
+        .await
+        .map(Some)
+}
+
+/// Load a collection version's query-side schema by ID from `systemstore`.
+pub(crate) async fn load_query_schema_by_version_id(
+    systemstore: &NamespaceView,
+    version_id: &str,
+    expected: Option<&Collection>,
+) -> query::error::Result<Option<Arc<CollectionVersion>>> {
+    let collection_key = CollectionKey::new(version_id);
+    let Some(data) = systemstore
+        .get(&collection_key.bytes())
+        .await
+        .map_err(query_exec_error)?
+    else {
+        return Ok(None);
+    };
+    decode_query_schema_definition(systemstore, version_id, &data, expected)
+        .await
+        .map(Some)
+}
+
+async fn decode_query_schema_definition(
+    systemstore: &NamespaceView,
+    version_id: &str,
+    data: &[u8],
+    expected: Option<&Collection>,
+) -> query::error::Result<Arc<CollectionVersion>> {
+    if let Some(expected) = expected {
+        if wire_matches_expected(expected, version_id, data) {
+            let root_id = crate::collection::load_persisted_collection_short_id(
+                systemstore,
+                &expected.schema().collection_id,
+            )
+            .await
+            .map_err(query_exec_error)?;
+            if root_id == Some(expected.schema().root_id) {
+                let statuses =
+                    crate::collection::IndexStatuses::load_for(systemstore, expected.schema())
+                        .await
+                        .map_err(query_exec_error)?;
+                return Ok(expected.query_schema_with_index_actions_reusing(&statuses));
+            }
+        }
+    }
+
+    let mut schema: CollectionVersion = serde_json::from_slice(data).map_err(query_exec_error)?;
+    populate_collection_root_id(systemstore, &mut schema)
+        .await
+        .map_err(query_exec_error)?;
+    let statuses = crate::collection::IndexStatuses::load_for(systemstore, &schema)
+        .await
+        .map_err(query_exec_error)?;
+    Ok(Collection::query_schema_with_index_actions(
+        schema,
+        &statuses,
+        systemstore.crdts(),
+    ))
+}
+
+fn query_exec_error<E>(error: E) -> query::error::QueryError
+where
+    E: std::fmt::Display,
+{
+    query::error::QueryError::execution(error.to_string())
 }
 
 async fn load_collection_from_systemstore_impl(
@@ -184,6 +311,17 @@ async fn load_collection_from_systemstore_impl(
         );
         query::error::QueryError::execution(format!("storage error: {}", e))
     })? {
+        Some(data) if data.starts_with(b"{") => {
+            let mut schema = serde_json::from_slice(&data)
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            populate_collection_root_id(systemstore, &mut schema)
+                .await
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+            return Collection::load_index_actions(schema, systemstore)
+                .await
+                .map(Some)
+                .map_err(|error| query::error::QueryError::execution(error.to_string()));
+        }
         Some(data) => String::from_utf8(data.into()).map_err(|e| {
             error!(
                 error = ?e,
@@ -215,16 +353,14 @@ async fn load_collection_from_systemstore_impl(
         })? {
         Some(data) => {
             if let Some(expected) = expected {
-                if version_id == expected.version_id()
-                    && expected.definition_wire() == Some(data.as_ref())
-                {
+                if wire_matches_expected(expected, &version_id, &data) {
                     let root_id = crate::collection::load_persisted_collection_short_id(
                         systemstore,
                         &expected.schema().collection_id,
                     )
                     .await
                     .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-                    if exact_schema_wire_matches(expected, &version_id, &data, root_id) {
+                    if root_id == Some(expected.schema().root_id) {
                         let statuses = crate::collection::IndexStatuses::load_for(
                             systemstore,
                             expected.schema(),
@@ -292,15 +428,19 @@ async fn load_collection_from_systemstore_impl(
     }
 }
 
+fn wire_matches_expected(expected: &Collection, version_id: &str, persisted_wire: &[u8]) -> bool {
+    expected.schema().root_id > 0
+        && version_id == expected.version_id()
+        && expected.definition_wire() == Some(persisted_wire)
+}
+
 pub(crate) fn exact_schema_wire_matches(
     expected: &Collection,
     version_id: &str,
     persisted_wire: &[u8],
     persisted_root_id: Option<u32>,
 ) -> bool {
-    expected.schema().root_id > 0
-        && version_id == expected.version_id()
-        && expected.definition_wire() == Some(persisted_wire)
+    wire_matches_expected(expected, version_id, persisted_wire)
         && persisted_root_id == Some(expected.schema().root_id)
 }
 
@@ -311,10 +451,24 @@ pub(crate) fn exact_schema_wire_matches(
 ///
 /// Returns the collection, datastore, and systemstore (for DocID <-> short-ID
 /// resolution) for document operations.
-pub async fn get_collection_with_lazy_load<S: Store + 'static>(
+pub async fn get_collection_with_lazy_load<S>(
     txn: &DbTxn<S>,
     collection_name: &str,
-) -> query::error::Result<(Collection, NamespaceView, NamespaceView)> {
+) -> crate::Result<(Collection, NamespaceView, NamespaceView)>
+where
+    S: Store + 'static,
+{
+    get_collection_with_lazy_load_query(txn, collection_name)
+        .await
+        .map_err(crate::Error::QueryBoundary)
+}
+pub(crate) async fn get_collection_with_lazy_load_query<S>(
+    txn: &DbTxn<S>,
+    collection_name: &str,
+) -> query::error::Result<(Collection, NamespaceView, NamespaceView)>
+where
+    S: Store + 'static,
+{
     let systemstore = txn.systemstore().map_err(|e| {
         query::error::QueryError::execution(format!(
             "failed to get systemstore for collection '{}': {}",
@@ -327,20 +481,34 @@ pub async fn get_collection_with_lazy_load<S: Store + 'static>(
             collection_name, e
         ))
     })?;
-    if let Some(collection) = txn.cached_collection(collection_name) {
-        return Ok((collection, datastore, systemstore));
-    }
+    let collection = query_collection(txn, &systemstore, collection_name)
+        .await?
+        .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+    Ok((collection, datastore, systemstore))
+}
 
+pub(crate) async fn query_collection<S>(
+    txn: &DbTxn<S>,
+    systemstore: &NamespaceView,
+    collection_name: &str,
+) -> query::error::Result<Option<Collection>>
+where
+    S: Store + 'static,
+{
+    if let Some(collection) = txn.cached_collection(collection_name) {
+        return Ok(Some(collection));
+    }
     // Cache miss: load from SystemStore. A definition byte-equal to the
     // database's committed handle reuses that handle's decoded schema and
     // part-ID map instead of parsing them again.
     let shared = txn.shared_collection(collection_name);
     let collection =
-        load_collection_from_systemstore_impl(&systemstore, collection_name, shared.as_ref())
-            .await?
-            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
-    txn.cache_collection(collection.clone());
-    Ok((collection, datastore, systemstore))
+        load_collection_from_systemstore_impl(systemstore, collection_name, shared.as_ref())
+            .await?;
+    if let Some(collection) = &collection {
+        txn.cache_collection(collection.clone());
+    }
+    Ok(collection)
 }
 
 /// Get a collection by name with lazy loading and create an IndexManager.
@@ -351,12 +519,26 @@ pub async fn get_collection_with_lazy_load<S: Store + 'static>(
 ///
 /// Returns the collection, datastore, systemstore, and IndexManager for
 /// document operations.
-pub async fn get_collection_with_index_manager<S: Store + 'static>(
+pub async fn get_collection_with_index_manager<S>(
     txn: &DbTxn<S>,
     collection_name: &str,
-) -> query::error::Result<(Collection, NamespaceView, NamespaceView, IndexManager)> {
+) -> crate::Result<(Collection, NamespaceView, NamespaceView, IndexManager)>
+where
+    S: Store + 'static,
+{
+    get_collection_with_index_manager_query(txn, collection_name)
+        .await
+        .map_err(crate::Error::QueryBoundary)
+}
+pub(crate) async fn get_collection_with_index_manager_query<S>(
+    txn: &DbTxn<S>,
+    collection_name: &str,
+) -> query::error::Result<(Collection, NamespaceView, NamespaceView, IndexManager)>
+where
+    S: Store + 'static,
+{
     let (collection, datastore, systemstore) =
-        get_collection_with_lazy_load(txn, collection_name).await?;
+        get_collection_with_lazy_load_query(txn, collection_name).await?;
 
     // Create an IndexManager from the collection schema, sharing the
     // database's DiskANN quantizers so a write does not rebuild one.
@@ -374,7 +556,7 @@ pub async fn get_collection_with_index_manager<S: Store + 'static>(
         ))
     })?
     .with_vector_caches(txn.vector_codes())
-    .with_drains(txn.deferred_drains());
+    .with_drains(txn.owed_requests());
 
     Ok((collection, datastore, systemstore, index_manager))
 }
@@ -455,7 +637,7 @@ mod tests {
             let before = db.vector_codes().len();
             let mut txn = db.new_txn(false).await.unwrap();
             txn.make_explicit();
-            super::get_collection_with_index_manager(&txn, "Embeddings")
+            super::get_collection_with_index_manager_query(&txn, "Embeddings")
                 .await
                 .unwrap();
             assert_eq!(

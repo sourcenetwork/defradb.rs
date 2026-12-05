@@ -33,13 +33,13 @@ pub use opentelemetry_sdk::trace::SdkTracer as Tracer;
 #[derive(Debug, Error)]
 pub enum InitError {
     #[error("failed to build OTLP span exporter: {0}")]
-    SpanExporter(#[source] Box<dyn std::error::Error + Send + Sync>),
+    SpanExporter(#[source] opentelemetry_otlp::ExporterBuildError),
 
     #[error("failed to build OTLP metric exporter: {0}")]
-    MetricExporter(#[source] Box<dyn std::error::Error + Send + Sync>),
+    MetricExporter(#[source] opentelemetry_otlp::ExporterBuildError),
 
     #[error("failed to build the telemetry HTTP client: {0}")]
-    HttpClientBuild(#[source] net::http::Error),
+    HttpClientBuild(#[source] net::Error),
 }
 
 /// Returns the lifecycle handle and a configured [`SdkTracer`]. The caller
@@ -59,7 +59,7 @@ pub enum InitError {
 pub fn init(
     config: TelemetryConfig,
     edge: edge::Edge,
-) -> Result<(TelemetryHandle, SdkTracer), InitError> {
+) -> crate::Result<(TelemetryHandle, SdkTracer)> {
     let executable_name = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -87,7 +87,7 @@ pub fn init(
         .with_http()
         .with_http_client(http_client.clone())
         .build()
-        .map_err(|e| InitError::SpanExporter(Box::new(e)))?;
+        .map_err(InitError::SpanExporter)?;
 
     let tracer_provider = SdkTracerProvider::builder()
         .with_batch_exporter(span_exporter)
@@ -98,7 +98,7 @@ pub fn init(
         .with_http()
         .with_http_client(http_client.clone())
         .build()
-        .map_err(|e| InitError::MetricExporter(Box::new(e)))?;
+        .map_err(InitError::MetricExporter)?;
 
     let meter_provider = SdkMeterProvider::builder()
         .with_periodic_exporter(metric_exporter)

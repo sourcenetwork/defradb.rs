@@ -104,6 +104,7 @@ pub struct HttpClient {
     client: Client,
     base_url: String,
     auth_token: Option<String>,
+    origin: Option<String>,
     verbose: bool,
 }
 
@@ -121,7 +122,10 @@ impl Answer {
         self.response.status()
     }
 
-    async fn json<T: DeserializeOwned>(self) -> Result<T> {
+    async fn json<T>(self) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let Self { response, commits } = self;
         response
             .json()
@@ -155,6 +159,7 @@ impl HttpClient {
             client: get_shared_client(edge)?.clone(),
             base_url: normalized_url.to_string(),
             auth_token: None,
+            origin: None,
             verbose: false,
         })
     }
@@ -171,18 +176,33 @@ impl HttpClient {
         self
     }
 
+    /// Tag every request with `origin` (the `x-defradb-origin` header): the
+    /// events its writes publish carry the tag, and a subscription sent with
+    /// it skips them.
+    pub fn with_origin(mut self, origin: Option<String>) -> Self {
+        self.origin = origin;
+        self
+    }
+
     /// Enable verbose mode to print request/response details
     pub fn with_verbose(mut self, verbose: bool) -> Self {
         self.verbose = verbose;
         self
     }
 
-    /// Add authorization header if auth_token is set
+    /// Add the authorization header if auth_token is set, and the origin
+    /// header if origin is.
     fn add_auth_header(&self, request: RequestBuilder) -> RequestBuilder {
-        if let Some(ref token) = self.auth_token {
-            request.header("Authorization", format!("Bearer {}", token))
-        } else {
-            request
+        let request = match &self.auth_token {
+            Some(token) => request.header("Authorization", format!("Bearer {}", token)),
+            None => request,
+        };
+        match &self.origin {
+            Some(origin) => request.header(
+                defra_http::auth_middleware::ORIGIN_HEADER_NAME,
+                origin.as_str(),
+            ),
+            None => request,
         }
     }
 
@@ -222,7 +242,7 @@ impl HttpClient {
     }
 
     /// Check if an error is retryable (connection errors, timeouts)
-    fn is_retryable_error(error: &net::http::Error) -> bool {
+    fn is_retryable_error(error: &net::Error) -> bool {
         error.is_connect() || error.is_timeout()
     }
 
@@ -239,7 +259,7 @@ impl HttpClient {
     /// the server may have committed (`defra.txn.commit_outcome.indeterminate`).
     /// A request that never connected, or that the client could not build,
     /// never reached it.
-    fn send_error(is_write: bool, error: net::http::Error) -> Error {
+    fn send_error(is_write: bool, error: net::Error) -> Error {
         match !is_write || error.is_connect() || error.is_builder() {
             true => Error::HttpRequest(error),
             false => Error::Unanswered(error),
@@ -250,10 +270,11 @@ impl HttpClient {
     /// request that commits was sent is a lost answer, as in
     /// [`Self::send_error`]; a body that arrived whole but does not decode
     /// says nothing of the commit.
-    fn body_error(commits: bool, error: net::http::Error) -> Error {
-        match error {
-            error @ net::http::Error::Decode { .. } => Error::HttpRequest(error),
-            error => Self::send_error(commits, error),
+    fn body_error(commits: bool, error: net::Error) -> Error {
+        if matches!(error.http(), Some(net::http::Error::Decode { .. })) {
+            Error::HttpRequest(error)
+        } else {
+            Self::send_error(commits, error)
         }
     }
 
@@ -438,7 +459,7 @@ impl HttpClient {
     /// status, a 503's included, as in [`Self::body_error`]; a body that
     /// arrived but does not decode is classified by its status alone, as
     /// [`Self::reply_error`] does (`defra.txn.commit_outcome.indeterminate`).
-    fn unread_body(commits: bool, status: StatusCode, error: net::http::Error) -> Error {
+    fn unread_body(commits: bool, status: StatusCode, error: net::Error) -> Error {
         let body = format!("[failed to read body: {error}]");
         match Self::body_error(commits, error) {
             Error::Unanswered(_) => {
@@ -503,7 +524,10 @@ impl HttpClient {
     }
 
     /// Helper for POST requests with JSON body
-    async fn post_json<T: DeserializeOwned>(&self, url: &str, body: &impl Serialize) -> Result<T> {
+    async fn post_json<T>(&self, url: &str, body: &impl Serialize) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let body_str = serde_json::to_string(body)?;
         let response = self.send_with_retry("POST", url, Some(&body_str)).await?;
 
@@ -544,12 +568,43 @@ impl HttpClient {
         })
     }
 
-    async fn request_json<T: DeserializeOwned>(
+    /// The node's storage report. A transaction ID is forwarded so the node
+    /// refuses it rather than this command dropping it.
+    pub(super) async fn storage_stats(
         &self,
-        method: &str,
-        url: &str,
-        body: Option<&str>,
-    ) -> Result<T> {
+        versions: bool,
+        txn_id: Option<&str>,
+    ) -> Result<JsonValue> {
+        let url = format!("{}/api/v1/storage/stats?versions={versions}", self.base_url);
+        let Some(txn_id) = txn_id else {
+            return self.request_json("GET", &url, None).await;
+        };
+        if self.verbose {
+            eprintln!(">>> GET {}", url);
+        }
+        let response = self
+            .add_auth_header(self.client.get(&url))
+            .header("x-defradb-tx", txn_id)
+            .send()
+            .await
+            .map_err(|error| Self::send_error(false, error))?;
+        if self.verbose {
+            eprintln!("<<< HTTP {}", response.status());
+        }
+        let answer = Answer {
+            response,
+            commits: false,
+        };
+        if !answer.status().is_success() {
+            return Err(Self::extract_error(answer).await);
+        }
+        answer.json().await
+    }
+
+    async fn request_json<T>(&self, method: &str, url: &str, body: Option<&str>) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let response = self.send_with_retry(method, url, body).await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);

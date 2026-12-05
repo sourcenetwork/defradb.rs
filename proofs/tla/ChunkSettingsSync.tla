@@ -29,8 +29,11 @@
 \* their parent, or a new collection with the old name would take them over.
 \*
 \* Rust anchors:
+\* Public schema checks wrap their typed failure in SchemaError. The first
+\* check calls `validate_chunk_max_chars` internally and compares the same
+\* bound; the error wrapper changes none of these guards.
 \* * `crates/database/db/src/merge/merge_handler/definition.rs`
-\*   `process_collection_definition_delta`, with
+\*   `process_collection_definition_delta_merge`, with
 \*   `crates/database/db/src/merge/merge_handler/definition_chunks.rs`
 \*   `chunk_settings_error`: a first version follows
 \*   `schema::chunk_settings_errors` (FirstCheck) and a patch must keep its
@@ -42,9 +45,11 @@
 \*   guard. Modeled by `MergeFirst` and `MergePatch`.
 \* * `crates/database/db/src/chunk/user_writes.rs` `ensure_keeps_first_chunk_settings`,
 \*   called from `crates/database/db/src/collection/ops/version.rs`
-\*   `set_active_collection_version_as` and
+\*   `stage_active_collection_version` and
 \*   `crates/database/db/src/txn/registry/collections.rs`
 \*   `set_collection_active_in_txn_as` (ActivateGuard). Modeled by `Activate`.
+\* Public merge and replay boundaries own DB errors. Their original bodies
+\* live in private _merge helpers; this protocol's actions and guards do not move.
 EXTENDS Naturals
 
 \* N: how many versions the collection has; the highest is a patch.

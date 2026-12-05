@@ -30,7 +30,7 @@ enum Edit {
 async fn snapshot(node: &Node, reader: &User, doc: &str) -> ClientUpdateSnapshot {
     let history = node
         .execute_request(
-            QueryRequest::new("query($docID:[String!]!) { _commits(docID:$docID) { cid docID fieldName height delta collectionVersionId links { cid fieldName } heads { cid } signature { type identity value } } }")
+            QueryRequest::new("query($docID:[ID!]!) { _commits(docID:$docID) { cid docID fieldName height delta collectionVersionId links { cid fieldName } heads { cid } signature { type identity value } } }")
                 .with_variables(json!({ "docID": [doc] }))
                 .with_identity(Some(reader.did.clone())),
         )
@@ -72,7 +72,7 @@ async fn edit(
                 signed.evidence(),
             )
             .unwrap();
-            let request = QueryRequest::new("mutation($id:ID!, $input:UsersMutationInputArg!) { update_Users(docID:$id,input:$input) {_docID} }")
+            let request = QueryRequest::new("mutation($id:ID!, $input:UsersMutationInputArg!) { update_Users(docID:[$id],input:$input) {_docID} }")
                 .with_variables(json!({ "id": doc, "input": patch }));
             (graph, request)
         }
@@ -118,7 +118,7 @@ async fn refused(node: &Node, (txn, response): (defra_core::TxnId, QueryResponse
 /// registration and registered on the chain with `user` as owner.
 async fn registered(on: &Deployed, user: &User, name: &str, nonce: u8) -> String {
     let Attempt { doc, txn, response } = on
-        .create(user, name, |doc| async move {
+        .create(user, name, |doc: String| async move {
             SignerCredential::RequestBound(
                 on.bound(user, &doc, PolicyAction::RegisterObject, nonce)
                     .await,

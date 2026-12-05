@@ -21,7 +21,8 @@
 \* refused the request; a request that ends with only some of its collections.
 \*
 \* Code it models (crates/database/db/src/collection/ops/add/mod.rs):
-\*   DB::add_collection              the whole sequence
+\*   DB::add_collection              the whole sequence, through DB::add_collection_with;
+\*     what a collection that already exists does there is AddCollectionIfMissing.tla
 \*   check_collection_patch          nac
 \*   prepare_new_collections         parse, validate, policy (check_policies)
 \*   create_collections_atomic       the all-or-nothing create: one transaction,
@@ -29,6 +30,7 @@
 \*   crates/database/db/src/txn/registry/schemas.rs DbTransactionRegistry::add_collection  the same checks inside a transaction
 \*   crates/database/db/src/txn/registry/views.rs add_view_in_txn  an AddView's view collections in a
 \*     transaction: nac (add-view) in it, then all or none, by its savepoint
+\* DB::add_collection owns errors; add_collection_checked keeps this same sequence.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

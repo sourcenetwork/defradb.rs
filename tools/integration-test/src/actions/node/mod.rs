@@ -13,7 +13,7 @@ pub use close::Close;
 pub use connect::Connect;
 pub use get_identity::GetNodeIdentity;
 pub use kill::Kill;
-pub use new::{AdmissionSpec, NewNode};
+pub use new::{AdmissionSpec, NewNode, ReplayPacing};
 pub use restart::Restart;
 pub use start_nac::Start;
 pub use version::NodeVersion;

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use db::{
     AutoCommitFetcher, AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry,
-    LensedAutoCommitFetcher, TruncateError, DB,
+    LensedAutoCommitFetcher, DB,
 };
 use defra_core::{RequestContext, TxnId};
 use document::{DocID, Document, NormalValue};
@@ -562,7 +562,7 @@ fn truncating_a_missing_collection_names_it() {
 
         assert!(matches!(
             error,
-            TruncateError::Db(db::Error::CollectionNotFound(name)) if name == "Users"
+            db::Error::CollectionNotFound(name) if name == "Users"
         ));
     })
     .unwrap()

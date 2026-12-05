@@ -59,7 +59,7 @@ impl LensConfig {
     /// Validate that this config is safe to use from an HTTP request.
     ///
     /// Rejects any lens module that uses file paths (prevents path traversal).
-    pub fn validate_for_http(&self) -> Result<(), crate::Error> {
+    pub fn validate_for_http(&self) -> crate::Result<()> {
         for lens in &self.lenses {
             lens.validate_for_http()?;
         }
@@ -74,7 +74,8 @@ impl LensConfig {
 pub struct LensModule {
     /// Path to the WASM module file.
     ///
-    /// The WASM module must remain at this location as long as the migration is active.
+    /// Database preparation captures path-only modules as bytes. When both path
+    /// and module are supplied, the path retains precedence.
     #[serde(
         rename = "Path",
         alias = "path",
@@ -138,7 +139,7 @@ impl LensModule {
     /// HTTP requests must not use file paths to load WASM modules (prevents
     /// path traversal attacks). Only inline module bytes are allowed via HTTP.
     /// File path loading is permitted only via CLI or when dev_mode is enabled.
-    pub fn validate_for_http(&self) -> Result<(), crate::Error> {
+    pub fn validate_for_http(&self) -> crate::Result<()> {
         if self.path.is_some() {
             return Err(crate::Error::PathNotAllowed(
                 "file path WASM loading is not allowed via HTTP API; \

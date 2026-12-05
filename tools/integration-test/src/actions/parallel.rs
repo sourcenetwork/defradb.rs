@@ -40,7 +40,7 @@ impl Op for Parallel {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, _state: &State) -> Result<Value, Failure> {
+    fn run(&self, _state: &State) -> crate::Result<Value> {
         Err(Failure::unsupported(Self::name()))
     }
 }

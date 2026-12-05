@@ -170,10 +170,13 @@ where
                     .await
                 {
                     Ok(changed) => changed,
-                    Err(
+                    Err(query::QueryError::Acp(error)) => match *error {
                         acp::Error::PermissionDenied(_)
-                        | acp::Error::UnsupportedAdministrativeRelationship,
-                    ) => return Err(wrap(original.into())),
+                        | acp::Error::UnsupportedAdministrativeRelationship => {
+                            return Err(wrap(original.into()));
+                        }
+                        error => return Err(wrap(error.into())),
+                    },
                     Err(error) => return Err(wrap(error.into())),
                 }
             }

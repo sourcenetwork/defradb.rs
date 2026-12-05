@@ -45,6 +45,11 @@ use crate::database::DB;
 use crate::event::emission::FollowedParent;
 use crate::write::autocommit::AutoCommitMutator;
 
+trait ResolveFollowedParent: FnOnce() -> FollowedParent {}
+
+impl<Callback> ResolveFollowedParent for Callback where Callback: FnOnce() -> FollowedParent + ?Sized
+{}
+
 /// The roots one document's gossip announces: its composite block, and the
 /// collection block of a branchable collection.
 fn gossip_roots(
@@ -133,14 +138,24 @@ pub trait SeArtifactRepusher: defra_core::thread_bounds::MaybeSendSync {
 /// registered synchronously after commit; a terminal registration failure is
 /// returned in the mutation's broadcast status. Gossip delivery then runs in a
 /// coordinator-owned background task.
-pub struct BroadcastMutator<S: Store, B: Blockstore, T: P2PTransport> {
+pub struct BroadcastMutator<S, B, T>
+where
+    S: Store,
+    B: Blockstore,
+    T: P2PTransport,
+{
     inner: AutoCommitMutator<S>,
     sync: Arc<SyncCoordinator<B, T>>,
     db: Arc<DB<S>>,
     se_options: Atom<BroadcastSeOptions>,
 }
 
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMutator<S, B, T> {
+impl<S, B, T> BroadcastMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Create a new broadcast-enabled mutator.
     pub fn new(db: Arc<DB<S>>, sync: Arc<SyncCoordinator<B, T>>) -> Self {
         Self {
@@ -158,7 +173,7 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMuta
         self.inner.set_document_acp(acp);
     }
 
-    pub fn set_se_options(&self, options: BroadcastSeOptions) -> Result<(), String> {
+    pub fn set_se_options(&self, options: BroadcastSeOptions) -> crate::Result<()> {
         self.se_options.store(options);
         Ok(())
     }
@@ -210,7 +225,7 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMuta
             .map(|(key, value)| (key.clone(), value.value().clone()))
             .collect();
 
-        match coordinator.generate_artifacts(
+        match coordinator.generate_artifacts_se(
             &collection.collection_id,
             doc_id,
             &collection.encrypted_indexes,
@@ -238,8 +253,11 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMuta
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> SeArtifactRepusher
-    for BroadcastMutator<S, B, T>
+impl<S, B, T> SeArtifactRepusher for BroadcastMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
 {
     async fn regenerate_and_push_se_artifacts(&self, collection_id: &str, doc_id: &str) {
         // Durable retry markers may be doc-scoped with no collection id; resolve
@@ -311,7 +329,12 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> SeArtifactRep
     }
 }
 
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMutator<S, B, T> {
+impl<S, B, T> BroadcastMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Registers one write's heads: its own, its branchable collection's, then
     /// its derived writes'. Returns every registration error, joined.
     async fn register_write_heads(
@@ -343,7 +366,7 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMuta
         parent: F,
     ) -> Vec<CommittedHead>
     where
-        F: FnOnce() -> FollowedParent,
+        F: ResolveFollowedParent,
     {
         if derived.is_empty() {
             return Vec::new();
@@ -566,8 +589,11 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> BroadcastMuta
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> DocMutator
-    for BroadcastMutator<S, B, T>
+impl<S, B, T> DocMutator for BroadcastMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
 {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
@@ -868,7 +894,7 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> DocMutator
                 )
                 .await;
 
-                // Announce the composite via GossipSub, once, as Go does
+                // Announce the composite on its topics, once, as Go does
                 log_broadcast_failure(
                     &broadcast_with_creator(
                         &sync,
@@ -1363,7 +1389,7 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> DocMutator
             async move {
                 let creator_ref = creator_did.as_deref();
 
-                // Announce via GossipSub, once, as Go does
+                // Announce on the topics, once, as Go does
                 log_broadcast_failure(
                     &broadcast_with_creator(
                         &sync,

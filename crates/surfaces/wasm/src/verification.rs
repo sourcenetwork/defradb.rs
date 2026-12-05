@@ -21,8 +21,8 @@ pub fn verify_ed25519_signature(
     public_key_hex: &str,
     message: &[u8],
     signature_hex: &str,
-) -> std::result::Result<bool, JsValue> {
-    verify_ed25519_impl(public_key_hex, message, signature_hex).map_err(|e| e.into())
+) -> Result<bool> {
+    verify_ed25519_impl(public_key_hex, message, signature_hex)
 }
 
 fn verify_ed25519_impl(public_key_hex: &str, message: &[u8], signature_hex: &str) -> Result<bool> {
@@ -48,8 +48,8 @@ pub fn verify_secp256k1_signature(
     public_key_hex: &str,
     message: &[u8],
     signature_hex: &str,
-) -> std::result::Result<bool, JsValue> {
-    verify_secp256k1_impl(public_key_hex, message, signature_hex).map_err(|e| e.into())
+) -> Result<bool> {
+    verify_secp256k1_impl(public_key_hex, message, signature_hex)
 }
 
 fn verify_secp256k1_impl(
@@ -82,8 +82,8 @@ pub fn sha256_hash(data: &[u8]) -> String {
 /// The document should be a JSON object. The CID is computed from the
 /// DAG-CBOR encoding of the document.
 #[wasm_bindgen(js_name = computeDocumentCID)]
-pub fn compute_document_cid(document_json: &str) -> std::result::Result<String, JsValue> {
-    compute_cid_impl(document_json).map_err(|e| e.into())
+pub fn compute_document_cid(document_json: &str) -> Result<String> {
+    compute_cid_impl(document_json)
 }
 
 fn compute_cid_impl(document_json: &str) -> Result<String> {
@@ -102,8 +102,8 @@ fn compute_cid_impl(document_json: &str) -> Result<String> {
 /// - `privateKey`: Hex-encoded private key
 /// - `publicKey`: Hex-encoded public key
 #[wasm_bindgen(js_name = generateEd25519Keypair)]
-pub fn generate_ed25519_keypair() -> std::result::Result<JsValue, JsValue> {
-    generate_ed25519_impl().map_err(|e| e.into())
+pub fn generate_ed25519_keypair() -> Result<JsValue> {
+    generate_ed25519_impl()
 }
 
 fn generate_ed25519_impl() -> Result<JsValue> {
@@ -124,8 +124,8 @@ fn generate_ed25519_impl() -> Result<JsValue> {
 /// - `privateKey`: Hex-encoded private key
 /// - `publicKey`: Hex-encoded public key
 #[wasm_bindgen(js_name = generateSecp256k1Keypair)]
-pub fn generate_secp256k1_keypair() -> std::result::Result<JsValue, JsValue> {
-    generate_secp256k1_impl().map_err(|e| e.into())
+pub fn generate_secp256k1_keypair() -> Result<JsValue> {
+    generate_secp256k1_impl()
 }
 
 fn generate_secp256k1_impl() -> Result<JsValue> {

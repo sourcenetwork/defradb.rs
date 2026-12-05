@@ -10,7 +10,7 @@ use super::{
 const HALF_LIFE_MS: u64 = PROVIDER_HALF_LIFE.as_millis() as u64;
 
 /// One provider's estimates. Any transport that measures its fetches can keep
-/// one per peer; iroh's `FetchStats` does.
+/// one per peer; pinc's `FetchStats` does.
 #[derive(Debug, Default)]
 pub struct ProviderEstimates {
     /// Duration of a fetch that delivered blocks. A timeout is censored at its

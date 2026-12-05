@@ -4,11 +4,17 @@ use std::sync::Arc;
 
 /// RootStore wraps a backend store and provides the foundation for
 /// all specialized stores
-pub struct RootStore<S: Store> {
+pub struct RootStore<S>
+where
+    S: Store,
+{
     store: Arc<S>,
 }
 
-impl<S: Store> RootStore<S> {
+impl<S> RootStore<S>
+where
+    S: Store,
+{
     /// Create a new RootStore
     pub fn new(store: Arc<S>) -> Self {
         Self { store }
@@ -20,11 +26,14 @@ impl<S: Store> RootStore<S> {
     }
 }
 
-impl<S: Store> crate::corekv::private::Sealed for RootStore<S> {}
+impl<S> crate::corekv::private::Sealed for RootStore<S> where S: Store {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store> Store for RootStore<S> {
+impl<S> Store for RootStore<S>
+where
+    S: Store,
+{
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }

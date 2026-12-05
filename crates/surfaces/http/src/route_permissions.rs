@@ -58,6 +58,12 @@ pub fn reads_collection_first(path: &str, method: &Method) -> bool {
     route(path, method).is_some_and(|found| found.collection_first)
 }
 
+/// Whether the route's operation, in a transaction, decides the route's
+/// permission in that transaction instead of the edge.
+pub fn decided_in_txn(path: &str, method: &Method) -> bool {
+    route(path, method).is_some_and(|found| found.decided_in_txn)
+}
+
 /// Look up the permission requirement for a route.
 ///
 /// The `path` parameter is the Axum `MatchedPath` template string

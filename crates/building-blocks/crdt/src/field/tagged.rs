@@ -63,7 +63,7 @@ pub trait TaggedCrdt: FieldCrdt {
 
     /// The operations `state` records. A merge looks for these, and only
     /// these, among the ancestors of the block it merges.
-    fn tags(&self, field: &FieldDescription, state: Part<'_>) -> Result<Vec<Tag>, FieldCrdtError>;
+    fn tags(&self, field: &FieldDescription, state: Part<'_>) -> crate::Result<Vec<Tag>>;
 
     /// The data of the block a local write of `op` on `state`, the stored
     /// state (`None` when the field has none), carries. `nonce` is drawn for
@@ -75,7 +75,7 @@ pub trait TaggedCrdt: FieldCrdt {
         state: Option<Part<'_>>,
         op: &FieldOp,
         nonce: i64,
-    ) -> Result<Vec<u8>, FieldCrdtError>;
+    ) -> crate::Result<Vec<u8>>;
 
     /// The operand the operation `id` of a block at `priority` carrying
     /// `data` lands on `state`. It touches only the recorded operations
@@ -88,7 +88,7 @@ pub trait TaggedCrdt: FieldCrdt {
         id: &[u8],
         priority: u64,
         in_past: &InPast<'_>,
-    ) -> Result<StoredField, FieldCrdtError>;
+    ) -> crate::Result<StoredField>;
 
     /// Drop from `state`, now a stored value rather than an operand on one,
     /// what only an operand needs. `None` when `state` is malformed.
@@ -102,7 +102,7 @@ pub trait TaggedCrdt: FieldCrdt {
         &self,
         field: &FieldDescription,
         history: &[TaggedBlock],
-    ) -> Result<Option<StoredField>, FieldCrdtError> {
+    ) -> crate::Result<Option<StoredField>> {
         fold_history(self, field, history)
     }
 }
@@ -153,7 +153,7 @@ pub fn local_write<T>(
     priority: u64,
     parents: &[Vec<u8>],
     nonce: i64,
-) -> Result<LocalWrite, FieldCrdtError>
+) -> crate::Result<LocalWrite>
 where
     T: TaggedCrdt + ?Sized,
 {
@@ -201,7 +201,7 @@ pub fn fold_history<T>(
     tagged: &T,
     field: &FieldDescription,
     history: &[TaggedBlock],
-) -> Result<Option<StoredField>, FieldCrdtError>
+) -> crate::Result<Option<StoredField>>
 where
     T: TaggedCrdt + ?Sized,
 {

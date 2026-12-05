@@ -20,7 +20,11 @@ use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 use super::nested_profile::{NestedQueryProfile, ScopedFulltextProfile};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Execute a query with nested selections using the Planner.
     ///
     /// The Planner builds a proper join plan with TypeJoinOne/TypeJoinMany nodes.
@@ -83,6 +87,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .with_acp_registration_projection(self.acp_registration_projection.clone())
             .with_read_validator(self.read_validator.clone())
             .with_retry_inputs(self.retry_inputs.clone())
+            .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_index_estimates(index_estimates);
         if !fts_scores.is_empty() {
             planner = planner.with_fts_scores(fts_scores);
@@ -103,7 +108,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         // Execute the plan and collect results
         let outcome = async {
             let plan_init_start = Instant::now();
-            plan.init().await?;
+            self.init_query_plan(plan.as_mut()).await?;
             profile.plan_init_elapsed = plan_init_start.elapsed();
             let plan_start_start = Instant::now();
             plan.start().await?;
@@ -359,6 +364,9 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             if let Requestable::Select(nested_select) = requestable {
                 if nested_select.field.name == "GROUP" {
                     continue; // _group is handled by GroupByNode
+                }
+                if nested_select.general_join.is_some() {
+                    continue; // GeneralJoinNode pages each parent's matches
                 }
                 if let Some(ref limit) = nested_select.limit {
                     let limit_val = limit.limit.unwrap_or(0); // 0 means no limit

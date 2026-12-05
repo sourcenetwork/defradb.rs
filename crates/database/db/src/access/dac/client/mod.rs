@@ -77,8 +77,10 @@ where
     pub fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<std::result::Result<acp::AuthenticatedCaller, String>> {
-        self.provider.caller_of_delegation(token)
+    ) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+        self.provider
+            .caller_of_delegation(token)
+            .map(|caller| caller.map_err(crate::Error::DocumentAcp))
     }
 
     /// Give `relationship.target` the relation, `identity` asking. Go's
@@ -90,7 +92,7 @@ where
         context: &RequestContext,
         identity: &str,
         relationship: DocRelationship<'_>,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         if context.txn().is_some() {
             return self
                 .in_txn(
@@ -102,10 +104,12 @@ where
                     NodeAdmin::Refused,
                 )
                 .await
-                .map(RelationshipChange::existed_already);
+                .map(RelationshipChange::existed_already)
+                .map_err(Into::into);
         }
         self.apply(context, identity, relationship, ChangeKind::Add)
             .await
+            .map_err(Into::into)
     }
 
     /// Take the relation from `relationship.target`, `identity` asking. Go's
@@ -117,7 +121,7 @@ where
         context: &RequestContext,
         identity: &str,
         relationship: DocRelationship<'_>,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         if context.txn().is_some() {
             return self
                 .in_txn(
@@ -129,10 +133,12 @@ where
                     NodeAdmin::Refused,
                 )
                 .await
-                .map(RelationshipChange::record_found);
+                .map(RelationshipChange::record_found)
+                .map_err(Into::into);
         }
         self.apply(context, identity, relationship, ChangeKind::Delete)
             .await
+            .map_err(Into::into)
     }
 
     /// An add (`delete` false) or a delete, saying whether it was applied or
@@ -143,7 +149,7 @@ where
         identity: &str,
         relationship: DocRelationship<'_>,
         delete: bool,
-    ) -> Result<RelationshipChange> {
+    ) -> crate::Result<RelationshipChange> {
         if context.txn().is_some() {
             return self
                 .in_txn(
@@ -154,7 +160,8 @@ where
                     delete,
                     NodeAdmin::Refused,
                 )
-                .await;
+                .await
+                .map_err(Into::into);
         }
         let existed = self
             .apply(context, identity, relationship, ChangeKind::of(delete))
@@ -172,15 +179,17 @@ where
         actor_context: &RequestContext,
         relationship: DocRelationship<'_>,
         delete: bool,
-    ) -> Result<RelationshipChange> {
+    ) -> crate::Result<RelationshipChange> {
         let identity = actor_context.identity().ok_or_else(|| {
-            query::QueryError::permission_denied("an authenticated relationship actor is required")
+            DocAcpError::from(query::QueryError::permission_denied(
+                "an authenticated relationship actor is required",
+            ))
         })?;
         let actor = Did::new(identity).map_err(DocAcpError::InvalidIdentityDid)?;
         if actor.is_wildcard() {
-            return Err(query::QueryError::permission_denied(
+            return Err(DocAcpError::from(query::QueryError::permission_denied(
                 "an explicit relationship actor is required",
-            )
+            ))
             .into());
         }
         self.in_txn(
@@ -192,6 +201,7 @@ where
             NodeAdmin::Admitted,
         )
         .await
+        .map_err(Into::into)
     }
 
     /// Whether `relationship` holds exactly, as `identity` sees it, in the
@@ -201,7 +211,7 @@ where
         context: &RequestContext,
         identity: &str,
         relationship: DocRelationship<'_>,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         let requester = Did::new(identity).map_err(DocAcpError::InvalidIdentityDid)?;
         let target = Did::new(relationship.target).map_err(DocAcpError::InvalidIdentityDid)?;
         if context.txn().is_some() {
@@ -216,10 +226,11 @@ where
                         relation: relationship.relation.to_owned(),
                     },
                 )
-                .await;
+                .await
+                .map_err(Into::into);
         }
         let (_, binding) = self.collection_policy(relationship.collection)?;
-        Ok(acp::bound_to_request(&self.provider, context)
+        acp::bound_to_request(&self.provider, context)
             .observe_actor_relationship(acp::ActorRelationshipObservation {
                 requester: &requester,
                 target: &target,
@@ -228,7 +239,8 @@ where
                 document: relationship.doc_id,
                 relation: relationship.relation,
             })
-            .await?)
+            .await
+            .map_err(|error| DocAcpError::Acp(error).into())
     }
 
     /// Every relationship on a document, for its owner or a requester
@@ -239,12 +251,13 @@ where
         identity: &str,
         collection: &str,
         doc_id: &str,
-    ) -> Result<Vec<acp::DocumentRelationship>> {
+    ) -> crate::Result<Vec<acp::DocumentRelationship>> {
         let requester = Did::new(identity).map_err(DocAcpError::InvalidIdentityDid)?;
         let (_, policy) = self.collection_policy(collection)?;
-        Ok(acp::bound_to_request(&self.provider, context)
+        acp::bound_to_request(&self.provider, context)
             .list_relationships(&requester, &policy.id, &policy.resource_name, doc_id)
-            .await?)
+            .await
+            .map_err(|error| DocAcpError::Acp(error).into())
     }
 
     /// Whether `actor` holds `permission` on a document, for a caller with
@@ -257,12 +270,13 @@ where
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         self.registry
             .db()
             .check_node_access_as(context, acp::nac::NodePermission::DacStatus)
-            .await?;
-        Ok(acp::bound_to_request(&self.provider, context)
+            .await
+            .map_err(DocAcpError::from)?;
+        acp::bound_to_request(&self.provider, context)
             .check_doc_access(
                 &acp::Identity::Authenticated(actor.clone()),
                 permission,
@@ -270,7 +284,8 @@ where
                 resource_name,
                 doc_id,
             )
-            .await?)
+            .await
+            .map_err(|error| DocAcpError::Acp(error).into())
     }
 
     /// An autocommit change: checked in Go's order, then made in a

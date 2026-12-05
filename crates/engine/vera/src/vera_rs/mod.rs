@@ -1,33 +1,49 @@
 mod bearer;
+#[cfg(not(target_arch = "wasm32"))]
 mod client;
 mod command_digest;
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod delegation_parity;
+#[cfg(not(target_arch = "wasm32"))]
 mod follow;
+#[cfg(not(target_arch = "wasm32"))]
 mod outcome_note;
+#[cfg(not(target_arch = "wasm32"))]
 mod policy_id;
+#[cfg(not(target_arch = "wasm32"))]
 mod provider;
+#[cfg(not(target_arch = "wasm32"))]
 mod provider_commands;
+#[cfg(not(target_arch = "wasm32"))]
 mod receipt_wait;
+#[cfg(not(target_arch = "wasm32"))]
 mod transport;
+#[cfg(not(target_arch = "wasm32"))]
 mod worker;
 
+#[cfg(not(target_arch = "wasm32"))]
 use vera_delegation::{abi, policy_cmd, signer};
 
 pub use vera_delegation::did_spelling;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use acp_light_client::{AcpTransport, HeaderStream, TransportError};
 pub use bearer::{
-    caller_delegation, request_delegation, request_delegation_at, BearerError, RequestBinding,
-    MAX_REQUEST_LIFETIME,
+    caller_delegation, request_delegation, request_delegation_at, BearerError,
+    CallerDelegationError, RequestBinding, MAX_REQUEST_LIFETIME,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use client::{ClientError, VeraRsClient};
 pub use command_digest::request_digest;
+#[cfg(not(target_arch = "wasm32"))]
 pub use policy_id::predict_policy_id;
+#[cfg(not(target_arch = "wasm32"))]
 pub use provider::{GenesisSource, VeraRsProvider};
+#[cfg(not(target_arch = "wasm32"))]
 pub use transport::RpcTransport;
 pub use vera_delegation::signer::{
     signature_from_der, DelegationAlgorithm, DelegationSigner, Ed25519Signer, P256Signer,
     Secp256k1Signer, SignerError,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use worker::NativeWorker;

@@ -20,32 +20,30 @@ mod replicators;
 
 fn map_p2p_bad_request(error: P2PError) -> HttpError {
     match error {
+        cause @ P2PError::Peer(_) => peer_refused(cause),
         P2PError::InvalidInput(message) => http_error_from_backend_message(message),
         P2PError::NotFound(message) => HttpError::NotFound(message),
         P2PError::Unauthorized(message) => HttpError::Unauthorized(message),
         P2PError::Unsupported(message) => HttpError::NotImplemented(message),
         P2PError::Transport(message) => http_error_from_backend_message(message),
         P2PError::Internal(message) => HttpError::Internal(message),
+        cause => HttpError::Peer(cause),
     }
 }
 
 fn map_p2p_internal(error: P2PError) -> HttpError {
-    match error {
-        P2PError::InvalidInput(message) => HttpError::BadRequest(message),
-        P2PError::NotFound(message) => HttpError::NotFound(message),
-        P2PError::Unauthorized(message) => HttpError::Unauthorized(message),
-        P2PError::Unsupported(message) => HttpError::NotImplemented(message),
-        P2PError::Transport(message) => HttpError::Internal(message),
-        P2PError::Internal(message) => HttpError::Internal(message),
-    }
+    HttpError::P2pInternal(error)
 }
 
 /// A refused sync: an adapter refusal, or a refusal before the adapter, by
 /// the status its message names.
-fn sync_refused(error: peer::Error) -> HttpError {
+fn sync_refused(error: P2PError) -> HttpError {
     match error {
-        peer::Error::Refused(error) => map_p2p_internal(error),
-        error => peer_refused(error),
+        P2PError::Peer(cause) => match *cause {
+            peer::Error::Refused(error) => map_p2p_internal(error),
+            _ => peer_refused(P2PError::Peer(cause)),
+        },
+        error => map_p2p_internal(error),
     }
 }
 

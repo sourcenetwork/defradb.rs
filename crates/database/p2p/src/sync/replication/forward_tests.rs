@@ -2,6 +2,8 @@
 //! upstream obligation (the durable pending record) may be discharged only
 //! once the downstream one (a durable replicator marker) exists.
 
+use std::sync::atomic::AtomicBool;
+
 use super::super::handlers::process_one_event;
 use super::*;
 use crate::sync::coordinator::SyncCoordinator;

@@ -65,7 +65,7 @@ pub(super) struct Relationship<'a> {
 }
 
 impl Relationship<'_> {
-    fn txn(&self, state: &State) -> Result<Option<String>, Failure> {
+    fn txn(&self, state: &State) -> crate::Result<Option<String>> {
         self.txn
             .map(|index| {
                 state
@@ -183,7 +183,7 @@ impl Relationship<'_> {
         })?
     }
 
-    pub fn cli(&self, state: &State) -> Result<Value, Failure> {
+    pub fn cli(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.acting_identity(self.op, state)?;
         let txn = self.txn(state)?;
         let mut args = vec![
@@ -204,9 +204,23 @@ impl Relationship<'_> {
             args.extend(["--tx", txn]);
         }
         let printed = state
-            .defra_client_as(self.common.node(), None, identity, &args)
+            .defra_client_as_harness(self.common.node(), None, identity, &args)
             .map_err(Failure::operation)?;
         self.change.printed(&printed)
+    }
+
+    /// Go's flag as the HTTP API and the CLI print it.
+    fn printed(&self, printed: &Value) -> crate::Result<Value> {
+        match printed
+            .get(self.change.printed_key())
+            .and_then(Value::as_bool)
+        {
+            Some(found) => Ok(json!({ self.change.key(): found })),
+            None => Err(Failure::operation(format!(
+                "no {} in {printed}",
+                self.change.printed_key()
+            ))),
+        }
     }
 }
 

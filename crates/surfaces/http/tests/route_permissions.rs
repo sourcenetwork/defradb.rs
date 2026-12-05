@@ -358,11 +358,6 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/collections/{name}", "POST", "DocumentUpdate"),
     ("/api/v0/collections/{name}", "PATCH", "DocumentUpdate"),
     ("/api/v0/collections/{name}", "DELETE", "DocumentDelete"),
-    (
-        "/api/v0/collections/{name}/describe",
-        "GET",
-        "CollectionGet",
-    ),
     ("/api/v0/collections/{name}/exists", "GET", "CollectionGet"),
     (
         "/api/v0/collections/{name}/truncate",
@@ -495,6 +490,7 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/encrypted-indexes", "GET", "EncryptedIndexListAll"),
     ("/api/v0/debug/dump", "GET", "DocumentRead"),
     ("/api/v0/purge", "POST", "DocumentUpdate"),
+    ("/api/v0/storage/stats", "GET", "DocumentRead"),
     ("/api/v0/node/options", "GET", "P2pPeerInfo"),
     ("/api/v0/node/identity", "GET", "P2pPeerConnect"),
 ];

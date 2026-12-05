@@ -126,3 +126,25 @@ fn every_sized_call_has_its_inline_wrapper() {
 fn the_api_has_seventy_calls_with_options() {
     assert_eq!(expected().len(), 70);
 }
+
+#[test]
+fn the_document_and_query_calls_keep_their_shape() {
+    use crate::types::DefraResult;
+    use std::ffi::c_char;
+
+    let _: unsafe extern "C" fn(
+        usize,
+        *const c_char,
+        *const super::document::DefraDocumentAddOptions,
+        u32,
+    ) -> DefraResult = super::document::defra_document_add_sized;
+    let _: unsafe extern "C" fn(
+        usize,
+        *const c_char,
+        *const super::query::DefraQueryOptions,
+        u32,
+    ) -> DefraResult = super::query::defra_query_execute_sized;
+    let _: extern "C" fn(usize) -> DefraResult = crate::txn::defra_transaction_commit;
+    let _: extern "C" fn(usize) = crate::txn::defra_transaction_discard;
+    let _: extern "C" fn(usize) = crate::identities::defra_identity_free;
+}

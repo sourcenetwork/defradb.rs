@@ -192,6 +192,7 @@ fn a_collection_added_in_a_transaction_after_its_target() {
                 &context,
                 handle.as_str(),
                 "type Book { title: String author: Author }",
+                schema::IfExists::Refuse,
             )
             .await
             .unwrap();
@@ -201,6 +202,7 @@ fn a_collection_added_in_a_transaction_after_its_target() {
                 &context,
                 handle.as_str(),
                 "type Review { text: String book: Book }",
+                schema::IfExists::Refuse,
             )
             .await
             .unwrap();

@@ -30,6 +30,15 @@ impl ClientUpdateSnapshot {
         doc_id: &str,
         blocks: &[Vec<u8>],
         composite_heads: &[Cid],
+    ) -> crate::Result<Self> {
+        Self::from_blocks_checked(doc_id, blocks, composite_heads).map_err(crate::Error::from)
+    }
+}
+impl ClientUpdateSnapshot {
+    pub(crate) fn from_blocks_checked(
+        doc_id: &str,
+        blocks: &[Vec<u8>],
+        composite_heads: &[Cid],
     ) -> Result<Self, ClientUpdateError> {
         DocID::from_string(doc_id).map_err(|_| ClientUpdateError::InvalidSnapshot)?;
         if composite_heads.is_empty()

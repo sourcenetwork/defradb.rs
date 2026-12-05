@@ -79,6 +79,60 @@ fn test_file_keyring_overwrite() {
     assert_eq!(&retrieved[..], b"updated");
 }
 
+#[test]
+fn create_stores_a_new_key_and_never_replaces_one() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(temp_dir.path(), b"test-password").unwrap();
+
+    keyring.create("key", b"original").unwrap();
+    assert!(matches!(
+        keyring.create("key", b"replacement"),
+        Err(Error::AlreadyExists(name)) if name == "key"
+    ));
+    assert_eq!(&keyring.get("key").unwrap()[..], b"original");
+    assert_eq!(keyring.list().unwrap(), vec!["key"]);
+}
+
+#[test]
+fn create_keeps_a_key_written_with_another_password() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    FileKeyring::open(temp_dir.path(), b"first-password")
+        .unwrap()
+        .set("key", b"original")
+        .unwrap();
+    let keyring = FileKeyring::open(temp_dir.path(), b"second-password").unwrap();
+
+    assert!(matches!(
+        keyring.create("key", b"replacement"),
+        Err(Error::AlreadyExists(_))
+    ));
+    let first = FileKeyring::open(temp_dir.path(), b"first-password").unwrap();
+    assert_eq!(&first.get("key").unwrap()[..], b"original");
+}
+
+#[test]
+fn of_writers_racing_to_create_a_key_exactly_one_stores_it() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(temp_dir.path(), b"test-password").unwrap();
+
+    let created: Vec<bool> = std::thread::scope(|scope| {
+        let writers: Vec<_> = (0u8..8)
+            .map(|writer| {
+                let keyring = &keyring;
+                scope.spawn(move || match keyring.create("key", &[writer]) {
+                    Ok(()) => true,
+                    Err(Error::AlreadyExists(_)) => false,
+                    Err(error) => panic!("create failed: {error}"),
+                })
+            })
+            .collect();
+        writers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    assert_eq!(created.iter().filter(|created| **created).count(), 1);
+    let winner = created.iter().position(|created| *created).unwrap() as u8;
+    assert_eq!(&keyring.get("key").unwrap()[..], &[winner]);
+}
+
 #[cfg(unix)]
 #[test]
 fn replacement_preserves_open_readers_and_restricts_permissions() {
@@ -172,4 +226,61 @@ fn test_jwe_format_go_compatible() {
         .decode(p2s)
         .unwrap();
     assert_eq!(salt_bytes.len(), 32, "salt should be 32 bytes");
+}
+
+#[test]
+fn delete_unreadable_removes_a_key_written_with_another_password() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    FileKeyring::open(temp_dir.path(), b"first-password")
+        .unwrap()
+        .set("key", b"original")
+        .unwrap();
+    let keyring = FileKeyring::open(temp_dir.path(), b"second-password").unwrap();
+
+    assert!(keyring.delete_unreadable("key").unwrap());
+    assert!(matches!(keyring.get("key"), Err(Error::NotFound(_))));
+    assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn delete_unreadable_keeps_a_readable_key_as_it_was() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(temp_dir.path(), b"test-password").unwrap();
+    keyring.set("key", b"replacement").unwrap();
+    let before = std::fs::read(temp_dir.path().join("key")).unwrap();
+
+    assert!(!keyring.delete_unreadable("key").unwrap());
+    assert_eq!(std::fs::read(temp_dir.path().join("key")).unwrap(), before);
+    assert_eq!(keyring.list().unwrap(), vec!["key"]);
+    assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn delete_unreadable_of_a_missing_key_removes_nothing() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(temp_dir.path(), b"test-password").unwrap();
+
+    assert!(!keyring.delete_unreadable("key").unwrap());
+    assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_unreadable_never_moves_a_readable_key() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(temp_dir.path(), b"test-password").unwrap();
+    keyring.set("key", b"original").unwrap();
+    let path = temp_dir.path().join("key");
+    let before = std::fs::metadata(&path).unwrap();
+
+    assert!(!keyring.delete_unreadable("key").unwrap());
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+    // A rename or a link and back would change the inode's ctime.
+    assert_eq!(
+        (after.ctime(), after.ctime_nsec()),
+        (before.ctime(), before.ctime_nsec())
+    );
 }

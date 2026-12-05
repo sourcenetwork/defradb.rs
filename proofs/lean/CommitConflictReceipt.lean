@@ -4,6 +4,8 @@ import Lean
 The transaction registry maps a storage conflict to `typedConflict` only
 when the commit lost validation before its log record. This storage property
 and the HTTP server's dispatch of the typed result are native premises.
+`commit_has_abort_receipt` in `crates/surfaces/http/src/handlers/graphql/transactions.rs`
+recognizes `TransactionError::Conflict` inside `QueryError::Transaction`.
 -/
 namespace CommitConflictReceipt
 

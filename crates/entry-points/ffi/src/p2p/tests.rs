@@ -13,7 +13,8 @@ fn a_node_without_p2p_has_no_addresses_but_refuses_peer_calls() {
 fn a_filtered_replicator_refuses_filters_that_are_not_json() {
     let node = node_with(local_options());
     let collections = cstr("User");
-    let addresses = cstr("/ip4/127.0.0.1/tcp/1");
+    let addresses =
+        cstr("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:1");
     let filters = cstr("{not json");
     let error = err(unsafe {
         defra_p2p_replicator_add_with_filter(
@@ -137,7 +138,7 @@ mod pinc {
     /// Polls `read` until it answers `want`, or fails after 20 seconds.
     fn eventually<R>(want: Value, read: R)
     where
-        R: Fn() -> Value,
+        R: EventuallyCallback,
     {
         wait_for(Duration::from_secs(20), || {
             let got = read();
@@ -360,5 +361,12 @@ mod pinc {
         let node = node_with(options());
         assert_eq!(peer_id(node), first);
         close(node);
+    }
+
+    trait EventuallyCallback: Fn() -> Value {}
+
+    impl<CallbackImplementation> EventuallyCallback for CallbackImplementation where
+        CallbackImplementation: Fn() -> Value + ?Sized
+    {
     }
 }

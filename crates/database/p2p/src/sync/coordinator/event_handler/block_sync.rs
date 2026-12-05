@@ -8,7 +8,11 @@ use super::super::SyncCoordinator;
 use crate::error::Result;
 use crate::transport::P2PTransport;
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     pub(crate) async fn handle_car_size_limit(
         &self,
         query_id: crate::QueryId,

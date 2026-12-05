@@ -15,7 +15,6 @@ use schema::{
     CollectionVersion, FullTextIndexDescription, IndexDescription, IndexKind,
     IndexedFieldDescription, OrderedIndexDescription, VectorIndexDescription,
 };
-use std::sync::atomic::AtomicBool;
 use storage::corekv::Key;
 use storage::index::FullTextIndex;
 
@@ -163,11 +162,9 @@ pub struct IndexManager {
     indexes: RapidHashMap<String, IndexType>,
     /// The node's CRDT types, which say whether an index is deferred.
     crdts: crdt::Crdts,
-    /// Where a commit that owes a deferred index asks for its drain.
-    drains: Option<crate::index::deferred::DrainRequests>,
-    /// The indexes this manager already asked a drain for. A manager lives
-    /// for one transaction attempt, so one commit callback per index is enough.
-    asked: Box<[(u32, AtomicBool)]>,
+    /// Where a commit that owes a deferred index asks for its drain. A
+    /// manager lives for one transaction attempt, so its asks do too.
+    asks: Option<crate::owed::Asks>,
 }
 
 impl IndexManager {
@@ -194,6 +191,15 @@ impl IndexManager {
         Error::Storage(storage::corekv::Error::UniqueConstraintViolation)
     }
 
+    /// A deferred vector takes one upsert, or a delete when its new value is
+    /// empty. Its generic update path would write both a delete and an upsert.
+    fn is_deferred_vector(index: &IndexType) -> bool {
+        index
+            .description()
+            .vector()
+            .is_some_and(|vector| vector.maintenance.is_deferred())
+    }
+
     /// Create a new empty IndexManager.
     pub fn new(collection_short_id: u32) -> Self {
         Self {
@@ -201,22 +207,32 @@ impl IndexManager {
             collection_id: String::new(),
             indexes: RapidHashMap::new(),
             crdts: crdt::Crdts::default(),
-            drains: None,
-            asked: Box::default(),
+            asks: None,
         }
     }
 
     /// Asks `drains` for a drain of each deferred index a write owes.
-    pub fn with_drains(mut self, drains: Option<&crate::index::deferred::DrainRequests>) -> Self {
-        self.drains = drains.cloned();
-        self.asked = match drains {
-            Some(_) => self
-                .indexes
-                .values()
-                .map(|index| (index.description().id, AtomicBool::new(false)))
-                .collect(),
-            None => Box::default(),
-        };
+    pub fn with_drains(mut self, drains: Option<&crate::owed::Requests>) -> Self {
+        let short_id = self.collection_short_id;
+        if let Some(requests) = drains {
+            for index in self.indexes.values_mut() {
+                if let IndexType::Vector(vector) = index {
+                    vector.defer_through(requests.backlogs());
+                }
+            }
+        }
+        self.asks = drains.map(|requests| {
+            crate::owed::Asks::new(
+                requests.clone(),
+                self.indexes.values().flat_map(|index| {
+                    let id = index.description().id;
+                    [
+                        crate::index::deferred::target(short_id, id),
+                        crate::index::vector::pending::target(short_id, id),
+                    ]
+                }),
+            )
+        });
         self
     }
 
@@ -348,7 +364,7 @@ impl IndexManager {
                 desc.name
             )));
         }
-        let index = FullTextIndex::new(self.collection_short_id, desc.clone(), fulltext);
+        let index = FullTextIndex::try_new(self.collection_short_id, desc.clone(), fulltext)?;
         self.indexes
             .insert(desc.name.clone(), IndexType::FullText(index));
         Ok(desc)
@@ -426,7 +442,10 @@ impl IndexManager {
         kind: IndexKind,
     ) -> Result<IndexDescription> {
         if let IndexKind::FullText(fulltext) = &kind {
+            #[cfg(not(target_arch = "wasm32"))]
             let errors = fulltext.validation_errors();
+            #[cfg(target_arch = "wasm32")]
+            let errors = fulltext.parameter_errors();
             if !errors.is_empty() {
                 return Err(Error::Other(errors.join("; ")));
             }
@@ -521,10 +540,7 @@ impl IndexManager {
     pub async fn delete_index(&mut self, datastore: &NamespaceView, name: &str) -> Result<bool> {
         match self.indexes.remove(name) {
             Some(index) => {
-                index
-                    .remove_all(&mut datastore.clone())
-                    .await
-                    .map_err(Error::Storage)?;
+                index.remove_all(&mut datastore.clone()).await?;
                 Ok(true)
             }
             None => Ok(false),
@@ -556,7 +572,7 @@ impl IndexManager {
                 &next_id.to_be_bytes(),
             )
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         Ok(next_id)
     }
@@ -586,13 +602,16 @@ impl IndexManager {
 
     /// [`bulk_index`](Self::bulk_index) over a pull-based source, holding one
     /// document at a time rather than the whole collection.
-    pub async fn bulk_index_from<S: DocumentSource + ?Sized>(
+    pub async fn bulk_index_from<S>(
         &self,
         datastore: &NamespaceView,
         index_name: &str,
         source: &mut S,
         schema: &CollectionVersion,
-    ) -> Result<BulkIndexResult> {
+    ) -> Result<BulkIndexResult>
+    where
+        S: DocumentSource + ?Sized,
+    {
         let batch = self
             .index_batch_from(datastore, index_name, source, schema, usize::MAX)
             .await?;
@@ -608,14 +627,17 @@ impl IndexManager {
     /// An entry the document already holds is left as it is: a write that
     /// landed between the definition and this batch maintained the index
     /// itself, and a batch re-run after a conflict meets its own work.
-    pub async fn index_batch_from<S: DocumentSource + ?Sized>(
+    pub async fn index_batch_from<S>(
         &self,
         datastore: &NamespaceView,
         index_name: &str,
         source: &mut S,
         schema: &CollectionVersion,
         max_docs: usize,
-    ) -> Result<BatchIndexResult> {
+    ) -> Result<BatchIndexResult>
+    where
+        S: DocumentSource + ?Sized,
+    {
         let index = self.index_named(index_name)?;
         let mut batch = BatchIndexResult {
             indexed: 0,
@@ -663,7 +685,6 @@ impl IndexManager {
         self.index_named(index_name)?
             .build_if_needed(&mut datastore.clone())
             .await
-            .map_err(Error::Storage)
     }
 
     fn index_named(&self, index_name: &str) -> Result<&IndexType> {
@@ -711,6 +732,7 @@ impl IndexManager {
                 );
             }
         }
+        self.ask_vector_drains(datastore).await?;
         Ok(conflicts)
     }
 
@@ -743,11 +765,21 @@ impl IndexManager {
             let old_value_sets = self.extract_index_values(old_doc, index.description(), schema)?;
             let new_value_sets = self.extract_index_values(new_doc, index.description(), schema)?;
             if old_value_sets != new_value_sets {
+                if Self::is_deferred_vector(index) {
+                    index
+                        .update(
+                            &mut mutable_datastore,
+                            doc_short_id,
+                            &old_value_sets[0],
+                            &new_value_sets[0],
+                        )
+                        .await?;
+                    continue;
+                }
                 for old_values in &old_value_sets {
                     index
                         .delete(&mut mutable_datastore, doc_short_id, old_values)
-                        .await
-                        .map_err(Error::Storage)?;
+                        .await?;
                 }
                 for new_values in &new_value_sets {
                     conflicts.extend(
@@ -765,6 +797,7 @@ impl IndexManager {
                 }
             }
         }
+        self.ask_vector_drains(datastore).await?;
         Ok(conflicts)
     }
 
@@ -809,6 +842,7 @@ impl IndexManager {
             }
         }
 
+        self.ask_vector_drains(datastore).await?;
         Ok(())
     }
 
@@ -839,6 +873,17 @@ impl IndexManager {
             let new_value_sets = self.extract_index_values(new_doc, index.description(), schema)?;
 
             if old_value_sets != new_value_sets {
+                if Self::is_deferred_vector(index) {
+                    index
+                        .update(
+                            &mut mutable_datastore,
+                            doc_short_id,
+                            &old_value_sets[0],
+                            &new_value_sets[0],
+                        )
+                        .await?;
+                    continue;
+                }
                 if let Some(values) = Self::duplicate_value_set(index, &new_value_sets) {
                     return Err(Self::naming_the_updater(
                         Self::unique_violation(),
@@ -850,8 +895,7 @@ impl IndexManager {
                 for old_values in &old_value_sets {
                     index
                         .delete(&mut mutable_datastore, doc_short_id, old_values)
-                        .await
-                        .map_err(Error::Storage)?;
+                        .await?;
                 }
                 for new_values in &new_value_sets {
                     self.save_local_unique_validated(
@@ -868,6 +912,7 @@ impl IndexManager {
             }
         }
 
+        self.ask_vector_drains(datastore).await?;
         Ok(())
     }
 
@@ -906,6 +951,17 @@ impl IndexManager {
             if old_value_sets == new_value_sets {
                 continue;
             }
+            if Self::is_deferred_vector(index) {
+                index
+                    .update(
+                        &mut mutable_datastore,
+                        doc_short_id,
+                        &old_value_sets[0],
+                        &new_value_sets[0],
+                    )
+                    .await?;
+                continue;
+            }
             if let Some(values) = Self::duplicate_value_set(index, &new_value_sets) {
                 return Err(Self::naming_the_updater(
                     Self::unique_violation(),
@@ -917,8 +973,7 @@ impl IndexManager {
             for old_values in &old_value_sets {
                 index
                     .delete(&mut mutable_datastore, doc_short_id, old_values)
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
             }
             for new_values in &new_value_sets {
                 self.save_local_unique_validated(
@@ -933,6 +988,7 @@ impl IndexManager {
                 })?;
             }
         }
+        self.ask_vector_drains(datastore).await?;
         Ok(())
     }
 
@@ -958,11 +1014,11 @@ impl IndexManager {
             for values in &value_sets {
                 index
                     .delete(&mut mutable_datastore, doc_short_id, values)
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
             }
         }
 
+        self.ask_vector_drains(datastore).await?;
         Ok(())
     }
 
@@ -985,7 +1041,7 @@ pub(crate) async fn index_id_floor(
 ) -> Result<u32> {
     let key = IndexIDSequenceKey::new(collection_short_id.to_string());
     Ok(
-        match datastore.get(&key.bytes()).await.map_err(Error::Storage)? {
+        match datastore.get(&key.bytes()).await.map_err(Error::from)? {
             Some(bytes) if bytes.len() == 4 => {
                 u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
             }
@@ -1018,5 +1074,5 @@ pub(crate) async fn retire_index_id(
             &index_id.to_be_bytes(),
         )
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }

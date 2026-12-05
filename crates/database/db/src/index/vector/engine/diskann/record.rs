@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use bytes::Bytes;
 use rapidhash::RapidHashMap;
 
-use super::cache::{Coded, Codes};
+use super::cache::Coded;
 use super::codec::{self, Record};
 use super::graph::Visit;
 use super::params::CLUSTER_CANDIDATES;
@@ -115,7 +115,7 @@ where
     /// record.
     pub(super) async fn each_edge<F>(&self, m: usize, id: NodeId, mut visit: F) -> Result<bool>
     where
-        F: FnMut(NodeId, Cow<'_, [u8]>),
+        F: EachEdgeCallback,
     {
         if self.params.resident_codes {
             let Some((record, _)) = self.record(m, id).await? else {
@@ -181,7 +181,8 @@ where
         Ok(Some((code.to_vec(), cluster)))
     }
 
-    /// Reloads the cache when a merge has run since it was loaded.
+    /// Reloads the cache when a merge has run since it was loaded, unless
+    /// another search is already reloading it.
     pub(super) async fn refresh_codes(&self, m: usize, generation: u64) -> Result<()> {
         let Some(cache) = &self.codes else {
             return Ok(());
@@ -189,14 +190,16 @@ where
         if !self.params.resident_codes || cache.is_current(generation) {
             return Ok(());
         }
-        let mut codes = Codes::default();
+        let Some(mut reload) = cache.begin_reload(generation) else {
+            return Ok(());
+        };
         self.store()
-            .iterate_aux(codec::CODE, b"", |key, value| {
+            .iterate_aux_while(codec::CODE, b"", |key: &[u8], value: &[u8]| {
                 let (code, cluster) = codec::decode_code(value, m)?;
-                codes.insert(codec::id_from_key(key)?, code, cluster)
+                reload.insert(codec::id_from_key(key)?, code, cluster)
             })
             .await?;
-        cache.replace(generation, codes);
+        reload.finish();
         Ok(())
     }
 
@@ -274,4 +277,11 @@ where
             )
             .await
     }
+}
+
+pub(super) trait EachEdgeCallback: FnMut(NodeId, Cow<'_, [u8]>) {}
+
+impl<CallbackImplementation> EachEdgeCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(NodeId, Cow<'_, [u8]>) + ?Sized
+{
 }
