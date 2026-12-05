@@ -106,7 +106,21 @@ impl SyncEventReceiver {
     }
 
     /// The next event, if one is waiting.
-    pub fn try_recv(&mut self) -> Result<SyncEvent, TryRecvError> {
+    pub fn try_recv(&mut self) -> crate::Result<SyncEvent> {
+        self.try_recv_port().map_err(crate::Error::EventReceive)
+    }
+
+    fn dispatched(&mut self, event: SyncEvent) -> SyncEvent {
+        self.turns = self.turns.saturating_sub(1);
+        event
+    }
+
+    fn merge_work(&mut self, event: SyncEvent) -> SyncEvent {
+        self.turns = self.dispatch.capacity();
+        event
+    }
+
+    pub(crate) fn try_recv_port(&mut self) -> Result<SyncEvent, TryRecvError> {
         if self.turns == 0 {
             return match self.events.try_recv() {
                 Ok(event) => Ok(self.merge_work(event)),
@@ -120,16 +134,6 @@ impl SyncEventReceiver {
             return Ok(self.dispatched(event));
         }
         self.events.try_recv().map(|event| self.merge_work(event))
-    }
-
-    fn dispatched(&mut self, event: SyncEvent) -> SyncEvent {
-        self.turns = self.turns.saturating_sub(1);
-        event
-    }
-
-    fn merge_work(&mut self, event: SyncEvent) -> SyncEvent {
-        self.turns = self.dispatch.capacity();
-        event
     }
 }
 
@@ -181,7 +185,7 @@ mod tests {
         assert_eq!(label(receiver.try_recv().unwrap()), "closed channel");
         assert!(matches!(
             receiver.try_recv(),
-            Err(TryRecvError::Disconnected)
+            Err(crate::Error::EventReceive(TryRecvError::Disconnected))
         ));
     }
 }

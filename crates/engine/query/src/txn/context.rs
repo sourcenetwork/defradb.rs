@@ -82,6 +82,19 @@ impl AcpRegistrationProjection {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
+    ) -> crate::Result<acp::OwedDenial> {
+        self.owed_denial_acp(acp, identity, policy_id, resource_name, doc_id)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+
+    pub(super) async fn owed_denial_acp(
+        &self,
+        acp: &dyn DocumentACP,
+        identity: &Identity,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
     ) -> AcpResult<acp::OwedDenial> {
         match &self.denials {
             Some(denials) => {
@@ -111,6 +124,17 @@ impl AcpRegistrationProjection {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
+    ) -> crate::Result<Option<acp::PendingRegistration>> {
+        Ok(self
+            .owed_registration_acp(policy_id, resource_name, doc_id)
+            .await?)
+    }
+
+    async fn owed_registration_acp(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
     ) -> AcpResult<Option<acp::PendingRegistration>> {
         let Some(pending) = &self.pending else {
             return Ok(None);
@@ -124,12 +148,20 @@ impl AcpRegistrationProjection {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
+    ) -> crate::Result<Option<Did>> {
+        self.owed_creator_acp(policy_id, resource_name, doc_id)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+
+    pub(super) async fn owed_creator_acp(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
     ) -> AcpResult<Option<Did>> {
-        let Some(pending) = &self.pending else {
-            return Ok(None);
-        };
-        Ok(pending
-            .get(policy_id, resource_name, doc_id)
+        Ok(self
+            .owed_registration_acp(policy_id, resource_name, doc_id)
             .await?
             .map(|owed| owed.creator))
     }
@@ -183,7 +215,7 @@ async fn owed_creator(
     match projection {
         Some(projection) if !acp.supports_transactions() => {
             projection
-                .owed_creator(policy_id, resource_name, doc_id)
+                .owed_creator_acp(policy_id, resource_name, doc_id)
                 .await
         }
         _ => Ok(None),
@@ -203,7 +235,7 @@ async fn owed_reader(
 ) -> AcpResult<Option<Option<Did>>> {
     match projection {
         Some(projection) if !acp.supports_transactions() => Ok(projection
-            .owed_registration(policy_id, resource_name, doc_id)
+            .owed_registration_acp(policy_id, resource_name, doc_id)
             .await?
             .map(|owed| (!owed.hidden()).then_some(owed.creator))),
         _ => Ok(None),
@@ -228,7 +260,7 @@ async fn owed_denial(
     match projection {
         Some(projection) if !acp.supports_transactions() => {
             projection
-                .owed_denial(acp, identity, policy_id, resource_name, doc_id)
+                .owed_denial_acp(acp, identity, policy_id, resource_name, doc_id)
                 .await
         }
         _ => Ok(acp::OwedDenial::None),
@@ -513,6 +545,31 @@ pub async fn check_doc_access_with_projection(
     resource_name: &str,
     doc_id: &str,
     for_commit_history: bool,
+) -> crate::Result<bool> {
+    check_doc_access_with_projection_acp(
+        acp,
+        projection,
+        identity,
+        permission,
+        policy_id,
+        resource_name,
+        doc_id,
+        for_commit_history,
+    )
+    .await
+    .map_err(crate::error::QueryError::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn check_doc_access_with_projection_acp(
+    acp: &dyn DocumentACP,
+    projection: Option<&AcpRegistrationProjection>,
+    identity: &Identity,
+    permission: DocumentPermission,
+    policy_id: &str,
+    resource_name: &str,
+    doc_id: &str,
+    for_commit_history: bool,
 ) -> AcpResult<bool> {
     if let Some(decided) = decided_by_owed_archive(
         acp,
@@ -591,7 +648,7 @@ pub async fn check_doc_access_with_prepared_inputs(
         return Ok(is_owed_reader(identity, reader));
     }
     let Some(inputs) = inputs.filter(|_| !acp.supports_transactions()) else {
-        return check_doc_access_with_projection(
+        return check_doc_access_with_projection_acp(
             acp,
             projection,
             identity,

@@ -67,12 +67,15 @@ pub use identity::TokenIdentity;
 ///
 /// # Errors
 /// Returns an error if token encoding fails.
-pub fn new_token<I: FullIdentity>(
+pub fn new_token<I>(
     identity: &I,
     duration: Duration,
     audience: Option<String>,
     authorized_account: Option<String>,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>>
+where
+    I: FullIdentity,
+{
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| Error::TokenEncoding(format!("system time error: {}", e)))?;
@@ -110,13 +113,17 @@ pub fn new_token<I: FullIdentity>(
 ///
 /// This preserves DefraDB's standard identity claims and signature format while
 /// allowing callers to bind request-specific authorization metadata into the JWT.
-pub fn new_token_with_custom_claims<I: FullIdentity, T: Serialize>(
+pub fn new_token_with_custom_claims<I, T>(
     identity: &I,
     duration: Duration,
     audience: Option<String>,
     authorized_account: Option<String>,
     custom_claims: T,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>>
+where
+    I: FullIdentity,
+    T: Serialize,
+{
     #[derive(Serialize)]
     struct CombinedClaims<T> {
         #[serde(flatten)]

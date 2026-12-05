@@ -39,17 +39,13 @@ impl VeraProvider for CountingProvider {
     fn authorized_account(&self) -> String {
         String::new()
     }
-    async fn create_bearer_token(&self, _: &str) -> Result<String, ProviderError> {
+    async fn create_bearer_token(&self, _: &str) -> crate::Result<String> {
         unreachable!("decisions only")
     }
     fn self_did(&self) -> Option<String> {
         None
     }
-    async fn create_policy(
-        &self,
-        _: &str,
-        _: Option<acp::PolicyNonce>,
-    ) -> Result<String, ProviderError> {
+    async fn create_policy(&self, _: &str, _: Option<acp::PolicyNonce>) -> crate::Result<String> {
         unreachable!("decisions only")
     }
     async fn register_object(
@@ -59,16 +55,10 @@ impl VeraProvider for CountingProvider {
         _: &str,
         _: &str,
         _relationships: &[acp::DerivedRelationship],
-    ) -> Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         unreachable!("decisions only")
     }
-    async fn archive_object(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &str,
-    ) -> Result<(), ProviderError> {
+    async fn archive_object(&self, _: &str, _: &str, _: &str, _: &str) -> crate::Result<()> {
         unreachable!("decisions only")
     }
     async fn set_relationship(
@@ -79,7 +69,7 @@ impl VeraProvider for CountingProvider {
         _: &str,
         _: &str,
         _: &SubjectRef,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         unreachable!("decisions only")
     }
     async fn delete_relationship(
@@ -90,18 +80,13 @@ impl VeraProvider for CountingProvider {
         _: &str,
         _: &str,
         _: &SubjectRef,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         unreachable!("decisions only")
     }
-    async fn query_policy(&self, _: &str) -> Result<Option<ProviderPolicyInfo>, ProviderError> {
+    async fn query_policy(&self, _: &str) -> crate::Result<Option<ProviderPolicyInfo>> {
         unreachable!("decisions only")
     }
-    async fn query_object_owner(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-    ) -> Result<(bool, String), ProviderError> {
+    async fn query_object_owner(&self, _: &str, _: &str, _: &str) -> crate::Result<(bool, String)> {
         unreachable!("decisions only")
     }
     async fn verify_access(
@@ -111,7 +96,7 @@ impl VeraProvider for CountingProvider {
         _: &str,
         _: &str,
         _: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         nuclei::time::sleep(LATENCY).await;
         Ok(true)

@@ -10,7 +10,10 @@ use super::ZanzibarDocumentACP;
 use crate::error::Result;
 use crate::DerivedRelationship;
 
-impl<S: ZanzibarStore + ?Sized + 'static> ZanzibarDocumentACP<S> {
+impl<S> ZanzibarDocumentACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     /// Store `derived` on `doc_id`, each an edge to the linked object.
     pub(super) async fn store_derived(
         &self,

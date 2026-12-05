@@ -34,7 +34,7 @@ impl MergeValidator for AwaitGrant {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let fields = view
             .composite_fields(candidate.cid)
             .await?

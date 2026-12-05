@@ -75,6 +75,7 @@ identity = { path = "../../crates/building-blocks/identity", features = ["testin
 # identity signs its Vera delegation for.
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node"] }
 vera = { path = "../../crates/engine/vera" }
+vera-delegation = { path = "../../crates/engine/vera-delegation" }
 keyring = { path = "../../crates/foundation/keyring" }
 acp = { path = "../../crates/engine/acp" }
 # A node in its own process writes its store through a crash-injecting env, and

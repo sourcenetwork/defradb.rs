@@ -5,7 +5,10 @@
 use super::*;
 use acp::nac::NodePermission;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// Go's `Collection.CreateIndex` in transaction `txn_id`: the definition
     /// is visible in the transaction at once and to others once it commits,
     /// and the backfill starts only then.

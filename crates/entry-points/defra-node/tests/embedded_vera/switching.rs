@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use defra_node::vera_embedded::{
-    Device, DeviceKey, HostError, SoloDeployment, Switching, TermCertificate, TermChange,
+    Device, DeviceKey, Error, HostError, SoloDeployment, Switching, TermCertificate, TermChange,
     TermError, TermRefusal,
 };
 use defra_node::{
@@ -30,7 +30,7 @@ use defra_node::{
 use vera_client::term::approve_term;
 
 use super::{
-    ACCOUNT_KEY, POLICY, STRANGER, chain_reads, create_user, created, now, reads_doc, users,
+    chain_reads, create_user, created, now, reads_doc, users, ACCOUNT_KEY, POLICY, STRANGER,
 };
 
 /// How long a switch, a catch-up or a settlement may take before the test fails.
@@ -174,18 +174,22 @@ fn owner(node: &Node) -> identity::Did {
     identity::Did::new(node.vera_acp().unwrap().self_did().unwrap()).unwrap()
 }
 
+pub(super) trait SettlingAttempt<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> SettlingAttempt<Fut> for F where F: FnMut() -> Fut {}
+
 /// Asks `attempt` again while the node's term refuses it with a refusal
 /// that passes, for at most [`PATIENCE`].
 pub(super) async fn until_settled<T, F, Fut>(mut attempt: F) -> T
 where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T, HostError>>,
+    F: SettlingAttempt<Fut>,
+    Fut: std::future::Future<Output = defra_node::vera_embedded::Result<T>>,
 {
     let deadline = Instant::now() + PATIENCE;
     loop {
         match attempt().await {
             Ok(value) => return value,
-            Err(error)
+            Err(Error::Host(error))
                 if Instant::now() < deadline
                     && matches!(
                         error.term_refusal(),
@@ -206,7 +210,7 @@ where
 /// Retries `check` until it holds, for at most [`PATIENCE`].
 pub(super) async fn eventually<F, Fut>(what: &str, mut check: F)
 where
-    F: FnMut() -> Fut,
+    F: SettlingAttempt<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     let deadline = Instant::now() + PATIENCE;
@@ -274,10 +278,8 @@ fn a_backup_settles_a_forwarded_registration_without_taking_over() {
             },
         )
         .await;
-        assert!(
-            vera(&backup_node)
-                .set_submission_forwarder(Arc::new(ActiveTermRelay(active_node.clone())))
-        );
+        assert!(vera(&backup_node)
+            .set_submission_forwarder(Arc::new(ActiveTermRelay(active_node.clone()))));
         let author = owner(&backup_node);
         let policy = active_node
             .vera_acp()
@@ -498,7 +500,7 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
             .take_over_embedded_vera(deployment.keys().clone(), alone)
             .await
         {
-            Err(defra_node::Error::EmbeddedVera(error)) => {
+            Err(defra_node::Error::EmbeddedVera(Error::Host(error))) => {
                 assert!(
                     matches!(
                         error.term_refusal(),
@@ -538,7 +540,7 @@ fn two_devices_switch_the_active_role_and_settle_what_the_backup_owed() {
         laptop.shutdown().await.expect("laptop shutdown");
         assert!(matches!(
             vera(&laptop).term().await,
-            Err(HostError::NotRunning)
+            Err(Error::Host(HostError::NotRunning))
         ));
     })
     .unwrap();

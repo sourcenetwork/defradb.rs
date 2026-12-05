@@ -11,7 +11,9 @@ use storage::corekv::{OnCommit, Store};
 
 use crate::block::builder::write_delete_block_with_inputs;
 use crate::block::builder::DocRef;
-use crate::collection::loader::{get_collection_with_index_manager, get_collection_with_lazy_load};
+use crate::collection::loader::{
+    get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
+};
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::event::emission::{register_update_event_callback, FollowedParent};
@@ -59,7 +61,10 @@ fn document_json_value(doc: &Document) -> Option<serde_json::Value> {
 /// [`DocMutator::resolve_prepared_input`], records it in the memo and runs the
 /// statement again. A create keeps the short ID its first run drew, so the
 /// inputs keyed by it are found on the next run.
-pub struct DbDocMutator<S: Store + 'static> {
+pub struct DbDocMutator<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     txn: Held<S>,
     broadcaster: Option<Arc<dyn crate::event::emission::TxnBroadcaster>>,
@@ -69,7 +74,10 @@ pub struct DbDocMutator<S: Store + 'static> {
     creates: AtomicU64,
 }
 
-impl<S: Store + 'static> DbDocMutator<S> {
+impl<S> DbDocMutator<S>
+where
+    S: Store + 'static,
+{
     /// Create a new transaction-scoped document mutator.
     ///
     /// Collections will be loaded lazily from the transaction's cache.
@@ -191,7 +199,10 @@ impl<S: Store + 'static> DbDocMutator<S> {
     }
 }
 
-impl<S: Store + 'static> DbDocMutator<S> {
+impl<S> DbDocMutator<S>
+where
+    S: Store + 'static,
+{
     #[allow(clippy::too_many_arguments)]
     async fn register_update_callback(
         &self,
@@ -232,7 +243,10 @@ impl<S: Store + 'static> DbDocMutator<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
+impl<S> DocMutator for DbDocMutator<S>
+where
+    S: Store + 'static,
+{
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }
@@ -337,7 +351,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
@@ -464,7 +478,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
@@ -516,10 +530,13 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
                 .await
                 .map_err(crate::error::commit_query_error)?
         {
-            datastore
-                .project_document(collection_name, &canonical_doc_id.to_string())
-                .await
-                .map_err(|error| crate::error::index_write_query_error("update", error.into()))?;
+            crate::document_projection::project_document(
+                &datastore,
+                collection_name,
+                &canonical_doc_id.to_string(),
+            )
+            .await
+            .map_err(|error| crate::error::index_write_query_error("update", error))?;
             return Ok(UpdateResult::new(doc, 0));
         }
 
@@ -636,7 +653,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
             .map_err(|e| query::error::QueryError::permission_denied(e.to_string()))?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, Some(&self.prepared_inputs));
         self.db
@@ -779,7 +796,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
 
     async fn exists(&self, collection_name: &str, doc_id: &DocID) -> query::error::Result<bool> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .exists_by_doc_id(&datastore, &systemstore, doc_id)
@@ -793,7 +810,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
         doc_id: &DocID,
     ) -> query::error::Result<Option<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .get_by_doc_id(&datastore, &systemstore, doc_id)
@@ -809,7 +826,7 @@ impl<S: Store + 'static> DocMutator for DbDocMutator<S> {
         doc_id: &DocID,
     ) -> query::error::Result<bool> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         collection
             .is_deleted_by_doc_id(&datastore, &systemstore, doc_id)
             .await

@@ -2,7 +2,7 @@
 
 use axum::{body::Bytes, extract::State, http::HeaderMap, Json};
 
-use crate::error::{http_error_from_backend_error, HttpError};
+use crate::error::HttpError;
 use crate::handlers::collection_selector::CollectionSelectorQuery;
 use crate::handlers::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
@@ -41,7 +41,7 @@ pub async fn add_view(
     identity: ExtractIdentity,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<Vec<CollectionVersion>>, HttpError> {
+) -> crate::Result<Json<Vec<CollectionVersion>>> {
     require_permission(&state, &identity, NodePermission::ViewAdd).await?;
 
     let body: AddViewRequest = required_body(&body)?;
@@ -51,8 +51,7 @@ pub async fn add_view(
 
     let result = client
         .add_view(&context, &body.query, &body.sdl, body.transform.as_deref())
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     Ok(Json(result))
 }
@@ -62,7 +61,10 @@ pub async fn add_view(
 /// Not `Json`, which answers 422 where Go answers 400 for the same body
 /// (`http/handler_store.go:236`), and which discards a body sent without a JSON
 /// content type.
-fn required_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, HttpError> {
+fn required_body<T>(body: &Bytes) -> crate::Result<T>
+where
+    T: serde::de::DeserializeOwned,
+{
     serde_json::from_slice(body)
         .map_err(|e| HttpError::BadRequest(format!("invalid request body: {e}")))
 }
@@ -71,7 +73,7 @@ fn required_body<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Http
 ///
 /// Dropping a caller's selection here silently widens the work from one view to
 /// every view, so a body that is present but unparseable is refused.
-fn view_names_from_body(body: &Bytes) -> Result<Option<Vec<String>>, HttpError> {
+fn view_names_from_body(body: &Bytes) -> crate::Result<Option<Vec<String>>> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
@@ -91,7 +93,7 @@ pub async fn refresh_views(
     headers: HeaderMap,
     query: CollectionSelectorQuery,
     body: Bytes,
-) -> Result<Json<serde_json::Value>, HttpError> {
+) -> crate::Result<Json<serde_json::Value>> {
     require_permission(&state, &identity, NodePermission::ViewRefresh).await?;
 
     let client = state.require_view()?;
@@ -102,8 +104,7 @@ pub async fn refresh_views(
             &context,
             query.into_selector_with(view_names_from_body(&body)?),
         )
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     Ok(Json(serde_json::json!({})))
 }
@@ -117,7 +118,7 @@ pub async fn gc_downsample_histories(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     body: Bytes,
-) -> Result<Json<serde_json::Value>, HttpError> {
+) -> crate::Result<Json<serde_json::Value>> {
     require_permission(&state, &identity, NodePermission::ViewGc).await?;
 
     let names = view_names_from_body(&body)?;
@@ -125,8 +126,7 @@ pub async fn gc_downsample_histories(
     state
         .require_view()?
         .gc_downsample_histories(&identity.context(), names)
-        .await
-        .map_err(http_error_from_backend_error)?;
+        .await?;
 
     Ok(Json(serde_json::json!({})))
 }

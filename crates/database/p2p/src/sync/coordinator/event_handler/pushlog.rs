@@ -72,7 +72,11 @@ fn verify_embedded_replay_capability(
     }
 }
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     pub(super) async fn handle_pushlog_request(
         &self,
         peer_id: PeerId,

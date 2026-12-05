@@ -4,7 +4,10 @@ use super::*;
 use rapidhash::HashSetExt;
 use storage::corekv::OnCommit;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// [`Self::get_collections_in_txn_as`] in [`RequestContext::ambient`].
     pub async fn get_collections_in_txn(
         &self,
@@ -32,7 +35,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                 let systemstore = txn.systemstore()?;
                 let prefix = storage::keys::systemstore::CollectionKey::collection_prefix();
                 let opts = storage::corekv::IterOptions::new().with_prefix(prefix);
-                let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+                let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
                 let mut versions = Vec::new();
                 while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
@@ -128,7 +131,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                 let data = systemstore
                     .get(&key.bytes())
                     .await
-                    .map_err(Error::Storage)?
+                    .map_err(Error::from)?
                     .ok_or_else(|| Error::CollectionVersionNotFound(version_id.to_string()))?;
                 let mut target: schema::CollectionVersion =
                     serde_json::from_slice(&data).map_err(|error| {
@@ -154,7 +157,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     let mut docs = datastore
                         .iterator(IterOptions::new().with_prefix(prefix))
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                     let has_data = docs.next().await.map_err(Error::Storage)?.is_some();
                     docs.close().await.map_err(Error::Storage)?;
                     if has_data {
@@ -177,11 +180,11 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                         })?,
                     )
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
 
                 let name_key = storage::keys::systemstore::CollectionNameKey::new(&target.name);
                 if was_active {
-                    systemstore.delete(&name_key.bytes()).await.map_err(Error::Storage)?;
+                    systemstore.delete(&name_key.bytes()).await?;
                     txn.uncache_collection(&target.name);
                 }
                 drop(systemstore);
@@ -245,7 +248,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                             .with_prefix(storage::keys::systemstore::CollectionKey::collection_prefix()),
                     )
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
                 let pairs = iter.collect_all().await.map_err(Error::Storage)?;
                 iter.close().await.map_err(Error::Storage)?;
 
@@ -350,7 +353,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                         let mut docs = datastore
                             .iterator(IterOptions::new().with_prefix(prefix))
                             .await
-                            .map_err(Error::Storage)?;
+                            .map_err(Error::from)?;
                         let has_data = docs.next().await.map_err(Error::Storage)?.is_some();
                         docs.close().await.map_err(Error::Storage)?;
                         if has_data {
@@ -373,7 +376,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                             &storage::keys::systemstore::CollectionKey::new(&version.version_id).bytes(),
                         )
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                     systemstore
                         .delete(
                             &storage::keys::systemstore::CollectionVersionKey::new(
@@ -383,14 +386,14 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                             .bytes(),
                         )
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                     if version.is_active {
                         systemstore
                             .delete(
                                 &storage::keys::systemstore::CollectionNameKey::new(&version.name).bytes(),
                             )
                             .await
-                            .map_err(Error::Storage)?;
+                            .map_err(Error::from)?;
                         removed_names.insert(version.name.clone());
                         txn.uncache_collection(&version.name);
                     }
@@ -406,14 +409,14 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                         blockstore
                             .delete(&cid.to_bytes())
                             .await
-                            .map_err(Error::Storage)?;
+                            .map_err(Error::from)?;
                     }
                     for field in &version.fields {
                         if let Ok(cid) = cid::Cid::try_from(field.id.as_str()) {
                             blockstore
                                 .delete(&cid.to_bytes())
                                 .await
-                                .map_err(Error::Storage)?;
+                                .map_err(Error::from)?;
                         }
                     }
                 }

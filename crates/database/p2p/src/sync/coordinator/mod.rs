@@ -968,7 +968,7 @@ impl SyncShutdownHandle {
                 )
                 .await;
             if let Ok(Err(error)) = &result {
-                if matches!(error, EdgeError::Panicked(_)) {
+                if matches!(error, crate::Error::Edge(EdgeError::Panicked(_))) {
                     tracing::warn!(%error, "Coordinator background task panicked");
                 }
             }
@@ -985,7 +985,7 @@ impl SyncShutdownHandle {
                 let join = async move {
                     for (_, pending) in std::iter::once((abort, handle)).chain(handles) {
                         if let Err(error) = pending.await {
-                            if matches!(error, EdgeError::Panicked(_)) {
+                            if matches!(error, crate::Error::Edge(EdgeError::Panicked(_))) {
                                 tracing::warn!(%error, "Coordinator background task panicked");
                             }
                         }
@@ -1005,7 +1005,10 @@ impl SyncShutdownHandle {
 }
 
 /// Runtime services and async limits used by coordinator handlers.
-pub(super) struct SyncRuntime<T: P2PTransport> {
+pub(super) struct SyncRuntime<T>
+where
+    T: P2PTransport,
+{
     /// Transport for sending responses and managing connections.
     pub(super) transport: T,
 
@@ -1105,7 +1108,11 @@ where
 ///
 /// This is the main integration point between the P2P layer and the database.
 /// Generic over `T: P2PTransport` to support different transport backends.
-pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
+pub struct SyncCoordinator<B, T>
+where
+    B: Blockstore,
+    T: P2PTransport,
+{
     /// Runtime services and async coordination primitives.
     pub(super) runtime: SyncRuntime<T>,
 
@@ -1145,7 +1152,11 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
     pub(super) kms_transport: regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>,
 }
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Drain one transport event stream through the shared bounded scheduler.
     pub async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
         &self,
@@ -1154,7 +1165,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     ) where
         E: crate::sync::DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
         Source: crate::sync::DispatchSource<E>,
-        Handler: Fn(E, crate::sync::DispatchAdmission) -> HandlerFuture
+        Handler: RunEventDispatcherCallback<E, HandlerFuture>
             + Clone
             + defra_core::thread_bounds::MaybeSend
             + 'static,
@@ -1536,7 +1547,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         task_name: &'static str,
         bytes: usize,
         future: F,
-    ) -> std::result::Result<(), crate::network::Elapsed>
+    ) -> crate::Result<()>
     where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
@@ -1562,7 +1573,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 deadline_ms = deadline.as_millis() as u64,
                 "Pending gossip stayed full past the wait deadline; a committed write's gossip was dropped"
             );
-            return Err(crate::network::Elapsed);
+            return Err(crate::network::Elapsed.into());
         };
         self.runtime.broadcast_room.run(
             &self.runtime.shutdown,
@@ -1735,10 +1746,34 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     }
 }
 
+pub trait RunEventDispatcherCallback<E, HandlerFuture>:
+    Fn(E, crate::sync::DispatchAdmission) -> HandlerFuture
+where
+    E: crate::sync::DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
+    HandlerFuture:
+        std::future::Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, E, HandlerFuture> RunEventDispatcherCallback<E, HandlerFuture>
+    for CallbackImplementation
+where
+    E: crate::sync::DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
+    HandlerFuture:
+        std::future::Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+    CallbackImplementation: Fn(E, crate::sync::DispatchAdmission) -> HandlerFuture + ?Sized,
+{
+}
+
 #[cfg(test)]
 mod access_tests;
+
 #[cfg(test)]
 mod broadcast_pool_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/coordinator/shutdown.rs"]
+mod shutdown_completion_tests;
 
 #[cfg(test)]
 mod dag_fetch_limiter_tests {
@@ -1853,10 +1888,6 @@ mod dag_fetch_limiter_tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/coordinator/shutdown.rs"]
-mod shutdown_completion_tests;
 
 #[cfg(test)]
 mod shutdown_tests {

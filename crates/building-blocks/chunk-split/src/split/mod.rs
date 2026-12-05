@@ -44,11 +44,7 @@ pub struct ChunkConfig {
 
 impl ChunkConfig {
     /// The config a definition's `@chunk` settings name, if this build has their rules.
-    pub fn new(
-        version: u32,
-        max_chars: usize,
-        overlap: usize,
-    ) -> Result<Self, UnknownSplitterVersion> {
+    pub fn new(version: u32, max_chars: usize, overlap: usize) -> crate::Result<Self> {
         Ok(Self {
             version: SplitterVersion::try_from(version)?,
             max_chars,

@@ -129,11 +129,9 @@ impl Env for FaultEnv {
     fn unix_secs(&self) -> Option<u64> {
         self.inner.unix_secs()
     }
-    fn spawn(
-        &self,
-        name: &str,
-        body: Box<dyn FnOnce() + Send + 'static>,
-    ) -> io::Result<Box<dyn JoinHandle>> {
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn JoinHandle>> {
         self.inner.spawn(name, body)
     }
 }
+
+type ThreadBody = Box<dyn FnOnce() + Send + 'static>;

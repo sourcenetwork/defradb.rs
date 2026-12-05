@@ -9,7 +9,6 @@ use rapidhash::RapidHashMap;
 use serde_json::Value;
 
 use super::normalize::{equal_step_results, normalized_documents, normalized_result};
-use super::ScenarioError;
 
 pub use validate::validate;
 
@@ -34,7 +33,7 @@ pub fn match_expected(
     actual: &Value,
     options: Options<'_>,
     bindings: &mut Bindings,
-) -> Result<bool, ScenarioError> {
+) -> crate::Result<bool> {
     if !validate(expected)? {
         return equal_step_results(
             expected,

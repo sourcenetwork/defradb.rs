@@ -8,7 +8,7 @@ use serde_json::Value as JsonValue;
 use std::sync::Arc;
 use storage::corekv::MaybeSendSync;
 
-use super::error::{RestError, RestResult};
+use super::error::RestError;
 
 /// Pagination window for listing collection document IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,21 +53,22 @@ pub trait RestOperations: MaybeSendSync {
     }
 
     /// Bind subsequent operations to an existing transaction.
-    fn with_transaction(&self, _handle: TransactionHandle) -> RestResult<Arc<dyn RestOperations>> {
-        Err(RestError::invalid_input(
-            "transactional REST operations are unavailable",
-        ))
+    fn with_transaction(
+        &self,
+        _handle: TransactionHandle,
+    ) -> crate::Result<Arc<dyn RestOperations>> {
+        Err(RestError::invalid_input("transactional REST operations are unavailable").into())
     }
 
     /// List all collection names.
-    async fn list_collections(&self) -> RestResult<Vec<String>>;
+    async fn list_collections(&self) -> crate::Result<Vec<String>>;
 
     /// Get all document IDs in a collection.
     async fn get_collection_doc_ids(
         &self,
         collection: &str,
         identity: Option<&Did>,
-    ) -> RestResult<Vec<String>>;
+    ) -> crate::Result<Vec<String>>;
 
     /// Get a paginated page of document IDs in a collection.
     async fn get_collection_doc_ids_page(
@@ -75,7 +76,7 @@ pub trait RestOperations: MaybeSendSync {
         collection: &str,
         pagination: CollectionDocIdsPagination,
         identity: Option<&Did>,
-    ) -> RestResult<CollectionDocIdsPage> {
+    ) -> crate::Result<CollectionDocIdsPage> {
         let doc_ids = self.get_collection_doc_ids(collection, identity).await?;
         let total = doc_ids.len();
         let start = pagination.offset.min(total);
@@ -95,5 +96,5 @@ pub trait RestOperations: MaybeSendSync {
         collection: &str,
         doc_id: &str,
         identity: Option<&Did>,
-    ) -> RestResult<Option<JsonValue>>;
+    ) -> crate::Result<Option<JsonValue>>;
 }

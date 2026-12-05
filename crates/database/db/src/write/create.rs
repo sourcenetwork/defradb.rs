@@ -219,7 +219,7 @@ where
         // The database's pool, else the process's default pool; on a worker
         // before the default pool has started (starting it would block the
         // worker), all here.
-        let pool = match db.pool_or_default() {
+        let pool = match db.resolve_pool() {
             Ok(pool) => Some(pool),
             Err(workers::Error::OnWorker) => None,
             Err(error) => {

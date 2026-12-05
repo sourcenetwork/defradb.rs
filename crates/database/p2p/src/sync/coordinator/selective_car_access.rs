@@ -174,7 +174,7 @@ impl SelectiveCarAccess {
 
     fn reclaim_completed_while<F>(peer_grants: &PeerGrants, over_capacity: F)
     where
-        F: Fn() -> bool,
+        F: ReclaimCompletedWhileCallback,
     {
         for (grant_id, grant) in peer_grants.iter() {
             if !over_capacity() {
@@ -310,6 +310,13 @@ impl Drop for SelectiveCarAccessGuard {
     fn drop(&mut self) {
         self.access.finish_push(&self.peer_id, self.grant_id);
     }
+}
+
+trait ReclaimCompletedWhileCallback: Fn() -> bool {}
+
+impl<CallbackImplementation> ReclaimCompletedWhileCallback for CallbackImplementation where
+    CallbackImplementation: Fn() -> bool + ?Sized
+{
 }
 
 #[cfg(test)]

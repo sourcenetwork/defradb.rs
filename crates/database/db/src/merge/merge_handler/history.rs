@@ -281,7 +281,7 @@ where
             cid,
         )
         .await
-        .map_err(storage_error)
+        .map_err(|error| storage_error(crate::error::storage_detail(&error)))
     }
 
     /// Runs only after the rejected data attempt was discarded by the engine.

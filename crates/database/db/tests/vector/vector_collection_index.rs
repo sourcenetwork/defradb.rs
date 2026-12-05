@@ -336,9 +336,9 @@ fn a_dimension_mismatch_is_rejected() {
             .save(&mut write, 3, &wide(&[1.0, 0.0, 0.0]))
             .await
             .unwrap_err();
-        assert!(
-            err.to_string().contains("2-dimension"),
-            "the error must name the width the index holds, got: {err}"
+        assert_eq!(
+            err.to_string(),
+            "vector index holds 2-dimension vectors, got 3"
         );
     })
     .unwrap()

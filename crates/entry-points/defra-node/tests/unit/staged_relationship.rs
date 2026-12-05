@@ -617,11 +617,15 @@ impl VeraProvider for Remote {
     }
 }
 
+pub(super) trait EventuallyCheck<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> EventuallyCheck<Fut> for F where F: FnMut() -> Fut {}
+
 /// Wait until `holds` does, for at most 90 seconds: the node's drainer
 /// submits what is owed by itself, after a back-off of up to 60 seconds.
 pub(super) async fn eventually<F, Fut>(what: &str, mut holds: F)
 where
-    F: FnMut() -> Fut,
+    F: EventuallyCheck<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);

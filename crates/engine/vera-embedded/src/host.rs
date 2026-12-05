@@ -88,9 +88,9 @@ impl Deployment {
     /// in its keystore and starts its devices with [`HostDevice::Active`]
     /// and [`HostDevice::Backup`]. Nothing is written. `listen` is the
     /// consensus listener of the device that first runs it.
-    pub fn deal(&self, listen: SocketAddr) -> Result<vera_node::SoloDeployment, HostError> {
+    pub fn deal(&self, listen: SocketAddr) -> crate::Result<vera_node::SoloDeployment> {
         vera_node::SoloDeployment::create(&genesis(self.clone())?, listen)
-            .map_err(HostError::Device)
+            .map_err(|source| HostError::Device(source).into())
     }
 }
 
@@ -116,8 +116,9 @@ impl SeededPolicy {
     ///
     /// # Errors
     /// The definition does not compile.
-    pub fn id(&self) -> Result<String, vera::ProviderError> {
+    pub fn id(&self) -> crate::Result<String> {
         vera::vera_rs::predict_policy_id(&self.definition, self.nonce, &self.creator)
+            .map_err(crate::Error::from)
     }
 }
 
@@ -337,6 +338,12 @@ pub struct HostedNode {
     stop_deadline: Duration,
 }
 
+#[cfg(test)]
+trait ConfigureTestNode: FnOnce(&mut EmbeddedConfig) {}
+
+#[cfg(test)]
+impl<Callback> ConfigureTestNode for Callback where Callback: FnOnce(&mut EmbeddedConfig) {}
+
 impl HostedNode {
     /// Creates or reopens the deployment and returns once the node serves
     /// requests. Its threads run on `edge`'s CPUs when `edge` holds cores of
@@ -346,7 +353,7 @@ impl HostedNode {
     /// The wait ends at the start deadline. A node that has not started by
     /// then, for one because a node stopped past its own deadline still
     /// holds the directory, is told to stop and left to finish alone.
-    pub async fn start(config: HostConfig, edge: &Edge) -> Result<Self, HostError> {
+    pub async fn start(config: HostConfig, edge: &Edge) -> crate::Result<Self> {
         Self::start_serving(config, None, edge).await
     }
 
@@ -357,21 +364,19 @@ impl HostedNode {
         config: HostConfig,
         rpc_listen: Option<SocketAddr>,
         edge: &Edge,
-    ) -> Result<Self, HostError> {
+    ) -> crate::Result<Self> {
         let (settings, threads) = placed(&config, rpc_listen, edge)?;
-        Self::start_placed(config, settings, threads, edge).await
+        Self::start_placed(config, settings, threads, edge)
+            .await
+            .map_err(crate::Error::Host)
     }
 
     /// [`start`](Self::start) with the node's settings changed by `tune`,
     /// for a test that needs what no host configures.
     #[cfg(test)]
-    pub(crate) async fn start_tuned<T>(
-        config: HostConfig,
-        edge: &Edge,
-        tune: T,
-    ) -> Result<Self, HostError>
+    async fn start_tuned<T>(config: HostConfig, edge: &Edge, tune: T) -> Result<Self, HostError>
     where
-        T: FnOnce(&mut EmbeddedConfig),
+        T: ConfigureTestNode,
     {
         let (mut settings, threads) = placed(&config, None, edge)?;
         tune(&mut settings);
@@ -394,7 +399,7 @@ impl HostedNode {
                 return Err(HostError::StartElapsed {
                     directory: config.data_dir.clone(),
                     deadline: config.start_deadline,
-                })
+                });
             }
             Err(error) => return Err(HostError::Runtime(error)),
         };
@@ -502,7 +507,7 @@ impl HostedNode {
     /// `Node::shutdown` does, leaves that same task, so a node the stop had
     /// not reached is still told to stop. Stopping again waits only for a
     /// thread still running there.
-    pub async fn stop(&self) -> Result<(), HostError> {
+    pub async fn stop(&self) -> crate::Result<()> {
         self.stopping.set();
         self.link.close();
         let reaper = Reaper(Some(self));
@@ -520,10 +525,12 @@ impl HostedNode {
         match self.edge.timeout(self.stop_deadline, stopped).await {
             Ok(stopped) => {
                 reaper.disarm();
-                stopped
+                stopped.map_err(Into::into)
             }
-            Err(edge::EdgeError::Deadline(_)) => Err(HostError::StopElapsed(self.stop_deadline)),
-            Err(error) => Err(HostError::Runtime(error)),
+            Err(edge::EdgeError::Deadline(_)) => {
+                Err(HostError::StopElapsed(self.stop_deadline).into())
+            }
+            Err(error) => Err(HostError::Runtime(error).into()),
         }
     }
 }

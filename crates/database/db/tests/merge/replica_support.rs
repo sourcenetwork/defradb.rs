@@ -517,6 +517,13 @@ pub(crate) struct Receiver {
     pub(crate) identity: Did,
 }
 
+pub(crate) trait ReplicaAcpFactory:
+    FnOnce(Arc<RegolithStore>) -> Arc<dyn DocumentACP>
+{
+}
+
+impl<F> ReplicaAcpFactory for F where F: FnOnce(Arc<RegolithStore>) -> Arc<dyn DocumentACP> {}
+
 impl Receiver {
     pub(crate) async fn open(
         chain: &Arc<Chain>,
@@ -530,7 +537,7 @@ impl Receiver {
     /// A node whose document ACP `acp` builds over its store; `strict` is
     /// the access a remote provider runs under.
     pub(crate) async fn open_with(
-        acp: impl FnOnce(Arc<RegolithStore>) -> Arc<dyn DocumentACP>,
+        acp: impl ReplicaAcpFactory,
         replicas: Option<Arc<dyn ReplicaOwnership>>,
         strict: bool,
     ) -> Self {
@@ -540,7 +547,7 @@ impl Receiver {
     /// A node holding the `Users` that `sdl` defines.
     pub(crate) async fn open_collection(
         sdl: &str,
-        acp: impl FnOnce(Arc<RegolithStore>) -> Arc<dyn DocumentACP>,
+        acp: impl ReplicaAcpFactory,
         replicas: Option<Arc<dyn ReplicaOwnership>>,
         strict: bool,
     ) -> Self {

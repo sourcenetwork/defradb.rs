@@ -5,7 +5,7 @@ use acp::{DocumentACP, DocumentPermission, Identity};
 use async_trait::async_trait;
 
 use super::context::{
-    check_doc_access_with_projection, decided_by_owed_archive,
+    check_doc_access_with_projection_acp, decided_by_owed_archive,
     document_registration_with_projection, AcpRegistrationProjection,
 };
 
@@ -79,7 +79,7 @@ impl ObjectAccessChecker for OverlayChecker<'_> {
             acp::DocumentRegistration::Live => {}
         }
 
-        let has_access = check_doc_access_with_projection(
+        let has_access = check_doc_access_with_projection_acp(
             self.acp,
             self.projection,
             self.identity,

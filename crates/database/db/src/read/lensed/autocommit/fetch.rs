@@ -13,7 +13,10 @@ use crate::read::versioned::VersionedFetcher;
 
 use super::LensedAutoCommitFetcher;
 
-impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn get_all_impl(
         &self,
         collection_name: &str,
@@ -71,7 +74,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         let mut processed_docs = Vec::with_capacity(docs.len());
         for doc in docs {
             let processed = self
-                .process_document(doc, &collection, has_migrations, &preloaded_history)
+                .process_document_query(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             processed_docs.push(processed);
@@ -130,7 +133,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         let mut processed_docs = Vec::with_capacity(docs_with_status.len());
         for (doc, is_deleted) in docs_with_status {
             let processed = self
-                .process_document(doc, &collection, has_migrations, &preloaded_history)
+                .process_document_query(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             processed_docs.push((processed, is_deleted));
@@ -204,7 +207,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         let mut processed_docs = Vec::with_capacity(docs.len());
         for doc in docs {
             let processed = self
-                .process_document(doc, &collection, has_migrations, &preloaded_history)
+                .process_document_query(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             processed_docs.push(processed);
@@ -256,7 +259,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         let mut processed_docs = Vec::new();
         for doc in all_docs {
             let processed = self
-                .process_document(doc, &collection, has_migrations, &preloaded_history)
+                .process_document_query(doc, &collection, has_migrations, &preloaded_history)
                 .await?
                 .document;
             let is_match = processed

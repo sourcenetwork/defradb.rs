@@ -62,8 +62,7 @@ where
                 &[document::NormalValue::String(parent.clone())],
                 false,
             )
-            .await
-            .map_err(Error::Storage)?;
+            .await?;
         for entry in entries.collect_all().await.map_err(Error::Storage)? {
             match crate::docid::map::get_doc_id(&systemstore, entry.doc_short_id).await? {
                 Some(doc_id) => doc_ids.push(document::DocID::from_string(&doc_id)?),

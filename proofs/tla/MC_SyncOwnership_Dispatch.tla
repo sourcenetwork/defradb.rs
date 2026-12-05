@@ -135,6 +135,27 @@
 \* That queue is regolith's Semaphore (DagFetchLimiter::global), which is not
 \* FIFO: an acquire may take a free permit past the waiters, but a waiter
 \* passed over MAX_BYPASS times is owed the next one, so its wait ends.
+\* P2P public completions own the P2P error without new tasks or boxes:
+\* crates/database/p2p/src/completion.rs Completion polls its same inner future and maps
+\* only the failure. PincPeer::start in crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs
+\* wraps the existing endpoint task and forwards its task controls unchanged.
+\* tracked_task.rs TrackedTask maps its same poll to Error::Edge; shutdown still
+\* classifies the typed EdgeError::Panicked. Dropping edge::Task itself detaches;
+\* TrackedTask still sets its existing stop Event on drop and on abort.
+\* network.rs Network::timeout and coordinator/mod.rs broadcast admission retain
+\* their Elapsed leaf inside the P2P error. Every old timeout classifier stays.
+\* Unused rt::join_next wrappers are removed. The wasm Task::join retains
+\* its nuclei-compatible completion contract.
+\* ProcessQueue::try_acquire in sync/queue.rs returns ProcessClaim::Owned or
+\* Busy: neither outcome is a failure. Busy holds the same owner's Event; the
+\* join path awaits it and rechecks as before. Event-lane receives retain both
+\* Empty and Disconnected channel causes in Error::EventReceive. Queue order,
+\* turn counts, deadlines, guards, retries and wakeups remain unchanged.
+\* Behaviour subscription, publication and unsent-response wrappers retain
+\* private leaf helpers so existing wire classifiers keep their exact causes.
+\* Kademlia, PK validation, KMS construction and MessageHandler wrap the same
+\* cause or existing message. Gossip decoding retains the final postcard cause,
+\* with the same fallback order and Display. No network operation moves.
 EXTENDS SyncOwnership, Sequences
 
 CONSTANTS

@@ -35,8 +35,8 @@ pub fn compute_document_blocks(
     identity: DocRef,
     encryption_config: Option<&EncryptionConfig>,
     signing_config: Option<&SigningConfig>,
-) -> Result<ComputedBlocks, String> {
-    compute_document_blocks_with_inputs(
+) -> crate::Result<ComputedBlocks> {
+    Ok(compute_document_blocks_with_inputs(
         crdts,
         doc,
         schema,
@@ -46,7 +46,7 @@ pub fn compute_document_blocks(
         None,
         false,
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?)
 }
 
 /// `no_owner` asks for the statement that the document has no owner in its
@@ -346,7 +346,7 @@ pub async fn insert_computed_blocks(
     headstore: &NamespaceView,
     blocks: &ComputedBlocks,
     batch_session: Option<&str>,
-) -> Result<(), String> {
+) -> crate::Result<()> {
     for (key, value) in &blocks.blockstore_entries {
         blockstore
             .set(key, value)
@@ -361,7 +361,10 @@ pub async fn insert_computed_blocks(
     }
     crate::block::heads::document::commit(headstore, blocks.doc_short_id, &blocks.head_write)
         .await
-        .map_err(|e| format!("Failed to write heads: {}", e))?;
+        .map_err(|e| {
+            let e = crate::error::storage_detail(&e);
+            format!("Failed to write heads: {}", e)
+        })?;
     collect_on_commit(
         blockstore,
         batch_session,

@@ -14,7 +14,10 @@ use storage::corekv::Store;
 use storage::keys::HeadstorePriorityKey;
 use storage::RegolithStore;
 
-async fn count_priority_entries<S: Store>(txn: &DbTxn<S>) -> usize {
+async fn count_priority_entries<S>(txn: &DbTxn<S>) -> usize
+where
+    S: Store,
+{
     let headstore = txn.headstore().unwrap();
     let mut iter = headstore
         .iterator(IterOptions::new().with_prefix(b"/p/".to_vec()))
@@ -28,7 +31,10 @@ async fn count_priority_entries<S: Store>(txn: &DbTxn<S>) -> usize {
     count
 }
 
-async fn has_priority_index_marker<S: Store>(txn: &DbTxn<S>) -> bool {
+async fn has_priority_index_marker<S>(txn: &DbTxn<S>) -> bool
+where
+    S: Store,
+{
     txn.headstore()
         .unwrap()
         .get(COMMIT_PRIORITY_INDEX_MARKER_KEY)

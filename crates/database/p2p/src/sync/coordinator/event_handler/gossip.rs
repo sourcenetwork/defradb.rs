@@ -10,7 +10,11 @@ use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     pub(super) async fn handle_gossip_message(
         &self,
         propagation_source: PeerId,

@@ -18,6 +18,8 @@ enum GenerateOpenApiError {
     },
 }
 
+type Result<T, E = GenerateOpenApiError> = std::result::Result<T, E>;
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -28,7 +30,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), GenerateOpenApiError> {
+fn run() -> Result<()> {
     let output = match env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [] => PathBuf::from(DEFAULT_OUTPUT),
         [output] => PathBuf::from(output),

@@ -67,7 +67,7 @@ pub(crate) async fn upgrade(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     mut request: Request<Body>,
-) -> Result<Response, HttpError> {
+) -> crate::Result<Response> {
     if identity.did().is_none() {
         return Err(HttpError::Unauthorized(
             "client signing requires an authenticated DID".into(),

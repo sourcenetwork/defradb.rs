@@ -22,6 +22,7 @@ serde_json.workspace = true
 
 # Async
 async-trait.workspace = true
+futures.workspace = true
 
 # Error handling
 thiserror.workspace = true
@@ -34,18 +35,12 @@ zanzibar = { path = "../../building-blocks/zanzibar" }
 identity = { path = "../../building-blocks/identity" }
 defra-core = { path = "../../foundation/defra-core" }
 crypto = { path = "../../foundation/crypto" }
-keyring = { path = "../../foundation/keyring", default-features = false }
 # Delegation minting, the signers and the typed policy commands it digests.
 vera-delegation = { path = "../../engine/vera-delegation" }
 events = { path = "../../foundation/events" }
-tempfile = "3"
-vera-client = "0.2.0"
-vera-domain = "0.2.0"
 vera-modules = "0.2.0"
-vera-permission = "0.2.0"
 # vera.rs's own token verifier: for a caller's delegation, and for the tokens built here in tests.
 vera-crypto = "0.2.0"
-commonware-codec = "=2026.10.0"
 
 # Lock-free shared state
 kovan.workspace = true
@@ -70,19 +65,20 @@ base64.workspace = true
 alloy-sol-types.workspace = true
 alloy-primitives.workspace = true
 
-# Authenticated ACP records and permission evaluation
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# HTTP for JSON-RPC on nuclei sockets; the browser's fetch on wasm32 (below).
+# Verified RPC requires Vera's native consensus SDK.
 net = { path = "../../building-blocks/net" }
-futures.workspace = true
+# The verified ACP provider and durable worker use native Vera clients.
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+commonware-codec = "=2026.10.0"
+keyring = { path = "../../foundation/keyring", default-features = false }
+tempfile = "3"
+vera-client = "0.2.0"
+vera-domain = "0.2.0"
+vera-permission = "0.2.0"
 nuclei.workspace = true
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["json", "charset", "http2"] }
-
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 # The recording signer the provider's signer tests sign through.
 vera-delegation = { path = "../../engine/vera-delegation", features = ["testing"] }

@@ -132,7 +132,10 @@ where
         .map_err(|_| Error::Other("a scope record returned a value of another type".into()))
 }
 
-impl<S: Store> Peerstore<S> {
+impl<S> Peerstore<S>
+where
+    S: Store,
+{
     /// Apply `records` of `peer_id`, in order, in one transaction, and return
     /// each one's outcome in the same order. Each record does what its single
     /// call does; only the commit is shared. When the shared transaction
@@ -270,9 +273,7 @@ impl<S: Store> Peerstore<S> {
                 self.get_replicator_incarnation(peer_id).await?,
             )
         };
-        let initial = super::super::RetryInfo::new_initial()
-            .to_bytes()
-            .map_err(Error::Other)?;
+        let initial = super::super::RetryInfo::new_initial().to_bytes()?;
 
         Ok(ScopeObservations {
             generations,

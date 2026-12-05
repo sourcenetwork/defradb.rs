@@ -4,7 +4,10 @@ use super::*;
 use document::Document;
 use query::txn::TxnTurn;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// [`Self::get_all_docs_as`] in [`RequestContext::ambient`].
     pub async fn get_all_docs(&self, txn_id: &str, collection_name: &str) -> Result<Vec<Document>> {
         self.get_all_docs_as(&RequestContext::ambient(), txn_id, collection_name)

@@ -2,11 +2,14 @@ use crate::{P2PError, P2PErrorExt as _, P2PResult};
 
 /// Set status on whatever incarnation currently owns the peer, reading,
 /// deciding and writing in one peerstore transaction.
-pub async fn set_persisted_replicator_status<S: storage::corekv::Store>(
+pub async fn set_persisted_replicator_status<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &str,
     status: p2p::ReplicatorStatus,
-) -> P2PResult<bool> {
+) -> P2PResult<bool>
+where
+    S: storage::corekv::Store,
+{
     update_status(peerstore, peer_id, None, status, false).await
 }
 
@@ -45,14 +48,17 @@ where
 /// Set status only while the failure's exact scope generation still owns the
 /// peer. A late completion must not mark a recreated peer inactive or alter
 /// the state after a newer head replaced the retry marker.
-pub async fn set_persisted_replicator_status_for_scope_generation<S: storage::corekv::Store>(
+pub async fn set_persisted_replicator_status_for_scope_generation<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &str,
     doc_id: &str,
     collection_id: &str,
     generation: u64,
     status: p2p::ReplicatorStatus,
-) -> P2PResult<bool> {
+) -> P2PResult<bool>
+where
+    S: storage::corekv::Store,
+{
     let Some(current_bytes) = peerstore
         .get_replicator(peer_id)
         .await
@@ -85,12 +91,15 @@ pub async fn set_persisted_replicator_status_for_scope_generation<S: storage::co
 
 /// Update retry-pass status only while `expected_incarnation` still owns the
 /// peer, reading, deciding and writing in one peerstore transaction.
-pub async fn set_persisted_replicator_status_for_incarnation<S: storage::corekv::Store>(
+pub async fn set_persisted_replicator_status_for_incarnation<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &str,
     expected_incarnation: u64,
     status: p2p::ReplicatorStatus,
-) -> P2PResult<bool> {
+) -> P2PResult<bool>
+where
+    S: storage::corekv::Store,
+{
     set_persisted_replicator_status_for_incarnation_with_marker_state(
         peerstore,
         peer_id,
@@ -101,15 +110,16 @@ pub async fn set_persisted_replicator_status_for_incarnation<S: storage::corekv:
     .await
 }
 
-pub async fn set_persisted_replicator_status_for_incarnation_with_marker_state<
-    S: storage::corekv::Store,
->(
+pub async fn set_persisted_replicator_status_for_incarnation_with_marker_state<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &str,
     expected_incarnation: u64,
     status: p2p::ReplicatorStatus,
     require_no_markers: bool,
-) -> P2PResult<bool> {
+) -> P2PResult<bool>
+where
+    S: storage::corekv::Store,
+{
     update_status(
         peerstore,
         peer_id,
@@ -120,9 +130,12 @@ pub async fn set_persisted_replicator_status_for_incarnation_with_marker_state<
     .await
 }
 
-pub async fn load_persisted_replicators<S: storage::corekv::Store>(
+pub async fn load_persisted_replicators<S>(
     peerstore: &storage::stores::Peerstore<S>,
-) -> P2PResult<Vec<p2p::ReplicatorInfo>> {
+) -> P2PResult<Vec<p2p::ReplicatorInfo>>
+where
+    S: storage::corekv::Store,
+{
     let entries = peerstore
         .list_replicators()
         .await

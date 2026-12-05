@@ -142,7 +142,7 @@ fn a_pool_failure_reports_the_caller_sentence_without_task_details() {
 /// task answering `reply` on the worker that ran it.
 fn call_async<M, Fut>(pool: &Pool, reply: Reply, make: M)
 where
-    M: FnOnce() -> Fut + Send + 'static,
+    M: workers::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future<Output = Result<String, String>> + 'static,
 {
     let pool = pool.clone();

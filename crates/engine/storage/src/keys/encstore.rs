@@ -25,7 +25,7 @@ impl EncstoreKey {
     }
 
     /// Create from raw CID bytes
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, cid::Error> {
+    pub fn from_bytes(bytes: &[u8]) -> crate::Result<Self> {
         let cid = Cid::try_from(bytes)?;
         Ok(Self { cid })
     }

@@ -39,7 +39,7 @@ impl Op for NewIndex {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.check_arguments()?;
         let fields = self
             .index
@@ -99,7 +99,7 @@ impl NewIndex {
                 .unwrap_or_default()
     }
 
-    fn vector_description(&self) -> Result<Option<VectorIndexDescription>, Failure> {
+    fn vector_description(&self) -> crate::Result<Option<VectorIndexDescription>> {
         let Some(vector) = self.index.vector.as_ref() else {
             return Ok(None);
         };
@@ -110,7 +110,7 @@ impl NewIndex {
 
     /// The full-text configuration this index requests, with its field taken
     /// from the request's fields when the config omits it.
-    fn fulltext_description(&self) -> Result<Option<schema::FullTextIndexDescription>, Failure> {
+    fn fulltext_description(&self) -> crate::Result<Option<schema::FullTextIndexDescription>> {
         let Some(config) = &self.index.fulltext else {
             return Ok(None);
         };
@@ -128,7 +128,7 @@ impl NewIndex {
     }
 
     /// Fails arguments every client refuses before sending a request.
-    fn check_arguments(&self) -> Result<(), Failure> {
+    fn check_arguments(&self) -> crate::Result<()> {
         self.common.client_identity(Self::name_of())?;
         let ordered_unique = self
             .index
@@ -165,7 +165,7 @@ impl NewIndex {
 
     /// [`NewIndex::check_arguments`], plus descending fields, which neither
     /// remote client can send.
-    fn check_remote_arguments(&self) -> Result<(), Failure> {
+    fn check_remote_arguments(&self) -> crate::Result<()> {
         self.check_arguments()?;
         let descending = self.index.fields.iter().any(|field| field.descending);
         unsupported_argument(&[("index.fields.descending", descending)])
@@ -180,7 +180,7 @@ impl NewIndex {
     }
 }
 
-fn unsupported_argument(arguments: &[(&str, bool)]) -> Result<(), Failure> {
+fn unsupported_argument(arguments: &[(&str, bool)]) -> crate::Result<()> {
     match arguments.iter().find(|(_, set)| *set) {
         Some((name, _)) => Err(Failure::unsupported(format!(
             "{} argument {name}",
@@ -265,7 +265,7 @@ fn wait_until_built(
     action: &NewIndex,
     collection: &str,
     name: &str,
-) -> Result<(), Failure> {
+) -> crate::Result<()> {
     let deadline = Instant::now() + BUILD_TIMEOUT;
     loop {
         let collection = collection.to_owned();
@@ -342,7 +342,7 @@ impl CliRun for NewIndex {
                 args.extend(["--vector", as_json.as_str()]);
             }
             state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     action.txn,
                     action.common.identity_seed,

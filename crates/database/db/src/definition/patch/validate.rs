@@ -64,11 +64,7 @@ where
     ] {
         let cid = cid::Cid::try_from(value.as_str())
             .map_err(|e| invalid(format!("invalid cid: {e}. {name}: {value}")))?;
-        if !blockstore
-            .has(&cid.to_bytes())
-            .await
-            .map_err(Error::Storage)?
-        {
+        if !blockstore.has(&cid.to_bytes()).await? {
             return Err(invalid(format!(
                 "unknown CID, collection ids cannot be manually defined. {name}: {value}"
             )));

@@ -11,7 +11,11 @@ use crate::txn::TransactionRegistry;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     pub(crate) async fn execute_mutation_explain_on(
         &self,
         mutation_str: &str,

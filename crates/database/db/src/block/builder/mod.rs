@@ -70,6 +70,8 @@ use storage::keys::headstore::HeadstorePriorityKey;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BuildError {
+    #[error(transparent)]
+    Core(#[from] defra_core::Error),
     #[error("{0}")]
     Message(String),
     #[error("external signature input required")]
@@ -94,6 +96,7 @@ impl From<query::error::QueryError> for BuildError {
 impl BuildError {
     pub fn into_query_error(self) -> query::error::QueryError {
         match self {
+            Self::Core(source) => query::error::QueryError::Core(source),
             Self::NeedsInput(request) => query::error::QueryError::NeedsInput(request),
             Self::Message(message) => query::error::QueryError::execution(message),
         }
@@ -104,6 +107,10 @@ impl BuildError {
     /// it, so the caller can fetch it and run the write again.
     pub fn into_query_error_in(self, context: &str) -> query::error::QueryError {
         match self {
+            Self::Core(source) => query::error::QueryError::CoreContext {
+                context: context.into(),
+                source,
+            },
             Self::NeedsInput(request) => query::error::QueryError::NeedsInput(request),
             Self::Message(message) => {
                 query::error::QueryError::execution(format!("{context}: {message}"))
@@ -187,7 +194,7 @@ pub(crate) fn encrypt_delta_prepared(
 pub fn compute_signature(
     block: &Block,
     signer: &SigningConfig,
-) -> Result<Option<(Cid, Bytes)>, String> {
+) -> crate::Result<Option<(Cid, Bytes)>> {
     // Only sign first field blocks (priority <= 1) and composite blocks.
     // Higher-priority field blocks are not signed: their integrity is
     // guaranteed by the signature on the parent composite block.
@@ -210,12 +217,12 @@ pub fn compute_signature(
     if !sig_type.is_go_verifiable()
         && !defra_core::block::go_verifiable_policy::non_go_verifiable_signing_allowed()
     {
-        return Err(format!(
+        return Err(crate::Error::Other(format!(
             "refusing to sign a block with {sig_type:?} ({}): Go peers cannot verify it and \
              will reject the block during replication. Set {}=1 to allow it on this node.",
             signer.key_type,
             defra_core::block::go_verifiable_policy::ALLOW_ENV,
-        ));
+        )));
     }
     if !sig_type.is_go_verifiable() {
         warn!(
@@ -227,7 +234,9 @@ pub fn compute_signature(
     }
 
     let sig_bytes = if let Some(remote) = signer.remote_signer.as_ref() {
-        remote.sign_sync(&block_bytes, signer.signing_authorization.as_ref())?
+        remote
+            .sign_sync(&block_bytes, signer.signing_authorization.as_ref())
+            .map_err(|error| error.to_string())?
     } else {
         match signer.key_type {
             defra_core::signing::SigningKeyType::Ed25519 => {
@@ -246,17 +255,22 @@ pub fn compute_signature(
                     .map_err(|e| format!("Failed to sign block: {}", e))?
             }
             defra_core::signing::SigningKeyType::BlsAugV1 => {
-                return Err("BLS signing requires a remote signer".to_string());
+                return Err(crate::Error::Other(
+                    "BLS signing requires a remote signer".to_string(),
+                ));
             }
             defra_core::signing::SigningKeyType::Secp256r1 => {
-                return Err(
+                return Err(crate::Error::Other(
                     "secp256r1 signing requires a remote signer: a Secure Enclave key cannot be \
                      exported"
                         .to_string(),
-                );
+                ));
             }
             other => {
-                return Err(format!("Unsupported key type for signing: {}", other));
+                return Err(crate::Error::Other(format!(
+                    "Unsupported key type for signing: {}",
+                    other
+                )));
             }
         }
     };
@@ -287,7 +301,8 @@ fn compute_signature_prepared(
     inputs: Option<&query::prepared::PreparedInputMemo>,
 ) -> Result<Option<(Cid, Bytes)>, BuildError> {
     if signer.remote_signer.is_none() || inputs.is_none() {
-        return compute_signature(block, signer).map_err(BuildError::Message);
+        return compute_signature(block, signer)
+            .map_err(|error| BuildError::Message(error.to_string()));
     }
     let is_field = block.delta.field().is_some();
     if is_field && block.delta.priority() > 1 {
@@ -304,7 +319,7 @@ fn compute_signature_prepared(
     };
     let request = query::prepared::PreparedInputRequest::new(
         query::prepared::PreparedInputKind::Signature,
-        input.encode().map_err(BuildError::Message)?,
+        input.encode()?,
     );
     let sig_type: defra_core::block::SignatureType = signer.key_type.into();
     if !sig_type.is_go_verifiable()
@@ -395,7 +410,7 @@ pub(crate) fn field_crdt_of<'crdts>(
 }
 
 /// Encode a NormalValue as CBOR bytes.
-pub fn encode_value_as_cbor(value: &NormalValue) -> Result<Vec<u8>, String> {
+pub fn encode_value_as_cbor(value: &NormalValue) -> crate::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(value.cbor_size_hint());
     ciborium::into_writer(value, &mut bytes)
         .map_err(|e| format!("Failed to encode value as CBOR: {}", e))?;
@@ -445,10 +460,13 @@ pub struct DocHeadsSnapshot {
 
 impl DocHeadsSnapshot {
     /// Load all heads for a document: one point read, validated by nothing.
-    pub async fn load(headstore: &NamespaceView, doc_short_id: u64) -> Result<Self, String> {
+    pub async fn load(headstore: &NamespaceView, doc_short_id: u64) -> crate::Result<Self> {
         let set = crate::block::heads::document::load(headstore, doc_short_id)
             .await
-            .map_err(|e| format!("Failed to read document heads: {}", e))?;
+            .map_err(|e| {
+                let e = crate::error::storage_detail(&e);
+                format!("Failed to read document heads: {}", e)
+            })?;
         let mut snapshot = Self {
             max_priority: 0,
             max_priority_by_field: RapidHashMap::new(),
@@ -516,7 +534,7 @@ mod prepared_signature_tests {
             &self,
             data: &[u8],
             _authorization: Option<&defra_core::signing::SigningAuthorization>,
-        ) -> Result<Vec<u8>, String> {
+        ) -> defra_core::Result<Vec<u8>> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(data.iter().rev().copied().collect())
         }

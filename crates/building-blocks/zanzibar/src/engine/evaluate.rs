@@ -19,7 +19,10 @@ use crate::types::Subject;
 /// trail-independent [`CheckCache`].
 type Eval = (bool, bool);
 
-impl<S: ZanzibarStore + ?Sized> PermissionEngine<S> {
+impl<S> PermissionEngine<S>
+where
+    S: ZanzibarStore + ?Sized,
+{
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_expr_cached<'a>(
         &'a self,

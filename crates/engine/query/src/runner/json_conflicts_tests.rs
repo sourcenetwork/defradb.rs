@@ -19,7 +19,14 @@ impl ReadValidator for DenyAll {
         true
     }
 
-    async fn may_read(&self, _: &ReadRequest<'_>) -> std::result::Result<bool, String> {
+    async fn may_read(&self, request: &ReadRequest<'_>) -> crate::Result<bool> {
+        self.may_read_message(request)
+            .await
+            .map_err(crate::error::QueryError::execution)
+    }
+}
+impl DenyAll {
+    async fn may_read_message(&self, _: &ReadRequest<'_>) -> std::result::Result<bool, String> {
         Ok(false)
     }
 }

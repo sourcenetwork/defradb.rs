@@ -44,5 +44,10 @@ pub(crate) async fn search_vector_index(
             short_ids: hits.into_iter().map(|hit| hit.id.0).collect(),
             index_reads,
         })
-        .map_err(|e| execution(format!("vector search: {e}")))
+        .map_err(|e| {
+            execution(format!(
+                "vector search: {}",
+                crate::index::error::detail(&e)
+            ))
+        })
 }
