@@ -21,7 +21,7 @@ fn chain(operation: &str, root: &str, count: usize) -> String {
 /// Run `check` on a thread with a 512 KiB stack and return what it says.
 fn on_small_stack<F>(check: F) -> String
 where
-    F: FnOnce() -> String + Send + 'static,
+    F: OnSmallStackCallback + Send + 'static,
 {
     std::thread::Builder::new()
         .stack_size(SMALL_STACK)
@@ -42,4 +42,11 @@ fn a_long_subscription_fragment_chain_is_refused_on_a_small_stack() {
         .to_string()
     });
     assert!(error.contains("nests fragments more than"), "{error}");
+}
+
+trait OnSmallStackCallback: FnOnce() -> String {}
+
+impl<CallbackImplementation> OnSmallStackCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> String + ?Sized
+{
 }

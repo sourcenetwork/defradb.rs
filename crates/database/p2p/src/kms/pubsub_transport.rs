@@ -80,7 +80,10 @@ const PENDING_CAP: usize = 32;
 /// arrive on the local `encryption/<self>/_response` sub-topic as
 /// `internalResponse` envelopes. Inbound requests on `encryption` are answered
 /// by publishing an envelope on the caller's `_response` sub-topic.
-pub struct PubsubKeyTransport<T: P2PTransport> {
+pub struct PubsubKeyTransport<T>
+where
+    T: P2PTransport,
+{
     transport: T,
     identity_resolver: Arc<dyn PeerIdentityResolver>,
     handler: AtomOption<Arc<dyn IncomingHandler>>,
@@ -107,7 +110,10 @@ pub struct PubsubKeyTransport<T: P2PTransport> {
     subscribed: regolith::sync::Notify,
 }
 
-impl<T: P2PTransport> PubsubKeyTransport<T> {
+impl<T> PubsubKeyTransport<T>
+where
+    T: P2PTransport,
+{
     /// Construct, subscribe to ENCRYPTION_TOPIC and the local `_response`
     /// sub-topic, and register both for raw routing. Requests that arrive
     /// before a handler is installed are replayed on `edge`.
@@ -115,43 +121,10 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
         transport: T,
         identity_resolver: Arc<dyn PeerIdentityResolver>,
         edge: Edge,
-    ) -> KmsResult<Arc<Self>> {
-        let local_peer_id = transport.local_peer_id().to_string();
-        // The transport's own peer id string: a pinc id is lowercase hex, and
-        // requesters address the reply topic with the same spelling.
-        let self_response_topic = format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response");
-
-        transport
-            .subscribe(DefraTopic::Encryption)
+    ) -> crate::Result<Arc<Self>> {
+        Self::new_port(transport, identity_resolver, edge)
             .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption topic: {e}")))?;
-        transport
-            .register_pubsub_rpc_topic(ENCRYPTION_TOPIC.to_string())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("register raw routing: {e}")))?;
-        transport
-            .subscribe_raw(self_response_topic.clone())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption _response: {e}")))?;
-        transport
-            .register_pubsub_rpc_topic(self_response_topic.clone())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("register _response routing: {e}")))?;
-
-        let transport = Arc::new(Self {
-            transport,
-            identity_resolver,
-            handler: AtomOption::none(),
-            correlator: Correlator::new(),
-            local_peer_id,
-            self_response_topic,
-            pending_requests: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
-            self_ref: regolith::sync::OnceCell::new(),
-            edge,
-            subscribed: regolith::sync::Notify::new(),
-        });
-        let _ = transport.self_ref.set(Arc::downgrade(&transport));
-        Ok(transport)
+            .map_err(crate::Error::Kms)
     }
 
     /// Called by the sync coordinator when a peer subscribes to `topic`: a
@@ -381,11 +354,57 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
             .map(drop)
             .map_err(|e| kms::Error::Internal(format!("publish KMS message: {e}")))
     }
+
+    pub(crate) async fn new_port(
+        transport: T,
+        identity_resolver: Arc<dyn PeerIdentityResolver>,
+        edge: Edge,
+    ) -> KmsResult<Arc<Self>> {
+        let local_peer_id = transport.local_peer_id().to_string();
+        // The transport's own peer id string: a pinc id is lowercase hex, and
+        // requesters address the reply topic with the same spelling.
+        let self_response_topic = format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response");
+
+        transport
+            .subscribe(DefraTopic::Encryption)
+            .await
+            .map_err(|e| kms::Error::Internal(format!("subscribe encryption topic: {e}")))?;
+        transport
+            .register_pubsub_rpc_topic(ENCRYPTION_TOPIC.to_string())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("register raw routing: {e}")))?;
+        transport
+            .subscribe_raw(self_response_topic.clone())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("subscribe encryption _response: {e}")))?;
+        transport
+            .register_pubsub_rpc_topic(self_response_topic.clone())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("register _response routing: {e}")))?;
+
+        let transport = Arc::new(Self {
+            transport,
+            identity_resolver,
+            handler: AtomOption::none(),
+            correlator: Correlator::new(),
+            local_peer_id,
+            self_response_topic,
+            pending_requests: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
+            self_ref: regolith::sync::OnceCell::new(),
+            edge,
+            subscribed: regolith::sync::Notify::new(),
+        });
+        let _ = transport.self_ref.set(Arc::downgrade(&transport));
+        Ok(transport)
+    }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<T: P2PTransport> KeyTransport for PubsubKeyTransport<T> {
+impl<T> KeyTransport for PubsubKeyTransport<T>
+where
+    T: P2PTransport,
+{
     fn name(&self) -> &'static str {
         "pubsub"
     }
@@ -1338,7 +1357,7 @@ mod tests {
 
     async fn assert_buffered_request_is_served<I>(install: I)
     where
-        I: FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>),
+        I: AssertBufferedRequestIsServedCallback,
     {
         struct FixedIdentityResolver(identity::Did);
         #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -1414,5 +1433,16 @@ mod tests {
             seen.load().map(|seen| seen.peer_id.clone()),
             Some(caller.to_string())
         );
+    }
+
+    trait AssertBufferedRequestIsServedCallback:
+        FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>)
+    {
+    }
+
+    impl<CallbackImplementation> AssertBufferedRequestIsServedCallback for CallbackImplementation where
+        CallbackImplementation:
+            FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>) + ?Sized
+    {
     }
 }

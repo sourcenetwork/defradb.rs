@@ -52,12 +52,18 @@ fn drain(queue: &SegQueue<Vec<u8>>) -> Vec<Vec<u8>> {
 }
 
 /// Wraps a store and counts what a query actually pulls out of it.
-pub(crate) struct CountingStore<S: Store> {
+pub(crate) struct CountingStore<S>
+where
+    S: Store,
+{
     inner: S,
     counts: Arc<Counts>,
 }
 
-impl<S: Store> CountingStore<S> {
+impl<S> CountingStore<S>
+where
+    S: Store,
+{
     pub(crate) fn new(inner: S) -> Self {
         Self {
             inner,
@@ -97,11 +103,14 @@ impl<S: Store> CountingStore<S> {
     }
 }
 
-impl<S: Store> Sealed for CountingStore<S> {}
+impl<S> Sealed for CountingStore<S> where S: Store {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store> Store for CountingStore<S> {
+impl<S> Store for CountingStore<S>
+where
+    S: Store,
+{
     fn crdts(&self) -> &storage::Crdts {
         self.inner.crdts()
     }

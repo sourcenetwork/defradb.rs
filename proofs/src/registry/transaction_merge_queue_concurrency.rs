@@ -50,12 +50,14 @@ pub(super) const PROPERTIES: &[Property] = &[
         // and swaps the commit's state word; the owner swaps it once it is
         // finished, and whichever swap loses lowers the count. Every new
         // transaction and read waits in DB::new_txn while the count is above
-        // zero, so it sees the commit.
+        // zero, so it sees the commit. Post-commit work marks its own commit
+        // durable and waits only until every owed fence is durable, so two
+        // abandoned commits' post-commit work never waits on each other.
         family: "Transaction & merge-queue concurrency",
-        name: "INV_ReaderSeesCancelledCommit / INV_NeverNegative / INV_UncancelledUntouched / INV_SettledExact / INV_BegunEndRuns / INV_AbandonedEndDiscarded / LIVE_NoFenceLeak / LIVE_ReaderProceeds: a cancelled commit that began is fenced until it lands; one that had not begun is abandoned",
+        name: "INV_ReaderSeesCancelledCommit / INV_NeverNegative / INV_UncancelledUntouched / INV_SettledExact / INV_BegunEndRuns / INV_AbandonedEndDiscarded / LIVE_NoFenceLeak / LIVE_ReaderProceeds / INV_WaitsForEveryOtherFence / INV_NeverStuck / INV_CountExact: a cancelled commit that began is fenced until it lands; one that had not begun is abandoned; post-commit work never deadlocks on another's fence",
         axis: Tla,
-        anchor: "crates/database/db/src/txn/fence.rs CommitFences, Fence::abandon, Fence::finish; crates/database/db/src/txn/owner/mod.rs Owners::run, Owners::finish, FenceOnDrop; crates/database/db/src/txn/owner/actor.rs own; crates/database/db/src/database/mod.rs DB::new_txn",
-        model_ref: "MC_CommitFence_{Green,Red_RaiseAfterSwap,Red_OwnerNoSwap,Red_ReaderNoWait,Red_ForgetFailed,Red_UndoNoWake,Red_SkipBegun,Red_RunAbandoned}.cfg",
+        anchor: "crates/database/db/src/txn/fence.rs CommitFences, CommitToken::landed, Fence::abandon, Fence::leave, Fence::finish; crates/database/db/src/txn/owner/mod.rs Owners::run, Owners::finish, FenceOnDrop; crates/database/db/src/txn/owner/actor.rs own; crates/database/db/src/database/mod.rs DB::new_txn, DB::new_txn_after_commit",
+        model_ref: "MC_CommitFence_{Green,Red_RaiseAfterSwap,Red_OwnerNoSwap,Red_ReaderNoWait,Red_ForgetFailed,Red_UndoNoWake,Red_SkipBegun,Red_RunAbandoned}.cfg, MC_PostCommitFence_{Green,Red_NoWait,Red_OwnOnly,Red_NoDurableWake}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -116,9 +118,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Transaction & merge-queue concurrency",
-        name: "exactly_one_wins / one_lowering_per_raise / caller_win_means_owner_lowers / uncancelled_owner_wins: the two swaps settle each fence once",
+        name: "exactly_one_wins / one_lowering_per_raise / caller_win_means_owner_lowers / uncancelled_owner_wins / durable_entered_once / mark_alone_enters_nothing / second_mark_enters_nothing: the two swaps settle each fence once, and it enters the durable half once",
         axis: Lean,
-        anchor: "crates/database/db/src/txn/fence.rs Fence::abandon, Fence::finish",
+        anchor: "crates/database/db/src/txn/fence.rs Fence::leave, Fence::finish, CommitToken::landed",
         model_ref: "CommitFence.Swap (lake build)",
         tiers: &[Boundary],
         bound_by: "",

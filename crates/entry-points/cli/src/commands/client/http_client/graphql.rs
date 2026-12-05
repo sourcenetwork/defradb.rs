@@ -2,7 +2,7 @@
 
 use serde_json::Value as JsonValue;
 
-use query::{parse_request, ParsedOperation};
+use query::selected_operation_is_mutation;
 
 use super::types::GraphQLRequest;
 use super::{HttpClient, MAX_RETRIES};
@@ -14,12 +14,13 @@ impl HttpClient {
         &self,
         query: &str,
         variables: Option<JsonValue>,
+        operation_name: Option<String>,
         txn_id: Option<String>,
     ) -> Result<super::GraphQLResponse> {
         let request = GraphQLRequest {
             query: query.to_string(),
             variables,
-            operation_name: None,
+            operation_name,
             txn_id: None,
         };
 
@@ -27,7 +28,7 @@ impl HttpClient {
         let body = serde_json::to_string(&request)?;
         // A statement in a transaction commits nothing; outside one, only a
         // mutation can. Go reads the transaction from this header alone.
-        let commits = txn_id.is_none() && is_write(query);
+        let commits = txn_id.is_none() && is_write(query, request.operation_name.as_deref());
         let response = match txn_id {
             Some(id) => self.post_json_text(&url, &body, &id).await?,
             None => {
@@ -77,13 +78,8 @@ impl HttpClient {
     }
 }
 
-/// Whether a GraphQL request can change data. A malformed mutation is still
-/// treated as a write: if it reached a server, a lost answer may follow a
-/// committed effect.
-fn is_write(query: &str) -> bool {
-    match parse_request(query) {
-        Ok(ParsedOperation::Mutation { .. }) => true,
-        Ok(_) => false,
-        Err(_) => query.trim_start().starts_with("mutation"),
-    }
+fn is_write(query: &str, operation_name: Option<&str>) -> bool {
+    // An unclassifiable named request must not be retried as a read after a lost answer.
+    selected_operation_is_mutation(query, operation_name)
+        .unwrap_or_else(|| operation_name.is_some() || query.trim_start().starts_with("mutation"))
 }

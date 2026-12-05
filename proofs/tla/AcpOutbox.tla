@@ -140,8 +140,8 @@
 \*                                          DocumentACP::redrive_registrations
 \*                                          (several at once: RegistrationBatch.tla);
 \*   the redrive at start                   ExternalDocumentAcp::redrive_owed,
-\*                                          started by gate_external_acp in
-\*                                          crates/entry-points/defra-node/src/node_acp.rs;
+\*                                          started by redrive in
+\*                                          crates/entry-points/defra-node/src/owed_drainer.rs;
 \*   staging a change in its transaction    crates/engine/acp/src/outbox/staging.rs
 \*                                          TransactionOutbox::stage, over
 \*                                          crates/engine/acp/src/outbox/ops.rs stage,
@@ -184,8 +184,9 @@
 \*                                          embedded_vera_switch.rs;
 \*   the drainer task, woken by commits     crates/engine/acp/src/external/
 \*   and backing off while the provider     drainer.rs drain_owed_changes,
-\*   is away                                started by the node's
-\*                                          gate_external_acp and `defradb
+\*   is away                                started by the node's redrive in
+\*                                          crates/entry-points/defra-node/src/
+\*                                          owed_drainer.rs and `defradb
 \*                                          start`'s owed_drainer;
 \*   the journaled request and its marks    crates/engine/acp/src/external/drain.rs
 \*                                          send_request, recover_marked, batch,

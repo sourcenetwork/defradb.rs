@@ -18,7 +18,10 @@ pub(super) enum ChangeSubject<'a> {
     Source,
 }
 
-impl<S: ZanzibarStore + ?Sized + 'static> NodeACP<S> {
+impl<S> NodeACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     /// The one authority gate for every node relationship change: direct
     /// admin and permission grants and source edges, added or deleted.
     /// Admins pass as before; anyone else passes only under the

@@ -18,10 +18,12 @@ pub(super) struct ServerSetup {
     /// Closed last: it stops the worker pool, then closes the store.
     pub database: Arc<db::DB<storage::DynStore>>,
     pub p2p_tasks: Option<P2PTasks>,
-    pub downsample_task: Option<workers::Background>,
-    pub vector_rebuild_task: Option<workers::Background>,
-    pub deferred_index_task: Option<workers::Background>,
-    pub txn_cleanup_task: Option<workers::Background>,
+    pub downsample_task: Option<db::Background>,
+    pub vector_rebuild_task: Option<db::Background>,
+    pub deferred_index_task: Option<db::Background>,
+    #[cfg(feature = "vera")]
+    pub refused_create_cleanup: Option<db::Background>,
+    pub txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub owed_drainer: Option<workers::Background>,
     pub http_server: defra_http::Server,
@@ -43,10 +45,12 @@ pub struct Node {
     /// The database, whose close stops the worker pool and then the store.
     pub(super) database: Arc<db::DB<storage::DynStore>>,
     pub(super) p2p_tasks: Option<P2PTasks>,
-    pub(super) downsample_task: Option<workers::Background>,
-    pub(super) vector_rebuild_task: Option<workers::Background>,
-    pub(super) deferred_index_task: Option<workers::Background>,
-    pub(super) txn_cleanup_task: Option<workers::Background>,
+    pub(super) downsample_task: Option<db::Background>,
+    pub(super) vector_rebuild_task: Option<db::Background>,
+    pub(super) deferred_index_task: Option<db::Background>,
+    #[cfg(feature = "vera")]
+    pub(super) refused_create_cleanup: Option<db::Background>,
+    pub(super) txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub(super) owed_drainer: Option<workers::Background>,
     pub(super) http_server: Option<defra_http::Server>,
@@ -356,6 +360,8 @@ impl Node {
             downsample_task: servers.downsample_task,
             vector_rebuild_task: servers.vector_rebuild_task,
             deferred_index_task: servers.deferred_index_task,
+            #[cfg(feature = "vera")]
+            refused_create_cleanup: servers.refused_create_cleanup,
             txn_cleanup_task: servers.txn_cleanup_task,
             owed_drainer: servers.owed_drainer,
             http_server: Some(servers.http_server),

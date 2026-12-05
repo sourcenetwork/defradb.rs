@@ -47,11 +47,17 @@ pub enum BroadcastResult {
 
 /// Broadcaster for sending block updates to the P2P network.
 #[derive(Clone)]
-pub struct Broadcaster<T: P2PTransport> {
+pub struct Broadcaster<T>
+where
+    T: P2PTransport,
+{
     transport: T,
 }
 
-impl<T: P2PTransport> Broadcaster<T> {
+impl<T> Broadcaster<T>
+where
+    T: P2PTransport,
+{
     /// Create a new broadcaster.
     pub fn new(transport: T) -> Self {
         Self { transport }

@@ -282,7 +282,10 @@ impl IndexManager {
         }
     }
 
-    fn deduplicate_array_values<T: PartialEq>(values: impl IntoIterator<Item = T>) -> Vec<T> {
+    fn deduplicate_array_values<T>(values: impl IntoIterator<Item = T>) -> Vec<T>
+    where
+        T: PartialEq,
+    {
         let mut unique = Vec::new();
         for value in values {
             if !unique.contains(&value) {

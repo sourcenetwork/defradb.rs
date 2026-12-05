@@ -62,7 +62,7 @@ pub(super) async fn read(
     let Some(bytes) = systemstore
         .get(&progress_key(collection_id))
         .await
-        .map_err(Error::Storage)?
+        .map_err(Error::from)?
     else {
         return Ok(Stage::start());
     };
@@ -95,7 +95,7 @@ pub(super) async fn write(
     systemstore
         .set(&progress_key(collection_id), &bytes)
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// Drops the progress of `collection_id`'s reindex, with its owed record.
@@ -103,5 +103,5 @@ pub(super) async fn clear(systemstore: &NamespaceView, collection_id: &str) -> R
     systemstore
         .delete(&progress_key(collection_id))
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }

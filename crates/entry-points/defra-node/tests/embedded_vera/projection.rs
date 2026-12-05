@@ -56,11 +56,7 @@ struct RelatedReader {
 }
 
 impl RelatedReader {
-    async fn grant(
-        &self,
-        context: &db::DocumentMutationContext<'_>,
-        doc: &str,
-    ) -> storage::corekv::Result<()> {
+    async fn grant(&self, context: &db::DocumentMutationContext<'_>, doc: &str) -> db::Result<()> {
         context
             .change_projected_relationship(
                 "Users",
@@ -80,10 +76,7 @@ impl db::DocumentMutationProjector for RelatedReader {
         &self.rules
     }
 
-    async fn reconcile(
-        &self,
-        context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         let docs: Vec<String> = Vec::clone(&self.reconcile.load());
         for doc in docs {
             self.grant(context, &doc).await?;
@@ -91,10 +84,7 @@ impl db::DocumentMutationProjector for RelatedReader {
         Ok(())
     }
 
-    async fn source_changed(
-        &self,
-        context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn source_changed(&self, context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         let asked: Option<(String, String)> = Option::clone(&self.source_owner.load());
         if let Some((policy, doc)) = asked {
             let owner = context.projected_owner(&policy, "users", &doc).await?;
@@ -108,7 +98,7 @@ impl db::DocumentMutationProjector for RelatedReader {
         _context: &db::DocumentMutationContext<'_>,
         _collection: &str,
         _doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 
@@ -117,7 +107,7 @@ impl db::DocumentMutationProjector for RelatedReader {
         context: &db::DocumentMutationContext<'_>,
         _collection: &str,
         _doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         let observe: Option<(String, String)> = Option::clone(&self.observe.load());
         if let Some((policy, doc)) = observe {
             let present = context

@@ -9,25 +9,25 @@ use std::pin::Pin;
 #[cfg(not(target_arch = "wasm32"))]
 mod inner {
     pub trait MaybeSend: Send {}
-    impl<T: Send + ?Sized> MaybeSend for T {}
+    impl<T> MaybeSend for T where T: Send + ?Sized {}
 
     pub trait MaybeSync: Sync {}
-    impl<T: Sync + ?Sized> MaybeSync for T {}
+    impl<T> MaybeSync for T where T: Sync + ?Sized {}
 
     pub trait MaybeSendSync: Send + Sync {}
-    impl<T: Send + Sync + ?Sized> MaybeSendSync for T {}
+    impl<T> MaybeSendSync for T where T: Send + Sync + ?Sized {}
 }
 
 #[cfg(target_arch = "wasm32")]
 mod inner {
     pub trait MaybeSend {}
-    impl<T: ?Sized> MaybeSend for T {}
+    impl<T> MaybeSend for T where T: ?Sized {}
 
     pub trait MaybeSync {}
-    impl<T: ?Sized> MaybeSync for T {}
+    impl<T> MaybeSync for T where T: ?Sized {}
 
     pub trait MaybeSendSync {}
-    impl<T: ?Sized> MaybeSendSync for T {}
+    impl<T> MaybeSendSync for T where T: ?Sized {}
 }
 
 pub use inner::{MaybeSend, MaybeSendSync, MaybeSync};

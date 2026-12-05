@@ -19,7 +19,7 @@ pub async fn in_txn<S, T, W>(
 where
     S: Store + 'static,
     T: Send + 'static,
-    W: FnOnce(Arc<dyn TransactionContext>) -> MaybeBoxFuture<'static, T> + Send + 'static,
+    W: InTxnCallback<T> + Send + 'static,
 {
     registry
         .run(
@@ -34,4 +34,19 @@ where
         )
         .await
         .expect("the transaction's owner runs the work")
+}
+
+pub trait InTxnCallback<T>:
+    FnOnce(Arc<dyn TransactionContext>) -> MaybeBoxFuture<'static, T>
+where
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, T> InTxnCallback<T> for CallbackImplementation
+where
+    T: Send + 'static,
+    CallbackImplementation:
+        FnOnce(Arc<dyn TransactionContext>) -> MaybeBoxFuture<'static, T> + ?Sized,
+{
 }

@@ -28,7 +28,7 @@ where
 }
 
 /// Checks every matcher object in `value` and reports whether there is one.
-pub fn validate(value: &Value) -> Result<bool, ScenarioError> {
+pub fn validate(value: &Value) -> crate::Result<bool> {
     match value {
         Value::Object(map) => match map.get("$match") {
             Some(kind) => validate_matcher(kind, map).map(|()| true),

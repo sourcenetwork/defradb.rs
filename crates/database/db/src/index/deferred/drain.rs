@@ -53,14 +53,9 @@ pub(crate) async fn plan<S>(
 where
     S: Store + 'static,
 {
-    let snapshot = db
-        .new_txn(true)
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let snapshot = db.new_txn(true).await?;
     let read = async {
-        let datastore = snapshot
-            .datastore()
-            .map_err(|e| Error::Other(e.to_string()))?;
+        let datastore = snapshot.datastore()?;
         let log = index_pending_log(short_id, index_id);
         Ok::<_, Error>(first_page(&datastore, &log, size.entries()).await?)
     };
@@ -101,9 +96,7 @@ pub(crate) async fn apply(
     let log = index_pending_log(short_id, index_id);
     // Read inside the transaction, so a drop of the index commits first or
     // makes this run again and find it gone.
-    let collection = load_collection_from_systemstore(&systemstore, name)
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let collection = load_collection_from_systemstore(&systemstore, name).await?;
     let desc = collection.as_ref().and_then(|collection| {
         collection
             .write_indexes()
@@ -114,8 +107,7 @@ pub(crate) async fn apply(
     let (Some(collection), Some(desc)) = (collection, desc) else {
         datastore
             .truncate_log(&log, plan.first..=plan.through)
-            .await
-            .map_err(Error::Storage)?;
+            .await?;
         return Ok(Worked {
             moved: plan.docs.clone(),
             progressed: true,
@@ -156,8 +148,7 @@ pub(crate) async fn apply(
             // forward validates nothing.
             let record = datastore
                 .get(&index_position_key(short_id, index_id, doc))
-                .await
-                .map_err(Error::Storage)?;
+                .await?;
             let frame = super::Frame::new(&prefix, doc);
             Ok::<_, Error>((IndexManager::recorded(&frame, record.as_deref())?, new))
         };
@@ -171,8 +162,8 @@ pub(crate) async fn apply(
                 drained.moved.push(doc);
             }
             // A store failure is no fault of the document's.
-            Err(Error::Storage(error)) => {
-                return Err(named(&systemstore, doc, Error::Storage(error)).await)
+            Err(source @ Error::Storage(_)) => {
+                return Err(named(&systemstore, doc, source).await);
             }
             Err(source) => {
                 drained
@@ -188,15 +179,11 @@ pub(crate) async fn apply(
     }
     let shrinks = !drained.moved.is_empty() || carry.len() < plan.entries();
     for doc in carry {
-        datastore
-            .append(&log, &doc.to_be_bytes(), None)
-            .await
-            .map_err(Error::Storage)?;
+        datastore.append(&log, &doc.to_be_bytes(), None).await?;
     }
     datastore
         .truncate_log(&log, plan.first..=plan.through)
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
     drained.progressed = shrinks;
     Ok(drained)
 }
@@ -218,22 +205,22 @@ async fn move_entries(
         .iter()
         .filter(|key| key.starts_with(prefix) && !new.contains(key))
     {
-        datastore.delete(key).await.map_err(Error::Storage)?;
+        datastore.delete(key).await?;
     }
     for key in new.iter().filter(|key| !old.contains(key)) {
-        datastore.set(key, &[]).await.map_err(Error::Storage)?;
+        datastore.set(key, &[]).await?;
     }
     let index_id = index.description().id;
     let record = index_position_key(short_id, index_id, doc);
     if new.is_empty() {
-        datastore.delete(&record).await.map_err(Error::Storage)
+        datastore.delete(&record).await?;
     } else {
         let frame = super::Frame::new(prefix, doc);
         datastore
             .set(&record, &super::encode_record(&frame, new)?)
-            .await
-            .map_err(Error::Storage)
+            .await?;
     }
+    Ok(())
 }
 
 /// `source`, naming the document it failed on.
@@ -261,8 +248,6 @@ pub(super) mod tests {
     use rapidhash::{HashSetExt, RapidHashSet};
     use schema::{IndexKind, IndexedFieldDescription, OrderedIndexDescription};
     use storage::RegolithStore;
-
-    use storage::corekv::{RetryAttemptError, RetryAttemptValue};
 
     use super::*;
     use crate::index::deferred::kind::drain_index;
@@ -339,13 +324,11 @@ pub(super) mod tests {
                         &lens_store,
                     )
                     .await
-                    .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-                    Ok(Box::new(()) as RetryAttemptValue)
+                    .map_err(datastore::Error::Abort)
                 })
             },
         )
         .await
-        .map(|_: ()| ())
         .unwrap();
     }
 

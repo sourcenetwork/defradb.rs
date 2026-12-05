@@ -155,7 +155,9 @@ fn test_multiple_active_versions_of_collection_fail() {
         &[old_version, active_version],
     )
     .unwrap_err();
-    assert!(error.contains("multiple versions of same collection cannot be active"));
+    assert!(error
+        .to_string()
+        .contains("multiple versions of same collection cannot be active"));
 }
 
 // ============================================================================
@@ -264,7 +266,9 @@ fn new_relation_must_target_a_known_collection() {
         schema::definition_validation::validate_new_collections_with_existing(&[posts], &[])
             .unwrap_err();
 
-    assert!(error.contains("no type found for given name. Field: author, Kind: [missing]"));
+    assert!(error
+        .to_string()
+        .contains("no type found for given name. Field: author, Kind: [missing]"));
 }
 
 #[test]
@@ -284,7 +288,9 @@ fn secondary_relation_requires_a_primary_counterpart() {
     )
     .unwrap_err();
 
-    assert!(error.contains("relation missing field. Object: users, RelationName: user_posts"));
+    assert!(error
+        .to_string()
+        .contains("relation missing field. Object: users, RelationName: user_posts"));
 }
 
 #[test]
@@ -312,7 +318,9 @@ fn paired_relation_cannot_have_two_primary_fields() {
         schema::definition_validation::validate_new_collections_with_existing(&[users, posts], &[])
             .unwrap_err();
 
-    assert!(error.contains("relation can only have a single field set as primary"));
+    assert!(error
+        .to_string()
+        .contains("relation can only have a single field set as primary"));
 }
 
 #[test]
@@ -331,9 +339,9 @@ fn self_relation_must_use_self_kind() {
         schema::definition_validation::validate_new_collections_with_existing(&[users], &[])
             .unwrap_err();
 
-    assert!(
-        error.contains("must specify 'Self' kind for self referencing relations. Field: manager")
-    );
+    assert!(error
+        .to_string()
+        .contains("must specify 'Self' kind for self referencing relations. Field: manager"));
 }
 
 #[test]
@@ -358,5 +366,7 @@ fn materialized_view_cannot_have_policy() {
     )
     .unwrap_err();
 
-    assert!(error.contains("materialized views do not support ACP"));
+    assert!(error
+        .to_string()
+        .contains("materialized views do not support ACP"));
 }

@@ -240,7 +240,7 @@ pub enum Observed {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait RecoveryVerifier: defra_core::thread_bounds::MaybeSendSync {
     /// The certified term the pass is rebuilding.
-    async fn term(&self) -> std::result::Result<u64, String>;
+    async fn term(&self) -> Result<u64>;
 
     /// The object's owner under `term`, when it is registered.
     async fn object_owner(
@@ -249,7 +249,7 @@ pub trait RecoveryVerifier: defra_core::thread_bounds::MaybeSendSync {
         policy_id: &str,
         resource_name: &str,
         object_id: &str,
-    ) -> std::result::Result<Option<String>, String>;
+    ) -> Result<Option<String>>;
 
     /// Whether `subject` holds `relation` on the object under `term`, read
     /// as the object's `owner`.
@@ -263,7 +263,7 @@ pub trait RecoveryVerifier: defra_core::thread_bounds::MaybeSendSync {
         object_id: &str,
         relation: &str,
         subject: &OwedSubject,
-    ) -> std::result::Result<Observed, String>;
+    ) -> Result<Observed>;
 }
 
 /// One step of a pass.

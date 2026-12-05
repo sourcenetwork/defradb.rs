@@ -97,7 +97,7 @@ impl Collection {
             return datastore
                 .set(&self.doc_key(doc_short_id), &doc.to_cbor()?)
                 .await
-                .map_err(Error::Storage);
+                .map_err(Error::from);
         };
         let heads = if creating {
             None
@@ -108,7 +108,7 @@ impl Collection {
                     doc_short_id,
                 )
                 .await
-                .map_err(Error::InvalidDocument)?,
+                .map_err(|error| Error::InvalidDocument(error.to_string()))?,
             )
         };
         let previous = if !creating
@@ -120,7 +120,7 @@ impl Collection {
             datastore
                 .get_parts(&self.doc_key(doc_short_id), &[])
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .as_deref()
                 .and_then(StoredDocument::decode)
         } else {
@@ -175,11 +175,11 @@ impl Collection {
             crate::database::stored_crdts::custom(stored.fields.values().map(|field| field.kind));
         crate::database::stored_crdts::record(datastore, crdts)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         datastore
             .set(&self.doc_key(doc_short_id), &bytes)
             .await
-            .map_err(Error::Storage)
+            .map_err(Error::from)
     }
 
     /// Materialize CRDT-resolved values through operands when the schema is
@@ -203,11 +203,7 @@ impl Collection {
         // document never restates them and this read decides nothing: it only
         // checks part identities.
         let key = self.doc_key(doc_short_id);
-        let Some(bytes) = datastore
-            .get_parts(&key, &[])
-            .await
-            .map_err(Error::Storage)?
-        else {
+        let Some(bytes) = datastore.get_parts(&key, &[]).await.map_err(Error::from)? else {
             return Ok(false);
         };
         let Some(stored) = StoredParts::decode(&bytes) else {
@@ -253,11 +249,8 @@ impl Collection {
             );
             crate::database::stored_crdts::record(datastore, crdts)
                 .await
-                .map_err(Error::Storage)?;
-            datastore
-                .merge(&key, &operand)
-                .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
+            datastore.merge(&key, &operand).await.map_err(Error::from)?;
         }
         Ok(true)
     }
@@ -273,7 +266,7 @@ impl Collection {
         datastore
             .get_parts(&self.doc_key(doc_short_id), &[])
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .map(|bytes| {
                 crdt::stored::document_from_storage(&bytes, self.schema_arc(), &self.crdts)
                     .map_err(Error::from)
@@ -292,7 +285,7 @@ impl Collection {
         Ok(datastore
             .get_parts(&self.doc_key(doc_short_id), &[])
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .as_deref()
             .and_then(StoredParts::decode)
             .and_then(|stored| stored.fields.into_values().find(|part| part.name == field))
@@ -312,10 +305,7 @@ impl Collection {
     ) -> Result<()> {
         let key = self.doc_key(doc_short_id);
         let ids = self.part_ids(datastore).await?;
-        let bytes = datastore
-            .get_parts(&key, &[])
-            .await
-            .map_err(Error::Storage)?;
+        let bytes = datastore.get_parts(&key, &[]).await.map_err(Error::from)?;
         let stored = bytes.as_deref().and_then(StoredParts::decode);
         let priorities: Priorities = modified
             .iter()
@@ -412,11 +402,8 @@ impl Collection {
         }
         crate::database::stored_crdts::record(datastore, crdts)
             .await
-            .map_err(Error::Storage)?;
-        datastore
-            .merge(&key, &operand)
-            .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
+        datastore.merge(&key, &operand).await.map_err(Error::from)?;
         Ok(())
     }
 }

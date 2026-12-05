@@ -79,11 +79,17 @@ impl Planner {
             });
             let already_joined =
                 synthetic_order_relations.contains(relation_name) || selected_join_owns_id;
+            let filtered_join_owns_id = select.filter.as_ref().is_some_and(|filter| {
+                filter
+                    .referenced_fields()
+                    .iter()
+                    .any(|field| field == relation_name)
+            });
 
-            if already_joined {
+            if already_joined || filtered_join_owns_id {
                 // An unfiltered selection or order join owns this relation and
-                // fills its ID. A filtered selection does not: its child may be
-                // hidden, but the parent ID still has to be evaluated.
+                // fills its ID. A relation-object filter owns it too: the
+                // filter sub-join fills the ID while evaluating that object.
                 continue;
             }
 
@@ -139,7 +145,8 @@ impl Planner {
             if let Some(ref fetcher) = self.fetcher {
                 child_scan = child_scan.with_fetcher(fetcher.clone());
             }
-            let child_plan: Box<dyn PlanNode> = Box::new(child_scan);
+            let child_plan =
+                self.maybe_wrap_with_acp_filter(Box::new(child_scan), &target_collection);
 
             // Get child relation field index
             let child_relation_index = target_relation_field

@@ -439,7 +439,7 @@ fn spawn_in_order(callbacks: Vec<AsyncTxnCallback>) {
 /// ```
 pub fn make_callback<F>(f: F) -> TxnCallback
 where
-    F: FnOnce() + MaybeSend + 'static,
+    F: CallOnce<()>,
 {
     Box::new(f)
 }
@@ -455,14 +455,11 @@ where
 /// ```
 pub fn make_async_callback<F, Fut>(f: F) -> AsyncTxnCallback
 where
-    F: FnOnce() -> Fut + MaybeSend + 'static,
+    F: CallOnce<Fut>,
     Fut: Future<Output = ()> + MaybeSend + 'static,
 {
     Box::new(move || Box::pin(f()))
 }
-
-#[cfg(test)]
-mod tests;
 
 /// An event panic must release its caller too; the dispatcher reports it.
 struct PublicationDone(Arc<Event>);
@@ -472,3 +469,6 @@ impl Drop for PublicationDone {
         self.0.set();
     }
 }
+
+#[cfg(test)]
+mod tests;

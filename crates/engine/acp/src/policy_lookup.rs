@@ -12,7 +12,7 @@ use crate::DelegationAudience;
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait PolicyLookup: MaybeSendSync {
-    async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>, String>;
+    async fn get_policy(&self, policy_id: &str) -> crate::Result<Option<Policy>>;
 }
 
 /// The policies of a local Zanzibar store.
@@ -21,11 +21,11 @@ pub struct StorePolicies(pub Arc<dyn ZanzibarStore>);
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl PolicyLookup for StorePolicies {
-    async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>, String> {
+    async fn get_policy(&self, policy_id: &str) -> crate::Result<Option<Policy>> {
         self.0
             .get_policy(policy_id)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(crate::Error::Scope)
     }
 }
 
@@ -44,26 +44,26 @@ pub trait RemotePolicies: MaybeSendSync {
         creator: &str,
         policy: &str,
         nonce: Option<crate::PolicyNonce>,
-    ) -> Result<String, String>;
+    ) -> crate::Result<String>;
 
     /// The remote ACP's policy `policy_id`; `Ok(None)` when it has none.
-    async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>, String>;
+    async fn get_policy(&self, policy_id: &str) -> crate::Result<Option<Policy>>;
 
     /// Where the node's light client of the remote ACP stands.
-    fn light_client_status(&self) -> Result<LightClientStatus, String>;
+    fn light_client_status(&self) -> crate::Result<LightClientStatus>;
 
     async fn certified_assignments(
         &self,
         _query: &AssignmentQuery,
-    ) -> Result<CertifiedAssignments, AssignmentReadError> {
-        Err(AssignmentReadError::Unsupported)
+    ) -> crate::Result<CertifiedAssignments> {
+        Err(AssignmentReadError::Unsupported.into())
     }
 
     async fn verify_transport_sentinel(
         &self,
         _query: &TransportSentinelQuery,
-    ) -> Result<bool, AssignmentReadError> {
-        Err(AssignmentReadError::Unsupported)
+    ) -> crate::Result<bool> {
+        Err(AssignmentReadError::Unsupported.into())
     }
 }
 

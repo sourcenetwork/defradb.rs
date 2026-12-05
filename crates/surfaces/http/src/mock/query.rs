@@ -68,16 +68,16 @@ impl QueryExecutor for FailingMockExecutor {
         _context: &defra_core::RequestContext,
         _sdl: &str,
         _if_exists: schema::IfExists,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        Err(self.txn_error())
+    ) -> query::Result<Vec<schema::CollectionVersion>> {
+        Err(self.txn_error().into())
     }
 
     async fn set_migration_as(
         &self,
         _context: &defra_core::RequestContext,
         _config: &str,
-    ) -> std::result::Result<String, TransactionError> {
-        Err(self.txn_error())
+    ) -> query::Result<String> {
+        Err(self.txn_error().into())
     }
 
     async fn execute(&self, _request: QueryRequest) -> QueryResponse {
@@ -92,31 +92,16 @@ impl QueryExecutor for FailingMockExecutor {
         self.execute(request).await
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
-        Err(TransactionError::not_supported(
-            "mock executor does not support transactions",
-        ))
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        Err(TransactionError::not_supported("mock executor does not support transactions").into())
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::not_supported(
-            "mock executor does not support transactions",
-        ))
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Err(TransactionError::not_supported("mock executor does not support transactions").into())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::not_supported(
-            "mock executor does not support transactions",
-        ))
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Err(TransactionError::not_supported("mock executor does not support transactions").into())
     }
 
     async fn schema(&self) -> Result<String> {
@@ -177,7 +162,7 @@ impl QueryExecutor for MockQueryExecutor {
         _context: &defra_core::RequestContext,
         name: &str,
         filter: Option<&Filter>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> query::Result<()> {
         crate::mock::update_vec(&self.truncated, |calls| {
             calls.push((name.to_owned(), filter.cloned()))
         });
@@ -189,7 +174,7 @@ impl QueryExecutor for MockQueryExecutor {
         _context: &defra_core::RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> query::Result<bool> {
         let entry = (relation.to_owned(), target_actor.to_owned());
         Ok(crate::mock::update_vec(&self.nac_relationships, |held| {
             let existed = held.contains(&entry);
@@ -205,7 +190,7 @@ impl QueryExecutor for MockQueryExecutor {
         _context: &defra_core::RequestContext,
         _policy: &str,
         _nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> query::Result<String> {
         Ok("mock-policy-id".to_owned())
     }
 
@@ -214,7 +199,7 @@ impl QueryExecutor for MockQueryExecutor {
         _context: &defra_core::RequestContext,
         _sdl: &str,
         _if_exists: schema::IfExists,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> query::Result<Vec<schema::CollectionVersion>> {
         Ok(vec![mock_collection_version("MockCollection")])
     }
 
@@ -222,7 +207,7 @@ impl QueryExecutor for MockQueryExecutor {
         &self,
         _context: &defra_core::RequestContext,
         _selector: &schema::CollectionSelector,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> query::Result<Vec<schema::CollectionVersion>> {
         Ok(vec![mock_collection_version("MockCollection")])
     }
 
@@ -230,7 +215,7 @@ impl QueryExecutor for MockQueryExecutor {
         &self,
         _context: &defra_core::RequestContext,
         _config: &str,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> query::Result<String> {
         Ok("mock-transform-id".to_string())
     }
 
@@ -272,24 +257,15 @@ impl QueryExecutor for MockQueryExecutor {
         self.execute(request).await
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         Ok(TransactionHandle::new("mock-txn-001".to_string()))
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         Ok(())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         Ok(())
     }
 

@@ -10,15 +10,22 @@ use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::vector::Element;
 
-impl<S: VectorNodeStore> Ssg<S> {
-    pub(super) async fn walk<E: Element, A: Admit>(
+impl<S> Ssg<S>
+where
+    S: VectorNodeStore,
+{
+    pub(super) async fn walk<E, A>(
         &self,
         state: &BuiltState,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         if k == 0 {
             return Ok(Vec::new());
         }

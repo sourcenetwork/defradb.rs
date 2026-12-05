@@ -68,6 +68,12 @@ mod transfer_order;
 mod transfer_tests;
 mod voided;
 
+#[cfg(test)]
+trait StageOutbox<Fut>: FnOnce(TransactionOutbox) -> Fut {}
+
+#[cfg(test)]
+impl<F, Fut> StageOutbox<Fut> for F where F: FnOnce(TransactionOutbox) -> Fut {}
+
 pub use drain::MAX_CHANGES_PER_REQUEST;
 pub use drainer::drain_owed_changes;
 pub use settle::{OwedScope, OwedSettlement, MAX_FAILED_SUBMISSIONS, MAX_SCOPED_PASS_OBJECTS};
@@ -130,6 +136,8 @@ where
     /// Told when a transaction that staged changes has committed: wakes the
     /// node's drainer, or leaves it a permit when it is busy.
     wake: Arc<regolith::sync::Notify>,
+    /// Wakes the node when a final local create refusal is recorded.
+    create_cleanup: Arc<regolith::sync::Notify>,
     /// Told of every owed change the provider refuses for good.
     refusals: Arc<regolith::sync::OnceCell<Arc<dyn crate::OwedRefusalListener>>>,
     /// The request `provider` serves and carries the credentials of, when
@@ -163,6 +171,7 @@ where
             settling: Arc::default(),
             changed: Arc::new(regolith::sync::Notify::new()),
             wake: Arc::new(regolith::sync::Notify::new()),
+            create_cleanup: Arc::default(),
             refusals: Arc::default(),
             serving: None,
             watcher: Arc::default(),
@@ -404,6 +413,31 @@ where
         }
     }
 
+    /// Wait for a committed refusal, including one recorded before the wait.
+    pub async fn refused_create_committed(&self) {
+        self.create_cleanup.notified().await;
+    }
+
+    /// Read one bounded page of owed registrations and return the next cursor.
+    /// The caller can process final refusals after this snapshot closes.
+    pub async fn refused_create_page(
+        &self,
+        start: Option<&[u8]>,
+    ) -> Result<(Vec<PendingRegistration>, Option<Vec<u8>>)> {
+        let page = self.owed_page(start.unwrap_or(PENDING_PREFIX)).await?;
+        let next = page.last().map(|last| {
+            let mut key = last.key();
+            key.push(0);
+            key
+        });
+        Ok((
+            page.into_iter()
+                .filter(PendingRegistration::needs_create_cleanup)
+                .collect(),
+            next,
+        ))
+    }
+
     /// Refuse while the store owes changes in the layout before the owed
     /// counts were split: this version neither submits them nor denies by
     /// them, so a revocation among them would stop denying unseen. Every
@@ -475,6 +509,7 @@ where
             settling: Arc::clone(&self.settling),
             changed: Arc::clone(&self.changed),
             wake: Arc::clone(&self.wake),
+            create_cleanup: Arc::clone(&self.create_cleanup),
             refusals: Arc::clone(&self.refusals),
             serving: Some(context.clone()),
             root: Arc::clone(&self.root),
@@ -659,7 +694,7 @@ where
     fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<std::result::Result<crate::AuthenticatedCaller, String>> {
+    ) -> Option<crate::Result<crate::AuthenticatedCaller>> {
         self.provider.caller_of_delegation(token)
     }
 
@@ -684,7 +719,7 @@ where
         &self,
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
-    ) -> std::result::Result<(), crate::RegistrationFailure> {
+    ) -> Result<()> {
         let owner = self.provider.canonical_actor(identity);
         let facts: Vec<RecoveryFact> = objects
             .iter()
@@ -707,10 +742,16 @@ where
         // one it stopped at and every one after it, so their intents stay.
         let (registered, answered) = match &sent {
             Ok(()) => (facts.len(), facts.len()),
-            Err(failure) if matches!(failure.error, Error::ProviderUnavailable(_)) => {
-                (failure.index, failure.index)
+            Err(Error::Registration(failure)) => {
+                let answered = if matches!(failure.error, Error::ProviderUnavailable(_)) {
+                    failure.index
+                } else {
+                    facts.len()
+                };
+                (failure.index, answered)
             }
-            Err(failure) => (failure.index, facts.len()),
+            Err(Error::ProviderUnavailable(_)) => (0, 0),
+            Err(_) => (0, facts.len()),
         };
         let answers: Vec<(&RecoveryFact, bool)> = facts[..answered.min(facts.len())]
             .iter()

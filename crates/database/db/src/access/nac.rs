@@ -21,7 +21,10 @@ pub(crate) fn ambient_as(identity: Option<&Did>) -> RequestContext {
     }
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// [`Self::check_node_access_as`] read in the transaction `view` belongs
     /// to, each of [`NodePermission::go_order`] in turn.
     pub(crate) async fn check_node_access_in_txn(

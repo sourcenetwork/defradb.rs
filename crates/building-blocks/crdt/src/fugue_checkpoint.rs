@@ -23,8 +23,8 @@ const FOLD_SLACK: usize = if cfg!(test) { 4 } else { 4096 };
 
 /// The text a Text field's blocks produce. `blocks` is the whole history: every
 /// parent a block names is in it. Any order of `blocks` gives the same text.
-pub fn replay(blocks: &[TextBlock]) -> Result<String> {
-    replay_folding(blocks).map(|(text, _)| text)
+pub fn replay(blocks: &[TextBlock]) -> crate::Result<String> {
+    Ok(replay_folding(blocks)?.0)
 }
 
 /// [`replay`], and the most nodes its tree held at once.

@@ -1,10 +1,19 @@
-use std::error::Error;
 use std::io::{Error as IoError, ErrorKind, Read};
 use std::path::PathBuf;
 
 use lens::{LensConfig, TransformStore, WasmTransformStore};
 
-type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error(transparent)]
+    Io(#[from] IoError),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Lens(#[from] lens::Error),
+}
+
+type Result<T> = std::result::Result<T, Error>;
 
 #[nuclei::main]
 async fn main() {

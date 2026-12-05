@@ -69,7 +69,7 @@ pub fn is_acp_route(path: &str) -> bool {
 }
 
 /// Whether `path`, below one of the API prefixes, is a route `matches`.
-fn api_route(path: &str, matches: impl Fn(&str) -> bool) -> bool {
+fn api_route(path: &str, matches: impl ApiRouteCallback) -> bool {
     crate::go_paths::API_PREFIXES
         .iter()
         .filter_map(|api| path.strip_prefix(api))
@@ -177,6 +177,13 @@ where
             }
         })
     }
+}
+
+trait ApiRouteCallback: Fn(&str) -> bool {}
+
+impl<CallbackImplementation> ApiRouteCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&str) -> bool + ?Sized
+{
 }
 
 #[cfg(test)]

@@ -149,9 +149,9 @@ fn a_name_registered_twice_fails_the_build() {
             .await;
         assert!(matches!(
             twice,
-            Err(defra_node::Error::CustomCrdt(
+            Err(defra_node::Error::CustomCrdt(crdt::Error::Registry(
                 RegistryError::Duplicate { .. }
-            ))
+            )))
         ));
 
         let first = Node::builder()
@@ -170,9 +170,9 @@ fn a_name_registered_twice_fails_the_build() {
             .await;
         assert!(matches!(
             native,
-            Err(defra_node::Error::CustomCrdt(
+            Err(defra_node::Error::CustomCrdt(crdt::Error::Registry(
                 RegistryError::NotCustom { .. }
-            ))
+            )))
         ));
         first.shutdown().await.unwrap();
         other.shutdown().await.unwrap();

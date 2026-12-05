@@ -81,6 +81,10 @@ struct Server {
     client: net::http::Client,
 }
 
+trait SettlingCheck<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> SettlingCheck<Fut> for F where F: FnMut() -> Fut {}
+
 impl Server {
     async fn start(root: &std::path::Path) -> Self {
         let node = RunningNode::start(root, "delegation").await;
@@ -218,7 +222,7 @@ impl Server {
     /// Waits up to a minute for `holds`.
     async fn settles<F, Fut>(&self, what: &str, mut holds: F)
     where
-        F: FnMut() -> Fut,
+        F: SettlingCheck<Fut>,
         Fut: std::future::Future<Output = bool>,
     {
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -404,6 +408,12 @@ async fn a_delegation_that_fails_a_check_is_refused() {
             error.starts_with("Token verification failed: ") && error.contains(reason),
             "{what} delegation was not refused as one: {body}"
         );
+        if what == "bound to one request" {
+            assert_eq!(
+                error,
+                "Token verification failed: config error: caller delegation: the delegation is not a plain delegation for policy commands"
+            );
+        }
     }
     assert!(server.names(&valid).await.is_empty());
     assert!(server

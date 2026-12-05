@@ -46,6 +46,9 @@ pub enum Error {
     #[error("subject restriction violated: {message}")]
     SubjectRestrictionViolation { message: String },
 
+    #[error("{message}")]
+    SubjectRestrictionMismatch { message: String },
+
     #[error("DPI violation: resource '{resource}' must have an 'owner' relation")]
     DpiMissingOwner { resource: String },
 
