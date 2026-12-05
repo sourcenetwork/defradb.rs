@@ -62,6 +62,9 @@ pub(super) async fn setup(
                     .map_err(|error| invalid("genesis time", &error))?
                     .as_secs(),
                 policies: Vec::new(),
+                // A lone validator never switches: no device approves a
+                // term change of its deployment.
+                devices: Vec::new(),
             },
             device: vera_embedded::HostDevice::Alone,
             listen,
@@ -88,7 +91,7 @@ pub(super) async fn setup(
             transport.clone(),
             transport,
             node.consensus_key(),
-            vera::vera_rs::GenesisSource::Hosted,
+            vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
             actor_key,
             worker,
             &tuning,

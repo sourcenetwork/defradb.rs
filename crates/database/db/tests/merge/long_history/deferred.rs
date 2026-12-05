@@ -24,7 +24,7 @@ impl MergeValidator for AwaitCommittedDocument {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         if *candidate.cid == self.waiter
             && view
                 .immutable_fields("Users", &self.doc_id)

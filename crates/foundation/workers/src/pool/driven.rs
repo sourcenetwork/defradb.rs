@@ -33,7 +33,7 @@ impl Pool {
     /// [`Driver::turn`] until it returns 0, and again within
     /// [`Driver::next_due`] for timers. The thread is not re-placed or
     /// re-prioritized: it is the caller's.
-    pub fn driven(config: Config, waker: Waker) -> Result<(Pool, Driver), Error> {
+    pub fn driven(config: Config, waker: Waker) -> crate::Result<(Pool, Driver)> {
         drive(config, Parker::Waker(waker), false)
     }
 
@@ -41,13 +41,13 @@ impl Pool {
     /// single-core embedded main): [`Driver::block_on`] parks it while the
     /// worker has nothing to do.
     #[cfg(not(target_family = "wasm"))]
-    pub fn driven_here(config: Config) -> Result<(Pool, Driver), Error> {
+    pub fn driven_here(config: Config) -> crate::Result<(Pool, Driver)> {
         let parker = Parker::Thread(regolith::sync::OnceCell::new());
         drive(config, parker, true)
     }
 }
 
-fn drive(config: Config, parker: Parker, parks: bool) -> Result<(Pool, Driver), Error> {
+fn drive(config: Config, parker: Parker, parks: bool) -> crate::Result<(Pool, Driver)> {
     config.validate()?;
     if crate::worker::on_worker() {
         return Err(Error::OnWorker);
@@ -169,7 +169,7 @@ impl Driver {
     /// driver from [`Pool::driven_here`]; one woken through a caller's waker
     /// returns [`Error::Config`].
     #[cfg(not(target_family = "wasm"))]
-    pub fn block_on<F>(&mut self, future: F) -> Result<F::Output, Error>
+    pub fn block_on<F>(&mut self, future: F) -> crate::Result<F::Output>
     where
         F: std::future::Future + 'static,
         F::Output: 'static,

@@ -148,7 +148,7 @@ impl Node {
         let vector_rebuild_task = Some(database.clone().start_vector_rebuild_task());
         info!("Vector index rebuild worker enabled");
 
-        let deferred_index_task = Some(database.clone().start_deferred_index_task());
+        let deferred_index_task = Some(database.clone().start_owed_work());
         database.start_resumed_index_backfills();
 
         let acp_setup = Self::setup_document_acp(
@@ -332,6 +332,8 @@ impl Node {
             None
         };
 
+        // Every server the node runs translates to one client API.
+        let client = Self::core_client(config, &query_setup, &acp_setup);
         // The HTTP server runs in a scope of its own, so shutdown drains its
         // requests in flight apart from the rest of the network.
         let http_scope = edge.scope();
@@ -340,11 +342,11 @@ impl Node {
             config,
             event_bus,
             query_setup: &query_setup,
+            client: client.clone(),
             p2p_adapter: p2p_setup.http_adapter.clone(),
             manage_requester: p2p_setup.manage_requester.clone(),
             // The NAC routes, only on a node NAC was configured on.
             nac_adapter: nac.configured.then_some(nac.adapter),
-            acp_setup: &acp_setup,
             user_did: user_did.as_ref(),
             node_identity_did: node_did.map(|did| did.to_string()),
             edge: http_scope.edge().clone(),
@@ -352,11 +354,15 @@ impl Node {
         #[cfg(feature = "postgres")]
         let (pg_scope, pg_server) = {
             let pg_scope = edge.scope();
-            let pg_server =
-                Self::build_pg_server(database.clone(), config, &query_setup, pg_scope.edge())?;
+            let pg_server = Self::build_pg_server(client, config, &query_setup, pg_scope.edge())?;
             (pg_scope, pg_server)
         };
 
+        #[cfg(feature = "vera")]
+        let refused_create_cleanup = acp_setup
+            .owed_gate
+            .clone()
+            .map(|gate| database.start_refused_create_cleanup(gate));
         let owed_drainer = acp_setup.owed_gate.map(|gate| {
             workers::spawn_background(Some(pool), "acp::redrive_owed", move || async move {
                 match gate.redrive_owed().await {
@@ -381,6 +387,8 @@ impl Node {
             downsample_task,
             vector_rebuild_task,
             deferred_index_task,
+            #[cfg(feature = "vera")]
+            refused_create_cleanup,
             txn_cleanup_task,
             owed_drainer,
             http_server,

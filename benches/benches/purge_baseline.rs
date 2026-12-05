@@ -176,7 +176,7 @@ async fn truncates(writers: usize, operations: usize) -> Sample {
 
 async fn measure<W, F>(fixture: &Fixture, writers: usize, mut writer: W) -> Sample
 where
-    W: FnMut(usize) -> F,
+    W: MeasureCallback<F>,
     F: std::future::Future<Output = Vec<Duration>> + Send + 'static,
 {
     let stats = fixture.store.transaction_stats_handle().unwrap();
@@ -314,4 +314,17 @@ fn main() {
         }
         family.emit(&format!("purge_baseline_{workload}"));
     }
+}
+
+trait MeasureCallback<F>: FnMut(usize) -> F
+where
+    F: std::future::Future<Output = Vec<Duration>> + Send + 'static,
+{
+}
+
+impl<CallbackImplementation, F> MeasureCallback<F> for CallbackImplementation
+where
+    F: std::future::Future<Output = Vec<Duration>> + Send + 'static,
+    CallbackImplementation: FnMut(usize) -> F + ?Sized,
+{
 }

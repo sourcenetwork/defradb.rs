@@ -26,7 +26,7 @@ const CANCELLED: u8 = 4;
 pub(crate) struct Shared<T> {
     event: Event,
     state: AtomicU8,
-    value: UnsafeCell<MaybeUninit<Result<T, Error>>>,
+    value: UnsafeCell<MaybeUninit<crate::Result<T>>>,
 }
 
 // SAFETY: the value moves between threads (written by one, taken by
@@ -38,7 +38,7 @@ unsafe impl<T> Sync for Shared<T> where T: Send {}
 
 impl<T> Shared<T> {
     /// Stores the result unless one is stored already; `false` then.
-    fn put(&self, value: Result<T, Error>) -> bool {
+    fn put(&self, value: crate::Result<T>) -> bool {
         if self
             .state
             .compare_exchange(EMPTY, WRITING, Ordering::Acquire, Ordering::Relaxed)
@@ -61,7 +61,7 @@ impl<T> Shared<T> {
             .compare_exchange(EMPTY, CANCELLED, Ordering::AcqRel, Ordering::Relaxed);
     }
 
-    fn take(&self) -> Option<Result<T, Error>> {
+    fn take(&self) -> Option<crate::Result<T>> {
         self.state
             .compare_exchange(FULL, TAKEN, Ordering::Acquire, Ordering::Relaxed)
             .ok()?;
@@ -174,14 +174,14 @@ impl<T> Completion<T> {
     /// Waits for the result on a plain thread. Errors with
     /// [`Error::OnWorker`] on a worker, which would wait on itself.
     #[cfg(not(target_family = "wasm"))]
-    pub fn wait(self) -> Result<T, Error> {
+    pub fn wait(self) -> crate::Result<T> {
         block_on(self)?
     }
 
     /// [`wait`](Self::wait) for at most `timeout`; [`Error::TimedOut`] after
     /// it, and the task runs on.
     #[cfg(not(target_family = "wasm"))]
-    pub fn wait_timeout(self, timeout: std::time::Duration) -> Result<T, Error> {
+    pub fn wait_timeout(self, timeout: std::time::Duration) -> crate::Result<T> {
         block_on_timeout(self, timeout)?
     }
 
@@ -199,7 +199,7 @@ impl<T> Completion<T> {
 pub struct CancelOnDrop<T>(Completion<T>);
 
 impl<T> Future for CancelOnDrop<T> {
-    type Output = Result<T, Error>;
+    type Output = crate::Result<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.get_mut().0).poll(cx)
@@ -213,7 +213,7 @@ impl<T> Drop for CancelOnDrop<T> {
 }
 
 impl<T> Future for Completion<T> {
-    type Output = Result<T, Error>;
+    type Output = crate::Result<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -254,7 +254,7 @@ impl<T> std::fmt::Debug for Completion<T> {
 /// Errors with [`Error::OnWorker`] on a worker thread, where the wait would
 /// stop the very thread that has to make progress.
 #[cfg(not(target_family = "wasm"))]
-pub fn block_on<F>(future: F) -> Result<F::Output, Error>
+pub fn block_on<F>(future: F) -> crate::Result<F::Output>
 where
     F: Future,
 {
@@ -263,7 +263,7 @@ where
 
 /// [`block_on`] for at most `timeout`; [`Error::TimedOut`] after it.
 #[cfg(not(target_family = "wasm"))]
-pub fn block_on_timeout<F>(future: F, timeout: std::time::Duration) -> Result<F::Output, Error>
+pub fn block_on_timeout<F>(future: F, timeout: std::time::Duration) -> crate::Result<F::Output>
 where
     F: Future,
 {
@@ -271,7 +271,7 @@ where
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn park_on<F>(future: F, deadline: Option<std::time::Instant>) -> Result<F::Output, Error>
+fn park_on<F>(future: F, deadline: Option<std::time::Instant>) -> crate::Result<F::Output>
 where
     F: Future,
 {

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
-use storage::corekv::{IterOptions, RetryAttemptError, RetryAttemptValue, Store};
+use storage::corekv::Store;
 use storage::keys::{index_pending_log, index_position_key};
 
 use crate::collection::loader::load_collection_from_systemstore;
@@ -11,167 +11,53 @@ use crate::database::DB;
 use crate::index::error::{Error, Result};
 use crate::index::manager::{IndexType, LiveDocs};
 use crate::index::IndexManager;
+use crate::owed::{first_page, PageSize, Worked};
 
 /// How many documents the apply reads before it lets the core's other tasks run.
 const YIELD_EVERY: u32 = 256;
 
-/// The most log entries a drain's plan takes. It doubles while plans come
-/// back full, so a backlog drains in fewer commits, each still bounded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PlanSize(usize);
-
-impl PlanSize {
-    pub(crate) const SMALLEST: usize = 256;
-    pub(crate) const LARGEST: usize = 8192;
-
-    pub(crate) fn entries(self) -> usize {
-        self.0
-    }
-
-    /// The size of the plan after `drained`, a plan of this size. One that
-    /// wrote nothing keeps it, so broken documents at the tail are not carried
-    /// again each time the size would swing back.
-    pub(crate) fn after(self, drained: &Drained) -> Self {
-        if drained.full {
-            Self((self.0 * 2).min(Self::LARGEST))
-        } else if drained.progressed {
-            Self::default()
-        } else {
-            self
-        }
-    }
-}
-
-impl Default for PlanSize {
-    fn default() -> Self {
-        Self(Self::SMALLEST)
-    }
-}
-
 /// What one drain will apply, read from a snapshot.
-struct Plan {
-    size: PlanSize,
-    first: u64,
-    through: u64,
-    docs: Vec<u64>,
+pub(crate) struct Plan {
+    pub(crate) size: PageSize,
+    pub(crate) first: u64,
+    pub(crate) through: u64,
+    pub(crate) docs: Vec<u64>,
 }
 
 impl Plan {
     /// Positions are dense from the head, so this is how many entries it takes.
-    fn entries(&self) -> usize {
+    pub(crate) fn entries(&self) -> usize {
         usize::try_from(self.through - self.first + 1).unwrap_or(usize::MAX)
     }
 
     /// Whether the plan stopped at its size, so more may be owed behind it.
-    fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.entries() >= self.size.entries()
     }
 
     /// Whether carrying all of `carried` would only renumber the plan's
     /// entries. A full plan is still carried, so the entries behind it come forward.
-    fn only_renumbers(&self, carried: usize) -> bool {
+    pub(crate) fn only_renumbers(&self, carried: usize) -> bool {
         carried == self.entries() && !self.full()
     }
 }
 
-/// What a drain did with its plan.
-#[derive(Default)]
-pub(crate) struct Drained {
-    /// Documents whose entries now match their live value.
-    pub(crate) moved: Vec<u64>,
-    /// Documents that failed, each with why. Each is owed again at the log's tail.
-    pub(crate) failed: Vec<(u64, Error)>,
-    /// Whether some document is owed again at the log's tail.
-    pub(crate) carried: bool,
-    /// Whether the log shrank, so another plan may find more to do.
-    pub(crate) progressed: bool,
-    /// Whether the plan stopped at its size, so more may be owed behind it.
-    pub(crate) full: bool,
-}
-
-/// Drains up to `size` entries of the index `index_id` of the collection
-/// `name`, or `None` when nothing is owed. A document in `skip`,
-/// or one that fails, is owed again at the log's tail, so the rest still drain.
-pub(crate) async fn drain_index<S>(
-    db: &DB<S>,
-    name: &str,
-    index_id: u32,
-    skip: &RapidHashSet<u64>,
-    size: PlanSize,
-) -> Result<Option<Drained>>
-where
-    S: Store + 'static,
-{
-    let Some(collection) = db
-        .get_collection(name)
-        .map_err(|e| Error::Other(e.to_string()))?
-    else {
-        return Ok(None);
-    };
-    let short_id = collection.resolved_root_id();
-    let Some(plan) = plan(db, short_id, index_id, size).await? else {
-        return Ok(None);
-    };
-    if plan.only_renumbers(plan.docs.len()) && plan.docs.iter().all(|doc| skip.contains(doc)) {
-        return Ok(Some(Drained {
-            carried: true,
-            ..Drained::default()
-        }));
-    }
-    let full = plan.full();
-    let (name, plan, skip) = (name.to_string(), Arc::new(plan), Arc::new(skip.clone()));
-    let lens_store = Arc::clone(db.lens_store());
-    let mut drained: Drained = datastore::transact(
-        db.store().as_ref(),
-        db.options().retry_options(),
-        move |txn| {
-            let (name, plan, skip) = (name.clone(), Arc::clone(&plan), Arc::clone(&skip));
-            let lens_store = Arc::clone(&lens_store);
-            Box::pin(async move {
-                let drained = apply(txn, &name, short_id, index_id, &plan, &skip, &lens_store)
-                    .await
-                    .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-                Ok(Box::new(drained) as RetryAttemptValue)
-            })
-        },
-    )
-    .await
-    .map_err(|error| match error.downcast_abort::<Error>() {
-        Ok(error) => error,
-        Err(error) => Error::Storage(error.into_storage()),
-    })?;
-    drained.full = full;
-    Ok(Some(drained))
-}
-
 /// The oldest entries of the log, read on a snapshot. Entries committed after
 /// it take later positions, so they stay owed.
-async fn plan<S>(db: &DB<S>, short_id: u32, index_id: u32, size: PlanSize) -> Result<Option<Plan>>
+pub(crate) async fn plan<S>(
+    db: &DB<S>,
+    short_id: u32,
+    index_id: u32,
+    size: PageSize,
+) -> Result<Option<Plan>>
 where
     S: Store + 'static,
 {
-    let snapshot = db
-        .new_txn(true)
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let snapshot = db.new_txn(true).await?;
     let read = async {
-        let datastore = snapshot
-            .datastore()
-            .map_err(|e| Error::Other(e.to_string()))?;
+        let datastore = snapshot.datastore()?;
         let log = index_pending_log(short_id, index_id);
-        let mut iter = datastore
-            .iterator(IterOptions::default().with_prefix(log.entry_prefix().to_vec()))
-            .await
-            .map_err(Error::Storage)?;
-        let mut entries = Vec::new();
-        while entries.len() < size.entries() {
-            let Some(pair) = iter.next().await.map_err(Error::Storage)? else {
-                break;
-            };
-            entries.push((position(&pair.key)?, doc_short_id(&pair.value)?));
-        }
-        iter.close().await.map_err(Error::Storage)?;
-        Ok::<_, Error>(entries)
+        Ok::<_, Error>(first_page(&datastore, &log, size.entries()).await?)
     };
     let entries = read.await;
     let _ = snapshot.discard();
@@ -196,7 +82,7 @@ where
 /// drain racing this one on a document makes one of them run again. A
 /// document that cannot be read or decoded is appended again instead, so it
 /// stays owed without holding back the others.
-async fn apply(
+pub(crate) async fn apply(
     txn: &mut datastore::BasicTxn,
     name: &str,
     short_id: u32,
@@ -204,15 +90,13 @@ async fn apply(
     plan: &Plan,
     skip: &RapidHashSet<u64>,
     lens_store: &Arc<dyn lens::TransformStore>,
-) -> Result<Drained> {
+) -> Result<Worked<Error>> {
     let datastore = txn.datastore();
     let systemstore = txn.systemstore();
     let log = index_pending_log(short_id, index_id);
     // Read inside the transaction, so a drop of the index commits first or
     // makes this run again and find it gone.
-    let collection = load_collection_from_systemstore(&systemstore, name)
-        .await
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let collection = load_collection_from_systemstore(&systemstore, name).await?;
     let desc = collection.as_ref().and_then(|collection| {
         collection
             .write_indexes()
@@ -223,12 +107,11 @@ async fn apply(
     let (Some(collection), Some(desc)) = (collection, desc) else {
         datastore
             .truncate_log(&log, plan.first..=plan.through)
-            .await
-            .map_err(Error::Storage)?;
-        return Ok(Drained {
+            .await?;
+        return Ok(Worked {
             moved: plan.docs.clone(),
             progressed: true,
-            ..Drained::default()
+            ..Worked::default()
         });
     };
     let schema = collection.schema();
@@ -242,7 +125,7 @@ async fn apply(
         .get_index(&desc.name)
         .ok_or_else(|| Error::Other(format!("index '{}' not found", desc.name)))?;
     let mut live_docs = LiveDocs::new(&collection, &datastore, &systemstore, Some(lens_store));
-    let mut drained = Drained::default();
+    let mut drained = Worked::default();
     let mut carry = Vec::new();
     let prefix = storage::keys::IndexDataStoreKey::index_prefix(short_id, index_id);
     let mut budget = workers::Budget::new(YIELD_EVERY);
@@ -265,8 +148,7 @@ async fn apply(
             // forward validates nothing.
             let record = datastore
                 .get(&index_position_key(short_id, index_id, doc))
-                .await
-                .map_err(Error::Storage)?;
+                .await?;
             let frame = super::Frame::new(&prefix, doc);
             Ok::<_, Error>((IndexManager::recorded(&frame, record.as_deref())?, new))
         };
@@ -280,8 +162,8 @@ async fn apply(
                 drained.moved.push(doc);
             }
             // A store failure is no fault of the document's.
-            Err(Error::Storage(error)) => {
-                return Err(named(&systemstore, doc, Error::Storage(error)).await)
+            Err(source @ Error::Storage(_)) => {
+                return Err(named(&systemstore, doc, source).await);
             }
             Err(source) => {
                 drained
@@ -297,15 +179,11 @@ async fn apply(
     }
     let shrinks = !drained.moved.is_empty() || carry.len() < plan.entries();
     for doc in carry {
-        datastore
-            .append(&log, &doc.to_be_bytes(), None)
-            .await
-            .map_err(Error::Storage)?;
+        datastore.append(&log, &doc.to_be_bytes(), None).await?;
     }
     datastore
         .truncate_log(&log, plan.first..=plan.through)
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
     drained.progressed = shrinks;
     Ok(drained)
 }
@@ -327,22 +205,22 @@ async fn move_entries(
         .iter()
         .filter(|key| key.starts_with(prefix) && !new.contains(key))
     {
-        datastore.delete(key).await.map_err(Error::Storage)?;
+        datastore.delete(key).await?;
     }
     for key in new.iter().filter(|key| !old.contains(key)) {
-        datastore.set(key, &[]).await.map_err(Error::Storage)?;
+        datastore.set(key, &[]).await?;
     }
     let index_id = index.description().id;
     let record = index_position_key(short_id, index_id, doc);
     if new.is_empty() {
-        datastore.delete(&record).await.map_err(Error::Storage)
+        datastore.delete(&record).await?;
     } else {
         let frame = super::Frame::new(prefix, doc);
         datastore
             .set(&record, &super::encode_record(&frame, new)?)
-            .await
-            .map_err(Error::Storage)
+            .await?;
     }
+    Ok(())
 }
 
 /// `source`, naming the document it failed on.
@@ -361,22 +239,6 @@ async fn document_name(systemstore: &datastore::NamespaceView, doc: u64) -> Stri
     }
 }
 
-/// A log entry key ends in its position as 20 decimal digits.
-pub(super) fn position(key: &[u8]) -> Result<u64> {
-    key.len()
-        .checked_sub(20)
-        .and_then(|start| std::str::from_utf8(&key[start..]).ok())
-        .and_then(|digits| digits.parse().ok())
-        .ok_or_else(|| Error::Other("deferred index log entry without a position".into()))
-}
-
-fn doc_short_id(value: &[u8]) -> Result<u64> {
-    value
-        .try_into()
-        .map(u64::from_be_bytes)
-        .map_err(|_| Error::Other("deferred index log entry is not a document short id".into()))
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use std::sync::Arc;
@@ -388,6 +250,7 @@ pub(super) mod tests {
     use storage::RegolithStore;
 
     use super::*;
+    use crate::index::deferred::kind::drain_index;
     use crate::index::deferred::record::encode_keys;
     use crate::index::deferred::{decode_record, Frame};
     use crate::AutoCommitMutator;
@@ -461,13 +324,11 @@ pub(super) mod tests {
                         &lens_store,
                     )
                     .await
-                    .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-                    Ok(Box::new(()) as RetryAttemptValue)
+                    .map_err(datastore::Error::Abort)
                 })
             },
         )
         .await
-        .map(|_: ()| ())
         .unwrap();
     }
 
@@ -543,7 +404,7 @@ pub(super) mod tests {
             let (db, short_id, index_id) = indexed().await;
             let id = create(&db, 1).await;
             increment(&db, &id).await;
-            let planned = plan(&db, short_id, index_id, PlanSize::default())
+            let planned = plan(&db, short_id, index_id, PageSize::default())
                 .await
                 .unwrap()
                 .unwrap();
@@ -551,7 +412,7 @@ pub(super) mod tests {
 
             apply_committed(&db, short_id, index_id, planned).await;
 
-            let left = plan(&db, short_id, index_id, PlanSize::default())
+            let left = plan(&db, short_id, index_id, PageSize::default())
                 .await
                 .unwrap();
             assert_eq!(left.map(|plan| plan.docs.len()), Some(1));
@@ -567,7 +428,7 @@ pub(super) mod tests {
             let (db, short_id, index_id) = indexed().await;
             let id = create(&db, 1).await;
             increment(&db, &id).await;
-            let planned = plan(&db, short_id, index_id, PlanSize::default())
+            let planned = plan(&db, short_id, index_id, PageSize::default())
                 .await
                 .unwrap()
                 .unwrap();
@@ -592,7 +453,7 @@ pub(super) mod tests {
                 NAME,
                 index_id,
                 &RapidHashSet::new(),
-                PlanSize::default(),
+                PageSize::default(),
             )
             .await
             .unwrap()
@@ -611,7 +472,7 @@ pub(super) mod tests {
             let (db, short_id, index_id) = indexed().await;
             let id = create(&db, 1).await;
             increment(&db, &id).await;
-            let doc = plan(&db, short_id, index_id, PlanSize::default())
+            let doc = plan(&db, short_id, index_id, PageSize::default())
                 .await
                 .unwrap()
                 .unwrap()
@@ -651,7 +512,7 @@ pub(super) mod tests {
             )
             .await
             .unwrap();
-            let planned = plan(&db, short_id, index_id, PlanSize::default()).await.unwrap().unwrap();
+            let planned = plan(&db, short_id, index_id, PageSize::default()).await.unwrap().unwrap();
             let doc_short_id = planned.docs[0];
             let mut first = datastore::BasicTxn::new(db.store().as_ref(), 0, false)
                 .await
@@ -694,34 +555,26 @@ pub(super) mod tests {
         .unwrap();
     }
 
-    fn drained(full: bool, progressed: bool) -> Drained {
-        Drained {
-            full,
-            progressed,
-            ..Drained::default()
-        }
-    }
-
     /// The size doubles while plans come back full, stops at the largest,
     /// and goes back to the smallest once a plan that wrote is short.
     #[test]
     fn the_plan_size_follows_the_backlog() {
-        let mut size = PlanSize::default();
+        let mut size = PageSize::default();
         let mut sizes = Vec::new();
         for _ in 0..7 {
-            size = size.after(&drained(true, true));
+            size = size.after(true, true);
             sizes.push(size.entries());
         }
         assert_eq!(sizes, [512, 1024, 2048, 4096, 8192, 8192, 8192]);
         assert_eq!(
-            size.after(&drained(false, false)),
+            size.after(false, false),
             size,
             "a plan that wrote nothing keeps it"
         );
-        assert_eq!(size.after(&drained(false, true)), PlanSize::default());
+        assert_eq!(size.after(false, true), PageSize::default());
         assert_eq!(
-            size.after(&drained(true, false)).entries(),
-            PlanSize::LARGEST,
+            size.after(true, false).entries(),
+            PageSize::LARGEST,
             "a full carry of broken documents still grows"
         );
     }
@@ -731,7 +584,7 @@ pub(super) mod tests {
     #[test]
     fn only_a_short_plan_only_renumbers() {
         let plan = |size: usize, entries: u64| Plan {
-            size: PlanSize(size),
+            size: PageSize::of(size),
             first: 1,
             through: entries,
             docs: (1..=entries).collect(),

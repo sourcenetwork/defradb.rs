@@ -48,12 +48,15 @@ fn the_policy_response_is_gos_shape() {
 // ---------------------------------------------------------------------------
 
 async fn transform_reaching_the_view_layer(body: &str) -> (StatusCode, Option<Option<String>>) {
-    let view = Arc::new(RecordingViewOps::default());
+    let client = Arc::new(MockClient::new());
     let (status, _) = Call::post("/api/v0/view")
         .json(body)
-        .send_to(router_with(Arc::clone(&view)))
+        .send_to(router_with(Arc::clone(&client)))
         .await;
-    let seen = view.add_view_transform.load().map(|t| (*t).clone());
+    let seen = client
+        .calls_to("add_view")
+        .pop()
+        .map(|call| call.arguments[2].clone());
     (status, seen)
 }
 
@@ -132,9 +135,9 @@ fn a_view_without_a_query_or_sdl_is_rejected() {
 // ---------------------------------------------------------------------------
 
 async fn refresh_options_for(call: Call) -> (StatusCode, Option<db::CollectionSelector>) {
-    let view = Arc::new(RecordingViewOps::default());
-    let (status, _) = call.send_to(router_with(Arc::clone(&view))).await;
-    let seen = view.refresh.load().map(|r| (*r).clone());
+    let client = Arc::new(MockClient::new());
+    let (status, _) = call.send_to(router_with(Arc::clone(&client))).await;
+    let seen = client.refreshes().pop();
     (status, seen)
 }
 

@@ -10,7 +10,10 @@ use crate::expression::RelationExpression;
 use crate::store::ZanzibarStore;
 use crate::types::Subject;
 
-impl<S: ZanzibarStore + ?Sized> PermissionEngine<S> {
+impl<S> PermissionEngine<S>
+where
+    S: ZanzibarStore + ?Sized,
+{
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate_expr_with_trace<'a>(
         &'a self,

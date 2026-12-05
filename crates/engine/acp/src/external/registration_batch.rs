@@ -22,7 +22,7 @@ use storage::corekv::Store;
 use super::ExternalDocumentAcp;
 use crate::dac::DocumentACP;
 use crate::error::{Error, Result};
-use crate::object_registration::{AcpObject, RegistrationFailure};
+use crate::object_registration::AcpObject;
 use crate::outbox::OwedAuthority;
 use crate::pending::PendingRegistration;
 
@@ -172,7 +172,7 @@ where
                 first
                     .submit(group.registrar.as_ref())
                     .await
-                    .map_err(|error| RegistrationFailure::new(0, error))
+                    .map_err(|error| (0, error))
             } else {
                 let objects: Vec<AcpObject<'_>> = rest
                     .iter()
@@ -187,10 +187,14 @@ where
                     .registrar
                     .register_objects(&first.creator, &objects)
                     .await
+                    .map_err(|error| match error {
+                        Error::Registration(failure) => (failure.index, failure.error),
+                        other => (0, other),
+                    })
             };
             let (stop, failure) = match sent {
                 Ok(()) => (rest.len(), None),
-                Err(RegistrationFailure { index, error }) => (index, Some(error)),
+                Err((index, error)) => (index, Some(error)),
             };
             for (index, owed) in &rest[..stop] {
                 outcomes[*index] = Some(self.registered_or_noted(owed, false).await);

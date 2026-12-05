@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use document::{Document, Error, NormalValue, Result};
+use document::{Document, Error, NormalValue};
 use schema::{CollectionVersion, CrdtName};
 
 use crate::field::PartCrdts;
@@ -333,16 +333,21 @@ fn take_sized<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
 
 /// A document from its local stored value, in this format or as the whole
 /// CBOR value written before it existed. The wire CBOR decoder is unchanged.
-pub fn document_from_storage<C, R>(bytes: &[u8], collection: C, crdts: &R) -> Result<Document>
+pub fn document_from_storage<C, R>(
+    bytes: &[u8],
+    collection: C,
+    crdts: &R,
+) -> crate::Result<Document>
 where
     C: Into<Arc<CollectionVersion>>,
     R: PartCrdts + ?Sized,
 {
-    if StoredDocument::is_field_format(bytes) {
+    (if StoredDocument::is_field_format(bytes) {
         StoredDocument::decode_inner(bytes, false)
             .and_then(|value| value.materialize(collection, crdts))
             .ok_or_else(|| Error::CborDecode("invalid local document value".into()))
     } else {
         Document::from_cbor(bytes, collection)
-    }
+    })
+    .map_err(Into::into)
 }

@@ -37,7 +37,6 @@ use defra_http::mock::MockNodeAcpOperations;
 use defra_http::{create_router_with_state, AppStateBuilder, Server};
 use query::executor::{QueryExecutor, QueryRequest, QueryResponse};
 use query::txn::TransactionHandle;
-use query::TransactionError;
 
 mod common;
 
@@ -75,24 +74,15 @@ impl QueryExecutor for NoopExecutor {
         QueryResponse::success(json!({ "Users": [] }))
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         Ok(TransactionHandle::new("bench-txn".to_string()))
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         Ok(())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         Ok(())
     }
 

@@ -96,12 +96,13 @@ impl NodeState {
         }
     }
 
-    pub fn sync_replicator_push_options(&self) -> Result<(), String> {
+    pub fn sync_replicator_push_options(&self) -> crate::Result<()> {
         let Some(p2p) = &self.p2p else {
             return Ok(());
         };
         p2p.system
             .set_replicator_push_options(self.replicator_push_options())
+            .map_err(Into::into)
     }
 }
 

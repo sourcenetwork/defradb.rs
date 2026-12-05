@@ -122,7 +122,7 @@ where
     /// progress from caching its answer. Returns how many were removed.
     pub fn invalidate<F>(&self, matches: F) -> usize
     where
-        F: Fn(&K) -> bool,
+        F: InvalidateCallback<K>,
     {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let stale: Vec<K> = self.entries.keys().filter(|key| matches(key)).collect();
@@ -191,4 +191,17 @@ where
             }
         }
     }
+}
+
+pub trait InvalidateCallback<K>: Fn(&K) -> bool
+where
+    K: Clone + Eq + Hash + MaybeSendSync + 'static,
+{
+}
+
+impl<CallbackImplementation, K> InvalidateCallback<K> for CallbackImplementation
+where
+    K: Clone + Eq + Hash + MaybeSendSync + 'static,
+    CallbackImplementation: Fn(&K) -> bool + ?Sized,
+{
 }

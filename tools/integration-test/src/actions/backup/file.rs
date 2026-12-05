@@ -16,7 +16,7 @@ pub(super) struct BackupFile {
 }
 
 impl BackupFile {
-    pub fn new(missing: bool) -> Result<Self, Failure> {
+    pub fn new(missing: bool) -> crate::Result<Self> {
         let dir = tempfile::tempdir()
             .map_err(|e| Failure::operation(format!("could not make a backup directory: {e}")))?;
         let path = match missing {
@@ -28,12 +28,12 @@ impl BackupFile {
 
     /// Write `content` where the node would have, failing as Go does when the
     /// directory is missing.
-    pub fn write(&self, content: &str) -> Result<(), Failure> {
+    pub fn write(&self, content: &str) -> crate::Result<()> {
         std::fs::write(&self.path, content)
             .map_err(|e| Failure::operation(format!("failed to create file: {e}")))
     }
 
-    pub fn read(&self) -> Result<String, Failure> {
+    pub fn read(&self) -> crate::Result<String> {
         std::fs::read_to_string(&self.path)
             .map_err(|e| Failure::operation(format!("failed to open file: {e}")))
     }
@@ -45,7 +45,7 @@ impl BackupFile {
 
 /// A Go node reads and writes a backup on its own host from a path in the
 /// request, which the HTTP client does not send.
-pub(super) fn refuse_go(state: &State, op: &str) -> Result<(), Failure> {
+pub(super) fn refuse_go(state: &State, op: &str) -> crate::Result<()> {
     match state.client_type() {
         ClientType::GoHttp => Err(Failure::unsupported(format!(
             "{op} on a Go node: it takes a file path the HTTP client does not send"

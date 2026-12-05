@@ -41,13 +41,13 @@ impl Op for WaitForSync {
     fn expected_error(&self) -> Option<&str> {
         self.expected_error.as_deref()
     }
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         let node = state.node(self.common.node())?;
-        let events = node.events().map_err(Failure::unsupported)?;
+        let events = node.events_harness().map_err(Failure::unsupported)?;
         if let (Some(doc_id), Some(cid)) = (&self.doc_id, &self.cid) {
             state
-                .block_on(events.merged(doc_id.as_str(), cid.as_str(), MERGE_EVENT))
+                .block_on(events.merged_harness(doc_id.as_str(), cid.as_str(), MERGE_EVENT))
                 .map_err(Failure::operation)?;
             return Ok(json!({}));
         }
@@ -61,7 +61,7 @@ impl Op for WaitForSync {
                 .collect(),
         };
         let cids = state
-            .block_on(events.next_updates(&keys, UPDATE_EVENT))
+            .block_on(events.next_updates_harness(&keys, UPDATE_EVENT))
             .map_err(Failure::operation)?;
         if let (true, Some(cid)) = (self.updated_fields, cids.first()) {
             return Ok(json!({ "cid": cid, "fieldCIDs": events.field_cids(cid) }));

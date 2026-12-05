@@ -79,7 +79,7 @@ pub(crate) async fn assemble<O>(
     extras: Extras,
 ) -> Result<Node>
 where
-    O: FnOnce(&workers::Pool) -> Result<Arc<storage::RegolithStore>>,
+    O: AssembleCallback,
 {
     let NodeConfig {
         peer_keyring,
@@ -97,6 +97,8 @@ where
         vector_memory_budget,
         node_acp_enabled,
         node_acp_owner,
+        // Read by the builder's HTTP server, which `assemble` does not start.
+        development: _,
         query_timeout,
         introspection_cache,
         replication_filter,
@@ -571,9 +573,9 @@ where
     // index never merges.
     #[cfg(not(target_arch = "wasm32"))]
     let background_tasks = Arc::new(BackgroundTasks::new([
-        database.clone().start_vector_rebuild_task(),
-        database.clone().start_downsample_task(),
-        database.clone().start_deferred_index_task(),
+        crate::background_tasks::Background::from(database.clone().start_vector_rebuild_task()),
+        crate::background_tasks::Background::from(database.clone().start_downsample_task()),
+        crate::background_tasks::Background::from(database.clone().start_owed_work()),
     ]));
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -593,8 +595,13 @@ where
         background_tasks.push(replay);
     }
     #[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
-    if let Some(start_redrive) = redrive {
-        background_tasks.push(start_redrive(database.pool()));
+    if let Some(gate) = redrive {
+        background_tasks.push(database.start_refused_create_cleanup(Arc::clone(&gate)));
+        background_tasks.push(workers::spawn_background(
+            database.pool(),
+            "acp::redrive_owed",
+            move || crate::owed_drainer::redrive(gate),
+        ));
     }
     // The sweep holds the registry, and through it the database and its
     // pool: held anywhere but the shutdown set, a node dropped without
@@ -712,6 +719,16 @@ where
         }
     }
     result
+}
+
+pub(crate) trait AssembleCallback:
+    FnOnce(&workers::Pool) -> Result<Arc<storage::RegolithStore>>
+{
+}
+
+impl<CallbackImplementation> AssembleCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&workers::Pool) -> Result<Arc<storage::RegolithStore>> + ?Sized
+{
 }
 
 #[cfg(test)]

@@ -23,7 +23,11 @@ use super::super::super::fetcher::DocFetcher;
 use super::super::QueryRunner;
 use super::nested_profile::ScopedFulltextProfile;
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     pub(crate) async fn precompute_fulltext_scores(
         &self,
         select: &Select,

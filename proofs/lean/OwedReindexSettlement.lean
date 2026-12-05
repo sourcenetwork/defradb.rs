@@ -1,8 +1,8 @@
 -- Merges leave a durable token. A rebuild may clear only its own token.
 -- Rust: crates/database/db/src/definition/migration/reindex/owed.rs,
 -- owed_under and clear_owed_reindex compare the token; failure keeps debt.
--- Rust: crates/database/db/src/index/deferred/requests.rs,
--- DrainRequests::request_reindex occupies one map entry per collection.
+-- Rust: crates/database/db/src/owed/requests.rs,
+-- Requests::request_reindex occupies one map entry per collection.
 namespace OwedReindexSettlement
 -- Settlement compares the captured token with the durable token.
 def settle (owed : Option Nat) (captured : Nat) : Option Nat :=

@@ -49,7 +49,9 @@ impl RetryAttemptFn for Attempt {
             }
             .map_err(|error| corekv::RetryAttemptError::Abort(Box::new(error)))?;
             drop(store);
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(result) as corekv::RetryAttemptValue)
         })

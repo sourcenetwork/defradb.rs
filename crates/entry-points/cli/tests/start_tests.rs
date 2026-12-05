@@ -34,6 +34,7 @@ fn default_start_args() -> StartArgs {
         default_key_type: None,
         no_searchable_encryption: None,
         identity: None,
+        node_acp_owner: None,
         replicator_retry_intervals: None,
         durability: None,
         #[cfg(feature = "orbis")]
@@ -70,6 +71,7 @@ fn default_start_args() -> StartArgs {
         query_max_width: None,
         query_max_filter_depth: None,
         query_max_fragment_nesting: None,
+        query_max_join_rows: None,
         #[cfg(feature = "postgres")]
         pg_address: None,
         acp_request_timeout: None,
@@ -164,6 +166,9 @@ fn test_apply_to_config_all_flags() {
         default_key_type: Some("ed25519".to_string()),
         no_searchable_encryption: Some(true),
         identity: None, // identity is handled in Node::new, not apply_to_config
+        node_acp_owner: Some(
+            "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK".to_string(),
+        ),
         replicator_retry_intervals: Some(vec![10, 20, 30]),
         durability: Some("eventual".to_string()),
         #[cfg(feature = "orbis")]
@@ -200,6 +205,7 @@ fn test_apply_to_config_all_flags() {
         query_max_width: Some(64),
         query_max_filter_depth: Some(24),
         query_max_fragment_nesting: Some(48),
+        query_max_join_rows: Some(5000),
         #[cfg(feature = "postgres")]
         pg_address: Some("127.0.0.1:5433".to_string()),
         acp_request_timeout: Some(10),
@@ -264,11 +270,16 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.query_max_width, 64);
     assert_eq!(config.api.query_max_filter_depth, 24);
     assert_eq!(config.api.query_max_fragment_nesting, 48);
+    assert_eq!(config.api.query_max_join_rows, 5000);
     #[cfg(feature = "postgres")]
     assert_eq!(config.api.pg_address, "127.0.0.1:5433");
     assert_eq!(config.acp.request_timeout, 10);
     assert_eq!(config.acp.receipt_timeout, 90);
     assert_eq!(config.embedding.provider, "ollama");
+    assert_eq!(
+        config.acp.node_owner.as_deref(),
+        Some("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK")
+    );
     assert_eq!(config.embedding.url, "http://localhost:11434/v1");
     assert_eq!(config.embedding.model, "nomic-embed-text");
     assert_eq!(config.embedding.api_key_env, "CUSTOM_EMBEDDING_KEY");
@@ -411,10 +422,15 @@ const QUERY_START_FLAGS: &[&str] = &[
     "query-max-width",
     "query-max-filter-depth",
     "query-max-fragment-nesting",
+    "query-max-join-rows",
 ];
 
 // Consumed by start/server_acp.rs provider construction.
-const ACP_START_FLAGS: &[&str] = &["acp-request-timeout", "acp-receipt-timeout"];
+const ACP_START_FLAGS: &[&str] = &[
+    "acp-request-timeout",
+    "acp-receipt-timeout",
+    "node-acp-owner",
+];
 
 // Consumed by start/server.rs when constructing DbOptions.
 const EMBEDDING_START_FLAGS: &[&str] = &[
@@ -433,7 +449,7 @@ const CONFIG_BACKED_START_FLAG_GROUPS: &[&[&str]] = &[
     EMBEDDING_START_FLAGS,
 ];
 
-const DIRECT_START_FLAGS: &[(&str, fn())] = &[
+const DIRECT_START_FLAGS: &[(&str, LocalCallback)] = &[
     ("identity", identity_flag_selects_signing_key),
     #[cfg(feature = "orbis")]
     (
@@ -516,3 +532,5 @@ fn every_start_flag_has_a_check_or_explicit_runtime_exemption() {
         "classify every start flag by its assertion or explicit runtime exemption"
     );
 }
+
+type LocalCallback = fn();

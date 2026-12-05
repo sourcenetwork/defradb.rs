@@ -48,7 +48,10 @@ pub struct IvfFlat<S> {
     trained_cache: TrainedCache<Centroids>,
 }
 
-impl<S: VectorNodeStore> IvfFlat<S> {
+impl<S> IvfFlat<S>
+where
+    S: VectorNodeStore,
+{
     /// Fails for a metric the coarse partitioning cannot serve, rather than
     /// quietly ranking on a heuristic that costs recall in a way no test on a
     /// cosine corpus would catch.
@@ -123,7 +126,10 @@ impl<S: VectorNodeStore> IvfFlat<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: VectorNodeStore> VectorIndexEngine for IvfFlat<S> {
+impl<S> VectorIndexEngine for IvfFlat<S>
+where
+    S: VectorNodeStore,
+{
     fn kind(&self) -> EngineKind {
         EngineKind::IvfFlat
     }
@@ -136,7 +142,10 @@ impl<S: VectorNodeStore> VectorIndexEngine for IvfFlat<S> {
     /// holds the vector of whatever was assigned to it, so a stale one
     /// returns the document a second time, ranked at a distance it no longer
     /// has.
-    async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()> {
+    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element,
+    {
         let trained = self.trained().await?;
 
         // Read before the write, because `staging.insert` overwrites the node
@@ -203,13 +212,17 @@ impl<S: VectorNodeStore> VectorIndexEngine for IvfFlat<S> {
         self.build().await.map(|_| ())
     }
 
-    async fn search_where<E: Element, A: Admit>(
+    async fn search_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         match self.trained().await? {
             None => self.staging.search_where(query, k, effort, admit).await,
             Some(state) => self.search_lists(&state, query, k, effort, admit).await,

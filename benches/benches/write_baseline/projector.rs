@@ -10,10 +10,7 @@ struct EmptyProjector;
 
 #[async_trait::async_trait]
 impl DocumentMutationProjector for EmptyProjector {
-    async fn reconcile(
-        &self,
-        _context: &DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -22,7 +19,7 @@ impl DocumentMutationProjector for EmptyProjector {
         _context: &DocumentMutationContext<'_>,
         _collection: &str,
         _doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 }

@@ -22,12 +22,11 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_path::Server;
-use crate::request_scope::bound;
-use crate::router::{AppState, ImportResult, NodePermission};
+use crate::router::{AppState, NodePermission};
 use crate::validation::validate_collection_name;
 
 /// Maximum number of collections that can be specified in export request.
@@ -84,7 +83,7 @@ pub async fn export(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(request): Json<ExportRequest>,
-) -> Result<Response, HttpError> {
+) -> crate::Result<Response> {
     require_permission(&state, &identity, NodePermission::DocumentRead).await?;
 
     if !state.dev_mode {
@@ -93,7 +92,7 @@ pub async fn export(
         ));
     }
 
-    let backup = bound(state.require_backup()?, &identity.context());
+    let client = state.require_backup()?;
 
     // Log warning if filepath was provided (Go-compatibility note)
     if let Some(ref filepath) = request.filepath {
@@ -126,16 +125,9 @@ pub async fn export(
         validate_collection_name(col)?;
     }
 
-    let collections = if request.collections.is_empty() {
-        None
-    } else {
-        Some(request.collections)
-    };
-
-    let data = backup
-        .export(collections, request.pretty)
-        .await
-        .map_err(http_error_from_backend_message)?;
+    let data = client
+        .export_backup(&identity.context(), &request.collections, request.pretty)
+        .await?;
 
     // Return as JSON with appropriate content type
     // Go returns empty body (writes to file), but we return data in response
@@ -169,7 +161,7 @@ pub async fn import(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     body: Bytes,
-) -> Result<StatusCode, HttpError> {
+) -> crate::Result<StatusCode> {
     require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
 
     if !state.dev_mode {
@@ -178,7 +170,8 @@ pub async fn import(
         ));
     }
 
-    let backup = bound(state.require_backup()?, &identity.context());
+    let client = state.require_backup()?;
+    let context = identity.context();
 
     // Convert bytes to UTF-8 string
     let body_str = String::from_utf8(body.to_vec())
@@ -234,47 +227,15 @@ pub async fn import(
 
     // Each write goes through this server's request path, as the caller.
     let host = Server::autocommit(state.clone(), identity);
-    let _result = backup
-        .import(&body_str, &host)
-        .await
-        .map_err(http_error_from_backend_message)?;
+    client.import_backup(&context, &host, &body_str).await?;
 
     // Return empty body to match Go DefraDB behavior
     Ok(StatusCode::OK)
 }
 
-/// Response for import operation.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ImportResponse {
-    /// Whether the import completed successfully.
-    pub success: bool,
-    /// Number of documents imported.
-    pub documents_imported: u64,
-    /// Number of documents skipped.
-    pub documents_skipped: u64,
-    /// Collections affected by the import.
-    pub collections_affected: Vec<String>,
-    /// Non-fatal errors encountered during import.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub errors: Vec<String>,
-}
-
-impl From<ImportResult> for ImportResponse {
-    fn from(result: ImportResult) -> Self {
-        Self {
-            success: result.errors.is_empty(),
-            documents_imported: result.documents_imported,
-            documents_skipped: result.documents_skipped,
-            collections_affected: result.collections_affected,
-            errors: result.errors,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router::ImportResult;
 
     #[test]
     fn test_export_request_empty() {
@@ -297,54 +258,6 @@ mod tests {
         let json = r#"{"collections": ["Users"], "format": "json"}"#;
         let request: ExportRequest = serde_json::from_str(json).unwrap();
         assert_eq!(request.format, Some("json".to_string()));
-    }
-
-    #[test]
-    fn test_import_response_serialize() {
-        let response = ImportResponse {
-            success: true,
-            documents_imported: 10,
-            documents_skipped: 2,
-            collections_affected: vec!["Users".to_string(), "Posts".to_string()],
-            errors: vec![],
-        };
-        let json = serde_json::to_string(&response).unwrap();
-        assert!(json.contains("success"));
-        assert!(json.contains("true"));
-        assert!(json.contains("documents_imported"));
-        assert!(json.contains("10"));
-        assert!(json.contains("collections_affected"));
-        // errors should be omitted when empty
-        assert!(!json.contains("errors"));
-    }
-
-    #[test]
-    fn test_import_response_with_errors() {
-        let response = ImportResponse {
-            success: false,
-            documents_imported: 5,
-            documents_skipped: 0,
-            collections_affected: vec!["Users".to_string()],
-            errors: vec!["Failed to import document bae-123".to_string()],
-        };
-        let json = serde_json::to_string(&response).unwrap();
-        assert!(json.contains("\"success\":false"));
-        assert!(json.contains("errors"));
-        assert!(json.contains("Failed to import"));
-    }
-
-    #[test]
-    fn test_import_response_from_import_result() {
-        let result = ImportResult {
-            documents_imported: 15,
-            documents_skipped: 3,
-            collections_affected: vec!["Users".to_string()],
-            errors: vec![],
-        };
-        let response = ImportResponse::from(result);
-        assert!(response.success);
-        assert_eq!(response.documents_imported, 15);
-        assert_eq!(response.documents_skipped, 3);
     }
 }
 

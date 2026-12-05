@@ -24,8 +24,8 @@ pub enum SubjectRestriction {
 }
 
 impl SubjectRestriction {
-    pub fn satisfies(&self, subject: &Subject) -> std::result::Result<(), String> {
-        match self {
+    pub fn satisfies(&self, subject: &Subject) -> crate::Result<()> {
+        (match self {
             SubjectRestriction::Entity => match subject {
                 Subject::Entity(_) => Ok(()),
                 _ => Err(format!(
@@ -89,7 +89,8 @@ impl SubjectRestriction {
                 }
             }
             SubjectRestriction::Any => Ok(()),
-        }
+        })
+        .map_err(|message| crate::Error::SubjectRestrictionMismatch { message })
     }
 }
 

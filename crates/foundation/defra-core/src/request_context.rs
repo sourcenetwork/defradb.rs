@@ -155,7 +155,10 @@ impl RequestContext {
     /// Runs `future` with this context installed in the thread-local state
     /// tests set the old way, so a test double that reads that state sees the
     /// request it serves; outside tests this is `future` itself.
-    pub fn mirror<F: Future>(&self, future: F) -> impl Future<Output = F::Output> {
+    pub fn mirror<F>(&self, future: F) -> impl Future<Output = F::Output>
+    where
+        F: Future,
+    {
         #[cfg(any(test, feature = "ambient"))]
         return crate::ambient::mirror(self.clone(), future);
         #[cfg(not(any(test, feature = "ambient")))]

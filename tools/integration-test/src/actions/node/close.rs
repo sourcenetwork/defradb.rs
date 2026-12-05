@@ -1,4 +1,4 @@
-use crate::scenario::{Common, Failure, Op};
+use crate::scenario::{Common, Op};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,7 +31,7 @@ impl Op for Close {
         self.expected_error.as_deref()
     }
 
-    fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
+    fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         state.node(self.common.node())?;
         state.stop_node(self.common.node(), self.keep_data);

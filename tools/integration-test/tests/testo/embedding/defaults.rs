@@ -306,6 +306,7 @@ fn a_patch_replacing_the_collection_with_other_defaults_is_refused() {
         TestCase {
             id: integration_test::scenario_id!(),
             client_types: Some(RUST_CLIENTS),
+            multiplier_excludes: &["secondary-index"],
             ..Default::default()
         },
         ARTICLE_WITH_DEFAULTS,

@@ -170,7 +170,7 @@ fn a_commit_while_a_reader_is_still_open_is_refused_and_writes_nothing() {
 
     let refused = registry.commit(&handle).await;
     assert!(
-        matches!(&refused, Err(TransactionError::CommitRefused(message)) if message.contains("still holds the transaction")),
+        matches!(&refused, Err(query::QueryError::Transaction(TransactionError::CommitRefused(message))) if message.contains("still holds the transaction")),
         "{refused:?}"
     );
     // Refused before anything was durable: `aborted`, now and on a repeat
@@ -182,7 +182,7 @@ fn a_commit_while_a_reader_is_still_open_is_refused_and_writes_nothing() {
     assert_eq!(registry.active_transaction_count().unwrap(), 0);
     let repeated = registry.commit(&handle).await;
     assert!(
-        matches!(&repeated, Err(TransactionError::NotFound(_))),
+        matches!(&repeated, Err(query::QueryError::Transaction(TransactionError::NotFound(_)))),
         "{repeated:?}"
     );
     assert_eq!(

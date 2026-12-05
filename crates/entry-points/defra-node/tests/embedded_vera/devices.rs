@@ -10,12 +10,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use defra_node::vera_embedded::{
-    Device, DeviceKey, DeviceRefusal, HostError, SoloDeployment, Switching,
+    Device, DeviceKey, DeviceRefusal, Error as VeraError, HostError, SoloDeployment, Switching,
 };
 use defra_node::{EmbeddedVeraDevice, Error, Node};
 use vera::vera_rs::RpcTransport as _;
 
-use super::switching::{certify, device, eventually, free_address, identity, until_settled, vera};
+use super::switching::{
+    certify, device, eventually, free_address, identity, listing, until_settled, vera,
+};
 use super::{create_user, created, reads_doc, users, POLICY};
 
 /// How long a device the active one no longer lists is watched for a block.
@@ -33,7 +35,7 @@ async fn height(node: &Node) -> u64 {
 
 fn refusal(result: defra_node::Result<()>) -> DeviceRefusal {
     match result {
-        Err(Error::EmbeddedVera(HostError::Devices(refusal))) => refusal,
+        Err(Error::EmbeddedVera(VeraError::Host(HostError::Devices(refusal)))) => refusal,
         other => panic!("expected a refused device list, got {other:?}"),
     }
 }
@@ -108,7 +110,7 @@ fn a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off() {
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let deployment = identity().deal(free_address()).expect("deployment");
+        let deployment = listing(&[&keys[0]]).deal(free_address()).expect("deployment");
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
         let address = laptop
             .embedded_vera_consensus_addr()
@@ -195,7 +197,9 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let deployment = identity().deal(free_address()).expect("deployment");
+        let deployment = listing(&[&keys[0], &keys[1]])
+            .deal(free_address())
+            .expect("deployment");
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
         let address = laptop.embedded_vera_consensus_addr().expect("listener");
         let phone_listen = free_address();

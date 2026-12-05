@@ -16,7 +16,8 @@ pub(crate) async fn apply_cursor_seek_to_iterator(
     collection_short_id: u32,
 ) -> Result<(), query::error::QueryError> {
     if let Some(ref seek) = cursor_seek {
-        let seek_key = resolve_cursor_seek_key(seek, systemstore, collection_short_id).await?;
+        let seek_key =
+            resolve_cursor_seek_key_query(seek, systemstore, collection_short_id).await?;
         iter.apply_cursor_seek(seek_key, seek.inclusive, seek.reversed)
             .await
             .map_err(|e| {
@@ -27,6 +28,15 @@ pub(crate) async fn apply_cursor_seek_to_iterator(
 }
 
 pub async fn resolve_cursor_seek_key(
+    seek: &CursorSeek,
+    systemstore: &NamespaceView,
+    collection_short_id: u32,
+) -> crate::Result<Vec<u8>> {
+    resolve_cursor_seek_key_query(seek, systemstore, collection_short_id)
+        .await
+        .map_err(crate::Error::QueryBoundary)
+}
+pub(crate) async fn resolve_cursor_seek_key_query(
     seek: &CursorSeek,
     systemstore: &NamespaceView,
     collection_short_id: u32,

@@ -75,7 +75,7 @@ fn a_closing_server_finishes_the_http2_streams_in_flight_then_returns() {
         let slow = edge.spawn(async move {
             let response = reader.get(url).send().await?;
             let version = response.version();
-            Ok::<_, net::http::Error>((version, response.text().await?))
+            Ok::<_, net::Error>((version, response.text().await?))
         });
         served.slow_request_started().await;
 

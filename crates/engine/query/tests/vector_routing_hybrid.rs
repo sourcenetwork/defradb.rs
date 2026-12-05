@@ -66,7 +66,10 @@ fn parse(query: &str) -> query::mapper::Select {
 }
 
 fn route_query(query: &str) -> Result<query::planner::vector_routing::VectorRoute, NotRouted> {
-    route(&similarity_query(&parse(query)), &vector_index())
+    route(&similarity_query(&parse(query)), &vector_index()).map_err(|error| match error {
+        query::error::QueryError::VectorRouting(reason) => reason,
+        other => panic!("unexpected routing boundary error: {other}"),
+    })
 }
 
 #[test]

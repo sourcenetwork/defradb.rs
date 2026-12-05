@@ -1,7 +1,10 @@
 use super::*;
 use crate::collection::Cached;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// List all collection names using the transaction's cache.
     ///
     /// This loads all collections from the store into the transaction cache

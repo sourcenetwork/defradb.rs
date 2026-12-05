@@ -13,7 +13,7 @@ use super::*;
 use datastore::BasicTxn;
 use schema::CrdtName;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use storage::corekv::{IterOptions, RetryAttemptError, RetryAttemptValue};
+use storage::corekv::IterOptions;
 use storage::keys::headstore::HeadstoreDocKey;
 use storage::keys::ParkedCrdtBlockKey;
 use storage::namespace::Namespace;
@@ -65,7 +65,7 @@ fn index_error(error: crate::index::error::Error) -> MergeError {
         crate::index::error::Error::Storage(error) => {
             MergeError::Database(crate::error::Error::Storage(error))
         }
-        error => MergeError::MergeFailed(error.to_string()),
+        error => MergeError::MergeFailed(crate::index::error::detail(&error).to_string()),
     }
 }
 
@@ -134,7 +134,7 @@ where
             pool.as_ref(),
             "db::parked_crdt_replay",
             move || async move {
-                match self.replay_parked().await {
+                match self.replay_parked_merge().await {
                     Ok(0) => {}
                     Ok(merged) => {
                         tracing::info!(merged, "merged parked blocks of custom CRDT types")
@@ -150,7 +150,11 @@ where
     /// field, blocks merge oldest first. A block that cannot merge fails on
     /// its own; one whose decryption key is not local stays parked for the
     /// next build.
-    pub async fn replay_parked(&self) -> std::result::Result<usize, MergeError> {
+    pub async fn replay_parked(&self) -> crate::Result<usize> {
+        self.replay_parked_merge().await.map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn replay_parked_merge(&self) -> std::result::Result<usize, MergeError> {
         let mut merged = 0;
         for crdt in self.db.crdts().custom_names() {
             let mut after = None;
@@ -201,7 +205,10 @@ where
             after.push(0);
             options = options.with_start(after);
         }
-        let mut iter = systemstore.iterator(options).await.map_err(storage)?;
+        let mut iter = systemstore
+            .iterator(options)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?;
         let mut parked = Vec::with_capacity(PAGE);
         while parked.len() < PAGE {
             let Some(pair) = iter.next().await.map_err(storage)? else {
@@ -328,20 +335,20 @@ where
                                 } else if error.needs_key() {
                                     kept.store(index, Ordering::Release);
                                 }
-                                RetryAttemptError::Abort(Box::new(error))
+                                datastore::Error::Abort(error)
                             })?;
                         if replayed {
                             merged.push(block.cid);
                         }
                     }
-                    Ok(Box::new(merged) as RetryAttemptValue)
+                    Ok(merged)
                 })
             },
         )
         .await
-        .map_err(|error| match error.downcast_abort::<MergeError>() {
+        .map_err(|error| match error.into_abort() {
             Ok(error) => error,
-            Err(error) => MergeError::Database(crate::Error::Storage(error.into_storage())),
+            Err(error) => MergeError::Database(error.into()),
         })
     }
 
@@ -368,20 +375,16 @@ where
                 let (key, failed, value) = (key.clone(), failed.clone(), value.clone());
                 Box::pin(async move {
                     let systemstore = txn.systemstore();
-                    let abort = |error: storage::corekv::Error| {
-                        RetryAttemptError::Abort(Box::new(MergeError::Storage(error.to_string())))
-                    };
-                    if systemstore.get(&key).await.map_err(abort)?.is_some() {
-                        systemstore.delete(&key).await.map_err(abort)?;
-                        systemstore.set(&failed, &value).await.map_err(abort)?;
+                    if systemstore.get(&key).await?.is_some() {
+                        systemstore.delete(&key).await?;
+                        systemstore.set(&failed, &value).await?;
                     }
-                    Ok(Box::new(()) as RetryAttemptValue)
+                    Ok(())
                 })
             },
         )
         .await
-        .map(|_: ()| ())
-        .map_err(|error| MergeError::Storage(format!("{error:?}")))
+        .map_err(|error: datastore::Error| MergeError::Database(error.into()))
     }
 
     /// The parked block merged as its composite would have merged it: the
@@ -403,7 +406,12 @@ where
         let mut datastore = txn.datastore();
         let headstore = txn.headstore();
         let systemstore = txn.systemstore();
-        if systemstore.get(key).await.map_err(storage)?.is_none() {
+        if systemstore
+            .get(key)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?
+            .is_none()
+        {
             return Ok(false);
         }
         let Some(field_delta) = delta.field() else {
@@ -468,10 +476,16 @@ where
             parents,
         )
         .await
-        .map_err(storage)?;
+        .map_err(|error| {
+            let error = crate::error::storage_detail(&error);
+            MergeError::Storage(error.to_string())
+        })?;
         crate::block::heads::document::commit(&headstore, record.doc_short_id, &write)
             .await
-            .map_err(storage)?;
+            .map_err(|error| {
+                let error = crate::error::storage_detail(&error);
+                MergeError::Storage(error.to_string())
+            })?;
 
         if result.order.is_none() {
             reads.wrote_field(
@@ -521,7 +535,7 @@ where
                     collection.crdts(),
                 )
                 .map_err(index_error)?
-                .with_drains(Some(&self.db.deferred_drains))
+                .with_drains(Some(&self.db.owed.requests))
                 .on_document_update_merge(
                     &datastore,
                     &systemstore,
@@ -532,13 +546,22 @@ where
                 )
                 .await
                 .map_err(index_error)?;
-                datastore
-                    .project_document(collection.name(), &record.doc_id)
-                    .await
-                    .map_err(storage)?;
+                crate::document_projection::project_document(
+                    &(datastore),
+                    collection.name(),
+                    &record.doc_id,
+                )
+                .await
+                .map_err(|error| match error {
+                    crate::Error::Storage(source) => storage(source),
+                    other => MergeError::Database(other),
+                })?;
             }
         }
-        systemstore.delete(key).await.map_err(storage)?;
+        systemstore
+            .delete(key)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?;
         Ok(true)
     }
 }
@@ -551,11 +574,15 @@ where
     /// Merge, in the background, the blocks of the node's custom types that
     /// a build without them parked in this store; `None` with no custom
     /// type. Every build replays them, P2P or not.
-    pub fn start_parked_replay(self: Arc<Self>) -> Option<workers::Background> {
+    pub fn start_parked_replay(self: Arc<Self>) -> Option<crate::Background> {
         self.crdts().custom_names().next()?;
         let blockstore = blockstore::DefraBlockstore::new(Arc::clone(self.store()), true)
             .with_max_txn_retries(self.options().max_txn_retries())
             .placed_on(self.pool());
-        Some(crate::merge::create_merge_handler(self, Arc::new(blockstore)).start_parked_replay())
+        Some(
+            crate::merge::create_merge_handler(self, Arc::new(blockstore))
+                .start_parked_replay()
+                .into(),
+        )
     }
 }

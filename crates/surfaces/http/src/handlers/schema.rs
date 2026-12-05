@@ -5,12 +5,16 @@
 //!
 //! All endpoints enforce NAC permissions when NAC is enabled.
 
-use axum::{extract::State, http::HeaderMap, Json};
+use axum::{
+    extract::{Query, State},
+    http::HeaderMap,
+    Json,
+};
+use rapidhash::RapidHashMap;
 
-use crate::error::{collection_refused, HttpError};
+use crate::error::HttpError;
 use crate::handlers::txn_header::txn_context;
 use crate::identity_extractor::ExtractIdentity;
-use crate::request_scope::bound;
 use crate::router::AppState;
 use schema::CollectionVersion;
 
@@ -21,31 +25,48 @@ use schema::CollectionVersion;
 /// Body: SDL text (text/plain)
 /// Returns: Array of created CollectionVersions
 ///
+/// Query parameters:
+/// - `if-missing` (optional, default false): if true, a collection that
+///   already exists with the same definition is kept and returned, and one
+///   with a different definition fails the request.
+///
 /// The core requires `CollectionPatch` permission when NAC is enabled.
 pub async fn add_collection(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
+    Query(params): Query<RapidHashMap<String, String>>,
     body: String,
-) -> Result<Json<Vec<CollectionVersion>>, HttpError> {
+) -> crate::Result<Json<Vec<CollectionVersion>>> {
+    let if_exists = if_exists(&params)?;
     if let Some(context) = txn_context(&identity, &headers)? {
         let collections = state
             .executor
-            .add_collection_as(&context, &body)
-            .await
-            .map_err(HttpError::from)?;
+            .add_collection_as(&context, &body, if_exists)
+            .await?;
 
         return Ok(Json(collections));
     }
 
-    let schema_ops = bound(state.require_schema()?, &identity.context());
-
-    let collections = schema_ops
-        .add_collection(&body)
-        .await
-        .map_err(collection_refused)?;
+    let collections = state
+        .require_schema()?
+        .add_collection(&identity.context(), &body, if_exists)
+        .await?;
 
     Ok(Json(collections))
+}
+
+fn if_exists(params: &RapidHashMap<String, String>) -> crate::Result<schema::IfExists> {
+    let Some(raw) = params.get("if-missing") else {
+        return Ok(schema::IfExists::Refuse);
+    };
+    match raw.parse::<bool>() {
+        Ok(true) => Ok(schema::IfExists::KeepSame),
+        Ok(false) => Ok(schema::IfExists::Refuse),
+        Err(_) => Err(HttpError::BadRequest(format!(
+            "'if-missing' must be true or false, got '{raw}'"
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -75,6 +96,7 @@ mod finished_txn_tests {
                 State(state),
                 ExtractIdentity::anonymous(),
                 headers,
+                axum::extract::Query(Default::default()),
                 "type User { name: String }".to_owned(),
             ))
             .unwrap();

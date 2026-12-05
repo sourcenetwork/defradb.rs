@@ -8,7 +8,10 @@ use crate::txn::DbTxn;
 
 use super::CommitsFetcher;
 
-impl<S: Store> CommitsFetcher<S> {
+impl<S> CommitsFetcher<S>
+where
+    S: Store,
+{
     /// Get field name from delta
     pub(super) fn get_field_name(&self, delta: &CrdtDelta) -> Option<String> {
         if let Some(field) = delta.field() {

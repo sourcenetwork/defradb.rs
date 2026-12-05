@@ -94,12 +94,10 @@ impl ProductQuantizer {
     ///
     /// `m` must divide `dimensions`: a ragged split would leave one subspace a
     /// different width and its codebook incomparable with the others.
-    pub fn train<C: Clusterer>(
-        clusterer: &C,
-        sample: &[f32],
-        dimensions: usize,
-        m: usize,
-    ) -> Result<Self> {
+    pub fn train<C>(clusterer: &C, sample: &[f32], dimensions: usize, m: usize) -> Result<Self>
+    where
+        C: Clusterer,
+    {
         if dimensions == 0 || m == 0 {
             return Err(Error::Other(
                 "product quantizer needs a non-zero width and subquantizer count".into(),

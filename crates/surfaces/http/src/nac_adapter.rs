@@ -47,7 +47,7 @@ impl NacAdapter {
     /// worker, or without a pool.
     async fn on_pool<T, E, F, Fut>(&self, call: F) -> Result<T, String>
     where
-        F: FnOnce(Arc<dyn NacManagerApi>) -> Fut + Send + 'static,
+        F: OnPoolCallback<T, E, Fut> + Send + 'static,
         Fut: Future<Output = Result<T, E>> + 'static,
         T: Send + 'static,
         E: std::fmt::Display + Send + 'static,
@@ -86,7 +86,12 @@ fn first_outcome(
         match outcome {
             Ok(true) => {}
             Ok(false) => return PermissionCheck::Denied(permission),
-            Err(error) => return PermissionCheck::Failed(permission, error.to_string()),
+            Err(error) => {
+                return PermissionCheck::Failed(
+                    permission,
+                    crate::HttpError::Database(std::sync::Arc::new(error)).into(),
+                )
+            }
         }
     }
     PermissionCheck::Granted
@@ -98,25 +103,10 @@ impl NodeAcpOperations for NacAdapter {
         &self,
         identity: &Did,
         permission: NodePermission,
-    ) -> Result<bool, String> {
-        // A check on a worker (a route already on the pool) reads in place.
-        if self.pool.is_none() || workers::on_worker() {
-            return self
-                .nac
-                .check_permission(identity, permission)
-                .await
-                .map_err(|e| e.to_string());
-        }
-        if let Some(mut outcomes) = self
-            .nac
-            .check_permissions_in_memory(identity, &[permission])
+    ) -> crate::Result<bool> {
+        self.check_permission_message(identity, permission)
             .await
-        {
-            return outcomes.remove(0).map_err(|e| e.to_string());
-        }
-        let identity = identity.clone();
-        self.on_pool(move |nac| async move { nac.check_permission(&identity, permission).await })
-            .await
+            .map_err(crate::HttpError::Operation)
     }
 
     async fn check_permissions(
@@ -147,14 +137,46 @@ impl NodeAcpOperations for NacAdapter {
             Ok::<_, Infallible>(first_missing(nac.as_ref(), &identity, &permissions).await)
         })
         .await
-        .unwrap_or_else(|error| PermissionCheck::Failed(first, error))
+        .unwrap_or_else(|error| PermissionCheck::Failed(first, error.into()))
     }
 
     async fn get_status(&self) -> NacStatus {
         self.nac.status().await
     }
 
-    async fn enable(&self, owner: &Did) -> Result<(), String> {
+    async fn enable(&self, owner: &Did) -> crate::Result<()> {
+        self.enable_message(owner)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+}
+impl NacAdapter {
+    async fn check_permission_message(
+        &self,
+        identity: &Did,
+        permission: NodePermission,
+    ) -> Result<bool, String> {
+        // A check on a worker (a route already on the pool) reads in place.
+        if self.pool.is_none() || workers::on_worker() {
+            return self
+                .nac
+                .check_permission(identity, permission)
+                .await
+                .map_err(|e| e.to_string());
+        }
+        if let Some(mut outcomes) = self
+            .nac
+            .check_permissions_in_memory(identity, &[permission])
+            .await
+        {
+            return outcomes.remove(0).map_err(|e| e.to_string());
+        }
+        let identity = identity.clone();
+        self.on_pool(move |nac| async move { nac.check_permission(&identity, permission).await })
+            .await
+    }
+
+    async fn enable_message(&self, owner: &Did) -> Result<(), String> {
         let owner = owner.clone();
         self.on_pool(move |nac| async move { nac.enable(&owner).await })
             .await
@@ -168,4 +190,21 @@ impl query::NacChecker for NacAdapter {
             .await
             .unwrap_or(false)
     }
+}
+
+trait OnPoolCallback<T, E, Fut>: FnOnce(Arc<dyn NacManagerApi>) -> Fut
+where
+    Fut: Future<Output = Result<T, E>> + 'static,
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+}
+
+impl<CallbackImplementation, T, E, Fut> OnPoolCallback<T, E, Fut> for CallbackImplementation
+where
+    Fut: Future<Output = Result<T, E>> + 'static,
+    T: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+    CallbackImplementation: FnOnce(Arc<dyn NacManagerApi>) -> Fut + ?Sized,
+{
 }

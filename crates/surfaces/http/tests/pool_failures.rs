@@ -32,25 +32,16 @@ impl QueryExecutor for PanickingExecutor {
         self.execute(request).await
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
-        Err(TransactionError::execution("no transactions here"))
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        Err(TransactionError::execution("no transactions here").into())
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::execution("no transactions here"))
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Err(TransactionError::execution("no transactions here").into())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::execution("no transactions here"))
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Err(TransactionError::execution("no transactions here").into())
     }
 
     async fn schema(&self) -> Result<String> {

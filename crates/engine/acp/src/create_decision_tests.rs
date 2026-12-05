@@ -20,7 +20,7 @@ fn decide(create: &str, derived: &[DerivedRelationship], granted: &[(&str, &str,
             object: (*object).into(),
         })
         .collect();
-    workers::block_on(authorize_create(create, derived, |wanted| {
+    workers::block_on(authorize_create(create, derived, |wanted: CreateCheck| {
         let allowed = granted.contains(&wanted);
         async move { Ok(allowed) }
     }))

@@ -53,7 +53,10 @@ mod bearer_hook_tests;
 /// partial changes. However, multiple mutations are NOT atomic with respect
 /// to each other - if you need multiple operations to be atomic, use
 /// `DbDocMutator` with explicit transaction management instead.
-pub struct AutoCommitMutator<S: Store> {
+pub struct AutoCommitMutator<S>
+where
+    S: Store,
+{
     pub(super) db: Arc<DB<S>>,
     pub(super) prepared_inputs: Option<query::prepared::PreparedInputMemo>,
     /// Creates this attempt has made: the ordinal that names a create's
@@ -61,7 +64,10 @@ pub struct AutoCommitMutator<S: Store> {
     pub(super) creates: std::sync::atomic::AtomicU64,
 }
 
-impl<S: Store + 'static> AutoCommitMutator<S> {
+impl<S> AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     /// Create a new auto-committing mutator wrapping the given database.
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self {
@@ -192,6 +198,14 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
 
     pub async fn new_batch_components(
         &self,
+    ) -> crate::Result<(Arc<BatchMutator<S>>, Arc<LensedDocFetcher<S>>)> {
+        self.new_batch_components_query()
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn new_batch_components_query(
+        &self,
     ) -> query::error::Result<(Arc<BatchMutator<S>>, Arc<LensedDocFetcher<S>>)> {
         let txn = Arc::new(self.new_mutation_txn().await?);
         let acp_registration_projection = txn.acp_registration_projection();
@@ -220,7 +234,10 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocMutator for AutoCommitMutator<S> {
+impl<S> DocMutator for AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }

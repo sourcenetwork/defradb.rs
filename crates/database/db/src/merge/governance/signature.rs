@@ -17,7 +17,11 @@ pub enum SignatureStatus {
     NotHeld(Cid),
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// A storage read failure is an error, not an invalid signature, so it
     /// cannot turn into a permanent reject.
     pub(crate) async fn frame_signature(

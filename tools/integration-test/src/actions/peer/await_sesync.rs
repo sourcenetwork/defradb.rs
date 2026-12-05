@@ -32,7 +32,7 @@ impl Op for WaitForSESync {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         if self.doc_ids.is_empty() {
             return Err(Failure::unsupported(format!(
@@ -42,7 +42,7 @@ impl Op for WaitForSESync {
         }
         let events = state
             .node(self.common.node())?
-            .events()
+            .events_harness()
             .map_err(Failure::unsupported)?;
         let doc_ids: Vec<String> = self
             .doc_ids
@@ -50,7 +50,7 @@ impl Op for WaitForSESync {
             .map(|id| id.as_str().to_owned())
             .collect();
         state
-            .block_on(events.se_synced(&doc_ids, MERGE_EVENT))
+            .block_on(events.se_synced_harness(&doc_ids, MERGE_EVENT))
             .map_err(Failure::operation)?;
         Ok(json!({}))
     }

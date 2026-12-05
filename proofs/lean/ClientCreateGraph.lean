@@ -14,6 +14,9 @@ native blocks using the trusted schema; a remote collection version alone is
 not a trusted schema. Present nulls remain fields in the native block graph;
 omitted fields do not. Rust owners: crates/database/db/src/block/builder/immutable.rs,
 compute.rs, and client_create.rs.
+The public signature builders return DB-owned Results. Their unchanged
+validation bodies live in private `_checked` helpers; this model still owns
+the graph, intent, history and exact-wave decisions in those bodies.
 -/
 
 namespace ClientCreateGraph

@@ -77,10 +77,10 @@ impl Drop for Process {
 
 impl GoNode {
     /// Start `binary` as `options` say and wait for its HTTP API.
-    pub fn start(binary: &Path, options: &GoOptions) -> Result<Self, GoNodeError> {
-        let root = tempfile::tempdir()?;
+    pub fn start(binary: &Path, options: &GoOptions) -> crate::Result<Self> {
+        let root = tempfile::tempdir().map_err(GoNodeError::Setup)?;
         let log_path = root.path().join("node.log");
-        let log = File::create(&log_path)?;
+        let log = File::create(&log_path).map_err(GoNodeError::Setup)?;
         let data = match &options.dir {
             Some(dir) => dir.clone(),
             None => root.path().join("data"),
@@ -145,14 +145,16 @@ impl GoNode {
         let mut process = Process(
             command
                 .stdin(Stdio::null())
-                .stdout(log.try_clone()?)
+                .stdout(log.try_clone().map_err(GoNodeError::Setup)?)
                 .stderr(log)
-                .spawn()?,
+                .spawn()
+                .map_err(GoNodeError::Setup)?,
         );
 
         let deadline = Instant::now() + READY_TIMEOUT;
         loop {
-            let text = String::from_utf8_lossy(&std::fs::read(&log_path)?).into_owned();
+            let log = std::fs::read(&log_path).map_err(GoNodeError::Setup)?;
+            let text = String::from_utf8_lossy(&log).into_owned();
             if let Some(api_url) = ready_url(&text) {
                 return Ok(Self {
                     _process: process,
@@ -160,11 +162,11 @@ impl GoNode {
                     _root: root,
                 });
             }
-            if let Some(status) = process.0.try_wait()? {
-                return Err(GoNodeError::Exited { status, log: text });
+            if let Some(status) = process.0.try_wait().map_err(GoNodeError::Setup)? {
+                return Err(GoNodeError::Exited { status, log: text }.into());
             }
             if Instant::now() >= deadline {
-                return Err(GoNodeError::NotReady { log: text });
+                return Err(GoNodeError::NotReady { log: text }.into());
             }
             std::thread::sleep(Duration::from_millis(20));
         }

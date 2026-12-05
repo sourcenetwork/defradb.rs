@@ -66,8 +66,27 @@ impl std::fmt::Display for TransactionConflict {
 #[derive(Error, Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
+    /// A storage operation failed while reclaiming prolly tree nodes.
+    #[error("prolly tree store: {0}")]
+    ProllyReclaim(#[source] Box<Error>),
+
     #[error("unsupported browser full-text language '{0}'; use 'english'")]
     UnsupportedBrowserFulltextLanguage(String),
+
+    #[error(transparent)]
+    Cid(std::sync::Arc<super::CidFailure>),
+
+    #[error("{context}: {source}")]
+    RetryPayload {
+        context: &'static str,
+        source: std::sync::Arc<super::RetryPayloadFailure>,
+    },
+
+    #[error("replicator retry intervals must be a non-empty list of positive integers")]
+    InvalidRetryIntervals,
+
+    #[error(transparent)]
+    Worker(#[from] workers::Error),
 
     /// A projection's actual actor cannot administer its required source edge.
     #[error(
@@ -178,7 +197,7 @@ pub enum Error {
     /// The engine failed, other than with an I/O error, while it made a
     /// commit durable: the commit may have landed. The text is the cause's.
     #[error("{0}")]
-    CommitIndeterminate(Box<Error>),
+    CommitIndeterminate(#[source] Box<Error>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -280,6 +299,29 @@ impl From<regolith::Error> for Error {
 impl From<defra_core::cbor::Error> for Error {
     fn from(err: defra_core::cbor::Error) -> Self {
         Error::Serialization(err.to_string())
+    }
+}
+
+impl From<cid::Error> for Error {
+    fn from(source: cid::Error) -> Self {
+        let io = match &source {
+            cid::Error::Io(error) => Some(super::IoFailure::from(error)),
+            _ => None,
+        };
+        let facts = (std::mem::discriminant(&source), io);
+        Self::Cid(std::sync::Arc::new(super::SharedFailure::new(
+            source, facts,
+        )))
+    }
+}
+
+impl Error {
+    pub(crate) fn retry_payload(context: &'static str, source: defra_core::Error) -> Self {
+        let facts = (std::mem::discriminant(&source), source.to_string());
+        Self::RetryPayload {
+            context,
+            source: std::sync::Arc::new(super::SharedFailure::new(source, facts)),
+        }
     }
 }
 

@@ -299,6 +299,35 @@ impl CollectionVersion {
         self.policy.is_some() || self.chunk_of.is_some()
     }
 
+    /// Every index field reference this version does not hold a field for.
+    ///
+    /// An index names its fields by name, so a version a rename left pointing
+    /// at a name it no longer has is refused here. A vector embedding's fields
+    /// are checked by `validate_collection_changes`.
+    pub fn missing_index_fields(&self) -> Vec<String> {
+        let has = |name: &str| self.fields.iter().any(|field| field.name == name);
+        let mut missing = Vec::new();
+        for index in &self.indexes {
+            for field in &index.fields {
+                if !has(&field.name) {
+                    missing.push(format!(
+                        "index '{}' references field '{}' which does not exist in schema",
+                        index.name, field.name
+                    ));
+                }
+            }
+        }
+        for index in &self.fulltext_indexes {
+            if !has(&index.field_name) {
+                missing.push(format!(
+                    "full-text index on field '{}' references a field which does not exist in schema",
+                    index.field_name
+                ));
+            }
+        }
+        missing
+    }
+
     /// The `@chunk` settings of `field`, if it has any.
     pub fn chunked_field(&self, field: &str) -> Option<&ChunkedField> {
         self.chunked_fields.iter().find(|c| c.field_name == field)

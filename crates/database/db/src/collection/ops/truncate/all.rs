@@ -4,7 +4,10 @@ use super::*;
 
 const CHUNK_SIZE: usize = 1000;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Delete every document of `collection`, with its heads, blocks and
     /// index entries, keeping the collection; the number of documents.
     ///
@@ -61,7 +64,7 @@ impl<S: Store> crate::database::DB<S> {
             let doc_prefix = collection.collection_key_prefix();
             let prefix_len = doc_prefix.len();
             let opts = IterOptions::new().with_prefix(doc_prefix);
-            let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = datastore.iterator(opts).await.map_err(Error::from)?;
             let mut ids = Vec::new();
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) {
@@ -141,17 +144,15 @@ impl<S: Store> crate::database::DB<S> {
                 collection.deleted_key(doc_short_id),
                 collection.version_key(doc_short_id),
             ] {
-                datastore.delete(&key).await.map_err(Error::Storage)?;
+                datastore.delete(&key).await.map_err(Error::from)?;
             }
 
-            let heads = crate::block::heads::document::load(&headstore, doc_short_id)
-                .await
-                .map_err(Error::Storage)?;
+            let heads = crate::block::heads::document::load(&headstore, doc_short_id).await?;
             let block_cids = crate::block::heads::document::live_cids(&heads);
             headstore
                 .delete(&crate::block::heads::document::set_key(doc_short_id))
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             delete_prefix(
                 &headstore,
                 HeadstorePriorityKey::document_prefix(doc_short_id),
@@ -165,10 +166,8 @@ impl<S: Store> crate::database::DB<S> {
                         "document short ID {doc_short_id} has no canonical DocID"
                     ))
                 })?;
-            datastore
-                .project_document(collection.name(), &doc_id)
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(&(datastore), collection.name(), &doc_id)
+                .await?;
             crate::block::cleanup::delete_owned_dag(
                 &blockstore,
                 &systemstore,
@@ -251,13 +250,12 @@ impl<S: Store> crate::database::DB<S> {
         // Collect block CIDs from the collection's heads, then delete them
         // with the guards that record their publication.
         let block_cids = crate::block::heads::live_collection_heads(&headstore, short_id)
-            .await
-            .map_err(Error::Storage)?
+            .await?
             .live;
         headstore
             .delete(&HeadstoreColSetKey::new(short_id).bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         delete_prefix(
             &headstore,
             HeadstoreColPublishedKey::collection_prefix(short_id),

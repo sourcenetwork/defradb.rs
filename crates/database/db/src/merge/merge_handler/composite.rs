@@ -150,7 +150,11 @@ enum CompositeMergeFrame {
     },
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Process a Composite delta from a block.
     ///
     /// Composite deltas contain links to the actual field blocks.
@@ -162,6 +166,20 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
     /// handles collection headstore updates, so we skip creating local collection blocks
     /// to avoid race conditions with _commits queries.
     pub async fn process_composite_delta(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        payload: &defra_core::block::CompositeDeltaPayload,
+        metadata: &BlockMetadata<'_>,
+        from_collection: bool,
+        depth: usize,
+    ) -> crate::Result<MergeOutcome> {
+        self.process_composite_delta_merge(cid, block, payload, metadata, from_collection, depth)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn process_composite_delta_merge(
         &self,
         cid: &Cid,
         block: &Block,
@@ -192,7 +210,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
         }
 
-        let doc_id_str = match self.resolve_composite_doc_id(cid, block, depth).await {
+        let doc_id_str = match self.resolve_composite_doc_id_merge(cid, block, depth).await {
             Ok(doc_id) => doc_id,
             Err(error) => {
                 return self
@@ -416,7 +434,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             match frame {
                 CompositeMergeFrame::Enter { cid, source, depth } => {
                     let is_root = source.is_root();
-                    self.ensure_merge_depth(&cid, depth)?;
+                    self.ensure_merge_depth_merge(&cid, depth)?;
                     if self.has_merged_composite(&cid) {
                         if is_root {
                             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
@@ -882,7 +900,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 )
                 .await;
         }
-        self.ensure_merge_depth(cid, depth)?;
+        self.ensure_merge_depth_merge(cid, depth)?;
         if systemstore
             .has(&super::history::state_key(cid))
             .await
@@ -929,7 +947,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             match frame {
                 CompositeMergeFrame::Enter { cid, source, depth } => {
                     let is_root = source.is_root();
-                    self.ensure_merge_depth(&cid, depth)?;
+                    self.ensure_merge_depth_merge(&cid, depth)?;
                     if self.has_merged_composite(&cid)
                         || Self::has_batch_merged_composite(batch_merged, &cid)
                     {
