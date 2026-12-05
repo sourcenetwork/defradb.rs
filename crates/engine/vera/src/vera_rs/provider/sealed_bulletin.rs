@@ -84,11 +84,11 @@ impl VeraRsProvider {
             .ok_or(SealedBulletinError::NotEnabled)?;
         let mut keys = Vec::with_capacity(devices.len());
         let mut requests = Vec::with_capacity(devices.len());
-        for (records, device) in records[1..].chunks_exact(2).zip(devices) {
-            let key = decode_record::<RegisteredKey>(&records[0])
+        for ([reader, admission], device) in records[1..].as_chunks::<2>().0.iter().zip(devices) {
+            let key = decode_record::<RegisteredKey>(reader)
                 .filter(|key| !key.revoked && key.recipient.device == device)
                 .ok_or(SealedBulletinError::InvalidRecipients)?;
-            decode_record::<DeviceRecord>(&records[1])
+            decode_record::<DeviceRecord>(admission)
                 .filter(|record| {
                     record.removed.is_none() && record.admission == key.recipient.admission
                 })
