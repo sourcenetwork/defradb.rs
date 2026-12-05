@@ -15,7 +15,10 @@ use storage::keys::datastore::{
     vector_epoch_prefix, vector_pending_log, VectorAuxKey, VectorIndexKey,
 };
 
-use super::{Meta, Node, NodeId, VectorNodeStore};
+use super::{
+    IterateAuxCallback, IterateAuxWhileCallback, IterateNodesCallback, IteratePendingLogCallback,
+    Meta, Node, NodeId, VectorNodeStore, WriteAuxFromNodesCallback,
+};
 use crate::index::error::Result;
 use crate::index::vector::codec::{decode_meta, decode_node, encode_meta, encode_node};
 
@@ -98,7 +101,10 @@ const CLEAR_BATCH: usize = 1024;
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<T: Reader + Writer + MaybeSend> VectorNodeStore for KvNodeStore<'_, T> {
+impl<T> VectorNodeStore for KvNodeStore<'_, T>
+where
+    T: Reader + Writer + MaybeSend,
+{
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
         self.read();
         match self.txn.get(&self.node_key(id)).await? {
@@ -180,7 +186,7 @@ impl<T: Reader + Writer + MaybeSend> VectorNodeStore for KvNodeStore<'_, T> {
     /// The prefix stops at this epoch's node discriminator.
     async fn scan_nodes<F>(&self, mut limit: usize, mut visit: F) -> Result<bool>
     where
-        F: FnMut(Node) -> Result<()> + MaybeSend,
+        F: IterateNodesCallback + MaybeSend,
     {
         let mut iter = self
             .txn
@@ -268,7 +274,7 @@ impl<T: Reader + Writer + MaybeSend> VectorNodeStore for KvNodeStore<'_, T> {
 
     async fn write_aux_from_nodes<F>(&mut self, kind: u8, mut encode: F) -> Result<u64>
     where
-        F: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> + MaybeSend,
+        F: WriteAuxFromNodesCallback + MaybeSend,
     {
         let mut iter = self
             .txn
@@ -293,7 +299,17 @@ impl<T: Reader + Writer + MaybeSend> VectorNodeStore for KvNodeStore<'_, T> {
     /// kind.
     async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<()> + MaybeSend,
+        F: IterateAuxCallback + MaybeSend,
+    {
+        self.iterate_aux_while(kind, key_prefix, |key: &[u8], value: &[u8]| {
+            visit(key, value).map(|()| ControlFlow::Continue(()))
+        })
+        .await
+    }
+
+    async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
+    where
+        F: IterateAuxWhileCallback + MaybeSend,
     {
         let prefix = self.aux_key(kind, key_prefix);
         // Every stored entry has a separator after the discriminator, whether
@@ -306,7 +322,9 @@ impl<T: Reader + Writer + MaybeSend> VectorNodeStore for KvNodeStore<'_, T> {
         while let Some(pair) = iter.next().await? {
             self.read();
             let key = pair.key.get(strip..).unwrap_or_default();
-            visit(key, &pair.value)?;
+            if visit(key, &pair.value)?.is_break() {
+                break;
+            }
         }
         Ok(())
     }
@@ -342,7 +360,7 @@ impl<T: Reader + Writer + MaybeSend> VectorNodeStore for KvNodeStore<'_, T> {
     /// visits the oldest entry held first.
     async fn iterate_pending_log<F>(&self, mut visit: F) -> Result<()>
     where
-        F: FnMut(u64, &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
+        F: IteratePendingLogCallback + MaybeSend,
     {
         let log = self.pending_log_keys();
         let mut iter = self

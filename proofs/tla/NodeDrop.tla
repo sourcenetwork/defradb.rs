@@ -18,6 +18,11 @@
 \* abort only sets a flag: the task ends at its next poll on its own worker,
 \* and the thread that dropped the node waits for nothing, so a drop on a
 \* worker thread cannot wait on its own worker.
+\* Database Background (crates/database/db/src/database/background.rs) forwards abort
+\* and poll to the original worker handle, wrapping only its error. The
+\* shutdown set keeps database and worker handles as separate variants and
+\* awaits either under the same deadline; neither wrapper changes an action
+\* or state in this model.
 \*
 \* What must never happen:
 \*   1. a node dropped without shutdown keeps its pool and store alive

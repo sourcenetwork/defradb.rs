@@ -1,3 +1,4 @@
+use crate::action_gate::ListActionsRead;
 use crate::actions::shared::ExpectedAction;
 use crate::clients::{CliRun, HttpRun};
 use crate::scenario::{Common, Failure, Op};
@@ -10,7 +11,8 @@ use testo::prelude::*;
 ///
 /// `listen` is Go's `action.events.start`: it records the node's action
 /// events, which `Wait { expectedAction }` then reads. `expectedAction` is
-/// Go's `action.listAfterEventAsync`, which lists while an action runs.
+/// Go's `action.listAfterEventAsync`. It arms the gate before the operation
+/// and its listing run concurrently. The listing opens the gate after reading.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListActions {
@@ -40,47 +42,58 @@ impl Op for ListActions {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         if let Some(staged) = self.staged(state) {
             return staged;
         }
-        state
-            .block_on(
-                state
-                    .scope_as(None, identity)
-                    .scoped(&*state.node_on(self.common.node())?)
-                    .list_actions(),
-            )
-            .map(|actions| json!({ "actions": actions }))
-            .map_err(|e| Failure::operation(e.to_string()))
+        self.list(state, || {
+            state
+                .block_on(
+                    state
+                        .scope_as(None, identity)
+                        .scoped(&*state.node_on(self.common.node())?)
+                        .list_actions(),
+                )
+                .map(|actions| json!({ "actions": actions }))
+                .map_err(|e| Failure::operation(e.to_string()))
+        })
     }
 }
 
 impl ListActions {
-    /// The staged forms' results; `None` for a plain listing.
-    ///
-    /// A list taken while an action runs is refused: the node can finish a
-    /// truncate or a view refresh before any list reads it, and nothing holds
-    /// an action in progress, so the result would depend on timing.
-    fn staged(&self, state: &State) -> Option<Result<Value, Failure>> {
+    fn staged(&self, state: &State) -> Option<crate::Result<Value>> {
         if self.listen {
             return Some(self.listen(state).map(|()| json!({})));
         }
-        if self.after_action.is_some() {
-            return Some(Err(Failure::unsupported(format!(
-                "{} argument expectedAction: nothing holds an action in progress for a list to see",
-                Self::name()
-            ))));
+        self.after_action.as_ref().map(|expected| {
+            state
+                .node(self.common.node())?
+                .spec
+                .action_gate
+                .as_ref()
+                .ok_or_else(|| Failure::operation("the node has no action gate".into()))?
+                .arm(expected)?;
+            Ok(json!({}))
+        })
+    }
+
+    fn list<F>(&self, state: &State, read: F) -> Result<Value, Failure>
+    where
+        F: ListActionsRead,
+    {
+        let node = state.node(self.common.node())?;
+        match &node.spec.action_gate {
+            Some(gate) => gate.list(read),
+            None => read(),
         }
-        None
     }
 
     /// Go's `action.events.start`: record the node's action events from now.
-    fn listen(&self, state: &State) -> Result<(), Failure> {
+    fn listen(&self, state: &State) -> crate::Result<()> {
         state
             .node(self.common.node())?
-            .listen_actions()
+            .listen_actions_harness()
             .map(drop)
             .map_err(Failure::unsupported)
     }
@@ -93,12 +106,14 @@ impl HttpRun for ListActions {
             if let Some(staged) = action.staged(state) {
                 return staged;
             }
-            state
-                .http_as(action.common.node(), identity, |client| async move {
-                    client.action_list().await
-                })?
-                .map(|actions| json!({ "actions": actions }))
-                .map_err(|e| Failure::operation(e.to_string()))
+            action.list(state, || {
+                state
+                    .http_as(action.common.node(), identity, |client| async move {
+                        client.action_list().await
+                    })?
+                    .map(|actions| json!({ "actions": actions }))
+                    .map_err(|e| Failure::operation(e.to_string()))
+            })
         });
     }
 }
@@ -110,10 +125,17 @@ impl CliRun for ListActions {
             if let Some(staged) = action.staged(state) {
                 return staged;
             }
-            state
-                .defra_client_as(action.common.node(), None, identity, &["action", "list"])
-                .map(|actions| json!({ "actions": actions }))
-                .map_err(Failure::operation)
+            action.list(state, || {
+                state
+                    .defra_client_as_harness(
+                        action.common.node(),
+                        None,
+                        identity,
+                        &["action", "list"],
+                    )
+                    .map(|actions| json!({ "actions": actions }))
+                    .map_err(Failure::operation)
+            })
         });
     }
 }

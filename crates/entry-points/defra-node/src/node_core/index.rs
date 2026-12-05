@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use acp::nac::NodePermission;
 use db::IndexManager;
 use defra_core::{ActionExecution, RequestContext};
 use schema::{
@@ -83,8 +82,7 @@ impl NodeCore<'_> {
     ) -> Result<IndexDescription> {
         let caller = self.node.admitted_caller(context)?;
         if caller.txn().is_some() {
-            let kind = IndexManager::requested_kind(&fields, unique, vector, fulltext)
-                .map_err(db::Error::from)?;
+            let kind = IndexManager::requested_kind(&fields, unique, vector, fulltext)?;
             return self
                 .node
                 .runner()
@@ -97,26 +95,18 @@ impl NodeCore<'_> {
         let (collection, name) = (collection.to_owned(), name.map(str::to_owned));
         self.node
             .on_pool(move || async move {
-                database
-                    .check_node_access_as(&context, NodePermission::CollectionGet)
-                    .await?;
-                database
-                    .check_node_access_as(&context, NodePermission::IndexCreate)
-                    .await?;
-                let kind = IndexManager::requested_kind(&fields, unique, vector, fulltext)
-                    .map_err(db::Error::from)?;
-                Ok(match wait_for_build {
-                    true => {
-                        database
-                            .create_index(&collection, name.as_deref(), fields, kind)
-                            .await?
-                    }
-                    false => {
-                        database
-                            .start_index(&collection, name.as_deref(), fields, kind)
-                            .await?
-                    }
-                })
+                Ok(database
+                    .create_index_as(
+                        &context,
+                        &collection,
+                        name.as_deref(),
+                        fields,
+                        unique,
+                        vector,
+                        fulltext,
+                        wait_for_build,
+                    )
+                    .await?)
             })
             .await
     }
@@ -137,26 +127,25 @@ impl NodeCore<'_> {
                 .indexes_in_txn_as(&caller, collection)
                 .await
                 .map_err(transaction_error)?;
-            return Ok(listings(&version, &actions));
+            let indexes = db::index_listing(&version, &actions);
+            return Ok(listings(version.name, indexes).collect());
         }
         let database = Arc::clone(self.node.database());
         let context = caller;
         let name = collection.to_owned();
         self.node
             .on_pool(move || async move {
-                database
-                    .check_node_access_as(&context, NodePermission::CollectionGet)
-                    .await?;
-                database
-                    .check_node_access_as(&context, NodePermission::IndexList)
-                    .await?;
-                let collection = database
-                    .get_collection(&name)?
-                    .ok_or_else(|| Error::CollectionMissing(name.clone()))?;
-                let actions = database
-                    .list_index_actions_as(&context, collection.collection_id())
-                    .await?;
-                Ok(listings(collection.schema(), &actions))
+                let collections = database
+                    .list_indexes_as(&context, Some(&name))
+                    .await
+                    .map_err(|error| match error {
+                        db::Error::CollectionNotFound(name) => Error::CollectionMissing(name),
+                        other => other.into(),
+                    })?;
+                Ok(collections
+                    .into_iter()
+                    .flat_map(|collection| listings(collection.collection_name, collection.indexes))
+                    .collect())
             })
             .await
     }
@@ -195,29 +184,21 @@ impl NodeCore<'_> {
         let (collection, name) = (collection.to_owned(), name.to_owned());
         self.node
             .on_pool(move || async move {
-                database
-                    .check_node_access_as(&context, NodePermission::CollectionGet)
-                    .await?;
-                database
-                    .check_node_access_as(&context, NodePermission::IndexDelete)
-                    .await?;
-                Ok(database.drop_index(&collection, &name).await?)
+                Ok(database.drop_index_as(&context, &collection, &name).await?)
             })
             .await
     }
 }
 
-/// [`db::index_listing`], as the node returns it.
 fn listings(
-    version: &schema::CollectionVersion,
-    actions: &rapidhash::RapidHashMap<u32, ActionExecution>,
-) -> Vec<IndexListing> {
-    db::index_listing(version, actions)
+    collection_name: String,
+    indexes: Vec<(IndexDescription, ActionExecution)>,
+) -> impl Iterator<Item = IndexListing> {
+    indexes
         .into_iter()
-        .map(|(index, execution)| IndexListing {
-            description: index,
-            collection_name: version.name.clone(),
+        .map(move |(description, execution)| IndexListing {
+            description,
+            collection_name: collection_name.clone(),
             execution,
         })
-        .collect()
 }

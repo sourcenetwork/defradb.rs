@@ -8,6 +8,8 @@ mod peer;
 mod shutdown;
 
 pub use config::PincPeerConfig;
+#[cfg(feature = "kms")]
+pub use peer::KmsBinder;
 pub use peer::{
     PincBlockstore, PincCoordinator, PincManageChannel, PincPeer, PincReplicationStack,
 };

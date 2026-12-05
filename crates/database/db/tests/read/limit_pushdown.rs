@@ -28,7 +28,10 @@ use storage::RegolithStore;
 const COLLECTION_SIZE: usize = 2000;
 const LIMIT: usize = 10;
 
-async fn seeded_db<S: Store + 'static>(store: S) -> Arc<DB<CountingStore<S>>> {
+async fn seeded_db<S>(store: S) -> Arc<DB<CountingStore<S>>>
+where
+    S: Store + 'static,
+{
     let db = Arc::new(DB::new(CountingStore::new(store)).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await
@@ -56,7 +59,10 @@ async fn seeded_db<S: Store + 'static>(store: S) -> Arc<DB<CountingStore<S>>> {
 /// `COLLECTION_SIZE`-document collection. `point_gets` bounds document
 /// assembly, which does a couple of point lookups (`is_deleted`,
 /// `load_version`) per document.
-async fn assert_limit_query_reads_keys_proportional_to_the_limit<S: Store + 'static>(store: S) {
+async fn assert_limit_query_reads_keys_proportional_to_the_limit<S>(store: S)
+where
+    S: Store + 'static,
+{
     let db = seeded_db(store).await;
     let keys_before = db.store().keys_read();
     let gets_before = db.store().point_gets();
@@ -150,7 +156,10 @@ fn limit_query_reads_keys_proportional_to_the_limit_fjall() {
 /// the fetcher, at the `Store` API boundary, so they observe what explain
 /// actually pulled through that trait — not what any backend read from
 /// disk internally.
-async fn assert_explain_execute_reads_keys_proportional_to_the_limit<S: Store + 'static>(store: S) {
+async fn assert_explain_execute_reads_keys_proportional_to_the_limit<S>(store: S)
+where
+    S: Store + 'static,
+{
     let db = seeded_db(store).await;
     let keys_before = db.store().keys_read();
     let gets_before = db.store().point_gets();

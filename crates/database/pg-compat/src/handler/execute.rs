@@ -343,7 +343,7 @@ impl DefraQueryHandler {
         debug!(sdl, "Creating collection from DDL");
         mgr.add_collection(sdl)
             .await
-            .map_err(|e| pg_error("42000", e))?;
+            .map_err(|e| pg_error("42000", e.to_string()))?;
 
         Ok(encode::encode_empty_response("CREATE TABLE"))
     }

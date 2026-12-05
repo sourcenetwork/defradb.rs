@@ -19,7 +19,9 @@ use tower_service::Service;
 
 use crate::stream::{ClientStream, Conn, Stream};
 use crate::tls::{ClientTls, TlsConnector};
-use crate::BoxError;
+use crate::ConnectError;
+
+pub(crate) mod error;
 
 /// How long the connects to the first address's family run alone before
 /// the other family's start beside them: hyper's connector's default, so a
@@ -30,12 +32,13 @@ const FALLBACK_DELAY: Duration = Duration::from_millis(300);
 /// A connection to `uri`'s host on a nuclei socket, for a protocol spoken
 /// over it directly (a WebSocket): TLS with the system's root certificates
 /// for `https` and `wss`, HTTP/1.1 offered by ALPN, no proxy.
-pub async fn connect(uri: &Uri) -> Result<ClientStream, BoxError> {
+pub async fn connect(uri: &Uri) -> crate::Result<ClientStream> {
     let tls = ClientTls {
         alpn: vec![b"http/1.1".to_vec()],
         ..ClientTls::default()
     }
-    .config()?;
+    .config()
+    .map_err(ConnectError::from)?;
     let connector = Connector {
         tls: Ok(TlsConnector::from(tls)),
         connect_timeout: None,
@@ -56,8 +59,8 @@ pub(crate) struct Connector {
 
 impl Service<Uri> for Connector {
     type Response = Conn;
-    type Error = BoxError;
-    type Future = Pin<Box<dyn Future<Output = Result<Conn, BoxError>> + Send>>;
+    type Error = ConnectError;
+    type Future = Pin<Box<dyn Future<Output = Result<Conn, ConnectError>> + Send>>;
 
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
@@ -70,7 +73,7 @@ impl Service<Uri> for Connector {
 }
 
 impl Connector {
-    async fn connect(self, dst: Uri) -> Result<Conn, BoxError> {
+    async fn connect(self, dst: Uri) -> Result<Conn, ConnectError> {
         let https = is_https(&dst);
         let intercept = self
             .proxies
@@ -97,8 +100,17 @@ impl Connector {
         if let Some(auth) = intercept.basic_auth() {
             tunnel = tunnel.with_auth(auth.clone());
         }
-        poll_fn(|cx| tunnel.poll_ready(cx)).await?;
-        let tunneled = tunnel.call(dst.clone()).await?;
+        poll_fn(|cx| tunnel.poll_ready(cx))
+            .await
+            .map_err(|source| ConnectError::Proxy {
+                source: Box::new(source),
+            })?;
+        let tunneled = tunnel
+            .call(dst.clone())
+            .await
+            .map_err(|source| ConnectError::Proxy {
+                source: Box::new(source),
+            })?;
         self.tls(tunneled.into_stream(), &dst).await
     }
 
@@ -134,11 +146,8 @@ impl Connector {
         }
     }
 
-    async fn tls(&self, stream: Stream, dst: &Uri) -> Result<Conn, BoxError> {
-        let connector = self
-            .tls
-            .clone()
-            .map_err(|reason| -> BoxError { reason.as_ref().into() })?;
+    async fn tls(&self, stream: Stream, dst: &Uri) -> Result<Conn, ConnectError> {
+        let connector = self.tls.clone().map_err(ConnectError::Configuration)?;
         let name = ServerName::try_from(host(dst)?.to_owned())?;
         let tls = connector.connect(name, stream).await?;
         let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");

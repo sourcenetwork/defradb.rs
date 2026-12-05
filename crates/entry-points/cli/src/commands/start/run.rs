@@ -241,8 +241,20 @@ impl Node {
             let _ = timeout(std::time::Duration::from_secs(1), task).await;
         }
 
+        #[cfg(feature = "vera")]
+        if let Some(task) = self.refused_create_cleanup.take() {
+            task.abort();
+            let _ = timeout(std::time::Duration::from_secs(1), task).await;
+        }
+
         if let Some(task) = self.txn_cleanup_task.take() {
             info!("Stopping transaction idle cleanup worker...");
+            task.abort();
+            let _ = timeout(std::time::Duration::from_secs(1), task).await;
+        }
+
+        if let Some(task) = self.owed_drainer.take() {
+            info!("Stopping ACP owed-change drainer...");
             task.abort();
             let _ = timeout(std::time::Duration::from_secs(1), task).await;
         }

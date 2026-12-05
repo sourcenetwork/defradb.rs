@@ -8,7 +8,6 @@ use serde::Serialize;
 
 use super::{map_p2p_bad_request, map_p2p_internal};
 use crate::error::peer_refused;
-use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
@@ -29,13 +28,13 @@ pub struct ShareableAddressResponse {
 ///
 /// GET /api/v0/p2p/info
 ///
-/// Returns connectable peer addresses for the active transport.
+/// Returns the addresses peers reach this node at, each `<peer id>@<ip>:<port>`.
 ///
 /// Requires `P2pPeerInfo` permission when NAC is enabled.
 pub async fn get_info(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<P2pInfoResponse>, HttpError> {
+) -> crate::Result<Json<P2pInfoResponse>> {
     require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
     let Some(p2p) = &state.p2p else {
         return Ok(Json(Vec::new()));
@@ -56,7 +55,7 @@ pub async fn get_info(
 pub async fn sync_status(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<serde_json::Value>, HttpError> {
+) -> crate::Result<Json<serde_json::Value>> {
     require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
 
     let p2p = bound(state.require_p2p()?, &identity.context());
@@ -76,7 +75,7 @@ pub async fn peer_details(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Path(peer_id): Path<String>,
-) -> Result<Json<serde_json::Value>, HttpError> {
+) -> crate::Result<Json<serde_json::Value>> {
     require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
 
     let peer_id = crate::router::TransportPeerId::new(peer_id).map_err(map_p2p_bad_request)?;
@@ -93,7 +92,7 @@ pub async fn peer_details(
 pub async fn get_shareable_address(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<ShareableAddressResponse>, HttpError> {
+) -> crate::Result<Json<ShareableAddressResponse>> {
     require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
 
     let p2p = bound(state.require_p2p()?, &identity.context());
@@ -112,7 +111,7 @@ pub async fn get_shareable_address(
 pub async fn active_peers(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<Vec<String>>, HttpError> {
+) -> crate::Result<Json<Vec<String>>> {
     require_permission(&state, &identity, NodePermission::P2pPeerActive).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     Ok(Json(peer::active_peers(&*p2p).await.map_err(peer_refused)?))
@@ -123,7 +122,7 @@ pub async fn connect(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(addresses): Json<Vec<String>>,
-) -> Result<(), HttpError> {
+) -> crate::Result<()> {
     require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::connect(&*p2p, &addresses).await.map_err(peer_refused)
@@ -134,7 +133,7 @@ pub async fn disconnect(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(addresses): Json<Vec<String>>,
-) -> Result<(), HttpError> {
+) -> crate::Result<()> {
     require_permission(&state, &identity, NodePermission::P2pPeerDisconnect).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::disconnect(&*p2p, &addresses)
@@ -148,12 +147,12 @@ mod tests {
 
     #[test]
     fn test_p2p_info_response_serialize() {
-        // Response is now array of full multiaddrs (Go-compatible format)
-        let response: P2pInfoResponse =
-            vec!["/ip4/127.0.0.1/tcp/9000/p2p/12D3KooWtest".to_string()];
+        // An array of addresses, each `<peer id>@<ip>:<port>` (Go's shape)
+        let address =
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a@127.0.0.1:9000";
+        let response: P2pInfoResponse = vec![address.to_string()];
         let json = serde_json::to_string(&response).unwrap();
-        assert!(json.contains("12D3KooWtest"));
-        assert!(json.contains("/ip4/127.0.0.1/tcp/9000"));
+        assert!(json.contains(address));
         // Verify it's an array, not an object
         assert!(json.starts_with('['));
     }

@@ -89,16 +89,16 @@ impl QueryExecutor for Versions {
         self.execute(request).await
     }
 
-    async fn begin_txn(&self, _readonly: bool) -> Result<TransactionHandle, TransactionError> {
-        Err(TransactionError::not_supported("no transactions here"))
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
+        Err(TransactionError::not_supported("no transactions here").into())
     }
 
-    async fn commit_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
-        Err(TransactionError::not_supported("no transactions here"))
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Err(TransactionError::not_supported("no transactions here").into())
     }
 
-    async fn discard_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
-        Err(TransactionError::not_supported("no transactions here"))
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
+        Err(TransactionError::not_supported("no transactions here").into())
     }
 
     /// Inside a transaction only the collection that transaction added is
@@ -107,7 +107,7 @@ impl QueryExecutor for Versions {
         &self,
         context: &defra_core::RequestContext,
         selector: &schema::CollectionSelector,
-    ) -> Result<Vec<CollectionVersion>, TransactionError> {
+    ) -> query::Result<Vec<CollectionVersion>> {
         let stored = match context.txn() {
             Some(_) => vec![version("MockCollection", "mock-v1", "mock-c", true)],
             None => Self::stored(),
@@ -127,6 +127,7 @@ impl QueryExecutor for Versions {
                 "collection not found. collection version: {}",
                 selector.version_id.clone().unwrap_or_default()
             ))
+            .into()
         })
     }
 }

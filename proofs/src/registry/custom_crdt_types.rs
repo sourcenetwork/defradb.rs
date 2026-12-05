@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "crdt, schema, db-merge, p2p (#2183)";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        family: "Custom CRDT types",
+        name: "INV_ChangedRefused / INV_EqualMerged: a changed chunk rolls back; an equal checked value can publish a head",
+        axis: Tla,
+        anchor: "crates/database/db/src/merge/merge_handler/parked.rs replay_in_txn, replay_page; crates/database/db/src/chunk/guard.rs check_chunk_merge",
+        model_ref: "MC_ParkedChunkGuard_Green.cfg / MC_ParkedChunkGuard_Red_NoGuard.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
+    },
+    Property {
+        family: "Custom CRDT types",
+        name: "changed_refused / absent_pair / matched_pair / invalid_pair: immutable-field and encrypted shape outcomes for an existing chunk",
+        axis: Lean,
+        anchor: "crates/database/db/src/chunk/guard.rs check_chunk_merge",
+        model_ref: "ParkedChunkGuard (lake build)",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/chunk/guard.rs; tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
+    },
+    Property {
         // Custom CRDT types (#2183). A node without a registered type merges
         // the rest of each block, keeps the custom block and a record of it,
         // and acknowledges it; built again with the type, it merges each
@@ -17,7 +35,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Custom CRDT types",
         name: "INV_NoBlindMerge / INV_MergeOnce / INV_OtherFieldsExact / INV_ConvergeWhenDone / LIVE_Converge: an unregistered type is never merged, a parked block merges exactly once, other fields stay exact, and replicas converge once the type is registered",
         axis: Tla,
-        anchor: "crates/building-blocks/crdt/src/field/registry.rs Crdts::delta, Crdts::field, Crdts::part; crates/database/db/src/merge/merge_handler/field.rs merge_field_delta_in_txn; crates/database/db/src/merge/merge_handler/composite_fields.rs process_linked_field_blocks; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document; crates/database/db/src/merge/merge_handler/parked.rs park, replay_parked, replay_in_txn, DB::start_parked_replay; crates/database/db/src/merge/merge_handler/error.rs MergeError::fails_block, MergeError::needs_key; crates/database/db/src/merge/merge_handler/merge_keys.rs with_local_history_keys; crates/database/db/src/database/stored_crdts.rs record, DB::check_stored_crdts; crates/entry-points/defra-node/tests/custom_crdt/replication.rs, crates/database/db/tests/merge/parked_errors.rs",
+        anchor: "crates/building-blocks/crdt/src/field/registry.rs Crdts::delta, Crdts::field, Crdts::part; crates/database/db/src/merge/merge_handler/field.rs merge_field_delta_in_txn; crates/database/db/src/merge/merge_handler/composite_fields.rs process_linked_field_blocks; crates/database/db/src/merge/merge_handler/composite_persist.rs persist_merged_document; crates/database/db/src/merge/merge_handler/parked.rs park, replay_parked_merge, replay_in_txn, DB::start_parked_replay; crates/database/db/src/merge/merge_handler/error.rs MergeError::fails_block, MergeError::needs_key; crates/database/db/src/merge/merge_handler/merge_keys.rs with_local_history_keys; crates/database/db/src/database/stored_crdts.rs record, DB::check_stored_crdts; crates/entry-points/defra-node/tests/custom_crdt/replication.rs, crates/database/db/tests/merge/parked_errors.rs",
         model_ref: "MC_UnknownCrdt_{Green,Red_DropDeferral,Red_DoubleReplay,Red_Lww,Red_RemoveStored,Red_NoDocument,Red_FailStall}.cfg",
         tiers: &[Contract],
         bound_by: "crates/entry-points/defra-node/tests/custom_crdt/replication.rs a_node_without_the_type_parks_its_blocks_until_it_has_the_type; crates/database/db/tests/merge/parked_errors.rs a_parked_block_fails_only_for_an_error_of_its_own",

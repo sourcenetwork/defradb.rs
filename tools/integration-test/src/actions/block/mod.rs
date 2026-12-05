@@ -1,4 +1,5 @@
 mod blocks_absent;
+mod parked_chunk_replay;
 mod verify_signature;
 mod wait_for_blocks;
 
@@ -10,6 +11,7 @@ use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 
 pub use blocks_absent::BlocksAbsent;
+pub use parked_chunk_replay::ParkedChunkReplay;
 pub use verify_signature::VerifyBlockSignature;
 pub use wait_for_blocks::WaitForBlocks;
 

@@ -1,7 +1,7 @@
 //! Lens IPLD block types for P2P sync.
 //!
 //! These types match Go's `lens/host-go/store/block.go` IPLD schema.
-//! Used to serialize/deserialize lens blocks for Bitswap during P2P sync.
+//! Used to serialize/deserialize lens blocks for block sync during P2P sync.
 
 use cid::Cid;
 use serde::{Deserialize, Serialize};
@@ -70,7 +70,7 @@ pub type CidBlock = (Cid, Vec<u8>);
 ///
 /// Mirrors Go DefraDB's `hasAccess` passthrough for
 /// `lens` / `modules` / `wasmBytes` / `chunks` blocks
-/// (`internal/db/p2p/p2p.go:335-348`). The Bitswap access filter uses this
+/// (`internal/db/p2p/p2p.go:335-348`). The CAR serve read gate uses this
 /// to let lens schema-migration blocks propagate in `Controlled` mode
 /// without per-collection replicator trust (they carry no user data).
 pub fn is_lens_block(bytes: &[u8]) -> bool {
@@ -92,8 +92,8 @@ pub fn is_lens_block(bytes: &[u8]) -> bool {
 }
 
 /// Maximum size for a single WASM block before chunking.
-/// Must be well below the bitswap crate's 2 MiB frame limit to account for
-/// CBOR encoding overhead and Bitswap message framing.
+/// Small next to a CAR reply's 64 MiB limit, with room for CBOR encoding
+/// overhead. The chunk size is part of a chunked lens's CIDs, so it stays put.
 const MAX_BLOCK_SIZE: usize = 256 * 1024; // 256 KB
 
 /// One module of a lens, as its blocks record it: the WASM bytes, whether its
@@ -104,14 +104,13 @@ pub struct LensModuleParts<'module> {
     pub arguments: &'module [(String, String)],
 }
 
-fn compute_cid(bytes: &[u8]) -> Result<Cid, String> {
+fn compute_cid(bytes: &[u8]) -> crate::Result<Cid> {
     use crate::{DAG_CBOR_CODEC, SHA2_256_CODE};
     use multihash::Multihash;
     use sha2::{Digest, Sha256};
 
     let digest = Sha256::digest(bytes);
-    let mh =
-        Multihash::<64>::wrap(SHA2_256_CODE, &digest).map_err(|e| format!("multihash: {}", e))?;
+    let mh = Multihash::<64>::wrap(SHA2_256_CODE, &digest)?;
     Ok(Cid::new_v1(DAG_CBOR_CODEC, mh))
 }
 
@@ -126,14 +125,19 @@ fn compute_cid(bytes: &[u8]) -> Result<Cid, String> {
 /// Returns (config_block_cid, vec of CidBlock pairs for all blocks to store).
 pub fn build_lens_ipld_blocks(
     modules: &[LensModuleParts<'_>],
-) -> Result<(Cid, Vec<CidBlock>), String> {
+) -> crate::Result<(Cid, Vec<CidBlock>)> {
     let mut blocks = Vec::new();
     let modules = modules
         .iter()
         .map(|module| build_module_blocks(module, &mut blocks))
         .collect::<Result<Vec<_>, _>>()?;
-    let config_bytes = serde_ipld_dagcbor::to_vec(&LensConfigBlock { modules })
-        .map_err(|e| format!("encode config block: {}", e))?;
+    let config_bytes =
+        serde_ipld_dagcbor::to_vec(&LensConfigBlock { modules }).map_err(|source| {
+            crate::Error::LensBlockEncode {
+                kind: "config block",
+                source,
+            }
+        })?;
     let config_cid = compute_cid(&config_bytes)?;
     blocks.push((config_cid, config_bytes));
     Ok((config_cid, blocks))
@@ -143,7 +147,7 @@ pub fn build_lens_ipld_blocks(
 fn build_module_blocks(
     module: &LensModuleParts<'_>,
     blocks: &mut Vec<CidBlock>,
-) -> Result<Cid, String> {
+) -> crate::Result<Cid> {
     let wasm_bytes = module.wasm_bytes;
 
     // Level 3: LensBlock (WASM bytes, possibly chunked)
@@ -152,8 +156,12 @@ fn build_module_blocks(
         let lens_block = LensWasmBlock::Direct {
             wasm_bytes: wasm_bytes.to_vec(),
         };
-        let lens_bytes = serde_ipld_dagcbor::to_vec(&lens_block)
-            .map_err(|e| format!("encode lens block: {}", e))?;
+        let lens_bytes = serde_ipld_dagcbor::to_vec(&lens_block).map_err(|source| {
+            crate::Error::LensBlockEncode {
+                kind: "lens block",
+                source,
+            }
+        })?;
         let cid = compute_cid(&lens_bytes)?;
         blocks.push((cid, lens_bytes));
         cid
@@ -163,15 +171,22 @@ fn build_module_blocks(
         for chunk in wasm_bytes.chunks(MAX_BLOCK_SIZE) {
             // Each chunk is stored as a DAG-CBOR encoded byte string
             let chunk_bytes = serde_ipld_dagcbor::to_vec(&serde_bytes::ByteBuf::from(chunk))
-                .map_err(|e| format!("encode chunk: {}", e))?;
+                .map_err(|source| crate::Error::LensBlockEncode {
+                    kind: "chunk",
+                    source,
+                })?;
             let chunk_cid = compute_cid(&chunk_bytes)?;
             blocks.push((chunk_cid, chunk_bytes));
             chunk_cids.push(chunk_cid);
         }
         // Create the chunked lens block referencing all chunks
         let lens_block = LensWasmBlock::Chunked { chunks: chunk_cids };
-        let lens_bytes = serde_ipld_dagcbor::to_vec(&lens_block)
-            .map_err(|e| format!("encode chunked lens block: {}", e))?;
+        let lens_bytes = serde_ipld_dagcbor::to_vec(&lens_block).map_err(|source| {
+            crate::Error::LensBlockEncode {
+                kind: "chunked lens block",
+                source,
+            }
+        })?;
         let cid = compute_cid(&lens_bytes)?;
         blocks.push((cid, lens_bytes));
         cid
@@ -190,8 +205,12 @@ fn build_module_blocks(
             .collect(),
         lens: lens_cid,
     };
-    let module_bytes = serde_ipld_dagcbor::to_vec(&module_block)
-        .map_err(|e| format!("encode module block: {}", e))?;
+    let module_bytes = serde_ipld_dagcbor::to_vec(&module_block).map_err(|source| {
+        crate::Error::LensBlockEncode {
+            kind: "module block",
+            source,
+        }
+    })?;
     let module_cid = compute_cid(&module_bytes)?;
     blocks.push((module_cid, module_bytes));
     Ok(module_cid)

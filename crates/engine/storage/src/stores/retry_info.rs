@@ -18,11 +18,9 @@ pub const RETRY_INTERVALS_SECS: &[u64] = &[30, 60, 120, 240, 480, 960, 1920];
 pub struct RetrySchedule(Cow<'static, [u64]>);
 
 impl RetrySchedule {
-    pub fn new(intervals: Vec<u64>) -> Result<Self, String> {
+    pub fn new(intervals: Vec<u64>) -> crate::Result<Self> {
         if intervals.is_empty() || intervals.contains(&0) {
-            return Err(
-                "replicator retry intervals must be a non-empty list of positive integers".into(),
-            );
+            return Err(crate::Error::InvalidRetryIntervals);
         }
         Ok(Self(Cow::Owned(intervals)))
     }
@@ -141,19 +139,21 @@ pub fn rewrite_legacy_push_retry_doc_id(
     bytes: &[u8],
     old_doc_id: &str,
     canonical_doc_id: &str,
-) -> Result<Option<Vec<u8>>, String> {
+) -> crate::Result<Option<Vec<u8>>> {
     if bytes.is_empty() {
         return Ok(None);
     }
-    let mut retry: LegacyPersistedPushRetry = defra_core::cbor::from_slice(bytes)
-        .map_err(|error| format!("failed to deserialize legacy push retry: {error}"))?;
+    let mut retry: LegacyPersistedPushRetry =
+        defra_core::cbor::from_slice(bytes).map_err(|error| {
+            crate::Error::retry_payload("failed to deserialize legacy push retry", error)
+        })?;
     if retry.doc_id != old_doc_id {
         return Ok(None);
     }
     retry.doc_id = canonical_doc_id.to_string();
-    defra_core::cbor::to_vec(&retry)
-        .map(Some)
-        .map_err(|error| format!("failed to serialize legacy push retry: {error}"))
+    defra_core::cbor::to_vec(&retry).map(Some).map_err(|error| {
+        crate::Error::retry_payload("failed to serialize legacy push retry", error)
+    })
 }
 
 fn default_pending() -> bool {
@@ -283,13 +283,14 @@ impl RetryInfo {
         )
     }
 
-    pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
-        defra_core::cbor::to_vec(self).map_err(|e| format!("failed to serialize RetryInfo: {}", e))
+    pub fn to_bytes(&self) -> crate::Result<Vec<u8>> {
+        defra_core::cbor::to_vec(self)
+            .map_err(|e| crate::Error::retry_payload("failed to serialize RetryInfo", e))
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(bytes: &[u8]) -> crate::Result<Self> {
         let mut info: Self = defra_core::cbor::from_slice(bytes)
-            .map_err(|e| format!("failed to deserialize RetryInfo: {}", e))?;
+            .map_err(|e| crate::Error::retry_payload("failed to deserialize RetryInfo", e))?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -418,5 +419,18 @@ mod tests {
 
         assert!(restored.pending);
         assert_eq!(restored.doc_id, "canonical");
+    }
+    #[test]
+    fn malformed_retry_payload_keeps_context_and_the_typed_core_cause() {
+        let error = RetryInfo::from_bytes(&[0xff]).unwrap_err();
+        assert!(error
+            .to_string()
+            .starts_with("failed to deserialize RetryInfo: "));
+        assert_eq!(error, error.clone());
+        let crate::Error::RetryPayload { context, source } = error else {
+            panic!("retry payload decoding keeps its typed core cause")
+        };
+        assert_eq!(context, "failed to deserialize RetryInfo");
+        assert!(matches!(source.cause(), defra_core::Error::Cbor(_)));
     }
 }

@@ -69,7 +69,8 @@ crates/
 │   │                       #   txn/ (the transaction seam), read/, write/,
 │   │                       #   collection/, block/, definition/, access/,
 │   │                       #   database/, docid/, downsample/, view/,
-│   │                       #   event/, error/, plus the folded former crates:
+│   │                       #   event/, error/, owed/ (work owed after a commit),
+│   │                       #   plus the folded former crates:
 │   │                       #   backup/, block/builder/, index/, merge/, nac/,
 │   │                       #   search/. src/ holds only lib.rs; every test
 │   │                       #   lives in db/tests/.
@@ -444,10 +445,17 @@ that is correct but slower is not done.
 
   not `fn apply<T: Encode + Send, S: Store>(value: T, store: &S)`.
 - Callback shapes are named traits or `type` aliases, with lifetimes that have meaningful names.
-- Errors use `thiserror`, and only `thiserror`, everywhere: library code, binaries, tools and tests. Each crate has its own
-  error enum derived with `thiserror`; a public API returns that crate's `Result`. No `anyhow`, `eyre` or
-  `Box<dyn Error>` in a signature. A test returns `()` and asserts, or returns the crate's `Result`. Remove `anyhow`
+- Errors use only `thiserror`, including in binaries, tools and tests. Each crate derives its own top-level error enum
+  with `thiserror` and defines its `Result`; its public fallible APIs return that `Result`. Internal helpers may keep
+  specific error types; convert at the owning crate's public boundary. A facade wraps dependency errors in its own enum
+  using `#[from]` or contextual source variants; lower-level crates never return the facade's error. Reuse existing
+  conversions and preserve typed causes. This applies to results delivered by futures as well as direct returns.
+  Generic extension contracts may forward a caller's or implementor's error unchanged; they do not pull a higher
+  crate's error into a lower crate. External trait implementations keep their required signatures. No `anyhow`,
+  `eyre` or `Box<dyn Error>` in signatures. Tests return `()` and assert, or return the crate's `Result`. Remove `anyhow`
   wherever it is found.
+  Runtime compatibility adapters that mirror nuclei on WASM keep its typed result and status contracts; document
+  each exception with a fulfilled, item-level lint expectation.
 
 ## Build Dependencies
 
@@ -470,7 +478,7 @@ DEFRA_CLIENT=in-process cargo nextest run -p integration-test --test testo -E 't
 DEFRA_CLIENT=in-process cargo nextest run -p integration-test --test testo -- mutation::update::
 
 # A legacy area, module or test
-cargo nextest run -p integration-test --test legacy -E 'test(/^p2p::/)'
+cargo nextest run -p integration-test --test legacy -E 'test(/^nac::/)'
 cargo nextest run -p integration-test --test legacy -- acp::negative::
 cargo nextest run -p integration-test --test legacy -- acp::basic::rust_acp_basic
 ```

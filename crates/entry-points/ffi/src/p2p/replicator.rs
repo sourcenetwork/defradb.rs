@@ -12,7 +12,7 @@ use crate::target::{go_string, non_empty, split_comma_separated, ERR_INVALID_HAN
 use crate::types::DefraResult;
 
 /// Replicates the comma-separated `collections` to the peer the
-/// comma-separated multiaddrs `addresses` name.
+/// comma-separated addresses `addresses` (`<peer id>@<ip>:<port>`) name.
 ///
 /// # Safety
 ///
@@ -34,7 +34,7 @@ pub unsafe fn defra_p2p_replicator_add(
 }
 
 /// Replicates the comma-separated `collections` to the peer the
-/// comma-separated multiaddrs `addresses` name, pushing only the documents
+/// comma-separated addresses `addresses` name, pushing only the documents
 /// `filters_json` selects: a JSON object keyed by collection name, each value
 /// a replication filter as HTTP's `"Filters"` field takes it. Null, empty or
 /// `{}` filters nothing, as [`defra_p2p_replicator_add`] does.
@@ -125,7 +125,7 @@ fn retry(node_ptr: usize, identity_ptr: usize) -> Result<(), DefraResult> {
         .ok_or_else(|| DefraResult::error(ERR_NO_P2P))?;
     let rt = crate::helpers::get_rt()?;
     match rt.block_on(system.retry_replicators()) {
-        Ok(result) => result.map_err(DefraResult::error),
+        Ok(result) => result.map_err(|error| DefraResult::error(error.to_string())),
         Err(error) => Err(DefraResult::error(error.to_string())),
     }
 }

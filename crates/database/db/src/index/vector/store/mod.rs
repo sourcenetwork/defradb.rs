@@ -85,7 +85,7 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// toward the budget because they still cost a read.
     async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
     where
-        F: FnMut(Node) -> Result<()> + MaybeSend;
+        F: IterateNodesCallback + MaybeSend;
 
     /// Visits every live node.
     async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
@@ -115,7 +115,7 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// the next node. Holds one node and one output entry at a time.
     async fn write_aux_from_nodes<F>(&mut self, kind: u8, encode: F) -> Result<u64>
     where
-        F: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> + MaybeSend;
+        F: WriteAuxFromNodesCallback + MaybeSend;
 
     /// Removes one entry, if it is there. Absent is not an error: a caller
     /// clearing an entry it is not sure exists is the normal case.
@@ -129,7 +129,22 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// order, one at a time.
     async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<()> + MaybeSend;
+        F: IterateAuxCallback + MaybeSend;
+
+    /// Visits entries until `visit` asks to stop.
+    async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
+    where
+        F: IterateAuxWhileCallback + MaybeSend,
+    {
+        let mut stopped = false;
+        self.iterate_aux(kind, key_prefix, |key: &[u8], value: &[u8]| {
+            if !stopped && visit(key, value)?.is_break() {
+                stopped = true;
+            }
+            Ok(())
+        })
+        .await
+    }
 
     /// The newest committed position of this build's pending log in the
     /// transaction's snapshot; 0 before the first append.
@@ -152,7 +167,7 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// `visit` breaks.
     async fn iterate_pending_log<F>(&self, visit: F) -> Result<()>
     where
-        F: FnMut(u64, &[u8]) -> Result<ControlFlow<()>> + MaybeSend;
+        F: IteratePendingLogCallback + MaybeSend;
 
     /// Drops every entry from `from` through `through`, which a merge has
     /// absorbed. The head stays, so positions keep counting.
@@ -160,4 +175,39 @@ pub trait VectorNodeStore: MaybeSendSync {
 
     /// The oldest entry still held, `None` when every entry was truncated.
     async fn pending_log_tail(&self) -> Result<Option<u64>>;
+}
+
+pub trait IterateNodesCallback: FnMut(Node) -> Result<()> {}
+
+impl<CallbackImplementation> IterateNodesCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(Node) -> Result<()> + ?Sized
+{
+}
+
+pub trait WriteAuxFromNodesCallback: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> {}
+
+impl<CallbackImplementation> WriteAuxFromNodesCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> + ?Sized
+{
+}
+
+pub trait IterateAuxCallback: FnMut(&[u8], &[u8]) -> Result<()> {}
+
+impl<CallbackImplementation> IterateAuxCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&[u8], &[u8]) -> Result<()> + ?Sized
+{
+}
+
+pub trait IterateAuxWhileCallback: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> {}
+
+impl<CallbackImplementation> IterateAuxWhileCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + ?Sized
+{
+}
+
+pub trait IteratePendingLogCallback: FnMut(u64, &[u8]) -> Result<ControlFlow<()>> {}
+
+impl<CallbackImplementation> IteratePendingLogCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(u64, &[u8]) -> Result<ControlFlow<()>> + ?Sized
+{
 }

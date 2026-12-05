@@ -34,9 +34,10 @@ property about the missing gate, not about CRDT merge details.
 - The query runner routes `_commits` away from regular collection selects in
   `crates/engine/query/src/runner/query/select.rs:30`.
 - `_commits` fetches commit history, then applies a separate per-commit ACP filter in
-  `crates/engine/query/src/runner/commits.rs:654`, calling
-  `check_doc_access_with_overlay(..., DocumentPermission::Read, ...)` at
-  `crates/engine/query/src/runner/commits.rs:792`.
+  `execute_commits_query` (`crates/engine/query/src/runner/commits.rs`), which resolves
+  each commit's collection by its version id (`resolve_commit_collection`, failing closed
+  on an unresolvable version) and calls `crate::txn::check_commit_read_access_as`
+  with `DocumentPermission::Read`.
 - P2P merge-side ACP filtering is in `crates/database/db/src/merge/acp_merge_handler.rs:71`: with
   strict replicated-doc access enabled, protected composites require local
   `DocumentPermission::Read` before merge.

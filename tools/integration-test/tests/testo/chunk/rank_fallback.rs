@@ -30,9 +30,9 @@ fn an_index_that_cannot_fill_the_page_falls_back_to_every_article() {
         )
         .into(),
         // Three chunks name two articles; asking for six finds nothing new, so
-        // all three articles are read. The search already scored every copy of
-        // the two bodies' chunks, so one index lookup confirms that and no chunk
-        // is read again. The empty article stores only its title.
+        // the search gives up, and one more index read shows that the collection
+        // has no other chunk. All three articles are read and scored from those
+        // chunks, with no chunk read again. The empty article stores only its title.
         explained(
             ", limit: 3",
             json!({

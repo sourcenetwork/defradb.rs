@@ -5,26 +5,32 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::{Candidate, Hnsw};
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, AdmitAll, Neighbor};
-use crate::index::vector::engine::flat::scan_nearest;
+use crate::index::vector::engine::flat::{scan_nearest, search_prepared};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::vector::Element;
 
-impl<S: VectorNodeStore> Hnsw<S> {
+impl<S> Hnsw<S>
+where
+    S: VectorNodeStore,
+{
     /// Up to `k` nearest live nodes to `query`, nearest first.
     ///
-    /// A corpus that fits within the search breadth is scored exactly.
-    /// Otherwise, descend greedily from the entry point
-    /// at the top layer down to layer 1, then search layer 0 with
-    /// `ef = max(ef_search, k)`. An empty graph gives an empty result, not an
-    /// error.
-    pub async fn search_with_ef<E: Element>(
+    /// Scan exactly when the stored node count fits `max(ef_search, k)`,
+    /// which a corpus that fits within the search breadth is. Otherwise
+    /// descend greedily from the entry point at the top layer down to layer
+    /// 1, then search layer 0 with `ef = max(ef_search, k)`. An empty graph
+    /// gives no results, not an error.
+    pub async fn search_with_ef<E>(
         &self,
         query: &[E],
         k: usize,
         ef_search: usize,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+    {
         self.search_with_ef_where(query, k, ef_search, &AdmitAll)
             .await
     }
@@ -32,17 +38,22 @@ impl<S: VectorNodeStore> Hnsw<S> {
     /// [`search_with_ef`](Self::search_with_ef) restricted to the nodes
     /// `admit` accepts.
     ///
-    /// Returns a full `k` whenever `k` admitted nodes are reachable: the walk
-    /// stops early only once it holds `ef >= k` *admitted* results nothing in
-    /// the frontier can improve on, and otherwise runs until the reachable
-    /// graph is exhausted.
-    pub async fn search_with_ef_where<E: Element, A: Admit>(
+    /// The exact scan ranks every live, admitted node, so a repeated vector
+    /// keeps its matches. The graph walk returns a full `k` whenever `k`
+    /// admitted nodes are reachable: it stops early only once it holds
+    /// `ef >= k` *admitted* results nothing in the frontier can improve on,
+    /// and otherwise runs until the reachable graph is exhausted.
+    pub async fn search_with_ef_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         ef_search: usize,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         if k == 0 {
             return Ok(Vec::new());
         }
@@ -57,10 +68,16 @@ impl<S: VectorNodeStore> Hnsw<S> {
 
         let query = self.prepared(query);
         if query.len() != entry.vector.len() {
-            return Err(Error::VectorDimensionMismatch {
+            return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: entry.vector.len(),
                 got: query.len(),
-            });
+            }
+            .into());
+        }
+        // Waste includes tombstones and may overcount stale links. Legacy
+        // metadata has no counts until the first rebuild.
+        if meta.rebuilds != 0 && meta.live.saturating_add(meta.waste) <= ef as u64 {
+            return search_prepared(&self.store, self.metric, &query, k, admit).await;
         }
         // The metadata is a hint. The bounded scan checks the actual size,
         // including graphs whose legacy metadata did not count their nodes.
@@ -125,14 +142,17 @@ impl<S: VectorNodeStore> Hnsw<S> {
     ///
     /// Entry points are re-read from the store rather than trusted, because the
     /// descent passes ids with a placeholder distance.
-    pub(super) async fn search_layer<A: Admit>(
+    pub(super) async fn search_layer<A>(
         &self,
         query: &[f32],
         entry_points: Vec<Candidate>,
         ef: usize,
         layer: usize,
         admit: &A,
-    ) -> Result<Vec<Candidate>> {
+    ) -> Result<Vec<Candidate>>
+    where
+        A: Admit,
+    {
         let mut visited: RapidHashSet<NodeId> = RapidHashSet::new();
         // Nearest pops first: the frontier explores closest-first.
         let mut frontier: BinaryHeap<Reverse<Candidate>> = BinaryHeap::new();

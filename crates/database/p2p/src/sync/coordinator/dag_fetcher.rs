@@ -40,9 +40,10 @@ use crate::transport::{FetchFailureCause, P2PTransport, PeerId};
 const SELECTIVE_FETCH_BATCH_SIZE: usize = 2048;
 /// Outer owner watchdog for a transport block-sync response.
 ///
-/// Iroh bounds its request/response read at 30 seconds. The receiver owner must
-/// outlive that bound so the transport completion event, rather than a racing
-/// shorter poll window, decides when a productive CAR stream is reaped.
+/// pinc bounds a CAR fetch at its block sync timeout, 30 seconds by default.
+/// The receiver owner must outlive that bound so the transport completion
+/// event, rather than a racing shorter poll window, decides when a productive
+/// CAR stream is reaped.
 pub const BLOCK_SYNC_COMPLETION_WATCHDOG: Duration = Duration::from_secs(35);
 
 // The free refusals of one attempt together cost at most one fetch window.
@@ -51,8 +52,8 @@ const _: () = assert!(
 );
 
 /// How long a successful transport completion may wait for its blocks to
-/// become durable locally. The libp2p host reports success once it has
-/// forwarded every block event, and the coordinator stores those events on
+/// become durable locally. The transport reports success once it has handed
+/// over every block, and the coordinator stores those blocks on
 /// independent tasks, so the completion regularly overtakes the puts (B0
 /// rust-0: 4 ms lead, ~25 ms per put). Reading that as a stall cost the
 /// dispatch a 2 s retry backoff while it held a fetch slot.
@@ -121,6 +122,10 @@ pub(crate) enum FetchTaskEnd {
     /// Still making progress at its quantum: due again at once, behind every
     /// root already due.
     Preempted,
+    /// Gave its slot back before any network attempt because its source
+    /// peer's permits were taken: due again at once, without counting the
+    /// dispatch.
+    Contended,
 }
 
 /// Fetch an entire DAG rooted at `root_cid`.
@@ -138,15 +143,16 @@ pub(crate) enum FetchTaskEnd {
 /// next window boundary, keeping what it fetched (`FetchTaskEnd::Preempted`).
 /// The `AttemptSample` beside it feeds the root's estimators and nothing else.
 ///
-/// A limiter permit is held only for the duration of each attempt — it is
-/// released during backoff sleeps so a fetch stuck on dead providers does not
-/// starve other roots under fan-in pressure, and before a complete DAG waits
-/// for room in the merge loop's channel. A clock-dispatched fetch arrives
-/// with its source peer's permit, taken together with its slot, and waits
-/// only for a global one. Every issued transport query is reaped via
-/// `cancel_sync` at the end of its poll window, so releasing the permit never
-/// leaves stalled fetch work running in the transport.
-pub async fn poll_fetch_dag<B: Blockstore + 'static, T: P2PTransport>(
+/// A limiter permit is held only for the duration of each network attempt: the
+/// local DAG walk that decides what to ask for runs before the first attempt
+/// takes a permit, and permits are released during backoff sleeps and before a
+/// complete DAG waits for room in the merge loop's channel. A clock-dispatched
+/// fetch arrives with its source peer's reservation; that reservation is also
+/// returned before the local walk. The attempt defers if its peer permit is
+/// busy, and waits for a global permit after reserving the peer. Every issued transport query is
+/// reaped via `cancel_sync` at the end of its poll window, so releasing a permit
+/// never leaves stalled fetch work running in the transport.
+pub async fn poll_fetch_dag<B, T>(
     transport: T,
     blockstore: Arc<B>,
     event_tx: mpsc::Sender<SyncEvent>,
@@ -154,7 +160,11 @@ pub async fn poll_fetch_dag<B: Blockstore + 'static, T: P2PTransport>(
     mut context: DagFetchContext,
     limiter: DagFetchLimiter,
     diagnostics: Arc<SyncDiagnostics>,
-) -> (FetchTaskEnd, AttemptSample) {
+) -> (FetchTaskEnd, AttemptSample)
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     let health = limiter.provider_health();
     let stats = transport.fetch_stats().await.unwrap_or_default();
     let ranking = health.rank(context.providers(), &stats, Instant::now());
@@ -170,19 +180,17 @@ pub async fn poll_fetch_dag<B: Blockstore + 'static, T: P2PTransport>(
         "Starting DAG fetch (CAR-first, selective block fallback)"
     );
 
-    // A root may already have completed through another same-CID arrival
-    // between the clock claim and this task starting. Do not require a live
-    // provider for local terminal progress.
-    if let Ok(Some(root_data)) = blockstore.get(&root_cid).await {
-        if find_all_missing_links(blockstore.as_ref(), &root_data, diagnostics.as_ref())
-            .await
-            .is_ok_and(|missing| missing.is_empty())
-        {
-            drop(context.take_peer_permit());
-            emit_dag_ready(&event_tx, root_cid, &context, &root_data).await;
+    // Local work decides what the first network attempt asks for. It must not
+    // hold the source peer's reservation or a global fetch permit: a slow disk
+    // walk would otherwise delay every other root from that peer.
+    drop(context.take_peer_permit());
+    let local = local_missing_links(blockstore.as_ref(), &root_cid, &diagnostics).await;
+    if let Some((root_data, missing)) = local.as_ref() {
+        if missing.as_ref().is_some_and(Vec::is_empty) {
+            emit_dag_ready(&event_tx, root_cid, &context, root_data).await;
             return (FetchTaskEnd::Settled, AttemptSample::Complete);
         }
-        let haves = root_haves(blockstore.as_ref(), &root_data, context.haves()).await;
+        let haves = root_haves(blockstore.as_ref(), root_data, context.haves()).await;
         context = context.with_haves(haves);
     }
 
@@ -210,6 +218,7 @@ pub async fn poll_fetch_dag<B: Blockstore + 'static, T: P2PTransport>(
     } else {
         (MAX_FETCH_ATTEMPTS, BUSY_RETRIES_PER_DISPATCH)
     };
+    let mut opening = Some(local);
     for attempt in 1..=attempts {
         if !context.is_current() {
             debug!(
@@ -236,8 +245,35 @@ pub async fn poll_fetch_dag<B: Blockstore + 'static, T: P2PTransport>(
 
         // A shed attempt repeats in place without consuming `attempt`.
         let outcome = loop {
-            let reserved = context.take_peer_permit();
-            let Some(permits) = limiter.acquire(&context.source_peer, reserved).await else {
+            let local = match opening.take() {
+                Some(local) => local,
+                None => local_missing_links(blockstore.as_ref(), &root_cid, &diagnostics).await,
+            };
+            let prewalked_missing = match local {
+                Some((root_data, Some(missing))) if missing.is_empty() => {
+                    emit_dag_ready(&event_tx, root_cid, &context, &root_data).await;
+                    return (FetchTaskEnd::Settled, AttemptSample::Complete);
+                }
+                Some((_, missing)) => missing,
+                None => None,
+            };
+            let mut reserved = context.take_peer_permit();
+            if context.is_clock_owned() && reserved.is_none() {
+                reserved = limiter.try_reserve_peer(context.source_peer.as_str());
+                if reserved.is_none() {
+                    diagnostics.record_pending_dag_fetch_deferred_contention();
+                    debug!(
+                        root_cid = %root_cid,
+                        doc_id = %context.doc_id,
+                        attempt,
+                        "DAG fetch peer permit is busy; returning the slot to its retry clock"
+                    );
+                    trace_stall(&context, root_cid);
+                    return (FetchTaskEnd::Contended, AttemptSample::Skipped);
+                }
+            }
+            let permits = limiter.acquire(&context.source_peer, reserved).await;
+            let Some(permits) = permits else {
                 debug!(
                     root_cid = %root_cid,
                     doc_id = %context.doc_id,
@@ -253,8 +289,15 @@ pub async fn poll_fetch_dag<B: Blockstore + 'static, T: P2PTransport>(
             let started = Instant::now();
             let mut state = ProviderFetchState::new(&mut providers, health, diagnostics.as_ref())
                 .with_quantum(context.is_clock_owned());
-            let outcome =
-                fetch_dag_attempt(&transport, &blockstore, root_cid, &context, &mut state).await;
+            let outcome = fetch_dag_attempt(
+                &transport,
+                &blockstore,
+                root_cid,
+                &context,
+                &mut state,
+                prewalked_missing,
+            )
+            .await;
             sample = attempt_sample(&outcome, started.elapsed(), providers.attempt_progressed());
             if !context.is_clock_owned() {
                 crate::model_trace!(PullEnd {
@@ -433,11 +476,10 @@ fn trace_stall(context: &DagFetchContext, root_cid: Cid) {
 /// root's qualified providers is connected. A peer-listing error is not proof
 /// of unavailability, so the bounded fetch path remains available in that
 /// case.
-async fn no_provider_is_connected<T: P2PTransport>(
-    transport: &T,
-    providers: &[PeerId],
-    root_cid: &Cid,
-) -> bool {
+async fn no_provider_is_connected<T>(transport: &T, providers: &[PeerId], root_cid: &Cid) -> bool
+where
+    T: P2PTransport,
+{
     match transport.connected_peers().await {
         Ok(connected) => !providers
             .iter()
@@ -459,10 +501,10 @@ async fn no_provider_is_connected<T: P2PTransport>(
 /// itself, so it degrades to source-peer-only fetching — with a WARN trace,
 /// because a silently empty alternates list is indistinguishable from a
 /// healthy but sparsely connected node.
-pub(crate) async fn connected_alternate_providers<T: P2PTransport>(
-    transport: &T,
-    root_cid: &Cid,
-) -> Vec<PeerId> {
+pub(crate) async fn connected_alternate_providers<T>(transport: &T, root_cid: &Cid) -> Vec<PeerId>
+where
+    T: P2PTransport,
+{
     match transport.connected_peers().await {
         Ok(peers) => peers,
         Err(e) => {
@@ -478,12 +520,15 @@ pub(crate) async fn connected_alternate_providers<T: P2PTransport>(
 
 /// Connected peers, then the peers whose service record says they hold
 /// `collection_id`.
-pub(crate) async fn alternate_providers<T: P2PTransport>(
+pub(crate) async fn alternate_providers<T>(
     transport: &T,
     root_cid: &Cid,
     collection_id: &str,
     source_peer: &PeerId,
-) -> Vec<PeerId> {
+) -> Vec<PeerId>
+where
+    T: P2PTransport,
+{
     let mut providers = connected_alternate_providers(transport, root_cid).await;
     add_collection_providers(transport, collection_id, source_peer, &mut providers).await;
     providers
@@ -494,12 +539,14 @@ pub(crate) async fn alternate_providers<T: P2PTransport>(
 /// node we would have to dial is asked only once the others fail. The best
 /// of them takes the last alternate slot the fetch context keeps, so a
 /// well-connected node still reaches one.
-pub(crate) async fn add_collection_providers<T: P2PTransport>(
+pub(crate) async fn add_collection_providers<T>(
     transport: &T,
     collection_id: &str,
     source_peer: &PeerId,
     providers: &mut Vec<PeerId>,
-) {
+) where
+    T: P2PTransport,
+{
     if collection_id.is_empty() {
         return;
     }
@@ -527,27 +574,19 @@ pub(crate) async fn add_collection_providers<T: P2PTransport>(
 }
 
 /// One full CAR-first + selective-walk attempt over the current provider set.
-async fn fetch_dag_attempt<B: Blockstore + 'static, T: P2PTransport>(
+async fn fetch_dag_attempt<B, T>(
     transport: &T,
     blockstore: &Arc<B>,
     root_cid: Cid,
     context: &DagFetchContext,
     state: &mut ProviderFetchState<'_>,
-) -> FetchAttemptOutcome {
+    car_missing_watch: Option<Vec<Cid>>,
+) -> FetchAttemptOutcome
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     state.providers.begin_attempt();
-    let car_missing_watch = match blockstore.get(&root_cid).await {
-        Ok(Some(root_data)) => {
-            match find_all_missing_links(blockstore.as_ref(), &root_data, state.diagnostics).await {
-                Ok(missing) => Some(missing).filter(|missing| !missing.is_empty()),
-                Err(e) => {
-                    state.diagnostics.record_missing_link_walk_error();
-                    warn!(root_cid = %root_cid, error = %e, "find_all_missing_links failed; asking for the whole root");
-                    None
-                }
-            }
-        }
-        _ => None,
-    };
 
     // Sender demotion removes per-CID provider advertisements. Exercise the
     // rooted authority at the announcing publisher with a cancellable,
@@ -575,6 +614,11 @@ async fn fetch_dag_attempt<B: Blockstore + 'static, T: P2PTransport>(
         .await
     } else {
         ProviderWindowOutcome::SendFailed
+    };
+    let mut selective_frontier = if rooted_asked {
+        None
+    } else {
+        car_missing_watch
     };
     if rooted_asked {
         record_health(
@@ -623,6 +667,7 @@ async fn fetch_dag_attempt<B: Blockstore + 'static, T: P2PTransport>(
                 missing_count = missing.len(),
                 "CAR fetch was partial, falling through to selective block fetch"
             );
+            selective_frontier = Some(missing);
             if context.is_clock_owned() {
                 crate::model_trace!(Progress {
                     head: root_cid.to_string(),
@@ -645,6 +690,7 @@ async fn fetch_dag_attempt<B: Blockstore + 'static, T: P2PTransport>(
     {
         FetchBatchOutcome::Complete => {
             if root_was_missing {
+                selective_frontier = None;
                 state.depth.widen();
             }
         }
@@ -672,28 +718,33 @@ async fn fetch_dag_attempt<B: Blockstore + 'static, T: P2PTransport>(
         if iteration > 0 && state.quantum_spent() {
             return FetchAttemptOutcome::Preempted;
         }
-        let root_data = match blockstore.get(&root_cid).await {
-            Ok(Some(data)) => data,
-            _ => {
-                warn!(root_cid = %root_cid, "Root block disappeared from blockstore");
-                return FetchAttemptOutcome::Incomplete(1, attempt_failures);
-            }
-        };
+        let missing = match selective_frontier.take() {
+            Some(frontier) => frontier,
+            None => {
+                let root_data = match blockstore.get(&root_cid).await {
+                    Ok(Some(data)) => data,
+                    _ => {
+                        warn!(root_cid = %root_cid, "Root block disappeared from blockstore");
+                        return FetchAttemptOutcome::Incomplete(1, attempt_failures);
+                    }
+                };
 
-        let walk = walk_missing_links(
-            blockstore.as_ref(),
-            &root_data,
-            state.diagnostics,
-            state.walk_deadline(),
-        )
-        .await;
-        let missing = match walk {
-            Ok(WalkEnd::Frontier(m)) => m,
-            Ok(WalkEnd::Preempted) => return FetchAttemptOutcome::Preempted,
-            Err(e) => {
-                state.diagnostics.record_missing_link_walk_error();
-                warn!(root_cid = %root_cid, error = %e, "find_all_missing_links failed");
-                return FetchAttemptOutcome::Incomplete(0, attempt_failures);
+                let walk = walk_missing_links(
+                    blockstore.as_ref(),
+                    &root_data,
+                    state.diagnostics,
+                    state.walk_deadline(),
+                )
+                .await;
+                match walk {
+                    Ok(WalkEnd::Frontier(m)) => m,
+                    Ok(WalkEnd::Preempted) => return FetchAttemptOutcome::Preempted,
+                    Err(e) => {
+                        state.diagnostics.record_missing_link_walk_error();
+                        warn!(root_cid = %root_cid, error = %e, "find_all_missing_links failed");
+                        return FetchAttemptOutcome::Incomplete(0, attempt_failures);
+                    }
+                }
             }
         };
 
@@ -780,6 +831,27 @@ async fn fetch_dag_attempt<B: Blockstore + 'static, T: P2PTransport>(
     }
 }
 
+/// The stored root and its missing links, if the local walk completed.
+async fn local_missing_links<B>(
+    blockstore: &B,
+    root_cid: &Cid,
+    diagnostics: &SyncDiagnostics,
+) -> Option<(bytes::Bytes, Option<Vec<Cid>>)>
+where
+    B: Blockstore,
+{
+    let root_data = blockstore.get(root_cid).await.ok().flatten()?;
+    let missing = match find_all_missing_links(blockstore, &root_data, diagnostics).await {
+        Ok(missing) => Some(missing),
+        Err(error) => {
+            diagnostics.record_missing_link_walk_error();
+            warn!(root_cid = %root_cid, error = %error, "Local DAG walk failed; asking for the whole root");
+            None
+        }
+    };
+    Some((root_data, missing))
+}
+
 /// The haves for a root this node already holds: the root's merged heads
 /// first, then `haves`, up to [`MAX_HAVE_CIDS`]. The root's heads are where
 /// its missing history meets what is held here, so naming them keeps a
@@ -844,7 +916,10 @@ async fn emit_dag_ready(
     }
 }
 
-async fn count_missing<B: Blockstore>(blockstore: &Arc<B>, cids: &[Cid]) -> usize {
+async fn count_missing<B>(blockstore: &Arc<B>, cids: &[Cid]) -> usize
+where
+    B: Blockstore,
+{
     let mut remaining = 0usize;
     for cid in cids {
         if !matches!(blockstore.has(cid).await, Ok(true)) {
@@ -859,7 +934,7 @@ async fn count_missing<B: Blockstore>(blockstore: &Arc<B>, cids: &[Cid]) -> usiz
 /// [`rooted_request`] names; the frontier measures progress. The query is
 /// cancellable and bounded, so an unavailable provider cannot retain a
 /// transport task or monopolize the receiver fetch owner.
-async fn poll_fetch_rooted_provider<B: Blockstore, T: P2PTransport>(
+async fn poll_fetch_rooted_provider<B, T>(
     root_cid: &Cid,
     watch_cids: &[Cid],
     transport: &T,
@@ -867,7 +942,11 @@ async fn poll_fetch_rooted_provider<B: Blockstore, T: P2PTransport>(
     source_peer: &PeerId,
     context: &DagFetchContext,
     depth: ClosureDepth,
-) -> ProviderWindowOutcome {
+) -> ProviderWindowOutcome
+where
+    B: Blockstore,
+    T: P2PTransport,
+{
     let mut initially_missing = 0usize;
     for cid in watch_cids {
         if !matches!(blockstore.has(cid).await, Ok(true)) {
@@ -1060,14 +1139,18 @@ fn record_health(
     }
 }
 
-async fn poll_fetch_blocks_rotating<B: Blockstore, T: P2PTransport>(
+async fn poll_fetch_blocks_rotating<B, T>(
     root_cid: &Cid,
     cids: &[Cid],
     transport: &T,
     blockstore: &Arc<B>,
     state: &mut ProviderFetchState<'_>,
     context: &DagFetchContext,
-) -> FetchBatchOutcome {
+) -> FetchBatchOutcome
+where
+    B: Blockstore,
+    T: P2PTransport,
+{
     let mut missing = Vec::new();
     for cid in cids {
         if !matches!(blockstore.has(cid).await, Ok(true)) {
@@ -1197,7 +1280,7 @@ async fn poll_fetch_blocks_rotating<B: Blockstore, T: P2PTransport>(
 /// transport work cannot pile up behind rotation, keep consuming connections
 /// after the fetch's limiter permit is released, or deliver blocks after the
 /// fetch has terminally failed.
-async fn poll_fetch_blocks<B: Blockstore, T: P2PTransport>(
+async fn poll_fetch_blocks<B, T>(
     root_cid: &Cid,
     cids: &[Cid],
     transport: &T,
@@ -1205,7 +1288,11 @@ async fn poll_fetch_blocks<B: Blockstore, T: P2PTransport>(
     source_peer: &PeerId,
     context: &DagFetchContext,
     depth: ClosureDepth,
-) -> ProviderWindowOutcome {
+) -> ProviderWindowOutcome
+where
+    B: Blockstore,
+    T: P2PTransport,
+{
     let mut missing = Vec::new();
     for cid in cids {
         if matches!(blockstore.has(cid).await, Ok(true)) {

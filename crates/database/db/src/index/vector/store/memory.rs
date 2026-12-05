@@ -7,11 +7,13 @@
 
 use bytes::Bytes;
 use std::collections::BTreeMap;
-use std::ops::ControlFlow;
 
 use defra_core::thread_bounds::MaybeSend;
 
-use super::{Meta, Node, NodeId, VectorNodeStore};
+use super::{
+    IterateAuxCallback, IterateAuxWhileCallback, IterateNodesCallback, IteratePendingLogCallback,
+    Meta, Node, NodeId, VectorNodeStore, WriteAuxFromNodesCallback,
+};
 use crate::index::error::Result;
 
 /// A graph held entirely in memory.
@@ -64,7 +66,7 @@ impl VectorNodeStore for MemoryNodeStore {
 
     async fn scan_nodes<F>(&self, limit: usize, mut visit: F) -> Result<bool>
     where
-        F: FnMut(Node) -> Result<()> + MaybeSend,
+        F: IterateNodesCallback + MaybeSend,
     {
         for node in self.nodes.values().take(limit) {
             if node.deleted {
@@ -100,7 +102,7 @@ impl VectorNodeStore for MemoryNodeStore {
 
     async fn write_aux_from_nodes<F>(&mut self, kind: u8, mut encode: F) -> Result<u64>
     where
-        F: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> + MaybeSend,
+        F: WriteAuxFromNodesCallback + MaybeSend,
     {
         let mut count = 0;
         for node in self.nodes.values().filter(|node| !node.deleted) {
@@ -116,7 +118,7 @@ impl VectorNodeStore for MemoryNodeStore {
     /// index holds.
     async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<()> + MaybeSend,
+        F: IterateAuxCallback + MaybeSend,
     {
         let start = (kind, key_prefix.to_vec());
         for ((entry_kind, key), value) in self.aux.range(start..) {
@@ -124,6 +126,22 @@ impl VectorNodeStore for MemoryNodeStore {
                 break;
             }
             visit(key, value)?;
+        }
+        Ok(())
+    }
+
+    async fn iterate_aux_while<F>(&self, kind: u8, key_prefix: &[u8], mut visit: F) -> Result<()>
+    where
+        F: IterateAuxWhileCallback + MaybeSend,
+    {
+        let start = (kind, key_prefix.to_vec());
+        for ((entry_kind, key), value) in self.aux.range(start..) {
+            if *entry_kind != kind || !key.starts_with(key_prefix) {
+                break;
+            }
+            if visit(key, value)?.is_break() {
+                break;
+            }
         }
         Ok(())
     }
@@ -146,7 +164,7 @@ impl VectorNodeStore for MemoryNodeStore {
 
     async fn iterate_pending_log<F>(&self, mut visit: F) -> Result<()>
     where
-        F: FnMut(u64, &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
+        F: IteratePendingLogCallback + MaybeSend,
     {
         for (position, entry) in &self.log {
             if visit(*position, entry)?.is_break() {

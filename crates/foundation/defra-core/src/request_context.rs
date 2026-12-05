@@ -84,6 +84,8 @@ struct Fields {
     /// hiding the row.
     strict_access_reads: bool,
     shared_transport_sentinel: Option<SharedTransportSentinel>,
+    /// The tag the client that sent this request names itself by.
+    origin: Option<String>,
 }
 
 impl RequestContext {
@@ -153,7 +155,10 @@ impl RequestContext {
     /// Runs `future` with this context installed in the thread-local state
     /// tests set the old way, so a test double that reads that state sees the
     /// request it serves; outside tests this is `future` itself.
-    pub fn mirror<F: Future>(&self, future: F) -> impl Future<Output = F::Output> {
+    pub fn mirror<F>(&self, future: F) -> impl Future<Output = F::Output>
+    where
+        F: Future,
+    {
         #[cfg(any(test, feature = "ambient"))]
         return crate::ambient::mirror(self.clone(), future);
         #[cfg(not(any(test, feature = "ambient")))]
@@ -429,6 +434,21 @@ impl RequestContext {
         self
     }
 
+    /// The tag the client that sent this request names itself by, if it
+    /// gave one. The update events this request's writes publish carry it,
+    /// and a subscription that carries it skips those events. Several client
+    /// processes can act as one identity; each picks its own tag.
+    pub fn origin(&self) -> Option<&str> {
+        self.0.origin.as_deref()
+    }
+
+    /// This context sent by the client tagged `origin`.
+    #[must_use]
+    pub fn with_origin(mut self, origin: Option<String>) -> Self {
+        Arc::make_mut(&mut self.0).origin = origin;
+        self
+    }
+
     /// The DID that presented this request's bearer token and the token,
     /// when it carries a bearer.
     #[cfg(any(test, feature = "ambient"))]
@@ -481,6 +501,7 @@ impl fmt::Debug for RequestContext {
             .field("batch_session", &self.0.batch_session)
             .field("creator", &self.0.creator)
             .field("txn", &self.0.txn)
+            .field("origin", &self.0.origin)
             .field(
                 "bearer_presenter",
                 &self.0.bearer.as_ref().map(|(presenter, _)| presenter),

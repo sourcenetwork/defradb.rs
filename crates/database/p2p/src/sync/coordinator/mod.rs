@@ -165,6 +165,10 @@ pub struct SyncStatus {
     /// Document-topic gossip messages dropped because the document is no
     /// longer followed.
     pub gossip_unfollowed_dropped_total: u64,
+    /// DocSync replies rejected because they did not match the pending request.
+    pub doc_sync_continuations_dropped_total: u64,
+    /// Live requests displaced when the pending DocSync table filled.
+    pub doc_sync_requests_evicted_total: u64,
     pub pending_dags: usize,
     pub pending_dag_capacity: usize,
     pub pending_dag_high_water: u64,
@@ -233,7 +237,7 @@ pub struct SyncStatus {
     /// Due roots deferred because none of their qualified providers is
     /// currently connected. The existing per-root clock owns the next try.
     pub pending_dag_fetch_deferred_unavailable: u64,
-    /// Useful CAR responses coalesced behind an existing local storage owner.
+    /// Fetches deferred because a peer permit or local storage owner was busy.
     /// These release the fetch lease without consuming provider-failure attempts.
     pub pending_dag_fetch_deferred_contention: u64,
     /// Fetches deferred to the per-root clock because providers answered busy.
@@ -265,8 +269,18 @@ pub struct SyncStatus {
     /// Dispatch passes whose due order the 1 s tie-break would have changed.
     /// Measured only: dispatch keeps due-time order.
     pub pending_dag_tie_reorders: u64,
+    /// Pushed documents the receive gate refused, each counted once settled:
+    /// on arrival, nothing stored; on a fetched CAR, nothing of it imported
+    /// and its root discharged.
+    pub receive_gate_refusals: u64,
     /// Per source peer: pending entries held now and over recent minutes.
     pub pending_dag_peer_occupancy: Vec<crate::sync::arbitration::PendingPeerOccupancy>,
+    /// Committed writes' gossip broadcasts that reached their topics, a
+    /// topic no peer subscribes to included.
+    pub broadcast_announced_total: u64,
+    /// Committed writes' gossip broadcasts that failed: the write is stored
+    /// but was not announced.
+    pub broadcast_failed_total: u64,
 }
 
 struct SyncShutdownState {
@@ -951,7 +965,7 @@ impl SyncShutdownHandle {
                 )
                 .await;
             if let Ok(Err(error)) = &result {
-                if matches!(error, EdgeError::Panicked(_)) {
+                if matches!(error, crate::Error::Edge(EdgeError::Panicked(_))) {
                     tracing::warn!(%error, "Coordinator background task panicked");
                 }
             }
@@ -968,7 +982,7 @@ impl SyncShutdownHandle {
                 let join = async move {
                     for (_, pending) in std::iter::once((abort, handle)).chain(handles) {
                         if let Err(error) = pending.await {
-                            if matches!(error, EdgeError::Panicked(_)) {
+                            if matches!(error, crate::Error::Edge(EdgeError::Panicked(_))) {
                                 tracing::warn!(%error, "Coordinator background task panicked");
                             }
                         }
@@ -988,7 +1002,10 @@ impl SyncShutdownHandle {
 }
 
 /// Runtime services and async limits used by coordinator handlers.
-pub(super) struct SyncRuntime<T: P2PTransport> {
+pub(super) struct SyncRuntime<T>
+where
+    T: P2PTransport,
+{
     /// Transport for sending responses and managing connections.
     pub(super) transport: T,
 
@@ -1088,7 +1105,11 @@ where
 ///
 /// This is the main integration point between the P2P layer and the database.
 /// Generic over `T: P2PTransport` to support different transport backends.
-pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
+pub struct SyncCoordinator<B, T>
+where
+    B: Blockstore,
+    T: P2PTransport,
+{
     /// Runtime services and async coordination primitives.
     pub(super) runtime: SyncRuntime<T>,
 
@@ -1100,6 +1121,9 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
 
     /// Subscription and doc-sync support state.
     pub(super) subscriptions: SyncSubscriptionState<T>,
+
+    /// Replies this node is waiting for from DocSync requests it sent.
+    pub(super) doc_sync_requests: crate::sync::doc_sync_continuation::DocSyncRequestTable,
 
     /// Shared peer-authorization backend. Used by both the two-stream
     /// access helpers and the `pubsub_rpc` handlers so both paths make
@@ -1125,7 +1149,11 @@ pub struct SyncCoordinator<B: Blockstore, T: P2PTransport> {
     pub(super) kms_transport: regolith::sync::OnceCell<Arc<crate::kms::PubsubKeyTransport<T>>>,
 }
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Drain one transport event stream through the shared bounded scheduler.
     pub async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
         &self,
@@ -1134,7 +1162,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     ) where
         E: crate::sync::DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
         Source: crate::sync::DispatchSource<E>,
-        Handler: Fn(E, crate::sync::DispatchAdmission) -> HandlerFuture
+        Handler: RunEventDispatcherCallback<E, HandlerFuture>
             + Clone
             + defra_core::thread_bounds::MaybeSend
             + 'static,
@@ -1184,6 +1212,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 .access
                 .gossip_unfollowed_dropped
                 .load(Ordering::Relaxed),
+            doc_sync_continuations_dropped_total: diagnostics.doc_sync_continuations_dropped,
+            doc_sync_requests_evicted_total: diagnostics.doc_sync_requests_evicted,
             pending_dags: self.manager.pending_dag_count(),
             pending_dag_capacity: self.manager.max_pending_dags(),
             pending_dag_high_water: diagnostics.pending_dag_high_water,
@@ -1242,8 +1272,16 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             pending_dag_attempt_ewma_max_ms: estimates.attempt_ewma_max_ms,
             pending_dag_no_progress_median_ppm: estimates.no_progress_median_ppm,
             pending_dag_tie_reorders: diagnostics.pending_dag_tie_reorders,
+            receive_gate_refusals: diagnostics.receive_gate_refusals,
             pending_dag_peer_occupancy: estimates.peer_occupancy,
+            broadcast_announced_total: diagnostics.broadcast_announced_total,
+            broadcast_failed_total: diagnostics.broadcast_failed_total,
         }
+    }
+
+    /// Counts one committed write's gossip broadcast in `sync_status`.
+    pub fn record_broadcast_outcome(&self, failed: bool) {
+        self.manager.diagnostics().record_broadcast_outcome(failed);
     }
 
     /// Install the durable pending-DAG store (#1099). First-call-wins.
@@ -1503,7 +1541,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         task_name: &'static str,
         bytes: usize,
         future: F,
-    ) -> std::result::Result<(), crate::network::Elapsed>
+    ) -> crate::Result<()>
     where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
@@ -1529,7 +1567,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 deadline_ms = deadline.as_millis() as u64,
                 "Pending gossip stayed full past the wait deadline; a committed write's gossip was dropped"
             );
-            return Err(crate::network::Elapsed);
+            return Err(crate::network::Elapsed.into());
         };
         self.runtime.broadcast_room.run(
             &self.runtime.shutdown,
@@ -1702,10 +1740,34 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
     }
 }
 
+pub trait RunEventDispatcherCallback<E, HandlerFuture>:
+    Fn(E, crate::sync::DispatchAdmission) -> HandlerFuture
+where
+    E: crate::sync::DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
+    HandlerFuture:
+        std::future::Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, E, HandlerFuture> RunEventDispatcherCallback<E, HandlerFuture>
+    for CallbackImplementation
+where
+    E: crate::sync::DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
+    HandlerFuture:
+        std::future::Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+    CallbackImplementation: Fn(E, crate::sync::DispatchAdmission) -> HandlerFuture + ?Sized,
+{
+}
+
 #[cfg(test)]
 mod access_tests;
+
 #[cfg(test)]
 mod broadcast_pool_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/coordinator/shutdown.rs"]
+mod shutdown_completion_tests;
 
 #[cfg(test)]
 mod dag_fetch_limiter_tests {
@@ -1820,10 +1882,6 @@ mod dag_fetch_limiter_tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/coordinator/shutdown.rs"]
-mod shutdown_completion_tests;
 
 #[cfg(test)]
 mod shutdown_tests {

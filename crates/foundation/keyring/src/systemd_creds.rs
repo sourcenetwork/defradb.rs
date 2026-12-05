@@ -137,6 +137,27 @@ impl Keyring for SystemdCredsKeyring {
         Ok(())
     }
 
+    /// Writes the credential to a staging file, then links it in only if the
+    /// name is free: a key another process stored meanwhile is never replaced.
+    fn create(&self, name: &str, key: &[u8]) -> Result<()> {
+        let path = self.key_path(name)?;
+        let encrypted = self.encrypt(key)?;
+
+        // A staging subdirectory, so list() never sees the half-written file.
+        let staging = tempfile::tempdir_in(&self.dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(staging.path())?;
+        file.write_all(&encrypted)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(&path)
+            .map_err(|e| match e.error.kind() {
+                std::io::ErrorKind::AlreadyExists => Error::AlreadyExists(name.to_string()),
+                _ => Error::Io(e.error),
+            })?;
+        fs::File::open(&self.dir)?.sync_all()?;
+
+        Ok(())
+    }
+
     fn get(&self, name: &str) -> Result<Zeroizing<Vec<u8>>> {
         let path = self.key_path(name)?;
         let encrypted = fs::read(&path).map_err(|e| {
@@ -148,6 +169,20 @@ impl Keyring for SystemdCredsKeyring {
         })?;
         let decrypted = self.decrypt(&encrypted)?;
         Ok(Zeroizing::new(decrypted))
+    }
+
+    /// Decrypts the credential where it is, and takes it away only once it is
+    /// found unreadable; what is removed is the version found unreadable, so
+    /// a readable credential never leaves its place.
+    fn delete_unreadable(&self, name: &str) -> Result<bool> {
+        let path = self.key_path(name)?;
+        crate::file::take_unreadable(&self.dir, &path, |encrypted: &[u8]| {
+            match self.decrypt(encrypted) {
+                Ok(_) => Ok(false),
+                Err(Error::Decryption(_)) => Ok(true),
+                Err(error) => Err(error),
+            }
+        })
     }
 
     fn delete(&self, name: &str) -> Result<()> {

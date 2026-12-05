@@ -65,12 +65,15 @@ impl CarCollectOutcome {
         self.truncated_by_blocks || self.truncated_by_bytes
     }
 
-    async fn read_block<B: Blockstore>(
+    async fn read_block<B>(
         &mut self,
         blockstore: &B,
         cid: &Cid,
         remaining: usize,
-    ) -> Result<Option<Bytes>> {
+    ) -> Result<Option<Bytes>>
+    where
+        B: Blockstore,
+    {
         let size = blockstore.get_size(cid).await.map_err(|e| {
             Error::BlockstoreError(format!("failed to get block size {}: {}", cid, e))
         })?;
@@ -146,7 +149,7 @@ pub(crate) fn encode_car_response(
 /// Cheap peek: does this CAR byte stream contain at least one block section?
 ///
 /// Reads only the header-length varint and checks whether any bytes remain
-/// after the header. Used by the iroh requester to distinguish a header-only
+/// after the header. Used by the pinc requester to distinguish a header-only
 /// "no blocks" response from a usable fetch without paying full decode cost.
 /// Any malformed input — unreadable varint, or declared header length
 /// exceeding the remaining bytes — reports `true` so the caller forwards
@@ -209,10 +212,13 @@ pub fn decode_car(data: &[u8]) -> Result<CarContents> {
 }
 
 #[cfg(test)]
-pub async fn collect_dag_blocks_from_roots<B: Blockstore>(
+pub async fn collect_dag_blocks_from_roots<B>(
     blockstore: &B,
     roots: &[Cid],
-) -> Result<CarCollectOutcome> {
+) -> Result<CarCollectOutcome>
+where
+    B: Blockstore,
+{
     collect_dag_blocks_within(blockstore, roots, None).await
 }
 
@@ -228,11 +234,14 @@ pub async fn collect_dag_blocks_from_roots<B: Blockstore>(
 ///
 /// `max_depth` cuts the walk that many links below the roots; breadth-first
 /// order means a block is first reached at its shortest distance from a root.
-pub async fn collect_dag_blocks_within<B: Blockstore>(
+pub async fn collect_dag_blocks_within<B>(
     blockstore: &B,
     roots: &[Cid],
     max_depth: Option<u32>,
-) -> Result<CarCollectOutcome> {
+) -> Result<CarCollectOutcome>
+where
+    B: Blockstore,
+{
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;
@@ -275,10 +284,10 @@ pub async fn collect_dag_blocks_within<B: Blockstore>(
 
 /// Collect exact requested blocks under the same limits as the recursive walk,
 /// without walking descendant links.
-pub async fn collect_exact_blocks<B: Blockstore>(
-    blockstore: &B,
-    cids: &[Cid],
-) -> Result<CarCollectOutcome> {
+pub async fn collect_exact_blocks<B>(blockstore: &B, cids: &[Cid]) -> Result<CarCollectOutcome>
+where
+    B: Blockstore,
+{
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;
@@ -321,7 +330,7 @@ pub(crate) fn extract_links(block_data: &[u8]) -> Vec<Cid> {
     // must travel ONLY over the KMS `encryption` topic (ECIES-wrapped,
     // permission-checked), never bundled into a CAR DAG transfer. Including it
     // here ships the DEK to a peer that may lack DAC read permission, bypassing
-    // the dual-gate (issue #976). Mirrors the Bitswap link walker in
+    // the dual-gate (issue #976). Mirrors the block-sync link walker in
     // crates/database/p2p/src/sync/manager/links.rs.
     if let Ok(defra_block) = defra_core::Block::from_dag_cbor(block_data) {
         if let Some(enc_cid) = defra_block.encryption {
@@ -340,9 +349,9 @@ pub(crate) fn extract_links(block_data: &[u8]) -> Vec<Cid> {
 
 /// A shed CAR request is answered with a header-only CAR carrying
 /// `"busy": true`. Older peers ignore the unknown field and decode an empty
-/// CAR, which differs from the zero-byte rejection it replaces: on libp2p an
-/// older requester sees its rooted CAR answered, where zero bytes failed to
-/// decode and timed out, so repeated sheds can lead it to treat the hub as a
+/// CAR, which differs from the zero-byte rejection it replaces: an older
+/// requester sees its rooted CAR answered, where zero bytes failed to decode
+/// and timed out, so repeated sheds can lead it to treat the hub as a
 /// responsive-but-silent publisher and drop the connection.
 pub(crate) fn encode_car_busy(root: &Cid) -> Result<Vec<u8>> {
     let mut out = Vec::new();

@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::convert::{all_safe, from_wire, to_wire, v, Variant};
+use super::convert::{all_safe, from_wire_harness, to_wire, v, Variant};
 use super::wire::WireStep;
 use crate::actions::*;
 
@@ -71,11 +71,15 @@ macro_rules! registry {
 
         /// Reads a scenario step as the op's action and writes it back; the
         /// step must survive.
-        pub fn check_typed(step: &WireStep) -> Result<(), String> {
+        pub fn check_typed(step: &WireStep) -> crate::Result<()> {
+            check_typed_harness(step).map_err(crate::Error::operation)
+        }
+
+        pub(crate) fn check_typed_harness(step: &WireStep) -> Result<(), String> {
             $({
                 let variants: Vec<Variant> = vec![$($variant),+];
                 if variants.iter().any(|v| v.op == step.op) {
-                    return from_wire::<$op>(step, &variants).map(drop);
+                    return from_wire_harness::<$op>(step, &variants).map(drop);
                 }
             })*
             Err(format!("no action for op {}", step.op))
@@ -90,6 +94,7 @@ registry! {
     NewStreamNode => [v("stream.openNode")],
     OpenStream => [v("stream.open")],
     ReadKeptStream => [v("stream.readKept")],
+    UnblockStreamHandlers => [v("stream.unblockHandlers")],
     StartCliHub => [v("hub.startCli")],
     StopCliHub => [v("hub.stopCli")],
     AddCollection => [v("schema.addWithMetadata").all(&["expectedResults"]).renames(&[("expectedResults", "expectedData")]), v("schema.add")],
@@ -99,6 +104,7 @@ registry! {
     AddDoc => [v("document.createManyEncrypted").all(&["documents", "encryptDoc"]), v("document.createMany").all(&["documents"]), v("document.createEncrypted").all(&["encryptDoc"]), v("document.save").all(&["upsert"]).implied(&[("upsert", "true")]), v("document.create")],
     AddDocumentSubscription => [v("peer.documents.add")],
     AddLens => [v("lens.add")],
+    LensFile => [v("lens.file")],
     AddNACActorRelationship => [v("nac.addActorRelationship")],
     AddReplicator => [v("replicator.add")],
     AddView => [v("view.add")],
@@ -136,11 +142,13 @@ registry! {
     NewIndex => [v("index.createConfiguredAsync").all(&["async"]).any(&["index.ordered", "index.vector"]).implied(&[("async", "true")]), v("index.createAsync").all(&["async"]).implied(&[("async", "true")]), v("index.createConfigured").any(&["index.ordered", "index.vector"]), v("index.create")],
     NewNode => [v("node.openP2PSEPersistent").all(&["network", "enableSearchableEncryption", "databaseDir"]).implied(&[("network", "true"), ("enableSearchableEncryption", "true"), ("databaseDir", "\"\"")]), v("node.openP2PSE").all(&["network", "enableSearchableEncryption"]).implied(&[("network", "true"), ("enableSearchableEncryption", "true")]), v("node.openP2PPersistent").all(&["network", "databaseDir"]).implied(&[("network", "true"), ("databaseDir", "\"\"")]), v("node.openP2PRelease").all(&["network", "releaseVersion"]).implied(&[("network", "true")]), v("node.openP2PSigning").all(&["network", "enableSigning"]).implied(&[("network", "true"), ("enableSigning", "true")]), v("node.openP2PKMS").all(&["network", "kms"]).implied(&[("network", "true"), ("kms", "true")]), v("node.openP2PIdentity").all(&["network", "withIdentity"]).implied(&[("network", "true"), ("withIdentity", "true")]), v("node.openP2PC").all(&["network", "clientType"]).implied(&[("network", "true"), ("clientType", "\"C\"")]), v("node.openP2P").all(&["network"]).implied(&[("network", "true")]), v("node.openIndexMultiGatedPersistent").all(&["indexGate=\"Multi\"", "databaseDir"]).implied(&[("indexGate", "\"Multi\""), ("databaseDir", "\"\"")]), v("node.openIndexWatermarkGatedPersistent").all(&["indexGate=\"Watermark\"", "databaseDir"]).implied(&[("indexGate", "\"Watermark\""), ("databaseDir", "\"\"")]), v("node.openIndexGatedPersistent").all(&["indexGate", "databaseDir"]).implied(&[("indexGate", "\"Single\""), ("databaseDir", "\"\"")]), v("node.openIndexGated").all(&["indexGate"]).implied(&[("indexGate", "\"Single\"")]), v("node.openHTTPSigning").all(&["clientType", "enableSigning"]).implied(&[("clientType", "\"Http\""), ("enableSigning", "true")]), v("node.openHTTP").all(&["buckets"]), v("node.openCLI").all(&["clientType"]).implied(&[("clientType", "\"Cli\"")]), v("node.openSigningEd25519").all(&["enableSigning", "keyType=\"Ed25519\""]).implied(&[("enableSigning", "true"), ("keyType", "\"Ed25519\"")]), v("node.openSigningSecp256k1").all(&["enableSigning", "keyType=\"Secp256k1\""]).implied(&[("enableSigning", "true"), ("keyType", "\"Secp256k1\"")]), v("dac.remote.start").all(&["isDocumentAcpTest"]).implied(&[("isDocumentAcpTest", "true")]), v("node.openPersistent").all(&["databaseDir"]).implied(&[("databaseDir", "\"\"")]), v("node.open")],
     NodeVersion => [v("node.version")],
+    ObserveDocumentAccess => [v("dac.observeDocumentAccess")],
     OpenApiDocument => [v("http.openapiAlias").all(&["alias"]).implied(&[("alias", "true")]), v("http.openapi")],
     Parallel => [v("scenario.expectPending").all(&["expectPending"]).implied(&[("expectPending", "true")]), v("action.parallel").when(all_safe), v("document.parallel")],
     PatchCollection => [v("schema.patchWhileCreating").all(&["collection", "document"]), v("schema.patchWithLensAsync").all(&["lens", "async"]).implied(&[("async", "true")]), v("schema.patchWithLens").all(&["lens"]), v("schema.patch")],
     PeerInfo => [v("peer.infoValidated").all(&["validated"]).implied(&[("validated", "true")]), v("peer.id").all(&["idOnly"]).implied(&[("idOnly", "true")]), v("peer.info")],
     PrintDump => [v("debug.dump")],
+    PruneHistory => [v("collection.pruneHistory")],
     PurgeDocs => [v("document.purge")],
     ReEnableNAC => [v("nac.reEnable")],
     SaveDocs => [v("document.saveMany")],
@@ -149,6 +157,7 @@ registry! {
     Restart => [v("node.stop").all(&["stop"]).implied(&[("stop", "true")]), v("node.restart")],
     SetActiveCollectionVersion => [v("collection.setActiveVersion")],
     Start => [v("node.startNAC")],
+    StorageStats => [v("storage.stats")],
     SubscriptionRequest => [v("subscription.start").all(&["query"]), v("subscription.finish")],
     SyncBranchableCollection => [v("collection.syncBranchable")],
     SyncCollectionVersions => [v("collection.syncVersions")],
@@ -162,7 +171,7 @@ registry! {
     VerifyBlockSignature => [v("signature.verifySeed").all(&["signerSeed"]), v("signature.verify")],
     Wait => [v("action.wait").all(&["expectedAction"]), v("node.wait")],
     WaitForIndexReady => [v("index.waitBuildCollections").all(&["expectedCount"]), v("index.waitBuilt").all(&["collection"]), v("index.waitBuildBlocked").all(&["blocked"]).implied(&[("blocked", "true")]), v("index.releaseBuildGate").all(&["releaseGate"]).implied(&[("releaseGate", "true")])],
-    WaitForPeersEvents => [v("peer.events.start").all(&["start"]).implied(&[("start", "true")]), v("peer.awaitDisconnected").all(&["disconnected"]), v("peer.awaitTopics")],
+    WaitForPeersEvents => [v("peer.events.start").all(&["start"]).implied(&[("start", "true")]), v("peer.awaitDisconnected").all(&["disconnected"]), v("peer.awaitReplicatorCompleted").all(&["replicatorCompleted"]), v("peer.awaitTopics")],
     WaitForSESync => [v("peer.awaitSESync")],
     WaitForSync => [v("peer.awaitMerge").all(&["docID", "blockCID"]), v("peer.awaitUpdateFields").all(&["updatedFields"]).implied(&[("updatedFields", "true")]), v("peer.awaitUpdates").all(&["docIDs"]), v("peer.awaitUpdate")],
 }

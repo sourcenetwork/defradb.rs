@@ -65,7 +65,10 @@ impl<S> Counting<S> {
 }
 
 #[async_trait::async_trait]
-impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
+impl<S> VectorNodeStore for Counting<S>
+where
+    S: VectorNodeStore,
+{
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
         self.node_reads.fetch_add(1, Ordering::Relaxed);
         self.inner.get_node(id).await
@@ -85,7 +88,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
 
     async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
     where
-        F: FnMut(Node) -> Result<()> + MaybeSend,
+        F: db::index::vector::store::IterateNodesCallback + MaybeSend,
     {
         self.inner.scan_nodes(limit, visit).await
     }
@@ -104,7 +107,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
 
     async fn write_aux_from_nodes<F>(&mut self, kind: u8, encode: F) -> Result<u64>
     where
-        F: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> + MaybeSend,
+        F: db::index::vector::store::WriteAuxFromNodesCallback + MaybeSend,
     {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
@@ -127,7 +130,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
     }
     async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
     where
-        F: FnMut(u64, &[u8]) -> db::index::error::Result<std::ops::ControlFlow<()>> + Send,
+        F: db::index::vector::store::IteratePendingLogCallback + Send,
     {
         self.inner.iterate_pending_log(visit).await
     }
@@ -143,7 +146,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
     }
     async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<()> + MaybeSend,
+        F: db::index::vector::store::IterateAuxCallback + MaybeSend,
     {
         self.inner.iterate_aux(kind, key_prefix, visit).await
     }
@@ -323,11 +326,10 @@ fn recall_against_an_exact_scan_is_recorded() {
 #[test]
 fn every_exercised_kind_satisfies_the_engine_trait() {
     workers::block_on(async {
-        async fn exercise<E: VectorIndexEngine>(
-            engine: &mut E,
-            vectors: &[Vec<f32>],
-            kind: EngineKind,
-        ) {
+        async fn exercise<E>(engine: &mut E, vectors: &[Vec<f32>], kind: EngineKind)
+        where
+            E: VectorIndexEngine,
+        {
             assert_eq!(engine.kind(), kind);
             for (i, vector) in vectors.iter().enumerate() {
                 engine.insert(NodeId(i as u64), vector).await.unwrap();
@@ -823,17 +825,27 @@ fn repeated_updates_keep_distinct_neighbors_and_entry_connectivity() {
     .unwrap()
 }
 
+/// How many nodes a walk of layer 0 reaches from the entry point. A search of
+/// a graph this small scans every node, so it cannot show reachability.
 async fn reachable_from_entry(index: &Hnsw<MemoryNodeStore>) -> usize {
-    let store = index.store();
-    let entry = store.get_meta().await.unwrap().unwrap().entry_point;
-    let mut seen = std::collections::BTreeSet::new();
+    let mut links = std::collections::BTreeMap::new();
+    index
+        .store()
+        .iterate_nodes(|node| {
+            links.insert(node.id, node.layers.first().cloned().unwrap_or_default());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let entry = index.store().get_meta().await.unwrap().unwrap().entry_point;
+    let mut seen = std::collections::BTreeSet::from([entry]);
     let mut frontier = vec![entry];
     while let Some(id) = frontier.pop() {
-        if !seen.insert(id) {
-            continue;
+        for next in links.get(&id).into_iter().flatten() {
+            if seen.insert(*next) {
+                frontier.push(*next);
+            }
         }
-        let node = store.get_node(id).await.unwrap().unwrap();
-        frontier.extend_from_slice(node.neighbors(0));
     }
     seen.len()
 }
@@ -1106,4 +1118,57 @@ fn fresh_graphs_and_light_waste_do_not_trigger_a_rebuild() {
         );
     })
     .unwrap()
+}
+
+#[test]
+fn a_small_graph_ranks_disconnected_nodes_and_respects_admission() {
+    workers::block_on(async {
+        let mut store = MemoryNodeStore::new();
+        let entry = NodeId(0);
+        let nearest = NodeId(1);
+        let deleted = NodeId(2);
+        store
+            .put_node(Node::new(entry, vec![0.0, 1.0], 0))
+            .await
+            .unwrap();
+        store
+            .put_node(Node::new(nearest, vec![0.9, 0.0], 0))
+            .await
+            .unwrap();
+        let mut tombstone = Node::new(deleted, vec![1.0, 0.0], 0);
+        tombstone.deleted = true;
+        store.put_node(tombstone).await.unwrap();
+        store
+            .put_meta(Meta {
+                entry_point: entry,
+                top_layer: 0,
+                live: 2,
+                waste: 1,
+                rebuilds: 1,
+            })
+            .await
+            .unwrap();
+
+        let mut index = Hnsw::new(store, Metric::Euclidean, Params::new(4), GRAPH_SEED);
+        let query = [1.0f32, 0.0];
+        let exact = index.search_with_ef(&query, 1, 3).await.unwrap();
+        assert_eq!(exact[0].id, nearest);
+        let admitted = index
+            .search_with_ef_where(&query, 1, 3, &|id| id != nearest)
+            .await
+            .unwrap();
+        assert_eq!(admitted[0].id, entry);
+
+        let graph = index.search_with_ef(&query, 1, 2).await.unwrap();
+        assert_eq!(graph[0].id, entry);
+
+        let mut meta = index.store().get_meta().await.unwrap().unwrap();
+        meta.live = 0;
+        meta.waste = 0;
+        meta.rebuilds = 0;
+        index.store_mut().put_meta(meta).await.unwrap();
+        let legacy = index.search_with_ef(&query, 1, 3).await.unwrap();
+        assert_eq!(legacy[0].id, entry);
+    })
+    .unwrap();
 }

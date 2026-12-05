@@ -37,7 +37,7 @@ pub trait ReplicaOwnership: MaybeSendSync {
         _collection: &CollectionVersion,
         _actor: &Did,
         _provider: &dyn acp::DocumentACP,
-    ) -> acp::Result<bool> {
+    ) -> crate::Result<bool> {
         Ok(true)
     }
 

@@ -82,9 +82,14 @@ fn encrypted_index_changes_outside_a_transaction_keep_each_other() {
         assert_eq!(encrypted_on_user(&db), 2, "the second add keeps the first");
         let again = registry
             .add_encrypted_index_as(&context, "User", "name")
-            .await;
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            &again,
+            db::Error::EncryptedIndexExists(field) if field == "name"
+        ));
         assert_eq!(
-            again.unwrap_err().to_string(),
+            again.to_string(),
             "encrypted index already exists on this field. Field: name"
         );
 
@@ -118,8 +123,11 @@ fn a_missing_collection_is_reported_alike_in_and_outside_a_transaction() {
                 .delete_encrypted_index_as(context, "Nope", "name")
                 .await;
             for error in [added.unwrap_err(), listed.unwrap_err(), deleted.unwrap_err()] {
+                let db::Error::EncryptedIndex(source) = &error else {
+                    panic!("{error:?}");
+                };
                 assert!(
-                    matches!(&error, EncryptedIndexError::CollectionMissing(name) if name == "Nope"),
+                    matches!(source.as_ref(), EncryptedIndexError::CollectionMissing(name) if name == "Nope"),
                     "{error:?}"
                 );
                 assert_eq!(error.to_string(), "collection not found. Name: Nope");
@@ -144,7 +152,8 @@ fn a_transaction_that_is_not_open_is_reported_in_gos_words() {
             .add_encrypted_index_as(&in_txn, "User", "name")
             .await;
         assert!(
-            matches!(added, Err(EncryptedIndexError::TransactionNotFound)),
+            matches!(&added, Err(db::Error::EncryptedIndex(source))
+                if matches!(source.as_ref(), EncryptedIndexError::TransactionNotFound)),
             "{added:?}"
         );
         let all = registry.all_encrypted_indexes_as(&in_txn).await;

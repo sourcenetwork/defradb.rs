@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::{
     ClientArgs, HubArgs, IdentityArgs, KeyringArgs, SdlArgs, ServerDumpArgs, StartCommand,
-    StorageArgs, VersionArgs,
+    StorageArgs, VersionArgs, WizardArgs,
 };
 use crate::config::Config;
 use crate::error::Result;
@@ -203,8 +203,11 @@ pub enum Command {
     /// Dump server-side data
     ServerDump(ServerDumpArgs),
 
-    /// Inspect local database storage.
+    /// Inspect or checkpoint local database storage.
     Storage(StorageArgs),
+
+    /// Runs the DefraDB setup wizard
+    Wizard(WizardArgs),
 }
 
 impl Cli {
@@ -220,6 +223,7 @@ impl Cli {
             Command::Sdl(args) => args.execute(),
             Command::ServerDump(args) => args.execute(&config).await,
             Command::Storage(args) => args.execute(&config).await,
+            Command::Wizard(args) => args.execute(config, edge).await,
         }
     }
 }

@@ -13,7 +13,7 @@ use super::*;
 use datastore::BasicTxn;
 use schema::CrdtName;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use storage::corekv::{IterOptions, RetryAttemptError, RetryAttemptValue};
+use storage::corekv::IterOptions;
 use storage::keys::headstore::HeadstoreDocKey;
 use storage::keys::ParkedCrdtBlockKey;
 use storage::namespace::Namespace;
@@ -30,6 +30,7 @@ pub(super) struct Place<'a> {
     pub(super) field: &'a str,
     pub(super) collection_id: Option<&'a str>,
     pub(super) priority: u64,
+    pub(super) encrypted: bool,
 }
 
 /// A parked block read and decrypted outside the transaction that merges it.
@@ -39,6 +40,7 @@ struct Ready {
     cid: Cid,
     delta: CrdtDelta,
     parents: Vec<Cid>,
+    encrypted: bool,
     record: Parked,
 }
 
@@ -50,6 +52,8 @@ struct Parked {
     doc_short_id: u64,
     collection_id: Option<String>,
     priority: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    encrypted: bool,
     /// Why the block could not merge, on a failed record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -61,7 +65,7 @@ fn index_error(error: crate::index::error::Error) -> MergeError {
         crate::index::error::Error::Storage(error) => {
             MergeError::Database(crate::error::Error::Storage(error))
         }
-        error => MergeError::MergeFailed(error.to_string()),
+        error => MergeError::MergeFailed(crate::index::error::detail(&error).to_string()),
     }
 }
 
@@ -86,6 +90,7 @@ where
             doc_short_id: place.doc_short_id,
             collection_id: place.collection_id.map(str::to_owned),
             priority: place.priority,
+            encrypted: place.encrypted,
             error: None,
         };
         let value = serde_json::to_vec(&record)
@@ -129,7 +134,7 @@ where
             pool.as_ref(),
             "db::parked_crdt_replay",
             move || async move {
-                match self.replay_parked().await {
+                match self.replay_parked_merge().await {
                     Ok(0) => {}
                     Ok(merged) => {
                         tracing::info!(merged, "merged parked blocks of custom CRDT types")
@@ -145,7 +150,11 @@ where
     /// field, blocks merge oldest first. A block that cannot merge fails on
     /// its own; one whose decryption key is not local stays parked for the
     /// next build.
-    pub async fn replay_parked(&self) -> std::result::Result<usize, MergeError> {
+    pub async fn replay_parked(&self) -> crate::Result<usize> {
+        self.replay_parked_merge().await.map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn replay_parked_merge(&self) -> std::result::Result<usize, MergeError> {
         let mut merged = 0;
         for crdt in self.db.crdts().custom_names() {
             let mut after = None;
@@ -156,11 +165,12 @@ where
                 let mut ready = Vec::with_capacity(page.len());
                 for (key, record) in page {
                     match self.ready(crdt, &record).await {
-                        Ok(Some((cid, delta, parents))) => ready.push(Ready {
+                        Ok(Some((cid, delta, parents, encrypted))) => ready.push(Ready {
                             key,
                             cid,
                             delta,
                             parents,
+                            encrypted,
                             record,
                         }),
                         Ok(None) => {}
@@ -195,7 +205,10 @@ where
             after.push(0);
             options = options.with_start(after);
         }
-        let mut iter = systemstore.iterator(options).await.map_err(storage)?;
+        let mut iter = systemstore
+            .iterator(options)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?;
         let mut parked = Vec::with_capacity(PAGE);
         while parked.len() < PAGE {
             let Some(pair) = iter.next().await.map_err(storage)? else {
@@ -218,7 +231,7 @@ where
         &self,
         crdt: CrdtName,
         record: &Parked,
-    ) -> std::result::Result<Option<(Cid, CrdtDelta, Vec<Cid>)>, MergeError> {
+    ) -> std::result::Result<Option<(Cid, CrdtDelta, Vec<Cid>, bool)>, MergeError> {
         let cid = Cid::try_from(record.cid.as_str())
             .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
         let Some(bytes) = self
@@ -247,7 +260,12 @@ where
                 }
             }
         }
-        Ok(Some((cid, delta, block.heads.clone().unwrap_or_default())))
+        Ok(Some((
+            cid,
+            delta,
+            block.heads.clone().unwrap_or_default(),
+            record.encrypted || block.encryption.is_some(),
+        )))
     }
 
     /// Merge a page of ready blocks in one transaction and return how many
@@ -310,34 +328,28 @@ where
                 Box::pin(async move {
                     let mut merged = Vec::with_capacity(page.len());
                     for (index, block) in page.iter().enumerate() {
-                        let replayed = handler
-                            .replay_in_txn(
-                                txn,
-                                &block.key,
-                                &block.cid,
-                                &block.delta,
-                                &block.parents,
-                                &block.record,
-                            )
-                            .await
-                            .map_err(|error| {
+                        let replayed =
+                            handler.replay_in_txn(txn, block).await.map_err(|error| {
                                 if error.fails_block() {
                                     failed.store(index, Ordering::Release);
                                 } else if error.needs_key() {
                                     kept.store(index, Ordering::Release);
                                 }
-                                RetryAttemptError::Abort(Box::new(error))
+                                datastore::Error::Abort(error)
                             })?;
                         if replayed {
                             merged.push(block.cid);
                         }
                     }
-                    Ok(Box::new(merged) as RetryAttemptValue)
+                    Ok(merged)
                 })
             },
         )
         .await
-        .map_err(|error| MergeError::MergeFailed(format!("{error:?}")))
+        .map_err(|error| match error.into_abort() {
+            Ok(error) => error,
+            Err(error) => MergeError::Database(error.into()),
+        })
     }
 
     /// Move the parked record at `key` to its failed record, with the reason,
@@ -363,20 +375,16 @@ where
                 let (key, failed, value) = (key.clone(), failed.clone(), value.clone());
                 Box::pin(async move {
                     let systemstore = txn.systemstore();
-                    let abort = |error: storage::corekv::Error| {
-                        RetryAttemptError::Abort(Box::new(MergeError::Storage(error.to_string())))
-                    };
-                    if systemstore.get(&key).await.map_err(abort)?.is_some() {
-                        systemstore.delete(&key).await.map_err(abort)?;
-                        systemstore.set(&failed, &value).await.map_err(abort)?;
+                    if systemstore.get(&key).await?.is_some() {
+                        systemstore.delete(&key).await?;
+                        systemstore.set(&failed, &value).await?;
                     }
-                    Ok(Box::new(()) as RetryAttemptValue)
+                    Ok(())
                 })
             },
         )
         .await
-        .map(|_: ()| ())
-        .map_err(|error| MergeError::Storage(format!("{error:?}")))
+        .map_err(|error: datastore::Error| MergeError::Database(error.into()))
     }
 
     /// The parked block merged as its composite would have merged it: the
@@ -384,17 +392,26 @@ where
     async fn replay_in_txn(
         &self,
         txn: &mut BasicTxn,
-        key: &[u8],
-        cid: &Cid,
-        delta: &CrdtDelta,
-        parents: &[Cid],
-        record: &Parked,
+        block: &Ready,
     ) -> std::result::Result<bool, MergeError> {
+        let Ready {
+            key,
+            cid,
+            delta,
+            parents,
+            encrypted,
+            record,
+        } = block;
         let storage = |error: storage::corekv::Error| MergeError::Storage(error.to_string());
         let mut datastore = txn.datastore();
         let headstore = txn.headstore();
         let systemstore = txn.systemstore();
-        if systemstore.get(key).await.map_err(storage)?.is_none() {
+        if systemstore
+            .get(key)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?
+            .is_none()
+        {
             return Ok(false);
         }
         let Some(field_delta) = delta.field() else {
@@ -412,10 +429,10 @@ where
         let mut reads = super::block_reads::BlockReads::default();
         // The field merge may write the merged value, so the index update
         // starts from a read taken before it.
-        let before = match collection
-            .as_ref()
-            .filter(|collection| super::composite_fields::indexes_field(collection, &field_name))
-        {
+        let before = match collection.as_ref().filter(|collection| {
+            collection.schema().chunk_of.is_some()
+                || super::composite_fields::indexes_field(collection, &field_name)
+        }) {
             Some(collection) => Some(
                 reads
                     .document(collection, &datastore, record.doc_short_id, &doc_id)
@@ -459,10 +476,16 @@ where
             parents,
         )
         .await
-        .map_err(storage)?;
+        .map_err(|error| {
+            let error = crate::error::storage_detail(&error);
+            MergeError::Storage(error.to_string())
+        })?;
         crate::block::heads::document::commit(&headstore, record.doc_short_id, &write)
             .await
-            .map_err(storage)?;
+            .map_err(|error| {
+                let error = crate::error::storage_detail(&error);
+                MergeError::Storage(error.to_string())
+            })?;
 
         if result.order.is_none() {
             reads.wrote_field(
@@ -486,6 +509,14 @@ where
                     doc.edit(field_name.clone(), op)
                         .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
                 }
+                if collection.schema().chunk_of.is_some() {
+                    crate::chunk::guard::check_chunk_merge(
+                        before.as_ref().and_then(Option::as_ref),
+                        &doc,
+                        *encrypted,
+                    )
+                    .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
+                }
                 let priorities: Option<RapidHashMap<_, _>> = result
                     .order
                     .map(|order| std::iter::once((field_name, order)).collect());
@@ -504,7 +535,7 @@ where
                     collection.crdts(),
                 )
                 .map_err(index_error)?
-                .with_drains(Some(&self.db.deferred_drains))
+                .with_drains(Some(&self.db.owed.requests))
                 .on_document_update_merge(
                     &datastore,
                     &systemstore,
@@ -515,13 +546,22 @@ where
                 )
                 .await
                 .map_err(index_error)?;
-                datastore
-                    .project_document(collection.name(), &record.doc_id)
-                    .await
-                    .map_err(storage)?;
+                crate::document_projection::project_document(
+                    &(datastore),
+                    collection.name(),
+                    &record.doc_id,
+                )
+                .await
+                .map_err(|error| match error {
+                    crate::Error::Storage(source) => storage(source),
+                    other => MergeError::Database(other),
+                })?;
             }
         }
-        systemstore.delete(key).await.map_err(storage)?;
+        systemstore
+            .delete(key)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?;
         Ok(true)
     }
 }
@@ -534,11 +574,15 @@ where
     /// Merge, in the background, the blocks of the node's custom types that
     /// a build without them parked in this store; `None` with no custom
     /// type. Every build replays them, P2P or not.
-    pub fn start_parked_replay(self: Arc<Self>) -> Option<workers::Background> {
+    pub fn start_parked_replay(self: Arc<Self>) -> Option<crate::Background> {
         self.crdts().custom_names().next()?;
         let blockstore = blockstore::DefraBlockstore::new(Arc::clone(self.store()), true)
             .with_max_txn_retries(self.options().max_txn_retries())
             .placed_on(self.pool());
-        Some(crate::merge::create_merge_handler(self, Arc::new(blockstore)).start_parked_replay())
+        Some(
+            crate::merge::create_merge_handler(self, Arc::new(blockstore))
+                .start_parked_replay()
+                .into(),
+        )
     }
 }

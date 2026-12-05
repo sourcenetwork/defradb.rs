@@ -52,7 +52,7 @@ where
                 .systemstore()?
                 .has(COUNTER_MIGRATION_MARKER)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             txn.discard()?;
             if done {
                 return Ok(());
@@ -70,7 +70,7 @@ where
                     systemstore
                         .set(COUNTER_MIGRATION_MARKER, &[])
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                 }
                 (batch.finished, batch.last, batch.moved)
             };
@@ -108,7 +108,7 @@ async fn migrate_batch(
     if let Some(after) = after {
         options = options.with_start([after, &[0]].concat());
     }
-    let mut iter = datastore.iterator(options).await.map_err(Error::Storage)?;
+    let mut iter = datastore.iterator(options).await.map_err(Error::from)?;
     // Collected, then written once the iterator is closed: a write under an
     // open scan of the same range is not what the scan should see.
     let mut keys = Vec::new();
@@ -134,12 +134,9 @@ async fn migrate_batch(
         if let Some(step) = plan_move(datastore, systemstore, &mut versions, &key).await? {
             if let Move::Write { doc_key, value } = step {
                 written += value.len();
-                datastore
-                    .set(&doc_key, &value)
-                    .await
-                    .map_err(Error::Storage)?;
+                datastore.set(&doc_key, &value).await.map_err(Error::from)?;
             }
-            datastore.delete(&key).await.map_err(Error::Storage)?;
+            datastore.delete(&key).await.map_err(Error::from)?;
             moved += 1;
         }
         last = Some(key);
@@ -181,7 +178,7 @@ async fn plan_move(
     let accumulated = datastore
         .get(key)
         .await
-        .map_err(Error::Storage)?
+        .map_err(Error::from)?
         .and_then(|bytes| decode(kind, &bytes));
     let Some(accumulated) = accumulated else {
         return Ok(Some(Move::Drop));
@@ -201,7 +198,7 @@ async fn plan_move(
         return Ok(Some(Move::Drop));
     }
     let doc_key = collection.doc_key(short_id);
-    let Some(bytes) = datastore.get(&doc_key).await.map_err(Error::Storage)? else {
+    let Some(bytes) = datastore.get(&doc_key).await.map_err(Error::from)? else {
         return Ok(Some(Move::Drop));
     };
     let increment_only = !field.crdt_type.allows_decrement();

@@ -110,8 +110,11 @@ impl DbSchemaOps {
         &self,
         context: &RequestContext,
         sdl: &str,
-    ) -> Result<Vec<CollectionVersion>> {
-        Ok(self.database.add_collection(context, sdl).await?)
+        if_exists: schema::IfExists,
+    ) -> db::Result<Vec<CollectionVersion>> {
+        self.database
+            .add_collection_with(context, sdl, if_exists)
+            .await
     }
 
     pub(crate) async fn ensure_ordinary_index(
@@ -142,8 +145,7 @@ impl DbSchemaOps {
         target_sdl: &str,
         transform: Option<&str>,
     ) -> Result<Vec<CollectionVersion>> {
-        Ok(self
-            .transaction_registry
+        self.transaction_registry
             .add_view(
                 context,
                 source_query,
@@ -151,7 +153,8 @@ impl DbSchemaOps {
                 transform,
                 self.query_limits,
             )
-            .await?)
+            .await
+            .map_err(view_error)
     }
 
     pub(crate) async fn refresh_views(
@@ -159,10 +162,10 @@ impl DbSchemaOps {
         context: &RequestContext,
         selector: db::CollectionSelector,
     ) -> Result<()> {
-        Ok(self
-            .transaction_registry
+        self.transaction_registry
             .refresh_views_as(context, selector)
-            .await?)
+            .await
+            .map_err(view_error)
     }
 
     pub(crate) async fn materialize_collection(
@@ -201,5 +204,12 @@ impl DbSchemaOps {
         db::DB::get_all_collection_versions(&self.database)
             .await
             .map_err(Error::from)
+    }
+}
+
+fn view_error(error: db::Error) -> Error {
+    match error {
+        db::Error::View(source) => Error::View(*source),
+        error => Error::View(db::ViewError::Db(error)),
     }
 }

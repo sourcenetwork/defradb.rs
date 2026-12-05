@@ -9,7 +9,7 @@ use storage::index::{IndexIterator, RangeIterator};
 
 use datastore::NamespaceView;
 
-use crate::collection::loader::get_collection_with_index_manager;
+use crate::collection::loader::get_collection_with_index_manager_query;
 use crate::collection::Collection;
 use crate::index::IndexManager;
 use crate::txn::DbTxn;
@@ -47,7 +47,7 @@ impl ChunkCollection {
         S: Store + 'static,
     {
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(txn, name).await?;
+            get_collection_with_index_manager_query(txn, name).await?;
         Self::new(collection, datastore, systemstore, index_manager)
     }
 
@@ -93,7 +93,12 @@ impl ChunkCollection {
         let mut entries = index
             .scan_prefix_validated(&self.datastore, &[NormalValue::String(parent.to_string())])
             .await
-            .map_err(|e| QueryError::execution(format!("chunk scan failed: {e}")))?;
+            .map_err(|error| {
+                QueryError::execution(format!(
+                    "chunk scan failed: {}",
+                    crate::error::storage_detail(&error),
+                ))
+            })?;
         let mut stored: RapidHashMap<String, Vec<Stored>> = RapidHashMap::default();
         while let Some(entry) = entries
             .next()
@@ -186,7 +191,12 @@ impl ChunkCollection {
             .index()?
             .scan_prefix_validated(&self.datastore, &[NormalValue::String(parent.to_string())])
             .await
-            .map_err(|e| QueryError::execution(format!("chunk scan failed: {e}")))?;
+            .map_err(|error| {
+                QueryError::execution(format!(
+                    "chunk scan failed: {}",
+                    crate::error::storage_detail(&error),
+                ))
+            })?;
         short_ids(entries).await
     }
 

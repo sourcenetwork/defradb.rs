@@ -13,6 +13,7 @@ use crate::Error;
 /// - **Ed25519**: Fast, secure signing with 64-byte signatures
 /// - **Secp256k1**: Bitcoin/Ethereum compatible with DER-encoded signatures
 /// - **Secp256r1**: P-256 / NIST curve, used by browser Web Crypto API (ES256 JWTs)
+/// - **Bls12381**: BLS12-381 (min_pk) curve, verify-only — no encode path, unavailable on wasm32
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -23,6 +24,11 @@ pub enum IdentityKeyType {
     Secp256k1,
     /// secp256r1 (P-256) elliptic curve (NIST standard, browser Web Crypto)
     Secp256r1,
+    /// BLS12-381 (min_pk) elliptic curve, verify-only. HTTP bearer
+    /// authentication is the one verifier that accepts it. Unavailable on
+    /// wasm32: `crypto::public_key_from_bytes` rejects this key type there,
+    /// so a BLS12-381 token can never reach signature verification.
+    Bls12381,
 }
 
 impl IdentityKeyType {
@@ -32,6 +38,7 @@ impl IdentityKeyType {
             IdentityKeyType::Ed25519 => KeyType::Ed25519,
             IdentityKeyType::Secp256k1 => KeyType::Secp256k1,
             IdentityKeyType::Secp256r1 => KeyType::Secp256r1,
+            IdentityKeyType::Bls12381 => KeyType::Bls12381,
         }
     }
 }
@@ -44,7 +51,7 @@ impl TryFrom<KeyType> for IdentityKeyType {
             KeyType::Ed25519 => Ok(IdentityKeyType::Ed25519),
             KeyType::Secp256k1 => Ok(IdentityKeyType::Secp256k1),
             KeyType::Secp256r1 => Ok(IdentityKeyType::Secp256r1),
-            KeyType::Bls12381 => Err(Error::UnsupportedKeyType(key_type)),
+            KeyType::Bls12381 => Ok(IdentityKeyType::Bls12381),
             _ => Err(Error::UnsupportedKeyType(key_type)),
         }
     }
@@ -62,6 +69,7 @@ impl fmt::Display for IdentityKeyType {
             IdentityKeyType::Ed25519 => write!(f, "ed25519"),
             IdentityKeyType::Secp256k1 => write!(f, "secp256k1"),
             IdentityKeyType::Secp256r1 => write!(f, "secp256r1"),
+            IdentityKeyType::Bls12381 => write!(f, "bls12381"),
         }
     }
 }
@@ -74,6 +82,7 @@ impl std::str::FromStr for IdentityKeyType {
             "ed25519" => Ok(IdentityKeyType::Ed25519),
             "secp256k1" => Ok(IdentityKeyType::Secp256k1),
             "secp256r1" => Ok(IdentityKeyType::Secp256r1),
+            "bls12381" => Ok(IdentityKeyType::Bls12381),
             other => Err(Error::UnknownKeyType(other.to_string())),
         }
     }
@@ -96,6 +105,10 @@ mod tests {
         assert_eq!(
             IdentityKeyType::Secp256r1.to_crypto_key_type(),
             KeyType::Secp256r1
+        );
+        assert_eq!(
+            IdentityKeyType::Bls12381.to_crypto_key_type(),
+            KeyType::Bls12381
         );
     }
 
@@ -121,13 +134,10 @@ mod tests {
     }
 
     #[test]
-    fn test_try_from_crypto_key_type_bls12381_fails() {
+    fn test_try_from_crypto_key_type_bls12381() {
         let result = IdentityKeyType::try_from(KeyType::Bls12381);
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            Error::UnsupportedKeyType(KeyType::Bls12381)
-        ));
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), IdentityKeyType::Bls12381);
     }
 
     #[test]
@@ -140,6 +150,9 @@ mod tests {
 
         let kt: KeyType = IdentityKeyType::Secp256r1.into();
         assert_eq!(kt, KeyType::Secp256r1);
+
+        let kt: KeyType = IdentityKeyType::Bls12381.into();
+        assert_eq!(kt, KeyType::Bls12381);
     }
 
     #[test]
@@ -147,6 +160,7 @@ mod tests {
         assert_eq!(format!("{}", IdentityKeyType::Ed25519), "ed25519");
         assert_eq!(format!("{}", IdentityKeyType::Secp256k1), "secp256k1");
         assert_eq!(format!("{}", IdentityKeyType::Secp256r1), "secp256r1");
+        assert_eq!(format!("{}", IdentityKeyType::Bls12381), "bls12381");
     }
 
     #[test]
@@ -174,6 +188,14 @@ mod tests {
         assert_eq!(
             "SECP256R1".parse::<IdentityKeyType>().unwrap(),
             IdentityKeyType::Secp256r1
+        );
+        assert_eq!(
+            "bls12381".parse::<IdentityKeyType>().unwrap(),
+            IdentityKeyType::Bls12381
+        );
+        assert_eq!(
+            "BLS12381".parse::<IdentityKeyType>().unwrap(),
+            IdentityKeyType::Bls12381
         );
     }
 

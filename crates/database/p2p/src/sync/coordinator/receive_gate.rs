@@ -70,6 +70,7 @@ where
             collection_id = %message.collection_id,
             "Pushed document refused before anything was fetched"
         );
+        self.manager.diagnostics.record_receive_gate_refusal();
         false
     }
 
@@ -106,8 +107,14 @@ where
             collection_id = %pending.collection_id,
             "Fetched document refused before its CAR was imported"
         );
-        if let Err(error) = self.manager.mark_as_merged(root).await {
-            tracing::warn!(root = %root, %error, "Could not discharge a refused root");
+        match self.manager.mark_as_merged(root).await {
+            // Counted last, so a client that sees the count sees the refusal
+            // settled: nothing of the CAR imported and the root discharged.
+            Ok(()) => self.manager.diagnostics.record_receive_gate_refusal(),
+            // The root stays pending and may be fetched again: not settled.
+            Err(error) => {
+                tracing::warn!(root = %root, %error, "Could not discharge a refused root")
+            }
         }
         false
     }

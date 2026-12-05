@@ -6,11 +6,17 @@ use storage::corekv::Store;
 use crate::DB;
 
 /// Query-layer adapter for collection truncate mutations.
-pub struct DbCollectionTruncator<S: Store> {
+pub struct DbCollectionTruncator<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
 }
 
-impl<S: Store> DbCollectionTruncator<S> {
+impl<S> DbCollectionTruncator<S>
+where
+    S: Store,
+{
     pub fn new_arc(db: Arc<DB<S>>) -> Arc<Self> {
         Arc::new(Self { db })
     }
@@ -18,7 +24,10 @@ impl<S: Store> DbCollectionTruncator<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> query::CollectionTruncator for DbCollectionTruncator<S> {
+impl<S> query::CollectionTruncator for DbCollectionTruncator<S>
+where
+    S: Store + 'static,
+{
     async fn truncate(
         &self,
         collection_name: &str,

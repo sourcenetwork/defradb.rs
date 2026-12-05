@@ -29,7 +29,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "INV_RaceNoChangeWithoutPermission / INV_RaceOneWinner / INV_RaceLoserHearsAlready",
         axis: Tla,
-        anchor: "crates/database/db/src/nac/toggle.rs NacManager::toggle_as, NacManager::decide_toggle; crates/database/db/src/nac/write.rs NacManager::in_write, NacManager::decide_relationship; crates/engine/acp/src/zanzibar/store/persistent.rs PersistentZanzibarStore::transact; crates/database/db/tests/access/nac_toggle_race.rs",
+        anchor: "crates/database/db/src/nac/toggle.rs NacManager::toggle_as, NacManager::decide_toggle; crates/engine/acp/src/nac/node_acp/transaction.rs NodeACP::transact; crates/database/db/src/nac/write.rs NacManager::in_write, NacManager::decide_relationship; crates/engine/acp/src/zanzibar/store/persistent.rs PersistentZanzibarStore::transact; crates/database/db/tests/access/nac_toggle_race.rs",
         model_ref: "MC_NodeAcpOps_{Race_Green,Red_SplitScope,Red_OutsideGuard,Red_NoRetry}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/access/nac_toggle_race.rs of_two_disables_one_wins_and_the_other_is_already_disabled",
@@ -38,7 +38,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "INV_RelNoChangeWhileOff / INV_RelOffHearsGo",
         axis: Tla,
-        anchor: "crates/database/db/src/nac/write.rs NacManager::in_write, NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs DB::change_nac_relationship; crates/database/db/tests/access/nac_toggle_race.rs",
+        anchor: "crates/engine/acp/src/nac/node_acp/transaction.rs NodeACP::transact; crates/database/db/src/nac/write.rs NacManager::in_write, NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs DB::change_nac_relationship; crates/database/db/tests/access/nac_toggle_race.rs",
         model_ref: "MC_NodeAcpOps_{Rel_Green,Red_RelOutsideGuard}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/access/nac_toggle_race.rs a_disable_that_commits_first_refuses_the_relationship_with_gos_error",
@@ -61,7 +61,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "INV_NoEffectWithoutPermission / INV_RefusalNamesGoFirst / INV_EdgeSeesReturnedRevoke",
         axis: Tla,
-        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/write/autocommit/batch.rs check_attempt_node_access; crates/database/db/src/txn/registry/indexes.rs check_access_in, add_encrypted_index_in_txn_for, delete_encrypted_index_in_txn_for, encrypted_indexes_in_txn_for, all_encrypted_indexes_in_txn_for; crates/database/db/src/collection/encrypted_index.rs DB::add_encrypted_index_as, DB::delete_encrypted_index_as, DB::encrypted_indexes_as, DB::all_encrypted_indexes_as; crates/engine/query/src/runner/turn.rs lent, lent_node_permission; crates/entry-points/defra-node/src/ops/request.rs admitted_caller, txn_owner; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/route_permissions.rs reads_collection_first, route_permission; crates/surfaces/http/src/nac_guard.rs require_permissions; crates/surfaces/http/src/nac_adapter.rs NacAdapter::check_permissions; crates/database/db/src/nac/mod.rs NacManager::check_permissions; crates/database/db/src/nac/edge.rs refresh_edge, refresh_edge_on_commit, refresh_guard, RefreshGuard, reload_after_commit, EdgeGrants::publish, EdgeSnapshot::check, check_all, decide; crates/engine/acp/src/nac/node_acp/snapshot.rs copy_into; crates/database/db/src/nac/write.rs in_write; crates/database/db/src/nac/mod.rs initialize, enable, purge; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::build",
+        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/write/autocommit/batch.rs check_attempt_node_access; crates/database/db/src/txn/registry/indexes.rs check_access_in, add_encrypted_index_in_txn_for, delete_encrypted_index_in_txn_for, encrypted_indexes_in_txn_for, all_encrypted_indexes_in_txn_for; crates/database/db/src/collection/encrypted_index.rs DB::add_encrypted_index_as, DB::delete_encrypted_index_as, DB::encrypted_indexes_as, DB::all_encrypted_indexes_as; crates/engine/query/src/runner/turn.rs lent, lent_node_permission; crates/entry-points/defra-node/src/ops/request.rs admitted_caller, txn_owner; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/route_permissions.rs reads_collection_first, route_permission; crates/surfaces/http/src/nac_guard.rs require_permissions; crates/surfaces/http/src/nac_adapter.rs NacAdapter::check_permissions, check_permission_message; crates/database/db/src/nac/mod.rs NacManager::check_permissions; crates/database/db/src/nac/edge.rs refresh_edge, refresh_edge_on_commit, refresh_guard, RefreshGuard, reload_after_commit, EdgeGrants::publish, EdgeSnapshot::check, check_all, decide; crates/engine/acp/src/nac/node_acp/snapshot.rs copy_into; crates/database/db/src/nac/write.rs in_write; crates/database/db/src/nac/mod.rs initialize, enable, purge; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::build",
         model_ref: "MC_NacOrder_{Green,Red_SkipGet,Red_OwnFirst,Red_AnonAsNode,Red_OutsideTxn,Red_EdgeOwnOnly,Red_StaleEdge,Red_NoWithdraw}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/entry-points/cli/src/nac_adapter_tests.rs a_returned_revocation_refuses_the_next_edge_check, the_snapshot_decides_every_permission_as_the_engine_does; crates/database/db/tests/nac/dropped_write.rs a_revoke_dropped_after_its_commit_still_checks_the_edge",
@@ -94,12 +94,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         // caller `bypass-dac`, decided at the read's own snapshot, and its
         // caller did not deny it the bypass. A bypass the caller set on the
         // request (`RequestContext::with_dac_bypass`) is honoured as set,
-        // without the engine consulting node access control.
+        // without the engine consulting node access control. Every path
+        // honours the decided bypass: queries, commits, aggregates, version
+        // and subscription reads, explain and writes. A write decides it for
+        // the request's own caller, never the default identity, and an
+        // attempt that decides another bypass than its documents were
+        // prepared under ends and is prepared again under its decision.
         family: "Node access control operations",
         name: "INV_BypassOnlyWhenGranted / INV_BypassWhenGranted / INV_DeniedNeverBypasses",
         axis: Tla,
-        anchor: "crates/engine/query/src/runner/turn.rs lent; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/database/db/src/collection/acp.rs check_doc_permission_as; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied, RequestContext::with_dac_bypass",
-        model_ref: "MC_NacDacBypass_{Green,Red_NacOff,Red_Never,Red_Live,Red_IgnoreDenial}.cfg",
+        anchor: "crates/engine/query/src/runner/turn.rs lent; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/database/db/src/collection/acp.rs check_doc_permission_as_acp; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied, RequestContext::with_dac_bypass; crates/engine/query/src/runner/dac_bypass.rs QueryRunner::dac_bypassed, QueryRunner::with_decided_dac_bypass, QueryRunner::with_attempt_dac_bypass; crates/engine/query/src/runner/prepare.rs QueryRunner::prepare_mutations, QueryRunner::prepare_mutations_again; crates/engine/query/src/prepared.rs PreparedDacBypass, PreparedDacBypass::stale; crates/engine/query/src/runner/executor.rs QueryRunner::resolve_retry_input; crates/database/db/src/read/lensed/autocommit/mod.rs LensedAutoCommitFetcher::dac_bypass; crates/engine/query/src/runner/mutation.rs QueryRunner::execute_parsed_mutations, QueryRunner::check_doc_access_for_read, QueryRunner::check_doc_access_prepared; crates/engine/query/src/runner/explain/mutation.rs QueryRunner::execute_mutations_explain; crates/engine/query/src/plan/permission_filter.rs AcpReadCheck::allows",
+        model_ref: "MC_NacDacBypass_{Green,Red_NacOff,Red_Never,Red_Live,Red_IgnoreDenial,Red_SomePaths,Red_StalePrep,Red_DefaultIdentity}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

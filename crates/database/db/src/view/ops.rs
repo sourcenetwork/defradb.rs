@@ -4,17 +4,17 @@
 //! materialized view caches.
 
 use crate::error::{Error, Result};
-use datastore::NamespaceView;
 #[cfg(not(target_arch = "wasm32"))]
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use schema::CollectionSelector;
 use schema::CollectionVersion;
 use std::sync::Arc;
 use std::time::Duration;
-use storage::corekv::{IterOptions, Key, Store};
-use storage::keys::datastore::ViewCacheKey;
+use storage::corekv::{transact, Store};
 #[cfg(not(target_arch = "wasm32"))]
 use web_time::Instant;
+
+use super::cache_replace::ReplaceViewCache;
 
 /// Whether this collection version is a view whose cache can be rebuilt.
 ///
@@ -96,22 +96,10 @@ fn legacy_downsample_refresh_interval(raw: &str) -> Option<Duration> {
     Some(Duration::from_secs(secs))
 }
 
-/// Delete all keys matching a prefix from a namespace view.
-async fn delete_prefix(store: &NamespaceView, prefix: Vec<u8>) -> Result<()> {
-    let opts = IterOptions::new().with_prefix(prefix);
-    let mut iter = store.iterator(opts).await.map_err(Error::Storage)?;
-    let mut keys_to_delete = Vec::new();
-    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-        keys_to_delete.push(pair.key.to_vec());
-    }
-    iter.close().await.map_err(Error::Storage)?;
-    for key in keys_to_delete {
-        store.delete(&key).await.map_err(Error::Storage)?;
-    }
-    Ok(())
-}
-
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Refresh all materialized views matching the options.
     ///
     /// Clears and rebuilds the view cache for each materialized view the
@@ -131,13 +119,7 @@ impl<S: Store> crate::database::DB<S> {
                 .register_action(&view.collection_id, crate::Action::REFRESH_DATASTORE)
                 .await?;
 
-            let result: Result<()> = async {
-                self.clear_view_cache(view.root_id).await?;
-                self.build_view_cache(view).await
-            }
-            .await;
-
-            if let Err(error) = result {
+            if let Err(error) = self.build_view_cache(view).await {
                 if let Err(action_error) =
                     self.fail_action(action_execution, &error.to_string()).await
                 {
@@ -186,7 +168,7 @@ impl<S: Store> crate::database::DB<S> {
     /// every 250 ms on its worker's deadline queue until it is aborted or its
     /// worker stops.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> workers::Background
+    pub fn start_scheduled_view_refresh_task(self: Arc<Self>) -> crate::Background
     where
         S: 'static,
     {
@@ -262,21 +244,7 @@ impl<S: Store> crate::database::DB<S> {
                 }
             }
         })
-    }
-
-    /// Clear the view cache for a collection.
-    async fn clear_view_cache(&self, collection_id: u32) -> Result<()> {
-        let txn = self.new_txn(false).await?;
-
-        // Scope the datastore lifetime - must be dropped before commit
-        {
-            let datastore = txn.datastore()?;
-            let prefix = ViewCacheKey::collection_prefix(collection_id);
-            delete_prefix(&datastore, prefix).await?;
-        }
-
-        txn.commit().await?;
-        Ok(())
+        .into()
     }
 
     /// Build the view cache for a materialized view.
@@ -334,31 +302,34 @@ impl<S: Store> crate::database::DB<S> {
             let _ = read_txn.force_discard();
         }
 
-        // Store results in cache
-        let write_txn = self.new_txn(false).await?;
+        let rows = results
+            .get(&collection.name)
+            .and_then(|value| value.as_array())
+            .ok_or_else(|| {
+                Error::Other(format!(
+                    "invalid view query result: expected rows for {}",
+                    collection.name
+                ))
+            })?
+            .iter()
+            .map(serde_json::to_vec)
+            .collect::<serde_json::Result<_>>()
+            .map_err(|error| Error::Other(format!("failed to serialize view item: {error}")))?;
+        drop(results);
 
-        // Scope the datastore lifetime - must be dropped before commit
-        {
-            let datastore = write_txn.datastore()?;
-
-            // Parse results and store each item
-            // Results are: { "ViewName": [ {...}, {...}, ... ] }
-            if let Some(items) = results.get(&collection.name).and_then(|v| v.as_array()) {
-                for (idx, item) in items.iter().enumerate() {
-                    let key = ViewCacheKey::new(collection.root_id, idx as u64);
-                    let value = serde_json::to_vec(item).map_err(|e| {
-                        Error::Other(format!("failed to serialize view item: {}", e))
-                    })?;
-                    datastore
-                        .set(&key.bytes(), &value)
-                        .await
-                        .map_err(Error::Storage)?;
-                }
-            }
-        }
-
-        write_txn.commit().await?;
-        Ok(())
+        let attempt = ReplaceViewCache {
+            collection_id: collection.root_id,
+            rows,
+            crdts: self.crdts().clone(),
+        };
+        transact::<_, ()>(
+            self.store().as_ref(),
+            self.options().retry_options(),
+            None,
+            Box::new(attempt),
+        )
+        .await
+        .map_err(|error| Error::Storage(error.into_storage()))
     }
 
     /// Get all active collections as CollectionVersion objects (internal helper).

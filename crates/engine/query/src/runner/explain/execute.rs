@@ -22,7 +22,11 @@ use super::super::plan;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Execute the query with variables and return explain output with execution metrics.
     /// Format matches Go DefraDB's executeAndExplainRequest output.
     pub(crate) async fn execute_explain_with_vars(
@@ -31,6 +35,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         caller_identity: Option<Did>,
         variables: Option<&RapidHashMap<String, JsonValue>>,
         warnings: &mut Vec<GqlWarning>,
+        fetcher: &dyn DocFetcher,
     ) -> Result<JsonValue> {
         let mut selects = parse_query_with_limits(query, variables, self.query_limits)?;
         if query.contains("@exhaustive") {
@@ -54,7 +59,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 .execute_validated_select_with_metrics(
                     &select,
                     collection,
-                    self.fetcher.as_ref(),
+                    fetcher,
                     caller_identity.clone(),
                     warnings,
                 )
@@ -188,7 +193,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         let Some(collection) = collection else {
             // Actually execute the commits query to get real metrics
             let results = self
-                .execute_commits_query(select, self.fetcher.as_ref(), caller_identity)
+                .execute_commits_query(select, fetcher, caller_identity)
                 .await?;
             let doc_count = results.as_array().map(|a| a.len()).unwrap_or(0);
 
@@ -313,6 +318,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 .with_read_validator(self.read_validator.clone())
                 .with_acp_registration_projection(self.acp_registration_projection.clone())
                 .with_retry_inputs(self.retry_inputs.clone())
+                .with_chunk_cut_cache(self.chunk_cuts.clone())
                 .with_index_estimates(index_estimates);
             if let Some(ref lens_store) = self.lens_store {
                 planner = planner.with_lens_store(lens_store.clone());
@@ -340,6 +346,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                             strict: self.context().strict_access_reads(),
                             policy_id: policy.id.clone(),
                             resource_name: policy.resource_name.clone(),
+                            collection_id: collection.collection_id.clone(),
+                            is_branchable: collection.is_branchable,
                         }),
                     app_read,
                     self.acp_registration_projection.clone(),
@@ -349,7 +357,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
             // Execute the plan and count iterations
             let outcome = async {
-                plan.init().await?;
+                self.init_query_plan(plan.as_mut()).await?;
                 plan.start().await?;
 
                 // Go counts ALL next() calls (including the final false) for planExecutions
@@ -427,7 +435,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
             // Execute the plan and count iterations
             let outcome = async {
-                plan.init().await?;
+                self.init_query_plan(plan.as_mut()).await?;
                 plan.start().await?;
 
                 // Go counts ALL next() calls (including the final false) for planExecutions

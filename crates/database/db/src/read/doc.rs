@@ -10,7 +10,10 @@ use std::sync::Arc;
 use storage::corekv::Store;
 use tracing::warn;
 
-use crate::collection::loader::{get_collection_with_index_manager, get_collection_with_lazy_load};
+use crate::collection::loader::{
+    get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
+};
+use crate::error::{index_read_query_error, storage_query_error};
 use crate::read::commits::{CommitsFetcher, CommitsQueryOptions as DbCommitsOptions};
 use crate::read::seek::apply_cursor_seek_to_iterator;
 use crate::read::versioned::VersionedFetcher;
@@ -36,11 +39,17 @@ use crate::txn::{DbTxn, LentTxn};
 /// duration of the transaction. Note: This provides transaction-level caching,
 /// not true snapshot isolation - if collections are accessed at different times,
 /// they reflect the store state at the time of first access.
-pub struct DbDocFetcher<S: Store + 'static> {
+pub struct DbDocFetcher<S>
+where
+    S: Store + 'static,
+{
     txn: Held<S>,
 }
 
-impl<S: Store + 'static> DbDocFetcher<S> {
+impl<S> DbDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Create a new transaction-scoped document fetcher.
     ///
     /// Collections will be loaded lazily from the transaction's cache.
@@ -78,10 +87,13 @@ impl<S: Store + 'static> DbDocFetcher<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
+impl<S> DocFetcher for DbDocFetcher<S>
+where
+    S: Store + 'static,
+{
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .get_all_with_datastore(&datastore, &systemstore)
@@ -95,12 +107,35 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         show_deleted: bool,
     ) -> query::error::Result<Vec<(Document, bool)>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .get_all_with_datastore_include_deleted(&datastore, &systemstore, show_deleted)
             .await
             .map_err(|e| query::error::QueryError::execution(format!("storage error: {}", e)))
+    }
+
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let (collection, datastore, _) =
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
+        collection
+            .count_documents_with_datastore(&datastore, show_deleted, cap)
+            .await
+            .map(Some)
+            .map_err(|e| storage_query_error(e, "storage error"))
+    }
+
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        VersionedFetcher::new(self.shared_txn()?)
+            .is_collection_cid(cid)
+            .await
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
     }
 
     async fn vector_search(
@@ -112,7 +147,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         effort: Option<usize>,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let (collection, datastore, _) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let codes = self.shared_txn()?.vector_codes().clone();
 
         crate::read::vector::search_vector_index(
@@ -151,7 +186,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         show_deleted: bool,
     ) -> query::error::Result<Box<dyn query::doc_stream::DocStream>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         Ok(Box::new(crate::collection::stream::ShortIdDocStream::new(
             collection,
@@ -168,7 +203,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         show_deleted: bool,
     ) -> query::error::Result<Box<dyn query::doc_stream::DocStream>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         let prefix = collection.collection_key_prefix();
         let prefix_len = prefix.len();
@@ -196,7 +231,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         doc_ids: &[String],
     ) -> query::error::Result<FetchByIdsResult> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         let mut docs = Vec::new();
         let mut missing_ids = Vec::new();
@@ -246,7 +281,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         value: &str,
     ) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         // Get all documents and filter by field value.
         // This is a fallback implementation - index-based lookup can be added later.
@@ -327,7 +362,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         use storage::index::IndexIterator;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
 
         // Get the index
         let index = index_manager
@@ -339,7 +374,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
                 &params.index_name,
             )
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+            .map_err(|e| index_read_query_error(e, None))?
             .ok_or_else(|| {
                 query::error::QueryError::execution(format!(
                     "index '{}' not found on collection '{}'",
@@ -354,19 +389,24 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         // Helper to collect entries with optional early termination and value filtering.
         // Returns (doc_short_ids, total_iterated) where total_iterated counts ALL entries
         // including those filtered out (for indexFetches metrics).
-        async fn collect_with_limit<I: IndexIterator>(
+        async fn collect_with_limit<I>(
             iter: &mut I,
             limit: Option<u64>,
             offset: u64,
             value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
-        ) -> Result<(Vec<u64>, u64), query::error::QueryError> {
+        ) -> Result<(Vec<u64>, u64), query::error::QueryError>
+        where
+            I: IndexIterator,
+        {
             let mut entries = Vec::new();
             let mut skipped = 0u64;
             let mut total_iterated = 0u64;
 
-            while let Some(entry) = iter.next().await.map_err(|e| {
-                query::error::QueryError::execution(format!("index iteration error: {}", e))
-            })? {
+            while let Some(entry) = iter
+                .next()
+                .await
+                .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
+            {
                 total_iterated += 1;
 
                 // Apply scan-level value filter (matches Go's indexLikeMatcher)
@@ -406,9 +446,10 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             IndexScanType::ExactMatch { values } => {
                 // Cursor seek is intentionally not applied: ExactMatch fetches a single
                 // value; pagination over a single value is meaningless.
-                let mut iter = index.get(&datastore, values).await.map_err(|e| {
-                    query::error::QueryError::execution(format!("index error: {}", e))
-                })?;
+                let mut iter = index
+                    .get(&datastore, values)
+                    .await
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 // The full equal-key set, so indexFetches counts every entry; its page is cut below.
                 let (ids, n) = collect_with_limit(&mut iter, None, 0, vf).await?;
                 (ids, n)
@@ -433,40 +474,28 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
                     let entries = if has_full_key {
                         let mut key_values = vec![value.clone()];
                         key_values.extend(suffix_values.iter().cloned());
-                        let mut iter = index.get(&datastore, &key_values).await.map_err(|e| {
-                            query::error::QueryError::execution(format!("index error: {}", e))
-                        })?;
+                        let mut iter = index
+                            .get(&datastore, &key_values)
+                            .await
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
                         iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
+                            index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else if is_composite {
                         let mut iter = index
                             .scan_prefix(&datastore, std::slice::from_ref(value), false)
                             .await
-                            .map_err(|e| {
-                                query::error::QueryError::execution(format!("index error: {}", e))
-                            })?;
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
                         iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
+                            index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else {
                         let mut iter = index
                             .get(&datastore, std::slice::from_ref(value))
                             .await
-                            .map_err(|e| {
-                                query::error::QueryError::execution(format!("index error: {}", e))
-                            })?;
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
                         iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
+                            index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     };
                     raw_count += entries.len() as u64;
@@ -485,9 +514,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
                 let mut iter = index
                     .scan_prefix(&datastore, prefix_values, *reverse)
                     .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!("index error: {}", e))
-                    })?;
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,
@@ -513,9 +540,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
                         *reverse,
                     )
                     .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!("index error: {}", e))
-                    })?;
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,
@@ -606,7 +631,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         prefixes: &[Vec<document::NormalValue>],
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         crate::read::index_entries::prefix_entries(
             &index_manager,
             &datastore,
@@ -615,6 +640,28 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             &collection,
             index_name,
             prefixes,
+        )
+        .await
+    }
+
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &rapidhash::RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        let (collection, datastore, systemstore, index_manager) =
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+        crate::read::index_entries::entries_outside(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            None,
+            &collection,
+            index_name,
+            known,
+            limit,
         )
         .await
     }
@@ -630,7 +677,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         cap: u64,
     ) -> query::error::Result<Option<u64>> {
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let Some(index) = index_manager
             .read_index(
                 &datastore,
@@ -640,7 +687,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
                 &params.index_name,
             )
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+            .map_err(|e| index_read_query_error(e, None))?
         else {
             return Ok(None);
         };
@@ -651,7 +698,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
             usize::try_from(cap).unwrap_or(usize::MAX),
         )
         .await
-        .map_err(|e| query::error::QueryError::execution(format!("index count error: {}", e)))?;
+        .map_err(|e| index_read_query_error(e, Some("index count error")))?;
         Ok(Some(count as u64))
     }
 
@@ -666,7 +713,12 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         versioned_fetcher
             .get_document_at_cid(cid, expected_doc_id, collection.clone())
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn get_documents_at_cid(
@@ -685,7 +737,12 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
                 collection.clone(),
             )
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn search_fulltext_scored(
@@ -695,7 +752,7 @@ impl<S: Store + 'static> DocFetcher for DbDocFetcher<S> {
         query: &str,
     ) -> query::error::Result<rapidhash::RapidHashMap<String, f64>> {
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
 
         let idx_name = collection.fulltext_index_for_query(field_name)?;
         let ft_index = index_manager

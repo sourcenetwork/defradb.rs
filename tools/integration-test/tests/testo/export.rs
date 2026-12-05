@@ -25,7 +25,7 @@ fn action_exports_in_the_corpus_shape_and_maps_retry_twins() {
     assert_eq!(text["unordered"], json!(["/a"]));
     let wire: WireStep = serde_json::from_value(text).expect("parse");
     assert_eq!(
-        from_wire::<AddDoc>(&wire, &[v("document.create")]),
-        Ok(built)
+        from_wire::<AddDoc>(&wire, &[v("document.create")]).unwrap(),
+        built
     );
 }

@@ -34,6 +34,10 @@ pub enum Clients {
     Unresolved(String),
 }
 
+trait PackageValueParser<T>: Fn(&str) -> Option<T> {}
+
+impl<T, F> PackageValueParser<T> for F where F: Fn(&str) -> Option<T> {}
+
 impl GoSource {
     pub fn new(repo: PathBuf, pin: String) -> Self {
         Self {
@@ -178,7 +182,7 @@ impl GoSource {
     /// `name = ...` in `path`'s package that it accepts.
     fn package_assignment<T, F>(&mut self, path: &str, name: &str, parse: F) -> Option<T>
     where
-        F: Fn(&str) -> Option<T>,
+        F: PackageValueParser<T>,
     {
         if name.is_empty() {
             return None;
@@ -200,7 +204,7 @@ impl GoSource {
 fn package_assignment_in<T>(
     text: &str,
     name: &str,
-    parse: impl Fn(&str) -> Option<T>,
+    parse: impl PackageValueParser<T>,
 ) -> Option<T> {
     let first = *name.as_bytes().first()?;
     let mut depth = 0usize;
@@ -321,6 +325,47 @@ func TestB(t *testing.T) {}
         );
         assert!(
             matches!(go.multiplier_excludes(path, "TestA"), Excludes::Listed(names) if names.is_empty())
+        );
+    }
+
+    #[test]
+    fn reads_live_exclusions_and_their_reason_from_the_pinned_test() {
+        let path = "sample_test.go";
+        let mut go = GoSource::new(PathBuf::new(), "pin".to_owned());
+        go.files.insert(
+            path.to_owned(),
+            Some(
+                r#"
+package sample
+func TestA(t *testing.T) {
+    run(TestCase{
+        Description: `MultiplierExcludes: []string{multiplier.SecondaryIndex}`,
+        // Counter fields cannot be indexed.
+        // https://github.com/sourcenetwork/defradb/issues/4439
+        MultiplierExcludes: []multiplier.Name{
+            multiplier.SecondaryIndex,
+            multiplier.SignedDocs,
+        },
+    })
+}
+"#
+                .to_owned(),
+            ),
+        );
+
+        let Excludes::Listed(excludes) = go.multiplier_excludes(path, "TestA") else {
+            panic!("expected the inline exclusions");
+        };
+        assert_eq!(
+            excludes,
+            vec![GoExclude {
+                multiplier: "secondary-index",
+                reason: "Counter fields cannot be indexed. https://github.com/sourcenetwork/defradb/issues/4439".to_owned(),
+            }]
+        );
+        assert_eq!(
+            super::super::multiplier_excludes::resolve(path, "TestA", &excludes),
+            None
         );
     }
 

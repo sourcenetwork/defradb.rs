@@ -6,7 +6,7 @@
 //! So the origin of a message is authenticated whichever hub carried it, and
 //! it is the peer that holds the blocks a head hint names.
 //!
-//! What the sync engine expects of gossip (gossipsub's behaviour) that a hub
+//! What the sync engine expects of gossip (Go's gossipsub behaviour) that a hub
 //! does not do by itself, and how this file matches it:
 //!
 //! - **JOINED and LEFT.** pinc reports a topic's members this endpoint has a
@@ -65,8 +65,9 @@ const JOIN_WAIT: Duration = Duration::from_secs(12);
 /// `fanout_ttl`.
 pub(super) const FANOUT_TTL: Duration = Duration::from_secs(60);
 
-/// The most topics held for publishes at once: half of pinc's default topic
-/// limit (`Limits::topics`, 128), the rest left to the engine's subscriptions.
+/// The most topics held for publishes at once, so that publish holds take a
+/// small share of the endpoint's topic room (`hub::limits`, 4096 topics) and
+/// the rest is left to the engine's subscriptions.
 const MAX_FANOUT: usize = 64;
 
 /// The publishes that failed where no caller hears of it: a waiting publish
@@ -96,7 +97,10 @@ pub struct PublishStats {
     pub failed_after_reply: u64,
 }
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     pub(super) async fn subscribe(self: &Rc<Self>, topic: String, raw: bool, reply: Reply<bool>) {
         if raw {
             self.raw_topics.borrow_mut().insert(topic.clone());
@@ -543,22 +547,21 @@ fn verify_origin(claimed: &str, signature: &[u8], signed: &[u8]) -> Result<()> {
 
 /// Count a head hint that did not decode, keep a sample of it for the sync
 /// diagnostics, and warn on the first and every doubling after.
-fn record_decode_failure(origin: &PeerId, topic: &str, payload: &[u8], error: &str) {
+fn record_decode_failure(origin: &PeerId, topic: &str, payload: &[u8], error: &p2p::Error) {
     let info = PushLogBroadcast::inspect_gossip_payload(payload);
     let count =
         p2p::sync::record_gossip_decode_failure_sample(p2p::sync::GossipDecodeFailureSample {
-            transport: p2p::sync::GossipTransport::Pinc,
             peer_id: origin.to_string(),
             topic: topic.to_owned(),
             message_size: payload.len(),
-            error: error.to_owned(),
+            error: error.to_string(),
             payload_fingerprint: info.payload_fingerprint,
             payload_shape_hint: info.payload_shape_hint,
             occurrences: 0,
         });
     if count.is_power_of_two() {
-        warn!(peer_id = %origin, topic, message_size = payload.len(), total_failures = count, error, "undecodable pinc head hint");
+        warn!(peer_id = %origin, topic, message_size = payload.len(), total_failures = count, %error, "undecodable pinc head hint");
     } else {
-        debug!(peer_id = %origin, topic, total_failures = count, error, "undecodable pinc head hint");
+        debug!(peer_id = %origin, topic, total_failures = count, %error, "undecodable pinc head hint");
     }
 }

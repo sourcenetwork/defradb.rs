@@ -36,6 +36,13 @@ For a field whose CRDT merges by value (text, JSON), the index holds only the cu
 
 A counter field can be indexed. After local increments, or after two nodes increment concurrently and replicate to each other, an equality or range filter on the total fetches one index entry and one document, and a filter on any earlier total fetches none. An index on a counter can be created through the index API or `@index`, alone, in a composite, unique or collection-level index. Go rejects an index on a counter field.
 
+# `defra.index.counter.restart`: Increments a counter index still owes survive a restart
+
+- **Parents:** ["defra.index.counter"]
+- **Scenarios:** ["index::merged_field::counter::a_counter_index_follows_increments_made_before_a_restart"]
+
+An increment whose commit has returned is never lost by its counter index, even when the node stops before the index catches up. With `Note { count: Int @crdt(type: pcounter) @index }` on a node that keeps its data, a note created at 1 and incremented by 2 and then by 3, and the node restarted, `Note(filter: {count: {_eq: 6}})` returns the note, the same filter explained fetches one index entry and one document, and `Note(filter: {count: {_in: [1, 3]}})` fetches none. The index catches up by itself after the node starts, with no further write.
+
 # `defra.index.offset_limit`: Ordered index paging reserves offset in its scan budget
 
 - **Parents:** ["defra.index"]
@@ -128,6 +135,15 @@ Operations on a collection's documents as a whole.
 - **Scenarios:** ["db::collection::truncate::truncate_removes_doc_id_mappings_and_block_ownership"]
 
 Each block records the DocIDs that own it; field blocks are content-addressed and carry no document identity, so ownership is a set. Before `Truncate`, a document's genesis field block is owned by its DocID. After `Truncate`, the DocID no longer resolves on this node and the block has no owner.
+
+# `defra.collection.truncate_under_writers`: Truncate finishes while clients update the collection
+
+- **Parents:** ["defra.collection"]
+- **Scenarios:** ["collection.truncate.under_writers.truncate_finishes_while_writers_update_the_collection", "collection.truncate.under_writers.truncate_finishes_while_writers_update_an_unindexed_field", "db::collection::truncate_under_writers::an_unfiltered_truncate_finishes_while_every_attempt_meets_a_writer", "db::collection::truncate_under_writers::a_failed_purge_leaves_marked_documents_and_a_rerun_finishes"]
+
+An unfiltered truncate (`truncate_<Collection>`, `DELETE /api/v0/collections/<name>/truncate`, `defradb client collection truncate`) succeeds while other clients keep updating documents that exist when it starts, with or without an index on the updated field: the updates never make it fail with a transaction conflict. Once it has started on a document, an update of that document no longer commits: GraphQL `update_<Collection>` returns `[]` for it whether selected by filter or by `docID`. The collection API returns `document not found: <docID>` for an update of a marked document. If a purge fails after marking, a later truncate can finish removing the marked documents. When the truncate returns, a query of the collection with `showDeleted: true` returns `[]`.
+
+The guarantee does not cover creates, deletes, peer merges, or updates that create chunks for a `@chunk` parent. Those can still make a purge run out of retries. If a truncate returns an error after it marked documents, those documents remain deleted but not purged: ordinary reads return nothing, `showDeleted: true` lists them, and running the same truncate again finishes removing them.
 
 # `defra.save_many`: Save many documents in one transaction
 
@@ -258,6 +274,32 @@ A signature block received over P2P starts out marked to-merge. Merging a block 
 - **Scenarios:** ["db::block::orphan_gc::the_sweep_is_off_by_default_and_runs_every_five_minutes_for_half_hour_marks", "db::block::orphan_gc::with_the_sweep_on_an_abandoned_fetch_goes_once_its_mark_ages"]
 
 The node configuration's `PincConfig::orphan_sweep` sets whether the sweep runs (off by default), the interval between sweeps (5 minutes by default) and how long a to-merge block is kept (30 minutes by default). The node runs it only on a persistent store; an in-memory store never sweeps. The first sweep waits one TTL; each sweep examines at most 100,000 marks and resumes where the previous one stopped. With the sweep on, a block put through the P2P blockstore and never merged is deleted once its mark ages past the TTL.
+
+# `defra.retention`: Keeping only the recent history of each document
+
+- **Parents:** ["defra"]
+
+A collection can declare how much of each document's commit history it keeps with `@retention(maxDepth: N)`. Nothing happens on write: the operator applies it with a history prune of the collection (`DB::prune_history_as`, `POST /api/v0/collections/{name}/history/prune`, `defradb client collection --collection-name <name> prune-history`), which runs on this node only and replicates nothing. The depth is this node's own: it is not part of the collection's identity, so nodes that keep different depths share one collection, and the definition a peer receives over P2P does not carry it; a peer that should prune declares `@retention` in the collection it adds. Go has no history retention.
+
+# `defra.retention.directive`: Declaring a retention depth
+
+- **Parents:** ["defra.retention"]
+- **Scenarios:** ["collection::retention::retention_needs_a_positive_max_depth", "collection::retention::a_branchable_collection_refuses_retention"]
+
+`type User @retention(maxDepth: 2) { name: String age: Int }` records `"RetentionMaxDepth": 2` in the collection definition; a collection without the directive has no such field. A `maxDepth` that is missing, not an integer, zero or negative fails with `@retention directive requires a positive integer 'maxDepth' argument`. A `@branchable` collection keeps its whole history, since its collection DAG links every commit, so `@retention` on one fails with `invalid retention configuration: a branchable collection keeps its whole history. Collection: User`.
+
+# `defra.retention.prune`: A history prune keeps the top N heights of each document
+
+- **Parents:** ["defra.retention"]
+- **Scenarios:** ["collection::retention::prune_keeps_the_top_heights_and_the_value", "collection::retention::a_pruned_document_takes_updates_and_prunes_again", "collection::retention::a_collection_without_retention_keeps_its_history", "collection::retention::a_field_head_kept_by_a_prune_goes_once_superseded", "collection::retention::a_deleted_document_is_pruned_the_same_way", "collection::retention::a_block_another_document_owns_is_kept", "collection::retention::a_version_read_past_a_prune_fails", "collection::retention::access::a_prune_inside_a_transaction_is_refused", "collection::retention::access::a_prune_needs_the_truncate_permission", "collection::retention::access::a_pruned_version_read_checks_the_app_read_first", "collection::retention::p2p::a_concurrent_head_below_the_window_is_kept", "collection::retention::p2p::pruned_history_a_peer_sends_back_goes_in_the_next_prune", "collection::retention::p2p::a_replicated_deletion_without_a_document_row_is_pruned"]
+
+With `maxDepth: 2`, a document created as `{"name":"John","age":21}` and updated three times (`age` 22, 23, 24) has composite commits at heights 1 to 4. A prune removes the composites at heights 1 and 2 and reports `{"count": 2}`: `_commits` then returns composite and `age` commits at heights 4 and 3 only (a walk from the heads stops where the history was cut, with no error), while the `name` commit at height 1 stays because it is still that field's head, and the document still reads `{"name":"John","age":24}`. Once a later write replaces that `name` value, the next prune removes the old `name` commit too: every field commit that no kept composite links and that is no field's head goes. A composite that is a live head is never pruned, even below the window (a concurrent branch a peer merged), and a block another document owns is kept (it stays in the `_commits` of both documents). Running the prune again removes nothing and counts 0; after another update it removes the one composite that fell below the window. A collection without `@retention` keeps its whole history and counts 0. Deleted documents are pruned the same way.
+
+A version read (`User(cid: "...")`) rebuilds a document from its whole history, so once that history is pruned it fails with `document <docID> cannot be read at a commit: its history was pruned to the collection's @retention depth (commit <cid> is gone); read it without a cid` instead of returning the fields the kept commits hold. The error names the document, so it reaches only a caller who may read the document: a caller that document ACP or the node's application read check refuses gets an empty result (`{"User": []}`), as it does from a version that is not pruned.
+
+A prune is checked against the node permission of a collection truncate before the collection is looked up, so an identity without it is denied (`not authorized to perform operation`) whether or not the collection exists; an unknown collection then fails with `collection '<name>' not found`. Each document is pruned in a transaction of its own, so a prune sent inside an explicit transaction (in process, or with the transaction header over HTTP or the CLI's `--tx`) fails with `history prune cannot run in a transaction`.
+
+Peers: a pruned commit cannot be fetched from this node any more. A pruned commit a peer sends again, or fetches back as the parent of a commit built on it, is recognised as already applied: it never becomes a head again, and it is stored with no owner until the next prune removes it again (or the orphan sweep, when on, after its TTL). A peer whose copy of a document is older than the window cannot catch up from this node alone: the history it is missing is gone here, so its fetch stays incomplete and is retried (a pushed head stays a pending DAG, retried at most every 60 seconds) until a peer that still holds that history serves it. Catching a peer up past a pruned window is left to #559.
 
 # `defra.replication_filter`: An embedder's filter on replicated documents
 
@@ -512,9 +554,9 @@ Adding `type Foo { name: String } type FooBar { name: String }` to a fresh node 
 # `defra.replication_filter.receive_gate`: A refused push is not fetched or stored
 
 - **Parents:** ["defra.replication_filter"]
-- **Scenarios:** ["db::merge::receive_gate::the_filter_sees_the_values_at_hand_and_keeps_a_head_alone", "db::merge::receive_gate::a_node_without_a_filter_has_no_gate", "p2p::sync::coordinator::access_tests::a_push_the_gate_refuses_on_arrival_stores_nothing", "p2p::sync::coordinator::access_tests::a_fetched_car_the_gate_refuses_is_not_imported", "p2p::sync::coordinator::access_tests::a_two_stream_push_the_gate_refuses_stores_nothing"]
+- **Scenarios:** ["db::merge::receive_gate::the_filter_sees_the_values_at_hand_and_keeps_a_head_alone", "db::merge::receive_gate::a_node_without_a_filter_has_no_gate", "p2p::sync::coordinator::access_tests::a_push_the_gate_refuses_on_arrival_stores_nothing", "p2p::sync::coordinator::access_tests::a_fetched_car_the_gate_refuses_is_not_imported", "p2p::sync::coordinator::access_tests::a_two_stream_push_the_gate_refuses_stores_nothing", "net::receive_gate::a_replicator_push_the_receive_gate_refuses_is_not_stored", "net::receive_gate::a_topic_push_the_receive_gate_refuses_is_not_stored"]
 
-A node with a replication filter also asks it in the P2P receive path. On arrival (gossip, pushlog and a replicator's direct push), before the head is stored or a fetch registered, the filter sees the values of the blocks the head links that the node already stores; a composite head alone gives `{}`, so the filter keeps it. A refusal stores nothing and registers no pending DAG. On a fetched CAR, after CID verification and before import, the filter sees the CAR's values; a refusal imports nothing and discharges the root, so it is not fetched again. The merge asks again as the backstop. A node without a filter installs no gate, and its receive path is unchanged.
+A node with a replication filter also asks it in the P2P receive path. On arrival (gossip, pushlog and a replicator's direct push), before the head is stored or a fetch registered, the filter sees the values of the blocks the head links that the node already stores; a composite head alone gives `{}`, so the filter keeps it. A refusal stores nothing and registers no pending DAG. On a fetched CAR, after CID verification and before import, the filter sees the CAR's values; a refusal imports nothing and discharges the root, so it is not fetched again. Each refusal adds one to the sync status's `receive_gate_refusals` once it is settled: an arrival refusal once it has stored no block; a fetched-CAR refusal once it has imported none of the CAR's blocks (the head kept on arrival stays stored) and its root is discharged. A fetched-CAR refusal whose root could not be discharged is not counted, and a document the gate keeps is not counted. The merge asks again as the backstop. A node without a filter installs no gate, and its receive path is unchanged.
 
 # `defra.p2p.gossip_admission`: A gossip head refused at admission is kept or reported
 
@@ -529,6 +571,13 @@ Gossip has no reply and no retry, so a gossip head a node refuses for its per-pe
 - **Scenarios:** ["net::large_update::a_document_too_large_for_gossip_replicates", "net::large_update::an_update_too_large_for_gossip_replicates"]
 
 A create or an update whose head block is larger than one pinc topic message holds (64 KiB) reaches the same peers a small one would, every subscriber of the collection connected to the writer: a document of a 160-field collection whose long field names make its head about 75 KB, created with every field set or updated in every field on one node, is queried with the same values on the other. Such an update goes to every connected peer as a signed direct PushLog request instead of a topic message; a peer that does not subscribe declines it, and the write's broadcast reports any subscriber that did not take it.
+
+# `defra.p2p.peerless_broadcast`: A write no peer subscribes to is not a failed broadcast
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::peerless_writes::writes_on_a_networked_node_with_no_peer_succeed", "net::peerless_writes::writes_reach_a_peer_subscribed_to_the_collection_topic_alone", "db::merge::broadcast_mutator_broadcast::a_write_whose_gossip_is_not_admitted_is_counted_as_failed"]
+
+A node with P2P on announces each committed write on its document and collection topics. A topic no peer subscribes to reaches no one, which is not a failure, as Go publishes such a write silently. On a node with no other peer, creates, a batched create (one `add_` field given a list of documents, each of which is announced) and an update all succeed and read back, and the node's `p2p status` counts each of their broadcasts in `broadcast_announced_total` and none in `broadcast_failed_total`. When a peer subscribes to the collection topic but none to the document's, the usual case until a peer subscribes to that document, the write reaches that peer and its broadcast is not counted as failed either. A broadcast that does fail is counted in `broadcast_failed_total` and logged at WARN or ERROR; so is each root of a write whose gossip is dropped because the pending-gossip budget stayed full past its wait deadline. Its write still succeeds, since a write is announced once, when it commits, and gossip never retries it.
 
 # `defra.p2p.cid_check`: A block that does not hash to its CID is refused on every arrival path
 
@@ -569,6 +618,22 @@ The `@immutable` fields of a document share one block. `_commits(cid: <that bloc
 - **Parents:** ["defra"]
 
 `BM25(query:, fields:)` scores each document on its `@fulltext` fields. defradb.rs only; Go has no full-text search.
+
+# `defra.bm25.english_analysis`: English stemming and stop-word filtering
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::simple::english_stems_inflections_and_filters_stop_words"]
+
+Native and browser BM25 match `running` with `runs` on an English full-text field, and a query containing only `the` scores zero. English is the default when `@fulltext` omits `language`.
+
+# `defra.bm25.browser_language`: Full-text language support by target
+
+- **Parents:** ["defra.bm25"]
+- **Scenarios:** ["query::bm25::simple::native_fulltext_retains_spanish_analysis", "query::bm25::simple::english_fallback_names_use_english_analysis"]
+
+Browser full-text indexes accept every name that native resolves to English, including `en` and unrecognized names. Creating a browser full-text index with a recognized non-English language fails with `unsupported browser full-text language '<language>'; use 'english'`. Native full-text indexes retain their multilingual support.
+
+Existing non-English indexes do not prevent ordinary browser reads, writes, replication, or index removal. The browser does not maintain their postings. BM25 queries targeting those indexed fields fail with `fulltext search error: unsupported browser full-text language '<language>'; use 'english'`. Rebuild those indexes before using their postings on a build with the corresponding analyzer.
 
 # `defra.bm25.score`: Matching documents score above zero
 

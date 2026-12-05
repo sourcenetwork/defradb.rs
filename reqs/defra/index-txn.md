@@ -64,9 +64,9 @@ A unique composite index allows several documents with null in either or both fi
 # `defra.index.query.composite-none`: `_none` on a later field of a composite index
 
 - **Parents:** ["go.index.query"]
-- **Scenarios:** ["index::composite_none::composite_index_with_none_on_second_field_uses_first_field", "index::composite_none::none_on_second_field_without_index_matches", "index::composite_none::composite_index_with_only_none_on_second_field_scans", "index::composite_none::only_none_without_index_matches"]
+- **Scenarios:** ["index::composite_none::composite_index_with_none_on_second_field_uses_first_field", "index::composite_none::none_on_second_field_without_index_matches", "index::composite_none::composite_index_with_only_none_on_second_field_scans", "index::composite_none::only_none_without_index_matches", "index::composite_none::composite_index_none_includes_the_empty_array", "index::composite_none::none_without_an_index_includes_the_empty_array"]
 
-A filter with `_eq` on the first field of a composite index and `_none` on its second (array) field uses the index to narrow by the first field, applies `_none` to the fetched documents, and returns the same documents as without the index (sourcenetwork/defradb#3401). `_none` on the second field alone does not use the index and still returns the right documents. The indexed `_eq` plus `_none`-on-a-later-field shape is also covered, without an unindexed twin, by `go.index.array.composite` (`index::array_composite::array_composite_index_with_filter_on_indexed_array_using_none_should_use_index`).
+A filter with `_eq` on the first field of a composite index and `_none` on its second (array) field uses the index to narrow by the first field, applies `_none` to the fetched documents, and returns the same documents as without the index (sourcenetwork/defradb#3401). `_none` on the second field alone does not use the index and still returns the right documents. The indexed `_eq` plus `_none`-on-a-later-field shape is also covered, without an unindexed twin, by `go.index.array.composite` (`index::array_composite::array_composite_index_with_filter_on_indexed_array_using_none_should_use_index`). An empty array also matches `_none`, including when the first field uses the composite index.
 
 # `go.index.query.combined`: Indexed and non-indexed conditions together
 
@@ -157,7 +157,7 @@ When a parent-side foreign key is indexed and the query filters through it, a re
 - **Parents:** ["go.index.relation"]
 - **Scenarios:** ["index::aggregate_over_relation::group_by_indexed_fk_with_fk_filter_sums_the_group", "index::aggregate_over_relation::group_by_unindexed_fk_with_fk_filter_sums_the_group", "index::aggregate_over_relation::group_by_indexed_fk_with_indexed_related_filter_counts_the_group", "index::aggregate_over_relation::group_by_unindexed_fk_with_related_filter_counts_the_group", "index::aggregate_over_relation::indexed_parent_filter_aggregates_children_through_indexed_fk", "index::aggregate_over_relation::unindexed_parent_filter_aggregates_children", "index::aggregate_over_relation::child_aggregates_with_filter_on_indexed_child_field", "index::aggregate_over_relation::child_aggregates_with_filter_on_unindexed_child_field", "index::aggregate_over_relation::indexed_child_average_excludes_a_null_before_its_limit", "index::aggregate_over_relation::unindexed_child_average_excludes_a_null_before_its_limit"]
 
-Aggregates over a relation return the same values whether or not the fields involved are indexed: `groupBy` on an indexed foreign key with an `_eq` filter on that key and `SUM`/`COUNT` over `GROUP` (the query shape of sourcenetwork/defradb#2829), `groupBy` on the foreign key with a filter on an indexed field of the related document, `SUM` and `AVG` over children of a parent found through a unique index, and a `COUNT` of children whose filter is on an indexed child field. An `AVG` with a limited, ordered child read excludes a null averaged field before the limit. The child-index form reads the index and reports its `indexFetches` in execute explain; it may include entries for other parents that satisfy the indexable filter, so this requirement fixes the result rather than matching Go's narrower fetch count.
+Aggregates over a relation return the same values whether or not the fields involved are indexed: `groupBy` on an indexed foreign key with an `_eq` filter on that key and `SUM`/`COUNT` over `GROUP` (the query shape of sourcenetwork/defradb#2829), `groupBy` on the foreign key with a filter on an indexed field of the related document, `SUM` and `AVG` over children of a parent found through a unique index, and a `COUNT` of children whose filter is on an indexed child field. An `AVG` with a limited, ordered child read excludes a null averaged field before the limit. The child-index form reads the index and reports its `indexFetches` in execute explain; it may include entries for other parents that satisfy the indexable filter, so this requirement fixes the result rather than matching Go's narrower fetch count. Selecting the grouped row's joined parent returns the same parent and aggregate with or without the foreign-key index.
 
 # `go.index.relation.sub-filter`: Child sub-filters through indexes
 
@@ -306,12 +306,42 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 
 `NewIndex` with the same fields, in the same order and with the same directions, and the same kind as an index the collection already lists (an ordered index with the same uniqueness, or a vector index with the same configuration once the defaults fill its unset HNSW parameters: a zero parameter or no `HNSW` block is the same as the defaults) fails with `index with the same definition already exists. Name: User_name_ASC`, naming the existing index, and creates nothing. This holds whether the new index's name is generated or given, and whether the existing index came from `NewIndex` or from an `@index` directive. A given name that is already taken fails first with `index with name already exists. Name: <name>`. An index that differs in any field, the field order, a direction or uniqueness is created, and so is a vector index with a different metric or HNSW parameter. The unlisted index the node adds on its own for a primary relation's `_<name>ID` field does not count. The refusal applies to index creation requests (`NewIndex`, inside a transaction or not); the node's reconcile API for embedders (`ensure_ordinary_index`) still defines its stable name beside an index of the same definition. Go instead creates a copy named `User_name_ASC_2`; Rust refuses it because the copy only doubles every write's index maintenance.
 
+# `go.txn.definitions.commit-visible`: Committed definition changes take effect
+
+- **Parents:** ["go.txn.definitions"]
+- **Scenarios:** ["txn::add_collection::txn_add_collection_with_commit_succeeds", "txn::add_lens::txn_add_lens_with_commit_succeeds", "txn::add_view::txn_add_view_with_commit_succeeds", "txn::patch_collection::txn_patch_collection_with_commit_succeeds", "txn::patch_collection::txn_patch_collection_added_in_the_same_transaction_is_visible", "txn::refresh_view::txn_refresh_view_with_commit_succeeds", "txn::set_active_collection_version::txn_set_active_collection_version_with_commit_succeeds"]
+- **Scope:** "TestTxn_RefreshView_WithCommit_Succeeds: materialized views only"
+
+After commit, a collection added, a collection patch (including a patch to a collection added in that transaction), `SetActiveCollectionVersion`, a view added or refreshed, and a lens added inside the transaction are in effect for later requests.
+
+# `go.txn.definitions.uncommitted-invisible`: Uncommitted definition changes do not take effect
+
+- **Parents:** ["go.txn.definitions"]
+- **Scenarios:** ["txn::add_collection::txn_add_collection_without_commit_empty_results", "txn::add_lens::txn_add_lens_without_commit_fails", "txn::add_view::txn_add_view_without_commit_fails", "txn::patch_collection::txn_patch_collection_without_commit_patch_not_applied", "txn::set_active_collection_version::txn_set_active_collection_version_without_commit_version_not_changed", "txn::set_migration::txn_set_migration_without_commit_succeeds"]
+- **Scope:** "database types: badger file, badger in-memory, defra in-memory (not leveldb, Go issue #4442)"
+
+A transaction can query its patched schema immediately. Outside it, the original schema remains in effect until commit and after discard. Without commit, a collection added in a transaction is not listed outside it, a removed field remains queryable outside the transaction, an unswitched version field fails with `Cannot query field "email" on type "Users".`, a view fails with `Cannot query field "UserView" on type "Query".`, a lens fails with `lens CID not found`, and a migration set in the transaction is not applied (field reads null).
+
 # `go.txn.definitions.same-txn-visibility`: Definition reads see only their own transaction
 
 - **Parents:** ["go.txn.definitions"]
 - **Scenarios:** ["txn.txn-get-collections-inside-txn-with-add-schema-succeeds", "txn.txn-get-collections-inside-txn-without-add-schema-no-collections", "txn.txn-list-lenses-inside-txn-with-add-lens-succeeds", "txn.txn-list-lenses-inside-txn-without-add-lens-no-lenses"]
 
 `GetCollections` and `ListLenses` inside the transaction that added a collection or lens return it; run in a different transaction they return nothing.
+
+# `defra.txn.definitions.patch`: A collection patch inside a transaction
+
+- **Parents:** ["go.txn.definitions"]
+- **Scenarios:** ["txn::patch_collection_scope::txn_patch_collection_is_seen_by_its_txn_alone_until_commit", "txn::patch_collection_scope::txn_patch_collection_discarded_leaves_no_trace", "txn::patch_collection_scope::txn_patch_collection_that_fails_leaves_its_txn_unchanged", "txn::patch_collection_scope::txn_patch_collection_that_fails_after_writing_leaves_its_txn_unchanged", "txn::patch_collection_scope::txn_patch_collection_conflicts_with_a_patch_committed_first", "txn::patch_collection_scope::txn_patch_collection_conflicts_with_another_definition_committed_first", "txn::patch_collection_scope::txn_patch_collection_without_nac_permission_is_refused", "txn::patch_collection_scope::txn_patch_collection_after_permission_revocation_conflicts"]
+
+`PatchCollection` with a transaction applies the patch in that transaction. Requests in the transaction see the patched definitions, a document it adds included; a request outside it fails on a field the patch added with `Cannot query field "email" on type "Users".` until the commit, and succeeds after it. A discarded transaction leaves no trace of its patch: the field stays unknown, the lenses it registered are not listed, and the same collection can be patched again as if the discarded patch never ran. A patch that fails in the transaction (`collection name can't be empty`) leaves nothing in it, and the transaction can still patch and commit. A lens registered by a patch that fails later is gone from the transaction too. A multi-collection patch that fails after storing its first collection (`relation name cannot be empty. Field: author`) rolls that first write back too. An identity without `patch-collection` NAC permission gets `not authorized to perform operation. Permission: patch-collection`. If that permission is revoked after the transaction begins, the patch's read conflicts: the commit fails with `transaction conflict. Please retry`. A transaction that patches a collection conflicts with any definition change (a patch or a new collection) committed before it: the first commit wins and the second fails with `transaction conflict. Please retry`.
+
+# `defra.txn.definitions.nac-snapshot`: A definition change inside a transaction decides NAC in it
+
+- **Parents:** ["go.txn.definitions"]
+- **Scenarios:** ["txn::definition_nac_scope::txn_add_collection_after_permission_revocation_conflicts", "txn::definition_nac_scope::txn_set_active_collection_version_after_permission_revocation_conflicts", "txn::definition_nac_scope::txn_set_migration_after_permission_revocation_conflicts", "txn::definition_nac_scope::txn_delete_collection_after_permission_revocation_conflicts"]
+
+`AddCollection`, `SetActiveCollectionVersion` and `SetMigration` with a transaction read the caller's node permission (`patch-collection`, or `set-migration` for a migration) in that transaction, as `PatchCollection` does, through every client: over HTTP the edge leaves the check to the operation when the request names a transaction. `DeleteCollections` does the same in-process; the HTTP API deletes outside the transaction a request names. An identity granted the permission when the transaction began, and revoked from it by a commit after that, still makes the change in the transaction; the transaction's commit then fails with `transaction conflict. Please retry` and the change is not applied.
 
 # `defra.txn.verify-signature.view`: Verification inside a transaction decides at its view
 
@@ -364,6 +394,13 @@ A node that has an identity but does not sign (Go's `NodeIdentity` with `EnableS
 
 With node access control enabled and owned by identity 1, an identity-only node gives no anonymous call the node's access, inside a transaction it began as outside one: adding a `Users` document without an identity in that transaction fails with `not authorized to perform operation. Permission: get-collection`, as the same write outside a transaction does, and nothing is written. A refused write in a transaction never answers with empty data. Identity 1 adds and reads documents as usual.
 
+# `defra.node.vector_memory_budget`: A node-level budget caps what vector indexes keep in memory
+
+- **Parents:** ["go.node"]
+- **Scenarios:** ["node::vector_memory_budget::a_node_with_no_vector_memory_returns_the_nearest_documents"]
+
+`defradb start --vector-memory-budget <bytes>`, the `datastore.vector_memory_budget` key of `config.yaml`, and `NodeBuilder::with_vector_memory_budget` set how many bytes the node's vector indexes may keep in memory between searches, all indexes on the node together: DiskANN's resident codes, the codes a search reads on a miss, and the copies of pending lists. Unset, the budget is `268435456` (256 MiB). This is a steady-state bound: a reload can briefly overlap its old and new generation while in-flight searches finish. What does not fit is read from storage when a search needs it, so a smaller budget makes searches slower, mostly at the tail, and never changes what they return: under any budget, `0` included, a similarity query returns the same documents in the same order with the same scores. Room is first-come: a partial load is retried when its generation is refreshed or the index is evicted, not because another index later frees room. The node logs the first refusal, and exports `defradb.vector.memory.used`, `.limit` and `.refusals` through telemetry. Go has no such setting at the pinned v1.2.0 (sourcenetwork/defradb#5074 is still open), so the key and its default are the Rust node's own, and there is no per-index override.
+
 # `defra.txn.outcome-query`: HTTP transaction outcome after a lost commit answer
 
 - **Parents:** ["go.txn"]
@@ -373,9 +410,31 @@ With node access control enabled and owned by identity 1, an identity-only node 
 
 The wire ID is Go-compatible numeric `u64`. For compatibility, a bare numeric route whose high bits are zero is still accepted; it names the reserved legacy start `0`, which no new transaction uses. Every new ID is below 2^53, so a client that reads it as a JSON number, as JavaScript does, gets the same ID back.
 
+# `go.index.vector.maintenance`: When a vector index applies a write to its graph
+
+- **Parents:** ["go.index.vector"]
+
+`@index(vector: {maintenance: SYNC | DEFERRED})`, from Go's sourcenetwork/defradb#5326.
+
+# `go.index.vector.maintenance.mode`: Declaring the maintenance mode
+
+- **Parents:** ["go.index.vector.maintenance"]
+- **Scenarios:** ["index::vector_deferred::vector_index_create_with_deferred_maintenance_in_sdl_is_stored", "index::vector_deferred::vector_index_create_without_maintenance_defaults_to_sync", "index::vector_deferred::vector_index_create_with_explicit_sync_maintenance_is_stored_as_default", "index::vector_deferred::vector_index_create_with_unknown_maintenance_in_sdl_is_rejected", "index::vector_deferred::vector_index_create_with_deferred_maintenance_through_the_index_api", "index::vector_deferred::vector_index_create_with_unknown_maintenance_through_the_index_api_is_rejected"]
+
+`maintenance: DEFERRED` in `@index(vector: {...})`, or `"Maintenance": "DEFERRED"` in the vector config the index API and `defradb client index new --vector` take, is stored, and the listed index's `KindDescription` carries `"Maintenance": "DEFERRED"`. Without it, or with `SYNC` (`"SYNC"` or `""` on the wire), the index is synchronous and its `KindDescription` has no `Maintenance` member, so a description stored before the modes keeps its bytes. An unknown mode in SDL fails with `Expected type "VectorIndexMaintenance", found LAZY`; one in the index API's JSON with `vector index with unknown maintenance. Maintenance: LAZY`.
+
+# `go.index.vector.maintenance.deferred`: A deferred index's writes are searchable at once
+
+- **Parents:** ["go.index.vector.maintenance"]
+- **Scenarios:** ["index::vector_deferred::vector_index_deferred_add_update_delete_search_is_correct", "index::vector_deferred::vector_index_deferred_concurrent_writers_all_searchable", "index::vector_deferred::vector_index_deferred_writes_are_searchable_after_a_restart"]
+
+On a deferred vector index a created, updated or deleted document is reflected by the next similarity query (`order: {_alias: {sim: DESC}}, limit: k`): a new vector is ranked, an updated one ranks by its new value, and a deleted document is gone, before the graph has caught up. Concurrent writers do not conflict with each other on the index, and their documents are all found. Writes not yet applied when the node stops are found after it restarts, and are applied then.
+
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 
 - **Parents:** ["go.index.backfill"]
-- **Scenarios:** ["index::owed_reindex::a_stopped_rebuild_stays_owed_and_the_next_open_settles_it", "index::owed_reindex::a_stopped_rebuild_stays_owed_and_the_next_schema_change_settles_it", "db::index::reindex_resume::the_open_resumes_a_stopped_walk_after_its_last_committed_page"]
+- **Scenarios:** ["index::owed_reindex::a_stopped_rebuild_stays_owed_and_the_next_open_settles_it", "index::owed_reindex::a_stopped_rebuild_stays_owed_and_the_next_schema_change_settles_it", "index::owed_reindex::maintenance_retries_a_failed_rebuild_without_another_schema_change", "db::index::reindex_resume::the_open_resumes_a_stopped_walk_after_its_last_committed_page"]
 
-A patch with a migration commits even when the rebuild of the collection's indexes over the migrated documents stops part way. With `Users { name: String age: Int @index }` holding 300 users `u000` to `u299` aged 0 to 299, then a user `ageless` with no `age`, a patch adding `level` with the `increment` lens adding 5 to `age` succeeds, although the lens fails on `ageless` (`The requested property was not found. Requested: age`) once the rebuild has committed its first pages. Until the rebuild finishes, the collection's indexes answer no query: once `ageless` is purged, `Users(filter: {age: {_eq: 25}})` scans (0 index fetches) and returns `u020` at age 25. The next time the node opens, the rebuild resumes after the last page it committed: the documents those pages indexed are not walked again, and their entries stand as those pages wrote them. The next schema change (a patch adding `rank` with no lens) rebuilds the indexes again instead. After either, the same filter is answered from the index (1 index fetch) and returns `u020` at age 25, and every user is indexed at its migrated age: `Users(filter: {age: {_ge: 5}})`, answered from the index, returns the ages 5 to 304. Go's parity pin has no document purge, so the scenarios run on the Rust clients only.
+A patch with a migration commits even when the rebuild of the collection's indexes over the migrated documents stops part way. With `Users { name: String age: Int @index }` holding 300 users `u000` to `u299` aged 0 to 299, then a user `ageless` with no `age`, a patch adding `level` with the `increment` lens adding 5 to `age` succeeds, although the lens fails on `ageless` (`The requested property was not found. Requested: age`) once the rebuild has committed its first pages. Until the rebuild finishes, the collection's indexes answer no query. Once `ageless` is purged, periodic maintenance retries the durable debt without another schema change or restart. Opening the node also resumes after the last page committed: the documents those pages indexed are not walked again, and their entries stand as those pages wrote them. The next schema change (a patch adding `rank` with no lens) rebuilds the indexes again instead. After settlement, `Users(filter: {age: {_eq: 25}})` is answered from the index (1 index fetch) and returns `u020` at age 25, and every user is indexed at its migrated age: `Users(filter: {age: {_ge: 5}})`, answered from the index, returns the ages 5 to 304. Go's parity pin has no document purge, so the scenarios run on the Rust clients only.
+
+A schema change's follow-up waits for an in-flight settlement on the same collection before attempting the current debt. A later token that supersedes that attempt is left to maintenance, so the schema change does not wait for a replication burst to end.

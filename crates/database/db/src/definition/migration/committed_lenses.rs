@@ -4,7 +4,7 @@
 //! registers it, with its IPLD blocks when it is added as a lens of its own
 //! ([`PreparedLens`]). Registering the lens in the in-memory transform store is the
 //! follow-up: it runs once the commit is durable, and at open for every
-//! persisted config. It can fail (a module path that cannot be read now, a
+//! persisted config. It can fail (a dual-source module path that cannot be read now, a
 //! compile that runs out of resources), and the commit stands regardless: the
 //! failure is reported once and the lens is owed. An owed lens is known
 //! (`has_transform`, `list`), so nothing treats a committed migration as
@@ -256,9 +256,10 @@ pub(crate) struct PreparedLens {
 impl PreparedLens {
     /// Builds the blocks of every module of `config`, each read from its bytes
     /// or its path, so the ID is Go's: the CID of the whole lens. A path is
-    /// read here, once, on a blocking thread of `pool` (the process's default
-    /// pool's without one): committing the lens later never reads it again.
-    pub(crate) async fn new(config: LensConfig, pool: Option<&workers::Pool>) -> Result<Self> {
+    /// read here on a blocking thread of `pool` (the process's default pool's
+    /// without one). Path-only modules retain these bytes for execution;
+    /// dual-source modules keep their existing path-first configuration.
+    pub(crate) async fn new(mut config: LensConfig, pool: Option<&workers::Pool>) -> Result<Self> {
         let mut modules = Vec::with_capacity(config.lenses.len());
         for module in &config.lenses {
             modules.push((
@@ -281,6 +282,13 @@ impl PreparedLens {
         let (config_cid, blocks) = defra_core::build_lens_ipld_blocks(&parts)
             .map_err(|e| Error::Lens(format!("failed to build lens IPLD blocks: {}", e)))?;
 
+        for (module, (bytes, _)) in config.lenses.iter_mut().zip(modules) {
+            if module.path.is_some() && module.module.is_none() {
+                module.path = None;
+                module.module = Some(bytes);
+            }
+        }
+
         Ok(Self {
             id: TransformId::new(config_cid.to_string()),
             blocks,
@@ -299,7 +307,7 @@ impl PreparedLens {
             blockstore
                 .set(&cid.to_bytes(), data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         }
         write_lens_config(systemstore, &self.id, &self.config).await
     }
@@ -321,6 +329,8 @@ async fn module_wasm_bytes(
     #[cfg(not(target_arch = "wasm32"))]
     {
         let clean_path = path.strip_prefix("file://").unwrap_or(path).to_owned();
+        #[cfg(feature = "wasmtime-runtime")]
+        lens::WasmTransformStore::validate_wasm_path(&clean_path)?;
         let unread = |e: &dyn std::fmt::Display| {
             Error::Lens(format!("failed to read WASM from {}: {}", path, e))
         };
@@ -349,7 +359,7 @@ async fn module_wasm_bytes(
 /// value JSON-encoded as Go's `json.Marshal` writes it. Arguments are an
 /// object, as Go's `map[string]any`: any other value would reach the module's
 /// `set_param` while leaving no trace in the ID, so it is refused.
-fn module_arguments(module: &lens::LensModule) -> Result<Vec<(String, String)>> {
+pub(super) fn module_arguments(module: &lens::LensModule) -> Result<Vec<(String, String)>> {
     let arguments = match &module.arguments {
         None => return Ok(Vec::new()),
         Some(serde_json::Value::Object(arguments)) => arguments,
@@ -379,7 +389,7 @@ pub(crate) async fn write_lens_config(
     systemstore
         .set(&LensConfigKey::new(id.to_string()).bytes(), &data)
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 impl<S> DB<S>
@@ -429,12 +439,12 @@ where
             let systemstore = txn.systemstore()?;
             let prefix = LensConfigKey::prefix();
             let opts = IterOptions::new().with_prefix(prefix);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             let prefix_str = "/lens/config/";
 
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-                let config: LensConfig = match serde_json::from_slice(&pair.value) {
+                let mut config: LensConfig = match serde_json::from_slice(&pair.value) {
                     Ok(c) => c,
                     Err(e) => {
                         tracing::warn!(
@@ -459,6 +469,8 @@ where
                     }
                     continue;
                 };
+                super::prepared_path::recover_path_modules(&txn.blockstore()?, &id, &mut config)
+                    .await?;
                 self.register_committed_lens(id, config).await;
             }
 

@@ -19,6 +19,7 @@ use super::engine::ivf::flat::{IvfFlat, IvfFlatParams};
 use super::engine::ivf::pq::{IvfPq, IvfPqParams};
 use super::engine::ssg::{Ssg, SsgParams};
 use super::params::Params;
+use super::pending::{self, Backlog, PendingEntry, PendingOp};
 use super::store::KvNodeStore;
 use super::store::{NodeId, VectorNodeStore};
 use crate::index::error::{Error, Result};
@@ -27,9 +28,11 @@ use defra_core::vector::Metric;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
+mod deferred;
+
 /// The only epoch until something triggers a rebuild. The key layout carries
 /// the component so that day does not require migrating every entry.
-const LIVE_EPOCH: u32 = 0;
+pub const LIVE_EPOCH: u32 = 0;
 
 /// A collection's vector index.
 #[derive(Debug)]
@@ -46,6 +49,13 @@ pub struct VectorIndex {
     seed: u64,
     codes: Option<Arc<CodeCache>>,
     shared: Option<Arc<CodeCache>>,
+    /// For a deferred index whose pending writes a drain will apply: this
+    /// node's count of them. Without it a deferred index writes its graph
+    /// itself, since nothing would apply or bound the pending set.
+    backlog: Option<Arc<Backlog>>,
+    /// The pending writes this index made in the current attempt, added to
+    /// the backlog once it commits.
+    owed: Arc<AtomicU64>,
 }
 
 impl VectorIndex {
@@ -130,6 +140,8 @@ impl VectorIndex {
             metric,
             codes: None,
             shared: None,
+            backlog: None,
+            owed: Arc::default(),
         })
     }
 
@@ -157,14 +169,19 @@ impl VectorIndex {
     }
 
     /// The `k` nearest documents to `query`, nearest first.
-    pub async fn search<T: Reader + Writer + MaybeSend, E: Element>(
+    pub async fn search<T, E>(
         &self,
         txn: &mut T,
         query: &[E],
         k: usize,
         effort: Option<usize>,
-    ) -> Result<Vec<Neighbor>> {
-        self.engine(txn)?.search(query, k, effort).await
+    ) -> Result<Vec<Neighbor>>
+    where
+        T: Reader + Writer + MaybeSend,
+        E: Element,
+    {
+        self.search_where(txn, query, k, effort, &super::engine::ann::AdmitAll)
+            .await
     }
 
     /// [`search`](Self::search), also answering how many index entries it
@@ -181,38 +198,58 @@ impl VectorIndex {
         T: Reader + Writer + MaybeSend,
         E: Element,
     {
+        let pending = self.pending_entries(txn).await?;
         let reads = AtomicU64::new(0);
         let store = self.store(txn).counting_reads(&reads);
-        let hits = self.engine_over(store)?.search(query, k, effort).await?;
+        let engine = self.engine_over(store)?;
+        let hits = if pending.is_empty() {
+            engine.search(query, k, effort).await?
+        } else {
+            pending::merge_pending(
+                &engine,
+                &pending,
+                self.metric,
+                query,
+                k,
+                effort,
+                &super::engine::ann::AdmitAll,
+            )
+            .await?
+        };
+        drop(engine);
         Ok((hits, reads.into_inner()))
     }
 
     /// [`search`](Self::search) restricted to the documents `admit` accepts.
-    pub async fn search_where<T: Reader + Writer + MaybeSend, E: Element, A: Admit>(
+    pub async fn search_where<T, E, A>(
         &self,
         txn: &mut T,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
-        self.engine(txn)?
-            .search_where(query, k, effort, admit)
-            .await
+    ) -> Result<Vec<Neighbor>>
+    where
+        T: Reader + Writer + MaybeSend,
+        E: Element,
+        A: Admit,
+    {
+        let pending = self.pending_entries(txn).await?;
+        let engine = self.engine(txn)?;
+        if pending.is_empty() {
+            return engine.search_where(query, k, effort, admit).await;
+        }
+        pending::merge_pending(&engine, &pending, self.metric, query, k, effort, admit).await
     }
 
     /// Returns the configured algorithm behind [`VectorIndexEngine`] rather
     /// than a concrete type, so a second algorithm is a match arm here and
     /// nothing else in this file changes.
-    fn engine<'txn, T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &'txn mut T,
-    ) -> Result<impl VectorIndexEngine + 'txn> {
+    fn engine<'txn, T>(&self, txn: &'txn mut T) -> Result<impl VectorIndexEngine + 'txn>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         self.engine_over(self.store(txn))
-    }
-
-    fn store<'txn, T>(&self, txn: &'txn mut T) -> KvNodeStore<'txn, T> {
-        KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
     }
 
     fn engine_over<'txn, T>(
@@ -258,31 +295,33 @@ impl VectorIndex {
     /// accumulated. Called after a bulk load lands a whole corpus at once,
     /// where asking on every write the way [`save`](Self::save) does would
     /// repeat the same question for every document instead of once at the end.
-    pub async fn build_if_needed<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-    ) -> storage::corekv::Result<()> {
-        let mut engine = self.engine(txn).map_err(into_storage)?;
-        if engine.kind() != EngineKind::Hnsw && engine.should_build().await.map_err(into_storage)? {
-            engine.build().await.map_err(into_storage)?;
+    pub async fn build_if_needed<T>(&self, txn: &mut T) -> crate::Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        let mut engine = self.engine(txn)?;
+        if engine.kind() != EngineKind::Hnsw && engine.should_build().await? {
+            engine.build().await?;
         }
         Ok(())
     }
 
     /// Rebuilds this index if its engine judges a rebuild due, on the caller's
     /// transaction. The background task's entry point for HNSW: it answers
-    /// whether the transaction did anything, so an idle sweep discards rather
-    /// than commits.
-    pub async fn rebuild_if_due<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-    ) -> storage::corekv::Result<bool> {
-        let mut engine = self.engine(txn).map_err(into_storage)?;
-        if !engine.should_build().await.map_err(into_storage)? {
-            return Ok(false);
+    /// how many pending entries it applied, or `None` when it did nothing so an
+    /// idle sweep discards rather than commits. The caller subtracts the count
+    /// from the backlog only after the transaction commits.
+    pub async fn rebuild_if_due<T>(&self, txn: &mut T) -> crate::Result<Option<usize>>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        if !self.engine(txn)?.should_build().await? {
+            return Ok(None);
         }
-        engine.build().await.map_err(into_storage)?;
-        Ok(true)
+        // A rebuild clears the build it reads, pending entries included.
+        let applied = self.apply_all_pending(txn).await?;
+        self.engine(txn)?.build().await?;
+        Ok(Some(applied))
     }
 
     /// The DiskANN merge this index is due, read on `txn`, or `None` when it
@@ -291,10 +330,10 @@ impl VectorIndex {
     /// Meant for a read-only snapshot: the plan is applied with
     /// [`merge`](Self::merge) on another transaction, which then reads only
     /// the keys it names.
-    pub async fn merge_plan<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-    ) -> Result<Option<MergePlan>> {
+    pub async fn merge_plan<T>(&self, txn: &mut T) -> Result<Option<MergePlan>>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         if self.vector.algorithm != VectorAlgorithm::DiskAnn {
             return Ok(None);
         }
@@ -303,18 +342,17 @@ impl VectorIndex {
     }
 
     /// Applies a plan from [`merge_plan`](Self::merge_plan) on `txn`.
-    pub async fn merge<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        plan: MergePlan,
-    ) -> Result<()> {
+    pub async fn merge<T>(&self, txn: &mut T, plan: MergePlan) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         self.diskann(txn)?.merge(plan).await
     }
 
-    fn diskann<'txn, T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &'txn mut T,
-    ) -> Result<DiskAnn<KvNodeStore<'txn, T>>> {
+    fn diskann<'txn, T>(&self, txn: &'txn mut T) -> Result<DiskAnn<KvNodeStore<'txn, T>>>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         let store = KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH);
         DiskAnn::try_new(store, self.metric, self.diskann, self.seed)
     }
@@ -420,17 +458,36 @@ impl CollectionIndex for VectorIndex {
         )
     }
 
-    async fn save<T: Reader + Writer + MaybeSend>(
+    async fn save<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         values: &[NormalValue],
-    ) -> storage::corekv::Result<()> {
+    ) -> storage::corekv::Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         let indexable = self.vector_of(values).map_err(into_storage)?;
         let Some(indexable) = indexable else {
             return Ok(());
         };
         let id = NodeId(doc_short_id);
+        if self.defers_now() {
+            let vector = match indexable {
+                Indexable::Narrow(v) => self.metric.prepare(v),
+                Indexable::Wide(v) => self.metric.prepare(v),
+                Indexable::Integral(v) => self.metric.prepare(v),
+            };
+            let entry = PendingEntry {
+                id,
+                op: PendingOp::Upsert,
+                vector,
+            };
+            return self.defer(txn, entry).await.map_err(into_storage);
+        }
+        self.supersede_pending(txn, id)
+            .await
+            .map_err(into_storage)?;
         let mut engine = self.engine(txn).map_err(into_storage)?;
         match indexable {
             Indexable::Narrow(v) => engine.insert(id, v).await,
@@ -451,13 +508,16 @@ impl CollectionIndex for VectorIndex {
     /// Re-inserting under the same id replaces the node's vector and rebuilds
     /// its own links. Links pointing *at* it stay valid, since the id is what
     /// they name.
-    async fn update<T: Reader + Writer + MaybeSend>(
+    async fn update<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         _old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> storage::corekv::Result<()> {
+    ) -> storage::corekv::Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         // A field that became null leaves a node behind, so the old entry is
         // tombstoned rather than left ranking against a value that is gone.
         if self.vector_of(new_values).map_err(into_storage)?.is_none() {
@@ -466,24 +526,44 @@ impl CollectionIndex for VectorIndex {
         self.save(txn, doc_short_id, new_values).await
     }
 
-    async fn delete<T: Reader + Writer + MaybeSend>(
+    async fn delete<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
-        _values: &[NormalValue],
-    ) -> storage::corekv::Result<()> {
+        values: &[NormalValue],
+    ) -> storage::corekv::Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        let id = NodeId(doc_short_id);
+        if self.defers_now() {
+            // A document with no vector is not in the graph; a pending delete
+            // of it would only grow the set every search scores.
+            if !values.first().is_some_and(|value| !value.is_nil()) {
+                return Ok(());
+            }
+            let entry = PendingEntry {
+                id,
+                op: PendingOp::Delete,
+                vector: Vec::new(),
+            };
+            return self.defer(txn, entry).await.map_err(into_storage);
+        }
+        self.supersede_pending(txn, id)
+            .await
+            .map_err(into_storage)?;
         self.engine(txn)
             .map_err(into_storage)?
-            .delete(NodeId(doc_short_id))
+            .delete(id)
             .await
             .map(|_| ())
             .map_err(into_storage)
     }
 
-    async fn remove_all<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-    ) -> storage::corekv::Result<()> {
+    async fn remove_all<T>(&self, txn: &mut T) -> storage::corekv::Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         KvNodeStore::new(txn, self.collection_short_id, self.desc.id, LIVE_EPOCH)
             .clear()
             .await
@@ -491,12 +571,10 @@ impl CollectionIndex for VectorIndex {
     }
 }
 
-/// `CollectionIndex` speaks the storage error type; the vector stack has its
-/// own. A storage error that came in through the port is unwrapped rather than
-/// wrapped twice.
+/// `CollectionIndex` retains its storage error and unprefixed vector detail.
 fn into_storage(error: Error) -> storage::corekv::Error {
     match error {
         Error::Storage(inner) => inner,
-        other => storage::corekv::Error::Other(other.to_string()),
+        other => storage::corekv::Error::Other(crate::index::error::detail(&other).to_string()),
     }
 }

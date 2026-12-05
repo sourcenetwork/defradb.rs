@@ -9,6 +9,15 @@ pub type Result<T> = std::result::Result<T, SchemaError>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum SchemaError {
+    #[error(transparent)]
+    ChunkSettings(Box<crate::ChunkSettingsError>),
+
+    #[error("{0}")]
+    DefinitionValidation(String),
+
+    #[error(transparent)]
+    JsonValue(serde_json::Error),
+
     #[error("duplicate field. Name: {0}")]
     DuplicateFieldName(String),
 
@@ -77,6 +86,9 @@ pub enum SchemaError {
     #[error("invalid downsample configuration: {0}")]
     InvalidDownsample(String),
 
+    #[error("invalid retention configuration: {0}")]
+    InvalidRetention(String),
+
     #[error("non-materialized collections are not supported. Collection: {0}")]
     NonMaterializedCollection(String),
 
@@ -93,6 +105,18 @@ pub enum SchemaError {
 impl From<serde_json::Error> for SchemaError {
     fn from(err: serde_json::Error) -> Self {
         SchemaError::Serialization(err.to_string())
+    }
+}
+
+impl From<String> for SchemaError {
+    fn from(message: String) -> Self {
+        Self::DefinitionValidation(message)
+    }
+}
+
+impl From<crate::ChunkSettingsError> for SchemaError {
+    fn from(cause: crate::ChunkSettingsError) -> Self {
+        Self::ChunkSettings(Box::new(cause))
     }
 }
 

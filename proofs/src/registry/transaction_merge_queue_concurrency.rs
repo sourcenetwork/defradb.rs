@@ -22,7 +22,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoLoss / INV_NoDoubleApply under concurrent same-doc mutation",
         axis: Tla,
         anchor: "crates/database/db/src/merge/merge_handler/field_ops.rs apply_field_op_once; crates/database/db/src/write/doc.rs; crates/database/db/tests/merge/merge_handler_tests.rs; crates/database/db txn registry",
-        model_ref: "MC_TxnRegistry_Green.cfg / MC_TwoStoreCounter_Green.cfg / MC_MixedFieldMaterialization_Green.cfg",
+        model_ref: "MC_TxnRegistry_{Green,Red_NaiveSweep}.cfg / MC_TwoStoreCounter_{Green,Red_DoubleApply,Red_Split}.cfg / MC_MixedFieldMaterialization_{Green,Red_WholeDoc}.cfg",
         tiers: &[Behavioral, Boundary],
         bound_by: "tools/integration-test/tests/testo/net/simple/peer/crdt/pncounter_convergence.rs p2_p_update_with_pn_counter_five_nodes_repeated_updates_all_converge, p2_p_update_with_pn_counter_repeated_simultaneous_updates_converges; tools/integration-test/tests/testo/net/simple/peer/crdt/lww.rs p2_p_update_with_lww_concurrent_same_field_converges_to_same_value",
     },
@@ -50,12 +50,14 @@ pub(super) const PROPERTIES: &[Property] = &[
         // and swaps the commit's state word; the owner swaps it once it is
         // finished, and whichever swap loses lowers the count. Every new
         // transaction and read waits in DB::new_txn while the count is above
-        // zero, so it sees the commit.
+        // zero, so it sees the commit. Post-commit work marks its own commit
+        // durable and waits only until every owed fence is durable, so two
+        // abandoned commits' post-commit work never waits on each other.
         family: "Transaction & merge-queue concurrency",
-        name: "INV_ReaderSeesCancelledCommit / INV_NeverNegative / INV_UncancelledUntouched / INV_SettledExact / INV_BegunEndRuns / INV_AbandonedEndDiscarded / LIVE_NoFenceLeak / LIVE_ReaderProceeds: a cancelled commit that began is fenced until it lands; one that had not begun is abandoned",
+        name: "INV_ReaderSeesCancelledCommit / INV_NeverNegative / INV_UncancelledUntouched / INV_SettledExact / INV_BegunEndRuns / INV_AbandonedEndDiscarded / LIVE_NoFenceLeak / LIVE_ReaderProceeds / INV_WaitsForEveryOtherFence / INV_NeverStuck / INV_CountExact: a cancelled commit that began is fenced until it lands; one that had not begun is abandoned; post-commit work never deadlocks on another's fence",
         axis: Tla,
-        anchor: "crates/database/db/src/txn/fence.rs CommitFences, Fence::abandon, Fence::finish; crates/database/db/src/txn/owner/mod.rs Owners::run, Owners::finish, FenceOnDrop; crates/database/db/src/txn/owner/actor.rs own; crates/database/db/src/database/mod.rs DB::new_txn",
-        model_ref: "MC_CommitFence_{Green,Red_RaiseAfterSwap,Red_OwnerNoSwap,Red_ReaderNoWait,Red_ForgetFailed,Red_UndoNoWake,Red_SkipBegun,Red_RunAbandoned}.cfg",
+        anchor: "crates/database/db/src/txn/fence.rs CommitFences, CommitToken::landed, Fence::abandon, Fence::leave, Fence::finish; crates/database/db/src/txn/owner/mod.rs Owners::run, Owners::finish, FenceOnDrop; crates/database/db/src/txn/owner/actor.rs own; crates/database/db/src/database/mod.rs DB::new_txn, DB::new_txn_after_commit",
+        model_ref: "MC_CommitFence_{Green,Red_RaiseAfterSwap,Red_OwnerNoSwap,Red_ReaderNoWait,Red_ForgetFailed,Red_UndoNoWake,Red_SkipBegun,Red_RunAbandoned}.cfg, MC_PostCommitFence_{Green,Red_NoWait,Red_OwnOnly,Red_NoDurableWake}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
@@ -116,9 +118,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Transaction & merge-queue concurrency",
-        name: "exactly_one_wins / one_lowering_per_raise / caller_win_means_owner_lowers / uncancelled_owner_wins: the two swaps settle each fence once",
+        name: "exactly_one_wins / one_lowering_per_raise / caller_win_means_owner_lowers / uncancelled_owner_wins / durable_entered_once / mark_alone_enters_nothing / second_mark_enters_nothing: the two swaps settle each fence once, and it enters the durable half once",
         axis: Lean,
-        anchor: "crates/database/db/src/txn/fence.rs Fence::abandon, Fence::finish",
+        anchor: "crates/database/db/src/txn/fence.rs Fence::leave, Fence::finish, CommitToken::landed",
         model_ref: "CommitFence.Swap (lake build)",
         tiers: &[Boundary],
         bound_by: "",

@@ -1,13 +1,18 @@
 //! Index reads of LensedAutoCommitFetcher that return counts and entries, not documents.
 
+use rapidhash::RapidHashSet;
 use storage::corekv::Store;
 
+use crate::error::index_read_query_error;
 use crate::index::IndexManager;
 use query::planner::index_selection::IndexScanParams;
 
 use super::LensedAutoCommitFetcher;
 
-impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     /// Count the index entries `params` would visit, stopping at `cap`.
     pub(super) async fn estimate_index_scan_inner(
         &self,
@@ -53,15 +58,12 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
                 usize::try_from(cap).unwrap_or(usize::MAX),
             )
             .await
-            .map(Some)
-            .map_err(|e| e.to_string()),
+            .map(Some),
             Ok(None) => Ok(None),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(e),
         };
         let _ = txn.discard();
-        let count = count.map_err(|e| {
-            query::error::QueryError::execution(format!("index count error: {}", e))
-        })?;
+        let count = count.map_err(|e| index_read_query_error(e, Some("index count error")))?;
         Ok(count.map(|count| count as u64))
     }
 
@@ -100,6 +102,49 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
             &collection,
             index_name,
             prefixes,
+        )
+        .await;
+        let _ = txn.discard();
+        entries
+    }
+
+    pub(super) async fn index_entries_outside_impl(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(format!("db error: {e}")))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+        let index_manager = IndexManager::from_indexes(
+            collection.resolved_root_id(),
+            collection.schema(),
+            collection.write_indexes(),
+            collection.crdts(),
+        )
+        .map_err(|e| query::error::QueryError::execution(format!("index manager error: {e}")))?;
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {e}"))
+        })?;
+        let datastore = txn.datastore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get datastore: {e}"))
+        })?;
+        let systemstore = txn.systemstore().map_err(|e| {
+            query::error::QueryError::execution(format!("failed to get systemstore: {e}"))
+        })?;
+        let entries = crate::read::index_entries::entries_outside(
+            &index_manager,
+            &datastore,
+            &systemstore,
+            Some(self.db.lens_store()),
+            &collection,
+            index_name,
+            known,
+            limit,
         )
         .await;
         let _ = txn.discard();

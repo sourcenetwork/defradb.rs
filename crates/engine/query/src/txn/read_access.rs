@@ -5,8 +5,8 @@ use acp::{DocumentACP, DocumentPermission, Identity};
 use async_trait::async_trait;
 
 use super::context::{
-    check_doc_access_with_projection, decided_by_owed_archive, is_doc_registered_with_projection,
-    AcpRegistrationProjection,
+    check_doc_access_with_projection_acp, decided_by_owed_archive,
+    is_doc_registered_with_projection_acp, AcpRegistrationProjection,
 };
 
 /// Object access through a transaction's overlay. The NAC `bypass-dac`
@@ -45,7 +45,7 @@ impl ObjectAccessChecker for OverlayChecker<'_> {
                 explicit: true,
             });
         }
-        if !is_doc_registered_with_projection(
+        if !is_doc_registered_with_projection_acp(
             self.acp,
             self.projection,
             policy_id,
@@ -60,7 +60,7 @@ impl ObjectAccessChecker for OverlayChecker<'_> {
             });
         }
 
-        let has_access = check_doc_access_with_projection(
+        let has_access = check_doc_access_with_projection_acp(
             self.acp,
             self.projection,
             self.identity,

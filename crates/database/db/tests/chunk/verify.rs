@@ -81,21 +81,21 @@ async fn verify(
     acp: &Arc<LocalDocumentACP>,
     cid: &Cid,
     caller: &Identity,
-) -> Result<(), String> {
+) -> db::Result<()> {
     authorized_signed_block_bytes(db, acp.as_ref(), &cid.to_string(), caller)
         .await
         .map(|_| ())
 }
 
 #[test]
-fn a_chunk_block_is_unsigned_so_its_id_is_the_same_on_every_node() {
+fn a_protected_parents_chunk_block_is_signed_by_its_writer() {
     workers::block_on(async {
         let (db, created, _) = author().await;
         let blocks = DefraBlockstore::new(db.store().clone(), false);
         for chunk in &created.derived {
             let bytes = blocks.get(&chunk.commit_cid).await.unwrap().unwrap();
             let block = defra_core::Block::from_dag_cbor(&bytes).unwrap();
-            assert!(block.signature.is_none());
+            assert!(block.signature.is_some());
         }
     })
     .unwrap()
@@ -196,7 +196,7 @@ fn only_a_reader_of_the_parent_gets_a_signed_chunk_block() {
         verify(&db, &acp, &cid, &identity(OWNER)).await.unwrap();
         for denied in [identity(STRANGER), Identity::Anonymous] {
             let error = verify(&db, &acp, &cid, &denied).await.unwrap_err();
-            assert!(error.contains("missing permission"), "{error}");
+            assert!(error.to_string().contains("missing permission"), "{error}");
         }
     })
     .unwrap()
@@ -243,7 +243,10 @@ fn a_chunk_block_whose_parent_has_not_merged_is_refused_to_everyone() {
         let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
         for caller in [identity(OWNER), Identity::Anonymous] {
             let error = verify(&peer, &acp, &cid, &caller).await.unwrap_err();
-            assert!(error.contains("parent is not known here"), "{error}");
+            assert!(
+                error.to_string().contains("parent is not known here"),
+                "{error}"
+            );
         }
     })
     .unwrap()

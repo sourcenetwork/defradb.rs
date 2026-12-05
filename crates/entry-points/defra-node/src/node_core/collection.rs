@@ -18,12 +18,33 @@ impl NodeCore<'_> {
         context: &RequestContext,
         sdl: &str,
     ) -> Result<Vec<CollectionVersion>> {
+        self.add_collection_with(context, sdl, schema::IfExists::Refuse)
+            .await
+    }
+
+    /// [`Self::add_collection`], keeping a collection that exists with the
+    /// same definition and refusing one that exists with another.
+    pub(crate) async fn add_collection_if_missing(
+        &self,
+        context: &RequestContext,
+        sdl: &str,
+    ) -> Result<Vec<CollectionVersion>> {
+        self.add_collection_with(context, sdl, schema::IfExists::KeepSame)
+            .await
+    }
+
+    async fn add_collection_with(
+        &self,
+        context: &RequestContext,
+        sdl: &str,
+        if_exists: schema::IfExists,
+    ) -> Result<Vec<CollectionVersion>> {
         let context = self.node.admitted_caller(context)?;
         if context.txn().is_some() {
             return self
                 .node
                 .runner()
-                .add_collection_as(&context, sdl)
+                .add_collection_as(&context, sdl, if_exists)
                 .await
                 .map_err(transaction_error);
         }
@@ -34,7 +55,14 @@ impl NodeCore<'_> {
             self.node.txn_owner(&context),
         );
         self.node
-            .on_pool(move || async move { ops.add_collection(&context, &sdl).await })
+            .on_pool(move || async move {
+                ops.add_collection(&context, &sdl, if_exists)
+                    .await
+                    .map_err(|error| match error {
+                        db::Error::AddCollection(source) => Error::AddCollection(source),
+                        source => Error::Db(source),
+                    })
+            })
             .await
     }
 

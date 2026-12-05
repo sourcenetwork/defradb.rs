@@ -34,7 +34,10 @@ struct LegacyDocument {
     owned_block_cids: RapidHashSet<Cid>,
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Upgrade pre-v0.16 document storage to the genesis-CID/short-ID layout.
     ///
     /// Every key rewrite, identity mapping, ACP rewrite, and index rebuild is
@@ -60,7 +63,7 @@ impl<S: Store> DB<S> {
             if systemstore
                 .has(DOC_SHORT_ID_MIGRATION_MARKER)
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
             {
                 0
             } else {
@@ -84,7 +87,7 @@ impl<S: Store> DB<S> {
                     systemstore
                         .set(DOC_SHORT_ID_MIGRATION_MARKER, b"complete")
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                     legacy.len()
                 }
             }
@@ -111,7 +114,7 @@ async fn collect_legacy_documents(
         let mut iter = datastore
             .iterator(IterOptions::new().with_prefix(prefix.clone()))
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
             let suffix = &pair.key[prefix.len()..];
             if suffix.ends_with(b"/v") || suffix.contains(&b'/') {
@@ -127,17 +130,17 @@ async fn collect_legacy_documents(
             let version = datastore
                 .get(&legacy_version_key(collection.collection_id(), old_doc_id))
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             let deleted = datastore
                 .get(&legacy_deleted_key(collection.collection_id(), old_doc_id))
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             crdt::stored::document_from_storage(
                 &pair.value,
                 collection.schema_arc(),
                 collection.crdts(),
             )
-            .map_err(|error| Error::document_at_key(&pair.key, error))?;
+            .map_err(|error| Error::crdt_at_key(&pair.key, error))?;
 
             result.push(LegacyDocument {
                 collection: collection.clone(),
@@ -242,7 +245,7 @@ async fn resolve_legacy_block_graph(
     let mut iter = headstore
         .iterator(IterOptions::new().with_prefix(prefix.clone()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut queue = VecDeque::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         let cid = String::from_utf8(pair.key[prefix.len()..].to_vec())
@@ -264,11 +267,7 @@ async fn resolve_legacy_block_graph(
         if !visited.insert(cid) {
             continue;
         }
-        let Some(bytes) = blockstore
-            .get(&cid.to_bytes())
-            .await
-            .map_err(Error::Storage)?
-        else {
+        let Some(bytes) = blockstore.get(&cid.to_bytes()).await.map_err(Error::from)? else {
             return Err(Error::Other(format!(
                 "legacy document '{old_doc_id}' references missing block {cid}"
             )));
@@ -399,7 +398,7 @@ async fn move_crdt_keys(datastore: &NamespaceView, documents: &[LegacyDocument])
     let mut iter = datastore
         .iterator(IterOptions::new().with_prefix(b"/data/".to_vec()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut moves = Vec::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         let Some((doc_id_start, doc_id_end)) = crdt_doc_id_range(&pair.key) else {
@@ -444,10 +443,7 @@ async fn rebuild_indexes(
             .collect::<Vec<_>>();
         for name in &index_names {
             if let Some(index) = manager.get_index(name) {
-                index
-                    .remove_all(&mut datastore.clone())
-                    .await
-                    .map_err(Error::Storage)?;
+                index.remove_all(&mut datastore.clone()).await?;
             }
         }
 
@@ -514,7 +510,7 @@ async fn move_terminal_doc_ids(
     let mut iter = store
         .iterator(IterOptions::new().with_prefix(prefix.to_vec()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut moves = Vec::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         let Some(segment_start) = pair.key.iter().rposition(|byte| *byte == b'/') else {
@@ -550,7 +546,7 @@ async fn migrate_local_acp(
     let mut iter = acpstore
         .iterator(IterOptions::new().with_prefix(b"/acp/".to_vec()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut moves = Vec::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         let tuple: RelationTuple = serde_json::from_slice(&pair.value)
@@ -580,7 +576,7 @@ async fn migrate_local_acp(
     let mut sentinels = acpstore
         .iterator(IterOptions::new().with_prefix(b"/acp-reg/".to_vec()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut moves = Vec::new();
     while let Some(pair) = sentinels.next().await.map_err(Error::Storage)? {
         let mut new_key = pair.key.clone();
@@ -605,7 +601,7 @@ async fn migrate_zanzibar_acp(
     let mut iter = acpstore
         .iterator(IterOptions::new().with_prefix(b"/zanzibar/".to_vec()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut moves = Vec::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         let Some(rel_offset) = find_subslice(&pair.key, b"/rel/") else {
@@ -648,7 +644,7 @@ async fn move_prefix(store: &NamespaceView, old_prefix: &[u8], new_prefix: &[u8]
     let mut iter = store
         .iterator(IterOptions::new().with_prefix(old_prefix.to_vec()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let mut moves = Vec::new();
     while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
         let mut new_key = new_prefix.to_vec();
@@ -667,7 +663,7 @@ async fn move_exact(
 ) -> Result<()> {
     let value = match known_value {
         Some(value) => Some(value.clone()),
-        None => store.get(old_key).await.map_err(Error::Storage)?,
+        None => store.get(old_key).await.map_err(Error::from)?,
     };
     if let Some(value) = value {
         apply_moves(store, vec![(old_key.to_vec(), new_key.to_vec(), value)]).await?;
@@ -689,7 +685,7 @@ async fn apply_moves(store: &NamespaceView, moves: Vec<(Vec<u8>, Vec<u8>, Bytes)
         if old_key == new_key {
             continue;
         }
-        if let Some(existing) = store.get(&new_key).await.map_err(Error::Storage)? {
+        if let Some(existing) = store.get(&new_key).await.map_err(Error::from)? {
             if existing != value {
                 return Err(Error::Other(format!(
                     "store migration key collision at {:?}",
@@ -697,9 +693,9 @@ async fn apply_moves(store: &NamespaceView, moves: Vec<(Vec<u8>, Vec<u8>, Bytes)
                 )));
             }
         } else {
-            store.set(&new_key, &value).await.map_err(Error::Storage)?;
+            store.set(&new_key, &value).await.map_err(Error::from)?;
         }
-        store.delete(&old_key).await.map_err(Error::Storage)?;
+        store.delete(&old_key).await.map_err(Error::from)?;
     }
     Ok(())
 }

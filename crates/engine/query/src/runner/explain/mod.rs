@@ -1,6 +1,7 @@
 mod aggregate;
 mod execute;
 mod mutation;
+mod predict;
 mod select;
 
 use identity::Did;
@@ -15,13 +16,18 @@ use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Generate an explanation of the query plan.
     ///
     /// Used when queries include the @explain directive.
-    /// Supports three modes:
+    /// Supports four modes:
     /// - Simple: Query plan structure without execution
     /// - Execute: Run the query and return plan structure with execution metrics
+    /// - Predict: Return plan structure with estimated read costs
     /// - Debug: All plan nodes including internal ones
     ///
     /// Output format matches Go DefraDB:
@@ -63,6 +69,26 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         explain_type: ExplainType,
         variables: Option<&RapidHashMap<String, JsonValue>>,
         warnings: &mut Vec<GqlWarning>,
+    ) -> Result<JsonValue> {
+        self.explain_query_with_fetcher(
+            query,
+            caller_identity,
+            explain_type,
+            variables,
+            warnings,
+            self.fetcher.as_ref(),
+        )
+        .await
+    }
+
+    pub(crate) async fn explain_query_with_fetcher(
+        &self,
+        query: &str,
+        caller_identity: Option<Did>,
+        explain_type: ExplainType,
+        variables: Option<&RapidHashMap<String, JsonValue>>,
+        warnings: &mut Vec<GqlWarning>,
+        fetcher: &dyn DocFetcher,
     ) -> Result<JsonValue> {
         match explain_type {
             ExplainType::Simple | ExplainType::Debug => {
@@ -108,7 +134,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             }
             ExplainType::Execute => {
                 // Execute mode: run the query and collect metrics
-                self.execute_explain_with_vars(query, caller_identity, variables, warnings)
+                self.execute_explain_with_vars(query, caller_identity, variables, warnings, fetcher)
+                    .await
+            }
+            ExplainType::Predict => {
+                self.predict_query_with_vars(query, variables, caller_identity, warnings)
                     .await
             }
         }
@@ -167,6 +197,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             ExplainType::Execute => {
                 // Execute mode: run the mutation and collect metrics
                 self.execute_mutation_explain_on(mutation_str, caller_identity, mutator, fetcher)
+                    .await
+            }
+            ExplainType::Predict => {
+                self.predict_mutation_with_identity(mutation_str, caller_identity)
                     .await
             }
         }

@@ -57,6 +57,7 @@ pub(crate) unsafe fn options_json(
     json!({
         "DisableP2P": matches!(transport, defra_node::TransportConfig::None),
         "DisableAPI": true,
+        "EnableDevelopment": config.development,
         "Store": {
             "Store": if persistent { "regolith" } else { "memory" },
             "Path": redacted_text(persistent),

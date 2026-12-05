@@ -95,7 +95,7 @@ impl MockNodeAcpOperations {
 
     /// Whether `identity` counts as an admin: everyone when NAC is not
     /// enabled, the owner, or a member of the admin set.
-    pub async fn is_admin(&self, identity: &Did) -> Result<bool, String> {
+    pub async fn is_admin(&self, identity: &Did) -> crate::Result<bool> {
         if *self.status.load() != NacStatus::Enabled {
             return Ok(true);
         }
@@ -108,38 +108,40 @@ impl MockNodeAcpOperations {
     }
 
     /// Temporarily disable NAC.
-    pub fn disable_nac(&self) -> Result<(), String> {
+    pub fn disable_nac(&self) -> crate::Result<()> {
         self.status.store(NacStatus::DisabledTemporarily);
         Ok(())
     }
 
     /// Re-enable temporarily disabled NAC.
-    pub fn re_enable_nac(&self) -> Result<(), String> {
+    pub fn re_enable_nac(&self) -> crate::Result<()> {
         self.status.store(NacStatus::Enabled);
         Ok(())
     }
 
     /// Add a relationship: "admin" adds an admin, a valid permission name
     /// adds a grant, "owner" and anything else are refused.
-    pub async fn add_relationship(&self, relation: &str, target: &Did) -> Result<bool, String> {
+    pub async fn add_relationship(&self, relation: &str, target: &Did) -> crate::Result<bool> {
         if relation == "owner" {
-            return Err("relation not in resource".into());
+            return Err(crate::HttpError::Operation(
+                "relation not in resource".into(),
+            ));
         }
         if relation == "admin" {
             if *self.status.load() == NacStatus::DisabledTemporarily {
-                return Err(
+                return Err(crate::HttpError::Operation(
                     "cannot modify relationships while NAC is disabled - re-enable NAC first"
                         .into(),
-                );
+                ));
             }
             return Ok(self.admins.insert_if_absent(target.clone(), ()).is_some());
         }
         if let Some(permission) = NodePermission::parse(relation) {
             if *self.status.load() == NacStatus::DisabledTemporarily {
-                return Err(
+                return Err(crate::HttpError::Operation(
                     "cannot modify relationships while NAC is disabled - re-enable NAC first"
                         .into(),
-                );
+                ));
             }
             return Ok(update_vec(&self.grants, |grants| {
                 let existed = grants
@@ -151,34 +153,40 @@ impl MockNodeAcpOperations {
                 existed
             }));
         }
-        Err("relation not in resource".into())
+        Err(crate::HttpError::Operation(
+            "relation not in resource".into(),
+        ))
     }
 
     /// Remove a relationship: mirrors [`Self::add_relationship`].
-    pub async fn remove_relationship(&self, relation: &str, target: &Did) -> Result<bool, String> {
+    pub async fn remove_relationship(&self, relation: &str, target: &Did) -> crate::Result<bool> {
         if relation == "owner" {
-            return Err("relation not in resource".into());
+            return Err(crate::HttpError::Operation(
+                "relation not in resource".into(),
+            ));
         }
         if relation == "admin" {
             if *self.status.load() == NacStatus::DisabledTemporarily {
-                return Err(
+                return Err(crate::HttpError::Operation(
                     "cannot modify relationships while NAC is disabled - re-enable NAC first"
                         .into(),
-                );
+                ));
             }
             if let Some(owner) = self.owner.load() {
                 if *owner == *target {
-                    return Err("cannot remove owner's admin access".into());
+                    return Err(crate::HttpError::Operation(
+                        "cannot remove owner's admin access".into(),
+                    ));
                 }
             }
             return Ok(self.admins.remove(target).is_some());
         }
         if let Some(permission) = NodePermission::parse(relation) {
             if *self.status.load() == NacStatus::DisabledTemporarily {
-                return Err(
+                return Err(crate::HttpError::Operation(
                     "cannot modify relationships while NAC is disabled - re-enable NAC first"
                         .into(),
-                );
+                ));
             }
             return Ok(update_vec(&self.grants, |grants| {
                 let before = grants.len();
@@ -186,13 +194,36 @@ impl MockNodeAcpOperations {
                 grants.len() != before
             }));
         }
-        Err("relation not in resource".into())
+        Err(crate::HttpError::Operation(
+            "relation not in resource".into(),
+        ))
     }
 }
 
 #[async_trait]
 impl NodeAcpOperations for MockNodeAcpOperations {
     async fn check_permission(
+        &self,
+        identity: &Did,
+        permission: NodePermission,
+    ) -> crate::Result<bool> {
+        self.check_permission_message(identity, permission)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+
+    async fn get_status(&self) -> NacStatus {
+        *self.status.load()
+    }
+
+    async fn enable(&self, owner: &Did) -> crate::Result<()> {
+        self.enable_message(owner)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+}
+impl MockNodeAcpOperations {
+    async fn check_permission_message(
         &self,
         identity: &Did,
         permission: NodePermission,
@@ -224,11 +255,7 @@ impl NodeAcpOperations for MockNodeAcpOperations {
         }))
     }
 
-    async fn get_status(&self) -> NacStatus {
-        *self.status.load()
-    }
-
-    async fn enable(&self, owner: &Did) -> Result<(), String> {
+    async fn enable_message(&self, owner: &Did) -> Result<(), String> {
         let status = *self.status.load();
         if status != NacStatus::NotConfigured {
             return Err("NAC is already configured".into());
@@ -263,15 +290,32 @@ impl NodeAcpOperations for FailingMockNodeAcpOperations {
         &self,
         _identity: &Did,
         _permission: NodePermission,
-    ) -> Result<bool, String> {
-        Err(self.error.clone())
+    ) -> crate::Result<bool> {
+        self.check_permission_message(_identity, _permission)
+            .await
+            .map_err(crate::HttpError::Operation)
     }
 
     async fn get_status(&self) -> NacStatus {
         NacStatus::Enabled
     }
 
-    async fn enable(&self, _owner: &Did) -> Result<(), String> {
+    async fn enable(&self, _owner: &Did) -> crate::Result<()> {
+        self.enable_message(_owner)
+            .await
+            .map_err(crate::HttpError::Operation)
+    }
+}
+impl FailingMockNodeAcpOperations {
+    async fn check_permission_message(
+        &self,
+        _identity: &Did,
+        _permission: NodePermission,
+    ) -> Result<bool, String> {
+        Err(self.error.clone())
+    }
+
+    async fn enable_message(&self, _owner: &Did) -> Result<(), String> {
         Err(self.error.clone())
     }
 }

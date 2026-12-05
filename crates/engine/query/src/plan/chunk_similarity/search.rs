@@ -1,33 +1,33 @@
 //! The routed search: the nearest chunks first, widened until they rank `k` parents.
 
+use async_trait::async_trait;
+use defra_core::thread_bounds::MaybeSendSync;
 use document::Document;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use tracing::debug;
 
 use super::best::{best_per_parent, top_with_ties};
-use super::listed::{best_scores, drain, page_full, Held, Wanted};
+use super::listed::{drain, rest_of, Held, Rest};
 use super::target::{ChunkTarget, Reads};
+use super::widen::{Candidates, GaveUp, Widened, Widening};
 use crate::error::Result;
 use crate::fetcher::DocFetcher;
 use crate::plan::chunk_parent::{chunk_parent_id, verified_hash};
-use crate::plan::scan::MAX_VECTOR_CANDIDATES;
-
-/// The chunks the search may read for each parent the page needs. Edits and
-/// long texts put many near chunks on one parent.
-const CHUNKS_PER_PARENT: usize = MAX_VECTOR_CANDIDATES;
 
 /// Whether the query may return a parent: its filter and requested document IDs.
-pub(crate) trait ParentCheck {
+pub(crate) trait ParentCheck: MaybeSendSync {
     fn accepts(&self, parent: &Document) -> Result<bool>;
 }
 
 /// What a routed search found.
 pub(crate) enum Searched {
-    /// At least `k` parents, each with its exact best listed chunk's score.
+    /// At least `k` parents, each scored by the best listed chunk the index returned for it.
     Ranked(Vec<(Document, f64)>),
     /// The search gave up before naming `k` parents, keeping what it learned.
     Exhausted {
         gave_up: GaveUp,
+        /// The stored chunks the index did not return, when they are known.
+        rest: Option<Rest>,
         known: RapidHashMap<String, Known>,
     },
 }
@@ -39,25 +39,10 @@ pub(crate) struct Known {
     pub held: RapidHashMap<String, Held>,
 }
 
-/// Why a routed search gave up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GaveUp {
-    /// Widening would pass the candidate budget.
-    Budget,
-    /// The index returned nothing it had not returned already.
-    NothingNew,
-    /// The index returned fewer chunks than asked for.
-    RanOut,
-}
-
-impl GaveUp {
-    /// The name explain reports.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Budget => "budget",
-            Self::NothingNew => "nothingNew",
-            Self::RanOut => "ranOut",
-        }
+impl Known {
+    /// The best listed chunk the index returned for this parent.
+    pub(crate) fn returned_best(&self) -> Option<f64> {
+        self.held.values().map(|held| held.best).reduce(f64::max)
     }
 }
 
@@ -82,116 +67,101 @@ pub(crate) struct ChunkSearch<'a> {
 type Listed = Option<RapidHashSet<String>>;
 
 impl ChunkSearch<'_> {
-    /// Finds `k` parents through the index; an approximate index may miss one, never mis-score it.
+    /// Finds `k` parents, each scored by the chunks the index returned, as a single-vector field is.
     pub(crate) async fn run<C>(&self, check: &C) -> Result<Search>
     where
         C: ParentCheck,
     {
-        let mut width = self.k.max(1);
-        let budget = self.k.max(1).saturating_mul(CHUNKS_PER_PARENT);
-        let mut searches = 0;
-        let mut reads = Reads::default();
-        let mut unlisted = 0usize;
-        let mut unvectored = 0usize;
-        let mut refused = 0usize;
-        let mut seen: RapidHashSet<u64> = RapidHashSet::new();
-        let mut decided: RapidHashMap<String, Listed> = RapidHashMap::new();
-        let mut parents: RapidHashMap<String, Document> = RapidHashMap::new();
-        let mut hits: Vec<(String, f64)> = Vec::new();
-        let mut held: RapidHashMap<String, RapidHashMap<String, Held>> = RapidHashMap::new();
-        let gave_up = loop {
-            if width > budget {
-                break GaveUp::Budget;
-            }
-            let ids = self
-                .fetcher
-                .vector_search(
-                    &self.target.chunks,
-                    self.index_id,
-                    &self.target.vector,
-                    width,
-                    None,
-                )
-                .await?
-                .short_ids;
-            searches += 1;
-            let ran_out = ids.len() < width;
-            let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
-            if fresh.is_empty() {
-                break GaveUp::NothingNew;
-            }
-            let chunks = self.read_chunks(&fresh, &mut reads).await?;
-            self.decide_parents(&chunks, check, &mut decided, &mut parents, &mut reads)
-                .await?;
-            for chunk in &chunks {
-                let accepted = match (chunk_parent_id(chunk), verified_hash(chunk)) {
-                    (Some(parent), Some(hash)) => decided
-                        .get(parent)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|listed| listed.contains(hash))
-                        .then_some((parent, hash)),
-                    _ => None,
-                };
-                let Some((parent, hash)) = accepted else {
-                    unlisted += 1;
-                    continue;
-                };
-                if !self.target.readable(chunk).await? {
-                    refused += 1;
-                    continue;
-                }
-                let Some(score) = self.target.score(chunk)? else {
-                    unvectored += 1;
-                    continue;
-                };
-                hits.push((parent.to_string(), score));
-                held.entry(parent.to_string())
-                    .or_default()
-                    .entry(hash.to_string())
-                    .and_modify(|held| held.add(score))
-                    .or_insert_with(|| Held::new(score));
-            }
-            let best = best_per_parent(hits.iter().cloned());
-            debug!(
-                chunks = %self.target.chunks,
-                width,
-                fresh = fresh.len(),
-                unlisted,
-                unvectored,
-                refused,
-                parents = best.len(),
-                "chunk vector index candidates"
-            );
-            if best.len() >= self.k {
-                let top = top_with_ties(best, self.k);
-                let ranked = self
-                    .rescore(top, &decided, &mut parents, &held, &mut reads)
-                    .await?;
-                return Ok(Search {
-                    searched: Searched::Ranked(ranked),
-                    searches,
-                    reads,
-                });
-            }
-            if ran_out {
-                break GaveUp::RanOut;
-            }
-            width = width.saturating_mul(2);
+        let mut found = Found {
+            search: self,
+            check,
+            decided: RapidHashMap::new(),
+            parents: RapidHashMap::new(),
+            hits: Vec::new(),
+            best: Vec::new(),
+            held: RapidHashMap::new(),
+            reads: Reads::default(),
+            seen: RapidHashSet::new(),
+            dropped: Dropped::default(),
         };
-        debug!(
-            chunks = %self.target.chunks,
-            ?gave_up,
+        let Widened { searches, gave_up } = Widening {
+            fetcher: self.fetcher,
+            chunks: &self.target.chunks,
+            index_id: self.index_id,
+            vector: &self.target.vector,
+            k: self.k,
+        }
+        .run(&mut found)
+        .await?;
+        let mut reads = std::mem::take(&mut found.reads);
+        let searched = match gave_up {
+            None => Searched::Ranked(found.ranked()),
+            Some(gave_up) => {
+                // An index can miss a chunk or hold no entry for it, so only the collection knows the rest.
+                let mut rest = match gave_up {
+                    GaveUp::Budget => None,
+                    _ => rest_of(self.fetcher, self.target, &found.seen, &mut reads).await?,
+                };
+                let known = found.known();
+                if let Some(rest) = &mut rest {
+                    rest.refused = found.decided.into_keys().collect();
+                }
+                Searched::Exhausted {
+                    gave_up,
+                    rest,
+                    known,
+                }
+            }
+        };
+        Ok(Search {
+            searched,
             searches,
-            unlisted,
-            unvectored,
-            refused,
-            "chunk vector index could not fill the page, scoring every parent"
-        );
-        let known = parents
+            reads,
+        })
+    }
+}
+
+/// Why chunks the index returned ranked nothing.
+#[derive(Debug, Default)]
+struct Dropped {
+    unlisted: usize,
+    refused: usize,
+    unvectored: usize,
+}
+
+/// The parents the chunks returned so far name, and what they were scored from.
+struct Found<'a, C> {
+    search: &'a ChunkSearch<'a>,
+    check: &'a C,
+    decided: RapidHashMap<String, Listed>,
+    parents: RapidHashMap<String, Document>,
+    hits: Vec<(String, f64)>,
+    /// Each parent the hits name, with its best hit.
+    best: Vec<(String, f64)>,
+    held: RapidHashMap<String, RapidHashMap<String, Held>>,
+    reads: Reads,
+    /// Every chunk the index returned.
+    seen: RapidHashSet<u64>,
+    dropped: Dropped,
+}
+
+impl<C> Found<'_, C>
+where
+    C: ParentCheck,
+{
+    fn ranked(mut self) -> Vec<(Document, f64)> {
+        top_with_ties(self.best, self.search.k)
+            .into_iter()
+            .filter_map(|(id, score)| Some((self.parents.remove(&id)?, score)))
+            .collect()
+    }
+
+    fn known(&mut self) -> RapidHashMap<String, Known> {
+        std::mem::take(&mut self.parents)
             .into_iter()
             .filter_map(|(id, parent)| {
-                let listed = decided.remove(&id).flatten()?;
-                let held = held.remove(&id).unwrap_or_default();
+                let listed = self.decided.remove(&id).flatten()?;
+                let held = self.held.remove(&id).unwrap_or_default();
                 Some((
                     id,
                     Known {
@@ -201,77 +171,28 @@ impl ChunkSearch<'_> {
                     },
                 ))
             })
-            .collect();
-        Ok(Search {
-            searched: Searched::Exhausted { gave_up, known },
-            searches,
-            reads,
-        })
+            .collect()
     }
 
-    /// The exact scores of the parents that can make the page, read a page of parents at a time.
-    async fn rescore(
-        &self,
-        top: Vec<(String, f64)>,
-        decided: &RapidHashMap<String, Listed>,
-        parents: &mut RapidHashMap<String, Document>,
-        held: &RapidHashMap<String, RapidHashMap<String, Held>>,
-        reads: &mut Reads,
-    ) -> Result<Vec<(Document, f64)>> {
-        let none = RapidHashMap::new();
-        let mut kept = Vec::with_capacity(top.len());
-        let mut wanted = Vec::with_capacity(top.len());
-        for (id, found) in &top {
-            let Some(Some(listed)) = decided.get(id) else {
-                continue;
-            };
-            kept.push((id, *found));
-            // The index may have missed a better chunk of this parent.
-            wanted.push(Wanted {
-                parent_id: id,
-                listed,
-                held: held.get(id).unwrap_or(&none),
-            });
-        }
-        let mut exact = Vec::with_capacity(wanted.len());
-        for page in pages(&wanted) {
-            exact.extend(best_scores(self.fetcher, self.target, page, reads).await?);
-        }
-        Ok(kept
-            .into_iter()
-            .zip(exact)
-            .filter_map(|((id, found), exact)| Some((parents.remove(id)?, exact.unwrap_or(found))))
-            .collect())
-    }
-
-    async fn read_chunks(&self, short_ids: &[u64], reads: &mut Reads) -> Result<Vec<Document>> {
+    async fn read_chunks(&mut self, short_ids: &[u64]) -> Result<Vec<Document>> {
         let stream = self
+            .search
             .fetcher
-            .stream_by_doc_short_ids(&self.target.chunks, short_ids, false)
+            .stream_by_doc_short_ids(&self.search.target.chunks, short_ids, false)
             .await?;
         let chunks = drain(stream, short_ids.len()).await?;
         for chunk in &chunks {
-            reads.count(chunk);
+            self.reads.count(chunk);
         }
         Ok(chunks)
     }
 
     /// Reads, in one batch, each parent these chunks name for the first time.
-    async fn decide_parents<C>(
-        &self,
-        chunks: &[Document],
-        check: &C,
-        decided: &mut RapidHashMap<String, Listed>,
-        parents: &mut RapidHashMap<String, Document>,
-        reads: &mut Reads,
-    ) -> Result<()>
-    where
-        C: ParentCheck,
-    {
+    async fn decide_parents(&mut self, chunks: &[Document]) -> Result<()> {
         let mut new: Vec<String> = chunks
             .iter()
             .filter_map(chunk_parent_id)
-            .filter(|parent| !decided.contains_key(*parent))
+            .filter(|parent| !self.decided.contains_key(*parent))
             .map(str::to_string)
             .collect();
         new.sort_unstable();
@@ -280,48 +201,77 @@ impl ChunkSearch<'_> {
             return Ok(());
         }
         for parent in self
+            .search
             .fetcher
-            .get_by_ids(&self.target.parent, &new)
+            .get_by_ids(&self.search.target.parent, &new)
             .await?
             .into_docs()
         {
-            reads.count(&parent);
+            self.reads.count(&parent);
             let Some(id) = parent.id().map(ToString::to_string) else {
                 continue;
             };
-            let listed = match self.target.listed(&parent) {
-                Some(listed) if check.accepts(&parent)? => Some(listed),
+            let listed = match self.search.target.listed(&parent) {
+                Some(listed) if self.check.accepts(&parent)? => Some(listed),
                 _ => None,
             };
             if listed.is_some() {
-                parents.insert(id.clone(), parent);
+                self.parents.insert(id.clone(), parent);
             }
-            decided.insert(id, listed);
+            self.decided.insert(id, listed);
         }
         for parent in new {
-            decided.entry(parent).or_insert(None);
+            self.decided.entry(parent).or_insert(None);
         }
         Ok(())
     }
 }
 
-/// Splits the parents into runs that `page_full` allows, in order.
-fn pages<'a, 'w>(wanted: &'a [Wanted<'w>]) -> impl Iterator<Item = &'a [Wanted<'w>]> {
-    let mut rest = wanted;
-    std::iter::from_fn(move || {
-        if rest.is_empty() {
-            return None;
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl<C> Candidates for Found<'_, C>
+where
+    C: ParentCheck,
+{
+    async fn take(&mut self, fresh: &[u64]) -> Result<usize> {
+        let target = self.search.target;
+        self.seen.extend(fresh);
+        let chunks = self.read_chunks(fresh).await?;
+        self.decide_parents(&chunks).await?;
+        for chunk in &chunks {
+            let accepted = match (chunk_parent_id(chunk), verified_hash(chunk)) {
+                (Some(parent), Some(hash)) => self
+                    .decided
+                    .get(parent)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|listed| listed.contains(hash))
+                    .then_some((parent, hash)),
+                _ => None,
+            };
+            let Some((parent, hash)) = accepted else {
+                self.dropped.unlisted += 1;
+                continue;
+            };
+            if !target.readable(chunk).await? {
+                self.dropped.refused += 1;
+                continue;
+            }
+            let Some(score) = target.score(chunk)? else {
+                self.dropped.unvectored += 1;
+                continue;
+            };
+            self.hits.push((parent.to_string(), score));
+            self.held
+                .entry(parent.to_string())
+                .or_default()
+                .entry(hash.to_string())
+                .and_modify(|held| held.add(score))
+                .or_insert_with(|| Held::new(score));
         }
-        let mut chunks = 0;
-        let mut len = 0;
-        while len < rest.len() && !page_full(len, chunks) {
-            chunks += rest[len].listed.len();
-            len += 1;
-        }
-        let (page, tail) = rest.split_at(len);
-        rest = tail;
-        Some(page)
-    })
+        self.best = best_per_parent(self.hits.iter().cloned());
+        debug!(chunks = %target.chunks, dropped = ?self.dropped, "chunks that ranked nothing");
+        Ok(self.best.len())
+    }
 }
 
 #[cfg(test)]

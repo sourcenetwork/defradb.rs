@@ -367,7 +367,7 @@ impl DocumentACP for RemoteAcp {
         &self,
         identity: &Did,
         objects: &[acp::AcpObject<'_>],
-    ) -> std::result::Result<(), acp::RegistrationFailure> {
+    ) -> acp::Result<()> {
         if objects.len() < 2 {
             for (index, object) in objects.iter().enumerate() {
                 self.register_doc_object(
@@ -408,7 +408,8 @@ impl DocumentACP for RemoteAcp {
                 return Err(acp::RegistrationFailure::new(
                     0,
                     acp::Error::ProviderUnavailable("the answer was lost".into()),
-                ));
+                )
+                .into());
             }
             return Ok(());
         }

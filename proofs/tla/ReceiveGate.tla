@@ -17,13 +17,17 @@
 \*   - a document refused after its CAR is fetched has that CAR's blocks
 \*     imported;
 \*   - a document that should be refused is merged;
-\*   - a document that should be kept is refused.
+\*   - a document that should be kept is refused;
+\*   - the node counts a refusal in its sync status before that refusal is
+\*     settled, so a client that waits on the count would check too early.
 \*
 \* Rust: crates/database/p2p/src/sync/coordinator/receive_gate.rs
 \* SyncCoordinator::gate_arrival (the first check, called from the gossip
 \* and pushlog handlers before the manager stores the head) and
 \* SyncCoordinator::gate_fetched (the second check, called from
-\* event_handler/car.rs before a fetched CAR is imported);
+\* event_handler/car.rs before a fetched CAR is imported); both end a refusal
+\* with SyncDiagnostics::record_receive_gate_refusal, the
+\* `receive_gate_refusals` count in the sync status (the Count step);
 \* crates/database/db/src/receive_gate.rs DbReceiveGate::allows (both checks); the
 \* merge's own filter check in
 \* crates/database/db/src/merge/merge_handler/composite_fields.rs (the backstop).
@@ -35,6 +39,8 @@ EXTENDS Naturals
 \*   "noafter"    import a fetched CAR unchecked         -> INV_FetchRefusalImportsNothing
 \*   "nobackstop" merge without the merge-time check     -> INV_RefusedNeverMerged
 \*   "eager"      refuse when the value is not at hand    -> INV_KeptIsKept
+\*   "countchecks" count every checked document, kept or not -> INV_CountedIsSettled
+\*   "countundischarged" count a fetch refusal whose root was not discharged -> INV_CountedIsSettled
 CONSTANT Bug
 
 \* Two documents are enough: each can be refused or kept, with its deciding
@@ -52,10 +58,14 @@ Docs == {"a", "b"}
 \*   blocks, are stored.
 \* refusedAt: per document, which check refused it: "none", "arrival",
 \*   "fetch" or "merge".
-VARIABLES truth, atHand, served, phase, head, rest, refusedAt
+\* counted: per document, whether the sync status has counted its refusal.
+\* discharged: per document, whether a fetch refusal discharged its root
+\*   (marking it merged can fail on a store error; the root then stays
+\*   pending).
+VARIABLES truth, atHand, served, phase, head, rest, refusedAt, counted, discharged
 
 \* Every variable, for UNCHANGED.
-vars == <<truth, atHand, served, phase, head, rest, refusedAt>>
+vars == <<truth, atHand, served, phase, head, rest, refusedAt, counted, discharged>>
 
 \* The world picks each document's truth, what is at hand and who serves.
 Init ==
@@ -66,6 +76,8 @@ Init ==
   /\ head = [d \in Docs |-> FALSE]
   /\ rest = [d \in Docs |-> FALSE]
   /\ refusedAt = [d \in Docs |-> "none"]
+  /\ counted = [d \in Docs |-> FALSE]
+  /\ discharged = [d \in Docs |-> FALSE]
 
 \* What a check says when it can see the deciding value: the truth. When it
 \* cannot, it lets the document go on (the "eager" bug refuses it instead).
@@ -85,28 +97,30 @@ Arrive(d) ==
      ELSE /\ phase' = [phase EXCEPT ![d] = "pending"]
           /\ head' = [head EXCEPT ![d] = TRUE]
           /\ UNCHANGED refusedAt
-  /\ UNCHANGED <<truth, atHand, served, rest>>
+  /\ UNCHANGED <<truth, atHand, served, rest, counted, discharged>>
 
 \* Its CAR is fetched. The CAR holds the deciding value, so the second check
 \* sees it; refused, nothing of the CAR is imported (the "noafter" bug skips
-\* the check and imports it). Kept, its blocks are imported.
+\* the check and imports it), and the node tries to discharge the root, which
+\* the world lets succeed or fail. Kept, its blocks are imported.
 FetchCar(d) ==
   /\ phase[d] = "pending" /\ served[d]
   /\ IF Bug # "noafter" /\ Says(d, TRUE) = "refuse"
      THEN /\ phase' = [phase EXCEPT ![d] = "refused"]
           /\ refusedAt' = [refusedAt EXCEPT ![d] = "fetch"]
+          /\ \E ok \in BOOLEAN : discharged' = [discharged EXCEPT ![d] = ok]
           /\ UNCHANGED rest
      ELSE /\ phase' = [phase EXCEPT ![d] = "ready"]
           /\ rest' = [rest EXCEPT ![d] = TRUE]
-          /\ UNCHANGED refusedAt
-  /\ UNCHANGED <<truth, atHand, served, head>>
+          /\ UNCHANGED <<refusedAt, discharged>>
+  /\ UNCHANGED <<truth, atHand, served, head, counted>>
 
 \* Nobody serves its CAR: the slow DAG walk brings its blocks, unchecked.
 Walk(d) ==
   /\ phase[d] = "pending" /\ ~served[d]
   /\ phase' = [phase EXCEPT ![d] = "ready"]
   /\ rest' = [rest EXCEPT ![d] = TRUE]
-  /\ UNCHANGED <<truth, atHand, served, head, refusedAt>>
+  /\ UNCHANGED <<truth, atHand, served, head, refusedAt, counted, discharged>>
 
 \* The merge checks the document as merged, seeing every value (the
 \* "nobackstop" bug merges it unchecked).
@@ -117,10 +131,26 @@ Merge(d) ==
           /\ refusedAt' = [refusedAt EXCEPT ![d] = "merge"]
      ELSE /\ phase' = [phase EXCEPT ![d] = "merged"]
           /\ UNCHANGED refusedAt
-  /\ UNCHANGED <<truth, atHand, served, head, rest>>
+  /\ UNCHANGED <<truth, atHand, served, head, rest, counted, discharged>>
+
+\* The node adds one to `receive_gate_refusals` for document d, as the last
+\* thing a check does once it refused d: an arrival refusal stored no block;
+\* a fetch refusal imported none of its CAR (the head kept on arrival stays)
+\* and counts only once its root is discharged. The merge's own refusal is
+\* not counted. (The "countchecks" bug counts every document a check has
+\* looked at, kept ones included; the "countundischarged" bug counts a fetch
+\* refusal whose root is still pending.)
+Count(d) ==
+  /\ ~counted[d]
+  /\ IF Bug = "countchecks"
+     THEN phase[d] # "pushed"
+     ELSE \/ refusedAt[d] = "arrival"
+          \/ refusedAt[d] = "fetch" /\ (discharged[d] \/ Bug = "countundischarged")
+  /\ counted' = [counted EXCEPT ![d] = TRUE]
+  /\ UNCHANGED <<truth, atHand, served, phase, head, rest, refusedAt, discharged>>
 
 \* Every step the node can take.
-Next == \E d \in Docs : Arrive(d) \/ FetchCar(d) \/ Walk(d) \/ Merge(d)
+Next == \E d \in Docs : Arrive(d) \/ FetchCar(d) \/ Walk(d) \/ Merge(d) \/ Count(d)
 
 \* A document refused on arrival left no block behind.
 INV_ArrivalRefusalStoresNothing ==
@@ -136,6 +166,17 @@ INV_RefusedNeverMerged == \A d \in Docs : truth[d] = "refuse" => phase[d] # "mer
 
 \* A document that should be kept is never refused.
 INV_KeptIsKept == \A d \in Docs : truth[d] = "keep" => phase[d] # "refused"
+
+\* A counted refusal is settled: the document was refused by one of the two
+\* checks, none of its CAR's blocks are stored, an arrival refusal left no
+\* head either, and a fetch refusal's root is discharged.
+INV_CountedIsSettled ==
+  \A d \in Docs : counted[d] =>
+    /\ phase[d] = "refused"
+    /\ refusedAt[d] \in {"arrival", "fetch"}
+    /\ ~rest[d]
+    /\ (refusedAt[d] = "arrival" => ~head[d])
+    /\ (refusedAt[d] = "fetch" => discharged[d])
 
 \* Explore every interleaving.
 Spec == Init /\ [][Next]_vars

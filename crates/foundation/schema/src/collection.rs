@@ -174,6 +174,15 @@ pub struct CollectionVersion {
     )]
     pub downsample_source: Option<QuerySource>,
 
+    /// How many commit heights of each document's history `@retention`
+    /// keeps when the collection's history is pruned.
+    #[serde(
+        rename = "RetentionMaxDepth",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub retention_max_depth: Option<u64>,
+
     /// Whether the collection history is tracked as a single verifiable entity
     #[serde(rename = "IsBranchable", default)]
     pub is_branchable: bool,
@@ -260,6 +269,7 @@ impl CollectionVersion {
             downsample_time_field: None,
             downsample_retention: None,
             downsample_source: None,
+            retention_max_depth: None,
             is_branchable: false,
             is_embedded_only: false,
             is_placeholder: false,
@@ -278,6 +288,35 @@ impl CollectionVersion {
     /// Whether reads need an access check, from a policy or a `@chunk` parent's policy.
     pub fn reads_are_gated(&self) -> bool {
         self.policy.is_some() || self.chunk_of.is_some()
+    }
+
+    /// Every index field reference this version does not hold a field for.
+    ///
+    /// An index names its fields by name, so a version a rename left pointing
+    /// at a name it no longer has is refused here. A vector embedding's fields
+    /// are checked by `validate_collection_changes`.
+    pub fn missing_index_fields(&self) -> Vec<String> {
+        let has = |name: &str| self.fields.iter().any(|field| field.name == name);
+        let mut missing = Vec::new();
+        for index in &self.indexes {
+            for field in &index.fields {
+                if !has(&field.name) {
+                    missing.push(format!(
+                        "index '{}' references field '{}' which does not exist in schema",
+                        index.name, field.name
+                    ));
+                }
+            }
+        }
+        for index in &self.fulltext_indexes {
+            if !has(&index.field_name) {
+                missing.push(format!(
+                    "full-text index on field '{}' references a field which does not exist in schema",
+                    index.field_name
+                ));
+            }
+        }
+        missing
     }
 
     /// The `@chunk` settings of `field`, if it has any.
@@ -425,7 +464,23 @@ impl CollectionVersion {
         self.validate_relation_id_field_kinds()?;
         self.validate_policy()?;
         self.validate_downsample()?;
+        self.validate_retention()?;
         Ok(())
+    }
+
+    fn validate_retention(&self) -> Result<()> {
+        match self.retention_max_depth {
+            None => Ok(()),
+            Some(0) => Err(SchemaError::InvalidRetention(format!(
+                "maxDepth must be a positive integer. Collection: {}",
+                self.name
+            ))),
+            Some(_) if self.is_branchable => Err(SchemaError::InvalidRetention(format!(
+                "a branchable collection keeps its whole history. Collection: {}",
+                self.name
+            ))),
+            Some(_) => Ok(()),
+        }
     }
 
     fn validate_materialization(&self) -> Result<()> {

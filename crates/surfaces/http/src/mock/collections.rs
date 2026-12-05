@@ -42,44 +42,37 @@ impl CollectionLookup for MockCollectionManagementOperations {
     async fn find_collection_by_id(
         &self,
         _collection_id: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
+    ) -> crate::Result<Option<schema::CollectionVersion>> {
         Ok(Some(mock_collection_version("MockCollection")))
     }
 
     async fn get_collection_by_version_id(
         &self,
         _version_id: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
+    ) -> crate::Result<Option<schema::CollectionVersion>> {
         Ok(Some(mock_collection_version("MockCollection")))
     }
 }
 
 #[async_trait]
 impl CollectionManagementOperations for MockCollectionManagementOperations {
-    async fn list_actions(&self) -> Result<Vec<defra_core::ActionExecution>, String> {
+    async fn list_actions(&self) -> crate::Result<Vec<defra_core::ActionExecution>> {
         Ok(Vec::new())
     }
 
-    async fn purge(&self) -> Result<(), String> {
+    async fn purge(&self) -> crate::Result<()> {
         Ok(())
     }
 
-    async fn get_collection_by_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String> {
-        Ok(Some(mock_collection_version(name)))
-    }
-
-    async fn has_collection(&self, _name: &str) -> Result<bool, String> {
+    async fn has_collection(&self, _name: &str) -> crate::Result<bool> {
         Ok(true)
     }
 
-    async fn delete_collection_versions(&self, _version_ids: Vec<String>) -> Result<(), String> {
+    async fn delete_collection_versions(&self, _version_ids: Vec<String>) -> crate::Result<()> {
         Ok(())
     }
 
-    async fn delete_collection(&self, name: &str) -> Result<(), String> {
+    async fn delete_collection(&self, name: &str) -> crate::Result<()> {
         update_vec(&self.dropped_collections, |dropped| {
             dropped.push(name.to_string())
         });
@@ -90,7 +83,11 @@ impl CollectionManagementOperations for MockCollectionManagementOperations {
         &self,
         _names: Vec<String>,
         _active_only: bool,
-    ) -> Result<(), String> {
+    ) -> crate::Result<()> {
         Ok(())
+    }
+
+    async fn prune_history(&self, _name: &str) -> crate::Result<usize> {
+        Ok(0)
     }
 }

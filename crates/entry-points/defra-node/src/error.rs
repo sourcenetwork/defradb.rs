@@ -7,6 +7,13 @@
 /// Failure of a node operation.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("retry_replicators trigger not installed")]
+    RetryTriggerMissing,
+    #[error("{0}")]
+    ReplicatorPushOptions(#[source] db::Error),
+
+    #[error(transparent)]
+    Core(defra_core::Error),
     /// The fragment nesting limit does not fit a query thread's stack.
     #[error(transparent)]
     FragmentNesting(#[from] query::FragmentNestingError),
@@ -22,7 +29,7 @@ pub enum Error {
     /// An HTTP request to an embedding service failed.
     #[cfg(not(target_arch = "wasm32"))]
     #[error(transparent)]
-    Http(#[from] net::http::Error),
+    Http(#[from] net::Error),
     /// A file or directory operation failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -33,6 +40,10 @@ pub enum Error {
     #[cfg(feature = "p2p")]
     #[error(transparent)]
     P2p(#[from] p2p::Error),
+    /// The Pinc endpoint or protocol stream failed.
+    #[cfg(feature = "p2p")]
+    #[error(transparent)]
+    Pinc(#[from] defra_pinc::Error),
     /// The HTTP server failed.
     #[cfg(feature = "http")]
     #[error(transparent)]
@@ -42,7 +53,7 @@ pub enum Error {
     Transaction(#[from] query::TransactionError),
     /// A transaction-scoped query operation failed.
     #[error(transparent)]
-    Query(#[from] query::QueryError),
+    Query(query::QueryError),
     /// The transaction does not exist, is finished, or belongs to another
     /// caller. Go's text for all three. A commit carries what is known of
     /// the transaction (`defra.txn.commit_outcome.no_open_txn`).
@@ -56,7 +67,7 @@ pub enum Error {
     HttpEmbedderTransactionOwnership,
     /// A custom CRDT type could not be registered.
     #[error(transparent)]
-    CustomCrdt(#[from] crdt::RegistryError),
+    CustomCrdt(#[from] crdt::Error),
 
     /// An access-control check or policy operation failed.
     #[error(transparent)]
@@ -69,7 +80,7 @@ pub enum Error {
     DacPolicy(#[from] db::DacPolicyError),
     /// A signed block could not be read or verified.
     #[error("{0}")]
-    BlockAccess(String),
+    BlockAccess(#[source] db::Error),
 
     /// A lens or the lens listing is not the JSON Go writes; serde's message.
     #[error("{0}")]
@@ -77,7 +88,7 @@ pub enum Error {
     /// A peer operation was refused.
     #[cfg(feature = "managed-p2p")]
     #[error(transparent)]
-    Peer(#[from] defra_p2p_adapter::peer::Error),
+    Peer(#[from] defra_p2p_adapter::Error),
     /// A document write was refused.
     #[error(transparent)]
     Documents(#[from] query::documents::Error),
@@ -91,11 +102,11 @@ pub enum Error {
     #[error(transparent)]
     View(#[from] db::ViewError),
     /// An encrypted index operation was refused.
-    #[error(transparent)]
-    EncryptedIndex(#[from] db::EncryptedIndexError),
+    #[error("{0}")]
+    EncryptedIndex(#[source] db::Error),
     /// A backup export, a backup import or a store dump failed.
-    #[error(transparent)]
-    Backup(#[from] db::backup::BackupError),
+    #[error("{0}")]
+    Backup(#[source] db::Error),
 
     /// An identity string is not a DID.
     #[error("invalid identity DID: {0}")]
@@ -109,53 +120,14 @@ pub enum Error {
         /// The collection that was looked up.
         collection: String,
         /// Why the lookup failed.
-        source: db::Error,
+        source: Box<db::Error>,
     },
     /// The named collection does not exist.
     #[error("collection '{0}' does not exist")]
     CollectionMissing(String),
-    /// The collection has no policy to manage relationships on.
-    #[error("operation requires ACP, but collection has no policy")]
-    CollectionWithoutPolicy,
-    /// A relationship change named no collection.
-    #[error("collection name can't be empty")]
-    CollectionNameEmpty,
-    /// A relationship change is missing its identity, document, relation or
-    /// target (Go: `ErrMissingReqArgToAddRelationship` and its delete twin).
-    #[error("missing a required argument needed to {0} doc actor relationship.")]
-    RelationshipArgumentMissing(&'static str),
-    /// The policy side of a relationship change failed.
-    #[error("failed to {verb} document actor relationship with acp: {source}")]
-    RelationshipAcp {
-        /// `add` or `delete`.
-        verb: &'static str,
-        /// What failed.
-        #[source]
-        source: Box<Error>,
-    },
-    /// A relationship target did not parse.
-    #[error("invalid target: {0}")]
-    InvalidTarget(#[source] acp::Error),
-    /// The named policy does not exist.
-    #[error("policy '{0}' not found")]
-    PolicyNotFound(String),
-    /// The policy has no such resource.
-    #[error("resource '{0}' not found in policy")]
-    ResourceNotFound(String),
-    /// The policy resource has no such relation.
-    #[error("relation '{relation}' not found in policy resource '{resource}'")]
-    RelationNotFound {
-        /// The missing relation.
-        relation: String,
-        /// The resource that was searched.
-        resource: String,
-    },
-    /// Owner relations are managed by the system only.
-    #[error("OPERATION_FORBIDDEN: cannot add owner relation")]
-    OwnerRelationAdd,
-    /// Owner relations are managed by the system only.
-    #[error("OPERATION_FORBIDDEN: cannot delete owner relation")]
-    OwnerRelationDelete,
+    /// A document relationship operation was refused.
+    #[error(transparent)]
+    DocAcp(db::DocAcpError),
     /// The on-chain provider could not be created.
     #[cfg(feature = "vera")]
     #[error("failed to create Vera provider: {0}")]
@@ -164,14 +136,14 @@ pub enum Error {
     /// The Vera node this node runs did not start or did not stop.
     #[cfg(feature = "embedded-vera")]
     #[error(transparent)]
-    EmbeddedVera(#[from] vera_embedded::HostError),
+    EmbeddedVera(#[from] vera_embedded::Error),
 
     /// A call did not run on the worker pool.
     #[error("{}", .0.caller_message())]
     WorkerPoolCall(#[source] workers::Error),
     /// The worker pool did not start.
     #[error("the worker pool did not start: {0}")]
-    WorkerPoolStart(#[source] workers::Error),
+    WorkerPoolStart(#[source] storage::Error),
     /// A peer operation needs P2P and the node has none.
     #[error("P2P is not enabled for this node")]
     P2pDisabled,
@@ -190,7 +162,7 @@ pub enum Error {
     /// The pinc peer did not start.
     #[cfg(feature = "p2p")]
     #[error("pinc peer failed to start: {0}")]
-    PincStart(#[source] p2p::Error),
+    PincStart(#[source] defra_p2p_adapter::Error),
     /// The HTTP server was configured on a node with no network runtime.
     #[error("the HTTP server needs the network runtime")]
     HttpNeedsNetwork,
@@ -248,7 +220,7 @@ pub enum Error {
     NodeAcpNeedsLocalKey,
     /// Enabling node ACP failed.
     #[error("failed to enable node ACP: {0}")]
-    NodeAcpEnable(#[source] db::nac::Error),
+    NodeAcpEnable(#[source] db::Error),
     /// The at-rest encryption keys were rejected.
     #[error("invalid at-rest encryption keys: {0}")]
     InvalidAtRestKeys(#[source] storage::Error),
@@ -344,10 +316,10 @@ pub enum Error {
     StreamProtocolsNeedP2P,
     /// NAC could not be initialised.
     #[error("failed to initialize NAC: {0}")]
-    NacInit(#[source] db::nac::Error),
+    NacInit(#[source] db::Error),
     /// The replicator retry ladder is not valid.
     #[error("invalid replicator retry intervals: {0}")]
-    InvalidRetrySchedule(String),
+    InvalidRetrySchedule(#[source] storage::Error),
     /// A node signing key did not load.
     #[error("failed to load {curve} key: {source}")]
     KeyLoad {
@@ -462,6 +434,15 @@ pub enum Error {
 #[error("expected a 32-byte Ed25519 seed, got {0} bytes")]
 pub struct SeedLength(pub usize);
 
+impl From<defra_core::Error> for Error {
+    fn from(error: defra_core::Error) -> Self {
+        match error {
+            defra_core::Error::IdentityConflict(error) => Self::IdentityConflict(error),
+            error => Self::Core(error),
+        }
+    }
+}
+
 impl Error {
     pub(crate) fn worker_pool_call(source: workers::Error) -> Self {
         source.report("node call");
@@ -523,6 +504,34 @@ impl Error {
 
 /// Result alias for node operations.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl From<db::DocAcpError> for Error {
+    /// A refusal the node has its own variant for keeps it, so a caller
+    /// matching on the ACP's or the transaction's error still finds it.
+    fn from(error: db::DocAcpError) -> Self {
+        match error {
+            db::DocAcpError::Db(error) => Self::Db(error),
+            db::DocAcpError::DacPolicy(error) => Self::DacPolicy(error),
+            db::DocAcpError::Acp(error) => Self::Acp(error),
+            db::DocAcpError::Query(error) => error.into(),
+            db::DocAcpError::Transaction(error) => Self::Transaction(error),
+            db::DocAcpError::InvalidIdentityDid(error) => Self::InvalidIdentityDid(error),
+            db::DocAcpError::CollectionMissing(name) => Self::CollectionMissing(name),
+            error => Self::DocAcp(error),
+        }
+    }
+}
+
+impl From<query::QueryError> for Error {
+    fn from(source: query::QueryError) -> Self {
+        match source {
+            query::QueryError::Transaction(source) => Self::Transaction(source),
+            query::QueryError::Documents(source) => Self::Documents(source),
+            query::QueryError::FragmentNesting(source) => Self::FragmentNesting(source),
+            source => Self::Query(source),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

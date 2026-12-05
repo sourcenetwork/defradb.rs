@@ -27,7 +27,7 @@ impl DelegationSigner for Respelled {
     fn sign<'a>(
         &'a self,
         signing_input: &'a [u8],
-    ) -> defra_core::thread_bounds::MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
+    ) -> defra_core::thread_bounds::MaybeBoxFuture<'a, crate::Result<Vec<u8>>> {
         self.inner.sign(signing_input)
     }
 }
@@ -59,7 +59,7 @@ fn worker() -> String {
     )
 }
 
-async fn issue(signer: &dyn DelegationSigner, issuer: &str) -> Result<String, BearerError> {
+async fn issue(signer: &dyn DelegationSigner, issuer: &str) -> crate::Result<String> {
     create_scoped_bearer_token_at(
         signer,
         issuer,
@@ -117,7 +117,7 @@ async fn an_ed25519_or_p256_signer_named_in_base64url_issues_under_its_canonical
         assert!(vera_crypto::jwt::canonical_actor(signer.did()).is_err());
         assert!(matches!(
             issue(&signer, signer.did()).await,
-            Err(BearerError::Issuer)
+            Err(crate::Error::Bearer(BearerError::Issuer))
         ));
     }
 }
@@ -129,7 +129,7 @@ async fn no_spelling_of_another_key_is_a_signers_issuer() {
     for issuer in secp256k1_spellings() {
         assert!(matches!(
             issue(&signer, &issuer).await,
-            Err(BearerError::Issuer)
+            Err(crate::Error::Bearer(BearerError::Issuer))
         ));
     }
 }

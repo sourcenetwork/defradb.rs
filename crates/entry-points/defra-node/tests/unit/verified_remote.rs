@@ -55,6 +55,10 @@ pub(super) struct Attempt {
     pub(super) response: query::QueryResponse,
 }
 
+pub(super) trait CredentialFactory: FnOnce(&str) -> SignerCredential {}
+
+impl<F> CredentialFactory for F where F: FnOnce(&str) -> SignerCredential {}
+
 impl Verified {
     pub(super) async fn new() -> Self {
         let remote = Remote::new();
@@ -74,11 +78,7 @@ impl Verified {
 
     /// The user's verified create of a record called `name`, with the
     /// credential `credential` makes for the document it creates.
-    pub(super) async fn create(
-        &self,
-        name: &str,
-        credential: impl FnOnce(&str) -> SignerCredential,
-    ) -> Attempt {
+    pub(super) async fn create(&self, name: &str, credential: impl CredentialFactory) -> Attempt {
         let schema = self.node.get_collection("Record").unwrap().unwrap();
         let crdts = storage::Crdts::default();
         let input = json!({ "name": name });
@@ -351,10 +351,8 @@ fn a_grant_in_a_verified_transaction_takes_its_own_request_bound_delegation() {
 
         let unavailable = |staged: crate::Result<RelationshipChange>| {
             matches!(
-                staged,
-                Err(crate::Error::Acp(
-                    acp::Error::OwedAuthorityUnavailable { .. }
-                ))
+                super::staged_relationship_tests::acp_refusal(&staged),
+                Some(acp::Error::OwedAuthorityUnavailable { .. })
             )
         };
         // The registration's delegation does not cover the grant.

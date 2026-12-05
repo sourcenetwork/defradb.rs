@@ -1,16 +1,15 @@
 //! The walk, linking a node in, and the pruning they share.
 
-use std::borrow::Cow;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
-use super::cache::Codes;
 use super::codec::{self, GraphState, Record, Trained};
 use super::pending_cache::{Copy, Segment, Tag, MAX_PENDING_CACHE_BYTES};
+use super::record::ClusterSizes;
 use super::DiskAnn;
-use crate::index::error::{Error, Result};
+use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor, VectorIndexEngine};
 use crate::index::vector::engine::select::RobustPrune;
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
@@ -32,103 +31,10 @@ fn by_distance(a: &Visit, b: &Visit) -> std::cmp::Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-impl<S: VectorNodeStore> DiskAnn<S> {
-    /// A node's record, with its neighbours' codes filled in from the cache
-    /// or their own keys when codes are resident. A neighbour whose code is
-    /// gone was consolidated away and is left out.
-    pub(super) async fn record(&self, m: usize, id: NodeId) -> Result<Option<Record>> {
-        let key = codec::record_key(id);
-        let Some(bytes) = self.store().get_aux(codec::GRAPH, &key).await? else {
-            return Ok(None);
-        };
-        if !self.params.resident_codes {
-            return codec::decode_record(&bytes, m).map(Some);
-        }
-        let Some(code) = self.code(id).await? else {
-            return Ok(None);
-        };
-        let mut neighbors = Vec::new();
-        for neighbor in codec::decode_ids(&bytes)? {
-            if let Some(code) = self.code(neighbor).await? {
-                neighbors.push((neighbor, code));
-            }
-        }
-        Ok(Some(Record { code, neighbors }))
-    }
-
-    /// Calls `visit` with each of a node's edges and its code, borrowed from
-    /// the record where the record carries codes. False when the node has no
-    /// record.
-    async fn each_edge<F>(&self, m: usize, id: NodeId, mut visit: F) -> Result<bool>
-    where
-        F: FnMut(NodeId, Cow<'_, [u8]>),
-    {
-        if self.params.resident_codes {
-            let Some(record) = self.record(m, id).await? else {
-                return Ok(false);
-            };
-            for (id, code) in record.neighbors {
-                visit(id, Cow::Owned(code));
-            }
-            return Ok(true);
-        }
-        let key = codec::record_key(id);
-        let Some(bytes) = self.store().get_aux(codec::GRAPH, &key).await? else {
-            return Ok(false);
-        };
-        let edges = codec::record_edges(&bytes, m)?;
-        for (id, code) in edges {
-            visit(id, Cow::Borrowed(code));
-        }
-        Ok(true)
-    }
-
-    /// Writes the record's edges. A resident-codes record holds only ids; the
-    /// node's own code is written once, by [`link`](Self::link).
-    pub(super) async fn put_record(&mut self, id: NodeId, record: &Record) -> Result<()> {
-        let bytes = if self.params.resident_codes {
-            codec::encode_ids(&record.neighbors)
-        } else {
-            codec::encode_record(record)
-        };
-        self.store_mut()
-            .put_aux(codec::GRAPH, &codec::record_key(id), &bytes)
-            .await
-    }
-
-    pub(super) async fn code(&self, id: NodeId) -> Result<Option<Vec<u8>>> {
-        if let Some(code) = self.codes.as_ref().and_then(|codes| codes.get(id)) {
-            return Ok(Some(code));
-        }
-        let code = self
-            .store()
-            .get_aux(codec::CODE, &codec::record_key(id))
-            .await?
-            .map(|code| code.to_vec());
-        if let (Some(codes), Some(code)) = (&self.codes, &code) {
-            codes.insert(id, code.clone());
-        }
-        Ok(code)
-    }
-
-    /// Reloads the cache when a merge has run since it was loaded.
-    async fn refresh_codes(&self, generation: u64) -> Result<()> {
-        let Some(cache) = &self.codes else {
-            return Ok(());
-        };
-        if !self.params.resident_codes || cache.is_current(generation) {
-            return Ok(());
-        }
-        let mut codes = Codes::default();
-        self.store()
-            .iterate_aux(codec::CODE, b"", |key, code| {
-                codes.insert(codec::id_from_key(key)?, code)
-            })
-            .await?;
-        cache.replace(generation, codes);
-        Ok(())
-    }
-
+impl<S> DiskAnn<S>
+where
+    S: VectorNodeStore,
+{
     /// GreedySearch (paper Algorithm 1) over codes: every node expanded, with
     /// its own code, nearest first. One record read per expansion.
     ///
@@ -144,7 +50,7 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         l: usize,
     ) -> Result<Vec<Visit>> {
         let m = pq.code_len();
-        let Some(start) = self.record(m, entry).await? else {
+        let Some((start, _)) = self.record(m, entry).await? else {
             return Ok(Vec::new());
         };
         let mut frontier = vec![Visit {
@@ -206,27 +112,37 @@ impl<S: VectorNodeStore> DiskAnn<S> {
     /// out-edges RobustPrune keeps from what the walk expanded. Returns those
     /// out-edges, each of which owes `id` a back-edge.
     ///
+    /// A node already in the graph keeps the cluster its record is keyed by,
+    /// so it never has two records (`proofs/tla/DiskAnnClusterKeys.tla`
+    /// `INV_OneRecord`); a new one joins a cluster near it.
+    ///
     /// The first node of an empty graph becomes its entry, with no edges.
     pub(super) async fn link(
         &mut self,
         pq: &ProductQuantizer,
         graph: &mut GraphState,
+        sizes: &mut ClusterSizes,
         id: NodeId,
         vector: &[f32],
         code: &[u8],
     ) -> Result<Vec<(NodeId, Vec<u8>)>> {
-        if self.record(pq.code_len(), id).await?.is_none() {
+        let m = pq.code_len();
+        let linked = self.locate(m, id).await?.map(|located| located.cluster);
+        if linked.is_none() {
             graph.live += 1;
         }
-        if self.params.resident_codes {
-            self.store_mut()
-                .put_aux(codec::CODE, &codec::record_key(id), code)
-                .await?;
+        if let (true, Some(cluster)) = (self.params.resident_codes, linked) {
+            self.put_code(id, code, cluster).await?;
         }
         let Some(entry) = graph.entry else {
             graph.entry = Some(id);
+            let cluster = match linked {
+                Some(cluster) => cluster,
+                None => self.found_cluster(sizes, id, code).await?,
+            };
             self.put_record(
                 id,
+                cluster,
                 &Record {
                     code: code.to_vec(),
                     neighbors: Vec::new(),
@@ -239,6 +155,16 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         let visited = self
             .walk(pq, entry, &table, self.params.l_build as usize)
             .await?;
+        let cluster = match linked {
+            Some(cluster) => cluster,
+            None if self.params.resident_codes => {
+                let tag = self.choose_cluster(m, id, &visited, sizes).await?;
+                sizes.add(tag);
+                self.put_code(id, code, Some(tag)).await?;
+                Some(tag)
+            }
+            None => None,
+        };
         let neighbors = self.prune(
             pq,
             vector,
@@ -250,6 +176,7 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         );
         self.put_record(
             id,
+            cluster,
             &Record {
                 code: code.to_vec(),
                 neighbors: neighbors.clone(),
@@ -265,13 +192,14 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         &mut self,
         trained: &Trained,
         graph: &mut GraphState,
+        sizes: &mut ClusterSizes,
         id: NodeId,
         vector: &[f32],
     ) -> Result<()> {
         let pq = self.quantizer(trained).await?;
         let mut code = vec![0u8; pq.code_len()];
         pq.encode(vector, &mut code);
-        for (neighbor, _) in self.link(&pq, graph, id, vector, &code).await? {
+        for (neighbor, _) in self.link(&pq, graph, sizes, id, vector, &code).await? {
             self.add_back_edges(&pq, neighbor, vec![(id, code.clone())])
                 .await?;
         }
@@ -368,8 +296,8 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         every: &mut E,
     ) -> Result<()>
     where
-        L: FnMut(NodeId, &[u8]),
-        E: FnMut(NodeId, &[u8]) + MaybeSend,
+        L: SnapshotPendingCallback,
+        E: SnapshotPendingCallback + MaybeSend,
     {
         let Some(codes) = &self.codes else {
             return self.scan_pending(m, None, every).await;
@@ -390,7 +318,7 @@ impl<S: VectorNodeStore> DiskAnn<S> {
                     if let Some(added) = self.read_pending_log(m, tag.position, head).await? {
                         let next = Arc::new(copy.caught_up(head, added));
                         next.for_each_latest_through(head, m, latest);
-                        cache.publish(next);
+                        codes.publish_pending(next);
                         return Ok(());
                     }
                 }
@@ -408,7 +336,7 @@ impl<S: VectorNodeStore> DiskAnn<S> {
             generation,
             position: head,
         };
-        cache.publish(Arc::new(Copy::loaded(tag, segment)));
+        codes.publish_pending(Arc::new(Copy::loaded(tag, segment)));
         Ok(())
     }
 
@@ -422,7 +350,7 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         visit: &mut F,
     ) -> Result<()>
     where
-        F: FnMut(NodeId, &[u8]) + MaybeSend,
+        F: SnapshotPendingCallback + MaybeSend,
     {
         self.store()
             .iterate_pending_log(|position, entry| {
@@ -464,22 +392,27 @@ impl<S: VectorNodeStore> DiskAnn<S> {
     /// Falls back to the exact scan when fewer than `k` survive: a selective
     /// filter, or a corpus smaller than `k`. That scan is bounded by the
     /// corpus, which is what the unrouted query would have read anyway.
-    pub(super) async fn search_graph<E: Element, A: Admit>(
+    pub(super) async fn search_graph<E, A>(
         &self,
         trained: &Trained,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         if k == 0 {
             return Ok(Vec::new());
         }
         if query.len() != trained.dimensions as usize {
-            return Err(Error::VectorDimensionMismatch {
+            return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: trained.dimensions as usize,
                 got: query.len(),
-            });
+            }
+            .into());
         }
         let prepared = self.metric.prepare(query);
         let l = effort.unwrap_or(self.params.l_search as usize).max(k);
@@ -487,7 +420,7 @@ impl<S: VectorNodeStore> DiskAnn<S> {
         let table = pq.distance_table(&prepared);
 
         let graph = self.graph_state().await?;
-        self.refresh_codes(graph.generation).await?;
+        self.refresh_codes(pq.code_len(), graph.generation).await?;
         let mut candidates = match graph.entry {
             Some(entry) => self.walk(&pq, entry, &table, l).await?,
             None => Vec::new(),
@@ -541,4 +474,11 @@ fn decode_shared(pq: &ProductQuantizer, code: &[u8]) -> Arc<[f32]> {
     let slot = Arc::get_mut(&mut vector).expect("a vector just allocated has no other owner");
     pq.decode(code, slot);
     vector
+}
+
+trait SnapshotPendingCallback: FnMut(NodeId, &[u8]) {}
+
+impl<CallbackImplementation> SnapshotPendingCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(NodeId, &[u8]) + ?Sized
+{
 }

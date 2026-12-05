@@ -40,6 +40,9 @@ pub mod transport;
 mod transport_kind_tests;
 
 // Re-export main types for convenience
+mod completion;
+pub use completion::Completion;
+
 pub use error::{Error, Result};
 pub use explicit_replay::{
     generate_capability as generate_explicit_replay_capability,

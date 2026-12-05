@@ -282,7 +282,7 @@ fn strict_acp_registers_owner_only_for_a_did_creator() {
     let peer_id = BlockMetadata::normal(
         "doc1",
         protected_collection_id(),
-        "12D3KooWPeer",
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
         Some("peer"),
         false,
     );
@@ -385,6 +385,38 @@ fn strict_acp_retries_updates_until_registration_is_visible() {
 }
 
 #[test]
+fn branchable_merge_accepts_the_registered_document_before_collection_fallback() {
+    workers::block_on(async {
+        let acp = registered_acp().await;
+        grant(&acp, NODE, "reader").await;
+        let hook = hook_with_acp(true, acp);
+        let mut collection = protected_collection();
+        collection.is_branchable = true;
+        let metadata = BlockMetadata::normal(
+            "doc1",
+            &collection.collection_id,
+            OWNER,
+            Some("peer"),
+            false,
+        );
+
+        assert_eq!(
+            hook.on_protected_composite("doc1", &collection, &metadata)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            hook.on_encrypted_link("doc1", &collection, &metadata)
+                .await
+                .unwrap(),
+            None
+        );
+    })
+    .unwrap()
+}
+
+#[test]
 fn strict_acp_writer_permission_does_not_replace_receiver_read_permission() {
     workers::block_on(async {
         let hook = hook_with_acp(true, registered_acp().await);
@@ -407,6 +439,30 @@ fn strict_acp_writer_permission_does_not_replace_receiver_read_permission() {
                 "replicated protected document is not yet readable by local node"
             ))
         );
+    })
+    .unwrap()
+}
+
+#[test]
+fn an_already_registered_replica_is_not_registered_again() {
+    workers::block_on(async {
+        let hook = hook_with_acp(true, registered_acp().await);
+        let action = hook
+            .post_commit_action(
+                "doc1",
+                &protected_collection(),
+                &BlockMetadata::normal(
+                    "doc1",
+                    protected_collection_id(),
+                    OWNER,
+                    Some("peer"),
+                    false,
+                ),
+                Vec::new(),
+            )
+            .expect("a protected replica registration");
+
+        action.run().await.unwrap();
     })
     .unwrap()
 }

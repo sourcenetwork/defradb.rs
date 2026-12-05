@@ -37,7 +37,7 @@ impl MergeValidator for GrantValidator {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let SignatureStatus::Verified(signer) = &candidate.signature else {
             return Ok(MergeVerdict::reject("notes must be signed"));
         };
@@ -74,7 +74,14 @@ impl ReadValidator for HideDrafts {
         collection.name == "Note"
     }
 
-    async fn may_read(&self, request: &ReadRequest<'_>) -> Result<bool, String> {
+    async fn may_read(&self, request: &ReadRequest<'_>) -> query::Result<bool> {
+        self.may_read_message(request)
+            .await
+            .map_err(query::error::QueryError::execution)
+    }
+}
+impl HideDrafts {
+    async fn may_read_message(&self, request: &ReadRequest<'_>) -> Result<bool, String> {
         Ok(!request.doc_id.is_empty() && request.identity.is_some())
     }
 }
@@ -83,7 +90,14 @@ struct RefuseEmptyBodies;
 
 #[async_trait]
 impl WriteValidator for RefuseEmptyBodies {
-    async fn validate_write(&self, request: &WriteRequest<'_>) -> Result<(), String> {
+    async fn validate_write(&self, request: &WriteRequest<'_>) -> query::Result<()> {
+        self.validate_write_message(request)
+            .await
+            .map_err(query::error::QueryError::execution)
+    }
+}
+impl RefuseEmptyBodies {
+    async fn validate_write_message(&self, request: &WriteRequest<'_>) -> Result<(), String> {
         let empty = request
             .create_input
             .iter()

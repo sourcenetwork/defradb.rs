@@ -12,7 +12,6 @@ use defra_core::thread_bounds::MaybeSend;
 use futures_lite::FutureExt;
 
 use crate::contain::contain;
-use crate::error::EdgeError;
 use crate::gate::{Gate, Permit};
 use crate::platform::Instant;
 use crate::shared::Shared;
@@ -26,7 +25,7 @@ use crate::timer::Timer;
 /// Cloning is cheap. Every network component takes one at construction;
 /// nothing finds a runtime on its own. Work is admitted until the runtime
 /// (or the [`Scope`] this handle came from) stops accepting; after that a
-/// spawn's completion is [`EdgeError::Closed`].
+/// spawn's completion is [`EdgeError::Closed`](crate::EdgeError::Closed).
 ///
 /// ```no_run
 /// # async fn example() -> Result<(), edge::EdgeError> {
@@ -112,7 +111,7 @@ impl Edge {
     /// Runs `work`, which blocks, on a thread set aside for blocking work.
     pub fn spawn_blocking<F, T>(&self, work: F) -> Task<T>
     where
-        F: FnOnce() -> T + MaybeSend + 'static,
+        F: SpawnBlockingCallback<T> + MaybeSend + 'static,
         T: MaybeSend + 'static,
     {
         let Some(permit) = self.admit() else {
@@ -133,7 +132,7 @@ impl Edge {
     /// wasm32 the one thread there is.
     pub fn spawn_pinned<M, Fut>(&self, make: M) -> Task<Fut::Output>
     where
-        M: FnOnce() -> Fut + MaybeSend + 'static,
+        M: workers::TaskFactory<Future = Fut> + MaybeSend + 'static,
         Fut: Future + 'static,
         Fut::Output: MaybeSend + 'static,
     {
@@ -164,13 +163,13 @@ impl Edge {
         poll_fn(move |cx| timer.poll(cx).map(drop))
     }
 
-    /// `future`'s value, or [`EdgeError::Deadline`] once `limit` passes
+    /// `future`'s value, or [`EdgeError::Deadline`](crate::EdgeError::Deadline) once `limit` passes
     /// first. The future is dropped at the deadline.
     pub fn timeout<F>(
         &self,
         limit: Duration,
         future: F,
-    ) -> impl Future<Output = Result<F::Output, EdgeError>>
+    ) -> impl Future<Output = crate::Result<F::Output>>
     where
         F: Future,
     {
@@ -192,14 +191,14 @@ impl Edge {
     /// For a thread outside the runtime: a program's `main`, a C caller, a
     /// synchronous trait whose work is network I/O. Inside a nuclei task the
     /// wait nests: the thread's shard keeps running its other tasks. A panic
-    /// in `future` is returned as [`EdgeError::Panicked`].
+    /// in `future` is returned as [`EdgeError::Panicked`](crate::EdgeError::Panicked).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn block_on<F>(&self, future: F) -> Result<F::Output, EdgeError>
+    pub fn block_on<F>(&self, future: F) -> crate::Result<F::Output>
     where
         F: Future,
     {
         let Some(_permit) = self.admit() else {
-            return Err(EdgeError::Closed);
+            return Err(crate::EdgeError::Closed);
         };
         let rt = &self.shared.rt;
         contain(
@@ -338,4 +337,17 @@ pub(crate) async fn drain_gate(gate: &Gate, shared: &Arc<Shared>, within: Durati
     Drained {
         remaining: if finished { 0 } else { gate.in_flight() },
     }
+}
+
+pub trait SpawnBlockingCallback<T>: FnOnce() -> T
+where
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T> SpawnBlockingCallback<T> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    CallbackImplementation: FnOnce() -> T + ?Sized,
+{
 }

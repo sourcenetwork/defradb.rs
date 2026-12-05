@@ -45,7 +45,7 @@ impl Op for PatchCollection {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.check_arguments()?;
         let migration = self.lens.as_ref().map(Lens::to_wire);
         let (node, scope) = (
@@ -66,13 +66,12 @@ impl Op for PatchCollection {
 
 impl PatchCollection {
     /// Fails on the arguments no client supports yet.
-    fn check_arguments(&self) -> Result<(), Failure> {
+    fn check_arguments(&self) -> crate::Result<()> {
         self.common.client_identity(Self::name())?;
         let unsupported = [
             ("async", self.r#async),
             ("collection", self.collection.is_some()),
             ("document", self.doc_map.is_some()),
-            ("txn", self.txn.is_some()),
         ];
         match unsupported.iter().find(|(_, set)| *set) {
             Some((name, _)) => Err(Failure::unsupported(format!(
@@ -127,7 +126,7 @@ impl CliRun for PatchCollection {
             let mut args = vec!["collection", "patch", action.patch.as_str()];
             args.extend(migration.as_deref());
             state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     action.txn,
                     action.common.identity_seed,

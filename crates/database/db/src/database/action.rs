@@ -9,6 +9,19 @@ use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey, ActionStatu
 
 use crate::error::{Error, Result};
 
+/// The wait a collection action takes after committing its start record.
+pub type ActionStartWait<'gate> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'gate>>;
+
+/// An embedder hook at the committed start of a collection-wide action.
+pub trait ActionStartGate: Send + Sync {
+    fn enter<'gate>(
+        &'gate self,
+        collection_id: &'gate str,
+        action: Action,
+    ) -> ActionStartWait<'gate>;
+}
+
 pub fn encode_status(status: ActionStatus) -> Vec<u8> {
     let mut value = status.value();
     let mut encoded = Vec::with_capacity(3);
@@ -119,7 +132,7 @@ fn action_record_keys(collection_id: &str, action: Action, subject: &str) -> [Ve
 
 async fn delete_keys(systemstore: &datastore::NamespaceView, keys: &[Vec<u8>]) -> Result<()> {
     for key in keys {
-        systemstore.delete(key).await.map_err(Error::Storage)?;
+        systemstore.delete(key).await.map_err(Error::from)?;
     }
     Ok(())
 }
@@ -148,8 +161,7 @@ pub(crate) async fn stage_action_start(
     let [status, reason, progress] = action_record_keys(collection_id, action, subject);
     systemstore
         .set(&status, &encode_status(ActionStatus::IN_PROGRESS))
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
     delete_keys(systemstore, &[reason, progress]).await
 }
 
@@ -165,11 +177,11 @@ pub(crate) async fn stage_action_failure(
     systemstore
         .set(&status_key, &encode_status(ActionStatus::ERRORED))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     systemstore
         .set(&reason_key, reason.as_bytes())
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 impl Drop for ActionExecutionLease {
@@ -178,7 +190,10 @@ impl Drop for ActionExecutionLease {
     }
 }
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     pub async fn register_action(
         &self,
         collection_id: &str,
@@ -202,6 +217,9 @@ impl<S: Store> crate::database::DB<S> {
         drop(systemstore);
         txn.commit().await?;
         self.publish_started_action(&lease);
+        if let Some(gate) = &self.options().action_start_gate {
+            gate.enter(collection_id, action).await;
+        }
         Ok(lease)
     }
 
@@ -381,7 +399,7 @@ pub(crate) async fn action_executions(
     let mut iter = systemstore
         .iterator(IterOptions::new().with_prefix(ActionStatusKey::prefix()))
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let pairs = iter.collect_all().await.map_err(Error::Storage)?;
     iter.close().await.map_err(Error::Storage)?;
 
@@ -422,7 +440,7 @@ async fn action_reason(
     Ok(systemstore
         .get_parts(&reason_key, &[])
         .await
-        .map_err(Error::Storage)?
+        .map_err(Error::from)?
         .map(|value| String::from_utf8_lossy(&value).into_owned())
         .unwrap_or_default())
 }
@@ -481,7 +499,7 @@ async fn index_action_records(
             )),
         )
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let pairs = iter.collect_all().await.map_err(Error::Storage)?;
     iter.close().await.map_err(Error::Storage)?;
 

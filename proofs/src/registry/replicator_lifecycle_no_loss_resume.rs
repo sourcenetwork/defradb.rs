@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoLoss — reconnect recomputes the target gap, no block dropped",
         axis: Tla,
         anchor: "crates/database/p2p/src/replicator.rs; crates/database/db/src/merge/push_docs.rs push_existing_docs, retry_doc",
-        model_ref: "MC_Replicator_Resumable_Green.cfg",
+        model_ref: "MC_Replicator_{Resumable_Green,Naive_Red}.cfg",
         tiers: &[Pending(3411)],
         bound_by: "",
     },

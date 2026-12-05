@@ -9,7 +9,10 @@ use rapidhash::RapidHashSet;
 use std::collections::BTreeMap;
 use storage::corekv::Store;
 
-impl<S: Store + 'static> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store + 'static,
+{
     pub(super) fn build_raw_source_samples(
         &self,
         plan: &DownsamplePlan,

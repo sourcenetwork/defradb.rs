@@ -118,10 +118,10 @@ where
         request: &QueryRequest,
         mut parsed: Option<ParsedOperation>,
         submit: Submit,
-    ) -> std::result::Result<QueryResponse, TransactionError>
+    ) -> crate::Result<QueryResponse>
     where
-        Submit: Fn(TxnJob<Turned>) -> Fut,
-        Fut: std::future::Future<Output = std::result::Result<Turned, TransactionError>>,
+        Submit: DriveCallback<Fut>,
+        Fut: std::future::Future<Output = crate::Result<Turned>>,
     {
         let inputs = PreparedInputMemo::default();
         // Inputs are fetched as the identity acting in the request, the one
@@ -191,12 +191,32 @@ where
         delegation: Option<DelegatedAuthority>,
     ) -> Turned {
         let variables = convert_variables(&request.variables);
+        let parsed = if parsed.is_none() && request.parsed.is_none() && request.query.contains('$')
+        {
+            let provider = match turn.context() {
+                Ok(context) => context.collection_provider(),
+                Err(error) => return Turned::Done(QueryResponse::error(error.to_string())),
+            };
+            let mut validation_runner = self.scoped_runner(self.acp.clone());
+            if let Some(provider) = provider {
+                validation_runner.collection_provider = provider;
+            }
+            validation_runner
+                .checked_operation(&request, variables.as_ref())
+                .await
+        } else {
+            parsed.map_or_else(
+                || request.operation(variables.as_ref(), self.query_limits),
+                Ok,
+            )
+        };
         let parsed = match parsed {
-            Some(parsed) => parsed,
-            None => match request.operation(variables.as_ref(), self.query_limits) {
-                Ok(parsed) => parsed,
-                Err(error) => return Turned::Done(request_error(&error, true)),
-            },
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Turned::Done(QueryResponse::error(QueryResponseError::from_query_error(
+                    error,
+                )));
+            }
         };
         let statement = !turn.is_readonly()
             && matches!(&parsed, ParsedOperation::Mutation { explain: None, .. });
@@ -247,8 +267,15 @@ where
         let Some(version_id) = request.context.collection_version() else {
             return Ok(false);
         };
-        let version = self
-            .collection_provider
+        let provider = if turn.is_readonly() {
+            turn.context()
+                .map_err(|error| QueryResponse::error(error.to_string()))?
+                .collection_provider()
+                .unwrap_or_else(|| self.collection_provider.clone())
+        } else {
+            self.collection_provider.clone()
+        };
+        let version = provider
             .get_collection_by_version_id(version_id)
             .await
             .map_err(|error| QueryResponse::error(error.to_string()))?
@@ -270,7 +297,7 @@ where
         variables: Option<rapidhash::RapidHashMap<String, serde_json::Value>>,
         inputs: PreparedInputMemo,
         delegation: Option<DelegatedAuthority>,
-    ) -> std::result::Result<Turned, TransactionError> {
+    ) -> crate::Result<Turned> {
         let txn_ctx = turn.context()?;
         let require_authority = request.context.transactional_authority_required();
         // The transaction's own provider, so its uncommitted schemas are visible.
@@ -406,26 +433,17 @@ where
         // node access control grants `bypass-dac` reads past document ACP,
         // unless the request's caller denied it the bypass. A delegated read
         // answers for its actor, so the principal's bypass never reaches it.
-        let context = self.context();
-        let unresolved = !require_bound_nac
-            && request.identity.is_some()
-            && !context.dac_bypass()
-            && !context.dac_bypass_denied();
-        let bypass = match unresolved {
-            true => match txn_ctx.doc_fetcher().dac_bypass(&nac_identity).await {
-                Ok(bypass) => bypass,
+        let bypassed = match require_bound_nac {
+            true => None,
+            false => match self
+                .with_decided_dac_bypass(txn_ctx.doc_fetcher().as_ref(), request.identity.as_ref())
+                .await
+            {
+                Ok(bypassed) => bypassed,
                 Err(error) => return Ok(Turned::Done(QueryResponse::error(error.to_string()))),
             },
-            false => false,
         };
-        let bypassed;
-        let this = match bypass {
-            true => {
-                bypassed = self.for_request(self.context().into_owned().with_dac_bypass(true));
-                &bypassed
-            }
-            false => self,
-        };
+        let this = bypassed.as_ref().unwrap_or(self);
 
         let identity = self.resolve_identity(request.identity);
         let mut warnings: Vec<GqlWarning> = Vec::new();
@@ -464,13 +482,14 @@ where
                     }
                     let fetcher = txn_ctx.doc_fetcher();
                     if let Some(explain_type) = explain {
-                        this.with_collection_provider(txn_provider)
-                            .explain_query_with_identity_and_vars(
+                        scoped_runner
+                            .explain_query_with_fetcher(
                                 &request.query,
                                 identity,
                                 explain_type,
                                 variables.as_ref(),
                                 &mut warnings,
+                                fetcher.as_ref(),
                             )
                             .await
                     } else {
@@ -511,7 +530,7 @@ where
                                 )
                                 .await
                         } else {
-                            self.with_collection_provider(txn_provider)
+                            this.with_collection_provider(txn_provider)
                                 .explain_mutation_with_identity(
                                     &request.query,
                                     identity,
@@ -581,28 +600,26 @@ where
 }
 
 /// A registry's answer to a run, as the response its caller gets.
-pub(super) fn answered(
-    outcome: std::result::Result<QueryResponse, TransactionError>,
-) -> QueryResponse {
+pub(super) fn answered(outcome: crate::Result<QueryResponse>) -> QueryResponse {
     match outcome {
         Ok(response) => response,
-        Err(TransactionError::NotFound(missing)) => {
+        Err(QueryError::Transaction(TransactionError::NotFound(missing))) => {
             let error = QueryResponseError::new("transaction not found");
             QueryResponse::error(with_commit_outcome(error, missing.outcome))
         }
-        Err(TransactionError::Execution(message) | TransactionError::CommitRefused(message)) => {
-            QueryResponse::error(QueryResponseError::from_query_error(QueryError::execution(
-                message,
-            )))
-        }
-        Err(TransactionError::CommitUncertain(message)) => {
+        Err(QueryError::Transaction(
+            TransactionError::Execution(message) | TransactionError::CommitRefused(message),
+        )) => QueryResponse::error(QueryResponseError::from_query_error(QueryError::execution(
+            message,
+        ))),
+        Err(QueryError::Transaction(TransactionError::CommitUncertain(message))) => {
             let error = QueryResponseError::from_query_error(QueryError::execution(message));
             QueryResponse::error(with_commit_outcome(
                 error,
                 Some(defra_core::CommitOutcome::Indeterminate),
             ))
         }
-        Err(TransactionError::Storage(cause)) => {
+        Err(QueryError::Transaction(TransactionError::Storage(cause))) => {
             let commit_outcome = cause.commit_outcome();
             let error = QueryResponseError::from_query_error(QueryError::Storage(cause));
             QueryResponse::error(with_commit_outcome(error, commit_outcome))
@@ -624,6 +641,19 @@ fn with_commit_outcome(
     }
 }
 
+pub(super) trait DriveCallback<Fut>: Fn(TxnJob<Turned>) -> Fut
+where
+    Fut: std::future::Future<Output = crate::Result<Turned>>,
+{
+}
+
+impl<CallbackImplementation, Fut> DriveCallback<Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = crate::Result<Turned>>,
+    CallbackImplementation: Fn(TxnJob<Turned>) -> Fut + ?Sized,
+{
+}
+
 #[cfg(test)]
 mod storage_failure_tests {
     use super::*;
@@ -635,7 +665,7 @@ mod storage_failure_tests {
             "localized storage failure",
         )));
         assert!(!error.is_retryable());
-        let response = answered(Err(error));
+        let response = answered(Err(error.into()));
         assert_eq!(
             response.errors[0].code(),
             Some(crate::executor::STORAGE_FULL_ERROR_CODE)
