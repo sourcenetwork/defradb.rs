@@ -6,6 +6,9 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EdgeError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("{0}")]
+    Workers(#[source] std::sync::Arc<workers::Error>),
     /// The runtime, or the scope the work came through, stopped accepting
     /// work.
     #[error("the network runtime is shutting down")]
@@ -28,5 +31,12 @@ pub enum EdgeError {
 impl From<EdgeError> for String {
     fn from(error: EdgeError) -> Self {
         error.to_string()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl From<workers::Error> for EdgeError {
+    fn from(source: workers::Error) -> Self {
+        Self::Workers(std::sync::Arc::new(source))
     }
 }

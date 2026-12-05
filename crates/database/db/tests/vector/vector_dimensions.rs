@@ -22,11 +22,14 @@ fn a_second_vector_of_a_different_width_is_refused() {
             .await
             .expect_err("a narrower vector must be refused");
 
-        let message = err.to_string();
-        assert!(
-            message.contains('4') && message.contains('3'),
-            "the error must name both widths, got: {message}"
+        assert_eq!(
+            err.to_string(),
+            "invalid document: vector index holds 4-dimension vectors, got 3"
         );
+        let db::Error::VectorDimensionMismatch(cause) = err else {
+            panic!("the database error must retain the dimensions");
+        };
+        assert_eq!((cause.indexed, cause.got), (4, 3));
     })
     .unwrap()
 }

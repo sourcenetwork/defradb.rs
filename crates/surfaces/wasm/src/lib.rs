@@ -52,6 +52,11 @@
 //! await client.close();
 //! ```
 
+// Generated async exports reference this dependency directly from their
+// wasm-bindgen expansion.
+#[cfg(target_arch = "wasm32")]
+extern crate wasm_bindgen_futures;
+
 #[cfg(target_arch = "wasm32")]
 mod add_collection_tests;
 pub mod bindings;
@@ -63,6 +68,7 @@ mod collection_js_tests;
 #[cfg(target_arch = "wasm32")]
 mod document_changes;
 pub mod error;
+pub use error::{Result, WasmError};
 #[cfg(target_arch = "wasm32")]
 mod identity;
 #[cfg(target_arch = "wasm32")]

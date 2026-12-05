@@ -33,7 +33,11 @@ pub enum EmbeddedSignerError {
 
 impl EmbeddedSigner {
     /// Capture and validate an existing local key without looking it up by DID.
-    pub fn from_config(config: SigningConfig) -> Result<Self, EmbeddedSignerError> {
+    pub fn from_config(config: SigningConfig) -> crate::Result<Self> {
+        Ok(Self::capture_config(config)?)
+    }
+
+    fn capture_config(config: SigningConfig) -> Result<Self, EmbeddedSignerError> {
         let key_type = match config.key_type {
             SigningKeyType::Ed25519 => IdentityKeyType::Ed25519,
             SigningKeyType::Secp256k1 => IdentityKeyType::Secp256k1,
@@ -88,7 +92,7 @@ pub(crate) fn admitted_signer(
     if context.dac_bypass() {
         return Err(EmbeddedSignerError::DacBypass);
     }
-    let signer = EmbeddedSigner::from_config(config.clone())?;
+    let signer = EmbeddedSigner::capture_config(config.clone())?;
     if actor != Some(signer.did()) {
         return Err(EmbeddedSignerError::ActorMismatch);
     }

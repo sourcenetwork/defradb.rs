@@ -34,7 +34,7 @@ pub struct CrdtName {
 impl CrdtName {
     pub const MAX_LEN: usize = 31;
 
-    pub fn new(name: &str) -> Result<Self, SchemaError> {
+    pub fn new(name: &str) -> crate::Result<Self> {
         let invalid = |reason| SchemaError::InvalidCrdtName {
             name: name.to_owned(),
             reason,

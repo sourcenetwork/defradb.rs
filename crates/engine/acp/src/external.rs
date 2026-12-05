@@ -68,6 +68,12 @@ mod transfer_order;
 mod transfer_tests;
 mod voided;
 
+#[cfg(test)]
+trait StageOutbox<Fut>: FnOnce(TransactionOutbox) -> Fut {}
+
+#[cfg(test)]
+impl<F, Fut> StageOutbox<Fut> for F where F: FnOnce(TransactionOutbox) -> Fut {}
+
 pub use drain::MAX_CHANGES_PER_REQUEST;
 pub use drainer::drain_owed_changes;
 pub use settle::{OwedScope, OwedSettlement, MAX_FAILED_SUBMISSIONS, MAX_SCOPED_PASS_OBJECTS};
@@ -695,7 +701,7 @@ where
     fn caller_of_delegation(
         &self,
         token: &str,
-    ) -> Option<std::result::Result<crate::AuthenticatedCaller, String>> {
+    ) -> Option<crate::Result<crate::AuthenticatedCaller>> {
         self.provider.caller_of_delegation(token)
     }
 
@@ -720,7 +726,7 @@ where
         &self,
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
-    ) -> std::result::Result<(), crate::RegistrationFailure> {
+    ) -> Result<()> {
         let owner = self.provider.canonical_actor(identity);
         let facts: Vec<RecoveryFact> = objects
             .iter()
@@ -743,10 +749,16 @@ where
         // one it stopped at and every one after it, so their intents stay.
         let (registered, answered) = match &sent {
             Ok(()) => (facts.len(), facts.len()),
-            Err(failure) if matches!(failure.error, Error::ProviderUnavailable(_)) => {
-                (failure.index, failure.index)
+            Err(Error::Registration(failure)) => {
+                let answered = if matches!(failure.error, Error::ProviderUnavailable(_)) {
+                    failure.index
+                } else {
+                    facts.len()
+                };
+                (failure.index, answered)
             }
-            Err(failure) => (failure.index, facts.len()),
+            Err(Error::ProviderUnavailable(_)) => (0, 0),
+            Err(_) => (0, facts.len()),
         };
         let answers: Vec<(&RecoveryFact, bool)> = facts[..answered.min(facts.len())]
             .iter()

@@ -51,7 +51,7 @@ impl Collection {
                 _ => datastore.get(&key).await,
             }
         }
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
         Ok((data, version))
     }
 
@@ -103,11 +103,7 @@ impl Collection {
         datastore: &NamespaceView,
         doc_short_id: u64,
     ) -> Result<Option<Document>> {
-        if datastore
-            .has(&self.deleted_key(doc_short_id))
-            .await
-            .map_err(Error::Storage)?
-        {
+        if datastore.has(&self.deleted_key(doc_short_id)).await? {
             return Ok(None);
         }
         let version = self.load_version(datastore, doc_short_id).await?;
@@ -129,11 +125,7 @@ impl Collection {
         datastore: &NamespaceView,
         doc_short_id: u64,
     ) -> Result<Option<Document>> {
-        if datastore
-            .has(&self.deleted_key(doc_short_id))
-            .await
-            .map_err(Error::Storage)?
-        {
+        if datastore.has(&self.deleted_key(doc_short_id)).await? {
             return Ok(None);
         }
         self.read_document_unvalidated(datastore, doc_short_id)
@@ -148,7 +140,7 @@ impl Collection {
         version: Option<&str>,
     ) -> Result<Option<Document>> {
         let deleted_key = self.deleted_key(doc_short_id);
-        if datastore.has(&deleted_key).await.map_err(Error::Storage)? {
+        if datastore.has(&deleted_key).await.map_err(Error::from)? {
             return Ok(None);
         }
         let parts = self
@@ -167,7 +159,7 @@ impl Collection {
                 let projected = datastore
                     .get_parts(&key, &parts)
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
                 // A legacy or structural whole-value write is not a part map.
                 // Keep its full dependency and let the caller rebase every field.
                 // A part map is decoded once: every field of one that decodes
@@ -177,12 +169,12 @@ impl Collection {
                         .and_then(|stored| stored.materialize(self.schema_arc(), &self.crdts))
                     {
                         Some(doc) => Some(doc),
-                        None => whole(datastore.get(&key).await.map_err(Error::Storage)?)?,
+                        None => whole(datastore.get(&key).await.map_err(Error::from)?)?,
                     },
                     None => None,
                 }
             }
-            _ => whole(datastore.get(&key).await.map_err(Error::Storage)?)?,
+            _ => whole(datastore.get(&key).await.map_err(Error::from)?)?,
         };
         Ok(doc)
     }
@@ -263,7 +255,7 @@ impl Collection {
     ) -> Result<Option<Document>> {
         // Check if document is deleted
         let deleted_key = self.deleted_key(doc_short_id);
-        if datastore.has(&deleted_key).await.map_err(Error::Storage)? {
+        if datastore.has(&deleted_key).await.map_err(Error::from)? {
             return Ok(None);
         }
 
@@ -330,7 +322,7 @@ impl Collection {
                 // Check deletion status if requested
                 let is_deleted = if check_deleted {
                     let deleted_key = self.deleted_key(doc_short_id);
-                    datastore.has(&deleted_key).await.map_err(Error::Storage)?
+                    datastore.has(&deleted_key).await.map_err(Error::from)?
                 } else {
                     false
                 };
@@ -413,7 +405,7 @@ impl Collection {
         let prefix = self.collection_key_prefix();
         let prefix_len = prefix.len();
         let opts = IterOptions::new().with_prefix(prefix).with_keys_only(true);
-        let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+        let mut iter = datastore.iterator(opts).await?;
         let mut count = 0;
         // Deleted documents the probe passes count against a budget of their
         // own, so a collection of mostly deleted documents cannot make it read
@@ -511,7 +503,7 @@ impl Collection {
             .with_parts(parts)
             .with_validation(validated);
 
-        let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+        let mut iter = datastore.iterator(opts).await.map_err(Error::from)?;
 
         let mut entries: Vec<(u64, Document)> = Vec::new();
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
@@ -521,7 +513,7 @@ impl Collection {
 
             let doc =
                 crdt::stored::document_from_storage(&pair.value, self.schema_arc(), &self.crdts)
-                    .map_err(|e| Error::document_at_key(&pair.key, e))?;
+                    .map_err(|e| Error::crdt_at_key(&pair.key, e))?;
             entries.push((doc_short_id, doc));
         }
         iter.close().await.map_err(Error::Storage)?;
@@ -561,12 +553,12 @@ impl Collection {
             let Some(bytes) = datastore
                 .get(&self.doc_key(doc_short_id))
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
             else {
                 continue;
             };
             let doc = crdt::stored::document_from_storage(&bytes, self.schema_arc(), &self.crdts)
-                .map_err(|e| Error::document_at_key(&self.doc_key(doc_short_id), e))?;
+                .map_err(|e| Error::crdt_at_key(&self.doc_key(doc_short_id), e))?;
             if let Some(hydrated) = self
                 .hydrate(datastore, systemstore, doc_short_id, doc, show_deleted)
                 .await?
@@ -639,10 +631,8 @@ impl Collection {
         // Store schema version
         self.store_version(datastore, doc_short_id).await?;
 
-        datastore
-            .project_document(self.name(), &doc_id.to_string())
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
+            .await?;
 
         Ok(doc_id)
     }
@@ -689,10 +679,8 @@ impl Collection {
         // Update schema version to current collection version
         self.store_version(datastore, doc_short_id).await?;
 
-        datastore
-            .project_document(self.name(), &doc_id.to_string())
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
+            .await?;
 
         Ok(())
     }
@@ -710,11 +698,11 @@ impl Collection {
         let key = self.doc_key(doc_short_id);
 
         // Check if document exists
-        if !datastore.has(&key).await.map_err(Error::Storage)? {
+        if !datastore.has(&key).await.map_err(Error::from)? {
             return Ok(false);
         }
 
-        let projected_id = if datastore.has_document_projector() {
+        let projected_id = if crate::document_projection::has_document_projector(datastore) {
             let systemstore = datastore.sibling(storage::namespace::Namespace::Systemstore);
             Some(
                 crate::docid::map::get_doc_id(&systemstore, doc_short_id)
@@ -739,16 +727,13 @@ impl Collection {
         }
 
         // Delete document
-        datastore.delete(&key).await.map_err(Error::Storage)?;
+        datastore.delete(&key).await.map_err(Error::from)?;
 
         // Delete schema version
         self.delete_version(datastore, doc_short_id).await?;
 
         if let Some(doc_id) = projected_id {
-            datastore
-                .project_document(self.name(), &doc_id)
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(datastore, self.name(), &doc_id).await?;
         }
 
         Ok(true)
@@ -764,12 +749,12 @@ impl Collection {
         doc_short_id: u64,
     ) -> Result<bool> {
         let key = self.doc_key(doc_short_id);
-        if !datastore.has(&key).await.map_err(Error::Storage)? {
+        if !datastore.has(&key).await.map_err(Error::from)? {
             return Ok(false);
         }
         // Document exists, check if it's deleted
         let deleted_key = self.deleted_key(doc_short_id);
-        let is_deleted = datastore.has(&deleted_key).await.map_err(Error::Storage)?;
+        let is_deleted = datastore.has(&deleted_key).await.map_err(Error::from)?;
         Ok(!is_deleted)
     }
 
@@ -780,7 +765,7 @@ impl Collection {
         doc_short_id: u64,
     ) -> Result<bool> {
         let key = self.doc_key(doc_short_id);
-        datastore.has(&key).await.map_err(Error::Storage)
+        datastore.has(&key).await.map_err(Error::from)
     }
 
     /// Save a document (create or update) using a NamespaceView directly.
@@ -803,10 +788,8 @@ impl Collection {
         let doc_id = self
             .save_with_datastore_priorities(datastore, doc, doc_short_id, None)
             .await?;
-        datastore
-            .project_document(self.name(), &doc_id.to_string())
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
+            .await?;
         Ok(doc_id)
     }
 
@@ -855,7 +838,7 @@ impl Collection {
             datastore
                 .set(&self.doc_key(doc_short_id), &doc.to_cbor()?)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         } else {
             let merged = if let Some(priorities) = priorities {
                 value_collection

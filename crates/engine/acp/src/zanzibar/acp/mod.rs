@@ -22,12 +22,18 @@ pub const UPDATER_RELATION: &str = "updater";
 pub const DELETER_RELATION: &str = "deleter";
 pub const ADMIN_RELATION: &str = "admin";
 
-pub struct ZanzibarDocumentACP<S: ZanzibarStore + ?Sized + 'static> {
+pub struct ZanzibarDocumentACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     store: Arc<S>,
     engine: PolicyCache<S>,
 }
 
-impl<S: ZanzibarStore + ?Sized + 'static> ZanzibarDocumentACP<S> {
+impl<S> ZanzibarDocumentACP<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
     pub fn new(store: Arc<S>) -> Self {
         Self {
             store: store.clone(),

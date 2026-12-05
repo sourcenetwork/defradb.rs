@@ -1,13 +1,29 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Process a CollectionDefinition delta - register synced collection schema in systemstore.
     ///
     /// When a peer receives collection definition blocks via block sync, this method
     /// reconstructs the `CollectionVersion` from the definition deltas and stores it
     /// in systemstore so `set_active_collection_version` can find and activate it.
     pub async fn process_collection_definition_delta(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        payload: &CollectionDefinitionDeltaPayload,
+        _metadata: &BlockMetadata<'_>,
+    ) -> crate::Result<MergeOutcome> {
+        self.process_collection_definition_delta_merge(cid, block, payload, _metadata)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn process_collection_definition_delta_merge(
         &self,
         cid: &Cid,
         block: &Block,

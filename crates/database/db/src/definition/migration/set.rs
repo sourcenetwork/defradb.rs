@@ -18,7 +18,10 @@ pub(crate) struct SetMigrationInTxnOutcome {
     pub(crate) config: LensConfig,
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Set a migration between two schema versions.
     ///
     /// This registers a lens transform that will be applied to documents
@@ -164,7 +167,7 @@ impl<S: Store> DB<S> {
             let src_data = systemstore
                 .get(&src_key.bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             let mut source_col: schema::CollectionVersion = match src_data {
                 Some(data) => serde_json::from_slice(&data).map_err(|e| {
                     Error::collection_schema_json(
@@ -194,7 +197,7 @@ impl<S: Store> DB<S> {
                     systemstore
                         .set(&src_key.bytes(), &data)
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                     placeholder
                 }
             };
@@ -204,7 +207,7 @@ impl<S: Store> DB<S> {
             let dst_data = systemstore
                 .get(&dst_key.bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             let mut dst_col: schema::CollectionVersion = match dst_data {
                 Some(data) => serde_json::from_slice(&data).map_err(|e| {
                     Error::collection_schema_json(
@@ -238,7 +241,7 @@ impl<S: Store> DB<S> {
                     systemstore
                         .set(&dst_key.bytes(), &data)
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                     placeholder
                 }
             };
@@ -333,7 +336,7 @@ impl<S: Store> DB<S> {
             systemstore
                 .set(&dst_key.bytes(), &dst_data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             if !source_col.collection_id.is_empty() {
                 let src_version_key =
@@ -341,7 +344,7 @@ impl<S: Store> DB<S> {
                 systemstore
                     .set(&src_version_key.bytes(), b"1")
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
             }
             if !dst_col.collection_id.is_empty() {
                 let dst_version_key =
@@ -349,7 +352,7 @@ impl<S: Store> DB<S> {
                 systemstore
                     .set(&dst_version_key.bytes(), b"1")
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
             }
 
             lens.write(&txn.blockstore()?, &systemstore).await?;

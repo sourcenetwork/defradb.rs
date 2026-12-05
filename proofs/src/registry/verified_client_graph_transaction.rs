@@ -74,7 +74,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/engine/vera/src/vera_rs/provider/lineage.rs Lineage::proves, Lineage::record; crates/engine/vera/src/vera_rs/provider/foreign.rs ForeignProvider::descends, ForeignProvider::read",
         model_ref: "MC_ForeignPolicyLineage_{Green,Red_NoProof,Red_AnchorRefuses,Red_GenesisOnly}.cfg",
         tiers: &[Boundary, Contract],
-        bound_by: "crates/engine/vera/src/vera_rs/provider/lineage_tests.rs a_revision_is_proven_from_the_newest_anchor_below_it, a_pruned_home_proves_from_an_anchor_it_retains, another_history_under_the_same_key_is_refused, an_anchor_a_later_term_voided_refuses_nothing; crates/engine/vera/src/vera_rs/provider/foreign_home_tests.rs a_home_serving_another_history_is_refused_before_any_evidence, a_home_on_the_configured_history_is_read_at_each_new_revision",
+        bound_by: "crates/engine/vera/src/vera_rs/provider/lineage_tests.rs a_revision_is_proven_from_the_newest_anchor_below_it, a_pruned_home_proves_from_an_anchor_it_retains, a_revision_beyond_the_genesis_span_is_proven_from_an_anchor, another_history_under_the_same_key_is_refused, an_anchor_a_later_term_voided_refuses_nothing; crates/engine/vera/src/vera_rs/provider/foreign_home_tests.rs a_home_serving_another_history_is_refused_before_any_evidence, a_home_on_the_configured_history_is_read_at_each_new_revision",
     },
     Property {
         family: "Verified client graph transaction",

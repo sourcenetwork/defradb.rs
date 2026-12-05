@@ -23,6 +23,7 @@ use storage::corekv::MaybeSendSync;
 
 use super::record::{InFlight, OwedChange};
 use super::submission::Submission;
+use crate::error::Result;
 
 /// One request built for owed changes, not yet journaled or sent.
 #[derive(Clone, PartialEq, Eq)]
@@ -75,13 +76,13 @@ pub trait OwedJournal: MaybeSendSync {
     /// Build one request for `changes`, in order, applied together or not at
     /// all. It carries as many of the first changes as fit one request and
     /// can be signed now; the answer that ends the first one's submission
-    /// before anything is sent is returned instead when it cannot go.
-    async fn prepare(&self, changes: &[OwedChange]) -> Result<PreparedRequest, Submission>;
+    /// before anything is sent is returned as [`crate::Error::OwedSubmission`].
+    async fn prepare(&self, changes: &[OwedChange]) -> Result<PreparedRequest>;
 
     /// Have the worker keep `request` in its journal, after resolving one
     /// it already keeps, and return its transaction hash. A request the
     /// journal already holds is kept as it is.
-    async fn journal(&self, request: &PreparedRequest) -> Result<String, Submission>;
+    async fn journal(&self, request: &PreparedRequest) -> Result<String>;
 
     /// What became of the request `flight` names: the journaled one is sent
     /// and waited for, one out of the journal is looked up by its hash, and

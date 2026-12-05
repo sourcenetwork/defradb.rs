@@ -13,7 +13,11 @@ use crate::txn::TransactionRegistry;
 use super::super::plan;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Generate an explanation of a single Select operation.
     pub(crate) async fn explain_select(
         &self,

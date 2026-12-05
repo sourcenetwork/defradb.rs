@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use p2p::error::{Error, Result};
 use p2p::transport::PeerId;
 
 use super::inbound_budget::{peer_share_bytes, InboundLease};
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
 use super::services::{self, Priority, Service};
+use super::Result;
 
 /// Every Defra stream tag starts with this, so a tag Defra adds later cannot
 /// take an embedder's.
@@ -40,7 +40,7 @@ pub const MAX_STREAM_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 /// stops it with [`RESET_BUSY`], a request above the peer's limit for the tag
 /// with [`RESET_MESSAGE_TOO_LARGE`], a request whose body stops arriving with
 /// [`RESET_STALLED`], and a stream cut short is reset with
-/// [`RESET_CANCELLED`]. An opener sees each as [`Error::StreamReset`] with
+/// [`RESET_CANCELLED`]. An opener sees each as [`crate::Error::StreamReset`] with
 /// that code. A handler that returns before reading to the end stops the
 /// stream with [`STOP_HANDLED`]: an opener's finish that meets it holds,
 /// while one that meets [`RESET_CANCELLED`] fails, so data a handler cut at
@@ -75,9 +75,7 @@ impl StreamProtocol {
     pub fn validate(&self) -> Result<()> {
         let tag = String::from_utf8_lossy(self.tag);
         let refuse = |reason: String| {
-            Err(Error::InvalidConfig(format!(
-                "stream protocol {tag:?} {reason}"
-            )))
+            Err(p2p::Error::InvalidConfig(format!("stream protocol {tag:?} {reason}")).into())
         };
         if self.tag.is_empty() || self.tag.len() > pinc::MAX_TAG {
             return refuse(format!(
@@ -218,10 +216,11 @@ impl StreamProtocols {
         for (protocol, handler) in protocols {
             protocol.validate()?;
             if registered.iter().any(|r| r.protocol.tag == protocol.tag) {
-                return Err(Error::InvalidConfig(format!(
+                return Err(p2p::Error::InvalidConfig(format!(
                     "stream protocol {:?} is registered twice",
                     String::from_utf8_lossy(protocol.tag)
-                )));
+                ))
+                .into());
             }
             registered.push(Registered {
                 service: protocol.service(),

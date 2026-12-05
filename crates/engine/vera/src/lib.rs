@@ -5,6 +5,9 @@ mod provider;
 mod tuning;
 pub mod vera_rs;
 
+/// A result from a Vera provider operation.
+pub type Result<Value, Error = ProviderError> = std::result::Result<Value, Error>;
+
 pub use acp::PolicyNonce;
 pub use dac::VeraDocumentACP;
 pub use foreign::{ForeignHome, ForeignPolicies, ForeignPolicyClaims};
@@ -15,4 +18,5 @@ pub use provider::{
 };
 pub use tuning::AcpTuning;
 pub use vera_delegation::{PolicyAction, PolicyCommand, PolicySubject};
+#[cfg(not(target_arch = "wasm32"))]
 pub use vera_rs::VeraRsProvider;

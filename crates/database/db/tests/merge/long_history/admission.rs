@@ -13,6 +13,18 @@ struct AdmissionHook(AtomicBool);
 impl CompositeMergeHook for AdmissionHook {
     async fn on_protected_composite(
         &self,
+        argument_0: &str,
+        argument_1: &schema::CollectionVersion,
+        argument_2: &BlockMetadata<'_>,
+    ) -> db::Result<Option<MergeOutcome>> {
+        self.on_protected_composite_merge(argument_0, argument_1, argument_2)
+            .await
+            .map_err(db::Error::from)
+    }
+}
+impl AdmissionHook {
+    pub(crate) async fn on_protected_composite_merge(
+        &self,
         _: &str,
         _: &schema::CollectionVersion,
         _: &BlockMetadata<'_>,
@@ -61,6 +73,18 @@ struct ConcurrentAdmission {
 #[async_trait::async_trait]
 impl CompositeMergeHook for ConcurrentAdmission {
     async fn on_protected_composite(
+        &self,
+        argument_0: &str,
+        argument_1: &schema::CollectionVersion,
+        argument_2: &BlockMetadata<'_>,
+    ) -> db::Result<Option<MergeOutcome>> {
+        self.on_protected_composite_merge(argument_0, argument_1, argument_2)
+            .await
+            .map_err(db::Error::from)
+    }
+}
+impl ConcurrentAdmission {
+    pub(crate) async fn on_protected_composite_merge(
         &self,
         _: &str,
         _: &schema::CollectionVersion,

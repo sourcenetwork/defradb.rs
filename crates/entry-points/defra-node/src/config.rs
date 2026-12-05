@@ -70,7 +70,7 @@ impl HttpConfig {
     /// and handing over the address leaves a window in which another process
     /// can take it. The node serves on this listener even if `address` is
     /// changed afterwards.
-    pub fn with_listener(listener: std::net::TcpListener) -> std::io::Result<Self> {
+    pub fn with_listener(listener: std::net::TcpListener) -> crate::Result<Self> {
         let mut config = Self::with_addr(listener.local_addr()?);
         config.listener = Some(listener);
         Ok(config)

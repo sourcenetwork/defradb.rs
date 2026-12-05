@@ -9,3 +9,5 @@ mod client_import;
 mod db;
 mod encryption;
 mod storage_stats;
+
+mod projection_context;

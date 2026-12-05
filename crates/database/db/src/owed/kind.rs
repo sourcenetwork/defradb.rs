@@ -16,7 +16,7 @@ where
 {
     /// One page of work, read on a snapshot and handed to [`Kind::apply`].
     type Plan: MaybeSend + MaybeSync + 'static;
-    type Error: std::error::Error + From<storage::Error> + MaybeSend + 'static;
+    type Error: std::error::Error + From<datastore::Error> + MaybeSend + 'static;
 
     /// The name its targets carry, in logs and status.
     fn name(&self) -> &'static str;

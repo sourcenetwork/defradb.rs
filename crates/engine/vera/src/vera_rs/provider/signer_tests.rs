@@ -66,7 +66,7 @@ pub(super) async fn provider(
         sink: regolith::sync::OnceCell::new(),
         recovery: regolith::sync::OnceCell::new(),
         shared: std::sync::atomic::AtomicBool::new(false),
-        holds_key: Box::new(|_| false),
+        holds_key: Box::new(|_: &str| false),
     });
     VeraRsProvider {
         light_client,
@@ -202,7 +202,11 @@ async fn a_signature_vera_rs_would_refuse_is_never_sent() {
             provider.create_policy("name: test", None).await.map(drop),
         ] {
             assert!(
-                matches!(&refused, Err(ProviderError::Config(said)) if said.contains(reason)),
+                matches!(
+                    &refused,
+                    Err(ProviderError::Bearer(super::bearer::BearerError::Signer(cause)))
+                        if cause.to_string().contains(reason)
+                ),
                 "{returns:?}: {refused:?}"
             );
         }

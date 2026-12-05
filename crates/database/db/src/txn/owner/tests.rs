@@ -577,14 +577,11 @@ fn a_full_outcome_store_never_evicts_a_live_record() {
 #[test]
 fn a_commit_that_may_have_landed_leaves_a_final_indeterminate_outcome() {
     let io = storage::Error::from(std::io::Error::from_raw_os_error(5)).at_commit();
-    let failed: Result<(), _> = Err(query::TransactionError::Storage(io));
+    let failed: query::Result<()> = Err(query::TransactionError::Storage(io).into());
     assert_eq!(Outcome::of(&failed), Outcome::Indeterminate);
-    let lost: Result<(), _> = Err(query::TransactionError::conflict("lost"));
+    let lost: query::Result<()> = Err(query::TransactionError::conflict("lost").into());
     assert_eq!(Outcome::of(&lost), Outcome::Aborted);
-    assert_eq!(
-        Outcome::of(&Ok::<_, query::TransactionError>(())),
-        Outcome::Committed
-    );
+    assert_eq!(Outcome::of(&Ok(())), Outcome::Committed);
     assert!(Outcome::Indeterminate.is_final());
     assert_eq!(
         Outcome::try_from(Outcome::Indeterminate as u8),

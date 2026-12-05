@@ -18,6 +18,7 @@ struct Home {
     histories: Vec<Vec<Block>>,
     serving: AtomicUsize,
     floor: AtomicU64,
+    max_span: u64,
     asked: SegQueue<(u64, u64)>,
 }
 
@@ -28,6 +29,22 @@ impl Home {
             histories,
             serving: AtomicUsize::new(0),
             floor: AtomicU64::new(0),
+            max_span: u64::MAX,
+            asked: SegQueue::new(),
+        })
+    }
+
+    fn with_span(
+        deployment: TestDeployment,
+        histories: Vec<Vec<Block>>,
+        max_span: u64,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            deployment,
+            histories,
+            serving: AtomicUsize::new(0),
+            floor: AtomicU64::new(0),
+            max_span,
             asked: SegQueue::new(),
         })
     }
@@ -43,6 +60,13 @@ impl Home {
                 method: "vera_getAncestryProof",
                 code: -32000,
                 message: "history pruned".into(),
+            });
+        }
+        if to.saturating_sub(from) > self.max_span {
+            return Err(TransportError::Rpc {
+                method: "vera_getAncestryProof",
+                code: -32000,
+                message: "ancestry span too large".into(),
             });
         }
         let history = self.history();
@@ -161,6 +185,37 @@ async fn a_pruned_home_proves_from_an_anchor_it_retains() {
     assert!(matches!(
         fresh.proves(&proofs, home.revision(6)).await,
         Err(ProviderError::Query(message)) if message.contains("pruned")
+    ));
+}
+
+/// A revision farther from the genesis than one ancestry proof spans is
+/// proven from the newest retained anchor, so the first proof from 0 is no
+/// permanent limit.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.foreign_policy")]
+async fn a_revision_beyond_the_genesis_span_is_proven_from_an_anchor() {
+    let deployment = TestDeployment::new(7);
+    let history = deployment.chain(7, 0x11);
+    let genesis = history[0].clone();
+    let home = Home::with_span(deployment, vec![history], 4);
+    let (anchored, proofs) = lineage(&home, &genesis);
+
+    assert!(anchored
+        .proves(&proofs, home.revision(3))
+        .await
+        .unwrap()
+        .is_some());
+    assert!(anchored
+        .proves(&proofs, home.revision(6))
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(home.asked(), vec![(0, 3), (3, 6)]);
+
+    let (fresh, proofs) = lineage(&home, &genesis);
+    assert!(matches!(
+        fresh.proves(&proofs, home.revision(6)).await,
+        Err(ProviderError::Query(message)) if message.contains("span too large")
     ));
 }
 

@@ -9,7 +9,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 
-use defra_core::Result;
+use crate::Result;
 
 use crate::error::{ciphertext_too_short, invalid_aes_key_size, invalid_nonce_size};
 use crate::types::{AES_KEY_SIZE, AES_NONCE_SIZE};

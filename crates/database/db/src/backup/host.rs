@@ -9,11 +9,11 @@ use query::{QueryExecutor, QueryRequest, QueryResponse};
 /// A store job an import sends to a database worker: an access check, an
 /// alias check or an alias registration, built where it is sent.
 #[cfg(not(target_arch = "wasm32"))]
-pub type DbJob = Box<dyn FnOnce() -> MaybeBoxFuture<'static, Result<(), String>> + Send>;
+pub type DbJob = Box<dyn FnOnce() -> MaybeBoxFuture<'static, crate::Result<()>> + Send>;
 
 /// A store job an import runs where it is: wasm has one thread.
 #[cfg(target_arch = "wasm32")]
-pub type DbJob = Box<dyn FnOnce() -> MaybeBoxFuture<'static, Result<(), String>>>;
+pub type DbJob = Box<dyn FnOnce() -> MaybeBoxFuture<'static, crate::Result<()>>>;
 
 /// The request path of the edge an import came in by.
 ///
@@ -29,7 +29,7 @@ pub trait ImportHost: MaybeSendSync {
     fn run(&self, request: QueryRequest) -> MaybeBoxFuture<'_, QueryResponse>;
 
     /// Runs `job` on a database worker of this edge's node.
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>>;
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, crate::Result<()>>;
 }
 
 /// The host of an import with no edge of its own
@@ -51,7 +51,7 @@ impl ImportHost for RunnerHost {
         self.runner.execute(request)
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, crate::Result<()>> {
         job()
     }
 }

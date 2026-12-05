@@ -20,6 +20,12 @@ pub type PincBlockstore<S> = blockstore::DefraBlockstore<S>;
 pub type PincCoordinator<S> = defra_pinc::PincSyncCoordinator<PincBlockstore<S>>;
 pub type PincReplicationStack<S> = db::merge::ReplicationStack<S, PincBlockstore<S>, PincTransport>;
 
+#[cfg(feature = "kms")]
+pub trait KmsBinder: FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {}
+
+#[cfg(feature = "kms")]
+impl<F> KmsBinder for F where F: FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {}
+
 /// The management channel: inbound requests are served once `hooks` is
 /// populated, and `requester` relays outbound ones.
 pub struct PincManageChannel {
@@ -30,7 +36,10 @@ pub struct PincManageChannel {
 }
 
 /// A running pinc peer. Stop it with [`PincPeerShutdown::shutdown`].
-pub struct PincPeer<S: Store + 'static> {
+pub struct PincPeer<S>
+where
+    S: Store + 'static,
+{
     pub transport: PincTransport,
     pub coordinator: Arc<PincCoordinator<S>>,
     pub replication: PincReplicationStack<S>,
@@ -45,7 +54,10 @@ pub struct PincPeer<S: Store + 'static> {
     se_correlator: p2p::SeQueryCorrelator,
 }
 
-impl<S: Store + 'static> PincPeer<S> {
+impl<S> PincPeer<S>
+where
+    S: Store + 'static,
+{
     /// Binds the endpoint and starts every peer task on `config.edge`, so
     /// the caller may be on any thread or executor.
     pub async fn start(
@@ -53,15 +65,11 @@ impl<S: Store + 'static> PincPeer<S> {
         database: Arc<db::DB<S>>,
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
-    ) -> p2p::Result<Self> {
+    ) -> crate::Result<Self> {
         let edge = config.edge.clone();
         edge.spawn(Self::assemble(store, database, event_bus, config))
             .await
-            .map_err(|error| {
-                p2p::Error::Transport(format!(
-                    "pinc peer did not start on the network runtime: {error}"
-                ))
-            })?
+            .map_err(crate::Error::PeerStart)?
     }
 
     async fn assemble(
@@ -69,7 +77,7 @@ impl<S: Store + 'static> PincPeer<S> {
         database: Arc<db::DB<S>>,
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
-    ) -> p2p::Result<Self> {
+    ) -> crate::Result<Self> {
         let PincPeerConfig {
             endpoint,
             edge,
@@ -89,6 +97,7 @@ impl<S: Store + 'static> PincPeer<S> {
 
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
+        let endpoint_task = p2p::Completion::new(endpoint_task);
         let local_peer_id = transport.local_peer_id().to_string();
         p2p::model_trace!(Crash {
             node: &local_peer_id,
@@ -125,7 +134,7 @@ impl<S: Store + 'static> PincPeer<S> {
                 Ok(coordinator) => coordinator,
                 Err(error) => {
                     stop_endpoint(&transport, endpoint_task).await;
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
 
@@ -157,9 +166,7 @@ impl<S: Store + 'static> PincPeer<S> {
             Err(error) => {
                 coordinator.shutdown().await;
                 stop_endpoint(&transport, endpoint_task).await;
-                return Err(p2p::Error::Transport(format!(
-                    "failed to create KMS transport: {error}"
-                )));
+                return Err(crate::Error::KmsTransport(crate::CapturedCause::new(error)));
             }
         };
         #[cfg(feature = "kms")]
@@ -382,7 +389,7 @@ impl<S: Store + 'static> PincPeer<S> {
     /// What binds the KMS built after the peer: merges decrypt with it, and
     /// a key's arrival wakes the merges parked waiting for it.
     #[cfg(feature = "kms")]
-    pub fn kms_binder(&self) -> impl FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {
+    pub fn kms_binder(&self) -> impl KmsBinder {
         let coordinator = Arc::downgrade(&self.coordinator);
         let merge_handler = Arc::clone(&self.replication.merge_handler_inner);
         move |kms| {
@@ -407,7 +414,7 @@ impl<S: Store + 'static> PincPeer<S> {
     }
 }
 
-async fn stop_endpoint(transport: &PincTransport, endpoint_task: edge::Task<()>) {
+async fn stop_endpoint(transport: &PincTransport, endpoint_task: p2p::Completion<edge::Task<()>>) {
     if let Err(error) = transport.shutdown().await {
         tracing::debug!(%error, "failed to signal pinc endpoint during setup rollback");
     }

@@ -210,7 +210,7 @@ fn gate() -> (Arc<Owning>, ExternalDocumentAcp<RegolithStore>) {
 /// Stage in one transaction what `stage` asks of its outbox, and commit.
 async fn in_transaction<F, Fut, T>(gate: &ExternalDocumentAcp<RegolithStore>, stage: F) -> Result<T>
 where
-    F: FnOnce(crate::outbox::TransactionOutbox) -> Fut,
+    F: super::StageOutbox<Fut>,
     Fut: std::future::Future<Output = Result<T>>,
 {
     let txn = gate.begin(false).await?;
@@ -293,17 +293,18 @@ fn a_transfer_waits_for_its_objects_earlier_changes_and_later_ones_wait_for_it()
     workers::block_on(async {
         let (provider, gate) = gate();
         let (owner, new_owner) = (&did(OWNER), &did(NEW_OWNER));
-        let (grant_seq, transfer_seq) = in_transaction(&gate, |outbox| async move {
-            let granted = outbox.stage(grant(owner, READER)).await?;
-            let moved = outbox.stage_transfer(transfer(owner, new_owner)).await?;
-            Ok((granted.seq, moved.expect("a transfer").seq))
-        })
-        .await
-        .unwrap();
+        let (grant_seq, transfer_seq) =
+            in_transaction(&gate, |outbox: TransactionOutbox| async move {
+                let granted = outbox.stage(grant(owner, READER)).await?;
+                let moved = outbox.stage_transfer(transfer(owner, new_owner)).await?;
+                Ok((granted.seq, moved.expect("a transfer").seq))
+            })
+            .await
+            .unwrap();
         // The new owner's grant, staged while the provider cannot say who
         // owns the object, goes unchecked behind the transfer.
         provider.unreachable.store(true, Ordering::SeqCst);
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage(grant(new_owner, "did:key:later")).await
         })
         .await
@@ -346,7 +347,7 @@ fn an_owed_transfer_denies_its_old_owner_and_grants_its_new_owner_nothing() {
         let (provider, gate) = gate();
         let (owner, new_owner) = (&did(OWNER), &did(NEW_OWNER));
         assert!(reads(&gate, OWNER).await);
-        let refused = in_transaction(&gate, |outbox| async move {
+        let refused = in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(owner, new_owner)).await?;
             outbox.stage(grant(owner, READER)).await
         })
@@ -355,7 +356,7 @@ fn an_owed_transfer_denies_its_old_owner_and_grants_its_new_owner_nothing() {
             matches!(refused, Err(Error::PermissionDenied(_))),
             "{refused:?}"
         );
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(owner, new_owner)).await
         })
         .await
@@ -368,7 +369,7 @@ fn an_owed_transfer_denies_its_old_owner_and_grants_its_new_owner_nothing() {
         provider.unreachable.store(false, Ordering::SeqCst);
         assert!(!reads(&gate, OWNER).await);
         assert!(!reads(&gate, NEW_OWNER).await);
-        let again = in_transaction(&gate, |outbox| async move {
+        let again = in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(owner, &did(READER))).await
         })
         .await;
@@ -392,7 +393,7 @@ fn only_the_owner_stages_a_transfer_and_only_to_one_other_actor() {
     workers::block_on(async {
         let (provider, gate) = gate();
         let (owner, reader) = (&did(OWNER), &did(READER));
-        let stranger = in_transaction(&gate, |outbox| async move {
+        let stranger = in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(reader, owner)).await
         })
         .await;
@@ -402,7 +403,7 @@ fn only_the_owner_stages_a_transfer_and_only_to_one_other_actor() {
         );
 
         provider.unreachable.store(true, Ordering::SeqCst);
-        let unchecked = in_transaction(&gate, |outbox| async move {
+        let unchecked = in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(owner, reader)).await
         })
         .await;
@@ -412,13 +413,13 @@ fn only_the_owner_stages_a_transfer_and_only_to_one_other_actor() {
         );
         provider.unreachable.store(false, Ordering::SeqCst);
 
-        let to_itself = in_transaction(&gate, |outbox| async move {
+        let to_itself = in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(owner, owner)).await
         })
         .await;
         assert!(matches!(to_itself, Ok(None)), "{to_itself:?}");
         let everyone = Did::wildcard();
-        let to_everyone = in_transaction(&gate, |outbox| async move {
+        let to_everyone = in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(owner, &everyone)).await
         })
         .await;
@@ -468,7 +469,7 @@ fn a_refused_transfer_is_kept_and_told_and_denies_until_its_actor_abandons_it() 
     workers::block_on(async {
         let (provider, gate) = gate();
         let (owner, new_owner) = (&did(OWNER), &did(NEW_OWNER));
-        let seq = in_transaction(&gate, |outbox| async move {
+        let seq = in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(owner, new_owner)).await
         })
         .await
@@ -505,7 +506,7 @@ fn a_transfer_whose_answer_was_lost_is_settled_and_not_reported_refused() {
     workers::block_on(async {
         let (provider, gate) = gate();
         let (owner, new_owner) = (&did(OWNER), &did(NEW_OWNER));
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(owner, new_owner)).await
         })
         .await
@@ -533,9 +534,9 @@ async fn concurrently<F1, Fut1, F2, Fut2>(
     second: F2,
 ) -> (bool, bool)
 where
-    F1: FnOnce(crate::outbox::TransactionOutbox) -> Fut1,
+    F1: super::StageOutbox<Fut1>,
     Fut1: std::future::Future<Output = ()>,
-    F2: FnOnce(crate::outbox::TransactionOutbox) -> Fut2,
+    F2: super::StageOutbox<Fut2>,
     Fut2: std::future::Future<Output = ()>,
 {
     let t1 = gate.begin(false).await.unwrap();
@@ -562,13 +563,13 @@ fn a_transfer_staged_beside_a_grant_that_commits_first_is_aborted() {
         let (owner, new_owner) = (&did(OWNER), &did(NEW_OWNER));
         let (transfer_ok, grant_ok) = concurrently(
             &gate,
-            |outbox| async move {
+            |outbox: TransactionOutbox| async move {
                 outbox
                     .stage_transfer(transfer(owner, new_owner))
                     .await
                     .unwrap();
             },
-            |outbox| async move {
+            |outbox: TransactionOutbox| async move {
                 outbox.stage(grant(owner, READER)).await.unwrap();
             },
         )
@@ -578,7 +579,7 @@ fn a_transfer_staged_beside_a_grant_that_commits_first_is_aborted() {
             !transfer_ok,
             "the transfer that committed second is aborted"
         );
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage_transfer(transfer(owner, new_owner)).await
         })
         .await
@@ -604,7 +605,7 @@ fn a_settle_beside_a_staged_transfer_does_not_abort_it() {
     workers::block_on(async {
         let (provider, gate) = gate();
         let (owner, new_owner) = (&did(OWNER), &did(NEW_OWNER));
-        in_transaction(&gate, |outbox| async move {
+        in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage(grant(owner, READER)).await
         })
         .await
@@ -645,10 +646,10 @@ fn a_grant_staged_beside_a_transfer_that_commits_first_is_aborted() {
         let (owner, new_owner) = (&did(OWNER), &did(NEW_OWNER));
         let (grant_ok, transfer_ok) = concurrently(
             &gate,
-            |outbox| async move {
+            |outbox: TransactionOutbox| async move {
                 outbox.stage(grant(owner, READER)).await.unwrap();
             },
-            |outbox| async move {
+            |outbox: TransactionOutbox| async move {
                 outbox
                     .stage_transfer(transfer(owner, new_owner))
                     .await
@@ -658,7 +659,7 @@ fn a_grant_staged_beside_a_transfer_that_commits_first_is_aborted() {
         .await;
         assert!(transfer_ok, "the transfer commits");
         assert!(!grant_ok, "the grant that committed second is aborted");
-        let again = in_transaction(&gate, |outbox| async move {
+        let again = in_transaction(&gate, |outbox: TransactionOutbox| async move {
             outbox.stage(grant(owner, READER)).await
         })
         .await;
@@ -687,13 +688,13 @@ fn a_managers_grant_staged_beside_a_transfer_that_commits_first_is_aborted() {
         let managing = vec!["manager".to_string()];
         let (grant_ok, transfer_ok) = concurrently(
             &gate,
-            |outbox| async move {
+            |outbox: TransactionOutbox| async move {
                 outbox
                     .stage(managed_grant(manager, READER, &managing))
                     .await
                     .unwrap();
             },
-            |outbox| async move {
+            |outbox: TransactionOutbox| async move {
                 outbox
                     .stage_transfer(transfer(owner, new_owner))
                     .await
@@ -725,10 +726,10 @@ fn concurrent_grants_on_one_object_do_not_conflict() {
         let owner = &did(OWNER);
         let (first, second) = concurrently(
             &gate,
-            |outbox| async move {
+            |outbox: TransactionOutbox| async move {
                 outbox.stage(grant(owner, READER)).await.unwrap();
             },
-            |outbox| async move {
+            |outbox: TransactionOutbox| async move {
                 outbox.stage(grant(owner, "did:key:later")).await.unwrap();
             },
         )

@@ -41,10 +41,10 @@ impl Registration {
     }
 
     /// The name the type registers under, or why it cannot register.
-    pub fn name(&self) -> Result<CrdtName, RegistryError> {
+    pub fn name(&self) -> crate::Result<CrdtName> {
         match self.crdt.ctype() {
             CType::Custom(name) => Ok(name),
-            ctype => Err(RegistryError::NotCustom { ctype }),
+            ctype => Err(RegistryError::NotCustom { ctype }.into()),
         }
     }
 }
@@ -68,7 +68,7 @@ impl std::fmt::Debug for Crdts {
 impl Crdts {
     /// The native types and `registrations`. A name registered twice, or a
     /// registration whose type is native, is refused.
-    pub fn new<I>(registrations: I) -> Result<Self, RegistryError>
+    pub fn new<I>(registrations: I) -> crate::Result<Self>
     where
         I: IntoIterator<Item = Registration>,
     {
@@ -76,7 +76,7 @@ impl Crdts {
         for registration in registrations {
             let name = registration.name()?;
             if custom.insert(name, registration.crdt).is_some() {
-                return Err(RegistryError::Duplicate { name });
+                return Err(RegistryError::Duplicate { name }.into());
             }
         }
         Ok(Self {
@@ -114,11 +114,7 @@ impl Crdts {
     /// block is read as its variant says. A custom block is read by the type
     /// it names, which must be the declared one and registered here
     /// ([`FieldCrdtError::Unregistered`] otherwise).
-    pub fn delta(
-        &self,
-        delta: &CrdtDelta,
-        declared: CType,
-    ) -> Result<&dyn FieldCrdt, FieldCrdtError> {
+    pub fn delta(&self, delta: &CrdtDelta, declared: CType) -> crate::Result<&dyn FieldCrdt> {
         match native_delta(delta, declared)? {
             Ok(crdt) => Ok(crdt),
             Err(name) => self

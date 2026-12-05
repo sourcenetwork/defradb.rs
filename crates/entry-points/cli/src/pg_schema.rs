@@ -11,11 +11,11 @@ pub(crate) struct PgSchema(pub(crate) Arc<dyn db::Client>);
 
 #[async_trait]
 impl pg_compat::SchemaManager for PgSchema {
-    async fn add_collection(&self, sdl: &str) -> Result<(), String> {
+    async fn add_collection(&self, sdl: &str) -> pg_compat::Result<()> {
         self.0
             .add_collection(&RequestContext::ambient(), sdl, schema::IfExists::Refuse)
             .await
-            .map_err(|e| e.to_string())?;
-        Ok(())
+            .map(|_| ())
+            .map_err(|error| pg_compat::PgCompatError::Schema(error.to_string()))
     }
 }

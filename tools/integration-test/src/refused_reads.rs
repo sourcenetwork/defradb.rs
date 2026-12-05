@@ -21,7 +21,7 @@ impl ReadValidator for RefusedReads {
         collection.name == self.collection
     }
 
-    async fn may_read(&self, _request: &ReadRequest<'_>) -> Result<bool, String> {
+    async fn may_read(&self, _request: &ReadRequest<'_>) -> query::Result<bool> {
         Ok(false)
     }
 }

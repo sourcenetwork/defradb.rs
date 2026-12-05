@@ -11,9 +11,12 @@ use super::{NacCaller, NacInfo, NacManager, NacManagerApi, NacRelationshipReques
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
-    async fn initialize(&self, owner_identity: Option<&Did>) -> Result<()> {
-        NacManager::initialize(self, owner_identity).await
+impl<S> NacManagerApi for NacManager<S>
+where
+    S: ZanzibarStore + ?Sized + 'static,
+{
+    async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
+        Ok(NacManager::initialize(self, owner_identity).await?)
     }
     async fn status(&self) -> NacStatus {
         NacManager::status(self).await
@@ -24,8 +27,12 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
     async fn is_enabled(&self) -> bool {
         NacManager::is_enabled(self).await
     }
-    async fn check_permission(&self, identity: &Did, permission: NodePermission) -> Result<bool> {
-        NacManager::check_permission(self, identity, permission).await
+    async fn check_permission(
+        &self,
+        identity: &Did,
+        permission: NodePermission,
+    ) -> crate::Result<bool> {
+        Ok(NacManager::check_permission(self, identity, permission).await?)
     }
     async fn check_permissions(
         &self,
@@ -48,7 +55,7 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
         view: datastore::NamespaceView,
         identity: &Did,
         permission: NodePermission,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         if !self.nac.supports_transactions() {
             return self.check_permission(identity, permission).await;
         }
@@ -59,10 +66,10 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
             .load()
             .await
             .map_err(|error| super::error::Error::Other(error.to_string()))?;
-        scoped
+        Ok(scoped
             .check_permission(identity, permission)
             .await
-            .map_err(|error| super::error::Error::Other(error.to_string()))
+            .map_err(|error| super::error::Error::Other(error.to_string()))?)
     }
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     async fn check_bound_permission_in_txn(
@@ -71,7 +78,7 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
         identity: &Did,
         permission: NodePermission,
         require_active: bool,
-    ) -> Result<Option<bool>> {
+    ) -> crate::Result<Option<bool>> {
         if !self.nac.supports_transactions() {
             return Ok(None);
         }
@@ -85,11 +92,11 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
         if require_active && scoped.status().await != NacStatus::Enabled {
             return Ok(None);
         }
-        scoped
+        Ok(scoped
             .check_permission(identity, permission)
             .await
             .map(Some)
-            .map_err(|error| super::error::Error::Other(error.to_string()))
+            .map_err(|error| super::error::Error::Other(error.to_string()))?)
     }
     fn edge_refresh_owed(&self) -> storage::corekv::OnCommit {
         self.refresh_edge_on_commit()
@@ -100,7 +107,7 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
         view: datastore::NamespaceView,
         requestor: &Did,
         change: &super::SourcePermissionChange<'_>,
-    ) -> Result<Option<bool>> {
+    ) -> crate::Result<Option<bool>> {
         if !self.transaction_store_bound || !self.nac.supports_transactions() {
             return Ok(None);
         }
@@ -111,7 +118,7 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
             .load()
             .await
             .map_err(|error| super::error::Error::Other(error.to_string()))?;
-        scoped
+        Ok(scoped
             .change_source_permission(
                 requestor,
                 change.permission,
@@ -127,21 +134,21 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
                     super::error::Error::PermissionDenied
                 }
                 other => super::error::Error::Other(other.to_string()),
-            })
+            })?)
     }
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     async fn source_permission_matches_in_txn(
         &self,
         view: datastore::NamespaceView,
         change: &super::SourcePermissionChange<'_>,
-    ) -> Result<Option<bool>> {
+    ) -> crate::Result<Option<bool>> {
         if !self.transaction_store_bound || !self.nac.supports_transactions() {
             return Ok(None);
         }
         let scoped = self.nac.scoped(std::sync::Arc::new(
             acp::zanzibar::store::TransactionZanzibarStore::new(view),
         ));
-        scoped
+        Ok(scoped
             .source_permission_matches(
                 change.permission,
                 change.parent_source,
@@ -151,57 +158,57 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
             )
             .await
             .map(Some)
-            .map_err(|error| super::error::Error::Other(error.to_string()))
+            .map_err(|error| super::error::Error::Other(error.to_string()))?)
     }
-    async fn is_admin(&self, identity: &Did) -> Result<bool> {
-        NacManager::is_admin(self, identity).await
+    async fn is_admin(&self, identity: &Did) -> crate::Result<bool> {
+        Ok(NacManager::is_admin(self, identity).await?)
     }
-    async fn is_admin_persisted(&self, identity: &Did) -> Result<bool> {
-        NacManager::is_admin_persisted(self, identity).await
+    async fn is_admin_persisted(&self, identity: &Did) -> crate::Result<bool> {
+        Ok(NacManager::is_admin_persisted(self, identity).await?)
     }
     async fn is_owner(&self, identity: &Did) -> bool {
         NacManager::is_owner(self, identity).await
     }
-    async fn enable(&self, owner: &Did) -> Result<()> {
-        NacManager::enable(self, owner).await
+    async fn enable(&self, owner: &Did) -> crate::Result<()> {
+        Ok(NacManager::enable(self, owner).await?)
     }
-    async fn disable_as(&self, caller: &NacCaller) -> Result<()> {
-        NacManager::disable_as(self, caller).await
+    async fn disable_as(&self, caller: &NacCaller) -> crate::Result<()> {
+        Ok(NacManager::disable_as(self, caller).await?)
     }
-    async fn re_enable_as(&self, caller: &NacCaller) -> Result<()> {
-        NacManager::re_enable_as(self, caller).await
+    async fn re_enable_as(&self, caller: &NacCaller) -> crate::Result<()> {
+        Ok(NacManager::re_enable_as(self, caller).await?)
     }
     async fn change_relationship_as(
         &self,
         caller: &NacCaller,
         request: &NacRelationshipRequest,
-    ) -> Result<bool> {
-        NacManager::change_relationship_as(self, caller, request).await
+    ) -> crate::Result<bool> {
+        Ok(NacManager::change_relationship_as(self, caller, request).await?)
     }
-    async fn purge(&self, requestor: &Did) -> Result<()> {
-        NacManager::purge(self, requestor).await
+    async fn purge(&self, requestor: &Did) -> crate::Result<()> {
+        Ok(NacManager::purge(self, requestor).await?)
     }
-    async fn add_admin(&self, requestor: &Did, target: &Did) -> Result<bool> {
-        NacManager::add_admin(self, requestor, target).await
+    async fn add_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool> {
+        Ok(NacManager::add_admin(self, requestor, target).await?)
     }
-    async fn remove_admin(&self, requestor: &Did, target: &Did) -> Result<bool> {
-        NacManager::remove_admin(self, requestor, target).await
+    async fn remove_admin(&self, requestor: &Did, target: &Did) -> crate::Result<bool> {
+        Ok(NacManager::remove_admin(self, requestor, target).await?)
     }
     async fn add_permission_grant(
         &self,
         requestor: &Did,
         target: &Did,
         permission: NodePermission,
-    ) -> Result<bool> {
-        NacManager::add_permission_grant(self, requestor, target, permission).await
+    ) -> crate::Result<bool> {
+        Ok(NacManager::add_permission_grant(self, requestor, target, permission).await?)
     }
     async fn remove_permission_grant(
         &self,
         requestor: &Did,
         target: &Did,
         permission: NodePermission,
-    ) -> Result<bool> {
-        NacManager::remove_permission_grant(self, requestor, target, permission).await
+    ) -> crate::Result<bool> {
+        Ok(NacManager::remove_permission_grant(self, requestor, target, permission).await?)
     }
     async fn info(&self) -> NacInfo {
         NacManager::info(self).await
@@ -210,7 +217,7 @@ impl<S: ZanzibarStore + ?Sized + 'static> NacManagerApi for NacManager<S> {
         &self,
         requestor: &Did,
         subject: &Did,
-    ) -> Result<Vec<acp::nac::PermissionProvenance>> {
-        NacManager::explain_subject(self, requestor, subject).await
+    ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
+        Ok(NacManager::explain_subject(self, requestor, subject).await?)
     }
 }

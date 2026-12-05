@@ -98,7 +98,7 @@ impl CliRun for PrintDump {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             let lines = state
-                .defra_client_as(action.common.node(), None, identity, &["dump"])
+                .defra_client_as_harness(action.common.node(), None, identity, &["dump"])
                 .map_err(Failure::operation)?;
             printed(lines)
         });

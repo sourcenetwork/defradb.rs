@@ -48,11 +48,7 @@ pub(crate) async fn winning_commit(
 }
 
 async fn stored_value(blockstore: &NamespaceView, cid: &Cid) -> Result<Option<NormalValue>> {
-    let Some(bytes) = blockstore
-        .get(&cid_bytes(cid))
-        .await
-        .map_err(Error::Storage)?
-    else {
+    let Some(bytes) = blockstore.get(&cid_bytes(cid)).await? else {
         return Ok(None);
     };
     let block = Block::from_dag_cbor(&bytes)

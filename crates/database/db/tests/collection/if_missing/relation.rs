@@ -100,7 +100,10 @@ fn a_collection_that_says_something_else_differs_without_its_counterpart() {
                 .await
                 .expect_err(&format!("{again} is not {first}"));
             assert!(
-                matches!(error, Error::DefinitionDiffers(_)),
+                matches!(
+                    error,
+                    db::Error::AddCollection(AddCollectionError::DefinitionDiffers(_))
+                ),
                 "{again}: {error:?}"
             );
         })

@@ -9,8 +9,8 @@ impl CollectionVersion {
     /// readable strings (`"String"`, `"[Int!]"`, `"lww"`) instead of their
     /// numeric IDs. Go's `CollectionVersion.Display`. It deserializes back
     /// into the same version.
-    pub fn display(&self) -> serde_json::Result<Value> {
-        let mut value = serde_json::to_value(self)?;
+    pub fn display(&self) -> crate::Result<Value> {
+        let mut value = serde_json::to_value(self).map_err(crate::SchemaError::JsonValue)?;
         if let Some(fields) = value.get_mut("Fields").and_then(Value::as_array_mut) {
             for (field, description) in fields.iter_mut().zip(&self.fields) {
                 if let Some(kind) = kind_name(&description.kind) {

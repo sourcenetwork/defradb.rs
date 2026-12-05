@@ -268,6 +268,13 @@ impl ForeignProvider {
     }
 }
 
+fn proof_read_error(error: verified::ProofReadError) -> ReadError {
+    match error {
+        verified::ProofReadError::Provider(error) => Box::new(error),
+        error => Box::new(error),
+    }
+}
+
 /// Whether a home whose genesis check stands at `served` may be read: only
 /// once it was proven to serve `genesis_id`. Until then nothing it says is
 /// known to be that deployment's, so a read is retryably unavailable.
@@ -460,7 +467,9 @@ impl VeraProvider for ForeignProvider {
         query: ActorRelationshipQuery<'_>,
     ) -> Result<bool, ProviderError> {
         self.read("foreign relationship", || async {
-            exact_relationship::query_at(&self.light_client, query).await
+            exact_relationship::query_at(&self.light_client, query)
+                .await
+                .map_err(proof_read_error)
         })
         .await
     }
@@ -470,7 +479,9 @@ impl VeraProvider for ForeignProvider {
         query: &acp::TransportSentinelQuery,
     ) -> Result<bool, ProviderError> {
         self.read("foreign sentinel", || async {
-            exact_relationship::sentinel_at(&self.light_client, query).await
+            exact_relationship::sentinel_at(&self.light_client, query)
+                .await
+                .map_err(proof_read_error)
         })
         .await
     }

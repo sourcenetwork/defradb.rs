@@ -16,6 +16,13 @@ pub(super) enum ChangeKind {
     Delete,
 }
 
+pub(super) trait WrapRelationshipError: Fn(DocAcpError) -> DocAcpError + Copy {}
+
+impl<Callback> WrapRelationshipError for Callback where
+    Callback: Fn(DocAcpError) -> DocAcpError + Copy
+{
+}
+
 impl ChangeKind {
     pub(super) fn of(delete: bool) -> Self {
         if delete {
@@ -49,7 +56,7 @@ impl ChangeKind {
 
     /// Wraps an error from the policy side of the change in Go's
     /// `failed to <verb> document actor relationship with acp`.
-    pub(super) fn wrap(self) -> impl Fn(DocAcpError) -> DocAcpError + Copy {
+    pub(super) fn wrap(self) -> impl WrapRelationshipError {
         // What the collection lookup finds before ACP is asked is Go's own
         // error, unwrapped.
         move |source| match source {
