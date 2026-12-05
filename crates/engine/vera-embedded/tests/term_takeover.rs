@@ -1,25 +1,28 @@
 //! A provider that follows its deployment when a second device takes it over.
 //!
 //! Two devices of one account run the deployment: a laptop, active, and a
-//! phone, its backup. The phone is away while the laptop finalizes a grant
-//! and a registration the provider sends; then the laptop goes down, and the
-//! user confirms a takeover on the phone. Its cut is the phone's newest
-//! block, so the grant and the registration are void in the new term,
-//! although they verified. The provider reached the laptop and now reaches
-//! the phone. It takes the new term only under its certificate, which names
-//! the deployment's genesis, sends again what the term voided, and decides
-//! from the new term's blocks once it has. A provider without the genesis
-//! identifier refuses the new term and reads nothing.
+//! phone, its backup. While the phone is away, the laptop rotates the worker
+//! key, drops the reply, and confirms an access grant and registration after
+//! the worker reopens. The phone takes over at a cut before the rotation.
+//! The provider follows the certified term, replays the rotation and both
+//! access changes, and uses the replacement key on the new term. A provider
+//! without the genesis identifier refuses the new term and reads nothing.
 //!
 //! `HostedNode` hosts one device and cannot switch, so both devices are
 //! `vera_node::EmbeddedNode`s driven here; the provider is the one a
 //! DefraDB node builds, over in-process transports.
 
 use std::net::SocketAddr;
+use std::num::NonZeroU64;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::{Duration, Instant};
 
+use alloy_primitives::B256;
+use alloy_sol_types::SolCall as _;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use events::Bus as _;
 use futures::future::BoxFuture;
@@ -27,11 +30,17 @@ use regolith::sync::{ArrayQueue, Atom};
 use serde_json::Value;
 use vera::vera_rs::{
     AcpTransport, GenesisSource, HeaderStream, NativeWorker, RpcTransport, TransportError,
-    VeraRsProvider,
+    VeraRsClient, VeraRsProvider,
 };
 use vera::{AcpTuning, VeraProvider};
+use vera_client::administration::{
+    approve_administration, AdministrativeCommand, AdministrativeRequest, CommandKeyChange,
+    SignedAdministrativeRequest,
+};
 use vera_client::term::{approve_term, TermCertificate, TermChange};
+use vera_domain::NativeRequest;
 use vera_embedded::EmbeddedTransport;
+use vera_modules::vera::abi::IVera;
 use vera_node::{
     Device, DeviceKey, EmbedError, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis,
     Switching, TermRefusal,
@@ -57,6 +66,8 @@ const READER: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
 struct Following {
     current: Atom<EmbeddedTransport>,
     proof_gate: ArrayQueue<ProofGate>,
+    drop_submission_reply: AtomicBool,
+    accepted_submission: Mutex<Option<B256>>,
 }
 
 struct ProofGate {
@@ -79,7 +90,19 @@ impl RpcTransport for Following {
         max_bytes: usize,
     ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
         let current = self.current.load_clone();
-        Box::pin(async move { RpcTransport::call(&current, method, params, max_bytes).await })
+        Box::pin(async move {
+            let answer = RpcTransport::call(&current, method, params, max_bytes).await?;
+            if method == "vera_sendNativeTx"
+                && self.drop_submission_reply.swap(false, Ordering::Relaxed)
+            {
+                *self.accepted_submission.lock().unwrap() =
+                    Some(serde_json::from_value(answer).unwrap());
+                return Err(vera::ProviderError::Unavailable(
+                    "submission reply lost".into(),
+                ));
+            }
+            Ok(answer)
+        })
     }
 }
 
@@ -164,12 +187,56 @@ fn pair(directories: [&Path; 2], deployment: &SoloDeployment, keys: [DeviceKey; 
     })
 }
 
-/// `change` approved by the deployment's only operator, whose secret key is 1.
-fn certify(change: TermChange) -> TermCertificate {
+fn operator_key() -> vera_client::Secp256k1SigningKey {
     let mut secret = [0u8; 32];
     secret[31] = 1;
-    let key = vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap();
-    TermCertificate::by_operators(change, vec![approve_term(&change, 0, &key).unwrap()])
+    vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap()
+}
+
+/// `change` approved by the deployment's only operator, whose secret key is 1.
+fn certify(change: TermChange) -> TermCertificate {
+    TermCertificate::by_operators(
+        change,
+        vec![approve_term(&change, 0, &operator_key()).unwrap()],
+    )
+}
+
+async fn enroll_worker(node: &EmbeddedNode, transport: Arc<Following>, change: CommandKeyChange) {
+    let request = AdministrativeRequest {
+        genesis_id: node.genesis_id().0,
+        sequence: 0,
+        expires_at: now() + 300,
+        command: AdministrativeCommand::EnrollHybridCommandKey(change.encode()),
+    };
+    let signed = SignedAdministrativeRequest {
+        approvals: vec![approve_administration(&request, 0, &operator_key()).unwrap()],
+        request,
+    };
+    let calldata = IVera::applyAdministrationCall {
+        request: serde_json::to_vec(&signed).unwrap().into(),
+    }
+    .abi_encode();
+    let wire = vera_client::BlsSigner::random(CHAIN_ID)
+        .unwrap()
+        .sign_native_tx(vera_client::VERA_ADDRESS, calldata.into())
+        .unwrap();
+    let client = VeraRsClient::with_transport(transport);
+    let id = client.send(&wire).await.unwrap();
+    wait_success(node, &client, id).await;
+}
+
+async fn wait_success(node: &EmbeddedNode, client: &VeraRsClient, id: B256) {
+    eventually(Duration::from_secs(60), || async {
+        let response = client
+            .receipt(id, node.consensus_key())
+            .await
+            .unwrap()
+            .ok_or("receipt pending")?;
+        let receipt = response.verify(id, node.consensus_key()).unwrap();
+        assert!(receipt.success(), "{receipt:?}");
+        Ok::<_, &str>(())
+    })
+    .await;
 }
 
 async fn height(node: &EmbeddedNode) -> u64 {
@@ -209,9 +276,13 @@ where
 }
 
 /// The submission the provider's worker journaled as confirmed under `sequence`.
-fn journaled(root: &Path, sequence: u64) -> Value {
+fn journal_entry(root: &Path, sequence: u64) -> Value {
     let entry = std::fs::read(root.join(format!("worker/confirmed/{sequence:020}.entry"))).unwrap();
-    serde_json::from_slice::<Value>(&entry).unwrap()["submission"].clone()
+    serde_json::from_slice::<Value>(&entry).unwrap()
+}
+
+fn journaled(root: &Path, sequence: u64) -> Value {
+    journal_entry(root, sequence)["submission"].clone()
 }
 
 /// Whether `node` serves a receipt for `submission`.
@@ -250,8 +321,9 @@ async fn provider(
     edge: &edge::Edge,
     bus: Option<std::sync::Arc<dyn events::Bus>>,
 ) -> VeraRsProvider {
-    let keyring = keyring::FileKeyring::open(root.join("keys"), b"test-password").unwrap();
-    let worker = NativeWorker::open(&root.join("worker"), &keyring, CHAIN_ID).unwrap();
+    let keyring =
+        Arc::new(keyring::FileKeyring::open(root.join("keys"), b"test-password").unwrap());
+    let worker = NativeWorker::open_with_keyring(&root.join("worker"), keyring, CHAIN_ID).unwrap();
     VeraRsProvider::with_transport(
         transport.clone(),
         transport,
@@ -310,14 +382,18 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
             &edge,
         )),
         proof_gate: ArrayQueue::new(1),
+        drop_submission_reply: AtomicBool::new(false),
+        accepted_submission: Mutex::new(None),
     });
     let bus = Arc::new(events::ChannelBus::default());
     let mut takeover_reports = bus.subscribe(&[events::EventName::AcpTakeoverReconciled]);
+    let named_root = root.path().join("named");
+    let genesis = GenesisSource::Hosted(laptop.genesis_id().0);
     let named = provider(
         transport.clone(),
         &consensus_key,
-        GenesisSource::Hosted(laptop.genesis_id().0),
-        &root.path().join("named"),
+        genesis,
+        &named_root,
         &edge,
         Some(bus.clone()),
     )
@@ -338,6 +414,19 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
         .register_object(&delegation, &policy, "document", "kept", &[])
         .await
         .unwrap();
+    let initial_key = named.stage_hybrid_worker().await.unwrap();
+    enroll_worker(&laptop, transport.clone(), initial_key).await;
+    drop(named);
+    let named = provider(
+        transport.clone(),
+        &consensus_key,
+        genesis,
+        &named_root,
+        &edge,
+        Some(bus.clone()),
+    )
+    .await;
+
     // The phone holds everything so far.
     run_until(&phone, height(&laptop).await).await;
 
@@ -356,6 +445,37 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     }
     phone.stop().await.unwrap();
     laptop.resume().await.unwrap();
+    let rotation = named
+        .stage_hybrid_worker_rotation(NonZeroU64::MIN)
+        .await
+        .unwrap();
+    transport
+        .drop_submission_reply
+        .store(true, Ordering::Relaxed);
+    assert!(matches!(named.rotate_hybrid_worker(&rotation).await,
+        Err(vera::ProviderError::Unavailable(reason)) if reason.contains("submission reply lost")));
+    let accepted = transport.accepted_submission.lock().unwrap().unwrap();
+    wait_success(
+        &laptop,
+        &VeraRsClient::with_transport(transport.clone()),
+        accepted,
+    )
+    .await;
+    drop(named);
+    let named = provider(
+        transport.clone(),
+        &consensus_key,
+        genesis,
+        &named_root,
+        &edge,
+        Some(bus.clone()),
+    )
+    .await;
+    let rotation_entry = journal_entry(&named_root, 2);
+    let wire = hex::decode(rotation_entry["wire"].as_str().unwrap()).unwrap();
+    assert!(
+        matches!(NativeRequest::decode_wire(&wire).unwrap(), NativeRequest::Hybrid(tx) if tx.generation() == 1)
+    );
     let reader = vera::SubjectRef::Actor(READER.into());
     named
         .set_relationship(&delegation, &policy, "document", "kept", "reader", &reader)
@@ -427,11 +547,11 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
         .await
         .unwrap();
     assert_eq!(phone.term(), 1);
-    // The grant (sequence 2) and the registration (3) are void: the phone
-    // never had them. The registration before them (1) is kept.
-    let named_root = root.path().join("named");
-    let [kept, granted, lost] = [1, 2, 3].map(|sequence| journaled(&named_root, sequence));
+    let [kept, rotated, granted, lost] =
+        [1, 2, 3, 4].map(|sequence| journaled(&named_root, sequence));
+    assert_eq!(rotated, serde_json::to_value(accepted).unwrap());
     assert!(holds(&phone, &kept).await);
+    assert!(!holds(&phone, &rotated).await);
     assert!(!holds(&phone, &granted).await && !holds(&phone, &lost).await);
     transport.to(&phone, &edge);
 
@@ -494,6 +614,7 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     );
     // They were sent again exactly as signed: the phone holds the same
     // submissions now.
+    assert!(holds(&phone, &rotated).await);
     assert!(holds(&phone, &granted).await && holds(&phone, &lost).await);
     let status = named.acp_light_client_status().unwrap();
     assert!(status.height > change.cut.height);
