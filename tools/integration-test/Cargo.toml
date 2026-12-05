@@ -96,7 +96,7 @@ required-features = ["generator"]
 
 [dev-dependencies]
 query = { path = "../../crates/engine/query", features = ["testing"] }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "1e4f94c902add67cc90b8cde55c5b7bbafb576e1" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7" }
 mantra-macros = "0.9"
 vera-client = "0.2.0"
 vera-domain = "0.2.0"

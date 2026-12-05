@@ -12,7 +12,7 @@ use vera::vera_rs::{
 };
 use vera::AcpTuning;
 use vera_client::bulletin::sealed::{DeviceEncryptionKey, SealedPostError};
-use vera_domain::{RefusalKind, RefusingModule};
+use vera_domain::{NativeRequest, RefusalKind, RefusingModule};
 use vera_embedded::{DeviceChange, DeviceKey, EmbeddedTransport, HostedNode};
 use vera_modules::bulletin::keys;
 
@@ -73,12 +73,15 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     let tuning = AcpTuning::default();
     let transport = Arc::new(node.transport(tuning.request_timeout));
     let namespace = "hosted-readers";
-    let keyring = keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
-        .expect("keyring");
+    let keyring = Arc::new(
+        keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
+            .expect("keyring"),
+    );
     let worker_dir = directory.path().join("worker");
     let lost_reply = Arc::new(LostReply::default());
     let open_provider = async || {
-        let worker = NativeWorker::open(&worker_dir, &keyring, DEPLOYMENT).expect("worker");
+        let worker = NativeWorker::open_with_keyring(&worker_dir, keyring.clone(), DEPLOYMENT)
+            .expect("worker");
         let publisher = worker.did().to_owned();
         let provider = VeraRsProvider::with_transport(
             Arc::new(LoseSubmissionReply {
@@ -99,6 +102,15 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         (vera::VeraDocumentACP::new(Arc::new(provider)), publisher)
     };
     let (provider, publisher) = open_provider().await;
+    let change = provider.stage_hybrid_worker().await.unwrap();
+    let enrollment = node
+        .hybrid_enrollment_request(change, now() + 300)
+        .await
+        .unwrap();
+    node.administer(&approved(enrollment)).await.unwrap();
+    drop(provider);
+    let (provider, reopened_publisher) = open_provider().await;
+    assert_eq!(reopened_publisher, publisher);
     let public_key = key.public_key();
     for command in [
         SealedBulletinCommand::RegisterNamespace(namespace),
@@ -147,6 +159,17 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .expect("recover original publication");
     assert_eq!(receipt.tx_hash, accepted);
     assert!(receipt.success(), "{receipt:?}");
+    let publication =
+        std::fs::read(worker_dir.join("confirmed/00000000000000000003.entry")).unwrap();
+    let publication: Value = serde_json::from_slice(&publication).unwrap();
+    assert_eq!(
+        publication["submission"],
+        serde_json::to_value(accepted).unwrap()
+    );
+    let wire = hex::decode(publication["wire"].as_str().unwrap()).unwrap();
+    assert!(
+        matches!(NativeRequest::decode_wire(&wire).unwrap(), NativeRequest::Hybrid(tx) if tx.generation() == 1)
+    );
     let submissions = lost_reply.submissions.load(Ordering::Relaxed);
     drop(provider);
     let (provider, reopened_publisher) = open_provider().await;
