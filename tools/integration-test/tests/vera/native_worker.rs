@@ -189,7 +189,7 @@ async fn native_provider_recovers_pending_before_concurrent_requests() {
 /// back; `connect` builds the provider under test over a worker.
 pub(super) async fn provider_recovers_pending<C, P>(rpc_url: &str, connect: C)
 where
-    C: Fn(NativeWorker) -> P,
+    C: ProviderRecoversPendingCallback<P>,
     P: std::future::Future<Output = Result<vera::VeraRsProvider, vera::ProviderError>>,
 {
     use vera::VeraProvider;
@@ -247,4 +247,17 @@ where
     let worker = NativeWorker::open(&directory, &keys, 9001).unwrap();
     assert_eq!(worker.next_sequence(), 4);
     assert!(worker.pending().is_none());
+}
+
+pub(super) trait ProviderRecoversPendingCallback<P>: Fn(NativeWorker) -> P
+where
+    P: std::future::Future<Output = Result<vera::VeraRsProvider, vera::ProviderError>>,
+{
+}
+
+impl<CallbackImplementation, P> ProviderRecoversPendingCallback<P> for CallbackImplementation
+where
+    P: std::future::Future<Output = Result<vera::VeraRsProvider, vera::ProviderError>>,
+    CallbackImplementation: Fn(NativeWorker) -> P + ?Sized,
+{
 }

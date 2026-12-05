@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tempfile::TempDir;
-use vera_embedded::{Deployment, HostConfig, HostedNode};
+use vera_embedded::{Deployment, HostConfig, HostDevice, HostedNode};
 
 /// The deployment every scenario's Vera node runs.
 const DEPLOYMENT: u64 = 9001;
@@ -25,6 +25,21 @@ const START_ATTEMPTS: usize = 3;
 /// How long a client identity's delegation holds: longer than any scenario.
 const DELEGATION_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
+/// The last failed attempt to start the shared Vera node.
+#[derive(Debug, thiserror::Error)]
+pub enum VeraStartError {
+    #[error("directory: {0}")]
+    Directory(#[source] std::io::Error),
+    #[error("clock: {0}")]
+    Clock(#[source] std::time::SystemTimeError),
+    #[error("{0}")]
+    Host(#[from] vera_embedded::Error),
+    #[error("{0}")]
+    Worker(#[from] workers::Error),
+    #[error("the Vera node bound no JSON-RPC listener")]
+    NoListener,
+}
+
 /// The shared Vera node a DefraDB node decides document ACP on, and the
 /// directory its Vera worker keeps its journal and key in across restarts.
 pub type NodeVera = (Arc<SharedVera>, Arc<TempDir>);
@@ -32,6 +47,9 @@ pub type NodeVera = (Arc<SharedVera>, Arc<TempDir>);
 /// A running Vera node, the address it serves JSON-RPC on, and its state.
 pub struct SharedVera {
     node: regolith::sync::Mutex<Option<HostedNode>>,
+    /// Whether the deployment was stopped, which `config` reports without
+    /// waiting on the lock it is not allowed to take from a sync context.
+    stopped: std::sync::atomic::AtomicBool,
     consensus_key: String,
     deployment_id: u64,
     rpc: SocketAddr,
@@ -40,20 +58,22 @@ pub struct SharedVera {
 
 impl SharedVera {
     /// Starts the node, on a fresh directory each try.
-    pub fn start(edge: &edge::Edge) -> Result<Self, String> {
-        let mut last = String::new();
+    pub fn start(edge: &edge::Edge) -> crate::Result<Self> {
+        let mut last = None;
         for _ in 0..START_ATTEMPTS {
             match workers::block_on(Self::start_once(edge)) {
                 Ok(Ok(vera)) => return Ok(vera),
-                Ok(Err(error)) => last = error,
-                Err(error) => last = error.to_string(),
+                Ok(Err(error)) => last = Some(error),
+                Err(error) => last = Some(error.into()),
             }
         }
-        Err(format!("the shared Vera node did not start: {last}"))
+        Err(crate::Error::VeraStart(Box::new(
+            last.expect("at least one start attempt"),
+        )))
     }
 
-    async fn start_once(edge: &edge::Edge) -> Result<Self, String> {
-        let directory = tempfile::tempdir().map_err(|e| format!("directory: {e}"))?;
+    async fn start_once(edge: &edge::Edge) -> Result<Self, VeraStartError> {
+        let directory = tempfile::tempdir().map_err(VeraStartError::Directory)?;
         let node = HostedNode::start_serving(
             HostConfig {
                 data_dir: directory.path().join("vera"),
@@ -63,25 +83,26 @@ impl SharedVera {
                     operator_keys: vec![OPERATOR.to_owned()],
                     created: std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map_err(|e| format!("clock: {e}"))?
+                        .map_err(VeraStartError::Clock)?
                         .as_secs(),
                     policies: Vec::new(),
+                    devices: Vec::new(),
                 },
+                device: HostDevice::Alone,
                 listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
             },
             Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
             edge,
         )
-        .await
-        .map_err(|e| e.to_string())?;
-        let rpc = node
-            .rpc_addr()
-            .ok_or("the Vera node bound no JSON-RPC listener")?;
+        .await?;
+        let rpc = node.rpc_addr().ok_or(VeraStartError::NoListener)?;
         Ok(Self {
             consensus_key: node.consensus_key().to_owned(),
             deployment_id: node.chain_id(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
             node: regolith::sync::Mutex::new(Some(node)),
             rpc,
             _directory: directory,
@@ -91,6 +112,8 @@ impl SharedVera {
     /// Stop the deployment while the DefraDB nodes keep their connections.
     pub async fn stop(&self) -> Result<(), String> {
         let mut node = self.node.lock().await;
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(node) = node.take() {
             node.stop().await.map_err(|error| error.to_string())?;
         }
@@ -100,10 +123,13 @@ impl SharedVera {
     /// The configuration a DefraDB node acting as `actor_key`, a secp256k1
     /// key, reaches this Vera node with. Its worker keeps its journal and key
     /// under `home`, which must outlive the node and survive its restarts.
-    pub fn config(&self, actor_key: &[u8], home: &Path) -> Result<defra_node::VeraConfig, String> {
+    pub fn config(&self, actor_key: &[u8], home: &Path) -> crate::Result<defra_node::VeraConfig> {
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::Error::VeraStopped);
+        }
         let keyring: Arc<dyn keyring::Keyring> = Arc::new(
             keyring::FileKeyring::open(home.join("keys"), b"test-password")
-                .map_err(|e| format!("Vera worker keyring: {e}"))?,
+                .map_err(crate::Error::VeraKeyring)?,
         );
         Ok(defra_node::VeraConfig {
             rpc_address: format!("http://{}", self.rpc),
@@ -125,32 +151,27 @@ impl SharedVera {
 /// delegation to the node's worker, as Go's remote ACP acts only under the
 /// caller's bearer token: the caller signs it with its key for the audience
 /// the node names, and sends it as its bearer token over HTTP.
-pub fn delegation(node: &defra_node::Node, seed: u64) -> Result<Option<String>, String> {
+pub fn delegation(node: &defra_node::Node, seed: u64) -> crate::Result<Option<String>> {
     use acp::RemotePolicies as _;
-    use vera::vera_rs::{DelegationSigner, Ed25519Signer, Secp256k1Signer};
+    use vera_delegation::{DelegationSigner, Ed25519Signer, Secp256k1Signer};
     let Some(vera) = node.vera_acp() else {
         return Ok(None);
     };
     let audience = vera
         .light_client_status()?
         .delegation
-        .ok_or("the node's Vera names no delegation audience")?;
+        .ok_or(crate::Error::VeraAudience)?;
     let signer: Box<dyn DelegationSigner> =
         match crate::scenario::identity::ed25519_private_key(seed) {
-            Some(key) => Box::new(Ed25519Signer::from_slice(&key).map_err(|e| e.to_string())?),
+            Some(key) => Box::new(Ed25519Signer::from_slice(&key)?),
             None => {
                 let key = crate::scenario::identity::private_key(seed);
-                Box::new(Secp256k1Signer::from_slice(&key).map_err(|e| e.to_string())?)
+                Box::new(Secp256k1Signer::from_slice(&key)?)
             }
         };
-    workers::block_on(vera::vera_rs::caller_delegation(
-        signer.as_ref(),
-        &audience,
-        DELEGATION_LIFETIME,
-    ))
-    .map_err(|e| e.to_string())?
-    .map(Some)
-    .map_err(|e| e.to_string())
+    Ok(Some(workers::block_on(
+        vera_delegation::caller_delegation(signer.as_ref(), &audience, DELEGATION_LIFETIME),
+    )??))
 }
 
 impl Drop for SharedVera {

@@ -70,7 +70,7 @@ impl OwedProvider {
         self.registrations.load(Ordering::Relaxed)
     }
 
-    fn write(&self, token: &str) -> std::result::Result<bool, ProviderError> {
+    fn write(&self, token: &str) -> crate::Result<bool> {
         self.tokens.push(token.to_string());
         if self.expires_in_flight.load(Ordering::Relaxed) {
             self.expired.store(true, Ordering::Relaxed);
@@ -94,7 +94,7 @@ impl VeraProvider for OwedProvider {
         "0x0".to_string()
     }
 
-    async fn create_bearer_token(&self, did: &str) -> std::result::Result<String, ProviderError> {
+    async fn create_bearer_token(&self, did: &str) -> crate::Result<String> {
         self.create_bearer_token_as(&RequestContext::ambient(), did)
             .await
     }
@@ -103,7 +103,7 @@ impl VeraProvider for OwedProvider {
         &self,
         context: &RequestContext,
         did: &str,
-    ) -> std::result::Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         if self.holds_key_for(did) {
             return Ok(format!("signed:{did}"));
         }
@@ -144,10 +144,7 @@ impl VeraProvider for OwedProvider {
         })
     }
 
-    fn caller_of_delegation(
-        &self,
-        token: &str,
-    ) -> Option<std::result::Result<acp::AuthenticatedCaller, ProviderError>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<acp::AuthenticatedCaller>> {
         let did = token.strip_prefix("delegation:")?;
         Some(if self.expired.load(Ordering::Relaxed) {
             Err(ProviderError::Config("caller delegation: expired".into()))
@@ -163,7 +160,7 @@ impl VeraProvider for OwedProvider {
         &self,
         token: &str,
         command: &crate::PolicyCommand<'_>,
-    ) -> Option<std::result::Result<String, ProviderError>> {
+    ) -> Option<crate::Result<String>> {
         let (did, names) = token.strip_prefix("request:")?.split_once('|')?;
         Some(if self.expired.load(Ordering::Relaxed) {
             if self.windowed.load(Ordering::Relaxed) {
@@ -191,7 +188,7 @@ impl VeraProvider for OwedProvider {
         &self,
         _policy_yaml: &str,
         _nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         unreachable!("no policy is created here")
     }
 
@@ -202,7 +199,7 @@ impl VeraProvider for OwedProvider {
         _resource: &str,
         _object_id: &str,
         _relationships: &[acp::DerivedRelationship],
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         self.registrations.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -213,7 +210,7 @@ impl VeraProvider for OwedProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         Ok(())
     }
 
@@ -225,7 +222,7 @@ impl VeraProvider for OwedProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write(bearer_token)
     }
 
@@ -237,7 +234,7 @@ impl VeraProvider for OwedProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write(bearer_token)
     }
 
@@ -252,7 +249,7 @@ impl VeraProvider for OwedProvider {
         _subject_resource: &str,
         _subject_object_id: &str,
         _subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write(bearer_token)
     }
 
@@ -267,7 +264,7 @@ impl VeraProvider for OwedProvider {
         _subject_resource: &str,
         _subject_object_id: &str,
         _subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write(bearer_token)
     }
 
@@ -281,14 +278,14 @@ impl VeraProvider for OwedProvider {
         _subject_resource: &str,
         _subject_object_id: &str,
         _subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write("the providers own actor")
     }
 
     async fn query_policy(
         &self,
         _policy_id: &str,
-    ) -> std::result::Result<Option<crate::ProviderPolicyInfo>, ProviderError> {
+    ) -> crate::Result<Option<crate::ProviderPolicyInfo>> {
         Ok(None)
     }
 
@@ -297,7 +294,7 @@ impl VeraProvider for OwedProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(bool, String), ProviderError> {
+    ) -> crate::Result<(bool, String)> {
         Ok((false, String::new()))
     }
 
@@ -308,7 +305,7 @@ impl VeraProvider for OwedProvider {
         _object_id: &str,
         permission: &str,
         actor_did: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         Ok(permission == "manager" && actor_did == HELD)
     }
 }

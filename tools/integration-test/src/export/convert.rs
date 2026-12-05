@@ -188,7 +188,13 @@ where
 
 /// The action a scenario step is, if the action holds everything the step
 /// says.
-pub fn from_wire<A>(step: &WireStep, variants: &[Variant]) -> Result<A, String>
+pub fn from_wire<A>(step: &WireStep, variants: &[Variant]) -> crate::Result<A>
+where
+    A: Op,
+{
+    from_wire_harness(step, variants).map_err(crate::Error::operation)
+}
+pub(crate) fn from_wire_harness<A>(step: &WireStep, variants: &[Variant]) -> Result<A, String>
 where
     A: Op,
 {

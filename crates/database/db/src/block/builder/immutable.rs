@@ -60,7 +60,7 @@ pub(crate) fn immutable_fields(
         {
             continue;
         }
-        let data = encode_value_as_cbor(field_value.value())?;
+        let data = encode_value_as_cbor(field_value.value()).map_err(|error| error.to_string())?;
         fields.insert(field_name.clone(), serde_bytes::ByteBuf::from(data));
     }
     Ok(fields)

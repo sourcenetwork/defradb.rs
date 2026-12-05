@@ -128,7 +128,7 @@ impl BlockSyncCompletionTracker {
 
     /// Apply `f` to a copy of the state and publish it. `f` may run more than
     /// once under contention, so it must stay pure.
-    fn update<R>(&self, mut f: impl FnMut(&mut BlockSyncCompletionState) -> R) -> R {
+    fn update<R>(&self, mut f: impl UpdateCallback<R>) -> R {
         loop {
             let current = self.state.load();
             let mut next = BlockSyncCompletionState::clone(&current);
@@ -183,7 +183,7 @@ impl BlockSyncCompletionTracker {
     }
 
     pub(crate) fn complete_with(&self, query_id: QueryId, completion: FetchCompletion) -> bool {
-        // Iroh allocates and dispatches the transport query before
+        // pinc allocates and dispatches the transport query before
         // sync_blocks returns its ID. A fast failure can therefore arrive
         // before the poll owner installs its waiter. Latch the terminal
         // result so registration observes state, not a lossy edge.
@@ -223,7 +223,10 @@ impl BlockSyncCompletionTracker {
     }
 }
 
-impl<B: Blockstore + 'static> SyncManager<B> {
+impl<B> SyncManager<B>
+where
+    B: Blockstore + 'static,
+{
     pub(crate) fn block_sync_completion_tracker(&self) -> BlockSyncCompletionTracker {
         self.block_sync_completions.clone()
     }
@@ -318,6 +321,13 @@ impl<B: Blockstore + 'static> SyncManager<B> {
 
         Ok(true)
     }
+}
+
+trait UpdateCallback<R>: FnMut(&mut BlockSyncCompletionState) -> R {}
+
+impl<CallbackImplementation, R> UpdateCallback<R> for CallbackImplementation where
+    CallbackImplementation: FnMut(&mut BlockSyncCompletionState) -> R + ?Sized
+{
 }
 
 #[cfg(test)]

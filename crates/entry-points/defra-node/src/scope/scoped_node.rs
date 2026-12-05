@@ -75,6 +75,16 @@ impl<'n> ScopedNode<'n> {
         Self::new(self.node, self.scope.with_dac_bypass(bypass))
     }
 
+    /// This scope's requests tagged with `origin` instead, or with none for
+    /// `None`. See [`Node::with_origin`].
+    #[must_use]
+    pub fn with_origin<O>(self, origin: O) -> Self
+    where
+        O: Into<Option<String>>,
+    {
+        Self::new(self.node, self.scope.with_origin(origin.into()))
+    }
+
     /// This scope running in the explicit transaction `id`, begun elsewhere.
     /// See [`Node::with_transaction`].
     pub fn with_transaction(self, id: TxnId) -> TxnNode<'n> {

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use cid::Cid;
 use defra_core::{Block, CrdtDelta};
+use document::DocID;
 use storage::corekv::{IterOptions, Store};
 use storage::keys::headstore::{HeadstoreDocKey, HeadstorePriorityKey};
 
@@ -21,11 +22,17 @@ use crate::database::DB;
 ///
 /// This implementation queries the headstore for composite head CIDs
 /// to respond to DocSync requests from peers.
-pub struct DbHeadProvider<S: Store> {
+pub struct DbHeadProvider<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
 }
 
-impl<S: Store> DbHeadProvider<S> {
+impl<S> DbHeadProvider<S>
+where
+    S: Store,
+{
     /// Create a new DbHeadProvider with the given database.
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self { db }
@@ -34,7 +41,10 @@ impl<S: Store> DbHeadProvider<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocumentHeadProvider for DbHeadProvider<S> {
+impl<S> DocumentHeadProvider for DbHeadProvider<S>
+where
+    S: Store + 'static,
+{
     async fn get_document_heads(&self, doc_id: &str) -> p2p::error::Result<Vec<Cid>> {
         // Create a read-only transaction to access the headstore
         let txn = self.db.new_txn(true).await.map_err(|e| {
@@ -66,7 +76,10 @@ impl<S: Store + 'static> DocumentHeadProvider for DbHeadProvider<S> {
         let mut iter = crate::block::heads::document::iterator(&headstore, opts)
             .await
             .map_err(|e| {
-                p2p::error::Error::HeadProvider(format!("failed to iterate headstore: {}", e))
+                let e = crate::error::storage_detail(&e);
+                {
+                    p2p::error::Error::HeadProvider(format!("failed to iterate headstore: {}", e))
+                }
             })?;
 
         let mut cids = Vec::new();
@@ -252,9 +265,60 @@ impl<S: Store + 'static> DocumentHeadProvider for DbHeadProvider<S> {
         let found = crate::block::heads::live_collection_heads(&headstore, short_id)
             .await
             .map_err(|e| {
-                p2p::error::Error::HeadProvider(format!("failed to read collection heads: {}", e))
+                let e = crate::error::storage_detail(&e);
+                {
+                    p2p::error::Error::HeadProvider(format!(
+                        "failed to read collection heads: {}",
+                        e
+                    ))
+                }
             })?;
 
         Ok(found.live)
+    }
+
+    async fn get_document_json(
+        &self,
+        collection_id: &str,
+        doc_id: &str,
+    ) -> p2p::error::Result<Option<serde_json::Value>> {
+        let failed = |message: String| p2p::error::Error::HeadProvider(message);
+        let Some(collection) = self
+            .db
+            .find_collection_by_id(collection_id)
+            .map_err(|error| failed(format!("failed to find collection: {error}")))?
+        else {
+            return Ok(None);
+        };
+        let txn = self
+            .db
+            .new_txn(true)
+            .await
+            .map_err(|error| failed(format!("failed to create transaction: {error}")))?;
+        let datastore = txn
+            .datastore()
+            .map_err(|error| failed(format!("failed to get datastore: {error}")))?;
+        let systemstore = txn
+            .systemstore()
+            .map_err(|error| failed(format!("failed to get systemstore: {error}")))?;
+        let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, doc_id)
+            .await
+            .map_err(|error| failed(format!("doc-ID mapping lookup failed: {error}")))?
+        else {
+            return Ok(None);
+        };
+        let doc_id = DocID::from_string(doc_id)
+            .map_err(|error| failed(format!("invalid document ID: {error}")))?;
+        let Some((document, _)) = collection
+            .get_with_datastore_include_deleted(&datastore, doc_ref.doc_short_id, &doc_id, false)
+            .await
+            .map_err(|error| failed(format!("document read failed: {error}")))?
+        else {
+            return Ok(None);
+        };
+        document
+            .to_map()
+            .map(|values| Some(serde_json::Value::Object(values.into_iter().collect())))
+            .map_err(|error| failed(format!("document encoding failed: {error}")))
     }
 }

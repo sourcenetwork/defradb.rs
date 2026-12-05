@@ -10,15 +10,16 @@ use crate::database::DB;
 use crate::index::vector::index::VectorIndex;
 use schema::VectorAlgorithm;
 
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
-
 /// How often the sweep looks for due rebuilds. A due check is one meta read
 /// per HNSW index, so a short interval would be cheap; this stays deliberate
 /// because a rebuild that fires is anything but.
 #[cfg(not(target_arch = "wasm32"))]
 const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-impl<S: Store + 'static> DB<S> {
+impl<S> DB<S>
+where
+    S: Store + 'static,
+{
     /// Starts the vector index rebuild job on the database's pool: a sweep
     /// now, then one every `SWEEP_INTERVAL` on its worker's deadline queue,
     /// until it is aborted or its worker stops.
@@ -31,7 +32,7 @@ impl<S: Store + 'static> DB<S> {
     /// graph owed one (last written before self-link-free inserts, or heavy
     /// with tombstones) is rebuilt on the sweep's own transaction.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_vector_rebuild_task(self: Arc<Self>) -> workers::Background {
+    pub fn start_vector_rebuild_task(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
         workers::spawn_background(pool.as_ref(), "db::vector_rebuild", move || async move {
             let sweep = || async {
@@ -43,6 +44,7 @@ impl<S: Store + 'static> DB<S> {
             let Err(error) = workers::every(SWEEP_INTERVAL, sweep).await;
             tracing::error!(%error, "the vector rebuild job stopped: it runs only on a worker");
         })
+        .into()
     }
 
     /// Rebuilds every HNSW index whose engine says a rebuild is due, and
@@ -67,19 +69,20 @@ impl<S: Store + 'static> DB<S> {
                 ) {
                     continue;
                 }
-                let index = match VectorIndex::try_new(collection.resolved_root_id(), desc.clone())
-                {
-                    Ok(index) => index,
-                    Err(error) => {
-                        tracing::warn!(
-                            collection = %name,
-                            index = %desc.name,
-                            error = %error,
-                            "Skipping vector index the rebuild sweep cannot open"
-                        );
-                        continue;
-                    }
-                };
+                let mut index =
+                    match VectorIndex::try_new(collection.resolved_root_id(), desc.clone()) {
+                        Ok(index) => index,
+                        Err(error) => {
+                            tracing::warn!(
+                                collection = %name,
+                                index = %desc.name,
+                                error = %error,
+                                "Skipping vector index the rebuild sweep cannot open"
+                            );
+                            continue;
+                        }
+                    };
+                index.defer_through(self.owed.requests.backlogs());
                 if vector.algorithm == VectorAlgorithm::DiskAnn {
                     self.merge_diskann(&name, &desc.name, &index).await;
                     continue;
@@ -111,8 +114,11 @@ impl<S: Store + 'static> DB<S> {
                         continue;
                     }
                 };
-                match index.rebuild_if_due(&mut datastore).await {
-                    Ok(true) => {
+                let rebuilt = index.rebuild_if_due(&mut datastore).await;
+                // Committing needs the transaction's last reference.
+                drop(datastore);
+                match rebuilt {
+                    Ok(Some(applied)) => {
                         if let Err(error) = txn.commit().await {
                             tracing::warn!(
                                 collection = %name,
@@ -120,9 +126,11 @@ impl<S: Store + 'static> DB<S> {
                                 error = %error,
                                 "Vector index rebuild failed to commit"
                             );
+                        } else if let Some(backlog) = index.backlog() {
+                            backlog.sub(applied as u64);
                         }
                     }
-                    Ok(false) => {
+                    Ok(None) => {
                         let _ = txn.discard();
                     }
                     Err(error) => {
@@ -162,11 +170,11 @@ impl<S: Store + 'static> DB<S> {
     /// Plans on a read-only snapshot and applies the plan on a write
     /// transaction, so writers appending to the pending set meanwhile neither
     /// abort the merge nor are aborted by it. False when nothing was due.
-    async fn merge_diskann_once(&self, index: &VectorIndex) -> Result<bool, BoxError> {
+    async fn merge_diskann_once(&self, index: &VectorIndex) -> crate::Result<bool> {
         let snapshot = self.new_txn(true).await?;
-        let plan: Result<_, BoxError> = match snapshot.datastore() {
-            Ok(mut view) => index.merge_plan(&mut view).await.map_err(Into::into),
-            Err(error) => Err(error.into()),
+        let plan: crate::Result<_> = match snapshot.datastore() {
+            Ok(mut view) => index.merge_plan(&mut view).await,
+            Err(error) => Err(error),
         };
         let _ = snapshot.discard();
         let Some(plan) = plan? else {
@@ -174,9 +182,9 @@ impl<S: Store + 'static> DB<S> {
         };
 
         let txn = self.new_txn(false).await?;
-        let merged: Result<_, BoxError> = match txn.datastore() {
-            Ok(mut view) => index.merge(&mut view, plan).await.map_err(Into::into),
-            Err(error) => Err(error.into()),
+        let merged: crate::Result<_> = match txn.datastore() {
+            Ok(mut view) => index.merge(&mut view, plan).await,
+            Err(error) => Err(error),
         };
         if let Err(error) = merged {
             let _ = txn.discard();

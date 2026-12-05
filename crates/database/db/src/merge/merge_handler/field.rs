@@ -77,6 +77,30 @@ where
         fallback_collection_id: Option<&str>,
         doc_id_str: &str,
         doc_short_id: u64,
+    ) -> crate::Result<FieldMergeResult> {
+        self.merge_field_in_txn_merge(
+            datastore,
+            headstore,
+            cid,
+            delta,
+            fallback_collection_id,
+            doc_id_str,
+            doc_short_id,
+        )
+        .await
+        .map_err(crate::Error::from)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn merge_field_in_txn_merge(
+        &self,
+        datastore: &mut NamespaceView,
+        headstore: &NamespaceView,
+        cid: &Cid,
+        delta: &CrdtDelta,
+        fallback_collection_id: Option<&str>,
+        doc_id_str: &str,
+        doc_short_id: u64,
     ) -> std::result::Result<FieldMergeResult, MergeError> {
         self.merge_field_delta_in_txn(
             datastore,

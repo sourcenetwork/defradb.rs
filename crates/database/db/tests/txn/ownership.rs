@@ -11,7 +11,7 @@ use storage::RegolithStore;
 async fn touch(
     registry: &DbTransactionRegistry<RegolithStore>,
     handle: &query::TransactionHandle,
-) -> Result<(), TransactionError> {
+) -> query::Result<()> {
     registry
         .run(handle, None, txn_job(|_| Box::pin(async {})))
         .await
@@ -33,15 +33,21 @@ fn transaction_ownership_rejects_foreign_access_without_consuming_handle() {
                 with_scoped_identity(caller, async {
                     assert!(matches!(
                         touch(&registry, &handle).await,
-                        Err(TransactionError::NotFound(_))
+                        Err(query::QueryError::Transaction(TransactionError::NotFound(
+                            _
+                        )))
                     ));
                     assert!(matches!(
                         registry.commit(&handle).await,
-                        Err(TransactionError::NotFound(_))
+                        Err(query::QueryError::Transaction(TransactionError::NotFound(
+                            _
+                        )))
                     ));
                     assert!(matches!(
                         registry.discard(&handle).await,
-                        Err(TransactionError::NotFound(_))
+                        Err(query::QueryError::Transaction(TransactionError::NotFound(
+                            _
+                        )))
                     ));
                 })
                 .await;
@@ -55,7 +61,9 @@ fn transaction_ownership_rejects_foreign_access_without_consuming_handle() {
                 .unwrap();
             assert!(matches!(
                 with_scoped_identity(owner, touch(&registry, &handle)).await,
-                Err(TransactionError::NotFound(_))
+                Err(query::QueryError::Transaction(TransactionError::NotFound(
+                    _
+                )))
             ));
         }
         assert_eq!(registry.active_transaction_count().unwrap(), 0);

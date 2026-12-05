@@ -1,6 +1,6 @@
 use super::relationship::{Change, Relationship};
 use crate::clients::{CliRun, HttpRun};
-use crate::scenario::{Common, Failure, Op, Text};
+use crate::scenario::{Common, Op, Text};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,13 +42,13 @@ impl Op for DeleteDACActorRelationship {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.relationship(state)?.in_process(state)
     }
 }
 
 impl DeleteDACActorRelationship {
-    fn relationship(&self, state: &State) -> Result<Relationship<'_>, Failure> {
+    fn relationship(&self, state: &State) -> crate::Result<Relationship<'_>> {
         let target = crate::actions::nac::target_actor(
             Self::name(),
             self.target_actor.as_ref().map(Text::as_str),

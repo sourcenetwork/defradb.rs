@@ -66,7 +66,10 @@ fn corpus() -> Corpus {
     }
 }
 
-async fn sweep<E: VectorIndexEngine>(label: &str, index: &E, corpus: &Corpus) {
+async fn sweep<E>(label: &str, index: &E, corpus: &Corpus)
+where
+    E: VectorIndexEngine,
+{
     for nprobe in NPROBES {
         let started = Instant::now();
         let mut hit = 0usize;

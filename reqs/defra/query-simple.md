@@ -268,6 +268,13 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 
 With a document whose `Age` is `9223372036854775807`, `MAX(Users: {field: Age})` returns exactly `9223372036854775807` with no float precision loss.
 
+# `defra.query.simple.aggregate.min-max-exact-int`: `MIN` and `MAX` of an Int beyond 2^53
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::simple::with_min_max_large_int::query_simple_with_min_and_max_of_large_scalar_int_succeeds", "query::simple::with_min_max_large_int::query_simple_with_top_level_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_simple_with_filtered_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_simple_with_group_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_inline_int_array_with_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_one_to_many_with_min_and_max_of_large_int_succeeds"]
+
+`MIN` and `MAX` over Int values return the smallest or largest value exactly, as it was stored, however large it is. With documents whose `Age` is `9007199254740993` and `9007199254740995`, `MIN(Users: {field: Age})` returns `9007199254740993` and `MAX(...)` returns `9007199254740995`, never a value rounded to the nearest float such as `9007199254740992` or `9007199254740996`. This holds for a document's own scalar field (`Users { MIN(Age: {}) }`), a top-level aggregate with or without a filter, `GROUP`, an inline `[Int]` array, and a one-to-many relation.
+
 # `go.query.simple.aggregate.non-nillable`: Aggregates over non-nullable fields
 
 - **Parents:** ["go.query.simple.aggregate"]
@@ -516,6 +523,13 @@ An eligible one-to-many child selection ordered by descending similarity can use
 
 `User(filter: {_or: [{status: {_eq: "public"}}, {_alias: {sim: {_gt: 0.9}}}]}) { name sim: SIMILARITY(vector: {...}) }` returns every document that is public or scores above 0.9. The whole filter is decided after the scores exist, so a document the alias branch matches is never dropped. The same holds under `_and` and `_not`.
 
+# `defra.query.simple.similarity.hnsw_small_index`: A small HNSW index ranks every live vector
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_second_among_duplicates", "query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_among_duplicates", "query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_a_vector_added_after_duplicates"]
+
+When an HNSW index's recorded live nodes and deletion waste fit within its search breadth (`max(ef_search, k)`), a similarity query through it ranks every live, eligible vector by distance, including vectors its graph cannot reach, so repeated vectors cannot hide the nearest one. On `type User { name: String n: Int vector: [Float32!] @index(vector: {dimensions: 3, hnsw: {metric: COSINE}}) }` with 41 documents at `[0, 1, 0]` and one `near` at `[1, 0, 0]`, added second, 21st or last, `User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0, 0]}) }` returns `near` with similarity 1. Go's pinned release returns a duplicate, with similarity 0, when `near` is added last.
+
 # `go.query.simple.select.fields`: Plain query returns every document with the selected fields
 
 - **Parents:** ["go.query.simple.select"]
@@ -537,3 +551,31 @@ Under a local policy, with only Alice's note holding a 3-dimension `vec`, `SIMIL
 Every filter a request writes (a collection, relation selection, `GROUP`, `_commits` or `encrypted_<Collection>` filter; the `links` and `heads` filter of a commit under `_commits` or a collection's `_version`; an aggregate selector's `filter`; the `filter` of `update_`, `delete_`, `upsert_` and `truncate_`, and the filters of a mutation's selection), under every root of the request and in a mutation `@skip` or `@include` leaves out (which still does not run), is checked against the input type Go generates for it before anything runs. A key the type does not define fails with graphql-go's text: `Argument "filter" has invalid value {nope: {_eq: 1}}.` then one line per bad key, such as `In field "nope": Unknown field.`, `In field "name": In field "_eqq": Unknown field.` or `In field "_and": In element #1: In field "nope": Unknown field.`. An aggregate selector names its own argument and prefixes `In field "filter": `: `Argument "books" has invalid value {filter: {nope: {_eq: 1}}, limit: 2}.`. A bad variable fails with `Variable "$f" got invalid value {"nope":{"_eq":1}}.` and the same lines, its value printed as Go's JSON (keys sorted, `<`, `>` and `&` escaped, and a number that is not an `int64` printed as the `float64` Go decodes it to: `1.0` as `1`, `1e17` as `100000000000000000`, `1e21` as `1e+21`); a variable that fills a whole `_and` or `_or` list is checked as that list: `Variable "$c" got invalid value [{"nope":{"_eq":1}}].` then `In element #1: In field "nope": Unknown field.`. Literal errors are reported before any variable's, whichever root each is under. A variable that gives a value neither an object nor null where a filter object belongs fails with graphql-go's text, naming the type: a whole filter variable with `Variable "$f" got invalid value [{"nope":{"_eq":1}}].` then `Expected "AuthorFilterArg", found not an object.`; an aggregate selector variable's `filter` with `Variable "$t" got invalid value {"filter":[{"nope":{"_eq":1}}]}.` then `In field "filter": Expected "BookFilterArg", found not an object.`; a variable in a relation's place with `Variable "$a" got invalid value 1.` then `Expected "AuthorFilterArg", found not an object.`; a variable in a field's operator block with `Variable "$v" got invalid value 7.` then `Expected "StringOperatorBlock", found not an object.`, the block named as Go names it (`IDOperatorBlock` for `_docID`, `NotNullStringListOperatorBlock` for a `[String!]` field and `NotNullStringOperatorBlock` for its `_any`, `NotNullStringFilterArg` for its aggregate's `filter`). `truncate_` checks its filter as written, before its `docID` list is folded in. A subscription is checked when it opens: a refused one sends that error as its stream's first and only result, then completes. Only an invalid request is refused this way (an unknown filter field, a non-object filter, a type error, a bad variable, an access denial); a check that fails for a reason that may pass (a store or collection lookup that fails, a provider that does not answer, a deadline, a spent retry budget) does not close the subscription, which keeps streaming the updates that follow; an update that then finds the request invalid sends that error as the last result and completes the subscription, over HTTP and FFI alike. Filters the collection API builds are not checked, as Go's collection API does not check them. An `encrypted_<Collection>` query on a collection with no encrypted index fails with `Cannot query field "encrypted_<Collection>" on type "Query".` whatever its filter holds, because Go generates no such field to check arguments on. Checking loads another collection only for a filter that reaches a relation, and then once for the whole request: a root or selection with no filter below it is not walked or looked up. A relation is checked against the collection it points at, a self reference in a set of collections against that set's member. Once a literal error is known with no relation filter before it left unchecked, nothing more is looked up, so a failed lookup does not replace it.
 
 Divergences from Go, kept on purpose: a transient failure of a subscription's open check keeps the subscription, where Go's `execSSESubscription` ends the stream with that error; a literal's keys print sorted where Go prints them as written; the operator aliases `_ne`, `_gte`, `_ge`, `_lte` and `_le`, the range operators `_gt`, `_geq`, `_lt` and `_leq` (and their aliases) on `String` and `Blob` fields, which compare text lexicographically and RFC 3339 text as time, the list operator `_count`, the `_commits` key `height`, and the keys `_deleted`, `_version`, `GROUP` and `__typename` are accepted, only the first bad argument is reported where Go reports each, and of several bad variables the one reported is the first the request uses, where Go reports the first it declares.
+
+# `defra.query.variables.allowed-position`: Variable declarations fit every use
+
+- **Parents:** ["go.query.simple.filter"]
+- **Scenarios:** ["query.variable_positions.mistyped_variables_are_rejected", "query.variable_positions.doc_id_spellings_are_checked_as_doc_id", "query.variable_positions.compatible_variable_wrappers_are_accepted", "query.variable_positions.explicit_transaction_rejects_mistyped_query_variables", "query.variable_positions.explicit_transaction_rejects_mistyped_mutation_variables", "query.variable_positions.syntax_errors_keep_the_graphql_prefix", "query.variable_positions.directives_and_skipped_selections_are_checked"]
+
+Reported in [#3259](https://github.com/sourcenetwork/defradb.rs/issues/3259).
+
+A GraphQL variable's declared type must be compatible with every argument or
+nested input position where it is used, in queries, mutations, subscriptions,
+fragments and directives, even when its value is null or the selection is
+skipped. Validation finishes before any mutation root runs. A scalar
+declaration is not promoted to a list at a variable use. The `docIDs` and
+`_docIDs` spellings Rust accepts for `docID` are checked as `docID`, so
+`query($id: ID) { User(docIDs: $id) { name } }` fails the same way.
+For `subscription($id: ID) { User(docID: $id) { name age } }`, validation fails
+with `Variable "$id" of type "ID" used in position expecting type "[ID!]".`.
+Other mismatches use the same message with the variable name, declared type
+and expected type substituted, including list element nullability. A non-null
+variable may fill a nullable position. The variable-position rule permits a
+nullable variable with a default, including a null default, to fill its
+corresponding non-null position, as Go does. This does not bypass validation
+or coercion of the value itself.
+
+This also applies inside explicit transactions. Malformed GraphQL still reports
+`Syntax Error GraphQL` when the request contains variables. Rust reports the
+first variable-position mismatch; Go may report several. The Go baseline
+does not recognize the executable `@skip` directive.

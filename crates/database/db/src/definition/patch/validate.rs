@@ -15,7 +15,7 @@ const KIND: &str = "Kind";
 const APPEND: &str = "-";
 
 /// The operations of a patch: a non-empty JSON array.
-pub(super) fn operations(patch: &str) -> Result<Vec<Value>> {
+pub(crate) fn operations(patch: &str) -> Result<Vec<Value>> {
     let patch: Value = serde_json::from_str(patch).map_err(|e| invalid(e.to_string()))?;
     let Value::Array(ops) = patch else {
         return Err(invalid("patch must be a JSON array"));
@@ -64,11 +64,7 @@ where
     ] {
         let cid = cid::Cid::try_from(value.as_str())
             .map_err(|e| invalid(format!("invalid cid: {e}. {name}: {value}")))?;
-        if !blockstore
-            .has(&cid.to_bytes())
-            .await
-            .map_err(Error::Storage)?
-        {
+        if !blockstore.has(&cid.to_bytes()).await? {
             return Err(invalid(format!(
                 "unknown CID, collection ids cannot be manually defined. {name}: {value}"
             )));

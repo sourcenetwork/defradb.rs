@@ -9,8 +9,8 @@
 //!   `results`, `sender`, `collectionID`) — `fxamacker/cbor` honours JSON
 //!   tags by default, so the CBOR wire keys match.
 //! - No `MetaData` fields. Authentication for these protocols comes from
-//!   the pubsub layer (`MessageAuthenticity::Signed` on the gossipsub
-//!   behaviour), not from an in-message signature envelope.
+//!   the transport (pinc signs every topic message; Go's gossipsub runs with
+//!   `MessageAuthenticity::Signed`), not from an in-message signature envelope.
 //! - Byte arrays use `serde_bytes` so the encoder emits CBOR major-type-2
 //!   rather than CBOR arrays of integers.
 //! - Encoding is ciborium-backed (declaration-order keys, definite-length
@@ -67,7 +67,10 @@ impl DocSyncRequest {
 }
 
 impl<'de> Deserialize<'de> for DocSyncRequest {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
         use serde::de::{Error, MapAccess, Visitor};
         use std::fmt;
 
@@ -79,7 +82,10 @@ impl<'de> Deserialize<'de> for DocSyncRequest {
                 f.write_str("a docSyncRequest map with a `docIDs` field")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
                 let mut doc_ids: Option<Vec<String>> = None;
                 while let Some(key) = map.next_key::<String>()? {
                     if key == "docIDs" {
@@ -119,7 +125,10 @@ pub struct DocSyncReply {
 }
 
 impl<'de> Deserialize<'de> for DocSyncReply {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
         use serde::de::{Error, MapAccess, Visitor};
         use std::fmt;
 
@@ -131,7 +140,10 @@ impl<'de> Deserialize<'de> for DocSyncReply {
                 f.write_str("a docSyncReply map")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
                 let mut results: Option<Vec<DocSyncItem>> = None;
                 let mut sender: Option<String> = None;
                 while let Some(key) = map.next_key::<String>()? {
@@ -181,7 +193,10 @@ pub struct DocSyncItem {
 }
 
 impl<'de> Deserialize<'de> for DocSyncItem {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
         use serde::de::{Error, MapAccess, Visitor};
         use std::fmt;
 
@@ -193,7 +208,10 @@ impl<'de> Deserialize<'de> for DocSyncItem {
                 f.write_str("a docSyncItem map")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
                 let mut doc_id: Option<String> = None;
                 let mut heads: Option<Vec<Vec<u8>>> = None;
                 while let Some(key) = map.next_key::<String>()? {
@@ -268,7 +286,10 @@ pub struct BranchableSyncReply {
 }
 
 impl<'de> Deserialize<'de> for BranchableSyncReply {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
         use serde::de::{Error, MapAccess, Visitor};
         use std::fmt;
 
@@ -280,7 +301,10 @@ impl<'de> Deserialize<'de> for BranchableSyncReply {
                 f.write_str("a syncBranchableCollectionReply map")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
                 let mut collection_id: Option<String> = None;
                 let mut heads: Option<Vec<Vec<u8>>> = None;
                 let mut sender: Option<String> = None;
@@ -344,7 +368,10 @@ macro_rules! bounded_strings {
         }
 
         impl<'de> serde::Deserialize<'de> for $ty {
-            fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            fn deserialize<D>(de: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
                 use serde::de::{Error, SeqAccess, Visitor};
                 use std::fmt;
 
@@ -356,10 +383,10 @@ macro_rules! bounded_strings {
                         write!(f, "a sequence of at most {} `{}` strings", $max, $label)
                     }
 
-                    fn visit_seq<A: SeqAccess<'de>>(
-                        self,
-                        mut seq: A,
-                    ) -> Result<Self::Value, A::Error> {
+                    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: SeqAccess<'de>,
+                    {
                         let hint = seq.size_hint().unwrap_or(0);
                         if hint > $max {
                             return Err(Error::custom(format!(
@@ -394,7 +421,10 @@ macro_rules! bounded_bytes_vec {
         struct $ty(Vec<Vec<u8>>);
 
         impl<'de> serde::Deserialize<'de> for $ty {
-            fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            fn deserialize<D>(de: D) -> Result<Self, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
                 use serde::de::{Error, SeqAccess, Visitor};
                 use std::fmt;
 
@@ -418,7 +448,10 @@ macro_rules! bounded_bytes_vec {
                         }
                     }
 
-                    fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+                    fn visit_unit<E>(self) -> Result<Self::Value, E>
+                    where
+                        E: Error,
+                    {
                         if $null_ok {
                             Ok($ty(Vec::new()))
                         } else {
@@ -426,21 +459,24 @@ macro_rules! bounded_bytes_vec {
                         }
                     }
 
-                    fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+                    fn visit_none<E>(self) -> Result<Self::Value, E>
+                    where
+                        E: Error,
+                    {
                         self.visit_unit()
                     }
 
-                    fn visit_some<D: serde::Deserializer<'de>>(
-                        self,
-                        d: D,
-                    ) -> Result<Self::Value, D::Error> {
+                    fn visit_some<D>(self, d: D) -> Result<Self::Value, D::Error>
+                    where
+                        D: serde::Deserializer<'de>,
+                    {
                         <$ty as serde::Deserialize>::deserialize(d)
                     }
 
-                    fn visit_seq<A: SeqAccess<'de>>(
-                        self,
-                        mut seq: A,
-                    ) -> Result<Self::Value, A::Error> {
+                    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                    where
+                        A: SeqAccess<'de>,
+                    {
                         let hint = seq.size_hint().unwrap_or(0);
                         if hint > $max {
                             return Err(Error::custom(format!(
@@ -486,7 +522,10 @@ bounded_bytes_vec!(
 struct BoundedResults(Vec<DocSyncItem>);
 
 impl<'de> Deserialize<'de> for BoundedResults {
-    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+    fn deserialize<D>(de: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
         use serde::de::{Error, SeqAccess, Visitor};
         use std::fmt;
 
@@ -501,22 +540,31 @@ impl<'de> Deserialize<'de> for BoundedResults {
                 )
             }
 
-            fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+            fn visit_unit<E>(self) -> Result<Self::Value, E>
+            where
+                E: Error,
+            {
                 Ok(BoundedResults(Vec::new()))
             }
 
-            fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+            fn visit_none<E>(self) -> Result<Self::Value, E>
+            where
+                E: Error,
+            {
                 Ok(BoundedResults(Vec::new()))
             }
 
-            fn visit_some<D: serde::Deserializer<'de>>(
-                self,
-                d: D,
-            ) -> Result<Self::Value, D::Error> {
+            fn visit_some<D>(self, d: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
                 <BoundedResults as Deserialize>::deserialize(d)
             }
 
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
                 let hint = seq.size_hint().unwrap_or(0);
                 if hint > MAX_DOC_IDS {
                     return Err(Error::custom(format!(
@@ -552,7 +600,10 @@ mod nil_or_seq {
     use super::DocSyncItem;
     use serde::ser::{SerializeSeq, Serializer};
 
-    pub fn serialize<S: Serializer>(v: &[DocSyncItem], ser: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S>(v: &[DocSyncItem], ser: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         if v.is_empty() {
             return ser.serialize_none();
         }
@@ -569,7 +620,10 @@ mod nil_or_seq {
 mod nil_or_bytes_seq {
     use serde::ser::{SerializeSeq, Serializer};
 
-    pub fn serialize<S: Serializer>(v: &[Vec<u8>], ser: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S>(v: &[Vec<u8>], ser: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         if v.is_empty() {
             return ser.serialize_none();
         }
@@ -586,7 +640,10 @@ mod nil_or_bytes_seq {
 mod serde_bytes_vec {
     use serde::ser::{SerializeSeq, Serializer};
 
-    pub fn serialize<S: Serializer>(value: &[Vec<u8>], ser: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S>(value: &[Vec<u8>], ser: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
         let mut seq = ser.serialize_seq(Some(value.len()))?;
         for v in value {
             seq.serialize_element(serde_bytes::Bytes::new(v))?;

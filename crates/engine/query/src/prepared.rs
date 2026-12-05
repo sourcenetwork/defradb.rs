@@ -259,7 +259,7 @@ impl PreparedInputMemo {
         resolve: F,
     ) -> Result<()>
     where
-        F: FnOnce() -> Fut,
+        F: workers::TaskFactory<Future = Fut>,
         Fut: Future<Output = Result<Arc<[u8]>>>,
     {
         if self.answers.contains_key(request) {
@@ -287,7 +287,7 @@ impl PreparedInputMemo {
         resolve: F,
     ) -> Result<()>
     where
-        F: FnOnce(Vec<PreparedInputRequest>) -> Fut,
+        F: AnswerWaveCallback<Fut>,
         Fut: Future<Output = Result<Vec<Arc<[u8]>>>>,
     {
         if self.answers.contains_key(request) {
@@ -473,6 +473,19 @@ pub(crate) fn prepared_doc_id(write: &WritePreparation) -> document::DocID {
 #[path = "prepared_create.rs"]
 mod create;
 pub use create::CreateDecisionRequest;
+
+pub trait AnswerWaveCallback<Fut>: FnOnce(Vec<PreparedInputRequest>) -> Fut
+where
+    Fut: Future<Output = Result<Vec<Arc<[u8]>>>>,
+{
+}
+
+impl<CallbackImplementation, Fut> AnswerWaveCallback<Fut> for CallbackImplementation
+where
+    Fut: Future<Output = Result<Vec<Arc<[u8]>>>>,
+    CallbackImplementation: FnOnce(Vec<PreparedInputRequest>) -> Fut + ?Sized,
+{
+}
 
 #[cfg(test)]
 mod tests {

@@ -19,7 +19,6 @@ crate-type = ["cdylib", "rlib"]
 bytes = { workspace = true }
 # WASM bindings
 wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 
 # Serialization for JS interop
@@ -61,6 +60,7 @@ storage = { path = "../../engine/storage", default-features = false, features = 
 identity = { path = "../../building-blocks/identity" }
 # WASM random number generation
 getrandom = { version = "0.2", features = ["js"] }
+wasm-bindgen-futures = "0.4"
 # Async (minimal features for WASM)
 futures.workspace = true
 # The page's one worker, driven by the browser's event loop.
@@ -68,6 +68,7 @@ workers = { path = "../../foundation/workers" }
 # The deferred index drain sweeps on a browser timer.
 gloo-timers = { version = "0.4", features = ["futures"] }
 query = { path = "../../engine/query" }
+lens = { path = "../../foundation/lens", default-features = false }
 events = { path = "../../foundation/events", features = ["channel"] }
 # The browser's event loop behind the network runtime handle.
 edge = { path = "../../foundation/edge" }

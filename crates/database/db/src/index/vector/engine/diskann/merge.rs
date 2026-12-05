@@ -41,7 +41,10 @@ impl MergePlan {
     }
 }
 
-impl<S: VectorNodeStore> DiskAnn<S> {
+impl<S> DiskAnn<S>
+where
+    S: VectorNodeStore,
+{
     /// Whether at least `wanted` entries of `kind` exist, counting no further.
     async fn aux_at_least(&self, kind: u8, wanted: usize) -> Result<bool> {
         Ok(self.aux_ids(kind, wanted).await?.len() >= wanted)

@@ -13,6 +13,7 @@
 //! - **Ed25519**: Fast, secure signing with 64-byte signatures
 //! - **secp256k1**: Bitcoin/Ethereum compatible with DER-encoded signatures (70-73 bytes typical)
 //! - **secp256r1**: P-256 / NIST curve, browser Web Crypto compatible (ES256 JWTs)
+//! - **BLS12-381**: verify-only HTTP bearer (`BLS_AUG_V1`), 96-byte G2 signatures, no encode path; unavailable on wasm32. Other verifiers refuse it.
 
 mod context;
 mod did;
@@ -28,9 +29,16 @@ pub use error::{Error, Result};
 pub use key_type::IdentityKeyType;
 pub use raw::RawIdentity;
 pub use token::{
-    from_token, new_token, new_token_with_custom_claims, verify_auth_token, IdentityClaims,
-    TokenIdentity,
+    from_token, new_token, new_token_with_custom_claims, refuse_verify_only_key, verify_auth_token,
+    IdentityClaims, TokenIdentity,
 };
+
+#[cfg(any(test, feature = "testing"))]
+#[path = "bls_mint.rs"]
+pub mod testing;
+
+#[cfg(test)]
+mod bls_mint_tests;
 
 use crypto::keys::{PrivateKey, PublicKey};
 use defra_core::thread_bounds::MaybeSendSync;
@@ -66,7 +74,7 @@ pub trait FullIdentity: Identity {
     /// - secp256r1: DER-encoded ECDSA signature
     ///
     /// The default implementation delegates to `self.priv_key().sign(data)`.
-    fn sign(&self, data: &[u8]) -> defra_core::Result<Vec<u8>> {
-        self.priv_key().sign(data)
+    fn sign(&self, data: &[u8]) -> Result<Vec<u8>> {
+        Ok(self.priv_key().sign(data)?)
     }
 }

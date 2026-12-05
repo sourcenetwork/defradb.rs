@@ -7,10 +7,14 @@
 //! - `generate_commit_group_key()` / `json_value_to_key()` / `build_commits_mapping()`
 //! - `commit_to_fields()` / `compare_json_values()`
 
+use std::sync::Arc;
+
 use identity::Did;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
+use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
+use crate::collection_provider::CollectionProvider;
 use crate::error::{QueryError, Result};
 use crate::mapper::{Requestable, Select};
 use crate::txn::TransactionRegistry;
@@ -35,7 +39,11 @@ use aggregate::is_commit_aggregate_only_selection;
 // preserves its original effective visibility to the `commits` module and all
 // descendants without exposing it outside that module tree.
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Execute a _commits system collection query.
     ///
     /// This handles queries to the special _commits collection which fetches
@@ -141,20 +149,18 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
             let identity = Identity::from(caller_identity.clone());
 
-            // Active-version fast path. Historical commits authored under a
-            // now-inactive version (after a schema migration) are NOT in this
-            // map and are resolved on demand below — never left ungated.
-            let collections = self.collections_map().await?;
-            let by_version: RapidHashMap<String, std::sync::Arc<schema::CollectionVersion>> =
-                collections
-                    .values()
-                    .map(|c| (c.version_id.clone(), c.clone()))
-                    .collect();
+            // Each commit's collection is resolved by its version id,
+            // INCLUDING inactive versions, once per version id. Mirrors Go's
+            // dagScanNode (GetInactive=true) + fail-closed on an unresolvable
+            // version.
             let provider = self.effective_provider();
             let mut resolved_versions: RapidHashMap<
                 String,
                 Option<std::sync::Arc<schema::CollectionVersion>>,
             > = RapidHashMap::new();
+            let mut active_by_version: Option<
+                RapidHashMap<String, std::sync::Arc<schema::CollectionVersion>>,
+            > = None;
 
             let mut chunk_reads = super::chunk_access::ChunkReads::default();
             let mut keep = Vec::with_capacity(commits.len());
@@ -162,24 +168,21 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 let version_id = commit.get("collectionVersionId").and_then(|v| v.as_str());
                 let doc_id = commit.get("docID").and_then(|v| v.as_str()).unwrap_or("");
 
-                // Resolve the commit's collection by its version id, INCLUDING
-                // inactive versions. Mirrors Go's dagScanNode (GetInactive=true)
-                // + fail-closed on an unresolvable version.
                 let collection = match version_id {
                     None => None,
-                    Some(vid) => match by_version.get(vid) {
-                        Some(c) => Some(c.clone()),
-                        None => {
-                            if !resolved_versions.contains_key(vid) {
-                                let looked_up = provider
-                                    .get_collection_by_version_id(vid)
-                                    .await
-                                    .map_err(QueryError::commit_access_check_failed)?;
-                                resolved_versions.insert(vid.to_string(), looked_up);
-                            }
-                            resolved_versions.get(vid).and_then(|c| c.clone())
+                    Some(vid) => {
+                        if !resolved_versions.contains_key(vid) {
+                            let resolved = self
+                                .resolve_commit_collection(
+                                    provider.as_ref(),
+                                    &mut active_by_version,
+                                    vid,
+                                )
+                                .await?;
+                            resolved_versions.insert(vid.to_string(), resolved);
                         }
-                    },
+                        resolved_versions.get(vid).and_then(|c| c.clone())
+                    }
                 };
 
                 let allowed = match &collection {
@@ -581,6 +584,46 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
         }
 
         Ok(JsonValue::Array(results))
+    }
+
+    /// The collection a commit authored under `version_id` belongs to: the
+    /// active collection at that version when there is one, else the stored
+    /// version (inactive after a migration), else `None`.
+    ///
+    /// The active collection is found through the version's own name, so a
+    /// version costs two lookups rather than a read of every collection. Only
+    /// a version that is not its name's active one reads them all, once per
+    /// query into `active_by_version`, since another name could carry it.
+    async fn resolve_commit_collection(
+        &self,
+        provider: &dyn CollectionProvider,
+        active_by_version: &mut Option<RapidHashMap<String, Arc<CollectionVersion>>>,
+        version_id: &str,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        let stored = provider.get_collection_by_version_id(version_id).await;
+        if let Ok(Some(version)) = &stored {
+            if let Some(active) = provider.get_collection(&version.name).await? {
+                if active.version_id == version_id {
+                    return Ok(Some(active));
+                }
+            }
+        }
+        if active_by_version.is_none() {
+            let collections = self.collections_map().await?;
+            *active_by_version = Some(
+                collections
+                    .into_values()
+                    .map(|collection| (collection.version_id.clone(), collection))
+                    .collect(),
+            );
+        }
+        if let Some(active) = active_by_version
+            .as_ref()
+            .and_then(|active| active.get(version_id))
+        {
+            return Ok(Some(active.clone()));
+        }
+        stored.map_err(QueryError::commit_access_check_failed)
     }
 }
 

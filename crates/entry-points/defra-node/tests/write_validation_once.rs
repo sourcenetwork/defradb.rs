@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig};
 use outcome::Result;
 use query::access_hooks::{WriteRequest, WriteValidator};
-use serde_json::Value as JsonValue;
+use serde_json::{json, Value as JsonValue};
 
 const SDL: &str = "type Note { body: String }";
 
@@ -26,15 +26,31 @@ struct CountingValidator {
 
 #[async_trait]
 impl WriteValidator for CountingValidator {
-    async fn validate_write(&self, request: &WriteRequest<'_>) -> Result<(), String> {
+    async fn validate_write(&self, request: &WriteRequest<'_>) -> query::Result<()> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if request.kind == query::mapper::MutationType::Truncate {
+            assert!(!workers::on_worker());
+            assert_eq!(request.collection.name, "Note");
+            assert!(request.doc_ids.is_empty());
+            assert!(request.create_input.is_empty());
+            assert!(request.update_input.is_empty());
+            assert!(request.update_ops.is_empty());
+            if let Some(filter) = request.truncate_filter {
+                assert_eq!(
+                    filter.conditions(),
+                    json!({"body": {"_eq": "missing"}}).as_object().unwrap()
+                );
+            }
+        } else {
+            assert!(request.truncate_filter.is_none());
+        }
         let empty = request
             .create_input
             .iter()
             .chain(std::iter::once(request.update_input))
             .any(|input| input.get("body") == Some(&JsonValue::String(String::new())));
         if empty {
-            return Err("a note needs a body".to_string());
+            return Err(query::QueryError::execution("a note needs a body"));
         }
         Ok(())
     }
@@ -123,6 +139,15 @@ fn a_write_validator_is_asked_once_per_mutation() -> Result<()> {
             .await;
             assert!(refused.to_string().contains("a note needs a body"), "{refused}");
             costs.push(("refused add", calls, waves));
+
+            for mutation in [
+                r#"mutation { truncate_Note(filter: {body: {_eq: "missing"}}) }"#,
+                "mutation { truncate_Note }",
+            ] {
+                let (calls, waves, outcome) = cost(&node, &validator, mutation).await;
+                assert!(!outcome.is_string(), "truncate: {outcome}");
+                costs.push(("truncate", calls, waves));
+            }
 
             eprintln!("(mutation, validator calls, input waves): {costs:?}");
             assert!(

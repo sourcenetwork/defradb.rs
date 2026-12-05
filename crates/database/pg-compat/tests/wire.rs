@@ -20,8 +20,7 @@ use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers};
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::PgWireBackendMessage;
 use query::{
-    QueryExecutor, QueryRequest, QueryResponse, StaticCollectionProvider, TransactionError,
-    TransactionHandle,
+    QueryExecutor, QueryRequest, QueryResponse, StaticCollectionProvider, TransactionHandle,
 };
 use regolith::sync::Event;
 
@@ -70,7 +69,7 @@ impl PgWireServerHandlers for Gated {
 
 /// A client connected to a listener, and the server's task on `edge` for
 /// that one connection.
-async fn connection<H>(edge: &Edge, handlers: H) -> (TcpStream, Task<std::io::Result<()>>)
+async fn connection<H>(edge: &Edge, handlers: H) -> (TcpStream, Task<pg_compat::Result<()>>)
 where
     H: PgWireServerHandlers + Send + 'static,
 {
@@ -262,15 +261,15 @@ impl QueryExecutor for GatedExecutor {
         self.execute(request).await
     }
 
-    async fn begin_txn(&self, _readonly: bool) -> Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         unreachable!("the test uses an implicit transaction")
     }
 
-    async fn commit_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         unreachable!("the test uses an implicit transaction")
     }
 
-    async fn discard_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         unreachable!("the test uses an implicit transaction")
     }
 

@@ -53,6 +53,17 @@ pub async fn execute(
     request: QueryRequest,
     txn_id: Option<&str>,
     graph: &mut ClientDeleteSignatures,
+) -> crate::Result<QueryResponse> {
+    execute_signing(url, authorization, request, txn_id, graph)
+        .await
+        .map_err(crate::HttpError::from)
+}
+pub(crate) async fn execute_signing(
+    url: &str,
+    authorization: &str,
+    request: QueryRequest,
+    txn_id: Option<&str>,
+    graph: &mut ClientDeleteSignatures,
 ) -> Result<QueryResponse, ClientSignedCreateError> {
     let key = response_key(&request, graph).ok_or(ClientSignedCreateError::InputMismatch)?;
     client_signed_create::execute_graph(url, authorization, request, txn_id, graph, &key).await
@@ -60,6 +71,20 @@ pub async fn execute(
 
 /// Run the same conversation over the caller's authenticated, bounded socket.
 pub async fn execute_with_socket<S, E>(
+    socket: S,
+    request: QueryRequest,
+    txn_id: Option<&str>,
+    graph: &mut ClientDeleteSignatures,
+) -> crate::Result<QueryResponse>
+where
+    S: Sink<Message, Error = E> + Stream<Item = Result<Message, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    execute_with_socket_signing(socket, request, txn_id, graph)
+        .await
+        .map_err(crate::HttpError::from)
+}
+pub(crate) async fn execute_with_socket_signing<S, E>(
     mut socket: S,
     request: QueryRequest,
     txn_id: Option<&str>,

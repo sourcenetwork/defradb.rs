@@ -51,7 +51,7 @@ pub(super) struct Relationship<'a> {
 }
 
 impl Relationship<'_> {
-    fn txn(&self, state: &State) -> Result<Option<String>, Failure> {
+    fn txn(&self, state: &State) -> crate::Result<Option<String>> {
         self.txn
             .map(|index| {
                 state
@@ -63,7 +63,7 @@ impl Relationship<'_> {
             .transpose()
     }
 
-    pub fn in_process(&self, state: &State) -> Result<Value, Failure> {
+    pub fn in_process(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.acting_identity(self.op, state)?;
         let node = state.node_on(self.common.node())?;
         let (collection, doc_id, relation) = (self.collection, self.doc_id, self.relation);
@@ -110,7 +110,7 @@ impl Relationship<'_> {
         Ok(json!({ self.change.key(): found }))
     }
 
-    pub fn http(&self, state: &State) -> Result<Value, Failure> {
+    pub fn http(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.acting_identity(self.op, state)?;
         let change = self.change;
         let (collection, doc_id) = (self.collection.to_owned(), self.doc_id.to_owned());
@@ -147,7 +147,7 @@ impl Relationship<'_> {
         self.printed(&printed)
     }
 
-    pub fn cli(&self, state: &State) -> Result<Value, Failure> {
+    pub fn cli(&self, state: &State) -> crate::Result<Value> {
         if self.txn.is_some() {
             return Err(Failure::unsupported(
                 "document relationship transaction through the CLI",
@@ -173,13 +173,13 @@ impl Relationship<'_> {
             args.extend(["--tx", txn]);
         }
         let printed = state
-            .defra_client_as(self.common.node(), None, identity, &args)
+            .defra_client_as_harness(self.common.node(), None, identity, &args)
             .map_err(Failure::operation)?;
         self.printed(&printed)
     }
 
     /// Go's flag as the HTTP API and the CLI print it.
-    fn printed(&self, printed: &Value) -> Result<Value, Failure> {
+    fn printed(&self, printed: &Value) -> crate::Result<Value> {
         match printed
             .get(self.change.printed_key())
             .and_then(Value::as_bool)

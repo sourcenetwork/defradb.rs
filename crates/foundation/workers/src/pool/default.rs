@@ -17,7 +17,6 @@ use regolith::sync::{Atom, Lazy, OnceCell};
 use super::{Handle, Pool};
 #[cfg(not(target_family = "wasm"))]
 use crate::config::{Config, Priorities};
-use crate::Error;
 
 /// The registered pool, and the one started on first use without one.
 pub(crate) struct DefaultPool {
@@ -38,19 +37,19 @@ static PROCESS: Lazy<DefaultPool> = Lazy::new(DefaultPool::new);
 /// assert_eq!(answer, 42);
 /// # Ok::<(), workers::Error>(())
 /// ```
-pub fn default_pool() -> Result<Pool, Error> {
+pub fn default_pool() -> crate::Result<Pool> {
     PROCESS.get(start_default)
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn start_default() -> Result<Pool, Error> {
+fn start_default() -> crate::Result<Pool> {
     Pool::start(default_config())
 }
 
 /// A browser starts no threads: its one worker is the page's own.
 #[cfg(target_family = "wasm")]
-fn start_default() -> Result<Pool, Error> {
-    Err(Error::NotOnWorker)
+fn start_default() -> crate::Result<Pool> {
+    Err(crate::Error::NotOnWorker)
 }
 
 /// The pool started when none is registered.
@@ -98,9 +97,9 @@ impl DefaultPool {
         }
     }
 
-    pub(crate) fn get<S>(&self, start: S) -> Result<Pool, Error>
+    pub(crate) fn get<S>(&self, start: S) -> crate::Result<Pool>
     where
-        S: FnOnce() -> Result<Pool, Error>,
+        S: crate::ValueFactory<crate::Result<Pool>>,
     {
         if let Some(pool) = self.registered() {
             return Ok(pool);
@@ -111,9 +110,9 @@ impl DefaultPool {
     /// The pool started on first use: one start at a time, the rest wait
     /// for it; a start that fails leaves the next caller to try again.
     #[cfg(not(target_family = "wasm"))]
-    fn started<S>(&self, start: S) -> Result<Pool, Error>
+    fn started<S>(&self, start: S) -> crate::Result<Pool>
     where
-        S: FnOnce() -> Result<Pool, Error>,
+        S: crate::ValueFactory<crate::Result<Pool>>,
     {
         if let Some(pool) = self.started.get() {
             return Ok(pool.clone());
@@ -124,9 +123,9 @@ impl DefaultPool {
 
     /// A browser has no thread to wait on for a start.
     #[cfg(target_family = "wasm")]
-    fn started<S>(&self, start: S) -> Result<Pool, Error>
+    fn started<S>(&self, start: S) -> crate::Result<Pool>
     where
-        S: FnOnce() -> Result<Pool, Error>,
+        S: crate::ValueFactory<crate::Result<Pool>>,
     {
         self.started.get().cloned().map_or_else(start, Ok)
     }

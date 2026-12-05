@@ -29,10 +29,10 @@ fn sample_cids(cids: &[Cid]) -> Vec<String> {
     cids.iter().take(4).map(ToString::to_string).collect()
 }
 
-async fn sample_cid_presence<B: Blockstore>(
-    blockstore: &B,
-    cids: &[Cid],
-) -> Vec<(String, Option<bool>)> {
+async fn sample_cid_presence<B>(blockstore: &B, cids: &[Cid]) -> Vec<(String, Option<bool>)>
+where
+    B: Blockstore,
+{
     let mut presence = Vec::with_capacity(cids.len().min(4));
     for cid in cids.iter().take(4) {
         presence.push((cid.to_string(), blockstore.has(cid).await.ok()));
@@ -40,7 +40,11 @@ async fn sample_cid_presence<B: Blockstore>(
     presence
 }
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Handle an inbound CAR fetch request: collect the DAG and send CARv1 response.
     pub(crate) async fn handle_car_fetch_request(
         &self,
@@ -396,8 +400,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         }
         // Gossip ingress can transfer receiver ownership without creating an
         // outbound replicator record on the origin. Requiring a separate
-        // PeerSubscribed observation races Iroh's CAR request against its
-        // gossip neighbor event. Instead, authenticate the requester at the
+        // PeerSubscribed observation races the requester's CAR request against
+        // its topic neighbour event. Instead, authenticate the requester at the
         // durable ACP boundary using the root's document/collection metadata,
         // exactly as Go's per-block serving filter does.
         let acp_authorized = if let Some(serve) = self.serve_acp.get() {

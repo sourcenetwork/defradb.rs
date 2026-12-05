@@ -13,9 +13,11 @@ mod exchange;
 mod identity;
 mod inbound_admission;
 mod mux;
+mod peer_identity;
 mod protocol_streams;
 mod redial;
 mod relay;
+mod send_ahead;
 mod sticky_disconnect;
 mod topics;
 mod two_stream;
@@ -96,8 +98,12 @@ impl TestNode {
     }
 
     pub(super) async fn with_config(config: PincEndpointConfig) -> Self {
-        let (transport, events, _replicators, task) =
-            spawn_endpoint(config, edge::testing::edge()).await.unwrap();
+        Self::with_config_on(config, edge::testing::edge()).await
+    }
+
+    /// A node whose endpoint runs on `edge` rather than the shared test edge.
+    pub(super) async fn with_config_on(config: PincEndpointConfig, edge: edge::Edge) -> Self {
+        let (transport, events, _replicators, task) = spawn_endpoint(config, edge).await.unwrap();
         Self {
             id: transport.local_peer_id().clone(),
             transport,
@@ -114,7 +120,7 @@ impl TestNode {
     /// The next event `pick` takes, skipping the others.
     pub(super) async fn next<T, Pick>(&mut self, mut pick: Pick) -> T
     where
-        Pick: FnMut(TransportEvent<PincResponseToken>) -> Option<T>,
+        Pick: EventPicker<T>,
     {
         loop {
             let event = p2p::rt::time::timeout(IO_TIMEOUT, self.events.recv())
@@ -174,3 +180,10 @@ pub(super) async fn next_two_stream_request(
     })
     .await
 }
+
+pub(super) trait EventPicker<T>:
+    FnMut(TransportEvent<PincResponseToken>) -> Option<T>
+{
+}
+
+impl<T, F> EventPicker<T> for F where F: FnMut(TransportEvent<PincResponseToken>) -> Option<T> {}

@@ -20,6 +20,7 @@ crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity" }
 edge = { path = "../../foundation/edge" }
 workers = { path = "../../foundation/workers" }
+telemetry = { path = "../../building-blocks/telemetry" }
 pinc = { workspace = true }
 nuclei = { workspace = true }
 kovan = { workspace = true }
@@ -35,6 +36,7 @@ hex = { workspace = true }
 sha2 = { workspace = true }
 uuid = { workspace = true }
 tracing = { workspace = true }
+thiserror = { workspace = true }
 # The transport signs and verifies with the shared Ed25519 seed.
 ed25519-dalek = { workspace = true }
 zeroize = "1"
@@ -43,6 +45,7 @@ if-addrs = "0.15"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
+identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 
 [lints]

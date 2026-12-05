@@ -2,7 +2,10 @@
 
 defradb.rs speaks one P2P transport, [pinc](https://github.com/sourcenetwork/pinc), in
 its own crate (`crates/database/pinc`). The sync engine it drives lives in
-`crates/database/p2p`.
+`crates/database/p2p`. Go DefraDB nodes speak libp2p instead, which pinc does not, so a
+Go node and a Rust node cannot connect and documents do not replicate between them. Peer
+info and active peers list pinc addresses (`<peer id>@<ip>:<port>`), not Go's
+multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
 
 - **Direct connections (QUIC over UDP)**: every Defra protocol, embedder stream
   protocols included, is a tagged stream on one connection per peer. One endpoint task
@@ -44,16 +47,19 @@ A hub on a wildcard bind with no address to list fails to start.
 A block sync (a CAR fetch) waits `block_sync_timeout` (30 s by default; the FFI's
 `p2p_block_sync_timeout_ms`) for a provider's blocks.
 
-An embedder stream protocol's handler is dropped at its deadline and its stream reset
-with code 7, even when its last write is blocked on an opener that stopped reading.
+An embedder stream protocol's stream is reset with code 7 at its deadline, even when the
+handler's last write is blocked on an opener that stopped reading, and even while the
+handler is stuck in synchronous code; the handler is stopped at its next `.await`.
 A handler that returns stops the stream with code 8 instead: an opener's finish holds
 on code 8 and fails on code 7, so an upload the deadline cut does not read as delivered.
 An open refused as busy writes nothing, so a retried open runs its handler once.
 
-A handler runs on the endpoint's thread, the one thread that carries every connection
-of the node. It must yield: database work goes through the node's request path
-(`Node::execute_request`), and CPU-heavy or blocking work goes to a worker, never
-inline, or every connection and keepalive of the node waits on it.
+A handler runs on a task of the edge runtime's pool, off the endpoint's thread that
+carries every connection of the node, and talks to its stream through bounded channels.
+A handler that blocks stalls only its own stream and holds one pool thread until it
+yields, so blocking or CPU-heavy work still belongs on a worker; database work goes
+through the node's request path (`Node::execute_request`). Each poll's hold time is
+recorded in the `defradb.pinc.stream.handler.hold` histogram.
 
 ## Peer identity
 

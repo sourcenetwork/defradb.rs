@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+mod action_gate;
 pub mod actions;
 mod cli_command;
 mod client_type;
@@ -22,11 +23,16 @@ pub mod scenario;
 pub mod shared_vera;
 mod stub_embedder;
 pub mod test_case;
+mod truncate_validator;
 pub mod wasm_lens;
 
 pub use cli_command::cli_command;
 pub use client_type::ClientType;
+pub use go_node::GoNodeError;
 pub use scenario::m;
+pub use scenario::ScenarioError as Error;
+
+pub type Result<T> = std::result::Result<T, Error>;
 
 /// Locate the Go compatibility binary provisioned by CI, or an explicit override.
 pub fn go_compat_binary() -> PathBuf {
@@ -173,176 +179,6 @@ macro_rules! for_each_runtime {
                 ::edge::compat(async {
                     let _root = $crate::workspace_root();
                     let cluster = $crate::TestCluster::builder().go_nodes(1) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-        }
-    };
-}
-
-/// Generate `rust_rust_<name>`, `go_go_<name>`, and `go_rust_<name>` test wrappers
-/// for a multi-node P2P test.
-///
-/// Usage: `for_each_p2p_topology!(name, inner_fn, .with_p2p());`
-#[macro_export]
-macro_rules! for_each_p2p_topology {
-    ($name:ident, $inner:ident, $($modifier:tt)+) => {
-        ::paste::paste! {
-            #[nuclei::test]
-            async fn [<rust_rust_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().rust_nodes(2) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-
-            #[nuclei::test]
-            async fn [<go_go_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().go_nodes(2) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-
-            #[nuclei::test]
-            async fn [<go_rust_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().rust_nodes(1).go_nodes(1) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-        }
-    };
-}
-
-/// Generate `rust_rust_<name>`, `go_go_<name>`, and `go_rust_<name>` test wrappers
-/// for a 3-node P2P test (node0=target, node1=flooder, node2=legitimate).
-///
-/// Usage: `for_each_p2p_topology_3!(name, inner_fn, .with_p2p());`
-#[macro_export]
-macro_rules! for_each_p2p_topology_3 {
-    ($name:ident, $inner:ident, $($modifier:tt)+) => {
-        ::paste::paste! {
-            #[nuclei::test]
-            async fn [<rust_rust_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().rust_nodes(3) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-
-            #[nuclei::test]
-            async fn [<go_go_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().go_nodes(3) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-
-            #[nuclei::test]
-            async fn [<go_rust_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().rust_nodes(2).go_nodes(1) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-        }
-    };
-}
-
-/// Like `for_each_p2p_topology!` but marks all generated tests as `#[ignore]`.
-/// Use for stress tests that are too resource-intensive for normal CI runs.
-///
-/// Run with: `cargo test -p integration-test --test <binary> -- --ignored`
-#[macro_export]
-macro_rules! for_each_p2p_topology_ignored {
-    ($name:ident, $inner:ident, $($modifier:tt)+) => {
-        ::paste::paste! {
-            #[nuclei::test]
-            #[ignore]
-            async fn [<rust_rust_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().rust_nodes(2) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-
-            #[nuclei::test]
-            #[ignore]
-            async fn [<go_go_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().go_nodes(2) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-
-            #[nuclei::test]
-            #[ignore]
-            async fn [<go_rust_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().rust_nodes(1).go_nodes(1) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-        }
-    };
-}
-
-/// Like `for_each_p2p_topology_3!` but marks all generated tests as `#[ignore]`.
-/// Use for stress tests that are too resource-intensive for normal CI runs.
-///
-/// Run with: `cargo test -p integration-test --test <binary> -- --ignored`
-#[macro_export]
-macro_rules! for_each_p2p_topology_3_ignored {
-    ($name:ident, $inner:ident, $($modifier:tt)+) => {
-        ::paste::paste! {
-            #[nuclei::test]
-            #[ignore]
-            async fn [<rust_rust_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().rust_nodes(3) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-
-            #[nuclei::test]
-            #[ignore]
-            async fn [<go_go_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().go_nodes(3) $($modifier)+ .build().await.unwrap();
-                    $inner(cluster).await;
-                })
-                .await;
-            }
-
-            #[nuclei::test]
-            #[ignore]
-            async fn [<go_rust_ $name>]() {
-                ::edge::compat(async {
-                    let _root = $crate::workspace_root();
-                    let cluster = $crate::TestCluster::builder().rust_nodes(2).go_nodes(1) $($modifier)+ .build().await.unwrap();
                     $inner(cluster).await;
                 })
                 .await;

@@ -7,10 +7,15 @@ be sent as an error, even when the query has no rows. An empty successful query
 is still filtered away. Before its first event the stream checks the request
 once through the plain path (`open_failure`): an invalid request the plain path
 refuses sends that error and completes, and a check that failed for a reason
-that passes keeps the stream. This models the decision in `graphql_sse` in
-`crates/surfaces/http/src/handlers/graphql/query.rs`, and the FFI
-subscription's per-update decision in `crates/entry-points/ffi/src/query/exec.rs`;
-the open check's ordering is `proofs/tla/SubscriptionOpenCheck.tla`.
+that passes keeps the stream. A subscription its client tagged with an origin
+skips, before any query, an update whose event carries the same tag: the
+client's own write. This models the decision in `graphql_sse` in
+`crates/surfaces/http/src/handlers/graphql/query.rs` (with
+`subscription_accepts_origin` in `crates/engine/query/src/subscription.rs`),
+and the FFI subscription's per-update decision in
+`crates/entry-points/ffi/src/query/exec.rs`; the open check's ordering is
+`proofs/tla/SubscriptionOpenCheck.tla`, and the origin skip's race with the
+write's response is `proofs/tla/SubscriptionOrigin.tla`.
 -/
 namespace SseDelivery
 
@@ -152,5 +157,61 @@ theorem ffi_only_invalid_update_ends (run : UpdateRun) :
     ffiUpdate run = .sendThenEnd ↔ run = .invalid := by
   -- One case per run answer.
   cases run <;> simp [ffiUpdate]
+
+-- A subscription may carry its client's origin tag, and an update's event
+-- the tag of the request that made it; either may have none. The update
+-- reaches the subscription unless both carry the same tag.
+-- This is `subscription_accepts_origin`.
+def acceptsOrigin : Option String → Option String → Bool
+  -- A subscription without a tag skips nothing.
+  | none, _ => true
+  -- An update without a tag (merged from a peer, or untagged) reaches all.
+  | some _, none => true
+  -- Two tags: the update is skipped only when they are the same.
+  | some subscriber, some event => !(subscriber == event)
+
+-- A subscription skips exactly the updates its own tag made: an update is
+-- refused if and only if both carry one tag.
+theorem origin_skips_only_own (subscriber event : Option String) :
+    acceptsOrigin subscriber event = false ↔ ∃ tag, subscriber = some tag ∧ event = some tag := by
+  -- One case per side having a tag or not; with two tags what is left is
+  -- that the two tags are equal, read either way round.
+  cases subscriber <;> cases event <;> simp [acceptsOrigin]
+  exact eq_comm
+
+-- A subscription without a tag receives every update, as before the tag.
+theorem untagged_subscription_skips_nothing (event : Option String) :
+    acceptsOrigin none event = true := by
+  rfl
+
+-- An update no tagged request made reaches every subscription.
+theorem untagged_update_reaches_all (subscriber : Option String) :
+    acceptsOrigin subscriber none = true := by
+  -- Either the subscription has no tag or the update has none.
+  cases subscriber <;> rfl
+
+-- What the stream does with one update: a detected loss first, then the
+-- origin skip, and only then the scoped query, whose result `decide` reads.
+def onUpdate (dropped : Bool) (subscriber event : Option String) (result : Result) : Action :=
+  if dropped then .recover
+  else if acceptsOrigin subscriber event then decide false result
+  else .skip
+
+-- The client's own update is skipped whatever its query would have answered,
+-- an error included: the stream never sends it and never ends for it.
+theorem own_update_skipped (tag : String) (result : Result) :
+    onUpdate false (some tag) (some tag) result = .skip := by
+  simp [onUpdate, acceptsOrigin]
+
+-- The origin skip never hides a loss: a dropped update still ends the stream.
+theorem origin_never_hides_loss (subscriber event : Option String) (result : Result) :
+    onUpdate true subscriber event result = .recover := by
+  rfl
+
+-- Any other update is answered exactly as without the tag.
+theorem others_unchanged (subscriber event : Option String) (result : Result)
+    (h : acceptsOrigin subscriber event = true) :
+    onUpdate false subscriber event result = decide false result := by
+  simp [onUpdate, h]
 
 end SseDelivery

@@ -8,7 +8,13 @@ as owed, to be sent after the commit (owed staging). A provider that does
 neither is refused. Either way the native NAC and DAC owners still decide
 authority, the request must still be fresh and the server able to stage it.
 The caller owns commit or discard: a discarded transaction takes an owed
-change with it. -/
+change with it.
+
+HTTP operation implementations keep their behavior in private `_message`
+helpers. Their trait methods wrap the existing message in `HttpError::Operation`;
+the route unwraps it before the existing status classifier. Caller selection,
+transaction binding, authority checks, and side effects are unchanged.
+-/
 namespace TransactionalRelationship
 open Lean
 

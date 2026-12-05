@@ -161,7 +161,7 @@ impl IterOptions {
     /// keyspace.
     pub fn map_keys<F>(mut self, map: F) -> Self
     where
-        F: Fn(&[u8]) -> Vec<u8>,
+        F: MapKeysCallback,
     {
         self.prefix = self.prefix.as_deref().map(&map);
         self.start = self.start.as_deref().map(&map);
@@ -213,6 +213,13 @@ impl fmt::Display for IterOptions {
             self.reverse, self.keys_only
         )
     }
+}
+
+pub trait MapKeysCallback: Fn(&[u8]) -> Vec<u8> {}
+
+impl<CallbackImplementation> MapKeysCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&[u8]) -> Vec<u8> + ?Sized
+{
 }
 
 #[cfg(test)]

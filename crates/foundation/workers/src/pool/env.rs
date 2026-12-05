@@ -41,11 +41,7 @@ impl std::fmt::Debug for PlacedEnv {
 }
 
 impl Env for PlacedEnv {
-    fn spawn(
-        &self,
-        name: &str,
-        body: Box<dyn FnOnce() + Send + 'static>,
-    ) -> io::Result<Box<dyn JoinHandle>> {
+    fn spawn(&self, name: &str, body: ThreadBody) -> io::Result<Box<dyn JoinHandle>> {
         let placer = self.placer.clone();
         self.inner.spawn(
             name,
@@ -136,3 +132,5 @@ impl Env for PlacedEnv {
         self.inner.drop_page_cache(path)
     }
 }
+
+type ThreadBody = Box<dyn FnOnce() + Send + 'static>;

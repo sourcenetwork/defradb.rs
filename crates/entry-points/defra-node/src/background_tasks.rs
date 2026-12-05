@@ -2,20 +2,26 @@ use kovan_queue::seg_queue::SegQueue;
 
 /// The tasks a node owns, each holding the database open until stopped.
 pub struct BackgroundTasks {
-    tasks: SegQueue<workers::Background>,
+    tasks: SegQueue<Background>,
 }
 
 impl BackgroundTasks {
-    pub(crate) fn new(tasks: impl IntoIterator<Item = workers::Background>) -> Self {
+    pub(crate) fn new<Task>(tasks: impl IntoIterator<Item = Task>) -> Self
+    where
+        Task: Into<Background>,
+    {
         let queue = SegQueue::new();
         for task in tasks {
-            queue.push(task);
+            queue.push(task.into());
         }
         Self { tasks: queue }
     }
 
-    pub(crate) fn push(&self, task: workers::Background) {
-        self.tasks.push(task);
+    pub(crate) fn push<Task>(&self, task: Task)
+    where
+        Task: Into<Background>,
+    {
+        self.tasks.push(task.into());
     }
 
     /// Stop and await all node-owned background tasks.
@@ -27,8 +33,45 @@ impl BackgroundTasks {
     pub async fn shutdown(&self) {
         while let Some(task) = self.tasks.pop() {
             task.abort();
-            let _ = workers::timeout(std::time::Duration::from_secs(1), task).await;
+            let _ = workers::timeout(std::time::Duration::from_secs(1), task.ended()).await;
         }
+    }
+}
+
+pub(crate) enum Background {
+    Database(db::Background),
+    Worker(workers::Background),
+}
+
+impl Background {
+    fn abort(&self) {
+        match self {
+            Self::Database(task) => task.abort(),
+            Self::Worker(task) => task.abort(),
+        }
+    }
+
+    async fn ended(self) {
+        match self {
+            Self::Database(task) => {
+                let _ = task.await;
+            }
+            Self::Worker(task) => {
+                let _ = task.await;
+            }
+        }
+    }
+}
+
+impl From<db::Background> for Background {
+    fn from(task: db::Background) -> Self {
+        Self::Database(task)
+    }
+}
+
+impl From<workers::Background> for Background {
+    fn from(task: workers::Background) -> Self {
+        Self::Worker(task)
     }
 }
 

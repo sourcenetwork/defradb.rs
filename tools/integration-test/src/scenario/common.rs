@@ -59,7 +59,7 @@ impl Common {
 
     /// Fails with `unsupported` unless the action runs as the ambient
     /// identity, which is all the clients offer yet.
-    pub fn plain(&self, op: &str) -> Result<(), Failure> {
+    pub fn plain(&self, op: &str) -> crate::Result<()> {
         if self.identity_seed.is_some() {
             return Err(Failure::unsupported(format!("{op} argument identitySeed")));
         }
@@ -75,7 +75,7 @@ impl Common {
         &self,
         op: &str,
         state: &crate::test_case::State,
-    ) -> Result<Option<u64>, Failure> {
+    ) -> crate::Result<Option<u64>> {
         match &self.identity_node {
             Some(node) => state.node_as_client(op, node).map(Some),
             None => Ok(self.identity_seed),
@@ -85,7 +85,7 @@ impl Common {
     /// The seed of the client identity the action runs as, `None` for the
     /// ambient identity. Fails with `unsupported` for a node's identity,
     /// which only the actions that take [`Common::acting_identity`] offer.
-    pub fn client_identity(&self, op: &str) -> Result<Option<u64>, Failure> {
+    pub fn client_identity(&self, op: &str) -> crate::Result<Option<u64>> {
         match self.identity_node.is_some() {
             true => Err(Failure::unsupported(format!("{op} argument identityNode"))),
             false => Ok(self.identity_seed),

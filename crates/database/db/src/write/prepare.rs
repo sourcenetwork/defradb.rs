@@ -7,6 +7,10 @@ use storage::corekv::Store;
 use crate::{block::builder::DocRef, database::DB};
 use defra_core::encryption::EncryptionConfig;
 
+mod embedding_batches;
+
+use embedding_batches::resolve_embeddings;
+
 #[derive(serde::Deserialize)]
 struct PreparedProjectionStage(
     String,
@@ -70,18 +74,21 @@ pub(crate) struct PreparedCreateBlocks {
     pub computed: crate::block::builder::ComputedBlocks,
 }
 
-pub(crate) async fn prepare_keys<S: Store + 'static>(
+pub(crate) async fn prepare_keys<S>(
     db: &DB<S>,
     doc: &mut Document,
     identity: DocRef,
     modified_fields: Option<&RapidHashSet<String>>,
     config: Option<&EncryptionConfig>,
-) -> query::error::Result<()> {
+) -> query::error::Result<()>
+where
+    S: Store + 'static,
+{
     prepare_keys_with_stores(db, doc, identity, modified_fields, config, None, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
+pub(crate) async fn prepare_keys_with_stores<S>(
     db: &DB<S>,
     doc: &mut Document,
     identity: DocRef,
@@ -89,7 +96,10 @@ pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
     config: Option<&EncryptionConfig>,
     stores: Option<(&datastore::NamespaceView, &datastore::NamespaceView)>,
     prior: Option<&WritePreparation>,
-) -> query::error::Result<()> {
+) -> query::error::Result<()>
+where
+    S: Store + 'static,
+{
     if let Some(prepared) = doc.write_preparation() {
         if prepared.collection_short_id != identity.collection_short_id
             || prepared.doc_short_id != identity.doc_short_id
@@ -617,44 +627,6 @@ where
         .collect()
 }
 
-/// Every embedding of a wave through the database's embedding service:
-/// each text once, from the cache when it holds it, all in flight at once.
-async fn resolve_embeddings<S>(
-    db: &DB<S>,
-    requests: &[&query::prepared::PreparedInputRequest],
-) -> query::error::Result<Vec<Arc<[u8]>>>
-where
-    S: Store + 'static,
-{
-    if requests.is_empty() {
-        return Ok(Vec::new());
-    }
-    let keys = requests
-        .iter()
-        .map(|request| {
-            crate::search::embedding::EmbeddingInput::decode(request.exact_request())
-                .map(crate::remote_inputs::Embedding::new)
-                .map_err(|error| {
-                    query::error::QueryError::execution(format!("embedding error: {error}"))
-                })
-        })
-        .collect::<query::error::Result<Vec<_>>>()?;
-    db.remote_inputs()
-        .embeddings()
-        .get_many(keys)
-        .await
-        .into_iter()
-        .map(|vector| {
-            let vector = vector.map_err(|error| {
-                query::error::QueryError::execution(format!("embedding error: {error}"))
-            })?;
-            serde_json::to_vec(&*vector)
-                .map(Arc::from)
-                .map_err(|error| query::error::QueryError::execution(error.to_string()))
-        })
-        .collect()
-}
-
 /// Every remote signature of a wave through the database's signature
 /// service: one `sign_batch` call per signer for the whole wave, signed by
 /// the signer the request's context names.
@@ -676,10 +648,10 @@ where
         .iter()
         .map(|request| {
             let input = defra_core::signing::RemoteSignatureInput::decode(request.exact_request())
-                .map_err(query::error::QueryError::execution)?;
+                .map_err(query::error::QueryError::Core)?;
             let remote = input
                 .remote_signer(config)
-                .map_err(query::error::QueryError::execution)?;
+                .map_err(query::error::QueryError::Core)?;
             Ok(crate::remote_inputs::Signature {
                 signer: crate::remote_inputs::Signer {
                     remote,
@@ -705,7 +677,10 @@ pub(crate) fn prepared_identity(doc: &Document) -> Option<DocRef> {
         .map(|prepared| DocRef::new(prepared.collection_short_id, prepared.doc_short_id))
 }
 
-impl<S: Store + 'static> crate::AutoCommitMutator<S> {
+impl<S> crate::AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn prepare_request_write(
         &self,
         context: &defra_core::RequestContext,

@@ -41,7 +41,7 @@ async fn the_ed25519_signer_signs_under_the_one_did_of_its_key() {
     for unusable in [&[][..], &[7; 31], &[7; 33], &[7; 65]] {
         assert!(matches!(
             Ed25519Signer::from_slice(unusable),
-            Err(SignerError::KeyLength { .. })
+            Err(crate::Error::Signer(SignerError::KeyLength { .. }))
         ));
     }
 
@@ -55,7 +55,7 @@ async fn the_ed25519_signer_signs_under_the_one_did_of_its_key() {
     let mismatched = [&[7; 32][..], other.as_bytes()].concat();
     assert!(matches!(
         Ed25519Signer::from_slice(&mismatched),
-        Err(SignerError::Key(_))
+        Err(crate::Error::Signer(SignerError::Key(_)))
     ));
 }
 
@@ -135,7 +135,7 @@ async fn a_der_signature_becomes_the_low_s_form_vera_rs_accepts() {
     ] {
         assert!(matches!(
             signature_from_der(algorithm, bytes),
-            Err(SignerError::Der { .. })
+            Err(crate::Error::Signer(SignerError::Der { .. }))
         ));
     }
 }

@@ -56,7 +56,7 @@ pub trait MergeValidator: MaybeSendSync {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String>;
+    ) -> crate::Result<MergeVerdict>;
 }
 
 /// The collections an app has claimed and the validator that governs them.

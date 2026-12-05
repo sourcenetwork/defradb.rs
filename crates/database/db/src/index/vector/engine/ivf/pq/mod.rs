@@ -43,7 +43,10 @@ pub struct IvfPq<S> {
     trained_cache: TrainedCache<(Centroids, ProductQuantizer)>,
 }
 
-impl<S: VectorNodeStore> IvfPq<S> {
+impl<S> IvfPq<S>
+where
+    S: VectorNodeStore,
+{
     /// Fails for a metric ADC cannot rank, rather than quietly ranking on
     /// squared-L2 when the caller asked for something else.
     pub fn try_new(store: S, metric: Metric, params: IvfPqParams, seed: u64) -> Result<Self> {
@@ -125,7 +128,10 @@ impl<S: VectorNodeStore> IvfPq<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: VectorNodeStore> VectorIndexEngine for IvfPq<S> {
+impl<S> VectorIndexEngine for IvfPq<S>
+where
+    S: VectorNodeStore,
+{
     fn kind(&self) -> EngineKind {
         EngineKind::IvfPq
     }
@@ -137,7 +143,10 @@ impl<S: VectorNodeStore> VectorIndexEngine for IvfPq<S> {
     /// assignment can move. The previous entry has to go with it: a list holds
     /// the code of whatever vector was assigned to it, so a stale one returns
     /// the document a second time, ranked by an embedding it no longer has.
-    async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()> {
+    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element,
+    {
         self.params.validate_dimensions(vector.len())?;
         let trained = self.trained().await?;
 
@@ -201,13 +210,17 @@ impl<S: VectorNodeStore> VectorIndexEngine for IvfPq<S> {
         self.build().await.map(|_| ())
     }
 
-    async fn search_where<E: Element, A: Admit>(
+    async fn search_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         match self.trained().await? {
             None => self.staging.search_where(query, k, effort, admit).await,
             Some(state) => self.search_lists(&state, query, k, effort, admit).await,

@@ -1,5 +1,7 @@
 //! The index's private blob space, over both store implementations.
 
+use std::ops::ControlFlow;
+
 use bytes::Bytes;
 use db::index::vector::store::KvNodeStore;
 use db::index::vector::store::MemoryNodeStore;
@@ -20,11 +22,10 @@ async fn txn(store: &RegolithStore) -> Box<dyn Txn> {
     store.new_txn(false).await.unwrap()
 }
 
-async fn collect<S: VectorNodeStore>(
-    store: &S,
-    kind: u8,
-    prefix: &[u8],
-) -> Vec<(Vec<u8>, Vec<u8>)> {
+async fn collect<S>(store: &S, kind: u8, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)>
+where
+    S: VectorNodeStore,
+{
     let mut out = Vec::new();
     store
         .iterate_aux(kind, prefix, |key, value| {
@@ -53,7 +54,10 @@ macro_rules! for_both_stores {
 #[test]
 fn an_entry_round_trips() {
     workers::block_on(async {
-        async fn body<S: VectorNodeStore>(store: &mut S) {
+        async fn body<S>(store: &mut S)
+        where
+            S: VectorNodeStore,
+        {
             store.put_aux(CENTROID, b"7", b"payload").await.unwrap();
             assert_eq!(
                 store.get_aux(CENTROID, b"7").await.unwrap(),
@@ -69,7 +73,10 @@ fn an_entry_round_trips() {
 #[test]
 fn a_later_write_replaces_an_earlier_one() {
     workers::block_on(async {
-        async fn body<S: VectorNodeStore>(store: &mut S) {
+        async fn body<S>(store: &mut S)
+        where
+            S: VectorNodeStore,
+        {
             store.put_aux(CODEBOOK, b"0", b"first").await.unwrap();
             store.put_aux(CODEBOOK, b"0", b"second").await.unwrap();
             assert_eq!(
@@ -87,7 +94,10 @@ fn a_later_write_replaces_an_earlier_one() {
 #[test]
 fn kinds_do_not_leak_into_each_other() {
     workers::block_on(async {
-        async fn body<S: VectorNodeStore>(store: &mut S) {
+        async fn body<S>(store: &mut S)
+        where
+            S: VectorNodeStore,
+        {
             store.put_aux(CENTROID, b"1", b"c1").await.unwrap();
             store.put_aux(CODEBOOK, b"1", b"b1").await.unwrap();
             store.put_aux(LIST, b"1", b"l1").await.unwrap();
@@ -108,7 +118,10 @@ fn kinds_do_not_leak_into_each_other() {
 #[test]
 fn a_prefix_scan_yields_exactly_its_prefix() {
     workers::block_on(async {
-        async fn body<S: VectorNodeStore>(store: &mut S) {
+        async fn body<S>(store: &mut S)
+        where
+            S: VectorNodeStore,
+        {
             for list in 0u8..3 {
                 for node in 0u8..4 {
                     store
@@ -134,12 +147,42 @@ fn a_prefix_scan_yields_exactly_its_prefix() {
     .unwrap()
 }
 
+#[test]
+fn an_aux_scan_stops_at_the_first_break() {
+    workers::block_on(async {
+        async fn body<S>(store: &mut S)
+        where
+            S: VectorNodeStore,
+        {
+            store.put_aux(LIST, b"a", b"first").await.unwrap();
+            store.put_aux(LIST, b"b", b"second").await.unwrap();
+
+            let mut visits = 0;
+            store
+                .iterate_aux_while(LIST, b"", |key: &[u8], value: &[u8]| {
+                    visits += 1;
+                    assert_eq!(key, b"a");
+                    assert_eq!(value, b"first");
+                    Ok(ControlFlow::Break(()))
+                })
+                .await
+                .unwrap();
+            assert_eq!(visits, 1);
+        }
+        for_both_stores!(body);
+    })
+    .unwrap()
+}
+
 /// The key a scan reports must be the one that was written, not the storage
 /// key with its prefix still attached.
 #[test]
 fn a_scan_reports_the_key_as_written() {
     workers::block_on(async {
-        async fn body<S: VectorNodeStore>(store: &mut S) {
+        async fn body<S>(store: &mut S)
+        where
+            S: VectorNodeStore,
+        {
             store.put_aux(CENTROID, b"abc", b"v").await.unwrap();
             let seen = collect(store, CENTROID, b"").await;
             assert_eq!(seen, vec![(b"abc".to_vec(), b"v".to_vec())]);
@@ -155,7 +198,10 @@ fn a_scan_reports_the_key_as_written() {
 #[test]
 fn an_empty_kind_scans_empty() {
     workers::block_on(async {
-        async fn body<S: VectorNodeStore>(store: &mut S) {
+        async fn body<S>(store: &mut S)
+        where
+            S: VectorNodeStore,
+        {
             assert!(collect(store, CENTROID, b"").await.is_empty());
         }
         for_both_stores!(body);
@@ -168,7 +214,10 @@ fn an_empty_kind_scans_empty() {
 #[test]
 fn the_graph_and_the_aux_space_are_independent() {
     workers::block_on(async {
-        async fn body<S: VectorNodeStore>(store: &mut S) {
+        async fn body<S>(store: &mut S)
+        where
+            S: VectorNodeStore,
+        {
             store
                 .put_node(Node::new(NodeId(1), vec![1.0, 0.0], 0))
                 .await

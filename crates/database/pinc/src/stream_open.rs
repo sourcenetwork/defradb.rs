@@ -4,17 +4,21 @@ use std::rc::Rc;
 
 use pinc::Hosted;
 
-use p2p::error::{Error, Result};
+use p2p::error::Error as P2pError;
 use p2p::transport::{PeerAddr, PeerId};
 
-use super::addr::{node_id, socket_addrs};
+use super::addr::{parse_node_id, socket_addrs};
 use super::endpoint::Node;
 use super::protocol_stream::{bridge, ProtocolRecvStream, ProtocolSendStream};
 use super::requests::OPEN_STREAM_TIMEOUT;
 use super::stream_protocols::StreamProtocol;
-use super::wire::{self, pinc_error};
+use super::wire;
+use super::{Error, Result};
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     /// Open a `protocol` stream to `peer_id`, dialing `addrs` if no
     /// connection is held, and write `request` as its first message. The
     /// halves' pumps run on this thread until each half is done.
@@ -31,32 +35,33 @@ impl<H: Hosted + 'static> Node<H> {
     ) -> Result<(ProtocolSendStream, ProtocolRecvStream)> {
         protocol.validate()?;
         if request.len() > protocol.max_message {
-            return Err(Error::RequestTooLarge {
+            return Err(P2pError::RequestTooLarge {
                 tag: String::from_utf8_lossy(protocol.tag).into_owned(),
                 len: request.len(),
                 max: protocol.max_message,
-            });
+            }
+            .into());
         }
-        let peer = node_id(peer_id)?;
+        let peer = parse_node_id(peer_id.as_str()).map_err(Error::InvalidPeerId)?;
         let connection = self.connection(&peer, socket_addrs(&addrs)).await?;
         let (mut send, recv) =
             p2p::rt::time::timeout(OPEN_STREAM_TIMEOUT, connection.open_bi_tagged(protocol.tag))
                 .await
-                .map_err(|_| Error::StreamOpen {
+                .map_err(|_| P2pError::StreamOpen {
                     peer_id: peer_id.to_string(),
                     protocol: String::from_utf8_lossy(protocol.tag).into_owned(),
                     reason: "timed out opening a pinc stream".to_owned(),
                 })?
-                .map_err(|e| pinc_error("open stream", e))?;
+                .map_err(|source| Error::protocol("open stream", source))?;
         send.set_urgency(protocol.priority.urgency())
             .await
-            .map_err(|e| pinc_error("stream urgency", e))?;
-        let (mut send, recv, pump_send, pump_recv) = bridge(send, recv);
+            .map_err(|source| Error::protocol("stream urgency", source))?;
+        let (mut send, recv, pump_send, pump_recv, _) = bridge(send, recv, 0);
         let pumps = async move {
             futures::join!(pump_send, pump_recv);
         };
         if self.spawn(pumps).is_none() {
-            return Err(Error::Transport("the pinc endpoint is busy".to_owned()));
+            return Err(P2pError::Transport("the pinc endpoint is busy".to_owned()).into());
         }
         send.write_vec(wire::frame(&request)?).await?;
         Ok((send, recv))

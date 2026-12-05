@@ -77,11 +77,16 @@ impl VerifiedSignatureReceipt {
 }
 
 impl RemoteSigner for ExactSignatures {
-    fn sign_sync(&self, data: &[u8], _: Option<&SigningAuthorization>) -> Result<Vec<u8>, String> {
-        let (index, signature) = self
-            .signatures
-            .get(data)
-            .ok_or_else(|| "block is outside the approved client graph".to_owned())?;
+    fn sign_sync(
+        &self,
+        data: &[u8],
+        _: Option<&SigningAuthorization>,
+    ) -> defra_core::Result<Vec<u8>> {
+        let (index, signature) = self.signatures.get(data).ok_or_else(|| {
+            defra_core::Error::RemoteSigning(
+                "block is outside the approved client graph".to_owned(),
+            )
+        })?;
         self.consumed[*index].store(true, Ordering::Release);
         Ok(signature.clone())
     }
@@ -104,6 +109,43 @@ pub struct VerifiedClientCreate {
 
 impl VerifiedClientCreate {
     pub fn verify(
+        crdts: &crdt::Crdts,
+        schema: &CollectionVersion,
+        input: &serde_json::Value,
+        evidence: ClientCreateEvidence,
+    ) -> crate::Result<Self> {
+        Self::verify_checked(crdts, schema, input, evidence).map_err(crate::Error::from)
+    }
+
+    pub fn signer_did(&self) -> &str {
+        &self.signer_did
+    }
+    pub fn doc_id(&self) -> &str {
+        self.graph.doc_id()
+    }
+    pub fn matches_input(&self, collection: &str, input: &serde_json::Value) -> bool {
+        self.graph.matches_input(collection, input)
+    }
+    pub fn matches_mutation(&self, mutation: &query::mapper::Mutation) -> bool {
+        mutation.mutation_type == query::MutationType::Add
+            && mutation.create_input.len() == 1
+            && mutation.encryption().is_none()
+            && query::mapper::valid_unaliased_doc_id_selection(&mutation.fields)
+            && serde_json::to_value(&mutation.create_input[0])
+                .ok()
+                .is_some_and(|input| self.matches_input(&mutation.collection_name, &input))
+    }
+    /// The returned signer and receipt belong exclusively to one execution.
+    #[doc(hidden)]
+    pub fn signing_config_for_execution(&self) -> (SigningConfig, VerifiedSignatureReceipt) {
+        let signer = Arc::new(self.exact_signatures.fresh());
+        let mut config = self.signing_config.clone();
+        config.remote_signer = Some(signer.clone());
+        (config, VerifiedSignatureReceipt(signer))
+    }
+}
+impl VerifiedClientCreate {
+    pub(crate) fn verify_checked(
         crdts: &crdt::Crdts,
         schema: &CollectionVersion,
         input: &serde_json::Value,
@@ -172,32 +214,5 @@ impl VerifiedClientCreate {
             signing_config,
             exact_signatures,
         })
-    }
-
-    pub fn signer_did(&self) -> &str {
-        &self.signer_did
-    }
-    pub fn doc_id(&self) -> &str {
-        self.graph.doc_id()
-    }
-    pub fn matches_input(&self, collection: &str, input: &serde_json::Value) -> bool {
-        self.graph.matches_input(collection, input)
-    }
-    pub fn matches_mutation(&self, mutation: &query::mapper::Mutation) -> bool {
-        mutation.mutation_type == query::MutationType::Add
-            && mutation.create_input.len() == 1
-            && mutation.encryption().is_none()
-            && query::mapper::valid_unaliased_doc_id_selection(&mutation.fields)
-            && serde_json::to_value(&mutation.create_input[0])
-                .ok()
-                .is_some_and(|input| self.matches_input(&mutation.collection_name, &input))
-    }
-    /// The returned signer and receipt belong exclusively to one execution.
-    #[doc(hidden)]
-    pub fn signing_config_for_execution(&self) -> (SigningConfig, VerifiedSignatureReceipt) {
-        let signer = Arc::new(self.exact_signatures.fresh());
-        let mut config = self.signing_config.clone();
-        config.remote_signer = Some(signer.clone());
-        (config, VerifiedSignatureReceipt(signer))
     }
 }

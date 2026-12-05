@@ -33,7 +33,7 @@ fn the_connection_signer_answers_with_the_session_verdict() {
             });
             for answer in answers {
                 assert_eq!(
-                    answer.unwrap_err().message,
+                    answer.unwrap_err().to_string(),
                     "signing wave 1 was already signed"
                 );
             }

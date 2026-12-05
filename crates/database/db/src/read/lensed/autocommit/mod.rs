@@ -19,6 +19,7 @@ use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
 use query::runner::{DocFetcher, FetchByIdsResult};
+use rapidhash::RapidHashSet;
 use storage::corekv::Store;
 
 use crate::database::DB;
@@ -29,14 +30,20 @@ use migration_cache::MigrationCache;
 ///
 /// Combines the auto-commit behavior of AutoCommitFetcher with lens
 /// migration support from LensedDocFetcher.
-pub struct LensedAutoCommitFetcher<S: Store> {
+pub struct LensedAutoCommitFetcher<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
     /// Migration contexts keyed by `"{collection_id}:{version_id}"`, as one
     /// snapshot per committed migration-graph generation.
     migration_cache: MigrationCache,
 }
 
-impl<S: Store> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store,
+{
     /// Create a new lensed auto-committing fetcher.
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self {
@@ -59,7 +66,10 @@ impl<S: Store> LensedAutoCommitFetcher<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
+impl<S> DocFetcher for LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,
@@ -121,6 +131,48 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
     ) -> query::error::Result<Vec<(Document, bool)>> {
         self.get_all_with_deleted_impl(collection_name, show_deleted)
             .await
+    }
+
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {}", e))
+        })?;
+        let result = async {
+            let (collection, datastore, _) =
+                crate::collection::loader::get_collection_with_lazy_load_query(
+                    &txn,
+                    collection_name,
+                )
+                .await?;
+            collection
+                .count_documents_with_datastore(&datastore, show_deleted, cap)
+                .await
+                .map(Some)
+                .map_err(|e| crate::error::storage_query_error(e, "storage error"))
+        }
+        .await;
+        let _ = txn.discard();
+        result
+    }
+
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        self.db
+            .read_lent(|txn| async move {
+                crate::read::versioned::VersionedFetcher::new(txn)
+                    .is_collection_cid(cid)
+                    .await
+            })
+            .await
+            .map_err(|e| {
+                query::error::QueryError::execution(format!("failed to create txn: {}", e))
+            })?
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
     }
 
     async fn stream_all_with_deleted(
@@ -209,6 +261,17 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
             .await
     }
 
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> query::error::Result<Option<Vec<query::fetcher::IndexEntryValues>>> {
+        self.index_entries_outside_impl(collection_name, index_name, known, limit)
+            .await
+    }
+
     async fn estimate_index_scan(
         &self,
         collection_name: &str,
@@ -267,7 +330,8 @@ impl<S: Store + 'static> DocFetcher for LensedAutoCommitFetcher<S> {
             query::error::QueryError::execution(format!("failed to create txn: {}", e))
         })?;
         let (collection, datastore, _) =
-            crate::collection::loader::get_collection_with_lazy_load(&txn, collection_name).await?;
+            crate::collection::loader::get_collection_with_lazy_load_query(&txn, collection_name)
+                .await?;
 
         let short_id = collection.resolved_root_id();
         let index_manager = crate::index::IndexManager::from_indexes(

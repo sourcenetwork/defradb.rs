@@ -286,7 +286,7 @@ impl ClientBuilder {
         self
     }
 
-    pub fn build(self) -> Result<Client, Error> {
+    pub fn build(self) -> crate::Result<Client> {
         let tls = self.tls.config().map_err(Error::builder)?;
         Ok(self.assemble(Ok(tls)))
     }

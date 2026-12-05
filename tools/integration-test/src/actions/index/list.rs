@@ -33,7 +33,7 @@ impl Op for ListIndexes {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let indexes = state
             .block_on(
@@ -77,7 +77,7 @@ impl CliRun for ListIndexes {
             let identity = action.common.client_identity(Self::name())?;
             let args = ["index", "list", "--collection", action.collection.as_str()];
             let indexes = state
-                .defra_client_as(action.common.node(), action.txn, identity, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, identity, &args)
                 .map_err(Failure::operation)?;
             Ok(json!({ "indexes": indexes }))
         });

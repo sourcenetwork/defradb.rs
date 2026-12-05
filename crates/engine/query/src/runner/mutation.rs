@@ -46,7 +46,11 @@ fn preserve_acp_input_error(action: &str, doc_id: &str, error: QueryError) -> Qu
     }
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry + 'static,
+{
     pub(crate) async fn check_doc_access_for_read(
         &self,
         identity: &Identity,
@@ -214,17 +218,22 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
             }
 
             let mutation = &mutations[0];
+            let filter = mutation.truncate_filter();
             let truncator = self.collection_truncator.as_ref().ok_or_else(|| {
                 QueryError::execution(
                     "truncate mutations require a collection truncator; call with_collection_truncator() first",
                 )
             })?;
+            self.authorize_truncate(
+                mutation,
+                &caller_identity,
+                filter.as_ref(),
+                prepared.map(|prepared| &prepared.inputs),
+                prepared.is_some(),
+            )
+            .await?;
             truncator
-                .truncate_as(
-                    &self.context(),
-                    &mutation.collection_name,
-                    mutation.truncate_filter(),
-                )
+                .truncate_as(&self.context(), &mutation.collection_name, filter)
                 .await?;
 
             return Ok(serde_json::json!({ mutation.output_name(): true }));
@@ -393,6 +402,56 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
         }
     }
 
+    pub(super) async fn authorize_truncate(
+        &self,
+        mutation: &Mutation,
+        identity: &Option<Did>,
+        filter: Option<&crate::Filter>,
+        inputs: Option<&crate::prepared::PreparedInputMemo>,
+        strict_attempt: bool,
+    ) -> Result<()> {
+        let Some(validator) = &self.write_validator else {
+            return Ok(());
+        };
+        let identity = identity.as_ref().or(self.default_identity.as_ref());
+        let collection = self.get_collection(&mutation.collection_name).await?;
+        let input = crate::access_hooks::write::WriteValidationInput {
+            validator: Arc::as_ptr(validator) as *const () as usize,
+            identity: identity.map(ToString::to_string),
+            collection: (*collection).clone(),
+            kind: MutationType::Truncate.as_prefix().to_string(),
+            truncate_filter: filter.map(|filter| (filter.conditions().clone(), filter.max_depth())),
+            doc_ids: Vec::new(),
+            create_input: Vec::new(),
+            update_input: RapidHashMap::default(),
+            update_ops: RapidHashMap::default(),
+        }
+        .prepared_request()
+        .map_err(|error| QueryError::execution(error.to_string()))?;
+        if strict_attempt {
+            if inputs.and_then(|inputs| inputs.get(&input)).is_none() {
+                return Err(QueryError::NeedsInput(input));
+            }
+        } else {
+            validator
+                .validate_write(&crate::access_hooks::WriteRequest {
+                    identity,
+                    collection: &collection,
+                    kind: MutationType::Truncate,
+                    truncate_filter: filter,
+                    doc_ids: &[],
+                    create_input: &[],
+                    update_input: &RapidHashMap::default(),
+                    update_ops: &RapidHashMap::default(),
+                })
+                .await?;
+            if let Some(inputs) = inputs {
+                inputs.insert(input, Arc::<[u8]>::from(b"ok".as_slice()));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn authorize_mutation(
         &self,
         mutation: &Mutation,
@@ -462,6 +521,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
                 identity: caller_identity.as_ref(),
                 collection: &collection,
                 kind: mutation.mutation_type,
+                truncate_filter: None,
                 doc_ids: &validation_ids,
                 create_input: &mutation.create_input,
                 update_input: &update_input,
@@ -473,6 +533,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
                     identity: caller_identity.as_ref().map(ToString::to_string),
                     collection: (*collection).clone(),
                     kind: mutation.mutation_type.as_prefix().to_string(),
+                    truncate_filter: None,
                     doc_ids: validation_ids.clone(),
                     create_input: mutation.create_input.clone(),
                     update_input: update_input.clone(),
@@ -490,10 +551,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
                     return Err(QueryError::NeedsInput(prepared_request));
                 }
             } else {
-                validator
-                    .validate_write(&request)
-                    .await
-                    .map_err(QueryError::execution)?;
+                validator.validate_write(&request).await?;
                 // The attempts look the approval up under this exact request.
                 if let Some(inputs) = prepared_inputs {
                     inputs.insert(prepared_request()?, Arc::<[u8]>::from(b"ok".as_slice()));
@@ -1383,6 +1441,128 @@ mod tests {
         calls: SegQueue<(String, bool)>,
     }
 
+    #[derive(Default)]
+    struct CapturingTruncateValidator {
+        requests: regolith::sync::SegQueue<(Option<String>, Option<crate::Filter>)>,
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    impl crate::access_hooks::WriteValidator for CapturingTruncateValidator {
+        async fn validate_write(
+            &self,
+            request: &crate::access_hooks::WriteRequest<'_>,
+        ) -> crate::Result<()> {
+            assert_eq!(request.kind, MutationType::Truncate);
+            assert_eq!(request.collection.name, "User");
+            assert!(request.doc_ids.is_empty());
+            assert!(request.create_input.is_empty());
+            assert!(request.update_input.is_empty());
+            assert!(request.update_ops.is_empty());
+            self.requests.push((
+                request.identity.map(ToString::to_string),
+                request.truncate_filter.cloned(),
+            ));
+            Ok(())
+        }
+    }
+
+    fn truncate_validation_runner(
+        validator: Arc<CapturingTruncateValidator>,
+        truncator: Arc<CapturingTruncator>,
+    ) -> QueryRunner<MockFetcher> {
+        QueryRunner::new(
+            MockFetcher::new(),
+            vec![CollectionVersion::new(
+                "User",
+                "v1",
+                "coll-user",
+                vec![FieldDescription::new(
+                    "1",
+                    "_docID",
+                    FieldKind::doc_id(),
+                    schema::CType::LwwRegister,
+                )],
+            )],
+        )
+        .with_mutator(Arc::new(CapturingMutator::new()))
+        .with_collection_truncator(truncator)
+        .with_write_validator(validator)
+    }
+
+    #[test]
+    fn truncate_explain_does_not_ask_validator() {
+        workers::block_on(async {
+            let validator = Arc::new(CapturingTruncateValidator::default());
+            let truncator = Arc::new(CapturingTruncator::default());
+            let runner = truncate_validation_runner(validator.clone(), truncator.clone());
+            let response = runner
+                .execute(QueryRequest::new(
+                    "mutation @explain(type: execute) { truncate_User }",
+                ))
+                .await;
+            assert!(response.errors.is_empty(), "{:?}", response.errors);
+            assert_eq!(
+                response.data.unwrap()["explain"]["executionErrors"],
+                serde_json::json!(["truncate mutations cannot be explained"])
+            );
+            assert!(validator.requests.pop().is_none());
+            assert!(truncator.calls.pop().is_none());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn truncate_validator_receives_identity_and_effective_selection_once() {
+        workers::block_on(async {
+            let validator = Arc::new(CapturingTruncateValidator::default());
+            let runner = truncate_validation_runner(
+                validator.clone(),
+                Arc::new(CapturingTruncator::default()),
+            );
+            let identity = Did::new("did:key:validator-caller").unwrap();
+            for query in [
+                "mutation { truncate_User }",
+                r#"mutation { truncate_User(docID: "bae-1") }"#,
+                r#"mutation { truncate_User(docID: "bae-1", filter: {_docID: {_eq: "bae-2"}}) }"#,
+            ] {
+                let expected = crate::parse_mutations(query).unwrap()[0].truncate_filter();
+                runner
+                    .execute_mutation_with_identity(query, Some(identity.clone()))
+                    .await
+                    .unwrap();
+                let (caller, filter) = validator.requests.pop().unwrap();
+                assert_eq!(caller.as_deref(), Some(identity.as_str()));
+                assert_eq!(filter, expected);
+                assert!(validator.requests.pop().is_none());
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn anonymous_truncate_validates_once_with_default_identity() {
+        workers::block_on(async {
+            let validator = Arc::new(CapturingTruncateValidator::default());
+            let identity = Did::new("did:key:validator-default").unwrap();
+            let runner = truncate_validation_runner(
+                validator.clone(),
+                Arc::new(CapturingTruncator::default()),
+            )
+            .with_default_identity(identity.clone());
+            runner
+                .execute_mutation("mutation { truncate_User }")
+                .await
+                .unwrap();
+            assert_eq!(
+                validator.requests.pop(),
+                Some((Some(identity.to_string()), None))
+            );
+            assert!(validator.requests.pop().is_none());
+        })
+        .unwrap();
+    }
+
     fn drain<T: 'static>(queue: &SegQueue<T>) -> Vec<T> {
         std::iter::from_fn(|| queue.pop()).collect()
     }
@@ -1468,9 +1648,11 @@ mod tests {
                 )],
             );
             let mutator = Arc::new(CapturingMutator::new());
+            let validator = Arc::new(CapturingTruncateValidator::default());
             let runner = QueryRunner::new(MockFetcher::new(), vec![collection])
                 .with_mutator(mutator.clone())
-                .with_collection_truncator(Arc::new(CapturingTruncator::default()));
+                .with_collection_truncator(Arc::new(CapturingTruncator::default()))
+                .with_write_validator(validator.clone());
 
             let mixed = runner
                 .execute_mutation(
@@ -1497,6 +1679,7 @@ mod tests {
             assert!(transaction
                 .to_string()
                 .contains("cannot run in a transaction"));
+            assert!(validator.requests.pop().is_none());
         })
         .unwrap()
     }

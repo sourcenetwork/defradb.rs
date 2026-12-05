@@ -46,7 +46,7 @@ impl Recording {
         })
     }
 
-    async fn answer(&self, signing_input: &[u8]) -> Result<Vec<u8>, SignerError> {
+    async fn answer(&self, signing_input: &[u8]) -> crate::Result<Vec<u8>> {
         let genuine = self.key.sign(signing_input).await?;
         Ok(match self.returns {
             Returns::Genuine => genuine,
@@ -64,7 +64,7 @@ impl Recording {
                 other.sign(signing_input).await?
             }
             Returns::Zero => vec![0; 64],
-            Returns::Failure => return Err(SignerError::Failed("the key is locked".into())),
+            Returns::Failure => return Err(SignerError::Failed("the key is locked".into()).into()),
         })
     }
 }
@@ -78,10 +78,10 @@ impl DelegationSigner for Recording {
         self.key.algorithm()
     }
 
-    fn sign<'a>(
-        &'a self,
-        signing_input: &'a [u8],
-    ) -> MaybeBoxFuture<'a, Result<Vec<u8>, SignerError>> {
+    fn sign<'request>(
+        &'request self,
+        signing_input: &'request [u8],
+    ) -> MaybeBoxFuture<'request, crate::Result<Vec<u8>>> {
         Box::pin(async move {
             let answer = self.answer(signing_input).await;
             self.signed.push((

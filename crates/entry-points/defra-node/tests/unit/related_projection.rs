@@ -28,10 +28,7 @@ impl db::DocumentMutationProjector for RelatedProjector {
         &self.rules
     }
 
-    async fn reconcile(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -40,7 +37,7 @@ impl db::DocumentMutationProjector for RelatedProjector {
         _context: &db::DocumentMutationContext<'_>,
         _collection: &str,
         _doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 
@@ -49,7 +46,7 @@ impl db::DocumentMutationProjector for RelatedProjector {
         context: &db::DocumentMutationContext<'_>,
         collection: &str,
         _doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         let target: Target = Target::clone(&self.target.load());
         let Some((doc, relation)) = target else {
             return Ok(());

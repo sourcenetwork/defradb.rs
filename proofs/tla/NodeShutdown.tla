@@ -33,7 +33,8 @@
 \*      await them. From its start no write can register its marker any more;
 \*      With the embedded-vera feature the node's own Vera node stops here,
 \*      after P2P and before the network drain; that step and its deadline
-\*      are modeled apart, in EmbeddedVeraStop.tla;
+\*      are modeled apart, in EmbeddedVeraStop.tla, and the switches of the
+\*      active device it waits for, in EmbeddedVeraSwitch.tla;
 \*   4. stop accepting the rest of the node's network work and drain it, up
 \*      to a deadline (NodeEdge::drain). This closes the node's scope, and
 \*      with it the request scope if it was still open;
@@ -46,6 +47,10 @@
 \*   8. flush telemetry, handing the exporter join to the network runtime, or
 \*      to a thread of its own when the runtime refuses it;
 \*   9. drop the network runtime (NodeEdge::stop_owned).
+\* The P2P adapter's RetryTask and FailureRecorder in
+\* crates/surfaces/p2p-adapter/src/retry_tasks.rs forward abort and poll to the same
+\* edge and worker handles. They wrap completion errors only; the sequence
+\* and waits here are unchanged by the public error boundary.
 \* An aborted task stops at its next poll: a storage call it is in the middle
 \* of finishes first. Awaiting the task is what tells shutdown it is over.
 \*
@@ -65,11 +70,11 @@
 \*   6. shutdown never finishes - LIVE_ShutdownTerminates.
 \*
 \* The Rust code each guard models:
-\*   RedriveInSet    crates/entry-points/defra-node/src/node_acp.rs gate_external_acp: the
+\*   RedriveInSet    crates/entry-points/defra-node/src/assemble.rs assemble: the
 \*                   redrive is a workers::spawn_background task the node pushes
 \*                   into BackgroundTasks, instead of drop(network.spawn(..));
-\*   AwaitServices   crates/foundation/edge/src/task.rs Service::stopped, called by
-\*                   crates/entry-points/defra-node/src/managed_p2p.rs stop_services;
+\*   AwaitServices   crates/surfaces/p2p-adapter/src/pinc_peer/shutdown.rs shuts down
+\*                   Pinc and awaits its endpoint, receive loop and retry work.
 \*   DrainDeadline   crates/foundation/edge/src/handle.rs Scope::drain (a drain that
 \*                   waits up to `within`);
 \*   SlotKeepsHandle crates/entry-points/defra-node/src/lib.rs Node::shutdown, the

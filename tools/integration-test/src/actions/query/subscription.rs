@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use events::{EventName, Message};
 use query::subscription::{
-    open_failure, response_has_data, subscription_accepts_doc_id, subscription_doc_ids,
-    subscription_to_scoped_query, validate_subscription, OpenFailure,
+    open_failure, response_has_data, subscription_accepts_doc_id, subscription_accepts_origin,
+    subscription_doc_ids, subscription_to_scoped_query, validate_subscription, OpenFailure,
 };
 use rapidhash::{HashMapExt, RapidHashMap};
 use regolith::sync::Atom;
@@ -40,6 +40,11 @@ pub struct SubscriptionRequest {
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
+    /// The client origin tag the subscription carries (the `x-defradb-origin`
+    /// header over HTTP): it skips the updates requests with the same tag
+    /// made. Go has no such tag and ignores the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -114,7 +119,7 @@ impl Op for SubscriptionRequest {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         match (&self.request, state.client_type()) {
             (Some(_), ClientType::Cli) => Err(Failure::unsupported(format!(
@@ -129,7 +134,7 @@ impl Op for SubscriptionRequest {
 }
 
 impl SubscriptionRequest {
-    fn open(&self, state: &State, query: &str, identity: Option<u64>) -> Result<Value, Failure> {
+    fn open(&self, state: &State, query: &str, identity: Option<u64>) -> crate::Result<Value> {
         validate_subscription(query, None).map_err(|e| Failure::operation(e.to_string()))?;
         let node = state.node_on(self.common.node())?;
         let events = node.subscribe(&[EventName::Update]).into_receiver();
@@ -158,12 +163,7 @@ impl SubscriptionRequest {
     /// Open the subscription as the HTTP API serves it: a GraphQL request
     /// answered with a server-sent event stream, whose `next` events a task
     /// on the network edge reads until the stream ends.
-    fn open_http(
-        &self,
-        state: &State,
-        query: &str,
-        identity: Option<u64>,
-    ) -> Result<Value, Failure> {
+    fn open_http(&self, state: &State, query: &str, identity: Option<u64>) -> crate::Result<Value> {
         let base = state.url_on(self.common.node())?;
         let url = format!("{base}/api/v0/graphql");
         let token = identity.map(|seed| {
@@ -173,6 +173,7 @@ impl SubscriptionRequest {
             )
             .expect("a token for a test identity")
         });
+        let origin = self.origin.clone();
         let body = match &self.variables {
             Some(variables) => json!({ "query": query, "variables": variables }),
             None => json!({ "query": query }),
@@ -189,6 +190,10 @@ impl SubscriptionRequest {
                         .json(&body);
                     if let Some(token) = token {
                         request = request.bearer_auth(token);
+                    }
+                    if let Some(origin) = origin {
+                        request =
+                            request.header(defra_http::auth_middleware::ORIGIN_HEADER_NAME, origin);
                     }
                     request.send().await
                 }
@@ -253,7 +258,9 @@ impl SubscriptionRequest {
                 node: self.common.node().to_owned(),
                 query: query.to_owned(),
                 variables: self.variables.clone(),
-                scope: state.scope_as(None, identity),
+                scope: state
+                    .scope_as(None, identity)
+                    .with_origin(self.origin.clone()),
                 expected: self.expected_count.and_then(|n| usize::try_from(n).ok()),
                 source,
                 first,
@@ -263,7 +270,7 @@ impl SubscriptionRequest {
 
     /// The responses the subscription delivered: one per update to a document
     /// it selects, each the query scoped to that document's new head.
-    fn read(&self, state: &State) -> Result<Value, Failure> {
+    fn read(&self, state: &State) -> crate::Result<Value> {
         let open = state
             .subscriptions
             .take(&self.subscription)
@@ -286,7 +293,7 @@ impl SubscriptionRequest {
         state: &State,
         open: &OpenSubscription,
         events: &async_channel::Receiver<Message>,
-    ) -> Result<Vec<Value>, Failure> {
+    ) -> crate::Result<Vec<Value>> {
         let node = state.node_on(&open.node)?;
         let doc_ids = subscription_doc_ids(&open.query, open.variables.as_ref(), None);
         let mut delivered = Vec::new();
@@ -301,7 +308,9 @@ impl SubscriptionRequest {
             let Some(update) = message.as_update() else {
                 continue;
             };
-            if !subscription_accepts_doc_id(doc_ids.as_deref(), &update.doc_id) {
+            if !subscription_accepts_origin(open.scope.origin.as_deref(), update.origin.as_deref())
+                || !subscription_accepts_doc_id(doc_ids.as_deref(), &update.doc_id)
+            {
                 continue;
             }
             let scoped = subscription_to_scoped_query(
@@ -340,7 +349,7 @@ fn read_http(
     state: &State,
     open: &OpenSubscription,
     responses: &async_channel::Receiver<Result<Value, String>>,
-) -> Result<Vec<Value>, Failure> {
+) -> crate::Result<Vec<Value>> {
     let mut delivered: Vec<Value> = open
         .first
         .iter()

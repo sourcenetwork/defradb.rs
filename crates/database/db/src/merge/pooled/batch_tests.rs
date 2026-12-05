@@ -12,16 +12,9 @@ use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler, MergeOutcome};
 
 use super::PooledMergeHandler;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
 struct NotRun(workers::Error);
-
-impl std::fmt::Display for NotRun {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for NotRun {}
 
 impl From<workers::Error> for NotRun {
     fn from(error: workers::Error) -> Self {

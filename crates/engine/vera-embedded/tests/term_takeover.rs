@@ -26,8 +26,8 @@ use futures::future::BoxFuture;
 use regolith::sync::{ArrayQueue, Atom};
 use serde_json::Value;
 use vera::vera_rs::{
-    AcpTransport, ClientError, GenesisSource, HeaderStream, NativeWorker, RpcTransport,
-    TransportError, VeraRsProvider,
+    AcpTransport, GenesisSource, HeaderStream, NativeWorker, RpcTransport, TransportError,
+    VeraRsProvider,
 };
 use vera::{AcpTuning, VeraProvider};
 use vera_client::term::{approve_term, TermCertificate, TermChange};
@@ -72,12 +72,12 @@ impl Following {
 }
 
 impl RpcTransport for Following {
-    fn call<'a>(
-        &'a self,
-        method: &'a str,
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
         params: Value,
         max_bytes: usize,
-    ) -> MaybeBoxFuture<'a, Result<Value, ClientError>> {
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
         let current = self.current.load_clone();
         Box::pin(async move { RpcTransport::call(&current, method, params, max_bytes).await })
     }
@@ -137,11 +137,9 @@ struct Paired {
     backup: EmbeddedConfig,
 }
 
-fn pair(directories: [&Path; 2], deployment: &SoloDeployment) -> [Paired; 2] {
-    let keys = [
-        DeviceKey::generate().unwrap(),
-        DeviceKey::generate().unwrap(),
-    ];
+/// The devices of `deployment` with transport keys `keys`, which its
+/// genesis lists: a handover names a listed successor.
+fn pair(directories: [&Path; 2], deployment: &SoloDeployment, keys: [DeviceKey; 2]) -> [Paired; 2] {
     let addresses = [free_address(), free_address()];
     std::array::from_fn(|this| {
         let other = 1 - this;
@@ -171,10 +169,7 @@ fn certify(change: TermChange) -> TermCertificate {
     let mut secret = [0u8; 32];
     secret[31] = 1;
     let key = vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap();
-    TermCertificate {
-        change,
-        approvals: vec![approve_term(&change, 0, &key).unwrap()],
-    }
+    TermCertificate::by_operators(change, vec![approve_term(&change, 0, &key).unwrap()])
 }
 
 async fn height(node: &EmbeddedNode) -> u64 {
@@ -190,11 +185,15 @@ async fn run_until(node: &EmbeddedNode, reached: u64) {
     }
 }
 
+trait RetryAttempt<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> RetryAttempt<Fut> for F where F: FnMut() -> Fut {}
+
 /// Retries `attempt` while it fails, for at most `patience`.
 async fn eventually<T, E, F, Fut>(patience: Duration, mut attempt: F) -> T
 where
     E: std::fmt::Debug,
-    F: FnMut() -> Fut,
+    F: RetryAttempt<Fut>,
     Fut: std::future::Future<Output = Result<T, E>>,
 {
     let deadline = Instant::now() + patience;
@@ -274,6 +273,10 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let root = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
+    let keys = [
+        DeviceKey::generate().unwrap(),
+        DeviceKey::generate().unwrap(),
+    ];
     let identity = SoloGenesis {
         chain_id: CHAIN_ID,
         operators: serde_json::from_value(serde_json::json!({
@@ -283,10 +286,14 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
         .unwrap(),
         timestamp: now(),
         policies: Vec::new(),
+        devices: keys.iter().map(DeviceKey::public_key).collect(),
     };
     let deployment = SoloDeployment::create(&identity, free_address()).unwrap();
-    let [laptop_device, phone_device] =
-        pair([directories[0].path(), directories[1].path()], &deployment);
+    let [laptop_device, phone_device] = pair(
+        [directories[0].path(), directories[1].path()],
+        &deployment,
+        keys,
+    );
     let laptop = EmbeddedNode::start(laptop_device.active.clone())
         .await
         .unwrap();
@@ -308,7 +315,7 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     let named = provider(
         transport.clone(),
         &consensus_key,
-        GenesisSource::Hosted,
+        GenesisSource::Hosted(laptop.genesis_id().0),
         &root.path().join("named"),
         &edge,
         Some(bus.clone()),
@@ -501,15 +508,19 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
     assert_eq!(after.object_ids, ["kept"]);
     assert_eq!(after.position.term, 1);
     assert_ne!(after.position.block_hash, before.position.block_hash);
+    // The read admitted at term 0 and overtaken by the takeover is asked
+    // once more, and answered only at the term the provider followed.
     release.send(()).unwrap();
-    let interrupted = in_flight.await;
-    assert!(
-        matches!(
-            interrupted,
-            Err(vera::ProviderError::Unavailable(_) | vera::ProviderError::ProofsOvertaken(_))
-        ),
-        "a read overtaken by a term change must be retryable: {interrupted:?}"
+    let overtaken = in_flight
+        .await
+        .expect("a read overtaken by the term change is answered at the new term");
+    assert_eq!(overtaken.object_ids, ["kept"]);
+    assert_eq!(
+        overtaken.position.term, 1,
+        "the overtaken read is not answered from the voided term"
     );
+    assert_ne!(overtaken.position.block_hash, before.position.block_hash);
+    assert!(overtaken.position.height > change.cut.height);
     assert!(unnamed.read_certified_assignments(query).await.is_err());
 
     assert!(named

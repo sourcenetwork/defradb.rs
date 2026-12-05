@@ -6,7 +6,10 @@ use crate::write::update as pipeline;
 use crate::write::WriteStores;
 use query::runner::DocFetcher;
 
-struct UpdateRetryAttempt<S: Store> {
+struct UpdateRetryAttempt<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
     collection_name: String,
     collection: Collection,
@@ -21,7 +24,10 @@ struct UpdateRetryAttempt<S: Store> {
     heads: super::base_heads::BaseHeads,
 }
 
-impl<S: Store + 'static> storage::corekv::RetryAttemptFn for UpdateRetryAttempt<S> {
+impl<S> storage::corekv::RetryAttemptFn for UpdateRetryAttempt<S>
+where
+    S: Store + 'static,
+{
     fn run<'a>(
         &'a mut self,
         retry: &'a mut dyn storage::corekv::RetryTxn,
@@ -41,7 +47,10 @@ impl<S: Store + 'static> storage::corekv::RetryAttemptFn for UpdateRetryAttempt<
 }
 
 #[allow(clippy::type_complexity)]
-impl<S: Store + 'static> AutoCommitMutator<S> {
+impl<S> AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn update_with_resolved_inputs(
         &self,
         context: &RequestContext,
@@ -311,16 +320,19 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                 &attempt.context,
                 attempt.prepared_inputs.as_ref(),
             );
-            datastore
-                .project_document(&attempt.collection_name, &attempt.canonical_doc_id)
-                .await
-                .map_err(|error| crate::error::index_write_query_error("update", error.into()))?;
+            crate::document_projection::project_document(
+                &datastore,
+                &attempt.collection_name,
+                &attempt.canonical_doc_id,
+            )
+            .await
+            .map_err(|error| crate::error::index_write_query_error("update", error))?;
             drop(datastore);
             // Nothing to write; the attempt still commits its reads, so a
             // concurrent change of a compared field runs it again.
             let (io, callbacks) = txn
                 .into_retry_attempt()
-                .map_err(|error| crate::error::commit_query_error(error.into()))?;
+                .map_err(crate::error::commit_query_error)?;
             retry
                 .finish_attempt_io(io, callbacks)
                 .map_err(|error| crate::error::commit_query_error(error.into()))?;
@@ -367,7 +379,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
         })?;
         let index_manager = index_manager
             .with_vector_caches(self.db.vector_codes())
-            .with_drains(Some(&self.db.deferred_drains));
+            .with_drains(Some(&self.db.owed.requests));
         let result: query::error::Result<(Document, usize, Cid, Bytes, Option<(Cid, Bytes)>)> =
             async {
                 let stores = WriteStores {
@@ -435,6 +447,7 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
             let doc_id = canonical_doc_id.to_string();
             let block = block.clone();
             let col_data = col_data.clone();
+            let origin = attempt.context.origin().map(str::to_owned);
             txn.on_commit(OnCommit::Ordered(Box::new(move || {
                 let update = Update::new(
                     doc_id.clone(),
@@ -443,25 +456,29 @@ impl<S: Store + 'static> AutoCommitMutator<S> {
                     block,
                     false,
                     false,
-                );
+                )
+                .with_origin(origin.clone());
                 bus.publish(Message::update(update));
                 if let Some((col_cid, col_block)) = col_data {
-                    bus.publish(Message::update(Update::new_with_subject_doc_id(
-                        String::new(),
-                        doc_id,
-                        col_cid,
-                        collection.collection_id().to_string(),
-                        col_block,
-                        false,
-                        false,
-                    )));
+                    bus.publish(Message::update(
+                        Update::new_with_subject_doc_id(
+                            String::new(),
+                            doc_id,
+                            col_cid,
+                            collection.collection_id().to_string(),
+                            col_block,
+                            false,
+                            false,
+                        )
+                        .with_origin(origin),
+                    ));
                 }
             })))
             .map_err(crate::error::commit_query_error)?;
         }
         let (io, callbacks) = txn
             .into_retry_attempt()
-            .map_err(|error| crate::error::commit_query_error(error.into()))?;
+            .map_err(crate::error::commit_query_error)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|error| crate::error::commit_query_error(error.into()))?;

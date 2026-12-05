@@ -44,6 +44,7 @@ fn local_db() -> (DB<RegolithStore>, Arc<MemoryZanzibarStore>) {
 struct Remote {
     creators: Atom<Vec<String>>,
     nonces: Atom<Vec<Option<PolicyNonce>>>,
+    unavailable: bool,
 }
 
 #[async_trait::async_trait]
@@ -53,7 +54,10 @@ impl RemotePolicies for Remote {
         creator: &str,
         _policy: &str,
         nonce: Option<PolicyNonce>,
-    ) -> Result<String, String> {
+    ) -> acp::Result<String> {
+        if self.unavailable {
+            return Err(acp::Error::PolicyLookup("provider offline".to_owned()));
+        }
         let mut creators = self.creators.load_clone();
         creators.push(creator.to_owned());
         self.creators.store(creators);
@@ -63,11 +67,17 @@ impl RemotePolicies for Remote {
         Ok("remote-policy".to_owned())
     }
 
-    async fn get_policy(&self, _policy_id: &str) -> Result<Option<Policy>, String> {
+    async fn get_policy(&self, _policy_id: &str) -> acp::Result<Option<Policy>> {
+        if self.unavailable {
+            return Err(acp::Error::PolicyLookup("provider offline".to_owned()));
+        }
         Ok(None)
     }
 
-    fn light_client_status(&self) -> Result<LightClientStatus, String> {
+    fn light_client_status(&self) -> acp::Result<LightClientStatus> {
+        if self.unavailable {
+            return Err(acp::Error::PolicyLookup("provider offline".to_owned()));
+        }
         Ok(LightClientStatus {
             height: 7,
             ..Default::default()
@@ -97,7 +107,11 @@ fn a_counter_names_no_policy_on_a_remote_acp() {
             .add_dac_policy_with_counter_as(&acting(OWNER_DID), POLICY, 1)
             .await
             .unwrap_err();
-        assert!(matches!(err, DacPolicyError::CounterNeedsLocalAcp), "{err}");
+        assert!(
+            matches!(&err, db::Error::DacPolicy(source)
+                if matches!(source.as_ref(), DacPolicyError::CounterNeedsLocalAcp)),
+            "{err}"
+        );
         assert!(remote.creators.load_clone().is_empty());
         assert!(mirror.list_policies().await.unwrap().is_empty());
     })
@@ -133,7 +147,11 @@ fn a_nonce_is_refused_by_a_local_acp() {
             .add_dac_policy_with_nonce_as(&acting(OWNER_DID), POLICY, PolicyNonce([7; 32]))
             .await
             .unwrap_err();
-        assert!(matches!(err, DacPolicyError::NonceNeedsRemoteAcp), "{err}");
+        assert!(
+            matches!(&err, db::Error::DacPolicy(source)
+                if matches!(source.as_ref(), DacPolicyError::NonceNeedsRemoteAcp)),
+            "{err}"
+        );
         assert!(store.list_policies().await.unwrap().is_empty());
     })
     .unwrap()
@@ -209,10 +227,7 @@ fn node_access_is_checked_before_the_creator() {
 
         for context in [RequestContext::default(), acting(STRANGER_DID)] {
             let err = db.add_dac_policy_as(&context, POLICY).await.unwrap_err();
-            assert!(
-                matches!(err, DacPolicyError::Db(db::Error::NotAuthorized { .. })),
-                "{err}"
-            );
+            assert!(matches!(err, db::Error::NotAuthorized { .. }), "{err}");
         }
         db.add_dac_policy_as(&acting(OWNER_DID), POLICY)
             .await
@@ -260,7 +275,11 @@ fn a_local_node_has_no_light_client() {
             .acp_light_client_status_as(&acting(OWNER_DID))
             .await
             .unwrap_err();
-        assert!(matches!(err, DacPolicyError::NoLightClient), "{err}");
+        assert!(
+            matches!(&err, db::Error::DacPolicy(source)
+            if matches!(source.as_ref(), DacPolicyError::NoLightClient)),
+            "{err}"
+        );
     })
     .unwrap()
 }
@@ -285,7 +304,7 @@ fn assignment_reads_require_the_subject_and_do_not_treat_unsupported_as_empty() 
             .certified_assignments_as(&acting(OWNER_DID), &query)
             .await
             .unwrap_err();
-        assert!(matches!(error, DacPolicyError::AssignmentSubject));
+        assert!(matches!(error, db::Error::DacPolicy(source) if matches!(*source, DacPolicyError::AssignmentSubject)));
         let query = acp::AssignmentQuery {
             subject: OWNER_DID.into(),
             ..query
@@ -296,7 +315,7 @@ fn assignment_reads_require_the_subject_and_do_not_treat_unsupported_as_empty() 
             .unwrap_err();
         assert!(matches!(
             error,
-            DacPolicyError::Assignments(acp::AssignmentReadError::Unsupported)
+            db::Error::DacPolicy(source) if matches!(*source, DacPolicyError::Assignments(acp::AssignmentReadError::Unsupported))
         ));
     })
     .unwrap();
@@ -330,4 +349,37 @@ fn a_remote_policy_gets_the_caller_as_creator_and_a_local_copy() {
         assert_eq!(status.height, 7);
     })
     .unwrap()
+}
+
+#[test]
+fn a_remote_policy_failure_keeps_its_cause_and_go_context() {
+    workers::block_on(async {
+        let policies = DacPolicies::remote(
+            Arc::new(Remote {
+                unavailable: true,
+                ..Remote::default()
+            }),
+            Arc::new(MemoryZanzibarStore::new()),
+        );
+        let error = policies.get("unavailable-policy").await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "policy validation failed with acp: provider offline. PolicyID: unavailable-policy"
+        );
+        let db::Error::DacPolicy(error) = error else {
+            panic!("the database keeps the policy refusal")
+        };
+        let DacPolicyError::Lookup {
+            source: db::DacPolicyCause::Acp(source),
+            policy_id,
+        } = *error
+        else {
+            panic!("the lookup retains the ACP cause")
+        };
+        assert_eq!(policy_id, "unavailable-policy");
+        assert!(
+            matches!(*source, acp::Error::PolicyLookup(message) if message == "provider offline")
+        );
+    })
+    .unwrap();
 }

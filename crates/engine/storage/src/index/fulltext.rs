@@ -9,12 +9,16 @@
 //!   Stats shard:  /[col_id]/[idx_id]/0xff/s/[shard]     -> [doc_delta, field_len_delta]
 
 use async_trait::async_trait;
-use bm25::{DefaultTokenizer, Language, Tokenizer};
+use bm25::Tokenizer;
+#[cfg(not(target_arch = "wasm32"))]
+use bm25::{DefaultTokenizer as FullTextTokenizer, Language};
 use bytes::Bytes;
 use document::NormalValue;
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{FullTextIndexDescription, IndexDescription};
 
+#[cfg(target_arch = "wasm32")]
+use super::english_fulltext::EnglishTokenizer as FullTextTokenizer;
 use super::validate_doc_short_id;
 use super::CollectionIndex;
 use crate::corekv::{IterOptions, MaybeSend, Reader, Result, Writer};
@@ -24,27 +28,41 @@ const METADATA_PREFIX: u8 = 0xff;
 const STATS_SHARD_TAG: u8 = b's';
 const STATS_SHARD_HASH: u64 = 0x9e37_79b9_7f4a_7c15;
 
-/// Map a language string to the bm25 crate's Language enum.
-pub fn parse_language(lang: &str) -> Language {
-    match lang.to_lowercase().as_str() {
-        "arabic" => Language::Arabic,
-        "danish" => Language::Danish,
-        "dutch" => Language::Dutch,
-        "french" => Language::French,
-        "german" => Language::German,
-        "greek" => Language::Greek,
-        "hungarian" => Language::Hungarian,
-        "italian" => Language::Italian,
-        "norwegian" => Language::Norwegian,
-        "portuguese" => Language::Portuguese,
-        "romanian" => Language::Romanian,
-        "russian" => Language::Russian,
-        "spanish" => Language::Spanish,
-        "swedish" => Language::Swedish,
-        "tamil" => Language::Tamil,
-        "turkish" => Language::Turkish,
-        _ => Language::English,
-    }
+macro_rules! language_names {
+    ($($name:literal => $variant:ident),+ $(,)?) => {
+        #[cfg(not(target_arch = "wasm32"))]
+        pub fn parse_language(lang: &str) -> Language {
+            match lang.to_lowercase().as_str() {
+                $($name => Language::$variant,)+
+                _ => Language::English,
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        pub(super) fn is_english(lang: &str) -> bool {
+            lang.eq_ignore_ascii_case("english")
+                || !matches!(lang.to_lowercase().as_str(), $($name)|+)
+        }
+    };
+}
+
+language_names! {
+    "arabic" => Arabic,
+    "danish" => Danish,
+    "dutch" => Dutch,
+    "french" => French,
+    "german" => German,
+    "greek" => Greek,
+    "hungarian" => Hungarian,
+    "italian" => Italian,
+    "norwegian" => Norwegian,
+    "portuguese" => Portuguese,
+    "romanian" => Romanian,
+    "russian" => Russian,
+    "spanish" => Spanish,
+    "swedish" => Swedish,
+    "tamil" => Tamil,
+    "turkish" => Turkish,
 }
 
 /// A BM25 full-text search index.
@@ -55,22 +73,56 @@ pub struct FullTextIndex {
     collection_short_id: u32,
     desc: IndexDescription,
     ft_desc: FullTextIndexDescription,
-    tokenizer: DefaultTokenizer,
+    #[cfg(not(target_arch = "wasm32"))]
+    tokenizer: FullTextTokenizer,
+    #[cfg(target_arch = "wasm32")]
+    tokenizer: Option<FullTextTokenizer>,
 }
 
 impl FullTextIndex {
+    /// Load an existing index. A browser can retain and drop indexes it cannot analyze.
     pub fn new(
         collection_short_id: u32,
         desc: IndexDescription,
         ft_desc: FullTextIndexDescription,
     ) -> Self {
-        let lang = parse_language(&ft_desc.language);
-        let tokenizer = DefaultTokenizer::new(lang);
+        #[cfg(not(target_arch = "wasm32"))]
+        let tokenizer = FullTextTokenizer::new(parse_language(&ft_desc.language));
+        #[cfg(target_arch = "wasm32")]
+        let tokenizer = is_english(&ft_desc.language).then(FullTextTokenizer::default);
         Self {
             collection_short_id,
             desc,
             ft_desc,
             tokenizer,
+        }
+    }
+
+    /// Construct a new index only if this build can maintain it.
+    pub fn try_new(
+        collection_short_id: u32,
+        desc: IndexDescription,
+        ft_desc: FullTextIndexDescription,
+    ) -> Result<Self> {
+        let index = Self::new(collection_short_id, desc, ft_desc);
+        #[cfg(target_arch = "wasm32")]
+        index.tokenizer()?;
+        Ok(index)
+    }
+
+    fn tokenizer(&self) -> Result<&FullTextTokenizer> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Ok(&self.tokenizer)
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.tokenizer.as_ref().ok_or_else(|| {
+                crate::corekv::Error::UnsupportedBrowserFulltextLanguage(
+                    self.ft_desc.language.clone(),
+                )
+            })
         }
     }
 
@@ -127,13 +179,13 @@ impl FullTextIndex {
     }
 
     /// Tokenize text and return term frequencies.
-    fn tokenize_with_freqs(&self, text: &str) -> RapidHashMap<String, u32> {
-        let tokens = self.tokenizer.tokenize(text);
+    fn tokenize_with_freqs(&self, text: &str) -> Result<RapidHashMap<String, u32>> {
+        let tokens = self.tokenizer()?.tokenize(text);
         let mut freqs = RapidHashMap::new();
         for token in tokens {
             *freqs.entry(token).or_insert(0u32) += 1;
         }
-        freqs
+        Ok(freqs)
     }
 
     fn decode_stats(value: Option<Bytes>) -> (u64, u64) {
@@ -158,13 +210,16 @@ impl FullTextIndex {
         }
     }
 
-    async fn apply_stats_delta<T: Reader + Writer + MaybeSend>(
+    async fn apply_stats_delta<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         docs_delta: i128,
         field_len_delta: i128,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         let key = self.stats_shard_key(doc_short_id);
         txn.merge(
             &key,
@@ -173,7 +228,10 @@ impl FullTextIndex {
         .await
     }
 
-    async fn read_stats<R: Reader + MaybeSend>(&self, txn: &R) -> Result<(u64, u64)> {
+    async fn read_stats<R>(&self, txn: &R) -> Result<(u64, u64)>
+    where
+        R: Reader + MaybeSend,
+    {
         let (legacy_docs, legacy_field_len) = Self::decode_stats(txn.get(&self.stats_key()).await?);
         let mut total_docs = i128::from(legacy_docs);
         let mut total_field_len = i128::from(legacy_field_len);
@@ -211,13 +269,11 @@ impl FullTextIndex {
     }
 
     /// Write posting entries for a document's tokenized text.
-    async fn write_postings<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        text: &str,
-    ) -> Result<u64> {
-        let freqs = self.tokenize_with_freqs(text);
+    async fn write_postings<T>(&self, txn: &mut T, doc_short_id: u64, text: &str) -> Result<u64>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        let freqs = self.tokenize_with_freqs(text)?;
         let field_len = freqs.values().sum::<u32>() as u64;
         for (term, freq) in &freqs {
             let key = self.posting_key(term, doc_short_id);
@@ -230,13 +286,11 @@ impl FullTextIndex {
     }
 
     /// Remove all posting entries for a document's tokenized text.
-    async fn remove_postings<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        text: &str,
-    ) -> Result<u64> {
-        let freqs = self.tokenize_with_freqs(text);
+    async fn remove_postings<T>(&self, txn: &mut T, doc_short_id: u64, text: &str) -> Result<u64>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        let freqs = self.tokenize_with_freqs(text)?;
         let field_len = freqs.values().sum::<u32>() as u64;
         for term in freqs.keys() {
             let key = self.posting_key(term, doc_short_id);
@@ -247,12 +301,15 @@ impl FullTextIndex {
 
     /// Search the index for documents matching query terms.
     /// Returns Vec of (doc_short_id, Vec<(term, term_freq, field_len)>).
-    pub async fn search<R: Reader + MaybeSend>(
+    pub async fn search<R>(
         &self,
         txn: &R,
         query: &str,
-    ) -> Result<Vec<(u64, Vec<(String, u32, u64)>)>> {
-        let query_terms = self.tokenizer.tokenize(query);
+    ) -> Result<Vec<(u64, Vec<(String, u32, u64)>)>>
+    where
+        R: Reader + MaybeSend,
+    {
+        let query_terms = self.tokenizer()?.tokenize(query);
         let mut doc_postings: RapidHashMap<u64, Vec<(String, u32, u64)>> = RapidHashMap::new();
 
         for term in &query_terms {
@@ -284,7 +341,10 @@ impl FullTextIndex {
     }
 
     /// Get corpus statistics for BM25 scoring.
-    pub async fn stats<R: Reader + MaybeSend>(&self, txn: &R) -> Result<(u64, f64)> {
+    pub async fn stats<R>(&self, txn: &R) -> Result<(u64, f64)>
+    where
+        R: Reader + MaybeSend,
+    {
         let (total_docs, total_field_len) = self.read_stats(txn).await?;
         let avg_field_len = if total_docs > 0 {
             total_field_len as f64 / total_docs as f64
@@ -295,7 +355,10 @@ impl FullTextIndex {
     }
 
     /// Count how many documents contain a given term.
-    pub async fn doc_freq<R: Reader + MaybeSend>(&self, txn: &R, term: &str) -> Result<u64> {
+    pub async fn doc_freq<R>(&self, txn: &R, term: &str) -> Result<u64>
+    where
+        R: Reader + MaybeSend,
+    {
         let mut key_prefix = self.index_prefix();
         key_prefix.extend_from_slice(term.as_bytes());
         key_prefix.push(b'/');
@@ -310,12 +373,11 @@ impl FullTextIndex {
     ///
     /// Uses the stored inverted index and corpus statistics to compute full
     /// BM25 scores without re-tokenizing any document text.
-    pub async fn search_scored<R: Reader + MaybeSend>(
-        &self,
-        txn: &R,
-        query: &str,
-    ) -> Result<RapidHashMap<u64, f64>> {
-        let query_terms = self.tokenizer.tokenize(query);
+    pub async fn search_scored<R>(&self, txn: &R, query: &str) -> Result<RapidHashMap<u64, f64>>
+    where
+        R: Reader + MaybeSend,
+    {
+        let query_terms = self.tokenizer()?.tokenize(query);
         if query_terms.is_empty() {
             return Ok(RapidHashMap::new());
         }
@@ -379,12 +441,14 @@ impl CollectionIndex for FullTextIndex {
         self.index_prefix()
     }
 
-    async fn save<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        values: &[NormalValue],
-    ) -> Result<()> {
+    async fn save<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        #[cfg(target_arch = "wasm32")]
+        if self.tokenizer.is_none() {
+            return Ok(());
+        }
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         let text = Self::extract_text(values);
         if text.is_empty() {
@@ -395,13 +459,20 @@ impl CollectionIndex for FullTextIndex {
             .await
     }
 
-    async fn update<T: Reader + Writer + MaybeSend>(
+    async fn update<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        #[cfg(target_arch = "wasm32")]
+        if self.tokenizer.is_none() {
+            return Ok(());
+        }
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         let old_text = Self::extract_text(old_values);
         let new_text = Self::extract_text(new_values);
@@ -429,12 +500,14 @@ impl CollectionIndex for FullTextIndex {
         Ok(())
     }
 
-    async fn delete<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        values: &[NormalValue],
-    ) -> Result<()> {
+    async fn delete<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
+        #[cfg(target_arch = "wasm32")]
+        if self.tokenizer.is_none() {
+            return Ok(());
+        }
         validate_doc_short_id(doc_short_id, &self.desc.name)?;
         let text = Self::extract_text(values);
         if text.is_empty() {
@@ -445,7 +518,10 @@ impl CollectionIndex for FullTextIndex {
             .await
     }
 
-    async fn remove_all<T: Reader + Writer + MaybeSend>(&self, txn: &mut T) -> Result<()> {
+    async fn remove_all<T>(&self, txn: &mut T) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend,
+    {
         let prefix = self.index_prefix();
         let opts = IterOptions::default().with_prefix(prefix);
         let mut iter = txn.iterator(opts).await?;

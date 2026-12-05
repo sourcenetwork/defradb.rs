@@ -4,7 +4,8 @@ use std::sync::Arc;
 use acp::{DocumentACP, DocumentPermission, Identity, MemoryZanzibarStore, ZanzibarDocumentACP};
 use datastore::multistore::GenesisReadAccess;
 use db::merge::merge_handler::genesis_access::{
-    creator_reader, genesis_reader, register_signed_genesis, GENESIS_READER_RELATION,
+    creator_reader, genesis_reader, register_signed_genesis, ReadGenesisField,
+    GENESIS_READER_RELATION,
 };
 use identity::Did;
 
@@ -19,8 +20,8 @@ fn cbor(value: &str) -> Vec<u8> {
     bytes
 }
 
-fn field<'a>(bytes: &'a [u8]) -> impl FnOnce(&str) -> Option<&'a [u8]> + 'a {
-    move |name| (name == FIELD).then_some(bytes)
+fn field(bytes: &[u8]) -> impl ReadGenesisField<'_, [u8]> + '_ {
+    move |name: &str| (name == FIELD).then_some(bytes)
 }
 
 fn access(name: &str) -> Option<GenesisReadAccess> {
@@ -65,7 +66,10 @@ fn only_an_immutable_address_naming_this_node_selects_it() {
         genesis_reader(addressed(), field(&other), Some(&node)),
         None
     );
-    assert_eq!(genesis_reader(addressed(), |_| None, Some(&node)), None);
+    assert_eq!(
+        genesis_reader(addressed(), |_: &str| None, Some(&node)),
+        None
+    );
     assert_eq!(genesis_reader(addressed(), field(&address), None), None);
     assert_eq!(
         genesis_reader(addressed(), field(&undecodable), Some(&node)),
@@ -73,7 +77,7 @@ fn only_an_immutable_address_naming_this_node_selects_it() {
     );
     assert_eq!(genesis_reader(None, field(&address), Some(&node)), None);
     assert_eq!(
-        genesis_reader(Some(GenesisReadAccess::Public), |_| None, None),
+        genesis_reader(Some(GenesisReadAccess::Public), |_: &str| None, None),
         Some(Did::wildcard())
     );
 }
@@ -133,6 +137,28 @@ fn a_genesis_without_a_reader_registers_only_its_owner() {
     .unwrap()
 }
 
+#[test]
+fn a_conflicting_genesis_retains_the_provider_error() {
+    workers::block_on(async {
+        let acp = zanzibar();
+        let owner = Did::new("did:key:z6Mkowner").unwrap();
+        let other = Did::new("did:key:other").unwrap();
+        register_signed_genesis(&acp, &owner, POLICY, RESOURCE, DOC, None)
+            .await
+            .unwrap();
+
+        let error = register_signed_genesis(&acp, &other, POLICY, RESOURCE, DOC, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            db::Error::DocumentAcp(acp::Error::DocumentAlreadyRegistered(object))
+                if object == format!("{RESOURCE}:{DOC}")
+        ));
+    })
+    .unwrap()
+}
+
 #[derive(serde::Deserialize)]
 struct Case {
     access: String,
@@ -162,7 +188,7 @@ fn genesis_reader_matches_executed_lean_model() {
         let receiver = case.receiver.as_deref().map(|did| Did::new(did).unwrap());
         let decided = genesis_reader(
             access(&case.access),
-            |name| address.as_deref().filter(|_| name == FIELD),
+            |name: &str| address.as_deref().filter(|_| name == FIELD),
             receiver.as_ref(),
         );
         assert_eq!(
@@ -176,8 +202,8 @@ fn genesis_reader_matches_executed_lean_model() {
     }
 }
 
-fn named<'a>(address: Option<&'a str>) -> impl FnOnce(&str) -> Option<&'a str> + 'a {
-    move |name| address.filter(|_| name == FIELD)
+fn named(address: Option<&str>) -> impl ReadGenesisField<'_, str> + '_ {
+    move |name: &str| address.filter(|_| name == FIELD)
 }
 
 #[test]

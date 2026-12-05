@@ -1,7 +1,10 @@
 use super::*;
 use storage::corekv::OnCommit;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// [`Self::set_active_collection_version_as`] in [`defra_core::RequestContext::ambient`].
     pub async fn set_active_collection_version(&self, version_id: &str) -> Result<()> {
         self.set_active_collection_version_as(&defra_core::RequestContext::ambient(), version_id)
@@ -26,14 +29,35 @@ impl<S: Store> crate::database::DB<S> {
         context: &defra_core::RequestContext,
         version_id: &str,
     ) -> Result<()> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
+        let txn = self.new_txn(false).await?;
+        let target = self
+            .stage_active_collection_version(&txn, context, version_id)
             .await?;
+        txn.commit().await?;
+        tracing::info!(
+            collection_name = %target.name,
+            version_id = %version_id,
+            "Set active collection version"
+        );
+        self.settle_owed_reindexes_after_commit().await;
+        Ok(())
+    }
+
+    pub(crate) async fn stage_active_collection_version(
+        &self,
+        txn: &DbTxn<S>,
+        context: &defra_core::RequestContext,
+        version_id: &str,
+    ) -> Result<CollectionVersion> {
+        self.check_node_access_in_txn(
+            context,
+            txn.acpstore()?,
+            acp::nac::NodePermission::CollectionPatch,
+        )
+        .await?;
         if version_id.is_empty() {
             return Err(Error::CollectionVersionIDEmpty);
         }
-
-        // Load the target collection from persistent store by version_id
-        let txn = self.new_txn(false).await?;
 
         // Extract the target schema and perform all systemstore operations in a block
         // so the systemstore reference is dropped before calling txn.commit()
@@ -44,7 +68,7 @@ impl<S: Store> crate::database::DB<S> {
             let target_bytes = systemstore
                 .get(&collection_key.bytes())
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .ok_or(Error::CollectionVersionNotFound(version_id.to_string()))?;
 
             let mut target_schema: CollectionVersion = serde_json::from_slice(&target_bytes)
@@ -80,7 +104,7 @@ impl<S: Store> crate::database::DB<S> {
             // policy bound to the collection's lineage.
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
             let opts = IterOptions::new().with_prefix(version_prefix);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await?;
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 let key_str = String::from_utf8_lossy(&pair.key);
                 let Some(other_version_id) = key_str.rsplit('/').next() else {
@@ -90,11 +114,7 @@ impl<S: Store> crate::database::DB<S> {
                     continue;
                 }
                 let other_key = CollectionKey::new(other_version_id);
-                let Some(other_bytes) = systemstore
-                    .get(&other_key.bytes())
-                    .await
-                    .map_err(Error::Storage)?
-                else {
+                let Some(other_bytes) = systemstore.get(&other_key.bytes()).await? else {
                     continue;
                 };
                 let other_schema = match serde_json::from_slice::<CollectionVersion>(&other_bytes) {
@@ -131,14 +151,14 @@ impl<S: Store> crate::database::DB<S> {
             systemstore
                 .set(&collection_key.bytes(), &target_data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // Update the name pointer to point to this version
             let name_key = CollectionNameKey::new(&name);
             systemstore
                 .set(&name_key.bytes(), version_id.as_bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             crate::definition::migration::owe_reindex(
                 &systemstore,
                 &self.collections,
@@ -150,7 +170,7 @@ impl<S: Store> crate::database::DB<S> {
             // Find and deactivate other versions with the same collection_id
             let version_prefix = CollectionVersionKey::collection_prefix(&collection_id);
             let opts = IterOptions::new().with_prefix(version_prefix);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 // Extract version_id from key: /collection/version/{collection_id}/{version_id}
@@ -162,7 +182,7 @@ impl<S: Store> crate::database::DB<S> {
                         if let Some(other_bytes) = systemstore
                             .get(&other_key.bytes())
                             .await
-                            .map_err(Error::Storage)?
+                            .map_err(Error::from)?
                         {
                             let other = serde_json::from_slice::<CollectionVersion>(&other_bytes);
                             if let Ok(other_schema) = &other {
@@ -190,7 +210,7 @@ impl<S: Store> crate::database::DB<S> {
                                     systemstore
                                         .set(&other_key.bytes(), &other_data)
                                         .await
-                                        .map_err(Error::Storage)?;
+                                        .map_err(Error::from)?;
                                 }
                                 Ok(_) => {}
                                 // The name now points at the version being activated,
@@ -212,30 +232,19 @@ impl<S: Store> crate::database::DB<S> {
             (target_schema, name)
         };
 
-        txn.datastore()?
-            .project_document(&name, "")
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
 
         let collection =
             Collection::load_index_actions(target_schema.clone(), &txn.systemstore()?).await?;
+        if txn.is_explicit() {
+            txn.cache_collection(collection.clone());
+        }
         let cache = std::sync::Arc::clone(&self.collections);
         let registered_name = name.clone();
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             cache.publish_named(&registered_name, collection, &[]);
         })))?;
-        txn.commit().await?;
-
-        tracing::info!(
-            collection_name = %name,
-            version_id = %version_id,
-            "Set active collection version"
-        );
-
-        // After switching the active version, rebuild the indexes the switch owes.
-        self.settle_owed_reindexes_after_commit().await;
-
-        Ok(())
+        Ok(target_schema)
     }
 
     /// Get a collection by version ID from the cache.
@@ -285,8 +294,8 @@ impl<S: Store> crate::database::DB<S> {
     /// This scans `/collection/id/` prefix to load ALL versions, matching
     /// Go's behavior of loading all versions for cross-collection validation.
     pub async fn get_all_collection_versions(&self) -> Result<Vec<CollectionVersion>> {
-        let mut txn = self.new_txn(true).await?;
-        let versions = self.get_all_collection_versions_with_txn(&mut txn).await?;
+        let txn = self.new_txn(true).await?;
+        let versions = self.get_all_collection_versions_with_txn(&txn).await?;
         let _ = txn.discard();
         Ok(versions)
     }
@@ -294,7 +303,7 @@ impl<S: Store> crate::database::DB<S> {
     /// Get all collection versions visible in a transaction snapshot.
     pub(crate) async fn get_all_collection_versions_with_txn(
         &self,
-        txn: &mut DbTxn<S>,
+        txn: &DbTxn<S>,
     ) -> Result<Vec<CollectionVersion>> {
         let mut versions = Vec::new();
         let prefix = CollectionKey::collection_prefix();
@@ -302,7 +311,7 @@ impl<S: Store> crate::database::DB<S> {
         {
             let systemstore = txn.systemstore()?;
             let opts = IterOptions::new().with_prefix(prefix).with_validation(true);
-            let mut iter = systemstore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = systemstore.iterator(opts).await.map_err(Error::from)?;
 
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 match serde_json::from_slice::<CollectionVersion>(&pair.value) {
@@ -364,7 +373,7 @@ impl<S: Store> crate::database::DB<S> {
         self.check_node_access_as(context, acp::nac::NodePermission::CollectionPatch)
             .await?;
         let mut txn = self.new_txn(false).await?;
-        let all_versions = self.get_all_collection_versions_with_txn(&mut txn).await?;
+        let all_versions = self.get_all_collection_versions_with_txn(&txn).await?;
         let mut requested: Vec<String> = also_deleting.to_vec();
         requested.push(version_id.to_string());
         let deleted =
@@ -380,7 +389,8 @@ impl<S: Store> crate::database::DB<S> {
         txn.commit().await?;
         deleted
             .iter()
-            .try_for_each(|deleted| self.after_version_deleted(deleted))
+            .for_each(|deleted| self.after_version_deleted(deleted));
+        Ok(())
     }
 
     /// [`Self::delete_collection_version_as`]'s reads and writes, in `txn`.
@@ -398,7 +408,7 @@ impl<S: Store> crate::database::DB<S> {
             let target_bytes = systemstore
                 .get(&collection_key.bytes())
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .ok_or(Error::CollectionVersionNotFound(version_id.to_string()))?;
             let mut schema =
                 serde_json::from_slice::<CollectionVersion>(&target_bytes).map_err(|e| {
@@ -461,14 +471,14 @@ impl<S: Store> crate::database::DB<S> {
             systemstore
                 .delete(&collection_key.bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 2. Delete /collection/version/{collection_id}/{version_id}
             let version_index_key = CollectionVersionKey::new(&collection_id, version_id);
             systemstore
                 .delete(&version_index_key.bytes())
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 3. If version was active, delete /collection/name/{name}
             if target_schema.is_active {
@@ -476,15 +486,15 @@ impl<S: Store> crate::database::DB<S> {
                 systemstore
                     .delete(&name_key.bytes())
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
             }
         }
 
         if target_schema.is_active {
-            txn.datastore()?
-                .project_document(&name, "")
-                .await
-                .map_err(Error::Storage)?;
+            if txn.is_explicit() {
+                txn.uncache_collection(&name);
+            }
+            crate::document_projection::project_document(&txn.datastore()?, &name, "").await?;
         }
 
         // 4. Delete IPLD blocks from blockstore (collection CID + field CIDs)
@@ -527,9 +537,9 @@ impl<S: Store> crate::database::DB<S> {
     /// The in-memory follow-up to a committed version deletion: a collection
     /// with no version left is forbidden and its vector codes evicted. The
     /// cache entry is removed by the deletion's commit callback.
-    pub(crate) fn after_version_deleted(&self, deleted: &DeletedVersion) -> Result<()> {
+    pub(crate) fn after_version_deleted(&self, deleted: &DeletedVersion) {
         if deleted.is_last_local_version {
-            self.forbid_collection_id(&deleted.collection_id)?;
+            self.forbid_collection_id(&deleted.collection_id);
             self.vector_codes.evict_collection(deleted.root_id);
         }
         tracing::info!(
@@ -537,7 +547,6 @@ impl<S: Store> crate::database::DB<S> {
             collection_name = %deleted.name,
             "Deleted collection version"
         );
-        Ok(())
     }
 
     /// [`Self::delete_collection_versions_batch_as`] in [`defra_core::RequestContext::ambient`].
@@ -571,7 +580,8 @@ impl<S: Store> crate::database::DB<S> {
         txn.commit().await?;
         deleted
             .iter()
-            .try_for_each(|deleted| self.after_version_deleted(deleted))
+            .for_each(|deleted| self.after_version_deleted(deleted));
+        Ok(())
     }
 
     /// [`Self::delete_collection_versions_batch_as`]'s reads and writes, in
@@ -740,7 +750,7 @@ impl<S: Store> crate::database::DB<S> {
             };
 
             let opts = IterOptions::new().with_prefix(prefix);
-            let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = datastore.iterator(opts).await.map_err(Error::from)?;
             let has_any = iter.next().await.map_err(Error::Storage)?.is_some();
             iter.close().await.map_err(Error::Storage)?;
             has_any

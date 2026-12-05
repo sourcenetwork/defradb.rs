@@ -15,6 +15,8 @@ pub struct ListLenses {
     pub expected_count: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_module_source: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
     #[serde(flatten)]
@@ -37,7 +39,7 @@ impl Op for ListLenses {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let (node, scope) = (
             state.node_on(self.common.node())?,
@@ -66,10 +68,24 @@ impl ListLenses {
                     .into_iter()
                     .flatten()
                     .map(|module| {
-                        json!({
-                            "Inverse": module.get("Inverse").cloned().unwrap_or(json!(false)),
-                            "Arguments": module.get("Arguments").cloned().unwrap_or(Value::Null),
-                        })
+                        let mut fields = Map::from_iter([
+                            (
+                                "Inverse".into(),
+                                module.get("Inverse").cloned().unwrap_or(json!(false)),
+                            ),
+                            (
+                                "Arguments".into(),
+                                module.get("Arguments").cloned().unwrap_or(Value::Null),
+                            ),
+                        ]);
+                        if self.include_module_source {
+                            for key in ["Path", "Module"] {
+                                if let Some(value) = module.get(key) {
+                                    fields.insert(key.into(), value.clone());
+                                }
+                            }
+                        }
+                        Value::Object(fields)
                     })
                     .collect();
                 json!({ "lensID": id, "modules": modules })
@@ -107,7 +123,7 @@ impl CliRun for ListLenses {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             let printed = state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     action.txn,
                     identity,

@@ -12,13 +12,19 @@ use schema::IndexedFieldDescription;
 use storage::corekv::Store;
 
 /// Adapter that implements IndexOperations using the database.
-pub struct IndexAdapter<S: Store> {
+pub struct IndexAdapter<S>
+where
+    S: Store,
+{
     database: Arc<db::DB<S>>,
     /// The request this adapter serves, for one bound to it.
     context: Option<RequestContext>,
 }
 
-impl<S: Store + 'static> IndexAdapter<S> {
+impl<S> IndexAdapter<S>
+where
+    S: Store + 'static,
+{
     pub fn new(database: Arc<db::DB<S>>) -> Self {
         Self {
             database,
@@ -36,7 +42,10 @@ impl<S: Store + 'static> IndexAdapter<S> {
 }
 
 #[async_trait]
-impl<S: Store + 'static> IndexOperations for IndexAdapter<S> {
+impl<S> IndexOperations for IndexAdapter<S>
+where
+    S: Store + 'static,
+{
     fn bind_request(&self, context: &RequestContext) -> Option<Arc<dyn IndexOperations>> {
         Some(Arc::new(Self {
             database: Arc::clone(&self.database),
@@ -54,7 +63,7 @@ impl<S: Store + 'static> IndexOperations for IndexAdapter<S> {
         vector: Option<schema::VectorIndexDescription>,
         fulltext: Option<schema::FullTextIndexDescription>,
         build_in_background: bool,
-    ) -> Result<IndexInfo, String> {
+    ) -> crate::Result<IndexInfo> {
         let indexed_fields = fields
             .into_iter()
             .map(|name| IndexedFieldDescription {
@@ -75,11 +84,11 @@ impl<S: Store + 'static> IndexOperations for IndexAdapter<S> {
                 !build_in_background,
             )
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| crate::HttpError::Database(Arc::new(error)))?;
         let collection_id = self
             .database
             .require_collection(collection)
-            .map_err(|error| error.to_string())?
+            .map_err(crate::HttpError::from)?
             .collection_id()
             .to_string();
 
@@ -91,12 +100,12 @@ impl<S: Store + 'static> IndexOperations for IndexAdapter<S> {
         ))
     }
 
-    async fn list_indexes(&self, collection: Option<&str>) -> Result<Vec<IndexInfo>, String> {
+    async fn list_indexes(&self, collection: Option<&str>) -> crate::Result<Vec<IndexInfo>> {
         let listings = self
             .database
             .list_indexes_as(&self.context(), collection)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| crate::HttpError::Database(Arc::new(error)))?;
         Ok(listings
             .into_iter()
             .flat_map(|listing| {
@@ -115,11 +124,11 @@ impl<S: Store + 'static> IndexOperations for IndexAdapter<S> {
             .collect())
     }
 
-    async fn delete_index(&self, collection: &str, name: &str) -> Result<(), String> {
+    async fn delete_index(&self, collection: &str, name: &str) -> crate::Result<()> {
         self.database
             .drop_index_as(&self.context(), collection, name)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| crate::HttpError::Database(Arc::new(error)))
     }
 }
 

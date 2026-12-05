@@ -114,7 +114,7 @@ fn data(response: GraphQLResponse) -> Value {
 async fn visible(client: &HttpClient) -> usize {
     let data = data(
         client
-            .graphql("query { Users { name } }", None, None)
+            .graphql("query { Users { name } }", None, None, None)
             .await
             .expect("query documents"),
     );
@@ -126,6 +126,7 @@ async fn visible_commits(client: &HttpClient, doc: &str) -> usize {
         client
             .graphql(
                 &format!(r#"query {{ _commits(docID: "{doc}") {{ cid }} }}"#),
+                None,
                 None,
                 None,
             )
@@ -177,6 +178,7 @@ async fn checks_and_transactional_grants_match_across_the_started_server() {
     let add = owner
         .graphql(
             r#"mutation { add_Users(input: {name: "Ada"}) { _docID } }"#,
+            None,
             None,
             None,
         )
