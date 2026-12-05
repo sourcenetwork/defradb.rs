@@ -13,6 +13,9 @@
 //! direct path. Members reach it over UDP, through the hub's own endpoint;
 //! it serves no TCP or WebSocket carriers, so a member whose UDP is blocked
 //! is not reached.
+//!
+//! A hub is closed unless [`HubConfig::members`] opens it: it admits only
+//! the peers it lists ([`super::hub_members`]).
 
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -24,7 +27,9 @@ use tracing::{debug, info, warn};
 use p2p::rt::oneshot;
 
 use super::addr::{advertised, parse_node_addr};
+use super::config::PincAllowlistConfig;
 use super::endpoint::NucleiIo;
+use super::hub_members::{HubMembers, HubRefusals};
 use super::services::ALPN_MUX;
 use super::{Error, Result};
 
@@ -83,6 +88,13 @@ pub struct HubConfig {
     /// Run pinc's relay role beside the hub: members behind NATs reach each
     /// other through it. Off by default: the hub then carries topics only.
     pub relay: bool,
+    /// The peers the hub admits: the listed peer ids, or every peer with
+    /// [`PincAllowlistConfig::AcceptAll`] (an open hub). Closed with no
+    /// member by default, so the hub admits no one until it lists some.
+    pub members: PincAllowlistConfig,
+    /// Where the hub counts the peers it refuses; a clone kept by the
+    /// caller reads the counts while the hub runs.
+    pub refusals: HubRefusals,
 }
 
 impl HubConfig {
@@ -92,6 +104,8 @@ impl HubConfig {
             bind,
             public_addrs: Vec::new(),
             relay: false,
+            members: PincAllowlistConfig::Explicit(Default::default()),
+            refusals: HubRefusals::default(),
         }
     }
 }
@@ -102,6 +116,7 @@ impl std::fmt::Debug for HubConfig {
             .field("bind", &self.bind)
             .field("public_addrs", &self.public_addrs)
             .field("relay", &self.relay)
+            .field("members", &self.members)
             .finish_non_exhaustive()
     }
 }
@@ -110,7 +125,9 @@ impl std::fmt::Debug for HubConfig {
 /// [`PincEndpointConfig::hubs`](super::PincEndpointConfig) and the task,
 /// which runs until the edge closes. A hub bound to a wildcard on a host
 /// with no address but loopback, and named no public address, fails: its
-/// ticket would name no address another host can reach.
+/// ticket would name no address another host can reach. A member that is
+/// not a peer id fails it too; a closed hub listing no member starts, and
+/// warns that it admits no one.
 #[cfg_attr(
     all(dylint_lib = "defra_code_shape", not(test)),
     expect(
@@ -123,6 +140,19 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
     let closing = edge.clone();
     let task = edge
         .spawn_pinned(move || async move {
+            let members = match HubMembers::from_config(&config.members, config.refusals.clone()) {
+                Ok(members) => members,
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error.into()));
+                    return;
+                }
+            };
+            if matches!(&config.members, PincAllowlistConfig::Explicit(ids) if ids.is_empty()) {
+                warn!(
+                    "the pinc hub lists no member and is not open: it admits no peer; \
+                     name members with --member, or run it with --open"
+                );
+            }
             let bind = config.bind;
             let socket = match nuclei::Handle::<std::net::UdpSocket>::bind(bind).await {
                 Ok(socket) => socket,
@@ -153,6 +183,7 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
                     .alpn(ALPN_MUX)
                     .local_addr(local)
                     .limits(limits(pinc::Limits::default().connections))
+                    .acp(members.clone())
                     .hub(),
                 Err(error) => {
                     let _ = ready_tx.send(Err(Error::protocol("pinc hub", error)));
@@ -178,9 +209,8 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
                     },
                     async |_: ()| {},
                 );
-                let built = base
-                    .relay_role(pinc::relay::Relay::builder(), carriers)
-                    .build_io(io);
+                let relay = pinc::relay::Relay::builder().access(members);
+                let built = base.relay_role(relay, carriers).build_io(io);
                 serve_hub(built, direct, ready_tx, closing).await;
             } else {
                 serve_hub(base.build_io(io), direct, ready_tx, closing).await;

@@ -97,9 +97,10 @@ base64 = { workspace = true }
 serde_ipld_dagcbor = { workspace = true }
 serde_bytes = { workspace = true }
 
-# HTTP client for CLI client commands
+# HTTP client for CLI client commands, and the hub's diagnostics server.
 # HTTP on nuclei sockets.
 net = { path = "../../building-blocks/net" }
+axum.workspace = true
 
 # URL parsing
 url = "2.5"
@@ -151,7 +152,6 @@ required-features = ["embedded-vera"]
 
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
-axum.workspace = true
 tower = { workspace = true, features = ["util"] }
 defra-http = { path = "../../surfaces/http", features = ["test-utils"] }
 kovan-channel.workspace = true

@@ -1,12 +1,19 @@
 //! `defradb hub`: a pinc hub, which the topics and the KMS key exchange of the
 //! nodes naming it in `net.pinc_hubs` run through, and with `--relay` the
-//! sessions of nodes that cannot reach each other directly.
+//! sessions of nodes that cannot reach each other directly. It admits only
+//! the nodes it lists with `--member`, or every node with `--open`. With
+//! `--diagnostics` it also serves its counters over HTTP, read-only.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
+use axum::routing::get;
+use axum::{Json, Router};
 use clap::Args;
-use tracing::info;
+use serde::Serialize;
+use tracing::{info, warn};
 
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -30,6 +37,28 @@ pub struct HubArgs {
     /// peer id. Off by default: the hub then carries topics only.
     #[arg(long)]
     pub relay: bool,
+
+    /// A node the hub admits, by peer id (the part of a node's address
+    /// before `@`). Repeatable. A hub is closed: it admits only its members,
+    /// and with none it admits no one.
+    #[arg(long = "member", value_name = "PEER_ID")]
+    pub members: Vec<String>,
+
+    /// Admit every node that reaches the hub, as hubs did before members
+    /// existed. Cannot be combined with `--member`.
+    #[arg(long, conflicts_with = "members")]
+    pub open: bool,
+
+    /// Serve the hub's counters as JSON at `GET /api/v1/hub/stats` on this
+    /// TCP address (default with no value: `127.0.0.1:9173`). Read-only and
+    /// unauthenticated; off by default.
+    #[arg(
+        long,
+        value_name = "ADDR",
+        num_args = 0..=1,
+        default_missing_value = "127.0.0.1:9173"
+    )]
+    pub diagnostics: Option<SocketAddr>,
 
     /// The file holding the hub's 32-byte key, so its peer id survives a
     /// restart. A missing file gets a new key (default: `<rootdir>/hub.key`).
@@ -57,9 +86,26 @@ impl HubArgs {
         let mut hub_config = defra_pinc::HubConfig::new(seed, self.bind);
         hub_config.public_addrs = self.public_addr.clone();
         hub_config.relay = self.relay;
-        let (address, hub) = defra_pinc::spawn_hub(hub_config, edge).await?;
+        hub_config.members = match self.open {
+            true => defra_pinc::PincAllowlistConfig::AcceptAll,
+            false => {
+                defra_pinc::PincAllowlistConfig::Explicit(self.members.iter().cloned().collect())
+            }
+        };
+        let refusals = hub_config.refusals.clone();
+        let (address, hub) = defra_pinc::spawn_hub(hub_config, edge.clone()).await?;
+        let diagnostics = match self.diagnostics {
+            Some(bind) => Some(self.serve_diagnostics(bind, refusals, edge).await?),
+            None => None,
+        };
         println!("{address}");
-        info!(%address, relay = self.relay, "pinc hub running");
+        info!(
+            %address,
+            relay = self.relay,
+            open = self.open,
+            members = self.members.len(),
+            "pinc hub running"
+        );
 
         #[cfg(unix)]
         nuclei::select! {
@@ -71,8 +117,106 @@ impl HubArgs {
             .await
             .map_err(|e| Error::Signal(e.to_string()))?;
 
+        drop(diagnostics);
         drop(hub);
         info!("pinc hub stopped");
         Ok(())
+    }
+
+    /// Serve [`HubStats`] at [`STATS_ROUTE`] on `bind` until the returned
+    /// task is dropped. It logs the address it bound, and warns when that
+    /// address is not loopback.
+    async fn serve_diagnostics(
+        &self,
+        bind: SocketAddr,
+        refusals: defra_pinc::HubRefusals,
+        edge: edge::Edge,
+    ) -> Result<edge::Task<net::Result<()>>> {
+        let bind_error = |source| Error::HubDiagnosticsBind {
+            address: bind,
+            source,
+        };
+        let listener = nuclei::net::TcpListener::bind(bind)
+            .await
+            .map_err(bind_error)?;
+        let address = listener.get_ref().local_addr().map_err(bind_error)?;
+        if !address.ip().is_loopback() {
+            warn!(
+                %address,
+                "the hub serves its diagnostics on an address that is not loopback: \
+                 anyone who reaches it reads the peer ids the hub refused"
+            );
+        }
+        let (open, members) = (self.open, self.members.len());
+        let router = Router::new().route(
+            STATS_ROUTE,
+            get(move || {
+                let stats = HubStats {
+                    open,
+                    members,
+                    refusals: refusals.counts(),
+                    uncounted_refusals: refusals.uncounted(),
+                    max_counted_peers: defra_pinc::MAX_COUNTED_PEERS,
+                };
+                async move { Json(stats) }
+            }),
+        );
+        info!("Providing hub diagnostics at http://{address}{STATS_ROUTE}");
+        Ok(edge
+            .spawn(net::server::serve(listener, None, router, edge.clone()))
+            .within(Duration::MAX))
+    }
+}
+
+/// Where `--diagnostics` serves [`HubStats`]. Only `GET` is routed; the
+/// handler reads no body, and hyper bounds the request head (400 KiB) and
+/// the time to send it (30 s).
+const STATS_ROUTE: &str = "/api/v1/hub/stats";
+
+/// What `GET /api/v1/hub/stats` answers.
+#[derive(Serialize)]
+struct HubStats {
+    /// Whether the hub admits every peer (`--open`).
+    open: bool,
+    /// How many peers it lists with `--member`.
+    members: usize,
+    /// How often it refused each peer it does not list, by peer id: once
+    /// per admission check, several per refused session.
+    refusals: BTreeMap<String, u64>,
+    /// Refusals of the peers past `max_counted_peers`, together.
+    uncounted_refusals: u64,
+    /// How many peers it counts one by one.
+    max_counted_peers: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        hub: HubArgs,
+    }
+
+    fn diagnostics(args: &[&str]) -> Option<SocketAddr> {
+        Wrapper::try_parse_from(std::iter::once("hub").chain(args.iter().copied()))
+            .expect("hub arguments")
+            .hub
+            .diagnostics
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.hub.diagnostics")]
+    fn diagnostics_with_no_value_serve_on_the_default_address() {
+        let default = Some(SocketAddr::from(([127, 0, 0, 1], 9173)));
+        assert_eq!(diagnostics(&["--diagnostics"]), default);
+        assert_eq!(diagnostics(&["--diagnostics", "--relay"]), default);
+        assert_eq!(
+            diagnostics(&["--diagnostics", "127.0.0.1:0"]),
+            Some(SocketAddr::from(([127, 0, 0, 1], 0)))
+        );
+        assert_eq!(diagnostics(&[]), None);
     }
 }

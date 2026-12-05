@@ -157,6 +157,14 @@ pub struct NewNode {
     /// by peer id alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay_hub: bool,
+    /// A Rust node naming these hub addresses (`StartCliHub` captures) in
+    /// place of the process's shared hubs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinc_hubs: Vec<Text>,
+    /// A Rust node whose pinc peer id comes from this seed
+    /// (`scenario::identity::peer_id`), so a hub can list it before it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_key_seed: Option<u8>,
     /// A Rust node whose pinc endpoint binds where `defra-node` binds an
     /// embedder that names no bind, in place of the harness's loopback one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -174,9 +182,10 @@ pub struct NewNode {
     pub commit_fault: bool,
     /// A Rust node whose embedder's write validator refuses the writes this
     /// describes. Access hooks need a transport, so it runs pinc even when
-    /// it is not networked.
+    /// it is not networked. Boxed to keep `Actions` within clippy's
+    /// `large_enum_variant` bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write_validator: Option<RefuseWrites>,
+    pub write_validator: Option<Box<RefuseWrites>>,
     /// A Rust node whose embedder's replication filter refuses the
     /// replicated documents this describes. Boxed to keep `Actions` within
     /// clippy's `large_enum_variant` bound.
@@ -223,6 +232,8 @@ impl Op for NewNode {
         probe.without_node_identity = false;
         probe.go_config = None;
         probe.go_datastore = false;
+        probe.pinc_hubs = Vec::new();
+        probe.peer_key_seed = None;
         probe.relay_hub = false;
         probe.default_pinc_bind = false;
         probe.start_args = Vec::new();
@@ -359,6 +370,14 @@ impl Op for NewNode {
             development: start.development,
             node_acp_owner: start.node_acp_owner,
             relay_hub: self.relay_hub,
+            pinc_hubs: self
+                .pinc_hubs
+                .iter()
+                .map(|hub| hub.as_str().to_owned())
+                .collect(),
+            peer_key: self
+                .peer_key_seed
+                .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
             replay_pacing: self.replay_pacing.clone(),
@@ -390,7 +409,7 @@ impl Op for NewNode {
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
-                Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+                Arc::new(*validator) as Arc<dyn query::access_hooks::WriteValidator>
             }),
             replication_filter: self.replication_filter.clone().map(|filter| {
                 Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>
