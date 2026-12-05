@@ -2,6 +2,7 @@ mod crash_host;
 mod development;
 mod go_config;
 mod go_datastore;
+mod https_key_exchange;
 mod identity;
 mod identity_only;
 mod node_acp_owner;

@@ -1,4 +1,4 @@
-//! TLS over nuclei streams, with rustls on the ring provider.
+//! TLS over nuclei streams, with rustls and hybrid key exchange.
 //!
 //! The provider is chosen explicitly everywhere: another part of the binary
 //! may enable a different one in the same process.
@@ -45,7 +45,7 @@ impl Certificate {
 
 /// The provider every configuration here uses.
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// What a client's TLS configuration is built from.
