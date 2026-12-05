@@ -222,9 +222,9 @@ pub(super) async fn open_vera_worker(
     let worker_config = config.clone();
     edge.spawn_blocking(move || {
         let keyring = crate::commands::open_keyring(&worker_config)?;
-        vera::vera_rs::NativeWorker::open(
+        vera::vera_rs::NativeWorker::open_with_keyring(
             &worker_config.rootdir.join("vera-worker"),
-            keyring.as_ref(),
+            Arc::from(keyring),
             deployment,
         )
         .map_err(|e| Error::InvalidConfig(format!("Vera worker: {e}")))

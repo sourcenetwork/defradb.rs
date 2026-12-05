@@ -38,7 +38,7 @@ pub(crate) async fn create_document_acp(
                     config.deployment_id,
                 );
                 edge.spawn_blocking(move || {
-                    vera::vera_rs::NativeWorker::open(&directory, keyring.as_ref(), deployment)
+                    vera::vera_rs::NativeWorker::open_with_keyring(&directory, keyring, deployment)
                 })
                 .await
                 .map_err(Error::EdgeRuntime)?

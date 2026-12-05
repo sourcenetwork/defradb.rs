@@ -82,6 +82,15 @@ impl VeraDocumentACP {
         self.provider.self_did()
     }
 
+    /// Stage this node's local worker key in its configured keyring and
+    /// produce a request for operator approval. Restart to load the approved key.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn stage_hybrid_worker(
+        &self,
+    ) -> crate::Result<vera_client::administration::CommandKeyChange> {
+        self.provider.stage_hybrid_worker().await
+    }
+
     /// Create a policy on Vera, its ID derived from `nonce` where the
     /// provider derives one. Returns the policy ID.
     ///

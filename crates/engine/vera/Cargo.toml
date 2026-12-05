@@ -69,7 +69,7 @@ alloy-primitives.workspace = true
 # Verified RPC requires Vera's native consensus SDK.
 net = { path = "../../building-blocks/net" }
 # The verified ACP provider and durable worker use native Vera clients.
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "1c169565e32e630c45eb9d9abfe6b5aff213b53a" }
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "fc730b63db625a98310aae08132a17217898aba6" }
 commonware-codec = "=2026.10.0"
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"
@@ -78,6 +78,7 @@ vera-domain = "0.2.0"
 vera-permission = "0.2.0"
 nuclei.workspace = true
 rand.workspace = true
+zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }

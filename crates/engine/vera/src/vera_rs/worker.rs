@@ -1,9 +1,11 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use alloy_primitives::{Address, Bytes};
-use vera_client::administration::CommandKeyRecord;
+use rand::TryRng;
+use vera_client::administration::{CommandKeyChange, CommandKeyRecord};
 use vera_crypto::mldsa65::SigningKey;
 use vera_domain::{ConsensusPublicKey, ExecutionReceipt, NativeRequest, ReceiptResponse};
+use zeroize::Zeroizing;
 
 use super::follow::{Confirmation, Journal};
 use super::outcome_note::{Noted, OutcomeNote};
@@ -21,6 +23,8 @@ pub struct NativeWorker {
     note: OutcomeNote,
     confirmed: Journal,
     hybrid: Option<HybridSigning>,
+    staged_key: Option<SigningKey>,
+    keyring: Option<Arc<dyn keyring::Keyring>>,
 }
 
 struct HybridSigning {
@@ -49,12 +53,26 @@ impl NativeWorker {
         let note = OutcomeNote::open(directory)?;
         let confirmed =
             Journal::open(&directory.join(CONFIRMED), journal.next_sequence()).map_err(failure)?;
+        let staged_key = load_signing_key(keyring, &signing_key_name(&journal))?;
         Ok(Self {
             journal,
             note,
             confirmed,
             hybrid: None,
+            staged_key,
+            keyring: None,
         })
+    }
+
+    /// Open a worker and retain its keyring for operator enrollment requests.
+    pub fn open_with_keyring(
+        directory: &Path,
+        keyring: Arc<dyn keyring::Keyring>,
+        deployment: u64,
+    ) -> crate::Result<Self> {
+        let mut worker = Self::open(directory, keyring.as_ref(), deployment)?;
+        worker.keyring = Some(keyring);
+        Ok(worker)
     }
 
     pub fn did(&self) -> &str {
@@ -88,6 +106,60 @@ impl NativeWorker {
     /// Compressed public key used to enroll this worker for hybrid commands.
     pub fn public_key(&self) -> &[u8; 48] {
         self.journal.public_key()
+    }
+
+    /// Stage a device-local co-signing key and return an enrollment request for
+    /// the deployment's operators. Repeated calls use the same stored key.
+    pub(super) fn stage_hybrid_signing(
+        &mut self,
+        genesis_id: [u8; 32],
+    ) -> crate::Result<CommandKeyChange> {
+        if genesis_id == [0; 32] {
+            return Err(failure(
+                "hybrid command enrollment requires a genesis identifier",
+            ));
+        }
+
+        let keyring = self.keyring.as_deref().ok_or_else(|| {
+            ProviderError::Unsupported(
+                "this Vera worker has no configured enrollment keyring".into(),
+            )
+        })?;
+        let name = signing_key_name(&self.journal);
+        let mut rng = rand::rngs::SysRng;
+        let key = match load_signing_key(keyring, &name)? {
+            Some(key) => key,
+            None => {
+                let mut seed = Zeroizing::new([0; 32]);
+                rng.try_fill_bytes(seed.as_mut()).map_err(failure)?;
+                match keyring.create(&name, seed.as_ref()) {
+                    Ok(()) | Err(keyring::Error::AlreadyExists(_)) => {}
+                    Err(error) => return Err(failure(error)),
+                }
+                load_signing_key(keyring, &name)?
+                    .ok_or_else(|| failure("stored hybrid command key disappeared"))?
+            }
+        };
+        let change = CommandKeyChange::sign(&genesis_id, *self.public_key(), 0, &key, &mut rng)
+            .map_err(failure)?;
+        self.staged_key = Some(key);
+        Ok(change)
+    }
+
+    pub(super) fn has_staged_key(&self) -> bool {
+        self.staged_key.is_some()
+    }
+
+    pub(super) fn activate_staged_key(
+        &mut self,
+        genesis_id: [u8; 32],
+        binding: CommandKeyRecord,
+    ) -> crate::Result<()> {
+        let key = self
+            .staged_key
+            .take()
+            .ok_or_else(|| failure("no device-local hybrid command key"))?;
+        self.configure_hybrid_signing(genesis_id, binding, key)
     }
 
     /// Install the key selected by the host and its verified Vera binding.
@@ -179,6 +251,31 @@ impl NativeWorker {
     /// for a term check that revises what it sent again.
     pub(super) fn confirmed_and_note(&mut self) -> (&mut Journal, &mut OutcomeNote) {
         (&mut self.confirmed, &mut self.note)
+    }
+}
+
+fn signing_key_name(journal: &vera_client::NativeWorker) -> String {
+    format!(
+        "vera-mldsa65-{}-{}",
+        journal.deployment_id(),
+        hex::encode(journal.public_key())
+    )
+}
+
+fn load_signing_key(
+    keyring: &dyn keyring::Keyring,
+    name: &str,
+) -> crate::Result<Option<SigningKey>> {
+    match keyring.get(name) {
+        Ok(seed) => {
+            let seed = seed
+                .as_slice()
+                .try_into()
+                .map_err(|_| failure("invalid device-local hybrid command seed length"))?;
+            Ok(Some(SigningKey::from_seed(seed)))
+        }
+        Err(keyring::Error::NotFound(_)) => Ok(None),
+        Err(error) => Err(failure(error)),
     }
 }
 

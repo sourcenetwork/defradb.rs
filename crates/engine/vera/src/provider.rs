@@ -218,6 +218,15 @@ pub trait VeraProvider: MaybeSendSync {
 
     fn authorized_account(&self) -> String;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn stage_hybrid_worker(
+        &self,
+    ) -> crate::Result<vera_client::administration::CommandKeyChange> {
+        Err(ProviderError::Unsupported(
+            "hybrid Vera worker enrollment".into(),
+        ))
+    }
+
     async fn create_bearer_token(&self, did: &str) -> crate::Result<String>;
 
     /// [`Self::create_bearer_token`] for `did` acting in the request

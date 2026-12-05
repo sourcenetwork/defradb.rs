@@ -14,8 +14,9 @@ use alloy_sol_types::SolCall;
 use async_trait::async_trait;
 use commonware_codec::DecodeExt as _;
 use events::{AcpCacheInvalidatedData, AcpHeightAdvancedData, Bus, Message};
-use vera_domain::ConsensusPublicKey;
+use vera_domain::{ConsensusPublicKey, ModuleId};
 use vera_modules::acp::types::PolicyRecord;
+use vera_modules::vera::command_keys::{command_key_record_key, CommandKeyRecord};
 
 use super::abi::{IAcp, ACP_ADDRESS};
 use super::bearer;
@@ -324,6 +325,22 @@ impl VeraRsProvider {
         let worker_did = worker.did().to_owned();
         let deployment = worker.deployment_id();
         let mut worker = worker;
+        if worker.has_staged_key() {
+            let genesis = *genesis_id.get().ok_or_else(|| {
+                ProviderError::Config(
+                    "hybrid signing requires an authenticated Vera genesis".into(),
+                )
+            })?;
+            let key = command_key_record_key(worker.public_key());
+            let response = edge::compat(light_client.read_current_record(ModuleId::Vera, &key))
+                .await
+                .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+            if let Some(record) = response.record.value {
+                let binding = CommandKeyRecord::decode(&record)
+                    .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+                worker.activate_staged_key(genesis, binding)?;
+            }
+        }
         let follow = Follow::from_journal(worker.confirmed());
         let worker = Arc::new(regolith::sync::Mutex::new(worker));
         let own = actor_did.clone();
@@ -555,6 +572,21 @@ impl VeraProvider for VeraRsProvider {
 
     fn archives_owed_on_delete(&self) -> bool {
         true
+    }
+
+    async fn stage_hybrid_worker(
+        &self,
+    ) -> crate::Result<vera_client::administration::CommandKeyChange> {
+        let genesis = *self.genesis_id.get().ok_or_else(|| {
+            ProviderError::Config("hybrid signing requires an authenticated Vera genesis".into())
+        })?;
+        let mut worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
+            .await
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+        self.edge
+            .spawn_blocking(move || worker.stage_hybrid_signing(genesis))
+            .await
+            .map_err(|error| ProviderError::Unavailable(error.to_string()))?
     }
 
     async fn create_bearer_token(&self, did: &str) -> crate::Result<String> {

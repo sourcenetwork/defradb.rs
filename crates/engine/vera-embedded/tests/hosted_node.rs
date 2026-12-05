@@ -426,3 +426,88 @@ async fn a_device_change_sent_again_after_it_applied_returns_as_applied() {
     );
     node.stop().await.expect("stop");
 }
+
+#[nuclei::test]
+async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let node = HostedNode::start(config(&directory.path().join("vera")), &edge)
+        .await
+        .expect("hosted node");
+    let keyring = Arc::new(
+        keyring::FileKeyring::open(directory.path().join("keys"), b"test-password").unwrap(),
+    );
+    let worker_dir = directory.path().join("worker");
+    let open_worker =
+        || NativeWorker::open_with_keyring(&worker_dir, keyring.clone(), DEPLOYMENT).unwrap();
+    let tuning = AcpTuning::default();
+    let transport = Arc::new(node.transport(tuning.request_timeout));
+    let connect = |worker| {
+        VeraRsProvider::with_transport(
+            transport.clone(),
+            transport.clone(),
+            node.consensus_key(),
+            vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
+            &[42; 32],
+            worker,
+            &tuning,
+            None,
+            &edge,
+        )
+    };
+    let provider = Arc::new(
+        connect(open_worker())
+            .await
+            .expect("provider before staging"),
+    );
+    let document_acp = vera::VeraDocumentACP::new(provider.clone());
+    let change = document_acp.stage_hybrid_worker().await.unwrap();
+    drop(document_acp);
+    drop(provider);
+
+    let provider = Arc::new(
+        connect(open_worker())
+            .await
+            .expect("provider before enrollment"),
+    );
+    let document_acp = vera::VeraDocumentACP::new(provider.clone());
+    let repeated = document_acp.stage_hybrid_worker().await.unwrap();
+    assert_eq!(repeated.public_key, change.public_key);
+    provider.create_policy(POLICY, None).await.unwrap();
+    drop(document_acp);
+    drop(provider);
+
+    let request = approved(vera_embedded::AdministrativeRequest {
+        genesis_id: node.genesis_id(),
+        sequence: 0,
+        expires_at: now() + 300,
+        command: vera_embedded::AdministrativeCommand::EnrollHybridCommandKey(change.encode()),
+    });
+    node.administer(&request)
+        .await
+        .expect("operator enrollment");
+
+    let provider = connect(open_worker())
+        .await
+        .expect("provider after enrollment");
+    provider
+        .create_policy(&POLICY.replace("name: hosted", "name: hybrid"), None)
+        .await
+        .expect("approved hybrid write");
+    drop(provider);
+    use keyring::Keyring as _;
+    let staged_name = keyring
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|name| name.starts_with("vera-mldsa65-"))
+        .expect("staged key");
+    keyring.set(&staged_name, &[0x55; 32]).unwrap();
+    assert!(matches!(
+        connect(open_worker()).await,
+        Err(vera::ProviderError::Unavailable(message))
+            if message.contains("does not match its certified binding")
+    ));
+
+    node.stop().await.unwrap();
+}
