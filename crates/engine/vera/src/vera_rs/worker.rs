@@ -1,10 +1,13 @@
 use std::{path::Path, sync::Arc};
 
 use alloy_primitives::{Address, Bytes};
+use alloy_sol_types::SolCall as _;
 use rand::TryRng;
 use vera_client::administration::{CommandKeyChange, CommandKeyRecord};
+use vera_client::VERA_ADDRESS;
 use vera_crypto::mldsa65::SigningKey;
 use vera_domain::{ConsensusPublicKey, ExecutionReceipt, NativeRequest, ReceiptResponse};
+use vera_modules::vera::abi::IVera;
 use zeroize::Zeroizing;
 
 use super::follow::{Confirmation, Journal};
@@ -246,6 +249,15 @@ impl NativeWorker {
         let request = NativeRequest::decode_wire(wire)
             .map_err(failure)?
             .into_native();
+        // The rotation is authorized by the key it replaces. Its receipt may
+        // survive while a later term voids the key change and replays this wire.
+        if request.target == VERA_ADDRESS
+            && request
+                .calldata
+                .starts_with(&IVera::rotateHybridCommandKeyCall::SELECTOR)
+        {
+            return Ok(wire.to_vec());
+        }
         Ok(self.prepare(request.target, request.calldata)?.to_vec())
     }
 

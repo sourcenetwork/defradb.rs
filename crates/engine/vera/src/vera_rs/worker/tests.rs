@@ -65,3 +65,44 @@ fn configured_hybrid_signing_keeps_the_pending_command_and_sequence() {
     assert_eq!(worker.pending(), Some(wire.as_slice()));
     assert_eq!(worker.recover_wire(&wire).unwrap(), wire);
 }
+
+#[test]
+fn pending_rotation_keeps_the_signature_of_the_key_it_replaces() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = Arc::new(FileKeyring::open(root.path().join("keys"), b"password").unwrap());
+    let mut worker =
+        NativeWorker::open_with_keyring(&root.path().join("worker"), keyring, 9001).unwrap();
+    let genesis = [4; 32];
+    let first = SigningKey::from_seed(&[3; 32]);
+    worker
+        .configure_hybrid_signing(
+            genesis,
+            CommandKeyRecord {
+                public_key: first.public_key(),
+                generation: 1,
+                changed_at: 5,
+            },
+            first,
+        )
+        .unwrap();
+    let replacement = worker.stage_hybrid_signing(genesis, 1).unwrap();
+    let calldata = vera_client::administration::encode_hybrid_command_key_rotation(&replacement);
+    let original = worker
+        .prepare(VERA_ADDRESS, calldata.into())
+        .unwrap()
+        .to_vec();
+
+    // The node certified the new key before the worker learned its receipt.
+    worker
+        .activate_staged_key(
+            genesis,
+            CommandKeyRecord {
+                public_key: replacement.public_key,
+                generation: 2,
+                changed_at: 6,
+            },
+        )
+        .unwrap();
+    assert_eq!(worker.recover_wire(&original).unwrap(), original);
+    assert_eq!(worker.pending(), Some(original.as_slice()));
+}
