@@ -28,6 +28,7 @@ fn a_parked_block_fails_only_for_an_error_of_its_own() {
         MergeError::Kms(kms::Error::KeyUnavailable),
         MergeError::Kms(kms::Error::AccessDenied {
             reason: "not granted".into(),
+            source: None,
         }),
     ];
     for error in keys {

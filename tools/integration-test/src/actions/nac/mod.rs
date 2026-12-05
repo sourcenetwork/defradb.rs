@@ -24,7 +24,7 @@ pub(crate) fn target_actor(
     seed: Option<u64>,
     node: Option<&str>,
     state: &crate::test_case::State,
-) -> Result<String, Failure> {
+) -> crate::Result<String> {
     if let Some(node) = node {
         return state
             .node_identity_of(node)

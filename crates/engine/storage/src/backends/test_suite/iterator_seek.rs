@@ -1,7 +1,10 @@
 use crate::corekv::{Error, IterOptions, Store};
 
 /// Test iterator seek to existing key
-pub async fn test_iterator_seek<S: Store>(store: &S) {
+pub async fn test_iterator_seek<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -35,7 +38,10 @@ pub async fn test_iterator_seek<S: Store>(store: &S) {
 }
 
 /// Test iterator seek to key that doesn't exist (seeks to next key)
-pub async fn test_iterator_seek_between_keys<S: Store>(store: &S) {
+pub async fn test_iterator_seek_between_keys<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"aa", b"1").await.unwrap();
     txn.set(b"cc", b"2").await.unwrap();
@@ -60,7 +66,10 @@ pub async fn test_iterator_seek_between_keys<S: Store>(store: &S) {
 }
 
 /// Test iterator seek past all keys
-pub async fn test_iterator_seek_past_end<S: Store>(store: &S) {
+pub async fn test_iterator_seek_past_end<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -80,7 +89,10 @@ pub async fn test_iterator_seek_past_end<S: Store>(store: &S) {
 }
 
 /// Test iterator reset
-pub async fn test_iterator_reset<S: Store>(store: &S) {
+pub async fn test_iterator_reset<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -114,7 +126,10 @@ pub async fn test_iterator_reset<S: Store>(store: &S) {
 }
 
 /// Test iterator seek after partial iteration
-pub async fn test_iterator_seek_after_iteration<S: Store>(store: &S) {
+pub async fn test_iterator_seek_after_iteration<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();
@@ -136,7 +151,10 @@ pub async fn test_iterator_seek_after_iteration<S: Store>(store: &S) {
 }
 
 /// Test iterator seek and reset on closed iterator
-pub async fn test_iterator_seek_reset_on_closed<S: Store>(store: &S) {
+pub async fn test_iterator_seek_reset_on_closed<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"key", b"value").await.unwrap();
     txn.commit().await.unwrap();
@@ -153,7 +171,10 @@ pub async fn test_iterator_seek_reset_on_closed<S: Store>(store: &S) {
 
 /// Test reset during partial iteration.
 /// Iterate partway, reset, then iterate again from beginning.
-pub async fn test_iterator_reset_partial_iteration<S: Store>(store: &S) {
+pub async fn test_iterator_reset_partial_iteration<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"v2").await.unwrap();
@@ -193,7 +214,10 @@ pub async fn test_iterator_reset_partial_iteration<S: Store>(store: &S) {
 
 /// Test reset after full iteration.
 /// Iterate to exhaustion, reset, then iterate again.
-pub async fn test_iterator_reset_after_exhaustion<S: Store>(store: &S) {
+pub async fn test_iterator_reset_after_exhaustion<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"v2").await.unwrap();
@@ -222,7 +246,10 @@ pub async fn test_iterator_reset_after_exhaustion<S: Store>(store: &S) {
 
 /// Test reset followed by seek.
 /// Reset, then seek to middle, continue from there.
-pub async fn test_iterator_reset_then_seek<S: Store>(store: &S) {
+pub async fn test_iterator_reset_then_seek<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"v2").await.unwrap();
@@ -254,7 +281,10 @@ pub async fn test_iterator_reset_then_seek<S: Store>(store: &S) {
 
 /// Test seek respects start bound.
 /// If you seek to a key before start bound, should position at start.
-pub async fn test_iterator_seek_respects_start_bound<S: Store>(store: &S) {
+pub async fn test_iterator_seek_respects_start_bound<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"k1", b"v1").await.unwrap();
     txn.set(b"k2", b"v2").await.unwrap();
@@ -279,7 +309,10 @@ pub async fn test_iterator_seek_respects_start_bound<S: Store>(store: &S) {
 }
 
 /// Test multiple resets in sequence.
-pub async fn test_iterator_multiple_resets<S: Store>(store: &S) {
+pub async fn test_iterator_multiple_resets<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"a", b"1").await.unwrap();
     txn.set(b"b", b"2").await.unwrap();

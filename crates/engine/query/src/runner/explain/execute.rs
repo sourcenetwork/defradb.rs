@@ -22,7 +22,11 @@ use super::super::plan;
 use super::super::plan_drive;
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Execute the query with variables and return explain output with execution metrics.
     /// Format matches Go DefraDB's executeAndExplainRequest output.
     pub(crate) async fn execute_explain_with_vars(

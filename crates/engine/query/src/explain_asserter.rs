@@ -195,7 +195,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn failure(assert: impl FnOnce() + std::panic::UnwindSafe) -> String {
+    trait UnwindAssertion: FnOnce() + std::panic::UnwindSafe {}
+
+    impl<F> UnwindAssertion for F where F: FnOnce() + std::panic::UnwindSafe {}
+
+    fn failure(assert: impl UnwindAssertion) -> String {
         *std::panic::catch_unwind(assert)
             .unwrap_err()
             .downcast::<String>()

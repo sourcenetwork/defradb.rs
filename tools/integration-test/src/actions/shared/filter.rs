@@ -26,7 +26,11 @@ impl Filter {
     /// The filter as the CLI's `--filter` takes it: GraphQL source text. A
     /// filter of no kind Go knows cannot be written as text, so the CLI
     /// refuses it with the core's words.
-    pub fn to_cli(&self) -> Result<String, documents::Error> {
+    pub fn to_cli(&self) -> crate::Result<String> {
+        self.to_cli_harness().map_err(crate::Error::from)
+    }
+
+    pub(crate) fn to_cli_harness(&self) -> Result<String, documents::Error> {
         match self.to_core() {
             documents::Filter::Conditions(conditions) => Ok(graphql(&Value::Object(conditions))),
             documents::Filter::Source(source) => Ok(source),

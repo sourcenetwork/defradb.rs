@@ -6,12 +6,16 @@ use cid::Cid;
 use storage::corekv::{IterOptions, Reader};
 use storage::keys::headstore::{HeadstoreDocKey, HeadstorePriorityKey};
 
-pub async fn load_push_dag_blocks<R: Reader + ?Sized, E: Reader + ?Sized>(
+pub async fn load_push_dag_blocks<R, E>(
     block_reader: &R,
     enc_reader: &E,
     root_cid: Cid,
     root_data: Bytes,
-) -> Vec<(Cid, Bytes)> {
+) -> Vec<(Cid, Bytes)>
+where
+    R: Reader + ?Sized,
+    E: Reader + ?Sized,
+{
     let mut ordered = Vec::new();
     let mut visited = RapidHashSet::new();
     let mut stack = vec![(root_cid, root_data, false)];
@@ -65,11 +69,15 @@ pub async fn load_push_dag_blocks<R: Reader + ?Sized, E: Reader + ?Sized>(
     ordered
 }
 
-pub async fn load_latest_composite_head_cids<R: Reader + ?Sized, B: Reader + ?Sized>(
+pub async fn load_latest_composite_head_cids<R, B>(
     head_reader: &R,
     block_reader: &B,
     doc_short_id: u64,
-) -> Vec<Cid> {
+) -> Vec<Cid>
+where
+    R: Reader + ?Sized,
+    B: Reader + ?Sized,
+{
     let mut cids = Vec::new();
 
     // The composite head keyspace is the authoritative current frontier. A
@@ -154,20 +162,29 @@ pub async fn load_latest_composite_head_cids<R: Reader + ?Sized, B: Reader + ?Si
     cids
 }
 
-pub(crate) async fn load_collection_head_cids<R: Reader + ?Sized>(
+pub(crate) async fn load_collection_head_cids<R>(
     head_reader: &R,
     collection_short_id: u32,
-) -> Result<Vec<Cid>, String> {
+) -> Result<Vec<Cid>, String>
+where
+    R: Reader + ?Sized,
+{
     let found = crate::block::heads::live_collection_heads(head_reader, collection_short_id)
         .await
-        .map_err(|error| format!("failed to read collection heads: {error}"))?;
+        .map_err(|error| {
+            let error = crate::error::storage_detail(&error);
+            format!("failed to read collection heads: {error}")
+        })?;
     Ok(found.live)
 }
 
-pub(crate) async fn resolve_collection_id_for_doc<S: storage::corekv::Store>(
+pub(crate) async fn resolve_collection_id_for_doc<S>(
     db: &crate::DB<S>,
     doc_id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, String>
+where
+    S: storage::corekv::Store,
+{
     let txn = db
         .new_txn(true)
         .await
@@ -195,7 +212,7 @@ pub(crate) async fn resolve_collection_id_for_doc<S: storage::corekv::Store>(
     Ok(None)
 }
 
-pub async fn complete_document_retry_if_current<S: storage::corekv::Store>(
+pub async fn complete_document_retry_if_current<S>(
     db: &crate::DB<S>,
     peer_id: &str,
     doc_id: &str,
@@ -203,7 +220,10 @@ pub async fn complete_document_retry_if_current<S: storage::corekv::Store>(
     doc_short_id: u64,
     attempted_heads: &[Cid],
     marker_generation: u64,
-) -> Result<(), String> {
+) -> crate::Result<()>
+where
+    S: storage::corekv::Store,
+{
     let peerstore = db.peerstore();
     let txn = db
         .new_txn(true)
@@ -214,9 +234,11 @@ pub async fn complete_document_retry_if_current<S: storage::corekv::Store>(
     let mut current_heads = load_latest_composite_head_cids(&heads, &blocks, doc_short_id).await;
     current_heads.sort_unstable();
     if current_heads != attempted_heads {
-        return Err("document heads changed during retry; retaining dirty marker".to_string());
+        return Err(crate::Error::Other(
+            "document heads changed during retry; retaining dirty marker".to_string(),
+        ));
     }
-    peerstore
+    Ok(peerstore
         .complete_retry_scope(
             peer_id,
             doc_id,
@@ -231,16 +253,21 @@ pub async fn complete_document_retry_if_current<S: storage::corekv::Store>(
         .await
         .map_err(|error| format!("failed to clear current document retry marker: {error}"))?
         .then_some(())
-        .ok_or_else(|| "document retry marker changed during replay; retaining dirty marker".into())
+        .ok_or_else(|| {
+            String::from("document retry marker changed during replay; retaining dirty marker")
+        })?)
 }
 
-pub(crate) async fn complete_document_retry_if_absent<S: storage::corekv::Store>(
+pub(crate) async fn complete_document_retry_if_absent<S>(
     db: &crate::DB<S>,
     peer_id: &str,
     doc_id: &str,
     collection_id: &str,
     marker_generation: u64,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: storage::corekv::Store,
+{
     let peerstore = db.peerstore();
     let txn = db
         .new_txn(true)
@@ -266,16 +293,21 @@ pub(crate) async fn complete_document_retry_if_absent<S: storage::corekv::Store>
         .await
         .map_err(|error| format!("failed to clear absent document retry marker: {error}"))?
         .then_some(())
-        .ok_or_else(|| "document retry marker changed during replay; retaining dirty marker".into())
+        .ok_or_else(|| {
+            String::from("document retry marker changed during replay; retaining dirty marker")
+        })
 }
 
-pub(crate) async fn complete_collection_retry_if_current<S: storage::corekv::Store>(
+pub(crate) async fn complete_collection_retry_if_current<S>(
     db: &crate::DB<S>,
     peer_id: &str,
     collection_id: &str,
     attempted_heads: &[Cid],
     marker_generation: u64,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    S: storage::corekv::Store,
+{
     let peerstore = db.peerstore();
     let txn = db
         .new_txn(true)

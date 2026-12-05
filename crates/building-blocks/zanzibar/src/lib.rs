@@ -27,6 +27,7 @@ pub use engine::{
     EvaluationStep, EvaluationTrace, PermissionCheckRequest, PermissionEngine,
     PermissionExplanation, StepResult,
 };
+pub use error::{Error, Result};
 pub use expression::RelationExpression;
 pub use lookup::PolicyLookupTable;
 pub use store::{MemoryZanzibarStore, StorePolicyOptions, ZanzibarStore};

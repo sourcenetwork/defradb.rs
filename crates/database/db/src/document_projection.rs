@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 use async_trait::async_trait;
 use datastore::NamespaceView;
 use identity::Did;
-use storage::corekv::{MaybeSendSync, OnCommit, Result, Store};
+use storage::corekv::{MaybeSendSync, OnCommit, Store};
 use storage::namespace::Namespace;
 
 mod relationship_input;
@@ -28,13 +28,13 @@ impl DocumentMutationContext<'_> {
         policy: &str,
         resource: &str,
         doc: &str,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         let view = self.view.sibling(Namespace::Acpstore);
         acp::PendingRegistrations::new(&view)
             .get(policy, resource, doc)
             .await
             .map(|registration| registration.is_some())
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()))
+            .map_err(|error| storage::corekv::Error::Other(error.to_string()).into())
     }
 
     pub async fn projected_actor_relationship(
@@ -44,7 +44,7 @@ impl DocumentMutationContext<'_> {
         doc: &str,
         relation: &str,
         target: &Did,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         let view = self.view.sibling(Namespace::Acpstore);
         if self.document_acp.supports_transactions() {
             let store = acp::zanzibar::store::TransactionZanzibarStore::new(view);
@@ -57,7 +57,7 @@ impl DocumentMutationContext<'_> {
                 &acp::Subject::entity(target.clone()),
             )
             .await
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()));
+            .map_err(|error| storage::corekv::Error::Other(error.to_string()).into());
         }
         if self.registration_pending(policy, resource, doc).await? {
             return Ok(false);
@@ -106,7 +106,8 @@ impl DocumentMutationContext<'_> {
         else {
             return Err(storage::corekv::Error::ProjectionAcpInput(
                 storage::corekv::errors::ProjectionAcpInput::new(request),
-            ));
+            )
+            .into());
         };
         let present: bool = serde_json::from_slice(&response).map_err(|error| {
             storage::corekv::Error::Other(format!("invalid prepared relationship: {error}"))
@@ -118,9 +119,9 @@ impl DocumentMutationContext<'_> {
             .await
             .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
         {
-            return Err(storage::corekv::Error::Other(
-                "relationship change is unsettled".into(),
-            ));
+            return Err(
+                storage::corekv::Error::Other("relationship change is unsettled".into()).into(),
+            );
         }
         Ok(present)
     }
@@ -130,7 +131,7 @@ impl DocumentMutationContext<'_> {
         policy_id: &str,
         resource: &str,
         doc_id: &str,
-    ) -> Result<Option<Did>> {
+    ) -> crate::Result<Option<Did>> {
         let view = self.view.sibling(Namespace::Acpstore);
         if let Some(pending) = acp::PendingRegistrations::new(&view)
             .get(policy_id, resource, doc_id)
@@ -143,7 +144,7 @@ impl DocumentMutationContext<'_> {
             return scoped
                 .get_doc_owner(policy_id, resource, doc_id)
                 .await
-                .map_err(|error| storage::corekv::Error::Other(error.to_string()));
+                .map_err(|error| storage::corekv::Error::Other(error.to_string()).into());
         }
         let actor = self
             .view
@@ -162,10 +163,12 @@ impl DocumentMutationContext<'_> {
         else {
             return Err(storage::corekv::Error::ProjectionAcpInput(
                 storage::corekv::errors::ProjectionAcpInput::new(request),
-            ));
+            )
+            .into());
         };
         serde_json::from_slice(&response).map_err(|error| {
             storage::corekv::Error::Other(format!("invalid prepared document owner: {error}"))
+                .into()
         })
     }
 
@@ -176,9 +179,9 @@ impl DocumentMutationContext<'_> {
         relation: &str,
         target: acp::Subject,
         delete: bool,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         if !self.reconciling && self.projected != Some((collection, doc_id)) {
-            return Err(storage::corekv::Error::ProjectionPermissionDenied);
+            return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
         let actor = match self.view.projection_actor() {
             Some(actor) => {
@@ -209,7 +212,7 @@ impl DocumentMutationContext<'_> {
             .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
             .ok_or_else(unavailable)?;
         if !granted {
-            return Err(storage::corekv::Error::ProjectionPermissionDenied);
+            return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
         let collection_name = collection;
         let system = self.view.sibling(Namespace::Systemstore);
@@ -233,7 +236,7 @@ impl DocumentMutationContext<'_> {
                 &target,
             )
         {
-            return Err(storage::corekv::Error::ProjectionPermissionDenied);
+            return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
         let acp_view = self.view.sibling(Namespace::Acpstore);
         let policy_store = acp::zanzibar::store::TransactionZanzibarStore::new(acp_view.clone());
@@ -245,7 +248,7 @@ impl DocumentMutationContext<'_> {
             .get_relation(&binding.resource_name, relation)
             .is_none()
         {
-            return Err(storage::corekv::Error::ProjectionPermissionDenied);
+            return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
         let Some(acp) = self.document_acp.bind_transaction(acp_view.clone()) else {
             let pending = acp::PendingRegistrations::new(&acp_view)
@@ -256,7 +259,7 @@ impl DocumentMutationContext<'_> {
                 self.document_acp.canonical_actor(&pending.creator)
                     != self.document_acp.canonical_actor(&actor)
             }) {
-                return Err(storage::corekv::Error::ProjectionPermissionDenied);
+                return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
             }
             let managers = policy
                 .get_managers_for_relation(&binding.resource_name, relation)
@@ -295,7 +298,8 @@ impl DocumentMutationContext<'_> {
                 else {
                     return Err(storage::corekv::Error::ProjectionAcpInput(
                         storage::corekv::errors::ProjectionAcpInput::new(request),
-                    ));
+                    )
+                    .into());
                 };
                 Some(authority)
             } else {
@@ -307,7 +311,7 @@ impl DocumentMutationContext<'_> {
                     .downcast_ref::<crate::txn::ProjectionAuthority>()
             });
             if prepared.is_some() && prepared_change.is_none() {
-                return Err(storage::corekv::Error::ProjectionPermissionDenied);
+                return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
             }
             let provider = if let Some(prepared) = prepared_change {
                 prepared.0.outbox_provider()
@@ -376,7 +380,16 @@ impl DocumentMutationContext<'_> {
                             }
                         })
                     })))
-                    .await?;
+                    .await
+                    .map_err(|error| match error {
+                        datastore::Error::Engine(source) | datastore::Error::Storage(source) => {
+                            source
+                        }
+                        datastore::Error::Exhausted(conflict) => {
+                            storage::corekv::Error::TxnRetryExhausted(conflict)
+                        }
+                        other => storage::corekv::Error::Other(other.to_string()),
+                    })?;
             }
             return Ok(true);
         };
@@ -385,7 +398,7 @@ impl DocumentMutationContext<'_> {
             .await
             .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
         {
-            return Err(storage::corekv::Error::ProjectionPermissionDenied);
+            return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
         let result = if delete {
             acp.delete_relationship(
@@ -410,7 +423,7 @@ impl DocumentMutationContext<'_> {
             )
             .await
         };
-        result.map_err(|error| storage::corekv::Error::Other(error.to_string()))
+        result.map_err(|error| storage::corekv::Error::Other(error.to_string()).into())
     }
     /// Stage a source edge as the actor that caused this projection. Startup,
     /// replication and any other actorless operation cannot mint or revoke
@@ -426,7 +439,7 @@ impl DocumentMutationContext<'_> {
         subject_kind: &str,
         subject: &str,
         delete: bool,
-    ) -> Result<bool> {
+    ) -> crate::Result<bool> {
         let actor = self
             .view
             .projection_actor()
@@ -448,26 +461,30 @@ impl DocumentMutationContext<'_> {
         };
         let unchanged = nac
             .source_permission_matches_in_txn(self.view.sibling(Namespace::Acpstore), &change)
-            .await
-            .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
+            .await?
             .ok_or_else(unavailable)?;
         if unchanged {
             return Ok(false);
         }
-        nac.change_source_permission_in_txn(self.view.sibling(Namespace::Acpstore), &actor, &change)
+        match nac
+            .change_source_permission_in_txn(
+                self.view.sibling(Namespace::Acpstore),
+                &actor,
+                &change,
+            )
             .await
-            .map_err(|error| match error {
-                crate::nac::Error::PermissionDenied => {
-                    storage::corekv::Error::ProjectionPermissionDenied
-                }
-                other => storage::corekv::Error::Other(other.to_string()),
-            })?
-            .ok_or_else(unavailable)
+        {
+            Ok(changed) => changed.ok_or_else(|| unavailable().into()),
+            Err(crate::Error::Nac(crate::nac::Error::PermissionDenied)) => {
+                Err(storage::corekv::Error::ProjectionPermissionDenied.into())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Queue the ordinary document invalidation for a changed ACP relation.
     /// A transaction that aborts discards this callback with the relation.
-    pub async fn notify_access_changed(&self, collection: &str, doc_id: &str) -> Result<()> {
+    pub async fn notify_access_changed(&self, collection: &str, doc_id: &str) -> crate::Result<()> {
         self.notifier.stage(self.view, collection, doc_id).await
     }
 }
@@ -475,22 +492,37 @@ impl DocumentMutationContext<'_> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 trait AccessChangeNotifier: MaybeSendSync {
-    async fn stage(&self, view: &NamespaceView, collection: &str, doc_id: &str) -> Result<()>;
+    async fn stage(
+        &self,
+        view: &NamespaceView,
+        collection: &str,
+        doc_id: &str,
+    ) -> crate::Result<()>;
 }
 
-struct DatabaseAccessNotifier<S: Store + 'static> {
+struct DatabaseAccessNotifier<S>
+where
+    S: Store + 'static,
+{
     database: Weak<crate::database::DB<S>>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> AccessChangeNotifier for DatabaseAccessNotifier<S> {
-    async fn stage(&self, view: &NamespaceView, collection: &str, doc_id: &str) -> Result<()> {
+impl<S> AccessChangeNotifier for DatabaseAccessNotifier<S>
+where
+    S: Store + 'static,
+{
+    async fn stage(
+        &self,
+        view: &NamespaceView,
+        collection: &str,
+        doc_id: &str,
+    ) -> crate::Result<()> {
         let system = view.sibling(Namespace::Systemstore);
         let collection =
             crate::collection::loader::load_collection_from_systemstore(&system, collection)
-                .await
-                .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
+                .await?
                 .ok_or_else(|| {
                     storage::corekv::Error::Other("missing access-change collection".into())
                 })?;
@@ -516,16 +548,21 @@ impl<S: Store + 'static> AccessChangeNotifier for DatabaseAccessNotifier<S> {
                     ))),
                     Err(error) => tracing::warn!(
                         doc_id,
-                        error,
+                        error = %error,
                         "failed to publish document update after ACP change"
                     ),
                 }
             })
         })))
         .await
+        .map_err(crate::Error::from)
     }
 }
 
+/// A trusted host projection inside an authorized document's transaction.
+/// Stage effects through the context's view, validate deciding reads, and use
+/// native authorization for ACP changes. Propagate failure to abort the
+/// attempt or roll back the statement with its staged projection.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait DocumentMutationProjector: MaybeSendSync {
@@ -541,18 +578,18 @@ pub trait DocumentMutationProjector: MaybeSendSync {
     fn projection_rules(&self) -> &[acp::projection::Rule] {
         &[]
     }
-    async fn reconcile(&self, context: &DocumentMutationContext<'_>) -> Result<()>;
+    async fn reconcile(&self, context: &DocumentMutationContext<'_>) -> crate::Result<()>;
     async fn project_related(
         &self,
         _context: &DocumentMutationContext<'_>,
         _collection: &str,
         _doc_id: &str,
-    ) -> Result<()> {
+    ) -> crate::Result<()> {
         Ok(())
     }
     /// The host changed a source edge using the same transaction; no document
     /// writer or transport can manufacture this notification.
-    async fn source_changed(&self, _context: &DocumentMutationContext<'_>) -> Result<()> {
+    async fn source_changed(&self, _context: &DocumentMutationContext<'_>) -> crate::Result<()> {
         Ok(())
     }
     async fn project(
@@ -560,7 +597,7 @@ pub trait DocumentMutationProjector: MaybeSendSync {
         context: &DocumentMutationContext<'_>,
         collection: &str,
         doc_id: &str,
-    ) -> Result<()>;
+    ) -> crate::Result<()>;
 }
 
 pub(crate) struct BoundProjection {
@@ -572,12 +609,15 @@ pub(crate) struct BoundProjection {
 }
 
 impl BoundProjection {
-    pub(crate) fn new<S: Store + 'static>(
+    pub(crate) fn new<S>(
         projector: Arc<dyn DocumentMutationProjector>,
         document_acp: Arc<dyn acp::DocumentACP>,
         node_did: Did,
         database: Weak<crate::database::DB<S>>,
-    ) -> Self {
+    ) -> Self
+    where
+        S: Store + 'static,
+    {
         let nac = database.upgrade().and_then(|db| db.nac_manager());
         Self {
             projector,
@@ -587,11 +627,7 @@ impl BoundProjection {
             nac,
         }
     }
-}
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl datastore::DocumentMutationProjector for BoundProjection {
     fn genesis_read_access(
         &self,
         collection: &str,
@@ -602,7 +638,7 @@ impl datastore::DocumentMutationProjector for BoundProjection {
             .genesis_read_access(collection, policy, resource)
     }
 
-    async fn source_changed(&self, view: &NamespaceView) -> Result<()> {
+    async fn source_changed(&self, view: &NamespaceView) -> crate::Result<()> {
         self.projector
             .source_changed(&DocumentMutationContext {
                 view,
@@ -617,7 +653,7 @@ impl datastore::DocumentMutationProjector for BoundProjection {
             .await
     }
 
-    async fn reconcile(&self, view: &NamespaceView) -> Result<()> {
+    pub(crate) async fn reconcile(&self, view: &NamespaceView) -> crate::Result<()> {
         self.projector
             .reconcile(&DocumentMutationContext {
                 view,
@@ -632,7 +668,12 @@ impl datastore::DocumentMutationProjector for BoundProjection {
             .await
     }
 
-    async fn project(&self, view: &NamespaceView, collection: &str, doc_id: &str) -> Result<()> {
+    async fn project(
+        &self,
+        view: &NamespaceView,
+        collection: &str,
+        doc_id: &str,
+    ) -> crate::Result<()> {
         self.projector
             .project(
                 &DocumentMutationContext {
@@ -666,4 +707,49 @@ impl datastore::DocumentMutationProjector for BoundProjection {
             )
             .await
     }
+}
+
+fn bound(view: &NamespaceView) -> crate::Result<Option<&BoundProjection>> {
+    match view.owner_context() {
+        None => Ok(None),
+        Some(owner) => (owner as &dyn std::any::Any)
+            .downcast_ref::<BoundProjection>()
+            .map(Some)
+            .ok_or(crate::Error::ForeignProjectionOwner),
+    }
+}
+
+pub(crate) fn genesis_read_access(
+    view: &NamespaceView,
+    collection: &str,
+    policy: &str,
+    resource: &str,
+) -> crate::Result<Option<datastore::multistore::GenesisReadAccess>> {
+    Ok(bound(view)?
+        .and_then(|projector| projector.genesis_read_access(collection, policy, resource)))
+}
+
+/// Whether this transaction has an owner context to dispatch or refuse.
+pub fn has_document_projector(view: &NamespaceView) -> bool {
+    view.owner_context().is_some()
+}
+
+/// Run the database's document projector inside this view's transaction.
+pub async fn project_document(
+    view: &NamespaceView,
+    collection: &str,
+    doc_id: &str,
+) -> crate::Result<()> {
+    if let Some(projector) = bound(view)? {
+        projector.project(view, collection, doc_id).await?;
+    }
+    Ok(())
+}
+
+/// Reconcile trusted host sources inside this view's transaction.
+pub async fn project_host_source_change(view: &NamespaceView) -> crate::Result<()> {
+    if let Some(projector) = bound(view)? {
+        projector.source_changed(view).await?;
+    }
+    Ok(())
 }

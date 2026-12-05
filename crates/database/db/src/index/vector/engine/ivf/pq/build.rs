@@ -17,7 +17,10 @@ pub struct BuildReport {
     pub state: TrainedState,
 }
 
-impl<S: VectorNodeStore> IvfPq<S> {
+impl<S> IvfPq<S>
+where
+    S: VectorNodeStore,
+{
     /// Vectors held, tombstones excluded.
     pub async fn live_count(&self) -> Result<u64> {
         let mut count = 0u64;
@@ -94,10 +97,11 @@ impl<S: VectorNodeStore> IvfPq<S> {
                     Reservoir::new(dimensions, self.params().sample_bytes as usize, self.seed())
                 });
                 if node.vector.len() != dimensions {
-                    return Err(Error::VectorDimensionMismatch {
+                    return Err(crate::index::error::VectorDimensionMismatch {
                         indexed: dimensions,
                         got: node.vector.len(),
-                    });
+                    }
+                    .into());
                 }
                 live += 1;
                 sample.offer(&node.vector);

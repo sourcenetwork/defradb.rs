@@ -1,6 +1,6 @@
 //! Secondary relation ID conditions nested inside logical filters.
 
-use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
+use integration_test::actions::{Actions, AddCollection, AddDACPolicy, AddDoc, Request};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -52,6 +52,10 @@ fn setup() -> Vec<Actions> {
         AddDoc {
             collection: "Company".into(),
             doc_map: Some(json!({"name": "Acme", "_publisherID": m::r("publisher")})),
+            common: Common {
+                capture: captures([("company", "/docID")]),
+                ..Default::default()
+            },
             ..Default::default()
         }
         .into(),
@@ -423,4 +427,203 @@ fn parent_relation_filter_uses_the_filtered_child_in_both_forms() {
         );
     }
     TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_one.nested_relation_id")]
+fn nested_selection_resolves_secondary_ids_before_filtering() {
+    let mut actions = setup();
+    for name in ["Bob", "Carol"] {
+        actions.push(
+            AddDoc {
+                collection: "Publisher".into(),
+                doc_map: Some(json!({"name": name})),
+                common: Common {
+                    capture: captures([(name, "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    for (title, publisher) in [
+        ("First", "publisher"),
+        ("Second", "Bob"),
+        ("Third", "Carol"),
+    ] {
+        actions.push(
+            AddDoc {
+                collection: "Edition".into(),
+                doc_map: Some(json!({"title": title, "_publisherID": m::r(publisher)})),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    let requests: [Actions; 4] = [
+        Request {
+            request: Text::from(
+                r#"query { Edition(order: {title: ASC}) {
+                    title publisher(filter: {_or: [
+                        {_not: {_companyID: {_eq: null}}},
+                        {name: {_eq: "Bob"}}
+                    ]}) { name }
+                } }"#,
+            ),
+            expected_data: json!({"Edition": [
+                {"title": "First", "publisher": {"name": "Alice"}},
+                {"title": "Second", "publisher": {"name": "Bob"}},
+                {"title": "Third", "publisher": null},
+            ]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::from(
+                r#"query { Edition(order: {title: ASC}) {
+                    title publisher(filter: {_or: [
+                        {_not: {_companyID: {_eq: null}}},
+                        {name: {_eq: "Bob"}}
+                    ]}) { name _companyID company { name } }
+                } }"#,
+            ),
+            expected_data: json!({"Edition": [
+                {"title": "First", "publisher": {"name": "Alice", "_companyID": m::r("company"),
+                    "company": {"name": "Acme"}}},
+                {"title": "Second", "publisher": {"name": "Bob", "_companyID": null,
+                    "company": null}},
+                {"title": "Third", "publisher": null},
+            ]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::from(
+                r#"query { Edition(order: {title: ASC}) {
+                    title publisher(filter: {company: {name: {_eq: "Acme"}}}) {
+                        name _companyID
+                    }
+                } }"#,
+            ),
+            expected_data: json!({"Edition": [
+                {"title": "First", "publisher": {
+                    "name": "Alice", "_companyID": m::r("company")
+                }},
+                {"title": "Second", "publisher": null},
+                {"title": "Third", "publisher": null},
+            ]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: Text::from(
+                r#"query { Edition(order: {title: ASC}) {
+                    title publisher(filter: {_and: [
+                        {_not: {_companyID: {_eq: null}}},
+                        {company: {name: {_eq: "Acme"}}}
+                    ]}) { name }
+                } }"#,
+            ),
+            expected_data: json!({"Edition": [
+                {"title": "First", "publisher": {"name": "Alice"}},
+                {"title": "Second", "publisher": null},
+                {"title": "Third", "publisher": null},
+            ]}),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    actions.extend(requests);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_one.nested_relation_id")]
+fn inaccessible_secondary_relation_id_is_hidden() {
+    let policy = r#"
+description: a policy for private publishers
+name: private_publishers
+resources:
+- name: publisher
+  permissions:
+  - expr: reader
+    name: read
+  - expr: admin
+    name: update
+  - expr: admin
+    name: delete
+  relations:
+  - manages:
+    - reader
+    name: admin
+    types:
+    - actor
+  - name: reader
+    types:
+    - actor
+"#;
+    TestCase::from_actions(vec![
+        AddDACPolicy {
+            policy: policy.into(),
+            expected_data: json!({"policyID": m::nonempty_string()}),
+            common: Common {
+                identity_seed: Some(1),
+                capture: captures([("policy", "/policyID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: Text::concat([
+                Text::from("type Book { title: String publisher: Publisher } "),
+                Text::from(r#"type Publisher @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "publisher") { name: String book: Book @primary }"#),
+            ]),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({"title": "public"})),
+            common: Common {
+                capture: captures([("book", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Publisher".into(),
+            doc_map: Some(json!({"name": "private", "_bookID": m::r("book")})),
+            common: Common {
+                identity_seed: Some(1),
+                capture: captures([("publisher", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Book { title _publisherID } }".into(),
+            expected_data: json!({"Book": [{"title": "public", "_publisherID": null}]}),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Book { title _publisherID } }".into(),
+            expected_data: json!({"Book": [{
+                "title": "public", "_publisherID": m::r("publisher")
+            }]}),
+            common: Common {
+                identity_seed: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+    ])
+    .execute();
 }

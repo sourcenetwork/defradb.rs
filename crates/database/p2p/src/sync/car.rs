@@ -65,12 +65,15 @@ impl CarCollectOutcome {
         self.truncated_by_blocks || self.truncated_by_bytes
     }
 
-    async fn read_block<B: Blockstore>(
+    async fn read_block<B>(
         &mut self,
         blockstore: &B,
         cid: &Cid,
         remaining: usize,
-    ) -> Result<Option<Bytes>> {
+    ) -> Result<Option<Bytes>>
+    where
+        B: Blockstore,
+    {
         let size = blockstore.get_size(cid).await.map_err(|e| {
             Error::BlockstoreError(format!("failed to get block size {}: {}", cid, e))
         })?;
@@ -209,10 +212,13 @@ pub fn decode_car(data: &[u8]) -> Result<CarContents> {
 }
 
 #[cfg(test)]
-pub async fn collect_dag_blocks_from_roots<B: Blockstore>(
+pub async fn collect_dag_blocks_from_roots<B>(
     blockstore: &B,
     roots: &[Cid],
-) -> Result<CarCollectOutcome> {
+) -> Result<CarCollectOutcome>
+where
+    B: Blockstore,
+{
     collect_dag_blocks_within(blockstore, roots, None).await
 }
 
@@ -228,11 +234,14 @@ pub async fn collect_dag_blocks_from_roots<B: Blockstore>(
 ///
 /// `max_depth` cuts the walk that many links below the roots; breadth-first
 /// order means a block is first reached at its shortest distance from a root.
-pub async fn collect_dag_blocks_within<B: Blockstore>(
+pub async fn collect_dag_blocks_within<B>(
     blockstore: &B,
     roots: &[Cid],
     max_depth: Option<u32>,
-) -> Result<CarCollectOutcome> {
+) -> Result<CarCollectOutcome>
+where
+    B: Blockstore,
+{
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;
@@ -275,10 +284,10 @@ pub async fn collect_dag_blocks_within<B: Blockstore>(
 
 /// Collect exact requested blocks under the same limits as the recursive walk,
 /// without walking descendant links.
-pub async fn collect_exact_blocks<B: Blockstore>(
-    blockstore: &B,
-    cids: &[Cid],
-) -> Result<CarCollectOutcome> {
+pub async fn collect_exact_blocks<B>(blockstore: &B, cids: &[Cid]) -> Result<CarCollectOutcome>
+where
+    B: Blockstore,
+{
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;

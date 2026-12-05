@@ -9,6 +9,7 @@
 
 mod added;
 mod in_place;
+mod outcome;
 mod patch_slop;
 mod store;
 mod substitute_slop;
@@ -19,19 +20,18 @@ mod version;
 #[path = "../../../tests/definition/patch_publication.rs"]
 mod patch_publication;
 
-pub(crate) use self::store::StoredVersion;
 use self::store::VersionWriteOptions;
-use crate::collection::ops::DeletedVersion;
-
 use crate::collection::Collection;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
+pub(crate) use outcome::{forget_cached_collections, Patched};
 use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CollectionSource, CollectionVersion};
 use serde_json::Value;
 use storage::corekv::{Key, OnCommit, Store};
 use storage::keys::systemstore::{CollectionKey, CollectionNameKey, CollectionVersionKey};
 use tracing::instrument;
+pub(crate) use validate::operations as validate_operations;
 
 /// A collection version the patch changes.
 pub(crate) struct PendingPatch {
@@ -63,7 +63,7 @@ where
     ///
     /// # Errors
     ///
-    /// - `InvalidPatch` if the patch is invalid or cannot be applied, and no
+    /// - `InvalidPatch` or `InvalidSchemaPatch` if the patch is invalid, and no
     ///   collection is changed
     /// - `Schema` if a resulting schema is invalid
     #[instrument(skip(self, context, patch, migration), name = "db.patch_collection", fields(collection = tracing::field::Empty))]
@@ -74,21 +74,6 @@ where
         migration: Option<lens::LensConfig>,
     ) -> Result<()> {
         let mut txn = self.new_txn(false).await?;
-        let (deleted, stored) = self
-            .stage_collection_patch(&mut txn, context, patch, migration)
-            .await?;
-        txn.commit().await?;
-        self.finish_collection_patch(&deleted, stored).await;
-        Ok(())
-    }
-
-    pub(crate) async fn stage_collection_patch(
-        &self,
-        txn: &mut DbTxn<S>,
-        context: &defra_core::RequestContext,
-        patch: &str,
-        migration: Option<lens::LensConfig>,
-    ) -> Result<(Vec<DeletedVersion>, Vec<StoredVersion>)> {
         self.check_node_access_in_txn(
             context,
             txn.acpstore()?,
@@ -96,6 +81,30 @@ where
         )
         .await?;
         let raw = validate::operations(patch)?;
+        let lens_store = std::sync::Arc::new(crate::txn::lenses::TxnLensStore::new(
+            self.lens_store().clone(),
+        ));
+        let patched = self
+            .patch_collection_with_txn(&mut txn, context, &raw, migration, lens_store)
+            .await?;
+        txn.commit().await?;
+        self.after_patch(patched, None).await;
+        Ok(())
+    }
+
+    /// [`Self::patch_collection`]'s reads and writes, in `txn`, for the
+    /// already validated operations `raw`, made as `context`. The caller has
+    /// checked node access, commits `txn`, and then passes the result to
+    /// [`Self::after_patch`]. A migration's lens is registered in
+    /// `lens_store`, so `txn` sees it.
+    pub(crate) async fn patch_collection_with_txn(
+        &self,
+        txn: &mut DbTxn<S>,
+        context: &defra_core::RequestContext,
+        raw: &[Value],
+        migration: Option<lens::LensConfig>,
+        lens_store: std::sync::Arc<dyn lens::TransformStore>,
+    ) -> Result<Patched> {
         let old_versions = self.get_all_collection_versions_with_txn(txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
             .iter()
@@ -106,7 +115,7 @@ where
         // collection an earlier operation added.
         let mut patched = versions.clone();
         let mut ops = Vec::with_capacity(raw.len());
-        for raw_op in &raw {
+        for raw_op in raw {
             // Collections resolve by their stored names, which an earlier
             // operation may have moved away; fields by the current state.
             let op =
@@ -175,7 +184,7 @@ where
             ));
         }
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
-            .map_err(Error::InvalidPatch)?;
+            .map_err(Error::InvalidSchemaPatch)?;
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;
@@ -225,6 +234,7 @@ where
                     VersionWriteOptions {
                         is_active_explicitly_set: patched.is_active_explicitly_set,
                         policy_bound: patched.policy_bound,
+                        lens_store: lens_store.clone(),
                     },
                     migration.take(),
                 )
@@ -236,27 +246,7 @@ where
         for version in &added {
             self.store_added_version(txn, version).await?;
         }
-        Ok((deleted, stored))
-    }
-
-    pub(crate) async fn finish_collection_patch(
-        &self,
-        deleted: &[DeletedVersion],
-        stored: Vec<StoredVersion>,
-    ) {
-        let had_stored = !stored.is_empty();
-        if !had_stored {
-            self.settle_owed_reindexes_after_commit().await;
-        }
-        for deleted in deleted {
-            self.after_version_deleted(deleted);
-        }
-        for stored in stored {
-            self.after_version_stored(stored).await;
-        }
-        if had_stored {
-            self.settle_owed_reindexes_after_commit().await;
-        }
+        Ok(Patched { deleted, stored })
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
@@ -307,35 +297,14 @@ where
 }
 
 /// Reject indexes that name fields absent from their own collection version.
-/// A vector embedding's fields are checked by `validate_collection_changes`.
+/// A rename carries its indexes to the new name (`prepare_changed`), so only an
+/// index over a dropped field still names a missing one. A vector embedding's
+/// fields are checked by `validate_collection_changes`.
 fn validate_index_fields(version: &CollectionVersion) -> Result<()> {
-    for index in &version.indexes {
-        for field in &index.fields {
-            if !version
-                .fields
-                .iter()
-                .any(|schema_field| schema_field.name == field.name)
-            {
-                return Err(Error::InvalidPatch(format!(
-                    "index '{}' references field '{}' which does not exist in schema",
-                    index.name, field.name
-                )));
-            }
-        }
+    match version.missing_index_fields().into_iter().next() {
+        Some(missing) => Err(Error::InvalidPatch(missing)),
+        None => Ok(()),
     }
-    for index in &version.fulltext_indexes {
-        if !version
-            .fields
-            .iter()
-            .any(|schema_field| schema_field.name == index.field_name)
-        {
-            return Err(Error::InvalidPatch(format!(
-                "full-text index on field '{}' references a field which does not exist in schema",
-                index.field_name
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Complete a changed version the way Go does before validating it: keep its
@@ -349,11 +318,15 @@ fn prepare_changed(
     new_schema.root_id = old_schema.root_id;
     clear_copied_field_ids(new_schema, old_schema);
     assign_field_ids(new_schema);
+    // An index names its fields by name, so one over a renamed field follows
+    // the field ID to the new name. An index over a dropped field names a name
+    // no field carries and is left as it is, to be refused below.
+    schema::carry_field_renames(new_schema, &schema::field_renames(old_schema, new_schema));
 
-    let old_names: RapidHashSet<&str> = old_schema.fields.iter().map(|f| f.name.as_str()).collect();
+    let old_ids: RapidHashSet<&str> = old_schema.fields.iter().map(|f| f.id.as_str()).collect();
     let host = new_schema.name.clone();
     for field in &mut new_schema.fields {
-        if old_names.contains(field.name.as_str()) {
+        if old_ids.contains(field.id.as_str()) {
             continue;
         }
         if !field.kind.is_relation() && field.crdt_type == schema::CType::None {

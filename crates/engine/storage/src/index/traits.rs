@@ -20,39 +20,37 @@ pub trait CollectionIndex: MaybeSendSync {
     ///
     /// Called when a new document is created in the collection.
     /// The values slice contains the field values in index field order.
-    async fn save<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        values: &[NormalValue],
-    ) -> Result<()>;
+    async fn save<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend;
 
     /// Update modifies an existing document's index entry.
     ///
     /// Called when a document is updated. Removes the old entry
     /// and adds a new one with the updated values.
-    async fn update<T: Reader + Writer + MaybeSend>(
+    async fn update<T>(
         &self,
         txn: &mut T,
         doc_short_id: u64,
         old_values: &[NormalValue],
         new_values: &[NormalValue],
-    ) -> Result<()>;
+    ) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend;
 
     /// Delete removes a document from the index.
     ///
     /// Called when a document is deleted from the collection.
-    async fn delete<T: Reader + Writer + MaybeSend>(
-        &self,
-        txn: &mut T,
-        doc_short_id: u64,
-        values: &[NormalValue],
-    ) -> Result<()>;
+    async fn delete<T>(&self, txn: &mut T, doc_short_id: u64, values: &[NormalValue]) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend;
 
     /// RemoveAll removes all entries for this index.
     ///
     /// Called when the index is dropped from the collection.
-    async fn remove_all<T: Reader + Writer + MaybeSend>(&self, txn: &mut T) -> Result<()>;
+    async fn remove_all<T>(&self, txn: &mut T) -> Result<()>
+    where
+        T: Reader + Writer + MaybeSend;
 
     /// The prefix every key this index stores starts with.
     fn key_prefix(&self) -> Vec<u8>;

@@ -111,7 +111,7 @@ impl Catalog {
         })
     }
 
-    fn update(&self, mut change: impl FnMut(&mut Collections)) {
+    fn update(&self, mut change: impl UpdateCallback) {
         self.collections.rcu(|current| {
             let mut next = current.clone();
             change(&mut next);
@@ -208,10 +208,19 @@ impl Catalog {
     }
 }
 
+trait UpdateCallback: FnMut(&mut Collections) {}
+
+impl<CallbackImplementation> UpdateCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&mut Collections) + ?Sized
+{
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use schema::CollectionVersion;
+
+    type CatalogChange = fn(&Catalog);
 
     fn collection(name: &str) -> Collection {
         Collection::new(
@@ -227,14 +236,14 @@ mod tests {
         let catalog = Catalog::new();
         assert_ne!(catalog.stamp().0, Catalog::new().stamp().0);
         let snapshot = catalog.snapshot();
-        let changes: [&dyn Fn(&Catalog); 7] = [
-            &|catalog| catalog.add(collection("users")),
-            &|catalog| catalog.remove("users"),
-            &|catalog| catalog.populate(vec![collection("books")]),
-            &|catalog| catalog.mark_created("books".into()),
-            &|catalog| catalog.pin(collection("books")),
-            &|catalog| catalog.unpin(),
-            &|catalog| catalog.restore(catalog.snapshot()),
+        let changes: [CatalogChange; 7] = [
+            |catalog| catalog.add(collection("users")),
+            |catalog| catalog.remove("users"),
+            |catalog| catalog.populate(vec![collection("books")]),
+            |catalog| catalog.mark_created("books".into()),
+            |catalog| catalog.pin(collection("books")),
+            |catalog| catalog.unpin(),
+            |catalog| catalog.restore(catalog.snapshot()),
         ];
         for change in changes {
             let before = catalog.stamp();

@@ -2510,10 +2510,7 @@ async fn wait_for_projector_peer(node: &Node, context: &defra_core::RequestConte
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
-    async fn reconcile(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -2522,7 +2519,7 @@ impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
         context: &db::DocumentMutationContext<'_>,
         collection: &str,
         doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         if collection == "ProjectedPeerDoc" && !doc_id.is_empty() {
             let system = context
                 .view
@@ -2552,9 +2549,9 @@ impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
                     storage::corekv::Error::Other("verified creator not registered".into())
                 })?;
             if &owner == context.node_did {
-                return Err(storage::corekv::Error::Other(
-                    "expected foreign creator".into(),
-                ));
+                return Err(
+                    storage::corekv::Error::Other("expected foreign creator".into()).into(),
+                );
             }
             context
                 .document_acp

@@ -123,19 +123,9 @@ impl VerifiedClientMutation {
         input: &serde_json::Value,
         snapshot: &ClientUpdateSnapshot,
         evidence: ClientMutationEvidence,
-    ) -> Result<Self, VerifiedMutationError> {
-        let (signer_did, signing_config, exact_signatures) = evidence.signing_config()?;
-        let graph =
-            ClientUpdateSignatures::build(crdts, schema, doc_id, input, snapshot, &signing_config)?;
-        if graph.evidence() != evidence {
-            return Err(VerifiedMutationError::InvalidEvidence);
-        }
-        Ok(Self {
-            graph: Graph::Update(graph),
-            signer_did,
-            signing_config,
-            exact_signatures,
-        })
+    ) -> crate::Result<Self> {
+        Self::verify_update_checked(crdts, schema, doc_id, input, snapshot, evidence)
+            .map_err(crate::Error::from)
     }
 
     pub fn verify_delete(
@@ -143,18 +133,8 @@ impl VerifiedClientMutation {
         doc_id: &str,
         snapshot: &ClientUpdateSnapshot,
         evidence: ClientMutationEvidence,
-    ) -> Result<Self, VerifiedMutationError> {
-        let (signer_did, signing_config, exact_signatures) = evidence.signing_config()?;
-        let graph = ClientDeleteSignatures::build(schema, doc_id, snapshot, &signing_config)?;
-        if graph.evidence() != evidence {
-            return Err(VerifiedMutationError::InvalidEvidence);
-        }
-        Ok(Self {
-            graph: Graph::Delete(graph),
-            signer_did,
-            signing_config,
-            exact_signatures,
-        })
+    ) -> crate::Result<Self> {
+        Self::verify_delete_checked(schema, doc_id, snapshot, evidence).map_err(crate::Error::from)
     }
 
     pub fn signer_did(&self) -> &str {
@@ -198,5 +178,47 @@ impl VerifiedClientMutation {
         let mut config = self.signing_config.clone();
         config.remote_signer = Some(signer.clone());
         (config, VerifiedSignatureReceipt(signer))
+    }
+}
+impl VerifiedClientMutation {
+    pub(crate) fn verify_update_checked(
+        crdts: &crdt::Crdts,
+        schema: &CollectionVersion,
+        doc_id: &str,
+        input: &serde_json::Value,
+        snapshot: &ClientUpdateSnapshot,
+        evidence: ClientMutationEvidence,
+    ) -> Result<Self, VerifiedMutationError> {
+        let (signer_did, signing_config, exact_signatures) = evidence.signing_config()?;
+        let graph =
+            ClientUpdateSignatures::build(crdts, schema, doc_id, input, snapshot, &signing_config)?;
+        if graph.evidence() != evidence {
+            return Err(VerifiedMutationError::InvalidEvidence);
+        }
+        Ok(Self {
+            graph: Graph::Update(graph),
+            signer_did,
+            signing_config,
+            exact_signatures,
+        })
+    }
+
+    pub(crate) fn verify_delete_checked(
+        schema: &CollectionVersion,
+        doc_id: &str,
+        snapshot: &ClientUpdateSnapshot,
+        evidence: ClientMutationEvidence,
+    ) -> Result<Self, VerifiedMutationError> {
+        let (signer_did, signing_config, exact_signatures) = evidence.signing_config()?;
+        let graph = ClientDeleteSignatures::build(schema, doc_id, snapshot, &signing_config)?;
+        if graph.evidence() != evidence {
+            return Err(VerifiedMutationError::InvalidEvidence);
+        }
+        Ok(Self {
+            graph: Graph::Delete(graph),
+            signer_did,
+            signing_config,
+            exact_signatures,
+        })
     }
 }

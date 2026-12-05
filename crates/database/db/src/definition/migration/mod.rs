@@ -29,7 +29,10 @@ pub(crate) use reindex::{
     owe_reindex, owed_failure, owed_status, reindex_owed, ReindexBackoff, Settlements,
 };
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Run the ordered database-open migration pipeline.
     ///
     /// Physical migrations must precede migrations that read current-format

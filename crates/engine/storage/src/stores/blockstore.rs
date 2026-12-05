@@ -14,13 +14,19 @@ use cid::Cid;
 use std::sync::Arc;
 
 /// Blockstore provides storage for IPLD blocks with merge tracking
-pub struct Blockstore<S: Store> {
+pub struct Blockstore<S>
+where
+    S: Store,
+{
     store: NamespacedStore<S>,
     /// Whether this is a P2P blockstore (affects merge tracking behavior)
     is_p2p: bool,
 }
 
-impl<S: Store> Clone for Blockstore<S> {
+impl<S> Clone for Blockstore<S>
+where
+    S: Store,
+{
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
@@ -29,7 +35,10 @@ impl<S: Store> Clone for Blockstore<S> {
     }
 }
 
-impl<S: Store> Blockstore<S> {
+impl<S> Blockstore<S>
+where
+    S: Store,
+{
     /// Create a new Blockstore with specified namespace
     pub fn new_with_namespace(store: Arc<S>, is_p2p: bool, namespace: Namespace) -> Self {
         Self {
@@ -147,11 +156,14 @@ impl RetryAttemptFn for BlockWritesAttempt {
     }
 }
 
-impl<S: Store> crate::corekv::private::Sealed for Blockstore<S> {}
+impl<S> crate::corekv::private::Sealed for Blockstore<S> where S: Store {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store> Store for Blockstore<S> {
+impl<S> Store for Blockstore<S>
+where
+    S: Store,
+{
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }

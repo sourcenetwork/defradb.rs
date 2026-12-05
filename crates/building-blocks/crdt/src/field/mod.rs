@@ -42,44 +42,7 @@ pub use registry::{CrdtRef, Crdts, PartCrdts, Registration, RegistryError};
 pub use tagged::{InPast, Tag, TaggedBlock, TaggedCrdt};
 pub use text::TextField;
 
-#[derive(Debug, thiserror::Error)]
-pub enum FieldCrdtError {
-    #[error("value cannot be negative")]
-    NegativeIncrement,
-    #[error("Counter fields only support numeric increments, got: {0}")]
-    NonNumericIncrement(String),
-    #[error("{crdt} fields do not support {op}")]
-    UnsupportedOp { crdt: CType, op: &'static str },
-    #[error("{crdt} fields merge increments and cannot be set; use `increment`")]
-    SetOnCounter { crdt: CType },
-    #[error("{crdt} fields cannot hold {message}")]
-    InvalidInput { crdt: CType, message: String },
-    #[error("unsupported counter field {0}")]
-    UnsupportedKind(String),
-    #[error("cannot decode the data of field {field}: {message}")]
-    Decode { field: String, message: String },
-    #[error("cannot encode block data: {0}")]
-    Encode(String),
-    #[error("a block of field {field} contradicts its own version: {message}")]
-    Version { field: String, message: String },
-    #[error("the history of field {field} cannot be replayed: {message}")]
-    History { field: String, message: String },
-    #[error(transparent)]
-    Stored(#[from] document::Error),
-    #[error("field '{field}' is declared {declared}, but its block is of type {block}")]
-    MismatchedBlock {
-        field: String,
-        declared: CType,
-        block: &'static str,
-    },
-    #[error("not a field block")]
-    NotAFieldBlock,
-    #[error(
-        "'{crdt}' is a custom CRDT type this node does not have; register it with \
-         NodeBuilder::with_crdt to write or merge its fields"
-    )]
-    Unregistered { crdt: CrdtName },
-}
+pub use crate::Error as FieldCrdtError;
 
 /// What a field block carries besides the data.
 pub struct DeltaParts<'name> {
@@ -142,11 +105,11 @@ pub trait FieldCrdt: Send + Sync {
     /// it. `creating` is true when the operation is the field's first write.
     /// Law: an operation this accepts as a first write applies to every value
     /// the type stores.
-    fn op(&self, input: NormalValue, creating: bool) -> Result<FieldOp, FieldCrdtError>;
+    fn op(&self, input: NormalValue, creating: bool) -> crate::Result<FieldOp>;
 
     /// The operation a client names, refused when the type cannot take it.
     /// A named set restates the value; by default it is the only one taken.
-    fn named_op(&self, op: FieldOp) -> Result<FieldOp, FieldCrdtError> {
+    fn named_op(&self, op: FieldOp) -> crate::Result<FieldOp> {
         match op {
             FieldOp::Set(value) => Ok(FieldOp::Set(value)),
             op => Err(FieldCrdtError::UnsupportedOp {
@@ -164,7 +127,7 @@ pub trait FieldCrdt: Send + Sync {
         field: &FieldDescription,
         current: Option<&NormalValue>,
         op: &FieldOp,
-    ) -> Result<NormalValue, FieldCrdtError>;
+    ) -> crate::Result<NormalValue>;
 
     /// What a local write of `value`, by `op` when it has one, puts in its
     /// block and merges into the document value. `value` is the field's value
@@ -181,7 +144,7 @@ pub trait FieldCrdt: Send + Sync {
         &self,
         value: &NormalValue,
         op: Option<&FieldOp>,
-    ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
+    ) -> crate::Result<Option<Vec<u8>>> {
         self.encode(self.write(value, op).data).map(Some)
     }
 
@@ -189,7 +152,7 @@ pub trait FieldCrdt: Send + Sync {
     /// Law: [`decode`](Self::decode) reads it back as `data`. Block data is
     /// content-addressed and replicated, so the encoding never changes once
     /// a block of the type exists.
-    fn encode(&self, data: &NormalValue) -> Result<Vec<u8>, FieldCrdtError> {
+    fn encode(&self, data: &NormalValue) -> crate::Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(data.cbor_size_hint());
         ciborium::into_writer(data, &mut bytes)
             .map_err(|error| FieldCrdtError::Encode(error.to_string()))?;
@@ -199,7 +162,7 @@ pub trait FieldCrdt: Send + Sync {
     /// The value or operation a block's data carries, read as `field` declares.
     /// Refuses bytes that are not the type's data, never panics on them: they
     /// come from peers.
-    fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError>;
+    fn decode(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<NormalValue>;
 
     /// The block delta in the Go-readable wire shape. Law: it carries the
     /// field name, priority, version ID and data it is given, and a blind
@@ -217,7 +180,7 @@ pub trait FieldCrdt: Send + Sync {
         field: &FieldDescription,
         priority: u64,
         value: &NormalValue,
-    ) -> Result<StoredField, FieldCrdtError>;
+    ) -> crate::Result<StoredField>;
 
     /// The state a block at `priority` carrying `data` merges in. Law: it
     /// reads as the state of the value `data` decodes to.
@@ -226,7 +189,7 @@ pub trait FieldCrdt: Send + Sync {
         field: &FieldDescription,
         priority: u64,
         data: &[u8],
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         self.state(field, priority, &self.decode(field, data)?)
     }
 
@@ -308,7 +271,7 @@ pub(crate) fn native_part(kind: ValueKind) -> Option<&'static dyn FieldCrdt> {
 pub(crate) fn native_delta(
     delta: &CrdtDelta,
     declared: CType,
-) -> Result<Result<&'static dyn FieldCrdt, CrdtName>, FieldCrdtError> {
+) -> crate::Result<Result<&'static dyn FieldCrdt, CrdtName>> {
     let mismatched = |block: &'static str| FieldCrdtError::MismatchedBlock {
         field: delta
             .field()

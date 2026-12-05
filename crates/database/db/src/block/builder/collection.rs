@@ -15,8 +15,8 @@ pub async fn write_collection_block(
     collection_version_id: &str,
     doc_composite_cid: Cid,
     signing_config: Option<&SigningConfig>,
-) -> Result<(Cid, Bytes), String> {
-    write_collection_block_with_inputs(
+) -> crate::Result<(Cid, Bytes)> {
+    Ok(write_collection_block_with_inputs(
         blockstore,
         headstore,
         collection_short_id,
@@ -27,7 +27,7 @@ pub async fn write_collection_block(
         None,
     )
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -43,7 +43,10 @@ pub(crate) async fn write_collection_block_with_inputs(
 ) -> Result<(Cid, Bytes), BuildError> {
     let set = crate::block::heads::collection_set(headstore, collection_short_id)
         .await
-        .map_err(|e| format!("Failed to read collection heads: {}", e))?;
+        .map_err(|e| {
+            let e = crate::error::storage_detail(&e);
+            format!("Failed to read collection heads: {}", e)
+        })?;
     // Live names ascend by CID text, as Go's Block.New() sorts the heads.
     let found = crate::block::heads::CollectionHeads::of(&set);
     let priority: u64 = found.max_priority + 1;
@@ -96,7 +99,10 @@ pub(crate) async fn write_collection_block_with_inputs(
         collection_block.heads.as_deref().unwrap_or_default(),
     )
     .await
-    .map_err(|e| format!("Failed to write collection head: {}", e))?;
+    .map_err(|e| {
+        let e = crate::error::storage_detail(&e);
+        format!("Failed to write collection head: {}", e)
+    })?;
 
     tracing::debug!(
         collection_id = collection_short_id,

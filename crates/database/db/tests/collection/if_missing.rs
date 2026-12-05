@@ -1,10 +1,9 @@
 //! `DB::add_collection_with` and `IfExists::KeepSame`: what counts as the same
 //! definition.
 
-use db::AddCollectionError as Error;
 use std::sync::Arc;
 
-use db::{DbTransactionRegistry, DB};
+use db::{AddCollectionError, DbTransactionRegistry, DB};
 use defra_core::RequestContext;
 use query::txn::TransactionRegistry;
 use schema::IfExists;
@@ -23,7 +22,7 @@ async fn added_twice(
     db: &Arc<DB<RegolithStore>>,
     first: &str,
     again: &str,
-) -> Result<(Vec<String>, Vec<String>), Error> {
+) -> db::Result<(Vec<String>, Vec<String>)> {
     let ctx = RequestContext::default();
     let ids = |versions: Vec<schema::CollectionVersion>| {
         versions
@@ -102,7 +101,10 @@ fn a_different_definition_fails_and_changes_nothing() {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(err, Error::DefinitionDiffers(_)),
+                matches!(
+                    err,
+                    db::Error::AddCollection(AddCollectionError::DefinitionDiffers(_))
+                ),
                 "{again}: {err:?}"
             );
             assert!(

@@ -55,7 +55,11 @@ impl ActorKey {
 }
 
 /// The key `signer`'s DID names, of the type its algorithm signs with.
-pub fn actor_key(signer: &dyn DelegationSigner) -> Result<ActorKey, SignerError> {
+pub fn actor_key(signer: &dyn DelegationSigner) -> crate::Result<ActorKey> {
+    Ok(parse_actor_key(signer)?)
+}
+
+pub(crate) fn parse_actor_key(signer: &dyn DelegationSigner) -> Result<ActorKey, SignerError> {
     let unusable = |reason: String| SignerError::Did {
         did: signer.did().to_owned(),
         algorithm: signer.algorithm(),

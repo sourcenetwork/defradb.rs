@@ -48,7 +48,7 @@ impl PooledPendingStore {
     /// Runs `call` on `inner` on the least-loaded worker.
     async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: FnOnce(Arc<dyn PendingDagStorage>) -> Fut + Send + 'static,
+        F: OnPoolCallback<T, Fut> + Send + 'static,
         Fut: Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -220,4 +220,21 @@ mod tests {
         );
         pool.shutdown_blocking().unwrap();
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn PendingDagStorage>) -> Fut
+where
+    Fut: Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+{
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
+where
+    Fut: Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce(Arc<dyn PendingDagStorage>) -> Fut + ?Sized,
+{
 }

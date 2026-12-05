@@ -116,9 +116,16 @@ async fn assert_built(db: &DB<RegolithStore>, name: &str) {
     );
 }
 
+trait IndexSteps<Fut>: FnOnce(Arc<DB<RegolithStore>>) -> Fut + Send + 'static {}
+
+impl<Callback, Fut> IndexSteps<Fut> for Callback where
+    Callback: FnOnce(Arc<DB<RegolithStore>>) -> Fut + Send + 'static
+{
+}
+
 fn run<F, Fut>(steps: F)
 where
-    F: FnOnce(Arc<DB<RegolithStore>>) -> Fut + Send + 'static,
+    F: IndexSteps<Fut>,
     Fut: std::future::Future<Output = ()> + 'static,
 {
     struct StopOnDrop(Arc<AtomicBool>);
@@ -156,7 +163,7 @@ where
 #[test]
 #[mantra_macros::req_test("defra.index.ddl_under_writes")]
 fn an_index_recreated_while_updates_run_is_built() {
-    run(|db| async move {
+    run(|db: Arc<DB<RegolithStore>>| async move {
         for field in ["n", "g", "n"] {
             db.drop_index("U", "by_n").await.unwrap();
             let (fields, kind) = on(field);
@@ -171,7 +178,7 @@ fn an_index_recreated_while_updates_run_is_built() {
 #[test]
 #[mantra_macros::req_test("defra.index.ddl_under_writes")]
 fn a_second_index_created_while_updates_run_is_built() {
-    run(|db| async move {
+    run(|db: Arc<DB<RegolithStore>>| async move {
         let (fields, kind) = on("g");
         db.create_index("U", Some("by_g"), fields, kind)
             .await

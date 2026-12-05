@@ -33,7 +33,7 @@ impl Op for DeleteWithFilter {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         state
             .block_on(
@@ -74,10 +74,7 @@ impl CliRun for DeleteWithFilter {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
-            let filter = action
-                .filter
-                .to_cli()
-                .map_err(|e| Failure::operation(e.to_string()))?;
+            let filter = action.filter.to_cli()?;
             let args = [
                 "document",
                 "--collection-name",
@@ -87,7 +84,7 @@ impl CliRun for DeleteWithFilter {
                 &filter,
             ];
             let printed = state
-                .defra_client_as(action.common.node(), None, identity, &args)
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map_err(Failure::operation)?;
             Ok(json!({ "count": printed["Count"], "docIDs": printed["DocIDs"] }))
         });

@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
-use defra_core::Result;
+use crate::Result;
 
 use crate::error::{crypto_error, signature_verification_failed};
 use crate::keys::{Key, PrivateKey, PublicKey};

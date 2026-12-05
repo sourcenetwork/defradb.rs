@@ -70,7 +70,10 @@ use crate::sync::pending_store::{PendingDagStorage, PersistedView};
 ///     }
 /// }
 /// ```
-pub struct SyncManager<B: Blockstore> {
+pub struct SyncManager<B>
+where
+    B: Blockstore,
+{
     /// Blockstore for storing/retrieving blocks
     pub(super) blockstore: Arc<B>,
 
@@ -160,7 +163,10 @@ pub(super) const PENDING_RESYNC_FORCED_TICK: usize = 10;
 /// retry state, rather than accepting and later dropping it.
 pub(super) const PERSISTED_PENDING_CAP_FACTOR: usize = 4;
 
-impl<B: Blockstore + 'static> SyncManager<B> {
+impl<B> SyncManager<B>
+where
+    B: Blockstore + 'static,
+{
     /// True when the head is its scope's current pending or durable head, or
     /// links it as a parent: registering it retires that head and so takes
     /// no new slot.

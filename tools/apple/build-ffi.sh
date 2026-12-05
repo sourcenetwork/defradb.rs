@@ -38,7 +38,7 @@ require_tool xcrun
 require_sdk iphoneos
 require_sdk iphonesimulator
 
-rm -rf "$OUT_DIR/include" "$OUT_DIR/lib" "$OUT_DIR/xcframework" "$SWIFT_PACKAGE_DIR"
+rm -rf -- "${OUT_DIR:?}/include" "${OUT_DIR:?}/lib" "${OUT_DIR:?}/xcframework" "${SWIFT_PACKAGE_DIR:?}"
 mkdir -p "$OUT_DIR/include" "$OUT_DIR/lib" "$OUT_DIR/xcframework" "$SWIFT_PACKAGE_DIR"
 
 feature_args=()

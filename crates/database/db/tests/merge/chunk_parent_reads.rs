@@ -23,7 +23,7 @@ impl ReadValidator for RefuseArticles {
         collection.name == "Article"
     }
 
-    async fn may_read(&self, _request: &ReadRequest<'_>) -> Result<bool, String> {
+    async fn may_read(&self, _request: &ReadRequest<'_>) -> query::Result<bool> {
         Ok(false)
     }
 }

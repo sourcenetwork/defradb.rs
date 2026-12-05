@@ -12,6 +12,10 @@ use super::{DocFetcher, QueryRunner};
 use crate::error::QueryError;
 use crate::txn::TransactionRegistry;
 
+pub(super) trait AccessFailureFallback: FnOnce(QueryError) -> QueryError {}
+
+impl<F> AccessFailureFallback for F where F: FnOnce(QueryError) -> QueryError {}
+
 impl<F, R> QueryRunner<F, R>
 where
     F: DocFetcher + 'static,
@@ -25,7 +29,7 @@ where
     pub(super) fn access_check_failure(
         &self,
         error: QueryError,
-        otherwise: impl FnOnce(QueryError) -> QueryError,
+        otherwise: impl AccessFailureFallback,
     ) -> QueryError {
         match error {
             error @ (QueryError::NeedsInput(_) | QueryError::AccessCheckUnavailable { .. }) => {

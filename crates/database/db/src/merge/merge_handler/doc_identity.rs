@@ -2,7 +2,11 @@ use rapidhash::{HashSetExt, RapidHashSet};
 
 use super::*;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Resolve the owning DocID of a composite block.
     ///
     /// Mirrors Go's `resolveCompositeBlockDocRef`: prefer the recorded
@@ -14,8 +18,19 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         cid: &Cid,
         block: &Block,
         depth: usize,
+    ) -> crate::Result<String> {
+        self.resolve_composite_doc_id_merge(cid, block, depth)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn resolve_composite_doc_id_merge(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        depth: usize,
     ) -> std::result::Result<String, MergeError> {
-        self.ensure_merge_depth(cid, depth)?;
+        self.ensure_merge_depth_merge(cid, depth)?;
 
         // Avoid opening a read transaction for freshly created documents.
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
@@ -39,7 +54,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         block: &Block,
         depth: usize,
     ) -> std::result::Result<String, MergeError> {
-        self.ensure_merge_depth(cid, depth)?;
+        self.ensure_merge_depth_merge(cid, depth)?;
 
         // A genesis composite (no heads) seeds its own DocID from its CID, so
         // the ownership index could only ever hold that same derived value.
@@ -102,11 +117,11 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             }
             let (node_cid, node_block, depth) = match frame {
                 IdentityFrame::Loaded(node_cid, node_block, depth) => {
-                    self.ensure_merge_depth(&node_cid, depth)?;
+                    self.ensure_merge_depth_merge(&node_cid, depth)?;
                     (node_cid, *node_block, depth)
                 }
                 IdentityFrame::Pending(head_cid, depth) => {
-                    self.ensure_merge_depth(&head_cid, depth)?;
+                    self.ensure_merge_depth_merge(&head_cid, depth)?;
                     if !visited.insert(head_cid) {
                         continue;
                     }

@@ -195,10 +195,10 @@ impl defra_core::signing::RemoteSigner for LocalSecp256r1Signer {
         &self,
         data: &[u8],
         _authorization: Option<&defra_core::signing::SigningAuthorization>,
-    ) -> Result<Vec<u8>, String> {
-        self.private_key
-            .sign(data)
-            .map_err(|error| format!("remote sign failed: {}", error))
+    ) -> defra_core::Result<Vec<u8>> {
+        self.private_key.sign(data).map_err(|error| {
+            defra_core::Error::RemoteSigning(format!("remote sign failed: {}", error))
+        })
     }
 }
 
@@ -231,7 +231,9 @@ fn test_compute_signature_rejects_local_secp256r1_block_signing() {
     let err = compute_signature(&block, &signer)
         .expect_err("secp256r1 block signing must be rejected for Go parity");
     assert!(
-        err.contains("secp256r1") || err.contains("ES256") || err.contains("secp256k1"),
+        err.to_string().contains("secp256r1")
+            || err.to_string().contains("ES256")
+            || err.to_string().contains("secp256k1"),
         "unexpected error: {err}"
     );
 }
@@ -278,7 +280,9 @@ fn test_compute_signature_refuses_remote_secp256r1_without_the_gate() {
         let error = compute_signature(&block, &signer)
             .expect_err("a type Go cannot verify must be refused by default");
         assert!(
-            error.contains("DEFRA_ALLOW_NON_GO_VERIFIABLE_SIGNING"),
+            error
+                .to_string()
+                .contains("DEFRA_ALLOW_NON_GO_VERIFIABLE_SIGNING"),
             "the refusal must name the way to allow it: {error}"
         );
     })
@@ -352,14 +356,14 @@ impl defra_core::signing::RemoteSigner for CapturingRemoteSigner {
         &self,
         data: &[u8],
         authorization: Option<&defra_core::signing::SigningAuthorization>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> defra_core::Result<Vec<u8>> {
         match authorization {
             Some(authorization) => self.seen_authorization.store_some(authorization.clone()),
             None => self.seen_authorization.store_none(),
         }
-        self.private_key
-            .sign(data)
-            .map_err(|error| format!("remote sign failed: {}", error))
+        self.private_key.sign(data).map_err(|error| {
+            defra_core::Error::RemoteSigning(format!("remote sign failed: {}", error))
+        })
     }
 }
 

@@ -208,7 +208,7 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
 ) where
     E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
     Source: DispatchSource<E>,
-    Handler: Fn(E, DispatchAdmission) -> HandlerFuture
+    Handler: RunEventDispatcherCallback<E, HandlerFuture>
         + Clone
         + defra_core::thread_bounds::MaybeSend
         + 'static,
@@ -361,6 +361,23 @@ fn report_join_result(result: Result<(), EdgeError>) {
         }
         Err(error) => tracing::error!(%error, "transport request task failed"),
     }
+}
+
+pub(crate) trait RunEventDispatcherCallback<E, HandlerFuture>:
+    Fn(E, DispatchAdmission) -> HandlerFuture
+where
+    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
+    HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, E, HandlerFuture> RunEventDispatcherCallback<E, HandlerFuture>
+    for CallbackImplementation
+where
+    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
+    HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
+    CallbackImplementation: Fn(E, DispatchAdmission) -> HandlerFuture + ?Sized,
+{
 }
 
 #[cfg(test)]

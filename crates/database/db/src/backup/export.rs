@@ -14,7 +14,7 @@ pub async fn export_database<S>(
     runner: &Arc<dyn query::QueryExecutor>,
     collections: &[String],
     pretty: bool,
-) -> Result<String, BackupError>
+) -> crate::Result<String>
 where
     S: Store,
 {
@@ -43,7 +43,7 @@ pub async fn export_database_as<S>(
     runner: &Arc<dyn query::QueryExecutor>,
     collections: &[String],
     pretty: bool,
-) -> Result<String, BackupError>
+) -> crate::Result<String>
 where
     S: Store,
 {
@@ -52,7 +52,10 @@ where
         .await?;
     export(context, database, runner, collections, pretty)
         .await
-        .map_err(BackupError::Export)
+        .map_err(|error| match error {
+            crate::Error::Other(message) => BackupError::Export(message).into(),
+            error => error,
+        })
 }
 
 async fn export<S>(
@@ -61,7 +64,7 @@ async fn export<S>(
     runner: &Arc<dyn query::QueryExecutor>,
     collections: &[String],
     pretty: bool,
-) -> Result<String, String>
+) -> crate::Result<String>
 where
     S: Store,
 {
@@ -79,10 +82,10 @@ where
     } else {
         for name in collections {
             if !all_names.contains(name) {
-                return Err(format!(
+                return Err(crate::Error::Other(format!(
                     "failed to get collection: collection not found. Name: {}",
                     name
-                ));
+                )));
             }
         }
         collections.to_vec()
@@ -177,7 +180,11 @@ where
 
         if !response.errors.is_empty() {
             let errs: Vec<String> = response.errors.iter().map(|e| e.message.clone()).collect();
-            return Err(format!("query errors for '{}': {}", name, errs.join("; ")));
+            return Err(crate::Error::Other(format!(
+                "query errors for '{}': {}",
+                name,
+                errs.join("; ")
+            )));
         }
 
         let response_json = serde_json::to_value(&response.data)
@@ -279,10 +286,13 @@ where
 
 /// `names` with the chunk collection of every chunked field they hold, so a
 /// parent's export keeps its chunk vectors.
-fn with_chunk_collections<S: Store>(
+fn with_chunk_collections<S>(
     database: &Arc<DB<S>>,
     mut names: Vec<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, String>
+where
+    S: Store,
+{
     let mut chunk_collections = Vec::new();
     for name in &names {
         let Some(collection) = database

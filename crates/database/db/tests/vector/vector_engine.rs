@@ -65,7 +65,10 @@ impl<S> Counting<S> {
 }
 
 #[async_trait::async_trait]
-impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
+impl<S> VectorNodeStore for Counting<S>
+where
+    S: VectorNodeStore,
+{
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
         self.node_reads.fetch_add(1, Ordering::Relaxed);
         self.inner.get_node(id).await
@@ -85,7 +88,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
 
     async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
     where
-        F: FnMut(Node) -> Result<()> + MaybeSend,
+        F: db::index::vector::store::IterateNodesCallback + MaybeSend,
     {
         self.inner.iterate_nodes(visit).await
     }
@@ -104,7 +107,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
 
     async fn write_aux_from_nodes<F>(&mut self, kind: u8, encode: F) -> Result<u64>
     where
-        F: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> + MaybeSend,
+        F: db::index::vector::store::WriteAuxFromNodesCallback + MaybeSend,
     {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
@@ -127,7 +130,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
     }
     async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
     where
-        F: FnMut(u64, &[u8]) -> db::index::error::Result<std::ops::ControlFlow<()>> + Send,
+        F: db::index::vector::store::IteratePendingLogCallback + Send,
     {
         self.inner.iterate_pending_log(visit).await
     }
@@ -143,7 +146,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
     }
     async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<()> + MaybeSend,
+        F: db::index::vector::store::IterateAuxCallback + MaybeSend,
     {
         self.inner.iterate_aux(kind, key_prefix, visit).await
     }
@@ -323,11 +326,10 @@ fn recall_against_an_exact_scan_is_recorded() {
 #[test]
 fn every_exercised_kind_satisfies_the_engine_trait() {
     workers::block_on(async {
-        async fn exercise<E: VectorIndexEngine>(
-            engine: &mut E,
-            vectors: &[Vec<f32>],
-            kind: EngineKind,
-        ) {
+        async fn exercise<E>(engine: &mut E, vectors: &[Vec<f32>], kind: EngineKind)
+        where
+            E: VectorIndexEngine,
+        {
             assert_eq!(engine.kind(), kind);
             for (i, vector) in vectors.iter().enumerate() {
                 engine.insert(NodeId(i as u64), vector).await.unwrap();

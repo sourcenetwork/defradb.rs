@@ -59,7 +59,7 @@ fn escaped_conflict_surface(response: &QueryResponse) -> Option<&'static str> {
 ///
 /// Parses the query into an AST to avoid false positives from `encrypted_`
 /// appearing inside string literals (e.g. filter values).
-pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> Result<(), HttpError> {
+pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> crate::Result<()> {
     if state.p2p.is_some() {
         return Ok(());
     }
@@ -211,7 +211,7 @@ pub async fn graphql(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(mut request): Json<QueryRequest>,
-) -> Result<Json<QueryResponse>, HttpError> {
+) -> crate::Result<Json<QueryResponse>> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
@@ -258,7 +258,7 @@ pub async fn graphql_get(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<GraphqlQueryParams>,
-) -> Result<Json<QueryResponse>, HttpError> {
+) -> crate::Result<Json<QueryResponse>> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &params.query)?;
 
@@ -342,7 +342,7 @@ pub async fn graphql_transactional(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(request): Json<TransactionalQueryRequest>,
-) -> Result<axum::response::Response, HttpError> {
+) -> crate::Result<axum::response::Response> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
@@ -473,7 +473,7 @@ async fn graphql_sse(
     state: AppState,
     identity: ExtractIdentity,
     request: TransactionalQueryRequest,
-) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, HttpError> {
+) -> crate::Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
     let event_bus = state.event_bus.as_ref().ok_or_else(|| {
         HttpError::ServiceUnavailable("event bus is not available for subscriptions".to_string())
     })?;

@@ -254,6 +254,9 @@ async fn a_refused_list_is_sent_again_one_at_a_time_up_to_the_refused_one() {
         .register_objects(&owner(), &objects(&docs))
         .await
         .unwrap_err();
+    let acp::Error::Registration(failure) = failure else {
+        panic!("expected a registration failure, got {failure:?}");
+    };
     assert_eq!(failure.index, 2);
     assert!(
         failure.error.to_string().contains("bae-2 refused"),
@@ -274,6 +277,9 @@ async fn a_provider_found_away_is_not_asked_one_at_a_time() {
         .register_objects(&owner(), &objects(&docs))
         .await
         .unwrap_err();
+    let acp::Error::Registration(failure) = failure else {
+        panic!("expected a registration failure, got {failure:?}");
+    };
     assert_eq!(failure.index, 0);
     assert!(matches!(failure.error, acp::Error::ProviderUnavailable(_)));
     assert!(provider.singles().is_empty());

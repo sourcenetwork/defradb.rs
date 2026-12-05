@@ -99,7 +99,7 @@ impl CliRun for DeleteCollection {
                 args.push("--active-only");
             }
             state
-                .defra_client_as(action.common.node(), action.txn, identity, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, identity, &args)
                 .map(|_| json!({}))
                 .map_err(Failure::operation)
         });

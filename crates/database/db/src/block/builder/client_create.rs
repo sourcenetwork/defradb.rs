@@ -42,10 +42,8 @@ impl ClientCreateSignatures {
         schema: &CollectionVersion,
         input: &serde_json::Value,
         signer: &SigningConfig,
-    ) -> Result<Self, ClientCreateError> {
-        let doc =
-            Self::normalize_input(schema, input).ok_or(ClientCreateError::UnsupportedDocument)?;
-        Self::new(crdts, &doc, signer)
+    ) -> crate::Result<Self> {
+        Self::from_input_checked(crdts, schema, input, signer).map_err(crate::Error::from)
     }
 
     pub(super) fn normalize_input(
@@ -90,18 +88,8 @@ impl ClientCreateSignatures {
     /// This bounded form supports LWW scalar and scalar-list fields,
     /// including immutable fields. The caller supplies the trusted schema in
     /// `doc`; this function neither fetches nor authenticates it.
-    pub fn new(
-        crdts: &crdt::Crdts,
-        doc: &Document,
-        signer: &SigningConfig,
-    ) -> Result<Self, ClientCreateError> {
-        if signer.key_type != SigningKeyType::Ed25519
-            || signer.remote_signer.is_some()
-            || signer.private_key_bytes.is_empty()
-        {
-            return Err(ClientCreateError::UnsupportedSigner);
-        }
-        Self::build(crdts, doc, signer)
+    pub fn new(crdts: &crdt::Crdts, doc: &Document, signer: &SigningConfig) -> crate::Result<Self> {
+        Self::new_checked(crdts, doc, signer).map_err(crate::Error::from)
     }
 
     pub(super) fn build(
@@ -131,7 +119,7 @@ impl ClientCreateSignatures {
         }
         let blocks =
             compute_document_blocks(crdts, doc, schema, DocRef::new(0, 0), None, Some(signer))
-                .map_err(ClientCreateError::Build)?;
+                .map_err(|error| ClientCreateError::Build(error.to_string()))?;
         let public =
             crypto::public_key_from_string(crypto::KeyType::Ed25519, &signer.public_key_hex)
                 .map_err(|_| ClientCreateError::InvalidGraph)?;
@@ -231,7 +219,40 @@ impl ClientCreateSignatures {
 
     /// Return only signatures over the complete expected wave; reject extra,
     /// missing, altered or repeated blocks before releasing any signature.
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, ClientCreateError> {
+    pub fn respond(&mut self, wave: &[Vec<u8>]) -> crate::Result<Vec<Vec<u8>>> {
+        self.respond_checked(wave).map_err(crate::Error::from)
+    }
+}
+impl ClientCreateSignatures {
+    pub(crate) fn from_input_checked(
+        crdts: &crdt::Crdts,
+        schema: &CollectionVersion,
+        input: &serde_json::Value,
+        signer: &SigningConfig,
+    ) -> Result<Self, ClientCreateError> {
+        let doc =
+            Self::normalize_input(schema, input).ok_or(ClientCreateError::UnsupportedDocument)?;
+        Self::new_checked(crdts, &doc, signer)
+    }
+
+    pub(crate) fn new_checked(
+        crdts: &crdt::Crdts,
+        doc: &Document,
+        signer: &SigningConfig,
+    ) -> Result<Self, ClientCreateError> {
+        if signer.key_type != SigningKeyType::Ed25519
+            || signer.remote_signer.is_some()
+            || signer.private_key_bytes.is_empty()
+        {
+            return Err(ClientCreateError::UnsupportedSigner);
+        }
+        Self::build(crdts, doc, signer)
+    }
+
+    pub(crate) fn respond_checked(
+        &mut self,
+        wave: &[Vec<u8>],
+    ) -> Result<Vec<Vec<u8>>, ClientCreateError> {
         self.waves
             .respond(wave)
             .ok_or(ClientCreateError::UnexpectedWave)

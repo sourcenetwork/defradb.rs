@@ -14,6 +14,13 @@ use serde_json::Value;
 use super::*;
 use crate::types::{DefraNewIdentityResult, NodeInitOptions};
 
+fn signing_failure(error: &defra_core::Error) -> &SignFailure {
+    match error {
+        defra_core::Error::SignFailure(failure) => failure,
+        error => panic!("expected a typed signing failure, got {error:?}"),
+    }
+}
+
 /// A host that keeps an Ed25519 key; tests reach it through the opaque
 /// `signer_handle`, so each test has its own and none share state.
 struct TestHost {
@@ -76,7 +83,7 @@ impl TestHost {
     /// Registers this host's key with `register`, and returns its signer.
     fn register<R>(&'static self, register: R) -> Arc<dyn RemoteSigner>
     where
-        R: FnOnce(*const c_char, *const u8, usize, *const c_char, usize) -> DefraNewIdentityResult,
+        R: RegisterCallback,
     {
         let did = CString::new(self.did.clone()).unwrap();
         let key_type = CString::new("ed25519").unwrap();
@@ -271,7 +278,8 @@ fn host_statuses_fail_only_their_own_request() {
         panic!("requests that never started fail at once");
     };
     for failure in signatures {
-        let failure = failure.unwrap_err();
+        let error = failure.unwrap_err();
+        let failure = signing_failure(&error);
         assert!(!failure.transient);
         assert_eq!(
             failure.message,
@@ -304,15 +312,15 @@ fn host_statuses_fail_only_their_own_request() {
         panic!("every request was reported");
     };
     assert!(host.verifies(&payloads[0], signatures[0].as_ref().unwrap()));
-    assert!(signatures[1].as_ref().unwrap_err().transient);
-    let refused = signatures[2].as_ref().unwrap_err();
+    assert!(signing_failure(signatures[1].as_ref().unwrap_err()).transient);
+    let refused = signing_failure(signatures[2].as_ref().unwrap_err());
     assert!(!refused.transient);
     assert_eq!(
         refused.message,
         "remote signer callback failed with status 9"
     );
     assert_eq!(
-        signatures[3].as_ref().unwrap_err().message,
+        signing_failure(signatures[3].as_ref().unwrap_err()).message,
         "remote signer callback returned an empty signature"
     );
 }
@@ -420,4 +428,15 @@ fn a_write_signs_its_blocks_through_the_async_callback() {
     ));
 
     crate::test_support::close(node);
+}
+
+trait RegisterCallback:
+    FnOnce(*const c_char, *const u8, usize, *const c_char, usize) -> DefraNewIdentityResult
+{
+}
+
+impl<CallbackImplementation> RegisterCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(*const c_char, *const u8, usize, *const c_char, usize) -> DefraNewIdentityResult
+        + ?Sized
+{
 }

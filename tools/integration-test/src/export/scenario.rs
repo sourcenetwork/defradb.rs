@@ -158,7 +158,10 @@ pub fn write(dir: &Path, id: &str, scenario: &Value) {
 
 /// Checks an exported scenario the way the corpus runner validates one, and
 /// that importing it and exporting it again gives it back.
-pub fn check(scenario: &Value, without_db: bool) -> Result<(), String> {
+pub fn check(scenario: &Value, without_db: bool) -> crate::Result<()> {
+    check_harness(scenario, without_db).map_err(crate::Error::operation)
+}
+pub(crate) fn check_harness(scenario: &Value, without_db: bool) -> Result<(), String> {
     let requires: Vec<&str> = scenario["requires"]
         .as_array()
         .into_iter()

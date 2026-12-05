@@ -2,7 +2,10 @@
 
 use super::*;
 
-impl<S: Store + 'static> DbTransactionRegistry<S> {
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     /// [`Self::verify_block_signature_in_txn_as`] in [`RequestContext::ambient`].
     pub async fn verify_block_signature_in_txn(
         &self,
@@ -58,7 +61,6 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     &caller_identity,
                 )
                 .await
-                .map_err(Error::Other)
             })
         })
         .await
@@ -89,7 +91,6 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     &caller_identity,
                 )
                 .await
-                .map_err(Error::Other)
             })
         })
         .await
@@ -138,7 +139,7 @@ impl<S: Store + 'static> DbTransactionRegistry<S> {
                     dac_bypass,
                 )
                 .await
-                .map_err(Error::Other)
+                .map_err(|error| Error::Other(error.to_string()))
             })
         })
         .await

@@ -57,25 +57,25 @@ impl Op for AddReplicator {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let addresses = addresses_of(state, &[self.target.as_str()])?;
         let (test_node, node) = (
             state.node(self.common.node())?,
             state.node_on(self.common.node())?,
         );
-        test_node
-            .replicator_completed(
-                || {
-                    state.block_on(state.scope_as(None, identity).scoped(&node).add_replicator(
+        test_node.replicator_completed(
+            || {
+                state
+                    .block_on(state.scope_as(None, identity).scoped(&node).add_replicator(
                         &addresses,
                         &self.collections,
                         self.filters(),
                     ))
-                },
-                REPLICATOR_COMPLETED,
-            )
-            .map_err(failed)?;
+                    .map_err(failed)
+            },
+            REPLICATOR_COMPLETED,
+        )?;
         Ok(json!({}))
     }
 }
@@ -142,7 +142,7 @@ impl CliRun for AddReplicator {
                 .replicator_completed(
                     || {
                         state
-                            .defra_client_as(action.common.node(), None, identity, &args)
+                            .defra_client_as_harness(action.common.node(), None, identity, &args)
                             .map_err(Failure::operation)
                     },
                     REPLICATOR_COMPLETED,

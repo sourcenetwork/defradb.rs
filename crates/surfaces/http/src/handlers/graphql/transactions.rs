@@ -15,6 +15,7 @@ use axum::{
 use query::error::TransactionError;
 use query::txn::WriteOutcome;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 use crate::error::HttpError;
 use crate::request_scope::CallerContext;
@@ -55,7 +56,7 @@ pub async fn tx_begin(
     State(state): State<AppState>,
     CallerContext(context): CallerContext,
     Query(query): Query<TxBeginQuery>,
-) -> Result<impl IntoResponse, HttpError> {
+) -> crate::Result<impl IntoResponse> {
     Ok(
         match state.executor.begin_txn_as(&context, query.read_only).await {
             Ok(handle) => {
@@ -72,7 +73,7 @@ pub async fn tx_begin(
             }
             Err(e) => {
                 tracing::error!(error = %e, "Failed to begin transaction");
-                HttpError::from(e).into_response()
+                return Err(HttpError::Query(Arc::new(e)));
             }
         },
     )
@@ -89,7 +90,7 @@ pub async fn tx_commit(
     State(state): State<AppState>,
     CallerContext(context): CallerContext,
     Path(params): Path<TxPathParam>,
-) -> Result<impl IntoResponse, HttpError> {
+) -> crate::Result<impl IntoResponse> {
     let _txn_id: defra_core::TxnId = params
         .id
         .parse()
@@ -115,7 +116,7 @@ pub async fn tx_commit(
 /// `indeterminate`); `HttpError`'s own classifier reads the carried outcome,
 /// so the receipt here only keeps the conflict's Go text
 /// (`defra.txn.commit_outcome`).
-fn commit_error_response(error: TransactionError) -> Response {
+fn commit_error_response(error: query::QueryError) -> Response {
     if commit_has_abort_receipt(Some(&error)) {
         #[derive(Serialize)]
         struct ConfirmedConflict {
@@ -134,8 +135,13 @@ fn commit_error_response(error: TransactionError) -> Response {
     HttpError::from(error).into_response()
 }
 
-fn commit_has_abort_receipt(error: Option<&TransactionError>) -> bool {
-    matches!(error, Some(TransactionError::Conflict(_)))
+fn commit_has_abort_receipt(error: Option<&query::QueryError>) -> bool {
+    matches!(
+        error,
+        Some(query::QueryError::Transaction(TransactionError::Conflict(
+            _
+        )))
+    )
 }
 
 /// Discard/rollback a transaction (Go-compatible).
@@ -150,7 +156,7 @@ pub async fn tx_discard(
     State(state): State<AppState>,
     CallerContext(context): CallerContext,
     Path(params): Path<TxPathParam>,
-) -> Result<impl IntoResponse, HttpError> {
+) -> crate::Result<impl IntoResponse> {
     let _txn_id: defra_core::TxnId = params
         .id
         .parse()
@@ -165,7 +171,7 @@ pub async fn tx_discard(
         }
         Err(e) => {
             tracing::error!(txn_id = %handle, error = %e, "Failed to discard transaction");
-            Ok(HttpError::from(e).into_response())
+            Err(HttpError::Query(Arc::new(e)))
         }
     }
 }
@@ -181,7 +187,7 @@ pub async fn tx_outcome(
     State(state): State<AppState>,
     CallerContext(context): CallerContext,
     Path(params): Path<TxPathParam>,
-) -> Result<impl IntoResponse, HttpError> {
+) -> crate::Result<impl IntoResponse> {
     let _txn_id: defra_core::TxnId = params
         .id
         .parse()
@@ -196,14 +202,14 @@ pub async fn tx_outcome(
             }),
         )
             .into_response()),
-        Err(TransactionError::NotFound(_)) => Ok((
+        Err(query::QueryError::Transaction(TransactionError::NotFound(_))) => Ok((
             StatusCode::OK,
             Json(TxOutcomeResponse {
                 outcome: WriteOutcome::Unknown.as_str(),
             }),
         )
             .into_response()),
-        Err(error) => Err(HttpError::from(error)),
+        Err(error) => Err(HttpError::Query(Arc::new(error))),
     }
 }
 

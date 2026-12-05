@@ -43,15 +43,15 @@ pub trait IndexOperations: defra_core::thread_bounds::MaybeSendSync {
         vector: Option<schema::VectorIndexDescription>,
         fulltext: Option<schema::FullTextIndexDescription>,
         build_in_background: bool,
-    ) -> Result<IndexInfo, String>;
+    ) -> crate::Result<IndexInfo>;
 
     /// List indexes, optionally filtered by collection.
     ///
     /// If `collection` is `None`, returns indexes from all collections.
-    async fn list_indexes(&self, collection: Option<&str>) -> Result<Vec<IndexInfo>, String>;
+    async fn list_indexes(&self, collection: Option<&str>) -> crate::Result<Vec<IndexInfo>>;
 
     /// Delete an index by collection and name.
-    async fn delete_index(&self, collection: &str, name: &str) -> Result<(), String>;
+    async fn delete_index(&self, collection: &str, name: &str) -> crate::Result<()>;
 }
 
 /// Index information for HTTP responses.
@@ -106,7 +106,7 @@ pub enum PermissionCheck {
     /// The identity does not hold this permission.
     Denied(NodePermission),
     /// Checking this permission failed with this error.
-    Failed(NodePermission, String),
+    Failed(NodePermission, super::PermissionFailure),
 }
 
 /// Trait for Node Access Control (NAC) operations.
@@ -125,7 +125,7 @@ pub trait NodeAcpOperations: defra_core::thread_bounds::MaybeSendSync {
         &self,
         identity: &identity::Did,
         permission: NodePermission,
-    ) -> Result<bool, String>;
+    ) -> crate::Result<bool>;
 
     /// Checks `permissions` in order and stops at the first one `identity`
     /// does not hold, as [`Self::check_permission`] would one at a time.
@@ -142,7 +142,7 @@ pub trait NodeAcpOperations: defra_core::thread_bounds::MaybeSendSync {
             match self.check_permission(identity, permission).await {
                 Ok(true) => {}
                 Ok(false) => return PermissionCheck::Denied(permission),
-                Err(error) => return PermissionCheck::Failed(permission, error),
+                Err(error) => return PermissionCheck::Failed(permission, error.into()),
             }
         }
         PermissionCheck::Granted
@@ -155,7 +155,7 @@ pub trait NodeAcpOperations: defra_core::thread_bounds::MaybeSendSync {
     ///
     /// Initializes NAC and sets the owner. Can only be called when NAC
     /// is not already configured.
-    async fn enable(&self, owner: &identity::Did) -> Result<(), String>;
+    async fn enable(&self, owner: &identity::Did) -> crate::Result<()>;
 }
 
 /// Collection lookups the event stream needs, which a host gives it without the management routes.
@@ -166,13 +166,13 @@ pub trait CollectionLookup: defra_core::thread_bounds::MaybeSendSync {
     async fn find_collection_by_id(
         &self,
         collection_id: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String>;
+    ) -> crate::Result<Option<schema::CollectionVersion>>;
 
     /// Get a collection by version ID, searching both cache and storage.
     async fn get_collection_by_version_id(
         &self,
         version_id: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String>;
+    ) -> crate::Result<Option<schema::CollectionVersion>>;
 }
 
 /// Trait for collection management operations beyond basic CRUD.
@@ -185,35 +185,28 @@ pub trait CollectionManagementOperations: CollectionLookup {
     bind_request!(CollectionManagementOperations);
 
     /// List actions that have not completed successfully.
-    async fn list_actions(&self) -> Result<Vec<defra_core::ActionExecution>, String>;
+    async fn list_actions(&self) -> crate::Result<Vec<defra_core::ActionExecution>>;
 
     /// Purge all data from all collections.
-    async fn purge(&self) -> Result<(), String>;
-
-    /// Get a collection by name.
-    async fn get_collection_by_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<schema::CollectionVersion>, String>;
+    async fn purge(&self) -> crate::Result<()>;
 
     /// Check if a collection exists.
-    async fn has_collection(&self, name: &str) -> Result<bool, String>;
+    async fn has_collection(&self, name: &str) -> crate::Result<bool>;
 
     /// Delete multiple collection versions in a batch.
-    async fn delete_collection_versions(&self, version_ids: Vec<String>) -> Result<(), String>;
+    async fn delete_collection_versions(&self, version_ids: Vec<String>) -> crate::Result<()>;
 
     /// Delete a collection by name.
-    async fn delete_collection(&self, name: &str) -> Result<(), String>;
+    async fn delete_collection(&self, name: &str) -> crate::Result<()>;
 
     /// Delete one or more collections by name (Go #4688 parity).
     ///
     /// When `active_only` is true, only the active head version of each named
     /// collection is removed. When false (Go's default), every version of each
     /// named collection is removed.
-    async fn delete_collections(&self, names: Vec<String>, active_only: bool)
-        -> Result<(), String>;
+    async fn delete_collections(&self, names: Vec<String>, active_only: bool) -> crate::Result<()>;
 
     /// Prune each document's history in the collection `name` to the
     /// collection's `@retention(maxDepth: N)`; how many commits went.
-    async fn prune_history(&self, name: &str) -> Result<usize, String>;
+    async fn prune_history(&self, name: &str) -> crate::Result<usize>;
 }

@@ -45,7 +45,7 @@ impl Deadline {
 /// `timeout` has passed.
 pub(crate) fn wait_for<T, A>(timeout: Duration, mut attempt: A) -> T
 where
-    A: FnMut() -> Result<T, String>,
+    A: WaitForCallback<T>,
 {
     let mut deadline = Deadline::after(timeout);
     loop {
@@ -232,4 +232,11 @@ fn register_remote(
 ) -> crate::types::DefraNewIdentityResult {
     let size = std::mem::size_of_val(&options) as u32;
     unsafe { crate::api::identity::defra_identity_new_remote_sized(did, &options, size) }
+}
+
+pub(crate) trait WaitForCallback<T>: FnMut() -> Result<T, String> {}
+
+impl<CallbackImplementation, T> WaitForCallback<T> for CallbackImplementation where
+    CallbackImplementation: FnMut() -> Result<T, String> + ?Sized
+{
 }

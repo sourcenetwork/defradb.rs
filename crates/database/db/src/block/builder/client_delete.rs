@@ -34,14 +34,8 @@ impl ClientDeleteSignatures {
         doc_id: &str,
         snapshot: &ClientUpdateSnapshot,
         signer: &SigningConfig,
-    ) -> Result<Self, ClientDeleteError> {
-        if signer.key_type != SigningKeyType::Ed25519
-            || signer.remote_signer.is_some()
-            || signer.private_key_bytes.is_empty()
-        {
-            return Err(ClientDeleteError::UnsupportedSigner);
-        }
-        Self::build(schema, doc_id, snapshot, signer)
+    ) -> crate::Result<Self> {
+        Self::from_snapshot_checked(schema, doc_id, snapshot, signer).map_err(crate::Error::from)
     }
 
     pub(super) fn build(
@@ -92,7 +86,7 @@ impl ClientDeleteSignatures {
             .to_dag_cbor()
             .map_err(|_| ClientDeleteError::InvalidGraph)?;
         let (_, encoded) = compute_signature(&block, signer)
-            .map_err(ClientDeleteError::Build)?
+            .map_err(|error| ClientDeleteError::Build(error.to_string()))?
             .ok_or(ClientDeleteError::InvalidGraph)?;
         let signature =
             Signature::from_dag_cbor(&encoded).map_err(|_| ClientDeleteError::InvalidGraph)?;
@@ -132,7 +126,30 @@ impl ClientDeleteSignatures {
     pub fn evidence(&self) -> super::ClientMutationEvidence {
         super::ClientMutationEvidence::from_waves(&self.public_key_hex, &self.doc_id, &self.waves)
     }
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, ClientDeleteError> {
+    pub fn respond(&mut self, wave: &[Vec<u8>]) -> crate::Result<Vec<Vec<u8>>> {
+        self.respond_checked(wave).map_err(crate::Error::from)
+    }
+}
+impl ClientDeleteSignatures {
+    pub(crate) fn from_snapshot_checked(
+        schema: &CollectionVersion,
+        doc_id: &str,
+        snapshot: &ClientUpdateSnapshot,
+        signer: &SigningConfig,
+    ) -> Result<Self, ClientDeleteError> {
+        if signer.key_type != SigningKeyType::Ed25519
+            || signer.remote_signer.is_some()
+            || signer.private_key_bytes.is_empty()
+        {
+            return Err(ClientDeleteError::UnsupportedSigner);
+        }
+        Self::build(schema, doc_id, snapshot, signer)
+    }
+
+    pub(crate) fn respond_checked(
+        &mut self,
+        wave: &[Vec<u8>],
+    ) -> Result<Vec<Vec<u8>>, ClientDeleteError> {
         self.waves
             .respond(wave)
             .ok_or(ClientDeleteError::UnexpectedWave)

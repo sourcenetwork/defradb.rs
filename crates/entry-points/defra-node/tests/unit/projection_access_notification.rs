@@ -20,7 +20,7 @@ struct AccessProjector {
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for AccessProjector {
-    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -29,7 +29,7 @@ impl db::DocumentMutationProjector for AccessProjector {
         context: &db::DocumentMutationContext<'_>,
         collection: &str,
         _: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         if collection != "AccessParent" {
             return Ok(());
         }
