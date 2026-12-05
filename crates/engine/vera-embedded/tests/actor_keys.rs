@@ -32,6 +32,7 @@ resources:
 
 async fn start(directory: &Path) -> EmbeddedNode {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id: DEPLOYMENT,

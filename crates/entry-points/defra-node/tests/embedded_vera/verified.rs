@@ -98,6 +98,7 @@ impl Deployed {
                 .with_embedded_vera(EmbeddedVeraConfig {
                     data_dir: vera.clone(),
                     deployment: EmbeddedVeraDeployment {
+                        sealed_bulletin: false,
                         chain_id,
                         threshold: 1,
                         operator_keys: vec![ACCOUNT_KEY.to_string()],

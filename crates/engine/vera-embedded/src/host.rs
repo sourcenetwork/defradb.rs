@@ -54,6 +54,8 @@ const DIRECTORY_RETRY: Duration = Duration::from_millis(50);
 pub struct Deployment {
     /// Chain identifier, fixed when the directory is first used.
     pub chain_id: u64,
+    /// Enable sealed bulletin operations at genesis.
+    pub sealed_bulletin: bool,
     /// How many distinct operator approvals an administrative change needs.
     /// A home's deployment is administered by its account key alone: one.
     pub threshold: u16,
@@ -641,6 +643,7 @@ fn launch(
 
 fn genesis(deployment: Deployment) -> Result<SoloGenesis, HostError> {
     Ok(SoloGenesis {
+        sealed_bulletin: deployment.sealed_bulletin,
         chain_id: deployment.chain_id,
         operators: serde_json::from_value(serde_json::json!({
             "threshold": deployment.threshold,

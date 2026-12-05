@@ -54,6 +54,7 @@ pub(super) async fn setup(
         vera_embedded::HostConfig {
             data_dir: config.rootdir.join("vera"),
             deployment: vera_embedded::Deployment {
+                sealed_bulletin: false,
                 chain_id,
                 threshold: config.acp.vera_embedded_threshold.unwrap_or(1),
                 operator_keys,

@@ -56,6 +56,7 @@ impl Home {
             .with_embedded_vera(EmbeddedVeraConfig {
                 data_dir: directory.path().join("vera"),
                 deployment: EmbeddedVeraDeployment {
+                    sealed_bulletin: false,
                     chain_id,
                     threshold: 1,
                     operator_keys: vec![ACCOUNT_KEY.to_string()],

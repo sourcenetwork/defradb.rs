@@ -27,6 +27,7 @@ fn held(term: u64) -> TermCertificate {
 
 fn active() -> HostDevice {
     let deployment = Deployment {
+        sealed_bulletin: false,
         chain_id: 9405,
         threshold: 1,
         operator_keys: vec![

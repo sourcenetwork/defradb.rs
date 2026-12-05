@@ -40,6 +40,7 @@ resources:
 async fn a_remembered_decision_is_not_given_past_the_freshness_limit() {
     let directory = tempfile::tempdir().unwrap();
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id: DEPLOYMENT,

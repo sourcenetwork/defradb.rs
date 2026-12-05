@@ -92,6 +92,7 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
         HostConfig {
             data_dir: directory.path().join("vera"),
             deployment: Deployment {
+                sealed_bulletin: false,
                 chain_id: DEPLOYMENT,
                 threshold: 1,
                 operator_keys: vec![ACCOUNT_KEY.to_string()],

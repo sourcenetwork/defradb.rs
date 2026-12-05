@@ -128,6 +128,7 @@ async fn tuned(
 
 pub(super) fn identity() -> EmbeddedVeraDeployment {
     EmbeddedVeraDeployment {
+        sealed_bulletin: false,
         chain_id: 9_471,
         threshold: 1,
         operator_keys: vec![ACCOUNT_KEY.to_string()],

@@ -40,6 +40,7 @@ resources:
 /// loopback port the system picks and no RPC listener.
 async fn start(directory: &Path) -> EmbeddedNode {
     let genesis = SoloGenesis {
+        sealed_bulletin: false,
         policies: Vec::new(),
         devices: Vec::new(),
         chain_id: DEPLOYMENT,

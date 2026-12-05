@@ -159,6 +159,7 @@ async fn starting_with(
         .with_embedded_vera(EmbeddedVeraConfig {
             data_dir: directory.join("vera"),
             deployment: EmbeddedVeraDeployment {
+                sealed_bulletin: false,
                 chain_id: 9403,
                 threshold: 1,
                 operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -535,6 +536,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
             .with_embedded_vera(EmbeddedVeraConfig {
                 data_dir: directory.path().join("vera"),
                 deployment: EmbeddedVeraDeployment {
+                    sealed_bulletin: false,
                     chain_id: 9404,
                     threshold: 1,
                     operator_keys: vec![ACCOUNT_KEY.to_string()],

@@ -29,6 +29,7 @@ async fn start(directory: &Path, policies: Vec<SeededPolicy>) -> HostedNode {
     let config = HostConfig {
         data_dir: directory.join("vera"),
         deployment: Deployment {
+            sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,
             operator_keys: vec![ACCOUNT_KEY.to_string()],

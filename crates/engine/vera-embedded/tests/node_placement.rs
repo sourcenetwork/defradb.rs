@@ -18,6 +18,7 @@ fn config(directory: &Path) -> HostConfig {
     HostConfig {
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
+            sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,
             operator_keys: vec![ACCOUNT_KEY.to_string()],

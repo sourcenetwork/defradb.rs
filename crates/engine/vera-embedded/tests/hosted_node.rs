@@ -30,6 +30,7 @@ fn config(directory: &Path) -> HostConfig {
     HostConfig {
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
+            sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,
             operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -425,6 +426,29 @@ async fn a_device_change_sent_again_after_it_applied_returns_as_applied() {
         "{refused}"
     );
     node.stop().await.expect("stop");
+}
+
+#[nuclei::test]
+async fn sealed_bulletin_opt_in_survives_a_hosted_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let mut sealed = config(directory.path());
+    sealed.deployment.sealed_bulletin = true;
+    let first = HostedNode::start(sealed.clone(), &edge).await.unwrap();
+    let genesis = first.genesis_id();
+    first.stop().await.unwrap();
+
+    assert!(matches!(
+        HostedNode::start(config(directory.path()), &edge).await,
+        Err(Error::Host(HostError::Start(
+            vera_node::EmbedError::Deployment(vera_node::SoloError::Mismatch(
+                "sealed bulletin setting"
+            ))
+        )))
+    ));
+    let reopened = HostedNode::start(sealed, &edge).await.unwrap();
+    assert_eq!(reopened.genesis_id(), genesis);
+    reopened.stop().await.unwrap();
 }
 
 #[nuclei::test]

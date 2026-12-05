@@ -278,6 +278,7 @@ async fn a_provider_follows_a_confirmed_takeover_and_sends_again_what_it_voided(
         DeviceKey::generate().unwrap(),
     ];
     let identity = SoloGenesis {
+        sealed_bulletin: false,
         chain_id: CHAIN_ID,
         operators: serde_json::from_value(serde_json::json!({
             "threshold": 1,

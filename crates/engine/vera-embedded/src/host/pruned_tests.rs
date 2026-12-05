@@ -27,6 +27,7 @@ fn account() -> vera_client::Secp256k1SigningKey {
 /// An active device whose deployment has epochs of [`BLOCKS_PER_EPOCH`].
 fn config(directory: &std::path::Path) -> HostConfig {
     let deployment = Deployment {
+        sealed_bulletin: false,
         chain_id: 9407,
         threshold: 1,
         operator_keys: vec![
