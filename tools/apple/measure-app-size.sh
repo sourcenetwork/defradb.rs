@@ -84,10 +84,8 @@ app_bytes() {
 
 print_comparison() {
     local label="$1"
-    local mode="$2"
+    local baseline="$2"
     local defra="$3"
-    local baseline
-    baseline="$(app_bytes "$mode" baseline)"
     printf '%-20s %16d %16d %+20d\n' "$label" "$baseline" "$defra" "$((defra - baseline))"
 }
 
@@ -108,6 +106,8 @@ link_app defra dead-strip "${defra_link[@]}" -Xlinker -dead_strip
 
 defra_no_dead_strip="$(app_bytes no-dead-strip defra)"
 defra_dead_strip="$(app_bytes dead-strip defra)"
+baseline_no_dead_strip="$(app_bytes no-dead-strip baseline)"
+baseline_dead_strip="$(app_bytes dead-strip baseline)"
 
 strip_app() {
     local mode="$1"
@@ -121,11 +121,13 @@ strip_app dead-strip baseline
 strip_app dead-strip defra
 defra_no_dead_strip_stripped="$(app_bytes no-dead-strip defra)"
 defra_dead_strip_stripped="$(app_bytes dead-strip defra)"
+baseline_no_dead_strip_stripped="$(app_bytes no-dead-strip baseline)"
+baseline_dead_strip_stripped="$(app_bytes dead-strip baseline)"
 
 printf '\n%-20s %16s %16s %20s\n' "Link mode" "Baseline bytes" "Defra bytes" "Defra delta (bytes)"
-print_comparison no-dead-strip no-dead-strip "$defra_no_dead_strip"
-print_comparison dead-strip dead-strip "$defra_dead_strip"
-print_comparison no-dead-strip+strip no-dead-strip "$defra_no_dead_strip_stripped"
-print_comparison dead-strip+strip dead-strip "$defra_dead_strip_stripped"
+print_comparison no-dead-strip "$baseline_no_dead_strip" "$defra_no_dead_strip"
+print_comparison dead-strip "$baseline_dead_strip" "$defra_dead_strip"
+print_comparison no-dead-strip+strip "$baseline_no_dead_strip_stripped" "$defra_no_dead_strip_stripped"
+print_comparison dead-strip+strip "$baseline_dead_strip_stripped" "$defra_dead_strip_stripped"
 echo "Defra app bytes saved by -dead_strip before stripping: $((defra_no_dead_strip - defra_dead_strip))"
 echo "Defra app bytes saved by -dead_strip after stripping: $((defra_no_dead_strip_stripped - defra_dead_strip_stripped))"
