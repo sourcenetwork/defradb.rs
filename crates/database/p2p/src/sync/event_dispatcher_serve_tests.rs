@@ -240,6 +240,11 @@ async fn a_release_answers_a_waiter_that_ran_out_before_the_timer() {
     let snapshot = lane.diagnostics.snapshot();
     assert_eq!(snapshot.recovery_wait_expired_total, 1);
     assert_eq!(snapshot.waiting_recovery, 0);
+    assert_eq!(
+        lane.diagnostics.serve_release_expiries(),
+        1,
+        "the release path, not the timer path, answers the waiter"
+    );
     lane.stop().await;
 }
 

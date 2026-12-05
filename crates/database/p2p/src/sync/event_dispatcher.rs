@@ -135,6 +135,8 @@ pub struct DispatchDiagnostics {
     gossip_refusals_dropped_total: AtomicU64,
     #[cfg(test)]
     serve_deadline_arms: AtomicUsize,
+    #[cfg(test)]
+    serve_release_expiries: AtomicUsize,
 }
 
 impl Default for DispatchDiagnostics {
@@ -203,6 +205,8 @@ impl DispatchDiagnostics {
             gossip_refusals_dropped_total: AtomicU64::new(0),
             #[cfg(test)]
             serve_deadline_arms: AtomicUsize::new(0),
+            #[cfg(test)]
+            serve_release_expiries: AtomicUsize::new(0),
         }
     }
 
@@ -214,6 +218,16 @@ impl DispatchDiagnostics {
     #[cfg(test)]
     fn serve_deadline_arms(&self) -> usize {
         self.serve_deadline_arms.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn note_serve_release_expiry(&self) {
+        self.serve_release_expiries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    fn serve_release_expiries(&self) -> usize {
+        self.serve_release_expiries.load(Ordering::Relaxed)
     }
 
     pub fn snapshot(&self) -> DispatchSnapshot {
@@ -457,6 +471,8 @@ pub(crate) async fn run_event_dispatcher<E, Source, Handler, HandlerFuture>(
                 // A wait that ran out before this release is answered busy
                 // here, so no request is left in the room beside a free slot.
                 let granted = serves.release(&peer, now, |(event, lease)| {
+                    #[cfg(test)]
+                    diagnostics.note_serve_release_expiry();
                     diagnostics.recovery_wait_expired_total.fetch_add(1, Ordering::Relaxed);
                     refuse(
                         &mut tasks,
