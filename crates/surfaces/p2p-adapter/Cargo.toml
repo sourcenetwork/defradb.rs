@@ -61,6 +61,8 @@ defra-pinc = { path = "../../database/pinc", optional = true }
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
 crypto = { path = "../../foundation/crypto" }
+identity = { path = "../../building-blocks/identity", features = ["testing"] }
+mantra-macros = "0.9"
 data-encoding = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 

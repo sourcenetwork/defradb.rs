@@ -36,7 +36,10 @@ pub struct Ssg<S> {
     params: SsgParams,
 }
 
-impl<S: VectorNodeStore> Ssg<S> {
+impl<S> Ssg<S>
+where
+    S: VectorNodeStore,
+{
     pub fn try_new(
         store: S,
         metric: Metric,
@@ -96,14 +99,20 @@ impl<S: VectorNodeStore> Ssg<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: VectorNodeStore> VectorIndexEngine for Ssg<S> {
+impl<S> VectorIndexEngine for Ssg<S>
+where
+    S: VectorNodeStore,
+{
     fn kind(&self) -> EngineKind {
         EngineKind::Ssg
     }
 
     /// Writes go to the HNSW graph, which is both the staging structure and the
     /// input a later build reads.
-    async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()> {
+    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element,
+    {
         self.staging.insert(id, vector).await?;
         if self.is_built().await? {
             self.attach(id).await?;
@@ -123,13 +132,17 @@ impl<S: VectorNodeStore> VectorIndexEngine for Ssg<S> {
         self.build().await.map(|_| ())
     }
 
-    async fn search_where<E: Element, A: Admit>(
+    async fn search_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         match self.built().await? {
             None => self.staging.search_where(query, k, effort, admit).await,
             Some(state) => self.walk(&state, query, k, effort, admit).await,

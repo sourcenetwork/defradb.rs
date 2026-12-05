@@ -53,3 +53,31 @@ approval is reused only for the exact identity, collection version and effective
 filter, so a changed selection cannot reuse another truncate's approval.
 An execute-explain request reports `truncate mutations cannot be explained`
 without asking the validator or calling the truncator.
+
+# `defra.node_options`: Options every node entry point takes
+
+- **Parents:** ["defra"]
+
+Node options an embedder (`NodeBuilder`), a C caller (`NodeInitOptions`) and `defradb start` set the same way, read by the node itself rather than by one of its surfaces.
+
+# `defra.node_options.development`: Development mode is a node option
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["node::development::a_development_node_serves_the_dump", "node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::development_mode_is_off_unless_the_caller_turns_it_on"]
+- **Scope:** "rust-http and cli in testo: the development-only operations are refused at the HTTP API until the core carries the gates (#3717), so the in-process client meets no gate and go-http runs Go's own node"
+
+Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The node's HTTP API reads it: a node in development mode serves `GET /api/v0/debug/dump` (and purge, backup import and export, and lens modules named by a path on the node's disk), and one without it answers `dump is only available in development mode`. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
+
+# `defra.node_options.nac_owner`: A node started with a node ACP owner is owned by that DID
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["node::node_acp_owner::a_node_started_with_a_node_acp_owner_is_owned_by_that_did", "node::node_acp_owner::a_node_started_without_a_node_acp_owner_runs_without_node_acp", "node_settings_tests::a_node_acp_owner_owns_node_access_control_without_its_key_on_the_node", "commands::start::server_acp::nac_tests::the_owner_flag_owns_nac_from_its_first_setup_on"]
+
+`defradb start --node-acp-owner <did>` (config `acp.node_owner`), the C option `node_acp_owner` and `NodeBuilder::with_node_acp_owner(<did>)` turn node ACP on at startup, owned by `<did>`, with no private key for it on the node: naming an owner enables node ACP without `--node-acp-enable` (or `enable_node_acp`), and it takes precedence over `--identity` as the owner. The owner reads status `enabled` and adds a node ACP relationship; another identity adding one fails with `not authorized to perform operation. Permission: add-nac-relation`. A value that is not a DID fails startup with `node ACP owner "<value>" is not a DID: <reason>`. A node started with neither an owner nor `--node-acp-enable` runs without node ACP: its status is `not configured`.
+
+# `defra.node_options.nac_owner.first_setup`: The node ACP owner is set only the first time
+
+- **Parents:** ["defra.node_options.nac_owner"]
+- **Scenarios:** ["node::node_acp_owner::a_restart_naming_another_owner_keeps_the_first", "commands::start::server_acp::nac_tests::the_owner_flag_owns_nac_from_its_first_setup_on"]
+
+The owner is recorded only when node ACP is first set up on the store. A later start naming another owner still starts, keeps the first owner and logs the warning `node ACP keeps the owner it was first set up with; the owner given at startup is ignored`: the first owner still adds a node ACP relationship, and the newly named one adding one fails with `not authorized to perform operation. Permission: add-nac-relation`.

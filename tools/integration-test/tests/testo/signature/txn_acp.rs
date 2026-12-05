@@ -39,9 +39,8 @@ resources:
 #[test]
 #[mantra_macros::req_test("defra.txn.verify-signature.view")]
 fn an_anonymous_caller_cannot_verify_a_block_the_txn_created() {
-    // The transaction is begun anonymously, so only an anonymous caller may
-    // verify in it. The document identity 1 creates in it is registered to
-    // identity 1 there, so it is not public: an ACP check outside the
+    // The trusted host shares the transaction ID, not the caller's identity.
+    // Identity 1's staged document is not public: an ACP check outside the
     // transaction would find no registration and let the anonymous caller in.
     TestCase {
         id: integration_test::scenario_id!(),
@@ -49,6 +48,7 @@ fn an_anonymous_caller_cannot_verify_a_block_the_txn_created() {
             NewNode {
                 enable_signing: true,
                 key_type: Some(KeyType::Secp256k1),
+                embedder_transactions: true,
                 ..Default::default()
             }
             .into(),

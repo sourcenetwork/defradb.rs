@@ -91,7 +91,7 @@ fn a_stopping_scan_counts_each_entry_it_yields() {
         }
 
         let mut seen = 0;
-        kv.iterate_aux_while(b's', b"", |_, _| {
+        kv.iterate_aux_while(b's', b"", |_: &[u8], _: &[u8]| {
             seen += 1;
             Ok(if seen == 2 {
                 ControlFlow::Break(())
@@ -103,9 +103,11 @@ fn a_stopping_scan_counts_each_entry_it_yields() {
         .unwrap();
         assert_eq!(reads.load(Ordering::Relaxed), 2);
 
-        kv.iterate_aux_while(b's', b"", |_, _| Ok(ControlFlow::Continue(())))
-            .await
-            .unwrap();
+        kv.iterate_aux_while(b's', b"", |_: &[u8], _: &[u8]| {
+            Ok(ControlFlow::Continue(()))
+        })
+        .await
+        .unwrap();
         assert_eq!(reads.load(Ordering::Relaxed), 2 + 3);
     })
     .unwrap()

@@ -30,7 +30,7 @@ pub async fn generated() -> impl IntoResponse {
 fn served() -> impl IntoResponse {
     (
         [(CONTENT_TYPE, "application/json")],
-        crate::openapi::document().to_string(),
+        crate::openapi::OPENAPI_RS,
     )
 }
 

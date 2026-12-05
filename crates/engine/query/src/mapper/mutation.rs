@@ -302,7 +302,11 @@ impl Mutation {
 /// parse_mutation_name("delete_Posts") // Ok((Delete, "Posts"))
 /// parse_mutation_name("Users") // Err("...")
 /// ```
-pub fn parse_mutation_name(name: &str) -> Result<(MutationType, String), String> {
+pub fn parse_mutation_name(name: &str) -> crate::Result<(MutationType, String)> {
+    parse_mutation_name_raw(name).map_err(crate::error::QueryError::MutationName)
+}
+
+pub(crate) fn parse_mutation_name_raw(name: &str) -> Result<(MutationType, String), String> {
     // Find the first underscore
     let underscore_pos = name.find('_').ok_or_else(|| {
         format!(

@@ -46,7 +46,7 @@ fn chunk() -> CollectionVersion {
 }
 
 fn check(old: Vec<CollectionVersion>, new: Vec<CollectionVersion>) -> Result<(), String> {
-    validate_collection_changes(&old, &new)
+    validate_collection_changes(&old, &new).map_err(|error| error.to_string())
 }
 
 #[test]
@@ -59,7 +59,10 @@ fn changing_max_chars_is_refused() {
     let mut patched = article();
     patched.chunked_fields[0].max_chars = 800;
     let err = check(vec![article(), chunk()], vec![patched, chunk()]).unwrap_err();
-    assert!(err.contains("chunk settings cannot be mutated"), "{err}");
+    assert!(
+        err.to_string().contains("chunk settings cannot be mutated"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -67,7 +70,10 @@ fn dropping_the_generated_flag_is_refused() {
     let mut patched = chunk();
     patched.chunk_of = None;
     let err = check(vec![article(), chunk()], vec![article(), patched]).unwrap_err();
-    assert!(err.contains("chunk settings cannot be mutated"), "{err}");
+    assert!(
+        err.to_string().contains("chunk settings cannot be mutated"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -80,7 +86,10 @@ fn adding_a_field_to_a_chunk_collection_is_refused() {
         CType::LwwRegister,
     ));
     let err = check(vec![article(), chunk()], vec![article(), patched]).unwrap_err();
-    assert!(err.contains("fields cannot be mutated"), "{err}");
+    assert!(
+        err.to_string().contains("fields cannot be mutated"),
+        "{err}"
+    );
 }
 
 fn placeholder(of: &CollectionVersion) -> CollectionVersion {
@@ -94,7 +103,8 @@ fn placeholder(of: &CollectionVersion) -> CollectionVersion {
 fn filling_a_placeholder_with_chunk_settings_is_refused() {
     let err = check(vec![placeholder(&article())], vec![article()]).unwrap_err();
     assert!(
-        err.contains("chunk settings cannot be added by a patch"),
+        err.to_string()
+            .contains("chunk settings cannot be added by a patch"),
         "{err}"
     );
 }
@@ -103,7 +113,8 @@ fn filling_a_placeholder_with_chunk_settings_is_refused() {
 fn filling_a_placeholder_with_a_chunk_collection_is_refused() {
     let err = check(vec![placeholder(&chunk())], vec![chunk()]).unwrap_err();
     assert!(
-        err.contains("chunk settings cannot be added by a patch"),
+        err.to_string()
+            .contains("chunk settings cannot be added by a patch"),
         "{err}"
     );
 }
@@ -113,7 +124,10 @@ fn a_view_with_a_chunked_field_is_refused() {
     let mut view = article();
     view.query = Some(QuerySource::new(serde_json::json!({ "Name": "Source" })));
     let err = validate_new_collections_with_existing(&[view, chunk()], &[]).unwrap_err();
-    assert_eq!(err, "@chunk is not allowed in a view. Field: Article.body");
+    assert_eq!(
+        err.to_string(),
+        "@chunk is not allowed in a view. Field: Article.body"
+    );
 }
 
 #[test]
@@ -160,7 +174,8 @@ fn a_first_version_below_the_minimum_max_chars_is_refused() {
     article.chunked_fields[0].max_chars = schema::MIN_CHUNK_MAX_CHARS - 1;
     let err = schema::definition_validation::validate_new_collections(&[article]).unwrap_err();
     assert!(
-        err.contains("maxChars must be at least 64, got 63"),
+        err.to_string()
+            .contains("maxChars must be at least 64, got 63"),
         "{err}"
     );
 }
@@ -223,7 +238,10 @@ fn changing_the_splitter_version_is_refused() {
         vec![on_splitter(OTHER_SPLITTER), chunk()],
     )
     .unwrap_err();
-    assert!(err.contains("chunk settings cannot be mutated"), "{err}");
+    assert!(
+        err.to_string().contains("chunk settings cannot be mutated"),
+        "{err}"
+    );
     assert_eq!(
         schema::chunk_settings_change(&article(), &on_splitter(OTHER_SPLITTER)),
         Some(ChunkSettingsChange::SplitterVersion)
@@ -245,6 +263,16 @@ fn the_splitter_version_names_itself_in_the_refusal() {
             .ends_with("Changed: the @chunk splitter version"),
         "{err}"
     );
+    let schema::SchemaError::ChunkSettings(cause) = err else {
+        panic!("expected the typed chunk settings cause");
+    };
+    assert!(matches!(
+        *cause,
+        schema::ChunkSettingsError::Changed {
+            changed: ChunkSettingsChange::SplitterVersion,
+            ..
+        }
+    ));
 }
 
 /// A first version on rules this node lacks is still valid; only cutting its text fails.
@@ -318,7 +346,7 @@ fn renaming_the_parent_is_refused() {
         vec![active(renamed(article())), active(chunk())],
     )
     .unwrap_err();
-    assert!(err.contains(CHANGED_NAME), "{err}");
+    assert!(err.to_string().contains(CHANGED_NAME), "{err}");
 }
 
 #[test]

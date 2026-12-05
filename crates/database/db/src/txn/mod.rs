@@ -36,7 +36,7 @@ pub(crate) fn bind_projection(
     context: &defra_core::RequestContext,
     inputs: Option<&query::prepared::PreparedInputMemo>,
 ) -> NamespaceView {
-    if !view.has_document_projector() {
+    if !crate::document_projection::has_document_projector(&view) {
         return view;
     }
     view.with_projection_context(context)
@@ -126,7 +126,7 @@ impl OwedAcpRegistration {
                         }
                         continue;
                     }
-                    if let Some(object) = crate::collection::acp::collection_to_register(
+                    if let Some(object) = crate::collection::acp::collection_to_register_acp(
                         acp.as_ref(),
                         Some(&creator),
                         schema,
@@ -140,7 +140,10 @@ impl OwedAcpRegistration {
                 }
                 acp.register_objects(&creator, &owed)
                     .await
-                    .map_err(|failure| failure.error)
+                    .map_err(|error| match error {
+                        acp::Error::Registration(failure) => failure.error,
+                        other => other,
+                    })
             },
         )
         .await
@@ -173,7 +176,10 @@ impl OwedAcpRegistration {
 /// handles of one request (its fetcher, mutator and collection provider)
 /// share it with no lock. What needs it held alone (a statement savepoint, the
 /// commit, a discard) takes `&mut self` or `self`.
-pub struct DbTxn<S: Store> {
+pub struct DbTxn<S>
+where
+    S: Store,
+{
     /// The underlying BasicTxn. `None` after commit/discard.
     txn: Option<BasicTxn>,
     /// Whether this is an explicit transaction.
@@ -212,6 +218,10 @@ pub struct DbTxn<S: Store> {
     /// The store `DB::new_txn` began this transaction on, for a later
     /// snapshot of it. `None` for a transaction begun any other way.
     store: Option<Arc<S>>,
+    /// The fence of this transaction's explicit commit, once its owner hands
+    /// it over. Post-commit work uses it to wait for every other landing
+    /// commit without waiting on its own.
+    commit_token: Arc<regolith::sync::Atom<Option<fence::CommitToken>>>,
 }
 
 /// What a statement's rollback puts back beside the engine's own savepoint.
@@ -250,7 +260,10 @@ where
     shareable::<DbTxn<S>>();
 }
 
-impl<S: Store> DbTxn<S> {
+impl<S> DbTxn<S>
+where
+    S: Store,
+{
     /// Create a new implicit DbTxn.
     pub fn new(txn: BasicTxn) -> Self {
         Self::with_codes(txn, false, Arc::default())
@@ -278,7 +291,16 @@ impl<S: Store> DbTxn<S> {
             observed_owners: regolith::sync::OnceCell::new(),
             commit_registrations: regolith::sync::OnceCell::new(),
             store: None,
+            commit_token: Arc::new(regolith::sync::Atom::new(None)),
         }
+    }
+
+    pub(crate) fn commit_token(&self) -> Arc<regolith::sync::Atom<Option<fence::CommitToken>>> {
+        Arc::clone(&self.commit_token)
+    }
+
+    fn set_commit_token(&self, token: fence::CommitToken) {
+        self.commit_token.store(Some(token));
     }
 
     pub(crate) fn on_store(mut self, store: Arc<S>) -> Self {
@@ -296,7 +318,7 @@ impl<S: Store> DbTxn<S> {
         let id = self.txn.as_ref().map_or(0, BasicTxn::id);
         let txn = BasicTxn::new(&**store, id, true)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         Ok(Some(Self::of_database(txn, self.vector_codes.clone())))
     }
 
@@ -333,6 +355,13 @@ impl<S: Store> DbTxn<S> {
             .peek(|map| map.get(name).cloned())
     }
 
+    /// The database's cached current handle for `version_id`, if it has one.
+    pub(crate) fn shared_collection_by_version_id(&self, version_id: &str) -> Option<Collection> {
+        self.shared_collections
+            .as_ref()?
+            .peek(|map| map.by_version(version_id).cloned())
+    }
+
     /// Create a new explicit DbTxn.
     pub fn new_explicit(txn: BasicTxn) -> Self {
         Self::with_codes(txn, true, Arc::default())
@@ -343,14 +372,15 @@ impl<S: Store> DbTxn<S> {
     /// is held by storage until the winning commit receipt is available.
     pub fn into_retry_attempt(
         mut self,
-    ) -> storage::corekv::Result<(
+    ) -> crate::Result<(
         Box<dyn storage::corekv::RetryAttemptIO>,
         storage::corekv::TxnCallbacks,
     )> {
         if self.catalog.owes() {
             return Err(storage::corekv::Error::Other(
                 "retry attempts cannot carry pending collection ACP registrations".into(),
-            ));
+            )
+            .into());
         }
         let txn = self
             .txn
@@ -442,6 +472,17 @@ impl<S: Store> DbTxn<S> {
         self.txn.as_ref().map(|t| t.id()).ok_or(Error::TxnNotActive)
     }
 
+    /// What this transaction's view of the collections depends on, besides
+    /// the committed collections: which transaction it is, the changes its
+    /// catalog took, and the writes it made to the keys collections are read
+    /// from. While all three are unchanged, so is every collection the
+    /// transaction reads. `None` once it has been committed or discarded.
+    pub fn view_stamp(&self) -> Option<[u64; 3]> {
+        let writes = self.txn.as_ref()?.catalog_writes();
+        let (serial, generation) = self.catalog.stamp();
+        Some([serial, generation, writes])
+    }
+
     /// Check if this is a read-only transaction.
     ///
     /// Returns an error if the transaction has been committed or discarded.
@@ -470,7 +511,7 @@ impl<S: Store> DbTxn<S> {
             .as_ref()
             .map(|t| {
                 let view = t.datastore();
-                if view.has_document_projector() {
+                if crate::document_projection::has_document_projector(&view) {
                     view.with_projection_staged(self.owed_staged().shared())
                 } else {
                     view
@@ -656,7 +697,7 @@ impl<S: Store> DbTxn<S> {
         let maybe_version_id = systemstore
             .get(&name_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         let version_id = match maybe_version_id {
             Some(data) => {
@@ -696,7 +737,7 @@ impl<S: Store> DbTxn<S> {
         let maybe_data = systemstore
             .get(&collection_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // Process result and update cache
         if let Some(data) = maybe_data {
@@ -748,7 +789,7 @@ impl<S: Store> DbTxn<S> {
 
         let mut iter = systemstore.iterator(opts).await.map_err(|e| {
             tracing::error!(error = ?e, "Failed to create iterator during collection load");
-            Error::Storage(e)
+            Error::from(e)
         })?;
 
         // Collect version_ids first (to avoid holding iterator across lookups)
@@ -845,7 +886,7 @@ impl<S: Store> DbTxn<S> {
                     );
                 }
                 Err(e) => {
-                    return Err(Error::Storage(e));
+                    return Err(Error::from(e));
                 }
             }
         }
@@ -948,7 +989,7 @@ impl<S: Store> DbTxn<S> {
         let version_id = systemstore
             .get(&CollectionNameKey::new(collection.name()).bytes())
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .and_then(|bytes| String::from_utf8(bytes.into()).ok());
         if version_id.as_deref() != Some(collection.version_id()) {
             return Err(Error::CollectionNotFound(collection.name().to_string()));
@@ -967,7 +1008,7 @@ impl<S: Store> DbTxn<S> {
         let schema_bytes = systemstore
             .get(&CollectionKey::new(collection.version_id()).bytes())
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::CollectionNotFound(collection.name().to_string()))?;
         // The definition this handle was serialized from, byte for byte, with
         // the root ID stored apart the same, is the handle's definition: it is
@@ -1138,6 +1179,15 @@ impl<S: Store> DbTxn<S> {
     ///
     /// This should only be called by the transaction creator.
     pub async fn force_commit(mut self) -> Result<()> {
+        self.commit_without_fence().await
+    }
+
+    pub(crate) async fn force_commit_with_token(mut self, token: fence::CommitToken) -> Result<()> {
+        self.set_commit_token(token);
+        self.commit_without_fence().await
+    }
+
+    async fn commit_without_fence(&mut self) -> Result<()> {
         if let Err(error) = self.run_pending_collection_acp_registrations().await {
             if let Err(discard_error) = self.discard_active_txn() {
                 tracing::warn!(

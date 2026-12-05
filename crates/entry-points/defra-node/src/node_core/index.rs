@@ -82,8 +82,7 @@ impl NodeCore<'_> {
     ) -> Result<IndexDescription> {
         let caller = self.node.admitted_caller(context)?;
         if caller.txn().is_some() {
-            let kind = IndexManager::requested_kind(&fields, unique, vector, fulltext)
-                .map_err(db::Error::from)?;
+            let kind = IndexManager::requested_kind(&fields, unique, vector, fulltext)?;
             return self
                 .node
                 .runner()

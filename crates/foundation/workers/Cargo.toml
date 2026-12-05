@@ -19,6 +19,7 @@ regolith.workspace = true
 # The per-key queues a worker keeps for document affinity.
 rapidhash.workspace = true
 tracing.workspace = true
+thiserror.workspace = true
 
 # Pinning, memory policy, memory locking and priorities. Already in the
 # lockfile through regolith and the CLI.

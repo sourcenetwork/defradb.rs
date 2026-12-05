@@ -37,6 +37,7 @@ async fn start(directory: &Path, policies: Vec<SeededPolicy>) -> HostedNode {
                 .expect("clock")
                 .as_secs(),
             policies,
+            devices: Vec::new(),
         },
         device: vera_embedded::HostDevice::Alone,
         listen: "127.0.0.1:0".parse().expect("address"),
@@ -67,7 +68,7 @@ async fn provider(
         transport.clone(),
         transport,
         node.consensus_key(),
-        vera::vera_rs::GenesisSource::Hosted,
+        vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
         signer,
         worker,
         &tuning,

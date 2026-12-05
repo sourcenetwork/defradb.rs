@@ -26,7 +26,7 @@ async fn reaches(
     let job = txn_job(|turn| Box::pin(async move { turn.context().is_ok() }));
     match registry.run_as(context, handle, None, job).await {
         Ok(lent) => lent,
-        Err(TransactionError::NotFound(_)) => false,
+        Err(query::QueryError::Transaction(TransactionError::NotFound(_))) => false,
         Err(error) => panic!("unexpected registry error: {error}"),
     }
 }
@@ -47,7 +47,9 @@ fn only_the_context_that_began_a_transaction_reaches_it() {
                 .is_err());
             assert!(matches!(
                 registry.commit_as(&stranger, &handle).await,
-                Err(TransactionError::NotFound(_))
+                Err(query::QueryError::Transaction(TransactionError::NotFound(
+                    _
+                )))
             ));
         }
 

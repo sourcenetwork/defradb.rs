@@ -18,6 +18,23 @@ pub const INDEX_FORMAT_KEY: &[u8] = b"/system/index_format";
 /// Its value is the number of entries copied, eight bytes big-endian.
 pub const AT_REST_REWRITE_KEY: &[u8] = b"/system/at_rest_rewrite";
 
+/// Start of every owed-reindex key; the collection ID follows.
+pub const REINDEX_OWED_PREFIX: &[u8] = b"/reindex/owed/";
+
+/// The starts of every key a transaction's collection view is read from: a
+/// collection's name, definition, versions and short ID (`/collection/`),
+/// its index actions (`/a/`) and its owed reindex. A transaction counts its
+/// writes under them, so an unchanged count proves the view it would read
+/// unchanged.
+pub const CATALOG_PREFIXES: &[&[u8]] = &[b"/collection/", b"/a/", REINDEX_OWED_PREFIX];
+
+/// Whether the systemstore key `key` is one a collection view is read from.
+pub fn is_catalog_key(key: &[u8]) -> bool {
+    CATALOG_PREFIXES
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
 const ACTION_STATUS_PREFIX: &str = "/a/s";
 const ACTION_REASON_PREFIX: &str = "/a/r";
 const ACTION_PROGRESS_PREFIX: &str = "/a/p";
@@ -774,6 +791,37 @@ impl Key for IndexIDSequenceKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every key a collection view is read from counts as a catalog key: a
+    /// collection's name, definition, versions and short ID, its index
+    /// actions and its owed reindex. The keys every document write touches
+    /// do not, so writing documents never moves a transaction's view.
+    #[test]
+    fn every_key_a_collection_view_reads_is_a_catalog_key() {
+        let view_keys = [
+            CollectionNameKey::new("Users").bytes(),
+            CollectionKey::new("users-v1").bytes(),
+            CollectionVersionKey::new("users", "users-v1").bytes(),
+            CollectionID::new("users").bytes(),
+            ActionStatusKey::new("users", Action::TRUNCATE).bytes(),
+            ActionReasonKey::new("users", Action::TRUNCATE, "index").bytes(),
+            ActionProgressKey::new("users", Action::TRUNCATE, "index").bytes(),
+            [REINDEX_OWED_PREFIX, b"users"].concat(),
+        ];
+        for key in view_keys {
+            assert!(is_catalog_key(&key), "{}", String::from_utf8_lossy(&key));
+        }
+        let document_keys = [
+            crate::keys::doc_id_index::DocShortIDToDocIDKey::new(1).bytes(),
+            crate::keys::doc_id_index::DocIDToDocRefKey::new("bae-1").bytes(),
+            crate::keys::doc_id_index::DocShortIDSequenceKey::new().bytes(),
+            CollectionIDSequenceKey::new().bytes(),
+            P2PDocumentKey::new("bae-1").bytes(),
+        ];
+        for key in document_keys {
+            assert!(!is_catalog_key(&key), "{}", String::from_utf8_lossy(&key));
+        }
+    }
 
     #[test]
     fn action_status_key_round_trips_collection_and_subject_actions() {

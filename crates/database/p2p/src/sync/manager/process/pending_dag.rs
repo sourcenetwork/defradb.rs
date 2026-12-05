@@ -298,7 +298,10 @@ fn waiting_durable_root_fits_after_removing(
         })
 }
 
-impl<B: Blockstore + 'static> SyncManager<B> {
+impl<B> SyncManager<B>
+where
+    B: Blockstore + 'static,
+{
     pub(crate) fn pending_dag_lease(&self, root_cid: Cid) -> PendingDagLease {
         PendingDagLease {
             root_cid,

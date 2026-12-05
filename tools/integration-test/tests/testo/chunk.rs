@@ -2,6 +2,7 @@ mod access_events;
 mod access_grant;
 mod access_p2p;
 mod access_parent;
+mod access_predict;
 mod access_support;
 mod access_verify;
 mod access_writes;

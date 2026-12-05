@@ -24,10 +24,16 @@ base64.workspace = true
 k256.workspace = true
 p256 = "0.14"
 web-time.workspace = true
+# Test-only BLS token minter. Production identity does not sign BLS.
+blst = { workspace = true, optional = true }
+
+[features]
+testing = ["dep:blst"]
 
 [dev-dependencies]
 proptest.workspace = true
 workers = { path = "../../foundation/workers" }
+blst.workspace = true
 
 [lints]
 workspace = true

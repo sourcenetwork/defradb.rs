@@ -12,7 +12,7 @@ use document::Document;
 use query::doc_stream::DocStream;
 use storage::corekv::{IterOptions, Store};
 
-use crate::collection::loader::get_collection_with_lazy_load;
+use crate::collection::loader::get_collection_with_lazy_load_query;
 use crate::collection::stream::CollectionDocStream;
 use crate::collection::Collection;
 use datastore::NamespaceView;
@@ -21,7 +21,10 @@ use super::LensedDocFetcher;
 
 /// Pulls documents from storage and applies the lensed fetcher's per-document
 /// migration to each one as it is yielded.
-struct LensedDocStream<S: Store + 'static> {
+struct LensedDocStream<S>
+where
+    S: Store + 'static,
+{
     inner: Box<dyn DocStream>,
     fetcher: LensedDocFetcher<S>,
     collection: Collection,
@@ -31,14 +34,17 @@ struct LensedDocStream<S: Store + 'static> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocStream for LensedDocStream<S> {
+impl<S> DocStream for LensedDocStream<S>
+where
+    S: Store + 'static,
+{
     async fn next(&mut self) -> query::error::Result<Option<(Document, bool)>> {
         let Some((doc, is_deleted)) = self.inner.next().await? else {
             return Ok(None);
         };
         let processed = self
             .fetcher
-            .process_document(doc, &self.collection, &self.datastore, self.has_migrations)
+            .process_document_query(doc, &self.collection, &self.datastore, self.has_migrations)
             .await?;
         Ok(Some((processed, is_deleted)))
     }
@@ -56,14 +62,17 @@ impl<S: Store + 'static> DocStream for LensedDocStream<S> {
     }
 }
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn stream_all_with_deleted_impl(
         &self,
         collection_name: &str,
         show_deleted: bool,
     ) -> query::error::Result<Box<dyn DocStream>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         // Full-history check (matching Go), same as the eager paths.
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
@@ -95,7 +104,10 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
     }
 }
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     /// The seeking counterpart of
     /// [`stream_all_with_deleted_impl`](Self::stream_all_with_deleted_impl).
     /// Identical but for its source: point reads instead of a prefix scan, so
@@ -107,7 +119,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
         show_deleted: bool,
     ) -> query::error::Result<Box<dyn DocStream>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
 
         Ok(Box::new(LensedDocStream {
@@ -126,7 +138,10 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
     }
 }
 
-impl<S: Store + 'static> LensedDocFetcher<S> {
+impl<S> LensedDocFetcher<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn stream_index_scan_impl(
         &self,
         collection_name: &str,
@@ -138,7 +153,7 @@ impl<S: Store + 'static> LensedDocFetcher<S> {
             return Ok(None);
         }
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
         let inner = IndexDocStream::open(
             collection.clone(),

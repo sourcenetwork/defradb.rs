@@ -8,7 +8,7 @@ use crate::stats::Stats;
 
 /// Turns the outcome of a `catch_unwind` around network work into the
 /// work's result, counting and logging a panic once, where it happened.
-pub(crate) fn contain<T>(stats: &Stats, outcome: std::thread::Result<T>) -> Result<T, EdgeError> {
+pub(crate) fn contain<T>(stats: &Stats, outcome: std::thread::Result<T>) -> crate::Result<T> {
     outcome.map_err(|payload| {
         let message = panic_message(payload.as_ref());
         stats.panicked();

@@ -26,7 +26,7 @@ struct CountingValidator {
 
 #[async_trait]
 impl WriteValidator for CountingValidator {
-    async fn validate_write(&self, request: &WriteRequest<'_>) -> Result<(), String> {
+    async fn validate_write(&self, request: &WriteRequest<'_>) -> query::Result<()> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if request.kind == query::mapper::MutationType::Truncate {
             assert!(!workers::on_worker());
@@ -50,7 +50,7 @@ impl WriteValidator for CountingValidator {
             .chain(std::iter::once(request.update_input))
             .any(|input| input.get("body") == Some(&JsonValue::String(String::new())));
         if empty {
-            return Err("a note needs a body".to_string());
+            return Err(query::QueryError::execution("a note needs a body"));
         }
         Ok(())
     }

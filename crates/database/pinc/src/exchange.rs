@@ -34,7 +34,10 @@ struct SharedPeer {
     addr: Option<SocketAddr>,
 }
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     /// Give the peer of `connection` this node's other peers.
     pub(super) async fn share_peers(&self, connection: &Connection<H>) {
         let to = connection.remote();

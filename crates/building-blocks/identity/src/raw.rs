@@ -74,7 +74,10 @@ impl RawIdentity {
     }
 
     /// Creates a new RawIdentity from any PrivateKey implementation.
-    pub fn from_private_key<P: PrivateKey + 'static>(private_key: P) -> Result<Self> {
+    pub fn from_private_key<P>(private_key: P) -> Result<Self>
+    where
+        P: PrivateKey + 'static,
+    {
         match private_key.key_type() {
             KeyType::Ed25519 => {
                 let raw_bytes = private_key.raw();
@@ -140,6 +143,7 @@ impl RawIdentity {
                     .map_err(|e| Error::InvalidKeyBytes(KeyType::Secp256r1, e.to_string()))?;
                 Self::from_secp256r1(private_key)
             }
+            IdentityKeyType::Bls12381 => Err(Error::UnsupportedKeyType(KeyType::Bls12381)),
         }
     }
 

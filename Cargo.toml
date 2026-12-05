@@ -47,7 +47,10 @@ members = [
     "proofs",
     "benches",
 ]
-exclude = ["tools/lenses"]
+exclude = ["tools/lenses", "tools/code-shape"]
+
+[workspace.metadata.dylint]
+libraries = [{ path = "tools/code-shape" }]
 
 [workspace.package]
 version = "0.5.0"
@@ -69,6 +72,9 @@ repository = "https://github.com/sourcenetwork/defradb.rs"
 # contributors can't accidentally introduce it. Use `regolith::sync::Mutex`
 # (or restructure to drop the guard before awaiting) in any flagged
 # site.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values("defra_code_shape"))'] }
+
 [workspace.lints.clippy]
 await_holding_lock = "warn"
 await_holding_refcell_ref = "warn"
@@ -139,6 +145,7 @@ sha2 = "0.10"
 # once those stabilize. Tracked in #652.
 rand = "0.10"
 aes-gcm = "0.11"
+blst = "0.3"
 hex = "0.4"
 base64 = "0.23"
 
@@ -303,9 +310,9 @@ opt-level = "z"
 
 [patch.crates-io]
 # Temporary: the unreleased Vera 0.2.0 crates, from vera.rs main.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "18d9f25a238e9187b3dcfa72c750281ae544b2ce" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }

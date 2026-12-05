@@ -11,7 +11,10 @@ use std::sync::Arc;
 use storage::corekv::{IterOptions, Store};
 use storage::keys::headstore::{HeadstoreDocKey, HeadstorePriorityKey};
 
-impl<S: Store + 'static> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store + 'static,
+{
     async fn downsample_gc_cutoff_nanos(
         self: &Arc<Self>,
         plan: &DownsamplePlan,
@@ -69,8 +72,7 @@ impl<S: Store + 'static> crate::database::DB<S> {
             headstore,
             IterOptions::new().with_prefix(HeadstoreDocKey::document_prefix(doc_short_id)),
         )
-        .await
-        .map_err(Error::Storage)?;
+        .await?;
 
         let mut cids = RapidHashSet::new();
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
@@ -144,7 +146,7 @@ impl<S: Store + 'static> crate::database::DB<S> {
                 IterOptions::new().with_prefix(HeadstorePriorityKey::document_prefix(doc_short_id)),
             )
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         let mut entries = Vec::new();
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
             if let Some((priority, cid)) = Self::parse_priority_entry(doc_short_id, &pair.key) {
@@ -176,7 +178,7 @@ impl<S: Store + 'static> crate::database::DB<S> {
         let mut deleted_commits = RapidHashSet::new();
         let mut pruned_fields = RapidHashSet::new();
         for (key, cid, block) in pruned_commits {
-            headstore.delete(&key).await.map_err(Error::Storage)?;
+            headstore.delete(&key).await.map_err(Error::from)?;
             if !deleted_commits.insert(cid) {
                 continue;
             }
@@ -200,7 +202,7 @@ impl<S: Store + 'static> crate::database::DB<S> {
 
         for (key, cid) in field_entries {
             if pruned_fields.contains(&cid) {
-                headstore.delete(&key).await.map_err(Error::Storage)?;
+                headstore.delete(&key).await.map_err(Error::from)?;
             }
         }
         Ok(())

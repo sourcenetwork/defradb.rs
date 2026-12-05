@@ -32,7 +32,7 @@ impl ProviderChain {
     /// Whether `response`'s revision is one the newest certified term
     /// admits: a block above that term's cut of an earlier term was finalized
     /// by a device the term replaced.
-    pub(crate) fn admitted(&self, response: &ReceiptResponse) -> Result<bool, ProviderError> {
+    pub(crate) fn admitted(&self, response: &ReceiptResponse) -> crate::Result<bool> {
         let block = vera_domain::verify_finalized_block(&response.revision, &self.trusted)
             .map_err(unavailable)?;
         Ok(self
@@ -42,7 +42,7 @@ impl ProviderChain {
             .is_none_or(|certificate| certificate.admits(block.height, block.term)))
     }
 
-    async fn receipt(&self, submission: B256) -> Result<Option<ReceiptResponse>, ProviderError> {
+    async fn receipt(&self, submission: B256) -> crate::Result<Option<ReceiptResponse>> {
         self.client
             .receipt(submission, &self.trusted)
             .await
@@ -52,7 +52,7 @@ impl ProviderChain {
     /// Sends `wire` until it is confirmed at a revision the newest certified
     /// term admits, asking at each newly verified height
     /// (`receipt_wait.rs`).
-    async fn send_and_confirm(&self, wire: &[u8]) -> Result<Replayed, ProviderError> {
+    async fn send_and_confirm(&self, wire: &[u8]) -> crate::Result<Replayed> {
         let submission = NativeTx::decode_wire(wire).map_err(unavailable)?.tx_id().0;
         let response = until_receipt(
             self.light_client.as_ref(),
@@ -67,9 +67,13 @@ impl ProviderChain {
             || async move {
                 match self.client.send(wire).await {
                     Ok(_) => Ok(true),
-                    Err(error) if error.retryable() => Ok(false),
+                    Err(error) if error.client_error().is_some_and(ClientError::retryable) => {
+                        Ok(false)
+                    }
                     // An admission error cannot disprove an earlier send.
-                    Err(ClientError::Rpc { .. }) => Ok(true),
+                    Err(error) if matches!(error.client_error(), Some(ClientError::Rpc { .. })) => {
+                        Ok(true)
+                    }
                     Err(error) => Err(unavailable(error)),
                 }
             },
@@ -89,7 +93,7 @@ impl ProviderChain {
 }
 
 impl Chain for ProviderChain {
-    fn holds(&self, submission: B256) -> MaybeBoxFuture<'_, Result<bool, ProviderError>> {
+    fn holds(&self, submission: B256) -> MaybeBoxFuture<'_, crate::Result<bool>> {
         Box::pin(async move {
             match self.receipt(submission).await? {
                 Some(response) => self.admitted(&response),
@@ -98,7 +102,7 @@ impl Chain for ProviderChain {
         })
     }
 
-    fn replay<'a>(&'a self, wire: &'a [u8]) -> MaybeBoxFuture<'a, Result<Replayed, ProviderError>> {
+    fn replay<'a>(&'a self, wire: &'a [u8]) -> MaybeBoxFuture<'a, crate::Result<Replayed>> {
         Box::pin(async move {
             nuclei::time::timeout(self.timeout, self.send_and_confirm(wire))
                 .await

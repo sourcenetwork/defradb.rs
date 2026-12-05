@@ -69,7 +69,10 @@ impl<B> CountingBlockstore<B> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<B: blockstore::Blockstore> blockstore::Blockstore for CountingBlockstore<B> {
+impl<B> blockstore::Blockstore for CountingBlockstore<B>
+where
+    B: blockstore::Blockstore,
+{
     async fn get(&self, cid: &Cid) -> blockstore::Result<Option<bytes::Bytes>> {
         self.gets.fetch_add(1, Ordering::Relaxed);
         self.inner.get(cid).await
@@ -341,7 +344,12 @@ struct FailingPostCommitAction;
 
 #[async_trait]
 impl CompositePostCommitAction for FailingPostCommitAction {
-    async fn run(self: Box<Self>) -> Result<(), MergeError> {
+    async fn run(self: Box<Self>) -> db::Result<()> {
+        self.run_merge().await.map_err(db::Error::from)
+    }
+}
+impl FailingPostCommitAction {
+    pub(crate) async fn run_merge(self: Box<Self>) -> Result<(), MergeError> {
         Err(MergeError::MergeFailed(
             "test post-commit failure".to_string(),
         ))
@@ -682,7 +690,7 @@ fn verify_tampered_block_returns_error() {
         assert!(result.is_err(), "tampered block should be rejected");
         assert!(
             matches!(
-                result.unwrap_err(),
+                MergeError::from(result.unwrap_err()),
                 MergeError::SignatureVerificationFailed { .. }
             ),
             "expected SignatureVerificationFailed"
@@ -723,7 +731,7 @@ fn verify_missing_signature_block_returns_error() {
             "missing signature block should be rejected"
         );
         assert!(matches!(
-            result.unwrap_err(),
+            MergeError::from(result.unwrap_err()),
             MergeError::SignatureVerificationFailed { .. }
         ));
     })
@@ -754,7 +762,7 @@ fn verify_corrupt_signature_block_returns_error() {
             "corrupt signature block should be rejected"
         );
         assert!(matches!(
-            result.unwrap_err(),
+            MergeError::from(result.unwrap_err()),
             MergeError::SignatureVerificationFailed { .. }
         ));
     })
@@ -788,7 +796,7 @@ fn verify_signature_rejects_non_utf8_identity() {
             )
             .await;
         assert!(
-            matches!(result, Err(MergeError::SignatureVerificationFailed { reason, .. })
+            matches!(result.map_err(MergeError::from), Err(MergeError::SignatureVerificationFailed { reason, .. })
         if reason.contains("not valid UTF-8"))
         );
     })
@@ -890,7 +898,7 @@ fn verify_forged_bls_signature_returns_error() {
             .await;
         assert!(result.is_err(), "forged BLS signature should be rejected");
         assert!(matches!(
-            result.unwrap_err(),
+            MergeError::from(result.unwrap_err()),
             MergeError::SignatureVerificationFailed { .. }
         ));
     })
@@ -1467,6 +1475,7 @@ fn a_counter_block_on_an_lww_field_is_refused() {
             .await
             .err()
             .expect("a counter block on an LWW field is refused");
+        let error = MergeError::from(error);
         txn.force_discard().unwrap();
         let message = error.to_string();
         assert!(
@@ -1554,6 +1563,7 @@ fn a_text_block_on_an_lww_field_is_refused() {
             .await
             .err()
             .expect("a Text block on an LWW field is refused");
+        let error = MergeError::from(error);
         txn.force_discard().unwrap();
         let message = error.to_string();
         assert!(
@@ -2981,6 +2991,7 @@ impl kms::KmsService for StubKms {
                 let _ = tx
                     .send(Err(kms::Error::AccessDenied {
                         reason: "test policy denied".into(),
+                        source: None,
                     }))
                     .await;
             }
@@ -3084,7 +3095,7 @@ fn composite_kms_unavailable_rolls_back_and_retries() {
             )
             .await;
         assert!(matches!(
-            first,
+            first.map_err(MergeError::from),
             Err(MergeError::Kms(kms::Error::KeyUnavailable))
         ));
 
@@ -3383,7 +3394,7 @@ fn decrypt_block_data_treats_wrong_kms_key_as_retryable() {
             .await;
 
         assert!(matches!(
-            result,
+            result.map_err(MergeError::from),
             Err(MergeError::Kms(kms::Error::Crypto(_)))
         ));
     })
@@ -4012,7 +4023,7 @@ fn merge_depth_policy_accepts_last_supported_depth_and_rejects_limit() {
         .ensure_merge_depth(&cid, DEFAULT_MAX_MERGE_DEPTH - 1)
         .is_ok());
     assert!(matches!(
-        handler.ensure_merge_depth(&cid, DEFAULT_MAX_MERGE_DEPTH),
+        handler.ensure_merge_depth(&cid, DEFAULT_MAX_MERGE_DEPTH).map_err(MergeError::from),
         Err(MergeError::DepthExceeded {
             cid: error_cid,
             depth: DEFAULT_MAX_MERGE_DEPTH,
@@ -4026,7 +4037,9 @@ fn merge_depth_policy_accepts_last_supported_depth_and_rejects_limit() {
     );
     assert!(custom_handler.ensure_merge_depth(&cid, 16).is_ok());
     assert!(matches!(
-        custom_handler.ensure_merge_depth(&cid, 17),
+        custom_handler
+            .ensure_merge_depth(&cid, 17)
+            .map_err(MergeError::from),
         Err(MergeError::DepthExceeded { depth: 17, .. })
     ));
 }
@@ -4057,7 +4070,7 @@ fn composite_identity_uses_merge_depth_policy() {
         assert!(matches!(
             handler
                 .resolve_composite_doc_id(&child_cid, &child, 16)
-                .await,
+                .await.map_err(MergeError::from),
             Err(MergeError::DepthExceeded {
                 cid: error_cid,
                 depth: 17,

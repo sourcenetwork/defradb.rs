@@ -21,13 +21,12 @@ use std::time::Duration;
 use pinc::Hosted;
 use tracing::{debug, info, warn};
 
-use p2p::error::{Error, Result};
 use p2p::rt::oneshot;
 
 use super::addr::{advertised, parse_node_addr};
 use super::endpoint::NucleiIo;
 use super::services::ALPN_MUX;
-use super::wire::pinc_error;
+use super::{Error, Result};
 
 /// pinc's bound on the relays an endpoint names.
 const MAX_HUBS: usize = 4;
@@ -52,17 +51,18 @@ pub(super) fn limits(connections: usize) -> pinc::Limits {
 /// The hubs `tickets` name, each `<peer id>@<udp address>`.
 pub(super) fn hubs(tickets: &[String]) -> Result<Vec<pinc::Relay>> {
     if tickets.len() > MAX_HUBS {
-        return Err(Error::InvalidConfig(format!(
+        return Err(p2p::Error::InvalidConfig(format!(
             "a pinc node names at most {MAX_HUBS} hubs, not {}",
             tickets.len()
-        )));
+        ))
+        .into());
     }
     tickets
         .iter()
         .map(|ticket| {
             let addr = parse_node_addr(ticket)?;
             let udp = addr.direct.first().copied().ok_or_else(|| {
-                Error::InvalidConfig(format!("pinc hub {ticket} has no UDP address"))
+                p2p::Error::InvalidConfig(format!("pinc hub {ticket} has no UDP address"))
             })?;
             Ok(pinc::Relay::new(addr.node).with_udp(udp))
         })
@@ -111,6 +111,13 @@ impl std::fmt::Debug for HubConfig {
 /// which runs until the edge closes. A hub bound to a wildcard on a host
 /// with no address but loopback, and named no public address, fails: its
 /// ticket would name no address another host can reach.
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "the returned edge task retains its edge-owned join and cancellation contract"
+    )
+)]
 pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, edge::Task<()>)> {
     let (ready_tx, ready_rx) = oneshot::channel::<Result<String>>();
     let closing = edge.clone();
@@ -120,19 +127,22 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
             let socket = match nuclei::Handle::<std::net::UdpSocket>::bind(bind).await {
                 Ok(socket) => socket,
                 Err(error) => {
-                    let _ = ready_tx.send(Err(Error::Transport(format!(
-                        "failed to bind pinc hub socket {bind}: {error}"
-                    ))));
+                    let _ = ready_tx.send(Err(Error::Bind {
+                        socket: "pinc hub socket",
+                        address: bind,
+                        source: error,
+                    }));
                     return;
                 }
             };
             let local = socket.local_addr().unwrap_or(bind);
             let direct = advertised(local, &config.public_addrs);
             if direct.is_empty() {
-                let _ = ready_tx.send(Err(Error::InvalidConfig(format!(
+                let _ = ready_tx.send(Err(p2p::Error::InvalidConfig(format!(
                     "pinc hub bound to {local} has no address another host can reach: \
                      name one with --public-addr, or bind a specific address"
-                ))));
+                ))
+                .into()));
                 return;
             }
             let io = NucleiIo {
@@ -145,13 +155,31 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
                     .limits(limits(pinc::Limits::default().connections))
                     .hub(),
                 Err(error) => {
-                    let _ = ready_tx.send(Err(pinc_error("pinc hub", error)));
+                    let _ = ready_tx.send(Err(Error::protocol("pinc hub", error)));
                     return;
                 }
             };
             if config.relay {
+                // Members reach the hub over UDP; it accepts no stream
+                // carriers and has no peer relays to open one to.
+                let carriers = pinc::relay::CarrierFns::new(
+                    async || -> pinc::Result<((), pinc::CarrierKind)> {
+                        std::future::pending().await
+                    },
+                    async |_: &pinc::relay::Peer, _: pinc::CarrierKind| -> pinc::Result<()> {
+                        Err(pinc::Error::new(
+                            pinc::ErrorKind::Unreachable,
+                            "this hub opens no carriers",
+                        ))
+                    },
+                    async |_: &(), buf: Vec<u8>| -> (pinc::Result<usize>, Vec<u8>) { (Ok(0), buf) },
+                    async |_: &(), buf: Vec<u8>, _: usize| -> (pinc::Result<usize>, Vec<u8>) {
+                        (Ok(0), buf)
+                    },
+                    async |_: ()| {},
+                );
                 let built = base
-                    .relay_role(pinc::relay::Relay::builder(), udp_only_carriers())
+                    .relay_role(pinc::relay::Relay::builder(), carriers)
                     .build_io(io);
                 serve_hub(built, direct, ready_tx, closing).await;
             } else {
@@ -159,36 +187,10 @@ pub async fn spawn_hub(config: HubConfig, edge: edge::Edge) -> Result<(String, e
             }
         })
         .within(Duration::MAX);
-    let ticket = ready_rx
-        .await
-        .map_err(|_| Error::Transport("the pinc hub stopped before it was bound".to_owned()))??;
+    let ticket = ready_rx.await.map_err(|_| {
+        p2p::Error::Transport("the pinc hub stopped before it was bound".to_owned())
+    })??;
     Ok((ticket, task))
-}
-
-/// The relay role's carriers: none. Members reach the relay over UDP
-/// through the hub's endpoint, so no stream is ever accepted, and the
-/// relay lists no peer relays to open one to.
-#[allow(clippy::type_complexity)]
-fn udp_only_carriers() -> pinc::relay::CarrierFns<
-    impl AsyncFn() -> pinc::Result<((), pinc::CarrierKind)>,
-    impl AsyncFn(&pinc::relay::Peer, pinc::CarrierKind) -> pinc::Result<()>,
-    impl AsyncFn(&(), Vec<u8>) -> (pinc::Result<usize>, Vec<u8>),
-    impl AsyncFn(&(), Vec<u8>, usize) -> (pinc::Result<usize>, Vec<u8>),
-    impl AsyncFn(()),
-    (),
-> {
-    pinc::relay::CarrierFns::new(
-        async || -> pinc::Result<((), pinc::CarrierKind)> { std::future::pending().await },
-        async |_: &pinc::relay::Peer, _: pinc::CarrierKind| -> pinc::Result<()> {
-            Err(pinc::Error::new(
-                pinc::ErrorKind::Unreachable,
-                "this hub opens no carriers",
-            ))
-        },
-        async |_: &(), buf: Vec<u8>| -> (pinc::Result<usize>, Vec<u8>) { (Ok(0), buf) },
-        async |_: &(), buf: Vec<u8>, _: usize| -> (pinc::Result<usize>, Vec<u8>) { (Ok(0), buf) },
-        async |_: ()| {},
-    )
 }
 
 /// Announce the hub's ticket and run it until the edge closes.
@@ -204,7 +206,7 @@ async fn serve_hub<H, D>(
     let ep = match built {
         Ok(ep) => ep,
         Err(error) => {
-            let _ = ready.send(Err(pinc_error("pinc hub", error)));
+            let _ = ready.send(Err(Error::protocol("pinc hub", error)));
             return;
         }
     };

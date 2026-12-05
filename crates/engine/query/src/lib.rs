@@ -58,11 +58,11 @@ pub mod update_parts;
 pub use document::{DocumentMapping, RenderKey};
 pub use error::{QueryError, Result, TransactionError};
 pub use executor::{FilterOrigin, QueryExecutor, QueryRequest, QueryResponse, QueryResponseError};
-pub use fetcher::{CollectionProvider, StaticCollectionProvider};
+pub use fetcher::{CollectionProvider, StaticCollectionProvider, ViewStamp};
 pub use limits::{
     max_fragment_nesting_for_stack, query_thread_stack_bytes, FragmentNestingError, QueryLimits,
-    DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING, DEFAULT_MAX_QUERY_DEPTH,
-    DEFAULT_MAX_QUERY_WIDTH,
+    DEFAULT_MAX_FILTER_DEPTH, DEFAULT_MAX_FRAGMENT_NESTING, DEFAULT_MAX_JOIN_ROWS,
+    DEFAULT_MAX_QUERY_DEPTH, DEFAULT_MAX_QUERY_WIDTH,
 };
 pub use mapper::{Filter, Mutation, MutationType, Select};
 pub use mutator::{
@@ -77,8 +77,8 @@ pub use planner::{Doc, DocStatus, ExecInfo, PlanNode, Planner};
 pub use prepared::KnownInputs;
 pub use query_parse::{
     parse_filter_string, parse_mutations, parse_mutations_with_limits, parse_query,
-    parse_query_with_limits, parse_request, parse_request_with_limits, ExplainType,
-    ParsedOperation,
+    parse_query_with_limits, parse_request, parse_request_with_limits,
+    selected_operation_is_mutation, ExplainType, ParsedOperation,
 };
 pub use rest::{
     CollectionDocIdsPage, CollectionDocIdsPagination, RestError, RestOperations,

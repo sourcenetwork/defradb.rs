@@ -79,7 +79,7 @@ async fn browser_refuses_a_fulltext_language_it_does_not_ship() {
         .unwrap_err();
 
     assert_eq!(
-        error.as_string().as_deref(),
+        JsValue::from(error).as_string().as_deref(),
         Some("Schema error: unsupported browser full-text language 'SpANisH'; use 'english'")
     );
 }

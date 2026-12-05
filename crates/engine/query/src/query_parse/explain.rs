@@ -14,7 +14,7 @@ pub(crate) fn parse_explain_directive(
 ) -> Result<Option<ExplainType>> {
     for directive in directives {
         if directive.name == "explain" {
-            // Check for type argument: @explain(type: simple|execute|debug)
+            // Check for type argument: @explain(type: simple|execute|predict|debug)
             for (name, value) in &directive.arguments {
                 if name == "type" {
                     let type_str = match value {

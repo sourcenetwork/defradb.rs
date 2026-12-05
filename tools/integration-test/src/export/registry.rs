@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::convert::{all_safe, from_wire, to_wire, v, Variant};
+use super::convert::{all_safe, from_wire_harness, to_wire, v, Variant};
 use super::wire::WireStep;
 use crate::actions::*;
 
@@ -71,11 +71,15 @@ macro_rules! registry {
 
         /// Reads a scenario step as the op's action and writes it back; the
         /// step must survive.
-        pub fn check_typed(step: &WireStep) -> Result<(), String> {
+        pub fn check_typed(step: &WireStep) -> crate::Result<()> {
+            check_typed_harness(step).map_err(crate::Error::operation)
+        }
+
+        pub(crate) fn check_typed_harness(step: &WireStep) -> Result<(), String> {
             $({
                 let variants: Vec<Variant> = vec![$($variant),+];
                 if variants.iter().any(|v| v.op == step.op) {
-                    return from_wire::<$op>(step, &variants).map(drop);
+                    return from_wire_harness::<$op>(step, &variants).map(drop);
                 }
             })*
             Err(format!("no action for op {}", step.op))

@@ -34,7 +34,7 @@ fn exhaustive_admitted(
     vectors: &[Vec<f32>],
     query: &[f32],
     k: usize,
-    admit: impl Fn(NodeId) -> bool,
+    admit: impl ExhaustiveAdmittedCallback,
 ) -> Vec<NodeId> {
     let mut scored: Vec<(NodeId, f64)> = vectors
         .iter()
@@ -124,12 +124,14 @@ fn the_hits_are_the_nearest_admitted() {
 #[test]
 fn traversal_passes_through_rejected_nodes() {
     workers::block_on(async {
+# [cfg (test)] trait TraversalPassesThroughRejectedNodesCallback : Fn (NodeId) -> bool { } # [cfg (test)] impl < CallbackImplementation > TraversalPassesThroughRejectedNodesCallback for CallbackImplementation where CallbackImplementation : Fn (NodeId) -> bool + ? Sized { }
+
         let mut corpus = Corpus::new(CORPUS_SEED);
         let vectors = corpus.vectors(500, 16);
         let index = build(&vectors, GRAPH_SEED).await;
 
         for admit in [
-            &(|id: NodeId| id.0 >= 490) as &(dyn Fn(NodeId) -> bool + Sync),
+            &(|id: NodeId| id.0 >= 490) as &(dyn TraversalPassesThroughRejectedNodesCallback + Sync),
             &|id: NodeId| id.0 < 10,
             &|id: NodeId| (240..250).contains(&id.0),
         ] {
@@ -562,4 +564,11 @@ fn the_filter_is_applied_during_the_walk() {
         );
     })
     .unwrap()
+}
+
+trait ExhaustiveAdmittedCallback: Fn(NodeId) -> bool {}
+
+impl<CallbackImplementation> ExhaustiveAdmittedCallback for CallbackImplementation where
+    CallbackImplementation: Fn(NodeId) -> bool + ?Sized
+{
 }

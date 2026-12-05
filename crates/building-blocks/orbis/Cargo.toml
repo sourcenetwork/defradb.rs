@@ -46,7 +46,7 @@ edge = { path = "../../foundation/edge", features = ["testing"] }
 nuclei.workspace = true
 regolith.workspace = true
 rapidhash.workspace = true
-blst = "0.3"
+blst.workspace = true
 
 [build-dependencies]
 tonic-prost-build = { workspace = true }

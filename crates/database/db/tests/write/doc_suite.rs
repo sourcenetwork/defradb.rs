@@ -36,11 +36,12 @@ impl defra_core::signing::RemoteSigner for FailingCollectionSigner {
         &self,
         data: &[u8],
         _authorization: Option<&defra_core::signing::SigningAuthorization>,
-    ) -> Result<Vec<u8>, String> {
-        let block =
-            defra_core::block::Block::from_dag_cbor(data).map_err(|error| error.to_string())?;
+    ) -> defra_core::Result<Vec<u8>> {
+        let block = defra_core::block::Block::from_dag_cbor(data)?;
         if matches!(block.delta, defra_core::block::CrdtDelta::Collection(_)) {
-            return Err("injected collection signing failure".to_string());
+            return Err(defra_core::Error::RemoteSigning(
+                "injected collection signing failure".to_string(),
+            ));
         }
         Ok(vec![0; 64])
     }

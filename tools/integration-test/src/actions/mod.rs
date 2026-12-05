@@ -202,6 +202,7 @@ client_actions! {
         Await,
         GraphqlGet,
         Benchmark,
+        BlsBearer,
         ClientSigningSession,
         Close,
         CrashCommit,

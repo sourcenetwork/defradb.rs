@@ -168,7 +168,7 @@ jobs:
       # evicted main's (see ci.yml). On a fork's hosted runner the bucket is
       # unreachable, sccache does not start, and the build compiles locally.
       - uses: mozilla-actions/sccache-action@v0.0.11
-      - run: sccache --start-server && echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV" || true
+      - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi
 
       - name: Record how quiet the host is
         run: python3 head/tools/perf-site/loadguard.py --out loadguard.json
@@ -193,6 +193,7 @@ jobs:
       - name: Measure, interleaved
         run: |
           set -euo pipefail
+          read -r -a criterion_args <<< "$DEFRA_BENCH_CRITERION_ARGS"
           pass() {
             local side="$1" tag="$2"
             echo "::group::measure $tag ($side)"
@@ -202,7 +203,7 @@ jobs:
                 rm -rf target/criterion
                 DEFRA_BENCH_OUT="$GITHUB_WORKSPACE/$tag.jsonl" \
                   cargo bench --profile "$PERF_PROFILE" -p benches --bench "$family" \
-                  -- $DEFRA_BENCH_CRITERION_ARGS || true
+                  -- "${criterion_args[@]}" || true
                 if [ -d target/criterion ]; then
                   mkdir -p "$GITHUB_WORKSPACE/crit-$tag/$family"
                   cp -R target/criterion/. "$GITHUB_WORKSPACE/crit-$tag/$family/"
@@ -246,12 +247,18 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p site-head1 site-head2 site-base1 site-base2
-          PERF_HEAD=$(git -C head rev-parse HEAD)
-          PERF_BASE=$(git -C base rev-parse HEAD)
           for tag in head1 head2 base1 base2; do
             python3 head/tools/perf-site/publish.py --site "site-$tag" "platform-$tag.json" >/dev/null
           done
-          run_doc() { ls "site-$1"/runs/*.json | grep -v index.json | head -1; }
+          run_doc() {
+            local file
+            for file in "site-$1"/runs/*.json; do
+              [[ -f "$file" && ${file##*/} != index.json ]] || continue
+              printf '%s\n' "$file"
+              return
+            done
+            return 1
+          }
           python3 head/tools/perf-site/compare.py \
             --baseline "$(run_doc base1)" --baseline "$(run_doc base2)" \
             --current  "$(run_doc head1)" --current  "$(run_doc head2)" \

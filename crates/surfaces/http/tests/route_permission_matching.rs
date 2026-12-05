@@ -64,12 +64,6 @@ fn parameterized_routes_use_their_registered_permissions() {
                     RoutePermission::Required(NodePermission::DocumentDelete),
                 ),
                 (
-                    "/api/v0/collections/Users/describe",
-                    Method::GET,
-                    "/api/v0/collections/{name}/describe",
-                    RoutePermission::Required(NodePermission::CollectionGet),
-                ),
-                (
                     "/api/v0/collections/Users/exists",
                     Method::GET,
                     "/api/v0/collections/{name}/exists",

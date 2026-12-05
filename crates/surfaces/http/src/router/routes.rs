@@ -119,7 +119,6 @@ pub(crate) fn create_router_with_state_and_body_limits(
                 .patch(handlers::update_documents_with_filter)
                 .delete(handlers::delete_documents_with_filter),
         )
-        .route("/{name}/describe", get(handlers::describe_collection))
         .route("/{name}/exists", get(handlers::collection_exists))
         .route("/{name}/truncate", delete(handlers::truncate_collection))
         .route("/{name}/documents/purge", delete(handlers::purge_documents))
@@ -331,13 +330,12 @@ pub(crate) fn create_router_with_state_and_body_limits(
 mod tests {
     use super::*;
     use crate::mock::{
-        FailingMockP2POperations, MockDocumentAcpOperations, MockP2POperations, MockQueryExecutor,
+        FailingMockP2POperations, MockClient, MockP2POperations, MockQueryExecutor,
         MockRestOperations,
     };
     use crate::router::{
-        DocumentAcpOperations, ManageRequester, P2POperations, P2PResult, P2pDocumentInfo,
-        P2pDocumentRequest, RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult,
-        ReplicatorInfo,
+        ManageRequester, P2POperations, P2PResult, P2pDocumentInfo, P2pDocumentRequest,
+        RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult, ReplicatorInfo,
     };
     use axum::{
         body::{to_bytes, Body},
@@ -615,10 +613,9 @@ mod tests {
     #[nuclei::test]
     async fn document_acp_decide_route_returns_decision() {
         let executor = Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>;
-        let doc_acp = Arc::new(MockDocumentAcpOperations::with_allowed(false))
-            as Arc<dyn DocumentAcpOperations>;
+        let client = Arc::new(MockClient::new().with_allowed(false)) as Arc<dyn db::Client>;
         let state = AppStateBuilder::new(executor, edge::testing::edge())
-            .with_doc_acp(doc_acp)
+            .with_client(client)
             .build();
         let router = create_router_with_state(state);
 
@@ -700,8 +697,10 @@ mod tests {
             _target_addr: &str,
             _auth_token: Vec<u8>,
             _op: RemoteManageOp,
-        ) -> Result<(), String> {
-            Err("unauthorized".to_string())
+        ) -> defra_p2p_adapter::Result<()> {
+            Err(defra_p2p_adapter::Error::Management(
+                "unauthorized".to_owned(),
+            ))
         }
 
         async fn manage_query(
@@ -709,8 +708,10 @@ mod tests {
             _target_addr: &str,
             _auth_token: Vec<u8>,
             _op: RemoteManageQueryOp,
-        ) -> Result<RemoteManageQueryResult, String> {
-            Err("unauthorized".to_string())
+        ) -> defra_p2p_adapter::Result<RemoteManageQueryResult> {
+            Err(defra_p2p_adapter::Error::Management(
+                "unauthorized".to_owned(),
+            ))
         }
     }
 

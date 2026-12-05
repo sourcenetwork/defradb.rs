@@ -915,7 +915,7 @@ fn the_task_leaves_a_document_that_fails_to_migrate_to_the_sweep() {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         seed_owed_at(&node.db, &v1, "poison", 1).await;
         let b = node.create("b", 3).await;
-        let task = Arc::clone(&node.db).start_owed_work();
+        let task = super::deferred_task::start_owed_work_on_stopped_clock(&node.db).await;
         node.increment(&b, 4).await;
         node.settled_at(7).await;
         let tried = lenses.failures.load(std::sync::atomic::Ordering::Relaxed);
@@ -969,7 +969,7 @@ fn a_backfill_write_back_is_drained_with_no_call_to_drain() {
             .poison
             .store(true, std::sync::atomic::Ordering::Relaxed);
         seed_owed_at(&db, &v1, "poison", 5).await;
-        let task = Arc::clone(&db).start_owed_work();
+        let task = super::deferred_task::start_owed_work_on_stopped_clock(&db).await;
         // Only the settle at start tries a document nobody asked for, so once
         // it failed only a request drains what follows.
         node.failing().await;

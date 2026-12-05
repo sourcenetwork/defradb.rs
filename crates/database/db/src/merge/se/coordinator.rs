@@ -13,7 +13,7 @@ use schema::EncryptedIndexDescription;
 use storage::corekv::Result;
 use zeroize::Zeroizing;
 
-use super::artifact_gen::generate_field_artifact;
+use super::artifact_gen::generate_field_artifact_se;
 use super::storage::FieldQuery;
 
 /// Query for a field value in SE searches.
@@ -128,16 +128,15 @@ impl SECoordinator {
         encrypted_indexes: &[EncryptedIndexDescription],
         field_names: &[String],
         field_values: &rapidhash::RapidHashMap<String, NormalValue>,
-    ) -> Result<Vec<Artifact>> {
-        super::artifact_gen::generate_doc_artifacts(
+    ) -> crate::Result<Vec<Artifact>> {
+        self.generate_artifacts_se(
             collection_id,
             doc_id,
             encrypted_indexes,
             field_names,
             field_values,
-            self.config.identity_pubkey.as_deref(),
-            &self.config.enc_key,
         )
+        .map_err(crate::Error::SeArtifactStorage)
     }
 
     /// Convert field value queries to field queries with search tags.
@@ -153,11 +152,39 @@ impl SECoordinator {
         &self,
         collection_id: &str,
         queries: &[FieldValueQuery],
+    ) -> crate::Result<Vec<FieldQuery>> {
+        self.to_field_queries_se(collection_id, queries)
+            .map_err(crate::Error::SeArtifactStorage)
+    }
+
+    pub(crate) fn generate_artifacts_se(
+        &self,
+        collection_id: &str,
+        doc_id: &str,
+        encrypted_indexes: &[EncryptedIndexDescription],
+        field_names: &[String],
+        field_values: &rapidhash::RapidHashMap<String, NormalValue>,
+    ) -> Result<Vec<Artifact>> {
+        super::artifact_gen::generate_doc_artifacts_se(
+            collection_id,
+            doc_id,
+            encrypted_indexes,
+            field_names,
+            field_values,
+            self.config.identity_pubkey.as_deref(),
+            &self.config.enc_key,
+        )
+    }
+
+    pub(crate) fn to_field_queries_se(
+        &self,
+        collection_id: &str,
+        queries: &[FieldValueQuery],
     ) -> Result<Vec<FieldQuery>> {
         let mut field_queries = Vec::with_capacity(queries.len());
 
         for q in queries {
-            let artifact = generate_field_artifact(
+            let artifact = generate_field_artifact_se(
                 collection_id,
                 "", // doc_id not needed for tag generation
                 &q.index_desc,

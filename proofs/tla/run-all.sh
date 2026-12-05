@@ -3,7 +3,7 @@
 # Each invocation gets private TLC state and output directories. Exits non-zero
 # if any verdict does not match, including a worker that fails to run TLC.
 set -uo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
+cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 
 # The runs are discovered, not listed: every top-level *.cfg here is a run of
 # <module> expecting <verdict>, one of GREEN (no error), RED (an invariant is
@@ -115,6 +115,8 @@ trap 'rm -rf "$workdir"' EXIT
 # The verdict of a trace replay: TRACE:<depth> when TLC found no error from
 # exactly one initial state, DEADLOCK:<l> with the index l of the event the
 # last state of the deadlocked behaviour waits on, ERROR otherwise.
+# Called by the exported worker in a child Bash.
+# shellcheck disable=SC2317
 trace_verdict() {
   local out="$1" depth last
   depth=$(sed -n 's/^The depth of the complete state graph search is \([0-9]*\)\.$/\1/p' <<<"$out")
@@ -129,6 +131,8 @@ trace_verdict() {
   fi
 }
 
+# Called by the exported worker in a child Bash.
+# shellcheck disable=SC2317
 run_model() {
   local index="$1" row="$2" cfg mod want out got start
   read -r cfg mod want <<<"$row"
@@ -153,6 +157,8 @@ run_model() {
   fi
 }
 
+# Called by the xargs child Bash.
+# shellcheck disable=SC2317
 run_indexed() {
   local index="${1%% *}"
   run_model "$index" "${1#* }" >"$workdir/$index.result" 2>&1 || touch "$workdir/$index.fail"
@@ -163,6 +169,8 @@ export -f run_model trace_verdict run_indexed
 # A rolling pool: a lane takes the next run as soon as its last one ends, so
 # one slow model never holds the other lanes idle the way a fixed batch did.
 n=${#RUNS[@]}
+# The child Bash, not this shell, expands its positional argument.
+# shellcheck disable=SC2016
 for index in "${!RUNS[@]}"; do printf '%s %s\n' "$((index+1))" "${RUNS[$index]}"; done |
   xargs -P "$parallelism" -I{} bash -c 'run_indexed "$1"' _ {}
 

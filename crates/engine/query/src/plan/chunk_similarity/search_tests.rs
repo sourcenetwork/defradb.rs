@@ -431,7 +431,7 @@ impl ReadValidator for Refuses {
         true
     }
 
-    async fn may_read(&self, request: &ReadRequest<'_>) -> std::result::Result<bool, String> {
+    async fn may_read(&self, request: &ReadRequest<'_>) -> crate::Result<bool> {
         Ok(!self.0.iter().any(|id| id == request.doc_id))
     }
 }

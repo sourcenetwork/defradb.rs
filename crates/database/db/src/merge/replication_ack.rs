@@ -16,39 +16,45 @@ use crate::DB;
 /// again; a missing document is never acknowledged. The scope is the one
 /// [`p2p::ReplicatorInfo::ack_scope`] gives the push, so a filtered replicator
 /// is read per document even for a `@branchable` collection.
-pub async fn replication_acknowledged<S: Store + 'static>(
+pub async fn replication_acknowledged<S>(
     db: &DB<S>,
     peer_id: &str,
     collection_name: &str,
     doc_ids: &[String],
-) -> Result<Vec<bool>, String> {
-    acknowledged_heads(
+) -> crate::Result<Vec<bool>>
+where
+    S: Store + 'static,
+{
+    Ok(acknowledged_heads(
         db,
         peer_id,
         collection_name,
         doc_ids,
         AcknowledgmentScope::Pushed,
     )
-    .await
+    .await?)
 }
 
 /// Checks only the selected documents' current composite heads, including in
 /// branchable collections. Selective replay does not acknowledge unrelated
 /// collection heads.
-pub async fn document_heads_acknowledged<S: Store + 'static>(
+pub async fn document_heads_acknowledged<S>(
     db: &DB<S>,
     peer_id: &str,
     collection_name: &str,
     doc_ids: &[String],
-) -> Result<Vec<bool>, String> {
-    acknowledged_heads(
+) -> crate::Result<Vec<bool>>
+where
+    S: Store + 'static,
+{
+    Ok(acknowledged_heads(
         db,
         peer_id,
         collection_name,
         doc_ids,
         AcknowledgmentScope::Document,
     )
-    .await
+    .await?)
 }
 
 #[derive(Clone, Copy)]
@@ -58,13 +64,16 @@ enum AcknowledgmentScope {
     Document,
 }
 
-async fn acknowledged_heads<S: Store + 'static>(
+async fn acknowledged_heads<S>(
     db: &DB<S>,
     peer_id: &str,
     collection_name: &str,
     doc_ids: &[String],
     scope: AcknowledgmentScope,
-) -> Result<Vec<bool>, String> {
+) -> Result<Vec<bool>, String>
+where
+    S: Store + 'static,
+{
     let collection = db
         .get_collection(collection_name)
         .map_err(|error| error.to_string())?

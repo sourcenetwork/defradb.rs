@@ -61,7 +61,9 @@ fn a_set_field_the_library_does_not_know_is_refused() {
     let error =
         unsafe { read::<V1>((&newer as *const V2).cast(), size_of::<V2>() as u32) }.unwrap_err();
     assert!(
-        error.contains("fields this library does not know"),
+        error
+            .to_string()
+            .contains("fields this library does not know"),
         "{error}"
     );
 }
@@ -75,7 +77,10 @@ fn a_size_that_stops_inside_a_field_is_refused() {
     };
     for size in [1, 4, 12, 20, 23] {
         let error = unsafe { read::<V2>(&given, size) }.unwrap_err();
-        assert!(error.contains("ends inside a field"), "{size}: {error}");
+        assert!(
+            error.to_string().contains("ends inside a field"),
+            "{size}: {error}"
+        );
     }
     for size in [0, 8, 16, 24] {
         assert!(unsafe { read::<V2>(&given, size) }.is_ok(), "{size}");

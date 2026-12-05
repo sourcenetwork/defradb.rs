@@ -77,14 +77,9 @@ impl ClientUpdateSignatures {
         input: &serde_json::Value,
         snapshot: &ClientUpdateSnapshot,
         signer: &SigningConfig,
-    ) -> Result<Self, ClientUpdateError> {
-        if signer.key_type != SigningKeyType::Ed25519
-            || signer.remote_signer.is_some()
-            || signer.private_key_bytes.is_empty()
-        {
-            return Err(ClientUpdateError::UnsupportedSigner);
-        }
-        Self::build(crdts, schema, doc_id, input, snapshot, signer)
+    ) -> crate::Result<Self> {
+        Self::from_input_checked(crdts, schema, doc_id, input, snapshot, signer)
+            .map_err(crate::Error::from)
     }
 
     pub(super) fn build(
@@ -126,8 +121,8 @@ impl ClientUpdateSignatures {
             let bytes = block
                 .to_dag_cbor()
                 .map_err(|_| ClientUpdateError::InvalidGraph)?;
-            let Some((cid, encoded)) =
-                compute_signature(block, signer).map_err(ClientUpdateError::Build)?
+            let Some((cid, encoded)) = compute_signature(block, signer)
+                .map_err(|error| ClientUpdateError::Build(error.to_string()))?
             else {
                 return Ok(None);
             };
@@ -289,7 +284,32 @@ impl ClientUpdateSignatures {
     }
 
     /// Release only the complete expected wave, once.
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, ClientUpdateError> {
+    pub fn respond(&mut self, wave: &[Vec<u8>]) -> crate::Result<Vec<Vec<u8>>> {
+        self.respond_checked(wave).map_err(crate::Error::from)
+    }
+}
+impl ClientUpdateSignatures {
+    pub(crate) fn from_input_checked(
+        crdts: &crdt::Crdts,
+        schema: &CollectionVersion,
+        doc_id: &str,
+        input: &serde_json::Value,
+        snapshot: &ClientUpdateSnapshot,
+        signer: &SigningConfig,
+    ) -> Result<Self, ClientUpdateError> {
+        if signer.key_type != SigningKeyType::Ed25519
+            || signer.remote_signer.is_some()
+            || signer.private_key_bytes.is_empty()
+        {
+            return Err(ClientUpdateError::UnsupportedSigner);
+        }
+        Self::build(crdts, schema, doc_id, input, snapshot, signer)
+    }
+
+    pub(crate) fn respond_checked(
+        &mut self,
+        wave: &[Vec<u8>],
+    ) -> Result<Vec<Vec<u8>>, ClientUpdateError> {
         self.waves
             .respond(wave)
             .ok_or(ClientUpdateError::UnexpectedWave)

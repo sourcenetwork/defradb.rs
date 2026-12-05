@@ -26,7 +26,11 @@ pub trait LocalCommitRelease: MaybeSendSync {
 
 /// [`LocalCommitRelease`] backed by the node's merge handler, which owns the
 /// deferred index. Held weakly: the handler holds the database that holds this.
-pub(crate) struct HandlerRelease<S: Store, B: blockstore::Blockstore> {
+pub(crate) struct HandlerRelease<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     handler: Weak<DbMergeHandler<S, B>>,
 }
 

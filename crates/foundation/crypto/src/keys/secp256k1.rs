@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use defra_core::Result;
+use crate::Result;
 
 use crate::error::crypto_error;
 use crate::keys::{Key, PrivateKey, PublicKey};

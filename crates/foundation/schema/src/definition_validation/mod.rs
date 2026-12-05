@@ -4,12 +4,17 @@
 //! set of validators after every patch to ensure old vs new state consistency.
 
 mod chunk_validators;
+mod field_mutation;
 mod global_validators;
 mod helpers;
 mod new_field_validators;
 mod update_validators;
 
 use chunk_validators::*;
+pub use field_mutation::{
+    existing_field_mutations, ExistingFieldMutation, ExistingFieldMutationRefusal,
+    FieldMutationProperty,
+};
 use global_validators::*;
 use new_field_validators::*;
 use update_validators::*;
@@ -141,7 +146,7 @@ const RELATION_VALIDATORS: &[Validator] = &[
 ///
 /// Only runs validators that are safe before collection IDs and persisted metadata
 /// are assigned.
-pub fn validate_new_collections(new_collections: &[CollectionVersion]) -> Result<(), String> {
+pub fn validate_new_collections(new_collections: &[CollectionVersion]) -> crate::Result<()> {
     let new_state = DefinitionState::new(new_collections);
     let old_state = DefinitionState::new(&[]);
 
@@ -162,16 +167,16 @@ pub fn validate_new_collections(new_collections: &[CollectionVersion]) -> Result
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(errors.join("\n"))
+        Err(errors.join("\n").into())
     }
 }
 
 /// Refuses `@chunk` in a view, so a view adder can fail before its other checks.
-pub fn validate_no_chunk_in_view(collections: &[CollectionVersion]) -> Result<(), String> {
+pub fn validate_no_chunk_in_view(collections: &[CollectionVersion]) -> crate::Result<()> {
     let errors = chunks_in_views(collections);
     match errors.is_empty() {
         true => Ok(()),
-        false => Err(errors.join("\n")),
+        false => Err(errors.join("\n").into()),
     }
 }
 
@@ -179,7 +184,7 @@ pub fn validate_no_chunk_in_view(collections: &[CollectionVersion]) -> Result<()
 pub fn validate_new_collections_with_existing(
     new_collections: &[CollectionVersion],
     existing_collections: &[CollectionVersion],
-) -> Result<(), String> {
+) -> crate::Result<()> {
     let collections = new_collections
         .iter()
         .chain(existing_collections)
@@ -196,7 +201,7 @@ pub fn validate_new_collections_with_existing(
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(errors.join("\n"))
+        Err(errors.join("\n").into())
     }
 }
 
@@ -207,7 +212,7 @@ pub fn validate_new_collections_with_existing(
 pub fn validate_collection_changes(
     old_collections: &[CollectionVersion],
     new_collections: &[CollectionVersion],
-) -> Result<(), String> {
+) -> crate::Result<()> {
     let old_state = DefinitionState::new(old_collections);
     let new_state = DefinitionState::new(new_collections);
 
@@ -222,6 +227,6 @@ pub fn validate_collection_changes(
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(errors.join("\n"))
+        Err(errors.join("\n").into())
     }
 }

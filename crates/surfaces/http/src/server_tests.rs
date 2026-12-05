@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
 
-use crate::mock::{MockBackupOperations, MockNodeAcpOperations, MockQueryExecutor};
+use crate::mock::{MockClient, MockNodeAcpOperations, MockQueryExecutor};
 use crate::router::{NodeAcpOperations, NodePermission};
 use crate::server::{Server, ServerConfig};
 
@@ -14,8 +14,9 @@ const OVERSIZED: usize = 64;
 const LIMIT: u64 = 8;
 
 fn server(config: ServerConfig) -> Server {
-    Server::with_config(MockQueryExecutor::new(), config, edge::testing::edge())
-        .with_backup_arc(std::sync::Arc::new(MockBackupOperations::default()))
+    Server::with_config(MockQueryExecutor::new(), config, edge::testing::edge()).with_client_arc(
+        std::sync::Arc::new(MockClient::new().without_document_acp()),
+    )
 }
 
 async fn get(config: ServerConfig, uri: &str) -> StatusCode {
