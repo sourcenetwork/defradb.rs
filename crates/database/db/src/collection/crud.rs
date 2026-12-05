@@ -388,6 +388,15 @@ impl Collection {
             .await
     }
 
+    pub(crate) async fn get_live_with_validated_short_ids(
+        &self,
+        datastore: &NamespaceView,
+        systemstore: &NamespaceView,
+    ) -> Result<Vec<(u64, Document, bool)>> {
+        self.scan_documents(datastore, systemstore, false, None, true)
+            .await
+    }
+
     /// Count the collection's document keys, including deleted document keys
     /// only when `show_deleted` is set, stopping at `cap`. It examines at most
     /// `PROBE_KEYS_PER_ROW` keys per counted row; when deleted keys use that
@@ -440,7 +449,7 @@ impl Collection {
         systemstore: &NamespaceView,
     ) -> Result<Vec<Document>> {
         Ok(self
-            .scan_documents(datastore, systemstore, false, None, true)
+            .get_live_with_validated_short_ids(datastore, systemstore)
             .await?
             .into_iter()
             .map(|(_, doc, _)| doc)

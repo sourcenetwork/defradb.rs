@@ -21,6 +21,7 @@ where
         options: VersionWriteOptions,
         migration: Option<lens::LensConfig>,
     ) -> Result<StoredVersion> {
+        let replaces_chunks = old_schema.embedding_generation != new_schema.embedding_generation;
         let VersionWriteOptions {
             is_active_explicitly_set,
             policy_bound,
@@ -433,13 +434,15 @@ where
                     .set(&name_key.bytes(), new_version_id.as_bytes())
                     .await
                     .map_err(Error::from)?;
-                crate::definition::migration::owe_reindex(
-                    &systemstore,
-                    &self.collections,
-                    collection_id,
-                    None,
-                )
-                .await?;
+                if !replaces_chunks {
+                    crate::definition::migration::owe_reindex(
+                        &systemstore,
+                        &self.collections,
+                        collection_id,
+                        None,
+                    )
+                    .await?;
+                }
             }
 
             // 4. Add version index at /collection/version/{collection_id}/{new_version_id}
@@ -798,7 +801,7 @@ where
 /// A version [`crate::database::DB::store_new_version`] wrote, and the lens it
 /// committed, for the follow-up once its transaction commits.
 pub(crate) struct StoredVersion {
-    schema: CollectionVersion,
+    pub(super) schema: CollectionVersion,
     pub(crate) migration: Option<crate::definition::migration::committed_lenses::PreparedLens>,
 }
 

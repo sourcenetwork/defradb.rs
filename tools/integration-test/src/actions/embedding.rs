@@ -17,7 +17,7 @@ use crate::test_case::State;
 pub const EMBEDDING_CAPTURE: &str = "embedding";
 /// The words the model's vectors count, one dimension each.
 pub const EMBEDDING_WORDS: [&str; 3] = ["rivers", "engines", "music"];
-const MODEL_CAPTURE: &str = "embeddingModel";
+pub const MODEL_CAPTURE: &str = "embeddingModel";
 const SEEN_CAPTURE: &str = "embeddingSeen";
 
 /// What the model answers for `text`: how often each of [`EMBEDDING_WORDS`]
@@ -27,6 +27,14 @@ pub fn embedding_of(text: &str) -> Vec<f64> {
         .iter()
         .map(|word| text.matches(word).count() as f64)
         .collect()
+}
+
+/// What the model answers an Ollama-form `prompt` with: how often the first
+/// and last of [`EMBEDDING_WORDS`] occur in it, so a switch to that form
+/// changes the dimensions and still tells texts apart.
+pub fn prompt_embedding_of(text: &str) -> Vec<f64> {
+    let words = embedding_of(text);
+    vec![words[0], words[EMBEDDING_WORDS.len() - 1]]
 }
 
 /// An OpenAI-compatible model on a local port that records every text it
@@ -84,9 +92,13 @@ fn answer(mut stream: TcpStream) {
     }
     let request: Value = serde_json::from_slice(&body).unwrap_or_default();
     let name = request["model"].as_str().unwrap_or_default().to_owned();
+    let prompt = request["prompt"].as_str();
     let texts: Vec<String> = match &request["input"] {
         Value::String(text) => vec![text.clone()],
-        other => serde_json::from_value(other.clone()).unwrap_or_default(),
+        other => match prompt {
+            Some(text) => vec![text.to_owned()],
+            None => serde_json::from_value(other.clone()).unwrap_or_default(),
+        },
     };
     if model().failing.load_clone().contains(&name)
         || model()
@@ -121,7 +133,11 @@ fn answer(mut stream: TcpStream) {
     {
         std::thread::sleep(std::time::Duration::from_millis(*ms));
     }
-    let body = json!({ "data": data }).to_string();
+    let body = match prompt {
+        Some(text) => json!({ "embedding": prompt_embedding_of(text) }),
+        None => json!({ "data": data }),
+    }
+    .to_string();
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

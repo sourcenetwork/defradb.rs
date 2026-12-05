@@ -5,6 +5,12 @@ use crate::merge::replica::ReplicaStep;
 /// Marker byte indicating a document is deleted (matches Go's DeletedObjectMarker).
 const DELETED_MARKER: u8 = 0x01;
 
+const INACTIVE_CHUNK_GENERATION: &str = "the chunk's embedding generation is inactive";
+
+fn inactive_chunk_generation() -> MergeOutcome {
+    MergeOutcome::rejected(INACTIVE_CHUNK_GENERATION)
+}
+
 /// Build the deletion marker key: /del/{collection_id}/{doc_short_id}
 fn build_deleted_key(collection_id: &str, doc_short_id: u64) -> Vec<u8> {
     storage::keys::deleted_doc_key(collection_id, doc_short_id)
@@ -89,6 +95,16 @@ where
             .validate_write_definition_read(datastore, false)
             .await
             .map_err(MergeError::Database)?;
+        if Self::crosses_chunk_embedding_generation(
+            systemstore,
+            collection,
+            &active_version,
+            &stored_definition,
+        )
+        .await?
+        {
+            return Ok(Some(inactive_chunk_generation()));
+        }
         if self
             .composite_merge_hook()
             .is_some_and(|hook| hook.supports_transactions())
@@ -572,5 +588,19 @@ where
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.chunk.embed.switch")]
+    fn a_chunk_from_another_embedding_generation_is_rejected() {
+        assert_eq!(
+            inactive_chunk_generation(),
+            MergeOutcome::rejected(INACTIVE_CHUNK_GENERATION)
+        );
     }
 }
