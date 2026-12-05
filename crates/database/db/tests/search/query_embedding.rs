@@ -165,6 +165,65 @@ fn hybrid_search_selects_endpoint_without_forwarding_node_credentials() {
     .unwrap()
 }
 
+/// A query naming no provider, through `embed_text` and through a dense
+/// search, goes out in the node's provider's form.
+#[test]
+fn a_query_naming_no_provider_takes_the_nodes() {
+    workers::block_on(async {
+        use db::{DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB};
+        use query::QueryExecutor;
+
+        let (url, requests, _server) = fixture();
+        let node = EmbeddingClientConfig::new()
+            .with_provider("ollama")
+            .with_model("nomic-embed-text")
+            .with_url(&url);
+
+        edge::testing::edge()
+            .spawn({
+                let node = node.clone();
+                async move { embed_text(&node, "question", None).await }
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            requests.try_recv().unwrap().body,
+            json!({"model": "nomic-embed-text", "prompt": "question"})
+        );
+
+        let db = Arc::new(DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Docs { text: String vector: [Float!] }",
+        )
+        .await
+        .unwrap();
+        let runner = query::QueryRunner::with_arc_registry_and_provider(
+            LensedAutoCommitFetcher::new(db.clone()),
+            DbCollectionProvider::new_arc(db.clone()),
+            Arc::new(DbTransactionRegistry::new(db.clone())),
+        )
+        .with_mutator(Arc::new(db::AutoCommitMutator::new(db)));
+        let created = runner
+            .execute(query::QueryRequest::new(
+                r#"mutation { add_Docs(input: {text: "question", vector: [1, 0]}) { _docID } }"#,
+            ))
+            .await;
+        assert!(!created.has_errors(), "{:?}", created.errors);
+        let request = DenseHybridSearchRequest::new("Docs", "question", "vector", ["text"]);
+        assert_eq!(request.embedding_provider, None);
+        db::hybrid_search_dense(&runner, &node, &request)
+            .await
+            .unwrap();
+        assert_eq!(
+            requests.try_recv().unwrap().body,
+            json!({"model": "nomic-embed-text", "prompt": "question"})
+        );
+    })
+    .unwrap()
+}
+
 #[test]
 fn existing_hybrid_requests_keep_default_provider_and_endpoint() {
     let request = DenseHybridSearchRequest::new("Docs", "question", "vector", ["text"]);

@@ -73,7 +73,8 @@ where
         modified_fields,
         heads,
         run,
-        &db.options().embedding_config(),
+        &db.options()
+            .embedding_config_for(target.collection.schema()),
         inputs,
     )
     .await

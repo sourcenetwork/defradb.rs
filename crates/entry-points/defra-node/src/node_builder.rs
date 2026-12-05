@@ -55,6 +55,7 @@ pub struct NodeBuilder {
     regolith_options: Option<storage::RegolithStoreOptions>,
     embedding_url: Option<String>,
     embedding_model: Option<String>,
+    embedding_provider: Option<String>,
     embedding_api_key: Option<String>,
     at_rest_encryption_key: Option<[u8; 32]>,
     previous_at_rest_encryption_keys: Vec<[u8; 32]>,
@@ -247,6 +248,12 @@ impl NodeBuilder {
     /// Set the fallback OpenAI-compatible embedding base URL.
     pub fn with_embedding_url(mut self, url: impl Into<String>) -> Self {
         self.embedding_url = Some(url.into());
+        self
+    }
+
+    /// Set the fallback embedding provider used when the schema leaves it empty.
+    pub fn with_embedding_provider(mut self, provider: impl Into<String>) -> Self {
+        self.embedding_provider = Some(provider.into());
         self
     }
 
@@ -644,6 +651,7 @@ impl NodeBuilder {
         let extras = Extras {
             embedding_url: self.embedding_url.take(),
             embedding_model: self.embedding_model.take(),
+            embedding_provider: self.embedding_provider.take(),
             embedding_api_key: self.embedding_api_key.take(),
             txn_ownership: self.txn_ownership,
             document_projector: self.document_projector.take(),

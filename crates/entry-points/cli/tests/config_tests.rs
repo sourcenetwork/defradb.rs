@@ -284,6 +284,7 @@ fn test_config_defaults() {
     let config = Config::default();
     assert!(config.rootdir.as_os_str().is_empty());
     assert_eq!(config.api.address, "127.0.0.1:9181");
+    assert_eq!(config.embedding.provider, "");
     assert_eq!(config.embedding.url, "");
     assert_eq!(config.embedding.model, "");
     assert_eq!(config.embedding.api_key_env, "OPENAI_API_KEY");
@@ -420,6 +421,7 @@ fn test_config_serialization_roundtrip() {
         original.api.query_max_filter_depth,
         deserialized.api.query_max_filter_depth
     );
+    assert_eq!(original.embedding.provider, deserialized.embedding.provider);
     assert_eq!(original.embedding.url, deserialized.embedding.url);
     assert_eq!(original.embedding.model, deserialized.embedding.model);
     assert_eq!(

@@ -205,6 +205,23 @@ pub fn validate_new_collections_with_existing(
     }
 }
 
+/// Refuses a change to what a collection stores that resolving its embedding
+/// settings would hide: a generated chunk collection's stored embeddings
+/// cannot change, even to a value its defaults would resolve to the same.
+pub fn validate_stored_embedding_changes(
+    old_collections: &[CollectionVersion],
+    new_collections: &[CollectionVersion],
+) -> Result<(), String> {
+    let old_state = DefinitionState::new(old_collections);
+    let new_state = DefinitionState::new(new_collections);
+    let errors = validate_chunks_not_modified(&new_state, &old_state);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
 /// Run all validators comparing old and new collection states.
 ///
 /// Returns Ok(()) if all validators pass, or an error with all validation

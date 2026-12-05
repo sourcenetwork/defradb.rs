@@ -206,7 +206,7 @@ where
     // network runtime, never from the calling task.
     let query_vector = crate::search::embedding::embed_query(
         &request_config,
-        request.embedding_provider.as_deref().unwrap_or("openai"),
+        request.embedding_provider.as_deref().unwrap_or_default(),
         &request.query_text,
         Some(&embedding_model),
     )

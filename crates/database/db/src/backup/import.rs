@@ -471,7 +471,6 @@ fn known_vectors<S>(
 where
     S: Store + 'static,
 {
-    let config = database.options().embedding_config();
     let mut known = RapidHashMap::default();
     for (collection_name, docs_value) in root {
         let Some(collection) = database
@@ -545,6 +544,7 @@ where
                     .map_err(|e| invalid(format!("{}: {e}", embedding.field_name)))?;
                 // A node without a model or URL for it asks for nothing, so
                 // there is nothing to answer.
+                let config = database.options().embedding_config_for(schema);
                 let Ok(request) = crate::search::embedding::prepared_embedding_request(
                     embedding, &chunk, &config,
                 ) else {

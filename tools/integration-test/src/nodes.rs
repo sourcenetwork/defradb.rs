@@ -97,6 +97,10 @@ pub struct NodeSpec {
     /// How many times the node re-runs a transaction that lost a race, if
     /// not the default.
     pub max_txn_retries: Option<u32>,
+    /// Embedding settings inherited by collections created on this node.
+    pub embedding_provider: Option<String>,
+    pub embedding_model: Option<String>,
+    pub embedding_url: Option<String>,
     pub deferred_index_sweep: Option<Duration>,
     /// The bytes the node's vector indexes may keep in memory between
     /// searches, if not the default.
@@ -512,6 +516,15 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
+    }
+    if let Some(provider) = &spec.embedding_provider {
+        builder = builder.with_embedding_provider(provider.clone());
+    }
+    if let Some(model) = &spec.embedding_model {
+        builder = builder.with_embedding_model(model.clone());
+    }
+    if let Some(url) = &spec.embedding_url {
+        builder = builder.with_embedding_url(url.clone());
     }
     if let Some(every) = spec.deferred_index_sweep {
         builder = builder.with_deferred_index_sweep(every);

@@ -31,6 +31,18 @@ pub struct AdmissionSpec {
     pub max_doc_sync_request_doc_ids: Option<usize>,
 }
 
+/// A node's `embedding.provider`, `embedding.model` and `embedding.url`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeEmbedding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 /// How a Rust node paces the initial replay it sends a newly added
 /// replicator: a per-peer bucket of `burst` documents refilled at `rate` per
 /// second. Live pushes and what the node receives keep their own limits.
@@ -72,6 +84,9 @@ pub struct NewNode {
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
+    /// The node's embedding defaults; boxed, so the action enum stays small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Box<NodeEmbedding>>,
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
@@ -119,9 +134,10 @@ pub struct NewNode {
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<AdmissionSpec>,
-    /// A Rust node that paces its initial replays as given.
+    /// A Rust node that paces its initial replays as given; boxed, so the
+    /// action enum stays small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replay_pacing: Option<ReplayPacing>,
+    pub replay_pacing: Option<Box<ReplayPacing>>,
     /// A Rust node whose app read validator refuses every read of this
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,6 +259,7 @@ impl Op for NewNode {
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
+        probe.embedding = None;
         probe.deferred_index_sweep_ms = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
@@ -273,6 +290,13 @@ impl Op for NewNode {
             return Err(Failure::unsupported(format!(
                 "{} arguments commitGate and commitTimeoutMs under {:?}: they need a Rust \
                  node's HTTP server in this process",
+                Self::name(),
+                state.client_type()
+            )));
+        }
+        if self.embedding.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument embedding under {:?}: Go has no node embedding defaults",
                 Self::name(),
                 state.client_type()
             )));
@@ -361,7 +385,7 @@ impl Op for NewNode {
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
-            replay_pacing: self.replay_pacing.clone(),
+            replay_pacing: self.replay_pacing.as_deref().cloned(),
             refused_reads: self.refuse_reads.clone(),
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
@@ -382,6 +406,9 @@ impl Op for NewNode {
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
+            embedding_provider: self.embedding.as_ref().and_then(|e| e.provider.clone()),
+            embedding_model: self.embedding.as_ref().and_then(|e| e.model.clone()),
+            embedding_url: self.embedding.as_ref().and_then(|e| e.url.clone()),
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_memory_budget,
             query_timeout: self.query_timeout_secs.map(Duration::from_secs),

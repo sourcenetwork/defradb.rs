@@ -1422,6 +1422,73 @@ content
         .unwrap()
 }
 
+/// Through GraphQL on a node with a data dir: a field's own model beats its
+/// collection's, a collection's beats the node's, and only a collection that
+/// names none follows the node, also after a restart with another default.
+#[test]
+fn embedding_settings_resolve_field_then_collection_then_node_across_a_restart() {
+    edge::testing::edge()
+        .block_on(async {
+            let server = MockEmbeddingServer::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            let start = |model: &'static str| {
+                crate::Node::builder()
+                    .data_path(dir.path())
+                    .with_embedding_provider("openai")
+                    .with_embedding_model(model)
+                    .with_embedding_url(server.base_url.clone())
+                    .build()
+            };
+            let models = |from: usize| -> Vec<String> {
+                let mut models: Vec<String> = server.requests()[from..]
+                    .iter()
+                    .map(|request| request.model.clone())
+                    .collect();
+                models.sort();
+                models
+            };
+            async fn write(node: &crate::Node, word: &str) {
+                let request = format!(
+                    r#"mutation {{
+                        add_Coll(input: {{a: "{word}", b: "{word}"}}) {{ _docID }}
+                        add_Plain(input: {{c: "{word}"}}) {{ _docID }}
+                    }}"#
+                );
+                ensure_success(node.execute(&request).await, "write").unwrap();
+            }
+
+            let node = start("node-a").await.unwrap();
+            node.anonymous()
+                .add_collection(&format!(
+                    r#"type Coll @embedding(provider: "openai", model: "coll-model", url: "{url}") {{
+                        a: String
+                        a_v: [Float32!] @embedding(fields: ["a"])
+                        b: String
+                        b_v: [Float32!] @embedding(fields: ["b"], model: "field-model")
+                    }}
+                    type Plain {{
+                        c: String
+                        c_v: [Float32!] @embedding(fields: ["c"])
+                    }}"#,
+                    url = server.base_url
+                ))
+                .await
+                .unwrap();
+            let before = server.requests().len();
+            write(&node, "rivers").await;
+            assert_eq!(models(before), ["coll-model", "field-model", "node-a"]);
+            node.shutdown().await.unwrap();
+            drop(node);
+
+            let node = start("node-b").await.unwrap();
+            let before = server.requests().len();
+            write(&node, "engines").await;
+            assert_eq!(models(before), ["coll-model", "field-model", "node-b"]);
+            node.shutdown().await.unwrap();
+        })
+        .unwrap()
+}
+
 #[test]
 fn dense_search_v1_supports_production_coding_search_chunks() {
     edge::testing::edge()

@@ -116,6 +116,11 @@ where
         let mut patched = versions.clone();
         let mut ops = Vec::with_capacity(raw.len());
         for raw_op in raw {
+            if writes_embedding_defaults(&with_leading_slashes(raw_op)) {
+                return Err(Error::InvalidPatch(
+                    EMBEDDING_DEFAULTS_IMMUTABLE.to_string(),
+                ));
+            }
             // Collections resolve by their stored names, which an earlier
             // operation may have moved away; fields by the current state.
             let op =
@@ -174,6 +179,15 @@ where
             .collect();
         tracing::Span::current().record("collection", names.join(",").as_str());
 
+        // A whole-collection replace reaches the defaults without naming them.
+        if changed.iter().any(|patched| {
+            patched.old_schema.vector_embedding_defaults
+                != patched.new_schema.vector_embedding_defaults
+        }) {
+            return Err(Error::InvalidPatch(
+                EMBEDDING_DEFAULTS_IMMUTABLE.to_string(),
+            ));
+        }
         if changed.iter().any(|patched| {
             !patched.policy_bound
                 && patched.old_schema.policy.is_none()
@@ -183,8 +197,26 @@ where
                 crate::collection::acp::POLICY_IMMUTABLE.to_string(),
             ));
         }
-        schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
-            .map_err(Error::InvalidSchemaPatch)?;
+        // Embedding settings are validated as a write resolves them: through
+        // each collection's defaults, then this node's.
+        let node_defaults = self.options().embedding_defaults();
+        let resolve = |versions: &[CollectionVersion]| -> Vec<CollectionVersion> {
+            versions
+                .iter()
+                .map(|version| schema::with_resolved_embeddings(version, &node_defaults))
+                .collect()
+        };
+        schema::definition_validation::validate_collection_changes(
+            &resolve(&old_versions),
+            &resolve(&new_versions),
+        )
+        .map_err(Error::InvalidSchemaPatch)?;
+        // What is stored must not change where resolving would hide it.
+        schema::definition_validation::validate_stored_embedding_changes(
+            &old_versions,
+            &new_versions,
+        )
+        .map_err(Error::InvalidPatch)?;
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;
@@ -475,6 +507,22 @@ fn without_substituted_ids(error: Error, raw: &[Value], ops: &[Value]) -> Error 
 }
 
 /// Go accepts collection paths without their leading `/`.
+/// Why a patch of a collection's type-level `@embedding` settings is refused:
+/// every field that names no value of its own reads them at each write, so
+/// changing them would change how already embedded fields embed.
+const EMBEDDING_DEFAULTS_IMMUTABLE: &str =
+    "a collection's VectorEmbeddingDefaults can't be patched";
+
+/// Whether `op` writes under `/<Collection>/VectorEmbeddingDefaults`. A
+/// `test` there only reads, so it stays a valid precondition.
+fn writes_embedding_defaults(op: &Value) -> bool {
+    op.get("op").and_then(Value::as_str) != Some("test")
+        && op
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(|path| path.split('/').nth(2) == Some("VectorEmbeddingDefaults"))
+}
+
 fn with_leading_slashes(op: &Value) -> Value {
     let mut op = op.clone();
     if let Some(members) = op.as_object_mut() {

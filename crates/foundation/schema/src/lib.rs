@@ -54,7 +54,10 @@ pub use collection::{
 };
 pub use crdt_name::CrdtName;
 pub use ctype::CType;
-pub use embedding::{template_reads, VectorEmbeddingDescription};
+pub use embedding::{
+    default_url, infer_provider, template_reads, with_resolved_embeddings, VectorEmbeddingDefaults,
+    VectorEmbeddingDescription,
+};
 pub use error::{Result, SchemaError};
 pub use field::FieldDescription;
 pub use field_kind::{FieldKind, ScalarArrayKind, ScalarKind};

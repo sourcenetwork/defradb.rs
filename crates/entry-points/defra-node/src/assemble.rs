@@ -27,6 +27,7 @@ pub(crate) type TestKmsTransportWrapper =
 /// plain values, and the ones only [`crate::NodeBuilder`] sets.
 #[derive(Default)]
 pub(crate) struct Extras {
+    pub embedding_provider: Option<String>,
     pub embedding_url: Option<String>,
     pub embedding_model: Option<String>,
     pub embedding_api_key: Option<String>,
@@ -165,6 +166,9 @@ where
     let store = open_store(&pool)?;
 
     let mut db_options = db::DbOptions::default().with_pool(pool);
+    if let Some(provider) = extras.embedding_provider {
+        db_options = db_options.with_embedding_provider(provider);
+    }
     if let Some(url) = extras.embedding_url {
         db_options = db_options.with_embedding_url(url);
     }
