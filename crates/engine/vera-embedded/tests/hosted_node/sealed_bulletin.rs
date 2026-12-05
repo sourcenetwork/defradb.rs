@@ -69,9 +69,10 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     let mut config = config(&directory.path().join("vera"));
     config.deployment.sealed_bulletin = true;
     config.deployment.devices = vec![transport_key.clone()];
-    let node = HostedNode::start(config, &edge).await.expect("hosted node");
+    let node = HostedNode::start(config.clone(), &edge)
+        .await
+        .expect("hosted node");
     let tuning = AcpTuning::default();
-    let transport = Arc::new(node.transport(tuning.request_timeout));
     let namespace = "hosted-readers";
     let keyring = Arc::new(
         keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
@@ -79,7 +80,8 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     );
     let worker_dir = directory.path().join("worker");
     let lost_reply = Arc::new(LostReply::default());
-    let open_provider = async || {
+    let open_provider = async |node: &HostedNode| {
+        let transport = Arc::new(node.transport(tuning.request_timeout));
         let worker = NativeWorker::open_with_keyring(&worker_dir, keyring.clone(), DEPLOYMENT)
             .expect("worker");
         let publisher = worker.did().to_owned();
@@ -101,7 +103,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .expect("provider");
         (vera::VeraDocumentACP::new(Arc::new(provider)), publisher)
     };
-    let (provider, publisher) = open_provider().await;
+    let (provider, publisher) = open_provider(&node).await;
     let change = provider.stage_hybrid_worker().await.unwrap();
     let enrollment = node
         .hybrid_enrollment_request(change, now() + 300)
@@ -109,7 +111,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .unwrap();
     node.administer(&approved(enrollment)).await.unwrap();
     drop(provider);
-    let (provider, reopened_publisher) = open_provider().await;
+    let (provider, reopened_publisher) = open_provider(&node).await;
     assert_eq!(reopened_publisher, publisher);
     let public_key = key.public_key();
     for command in [
@@ -134,6 +136,15 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .await
         .expect("seal using the certified grant");
     let id = keys::generate_post_id(&keys::namespace_id(namespace), &post.encode().unwrap());
+    let receipt = provider
+        .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
+            namespace,
+            device,
+            public_key: Some(&public_key),
+        })
+        .await
+        .expect("repeat the active grant after sealing");
+    assert!(receipt.success(), "{receipt:?}");
     let mut wrong_context = post.clone();
     wrong_context.header.genesis_id[0] ^= 1;
     assert!(matches!(
@@ -160,7 +171,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     assert_eq!(receipt.tx_hash, accepted);
     assert!(receipt.success(), "{receipt:?}");
     let publication =
-        std::fs::read(worker_dir.join("confirmed/00000000000000000003.entry")).unwrap();
+        std::fs::read(worker_dir.join("confirmed/00000000000000000004.entry")).unwrap();
     let publication: Value = serde_json::from_slice(&publication).unwrap();
     assert_eq!(
         publication["submission"],
@@ -172,7 +183,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     );
     let submissions = lost_reply.submissions.load(Ordering::Relaxed);
     drop(provider);
-    let (provider, reopened_publisher) = open_provider().await;
+    let (provider, reopened_publisher) = open_provider(&node).await;
     assert_eq!(reopened_publisher, publisher);
     let envelope = vera::vera_rs::SealedPost::decode(&post.encode().unwrap()).unwrap();
     assert_eq!(
@@ -192,10 +203,87 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
             .as_deref(),
         Some(plaintext.as_slice())
     );
-    let wrong_key = DeviceEncryptionKey::from_seed(&[5; 32]);
+    let stale_body = b"queued before rotation";
+    let stale = provider
+        .prepare_sealed_bulletin_post(namespace, &publisher, &devices, stale_body)
+        .await
+        .expect("seal for the original key");
+    let replacement_key = DeviceEncryptionKey::from_seed(&[5; 32]);
+    let replacement_public_key = replacement_key.public_key();
+    let receipt = provider
+        .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
+            namespace,
+            device,
+            public_key: Some(&replacement_public_key),
+        })
+        .await
+        .expect("certify reader key rotation");
+    assert!(receipt.success(), "{receipt:?}");
+
+    let receipt = provider
+        .submit_sealed_bulletin(SealedBulletinCommand::Publish(&stale))
+        .await
+        .expect("certify refusal of the retired key binding");
+    let refusal = receipt.refusal.expect("certified bulletin refusal");
+    assert_eq!(refusal.module, RefusingModule::Bulletin);
+    assert_eq!(refusal.kind, RefusalKind::Unauthorized);
+    let stale_id = keys::generate_post_id(&keys::namespace_id(namespace), &stale.encode().unwrap());
+    assert_eq!(
+        provider
+            .open_sealed_bulletin_post(namespace, &stale_id, &device, &key)
+            .await
+            .expect("verify the stale publication is absent"),
+        None
+    );
+
+    let fresh = provider
+        .prepare_sealed_bulletin_post(namespace, &publisher, &devices, stale_body)
+        .await
+        .expect("reseal the body for the replacement key");
+    assert_eq!(
+        fresh.header.recipients[0].key_epoch,
+        stale.header.recipients[0].key_epoch + 1
+    );
+    let fresh_id = provider
+        .publish_sealed_bulletin_post(&fresh)
+        .await
+        .expect("publish using the new binding");
+    drop(provider);
+    let genesis = node.genesis_id();
+    node.stop()
+        .await
+        .expect("stop after rotating the reader key");
+    let node = HostedNode::start(config, &edge)
+        .await
+        .expect("reopen the same hosted deployment");
+    assert_eq!(node.genesis_id(), genesis);
+    let (provider, reopened_publisher) = open_provider(&node).await;
+    assert_eq!(reopened_publisher, publisher);
+    assert_eq!(
+        provider
+            .open_sealed_bulletin_post(namespace, &fresh_id, &device, &replacement_key)
+            .await
+            .expect("open the new post after reopening")
+            .as_deref(),
+        Some(stale_body.as_slice())
+    );
     assert!(matches!(
         provider
-            .open_sealed_bulletin_post(namespace, &id, &device, &wrong_key)
+            .open_sealed_bulletin_post(namespace, &fresh_id, &device, &key)
+            .await,
+        Err(SealedBulletinError::Crypto(SealedPostError::RecipientKeys))
+    ));
+    assert_eq!(
+        provider
+            .open_sealed_bulletin_post(namespace, &id, &device, &key)
+            .await
+            .expect("open the historical post with its original key")
+            .as_deref(),
+        Some(plaintext.as_slice())
+    );
+    assert!(matches!(
+        provider
+            .open_sealed_bulletin_post(namespace, &id, &device, &replacement_key)
             .await,
         Err(SealedBulletinError::Crypto(SealedPostError::RecipientKeys))
     ));
@@ -240,7 +328,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         keys::generate_post_id(&keys::namespace_id(namespace), &queued.encode().unwrap());
     assert_eq!(
         provider
-            .open_sealed_bulletin_post(namespace, &queued_id, &device, &key)
+            .open_sealed_bulletin_post(namespace, &queued_id, &device, &replacement_key)
             .await
             .expect("verify the rejected post is absent"),
         None
@@ -249,7 +337,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
             namespace,
             device,
-            public_key: Some(&public_key),
+            public_key: Some(&replacement_public_key),
         })
         .await
         .expect("certify reader re-enrollment");
