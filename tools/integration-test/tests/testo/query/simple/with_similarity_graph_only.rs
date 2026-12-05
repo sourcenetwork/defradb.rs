@@ -82,7 +82,16 @@ fn trained_with_a_pending_write() -> Vec<Actions> {
             ..Default::default()
         }
         .into(),
-        add("pending-near", json!([1.0, 0.0])),
+        AddDoc {
+            collection: "User".into(),
+            doc_map: Some(json!({ "name": "pending-near", "vector": [1.0, 0.0] })),
+            common: Common {
+                capture: captures([("pendingNear", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
     ]
 }
 
@@ -253,34 +262,22 @@ fn a_graph_only_query_the_index_does_not_answer_is_refused() {
 #[test]
 #[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
 fn a_graph_only_doc_id_query_on_a_vector_index_is_refused() {
-    run(
-        integration_test::scenario_id!(),
-        vec![
-            collection(DISKANN_SDL),
-            AddDoc {
-                collection: "User".into(),
-                doc_map: Some(json!({ "name": "graph-near", "vector": [0.9, 0.1] })),
-                common: Common {
-                    capture: captures([("graphNear", "/docID")]),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-            .into(),
-            Request {
-                request: Text::concat([
-                    Text::from(r#"query { User(docID: ""#),
-                    Text::reference("graphNear"),
-                    Text::from(
-                        r#"", order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"#,
-                    ),
-                ]),
-                expected_error: Some(UNROUTED_ERROR.into()),
-                ..Default::default()
-            }
-            .into(),
-        ],
+    let mut actions = trained_with_a_pending_write();
+    actions.push(
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { User(docID: ""#),
+                Text::reference("pendingNear"),
+                Text::from(
+                    r#"", order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"#,
+                ),
+            ]),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into(),
     );
+    run(integration_test::scenario_id!(), actions);
 }
 
 /// An index that keeps no pending writes has nothing to skip, so the option
