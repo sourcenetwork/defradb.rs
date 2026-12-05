@@ -563,7 +563,7 @@ Gossip has no reply and no retry, so a gossip head a node refuses for its per-pe
 - **Parents:** ["defra"]
 - **Scenarios:** ["net::multipart_car::a_document_above_one_car_reply_budget_replicates"]
 
-A document whose rooted DAG carries more than the 60 MiB single-reply budget replicates to a fresh peer. The responder sends a CAR bounded by the reply budget, and the requester's missing-frontier loop asks for the remainder until the document is complete. In the scenario, seven 9 MiB String fields push one document above the budget, and the receiver reads every field after two fetches. The HTTP and CLI clients are not exercised because their mutation body limits are below this document size; the test runs in-process so the pinc receiver still serves and fetches the full payload.
+A document whose rooted DAG carries more than the 60 MiB single-reply budget replicates to a fresh peer. The responder sends a CAR bounded by the reply budget, and the requester's missing-frontier loop asks for the remainder until the document is complete. In the scenario, seven 9 MiB String fields push one document above the budget, and the receiver reads every field after two fetches. The scenario runs with the in-process and Rust HTTP clients. The CLI client is not exercised because its 63 MiB query is one process argument and exceeds the operating system's argument-length limit.
 
 # `defra.p2p.large_update`: An update too large for gossip still replicates
 
