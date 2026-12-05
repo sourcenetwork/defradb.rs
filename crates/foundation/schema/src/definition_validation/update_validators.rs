@@ -2,7 +2,10 @@
 
 use rapidhash::{HashMapExt, RapidHashMap};
 
-use crate::CollectionVersion;
+use crate::{
+    carried_index, definition_validation::existing_field_mutations, field_renames,
+    CollectionVersion,
+};
 
 use super::DefinitionState;
 
@@ -200,43 +203,38 @@ pub(super) fn validate_field_not_moved(
     errs
 }
 
-/// Matches Go's validateFieldNotMutated.
-/// Existing fields cannot have their properties changed.
+/// Refuses changes outside the supported field name, kind and CRDT path.
 pub(super) fn validate_field_not_mutated(
     new_state: &DefinitionState,
     old_state: &DefinitionState,
 ) -> Vec<String> {
     let mut errs = Vec::new();
     for new_col in &new_state.collections {
-        let old_col = match old_state.collections_by_id.get(&new_col.version_id) {
-            Some(c) => c,
+        // A version the patch adds under a new ID is compared with its
+        // collection's active version. It carries no lens, so the changes a
+        // lens migration allows are refused there too.
+        let (old_col, added) = match old_state.collections_by_id.get(&new_col.version_id) {
+            Some(c) => (c, false),
             None => {
                 match old_state
                     .active_by_collection_id
                     .get(&new_col.collection_id)
                 {
-                    Some(c) => c,
+                    Some(c) => (c, true),
                     None => continue,
                 }
             }
         };
 
-        let old_fields_by_id: RapidHashMap<&str, &crate::FieldDescription> =
-            old_col.fields.iter().map(|f| (f.id.as_str(), f)).collect();
-
-        for new_field in &new_col.fields {
-            if new_field.id.is_empty() {
-                continue;
-            }
-            if let Some(old_field) = old_fields_by_id.get(new_field.id.as_str()) {
-                if new_field != *old_field {
-                    errs.push(format!(
-                        "mutating an existing field is not supported. ProposedName: {}",
-                        new_field.name
-                    ));
-                }
-            }
-        }
+        errs.extend(
+            existing_field_mutations(old_col, new_col)
+                .into_iter()
+                .filter_map(|mutation| match added {
+                    true => Some(mutation.unsupported()),
+                    false => mutation.refusal(),
+                })
+                .map(|refusal| refusal.to_string()),
+        );
     }
     errs
 }
@@ -311,7 +309,16 @@ pub(super) fn validate_indexes_not_modified(
             continue;
         }
 
-        if new_col.indexes != old_col.indexes {
+        // An index over a renamed field follows the field to its new name, so
+        // the old version's indexes compare once they are carried over the
+        // same renames.
+        let renames = field_renames(old_col, new_col);
+        let carried: Vec<_> = old_col
+            .indexes
+            .iter()
+            .map(|index| carried_index(index, &renames))
+            .collect();
+        if new_col.indexes != carried {
             errs.push(format!(
                 "collection indexes cannot be mutated. CollectionID: {}",
                 new_col.version_id

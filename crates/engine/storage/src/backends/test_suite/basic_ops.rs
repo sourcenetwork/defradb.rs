@@ -2,7 +2,10 @@ use crate::corekv::{Error, IterOptions, Store};
 use bytes::Bytes;
 
 /// Test basic set/get operations
-pub async fn test_basic_set_get<S: Store>(store: &S) {
+pub async fn test_basic_set_get<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     txn.set(b"key1", b"value1").await.unwrap();
@@ -33,7 +36,10 @@ pub async fn test_basic_set_get<S: Store>(store: &S) {
 }
 
 /// Test delete operation
-pub async fn test_delete<S: Store>(store: &S) {
+pub async fn test_delete<S>(store: &S)
+where
+    S: Store,
+{
     // Setup
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"to_delete", b"value").await.unwrap();
@@ -55,7 +61,10 @@ pub async fn test_delete<S: Store>(store: &S) {
 }
 
 /// Test has operation
-pub async fn test_has<S: Store>(store: &S) {
+pub async fn test_has<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     assert!(!txn.has(b"key").await.unwrap());
@@ -70,7 +79,10 @@ pub async fn test_has<S: Store>(store: &S) {
 }
 
 /// Test get_size operation
-pub async fn test_get_size<S: Store>(store: &S) {
+pub async fn test_get_size<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     // Non-existent key
@@ -100,7 +112,10 @@ pub async fn test_get_size<S: Store>(store: &S) {
 }
 
 /// Test get_size with pending deletes
-pub async fn test_get_size_with_deletes<S: Store>(store: &S) {
+pub async fn test_get_size_with_deletes<S>(store: &S)
+where
+    S: Store,
+{
     // Setup
     let mut txn = store.new_txn(false).await.unwrap();
     txn.set(b"to_delete", b"value").await.unwrap();
@@ -119,7 +134,10 @@ pub async fn test_get_size_with_deletes<S: Store>(store: &S) {
 }
 
 /// Test read-your-writes within a transaction
-pub async fn test_read_your_writes<S: Store>(store: &S) {
+pub async fn test_read_your_writes<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     // Write
@@ -151,7 +169,10 @@ pub async fn test_read_your_writes<S: Store>(store: &S) {
 }
 
 /// Test binary data handling - keys and values with null bytes and high bytes
-pub async fn test_binary_data<S: Store>(store: &S) {
+pub async fn test_binary_data<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     // Key with null byte in middle
@@ -202,7 +223,10 @@ pub async fn test_binary_data<S: Store>(store: &S) {
 }
 
 /// Test that binary keys maintain correct sort order in iterators
-pub async fn test_binary_key_ordering<S: Store>(store: &S) {
+pub async fn test_binary_key_ordering<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     // Insert keys that would sort differently if treated as strings vs bytes
@@ -234,7 +258,10 @@ pub async fn test_binary_key_ordering<S: Store>(store: &S) {
 }
 
 /// Test empty key rejection
-pub async fn test_empty_key_rejected<S: Store>(store: &S) {
+pub async fn test_empty_key_rejected<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(false).await.unwrap();
 
     assert!(matches!(txn.set(b"", b"value").await, Err(Error::EmptyKey)));
@@ -244,7 +271,10 @@ pub async fn test_empty_key_rejected<S: Store>(store: &S) {
 }
 
 /// Test read-only transaction enforcement
-pub async fn test_readonly_transaction<S: Store>(store: &S) {
+pub async fn test_readonly_transaction<S>(store: &S)
+where
+    S: Store,
+{
     let mut txn = store.new_txn(true).await.unwrap();
 
     assert!(matches!(
@@ -259,7 +289,10 @@ pub async fn test_readonly_transaction<S: Store>(store: &S) {
 }
 
 /// Test closed store rejection
-pub async fn test_closed_store_rejected<S: Store>(store: &S) {
+pub async fn test_closed_store_rejected<S>(store: &S)
+where
+    S: Store,
+{
     store.close().await.unwrap();
 
     assert!(matches!(store.new_txn(false).await, Err(Error::DBClosed)));

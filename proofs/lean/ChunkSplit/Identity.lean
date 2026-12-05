@@ -24,7 +24,7 @@ Rust anchors:
   name and puts them in the delta. Modeled by `build`.
 * `crates/engine/query/src/sdl_parse/chunk.rs` `synthesize_chunk_types`: records the
   settings before IDs are computed. The bug it replaced is modeled by `buggyId`.
-* `crates/database/db/src/merge/merge_handler/definition.rs` `process_collection_definition_delta`:
+* `crates/database/db/src/merge/merge_handler/definition.rs` `process_collection_definition_delta_merge`:
   a peer reads the settings back from the delta. Modeled by `restore`.
 * `crates/foundation/defra-core/src/block_delta.rs` `ChunkedFieldDelta` (serde) and
   `crates/foundation/defra-core/src/ipld/to_ipld.rs`, `from_ipld.rs` for `ChunkedFieldDelta`:
@@ -32,6 +32,8 @@ Rust anchors:
   read back as it when missing. Modeled by `encode` and `decode`.
 
 Verify: `cd proofs/lean && lake build ChunkSplit`
+The definition merge body now lives in process_collection_definition_delta_merge.
+Its chunk identity and settings decisions are unchanged by the owning error wrapper.
 -/
 
 namespace ChunkSplit.Identity

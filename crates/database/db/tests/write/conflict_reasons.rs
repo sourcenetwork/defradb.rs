@@ -131,10 +131,10 @@ impl Fixture {
     /// `winner` meanwhile, then let `paused` commit, lose and run again.
     async fn race<P, PF, PT, W, WF, WT>(&self, paused: P, winner: W) -> (PT, WT)
     where
-        P: FnOnce(AutoCommitMutator<PausingStore>) -> PF,
+        P: PausedWrite<PF, PT>,
         PF: std::future::Future<Output = PT> + Send + 'static,
         PT: Send + 'static,
-        W: FnOnce(AutoCommitMutator<PausingStore>) -> WF,
+        W: RacingWrite<WF, WT>,
         WF: std::future::Future<Output = WT>,
     {
         self.gate.armed.store(true, Ordering::SeqCst);
@@ -386,4 +386,32 @@ fn a_compare_and_set_that_loses_reports_the_conflict_with_its_reason() {
         lost_once(&fixture.reasons());
     })
     .unwrap()
+}
+
+trait PausedWrite<PF, PT>: FnOnce(AutoCommitMutator<PausingStore>) -> PF
+where
+    PF: std::future::Future<Output = PT> + Send + 'static,
+    PT: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, PF, PT> PausedWrite<PF, PT> for CallbackImplementation
+where
+    PF: std::future::Future<Output = PT> + Send + 'static,
+    PT: Send + 'static,
+    CallbackImplementation: FnOnce(AutoCommitMutator<PausingStore>) -> PF + ?Sized,
+{
+}
+
+trait RacingWrite<WF, WT>: FnOnce(AutoCommitMutator<PausingStore>) -> WF
+where
+    WF: std::future::Future<Output = WT>,
+{
+}
+
+impl<CallbackImplementation, WF, WT> RacingWrite<WF, WT> for CallbackImplementation
+where
+    WF: std::future::Future<Output = WT>,
+    CallbackImplementation: FnOnce(AutoCommitMutator<PausingStore>) -> WF + ?Sized,
+{
 }

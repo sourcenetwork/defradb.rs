@@ -43,7 +43,11 @@ impl TestIndexGate {
 
     /// Let every held build, and every later batch, through; an error if a
     /// build was already let through for waiting past the hold limit.
-    pub fn release(&self) -> Result<(), String> {
+    pub fn release(&self) -> crate::Result<()> {
+        self.release_harness().map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn release_harness(&self) -> Result<(), String> {
         self.open.set();
         match self.overheld.load(Ordering::Acquire) {
             true => Err(format!(
@@ -55,7 +59,11 @@ impl TestIndexGate {
     }
 
     /// Wait until the gate holds a build.
-    pub fn wait_blocked(&self) -> Result<(), String> {
+    pub fn wait_blocked(&self) -> crate::Result<()> {
+        self.wait_blocked_harness().map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn wait_blocked_harness(&self) -> Result<(), String> {
         self.wait_for(
             || self.held.load(Ordering::Acquire) > 0,
             "a build to block at the gate",
@@ -63,7 +71,12 @@ impl TestIndexGate {
     }
 
     /// Wait until builds of `count` distinct collections reached the gate.
-    pub fn wait_collections(&self, count: usize) -> Result<(), String> {
+    pub fn wait_collections(&self, count: usize) -> crate::Result<()> {
+        self.wait_collections_harness(count)
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn wait_collections_harness(&self, count: usize) -> Result<(), String> {
         self.wait_for(
             || self.collections.len() >= count,
             &format!("{count} collections' builds to reach the gate"),
@@ -72,7 +85,7 @@ impl TestIndexGate {
 
     fn wait_for<F>(&self, reached: F, what: &str) -> Result<(), String>
     where
-        F: Fn() -> bool,
+        F: WaitForCallback,
     {
         let deadline = Instant::now() + ENTER_TIMEOUT;
         while !reached() {
@@ -113,4 +126,11 @@ impl IndexBuildGate for TestIndexGate {
             }
         })
     }
+}
+
+trait WaitForCallback: Fn() -> bool {}
+
+impl<CallbackImplementation> WaitForCallback for CallbackImplementation where
+    CallbackImplementation: Fn() -> bool + ?Sized
+{
 }

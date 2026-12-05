@@ -27,7 +27,7 @@ static POOL: Lazy<workers::Pool> = Lazy::new(|| {
 /// ```
 pub fn on_workers<F, Fut>(body: F) -> Fut::Output
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: workers::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future + 'static,
     Fut::Output: Send + 'static,
 {

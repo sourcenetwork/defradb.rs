@@ -23,30 +23,28 @@ pub trait TxnTurn: MaybeSend {
     fn is_readonly(&self) -> bool;
 
     /// The transaction, lent to this request's handles.
-    fn context(&mut self) -> Result<Arc<dyn TransactionContext>, TransactionError>;
+    fn context(&mut self) -> crate::Result<Arc<dyn TransactionContext>>;
 
     /// Starts the request's statement: what it writes from here on is undone
     /// unless [`end_statement`](Self::end_statement) keeps it. A request that
     /// ends without ending its statement has it undone.
-    fn begin_statement(&mut self) -> Result<(), TransactionError>;
+    fn begin_statement(&mut self) -> crate::Result<()>;
 
     /// Ends the statement, keeping its writes if `keep`, undoing them
     /// otherwise.
-    fn end_statement(&mut self, keep: bool) -> Result<(), TransactionError>;
+    fn end_statement(&mut self, keep: bool) -> crate::Result<()>;
 
     /// Pins `version`, a collection version the request selected (possibly
     /// inactive), for this turn, so every lookup of its name answers it; or
     /// clears the pin with `None`. A transaction that cannot pin refuses,
     /// rather than run the request against the active version.
-    fn pin_collection(
-        &mut self,
-        version: Option<schema::CollectionVersion>,
-    ) -> Result<(), TransactionError> {
+    fn pin_collection(&mut self, version: Option<schema::CollectionVersion>) -> crate::Result<()> {
         match version {
             None => Ok(()),
             Some(_) => Err(TransactionError::not_supported(
                 "working through a selected collection version is not supported here",
-            )),
+            )
+            .into()),
         }
     }
 }
@@ -54,18 +52,18 @@ pub trait TxnTurn: MaybeSend {
 /// The work of one request on a transaction, run where the transaction lives.
 #[cfg(not(target_arch = "wasm32"))]
 pub type TxnJob<T> =
-    Box<dyn for<'t> FnOnce(&'t mut dyn TxnTurn) -> MaybeBoxFuture<'t, T> + Send + 'static>;
+    Box<dyn for<'turn> FnOnce(&'turn mut dyn TxnTurn) -> MaybeBoxFuture<'turn, T> + Send + 'static>;
 /// The work of one request on a transaction, run where the transaction lives.
 #[cfg(target_arch = "wasm32")]
 pub type TxnJob<T> =
-    Box<dyn for<'t> FnOnce(&'t mut dyn TxnTurn) -> MaybeBoxFuture<'t, T> + 'static>;
+    Box<dyn for<'turn> FnOnce(&'turn mut dyn TxnTurn) -> MaybeBoxFuture<'turn, T> + 'static>;
 
 /// Boxes `job` as a [`TxnJob`], its signature fixed for every borrow of the
 /// turn.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn txn_job<T, F>(job: F) -> TxnJob<T>
 where
-    F: for<'t> FnOnce(&'t mut dyn TxnTurn) -> MaybeBoxFuture<'t, T> + Send + 'static,
+    F: TxnOperation<T> + Send + 'static,
 {
     Box::new(job)
 }
@@ -75,7 +73,7 @@ where
 #[cfg(target_arch = "wasm32")]
 pub fn txn_job<T, F>(job: F) -> TxnJob<T>
 where
-    F: for<'t> FnOnce(&'t mut dyn TxnTurn) -> MaybeBoxFuture<'t, T> + 'static,
+    F: TxnOperation<T> + 'static,
 {
     Box::new(job)
 }
@@ -90,15 +88,26 @@ impl TxnTurn for SharedTurn {
         self.0.is_readonly()
     }
 
-    fn context(&mut self) -> Result<Arc<dyn TransactionContext>, TransactionError> {
+    fn context(&mut self) -> crate::Result<Arc<dyn TransactionContext>> {
         Ok(Arc::clone(&self.0))
     }
 
-    fn begin_statement(&mut self) -> Result<(), TransactionError> {
+    fn begin_statement(&mut self) -> crate::Result<()> {
         Ok(())
     }
 
-    fn end_statement(&mut self, _keep: bool) -> Result<(), TransactionError> {
+    fn end_statement(&mut self, _keep: bool) -> crate::Result<()> {
         Ok(())
     }
+}
+
+/// One request that borrows its owning transaction for the returned future.
+pub trait TxnOperation<T>:
+    for<'turn> FnOnce(&'turn mut dyn TxnTurn) -> MaybeBoxFuture<'turn, T>
+{
+}
+
+impl<Operation, T> TxnOperation<T> for Operation where
+    Operation: for<'turn> FnOnce(&'turn mut dyn TxnTurn) -> MaybeBoxFuture<'turn, T> + ?Sized
+{
 }

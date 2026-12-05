@@ -236,7 +236,7 @@ pub(crate) async fn cache_migrated_document(
         if let Some(bytes) = datastore
             .get(&collection.doc_key(doc_short_id))
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
         {
             if changes_block_state(
                 collection,
@@ -317,7 +317,7 @@ pub(crate) async fn cache_migrated_document_with_indexes(
     }
 
     let key = collection.doc_key(doc_short_id);
-    let Some(old_data) = datastore.get(&key).await.map_err(Error::Storage)? else {
+    let Some(old_data) = datastore.get(&key).await.map_err(Error::from)? else {
         return Ok(false);
     };
     let mut old_doc = crdt::stored::document_from_storage(

@@ -8,7 +8,7 @@ use crate::error::HttpError;
 /// - Start with a letter or underscore
 /// - Contain only letters, digits, and underscores
 /// - Not be empty
-pub fn validate_identifier(name: &str) -> Result<(), HttpError> {
+pub fn validate_identifier(name: &str) -> crate::Result<()> {
     if name.is_empty() {
         return Err(HttpError::BadRequest(
             "identifier cannot be empty".to_string(),
@@ -34,7 +34,7 @@ pub fn validate_identifier(name: &str) -> Result<(), HttpError> {
 }
 
 /// Validate a collection name.
-pub fn validate_collection_name(name: &str) -> Result<(), HttpError> {
+pub fn validate_collection_name(name: &str) -> crate::Result<()> {
     validate_identifier(name).map_err(|_| {
         HttpError::BadRequest(format!(
             "invalid collection name '{}': must match [A-Za-z_][A-Za-z0-9_]*",
@@ -53,7 +53,7 @@ pub fn validate_collection_name(name: &str) -> Result<(), HttpError> {
 /// As strict as the FFI's `crates/entry-points/ffi/src/duration.rs`: Go accepts
 /// no unitless value other than `0`, so allowing `"5"` here would succeed on
 /// input Go rejects.
-pub fn parse_timeout(timeout: Option<&str>) -> Result<Option<std::time::Duration>, HttpError> {
+pub fn parse_timeout(timeout: Option<&str>) -> crate::Result<Option<std::time::Duration>> {
     let Some(raw) = timeout.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };

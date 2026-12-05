@@ -3,8 +3,20 @@ use super::{
     from_token, new_token, refuse_verify_only_key, verify_auth_token, Error, Identity,
     IdentityKeyType, KeyType, RawIdentity,
 };
-use crypto::generate_ed25519;
+use crypto::keys::PrivateKey;
+use crypto::{generate_ed25519, generate_secp256k1, generate_secp256r1};
 use std::time::Duration;
+
+fn signing_key_is_accepted<P>(private_key: P, key_type: IdentityKeyType)
+where
+    P: PrivateKey + 'static,
+{
+    let signing = RawIdentity::from_private_key(private_key).unwrap();
+    let accepted =
+        from_token(&new_token(&signing, Duration::from_secs(60), None, None).unwrap()).unwrap();
+    assert_eq!(accepted.key_type(), key_type);
+    assert!(refuse_verify_only_key(&accepted).is_ok());
+}
 
 #[test]
 fn roundtrip_bls12381() {
@@ -49,8 +61,7 @@ fn bls12381_is_refused_outside_http() {
         Error::UnsupportedKeyType(KeyType::Bls12381)
     ));
 
-    let signing = RawIdentity::from_private_key(generate_ed25519().unwrap()).unwrap();
-    let accepted =
-        from_token(&new_token(&signing, Duration::from_secs(60), None, None).unwrap()).unwrap();
-    assert!(refuse_verify_only_key(&accepted).is_ok());
+    signing_key_is_accepted(generate_ed25519().unwrap(), IdentityKeyType::Ed25519);
+    signing_key_is_accepted(generate_secp256k1().unwrap(), IdentityKeyType::Secp256k1);
+    signing_key_is_accepted(generate_secp256r1().unwrap(), IdentityKeyType::Secp256r1);
 }

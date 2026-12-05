@@ -14,7 +14,10 @@ use crate::txn::DbTxn;
 
 use super::CommitsFetcher;
 
-impl<S: Store> CommitsFetcher<S> {
+impl<S> CommitsFetcher<S>
+where
+    S: Store,
+{
     /// Load a block from blockstore by CID
     pub(super) async fn load_block(&self, txn: &DbTxn<S>, cid: &Cid) -> Result<Block> {
         let blockstore = txn.blockstore()?;
@@ -23,7 +26,7 @@ impl<S: Store> CommitsFetcher<S> {
         let data = blockstore
             .get(&key)
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| {
                 Error::Serialization("cid either does not exist or belong to document".to_string())
             })?;
@@ -51,7 +54,7 @@ impl<S: Store> CommitsFetcher<S> {
         let data = blockstore
             .get(&key)
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::Serialization("signature block not found".to_string()))?;
 
         Signature::from_dag_cbor(&data)

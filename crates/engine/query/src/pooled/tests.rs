@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use kovan_queue::seg_queue::SegQueue;
 
 use super::PooledExecutor;
-use crate::error::{Result, TransactionError};
+use crate::error::Result;
 use crate::executor::{QueryExecutor, QueryRequest, QueryResponse};
 use crate::txn::TransactionHandle;
 
@@ -79,26 +79,17 @@ impl QueryExecutor for Recorder {
         Ok(Vec::new())
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> crate::Result<TransactionHandle> {
         self.call().await;
         Ok(TransactionHandle::new("t-1".into()))
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> crate::Result<()> {
         self.call().await;
         Ok(())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> crate::Result<()> {
         self.call().await;
         Ok(())
     }
@@ -241,24 +232,15 @@ impl QueryExecutor for Gated {
         self.execute(request).await
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> crate::Result<TransactionHandle> {
         Ok(TransactionHandle::new("t-1".into()))
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> crate::Result<()> {
         Ok(())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> crate::Result<()> {
         Ok(())
     }
 

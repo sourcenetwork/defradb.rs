@@ -88,7 +88,10 @@ mod sealed {
 
 /// Dot product of two vectors, on the best tier this machine has.
 #[inline]
-pub fn dot<T: Element>(a: &[T], b: &[T]) -> f64 {
+pub fn dot<T>(a: &[T], b: &[T]) -> f64
+where
+    T: Element,
+{
     // SAFETY: `Tier::active` only ever returns an available tier.
     unsafe { T::dot_with(Tier::active(), a, b) }
 }
@@ -98,7 +101,10 @@ pub fn dot<T: Element>(a: &[T], b: &[T]) -> f64 {
 /// Squared rather than rooted: monotonic in the true distance, so it orders
 /// neighbors identically while avoiding a `sqrt` per comparison.
 #[inline]
-pub fn squared_euclidean<T: Element>(a: &[T], b: &[T]) -> f64 {
+pub fn squared_euclidean<T>(a: &[T], b: &[T]) -> f64
+where
+    T: Element,
+{
     // SAFETY: `Tier::active` only ever returns an available tier.
     unsafe { T::squared_euclidean_with(Tier::active(), a, b) }
 }
@@ -148,12 +154,18 @@ mod scalar {
     pub(super) const FEATURES: &str = "scalar";
 
     #[inline]
-    pub(super) fn dot<T: Element>(a: &[T], b: &[T]) -> f64 {
+    pub(super) fn dot<T>(a: &[T], b: &[T]) -> f64
+    where
+        T: Element,
+    {
         a.iter().zip(b).map(|(p, q)| p.widen() * q.widen()).sum()
     }
 
     #[inline]
-    pub(super) fn squared_euclidean<T: Element>(a: &[T], b: &[T]) -> f64 {
+    pub(super) fn squared_euclidean<T>(a: &[T], b: &[T]) -> f64
+    where
+        T: Element,
+    {
         a.iter()
             .zip(b)
             .map(|(p, q)| {

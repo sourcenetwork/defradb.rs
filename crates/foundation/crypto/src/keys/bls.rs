@@ -7,7 +7,7 @@
 //! Uses the min_pk variant: G1 for public keys (48 bytes compressed),
 //! G2 for signatures (96 bytes compressed).
 
-use defra_core::Result;
+use crate::Result;
 
 use crate::error::crypto_error;
 use crate::keys::{Key, PublicKey};

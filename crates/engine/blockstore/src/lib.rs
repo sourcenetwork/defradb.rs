@@ -70,7 +70,10 @@ use tracing::instrument;
 /// blocks and merge marks. A read is zero-copy: the `Bytes` it returns hold
 /// the engine's own bytes, which stay unchanged for as long as they are held,
 /// whatever the store does after.
-pub struct DefraBlockstore<S: Store> {
+pub struct DefraBlockstore<S>
+where
+    S: Store,
+{
     store: InternalBlockstore<S>,
     /// Whether to verify hash on read
     rehash: AtomicBool,
@@ -81,7 +84,10 @@ pub struct DefraBlockstore<S: Store> {
     pool: Option<workers::Pool>,
 }
 
-impl<S: Store> fmt::Debug for DefraBlockstore<S> {
+impl<S> fmt::Debug for DefraBlockstore<S>
+where
+    S: Store,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DefraBlockstore")
             .field("rehash", &self.rehash.load(Ordering::Relaxed))
@@ -89,7 +95,10 @@ impl<S: Store> fmt::Debug for DefraBlockstore<S> {
     }
 }
 
-impl<S: Store + 'static> DefraBlockstore<S> {
+impl<S> DefraBlockstore<S>
+where
+    S: Store + 'static,
+{
     /// Create a new blockstore
     ///
     /// # Arguments
@@ -119,7 +128,7 @@ impl<S: Store + 'static> DefraBlockstore<S> {
     #[cfg(not(target_arch = "wasm32"))]
     async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: FnOnce(InternalBlockstore<S>) -> Fut + Send + 'static,
+        F: BlockstoreCall<S, Fut> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -137,7 +146,7 @@ impl<S: Store + 'static> DefraBlockstore<S> {
     #[cfg(target_arch = "wasm32")]
     async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: FnOnce(InternalBlockstore<S>) -> Fut,
+        F: BlockstoreCall<S, Fut>,
         Fut: std::future::Future<Output = Result<T>>,
     {
         call(self.store.clone()).await
@@ -216,7 +225,10 @@ impl<S: Store + 'static> DefraBlockstore<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> Blockstore for DefraBlockstore<S> {
+impl<S> Blockstore for DefraBlockstore<S>
+where
+    S: Store + 'static,
+{
     #[instrument(level = "trace", skip(self))]
     async fn get(&self, cid: &Cid) -> Result<Option<Bytes>> {
         let at = *cid;
@@ -349,7 +361,10 @@ fn block_txn(txn: &dyn storage::corekv::Txn) -> Result<&BlockstoreTxn> {
 }
 
 /// Every block's CID, skipping the merge markers.
-async fn all_cids<S: Store>(store: &InternalBlockstore<S>) -> Result<Vec<Cid>> {
+async fn all_cids<S>(store: &InternalBlockstore<S>) -> Result<Vec<Cid>>
+where
+    S: Store,
+{
     let txn = store.new_txn(true).await?;
 
     // Iterate all keys that don't start with merge prefix
@@ -383,3 +398,16 @@ async fn all_cids<S: Store>(store: &InternalBlockstore<S>) -> Result<Vec<Cid>> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "placed_tests.rs"]
 mod placed_tests;
+
+trait BlockstoreCall<S, Output>: FnOnce(InternalBlockstore<S>) -> Output
+where
+    S: Store,
+{
+}
+
+impl<Call, S, Output> BlockstoreCall<S, Output> for Call
+where
+    S: Store,
+    Call: FnOnce(InternalBlockstore<S>) -> Output + ?Sized,
+{
+}

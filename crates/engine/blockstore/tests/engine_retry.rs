@@ -19,7 +19,7 @@ use storage::RegolithStore;
 
 fn on_pool<F, Fut>(body: F)
 where
-    F: FnOnce(workers::Pool) -> Fut + Send + 'static,
+    F: OnPoolCallback<Fut> + Send + 'static,
     Fut: std::future::Future<Output = ()> + 'static,
 {
     let pool = storage::start_pool(workers::Config::unplaced(4), None).unwrap();
@@ -213,4 +213,17 @@ fn concurrent_puts_of_one_new_block_all_succeed() {
             );
         }
     })
+}
+
+trait OnPoolCallback<Fut>: FnOnce(workers::Pool) -> Fut
+where
+    Fut: std::future::Future<Output = ()> + 'static,
+{
+}
+
+impl<CallbackImplementation, Fut> OnPoolCallback<Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = ()> + 'static,
+    CallbackImplementation: FnOnce(workers::Pool) -> Fut + ?Sized,
+{
 }

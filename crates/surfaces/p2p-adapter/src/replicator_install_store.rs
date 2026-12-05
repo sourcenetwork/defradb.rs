@@ -401,13 +401,16 @@ async fn read_pending_install(
     Ok(plan)
 }
 
-async fn recover_plan<S: Store>(
+async fn recover_plan<S>(
     store: &S,
     retry: RetryOptions,
     waiters: &Arc<ReplicatorInstalls>,
     bus: Option<Arc<dyn Bus>>,
     plan: &ReplicatorInstall,
-) -> P2PResult<()> {
+) -> P2PResult<()>
+where
+    S: Store,
+{
     if !waiters.runtime.install_is_running(&plan.peer_id, plan.id) {
         finish(
             store,
@@ -423,13 +426,16 @@ async fn recover_plan<S: Store>(
 }
 
 /// An install request recovers only its peer; periodic sweeps own global recovery.
-pub(crate) async fn recover_peer<S: Store>(
+pub(crate) async fn recover_peer<S>(
     store: &S,
     retry: RetryOptions,
     waiters: Arc<ReplicatorInstalls>,
     bus: Option<Arc<dyn Bus>>,
     peer: &str,
-) -> P2PResult<()> {
+) -> P2PResult<()>
+where
+    S: Store,
+{
     let snapshot = store.new_txn(true).await.map_err(persistence_error)?;
     let Some(pending) = snapshot
         .get(&pending_key(peer))

@@ -329,9 +329,7 @@ fn a_page_in_a_transaction_decides_at_that_transactions_snapshot() {
 /// A page in a writing transaction that showed a document, then an unrelated
 /// write in it; the document is deleted (`purge` false) or purged outside the
 /// transaction before it commits. The commit's result.
-async fn commit_after_removing_a_paged_document(
-    purge: bool,
-) -> Result<(), query::TransactionError> {
+async fn commit_after_removing_a_paged_document(purge: bool) -> query::Result<()> {
     let node = Node::new(true).await;
     let id = node.updated_document("removed").await;
     let runner = node.runner(Path::Registry, node.acp.clone());

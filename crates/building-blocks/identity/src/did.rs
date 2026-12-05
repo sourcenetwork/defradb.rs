@@ -29,7 +29,7 @@ impl Did {
     /// # Errors
     ///
     /// Rejects unsupported methods and malformed provider actor identifiers.
-    pub fn new(s: impl Into<String>) -> Result<Self, Error> {
+    pub fn new(s: impl Into<String>) -> crate::Result<Self> {
         let s = s.into();
         let provider = s.strip_prefix(DID_OPK_PREFIX).is_some_and(|hash| {
             hash.len() == 64

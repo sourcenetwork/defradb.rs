@@ -44,7 +44,7 @@ impl CollectionListArgs {
             .with_auth_token(ctx.auth_token.clone())
             .with_verbose(ctx.verbose);
         let response = client
-            .graphql(INTROSPECTION_QUERY, None, ctx.tx_id.clone())
+            .graphql(INTROSPECTION_QUERY, None, None, ctx.tx_id.clone())
             .await?;
 
         if response.has_errors() {
@@ -110,7 +110,9 @@ pub(crate) async fn get_collection_fields(
     let client = HttpClient::new(&ctx.url, &ctx.edge)?
         .with_auth_token(ctx.auth_token.clone())
         .with_verbose(ctx.verbose);
-    let response = client.graphql(&query, None, ctx.tx_id.clone()).await?;
+    let response = client
+        .graphql(&query, None, None, ctx.tx_id.clone())
+        .await?;
 
     if response.has_errors() {
         return Err(Error::Server(response.error_message()));

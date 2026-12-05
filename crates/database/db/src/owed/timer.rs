@@ -29,14 +29,28 @@ impl Timer for PoolTimer {
 pub(crate) struct PageTimer<T>(pub(crate) T);
 
 #[cfg(target_arch = "wasm32")]
-impl<T, F> Timer for PageTimer<T>
+impl<T> Timer for PageTimer<T>
 where
-    T: FnMut(Duration) -> F,
-    F: Future<Output = ()> + 'static,
+    T: PageSleep,
 {
-    type Sleep = F;
+    type Sleep = T::Delay;
 
     fn sleep(&mut self, after: Duration) -> Option<Self::Sleep> {
         Some((self.0)(after))
     }
+}
+
+/// Starts a timer on the page's event loop.
+#[cfg(target_arch = "wasm32")]
+pub trait PageSleep: FnMut(Duration) -> Self::Delay {
+    type Delay: Future<Output = ()> + 'static;
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<T, F> PageSleep for T
+where
+    T: FnMut(Duration) -> F + ?Sized,
+    F: Future<Output = ()> + 'static,
+{
+    type Delay = F;
 }

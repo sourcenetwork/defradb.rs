@@ -21,11 +21,11 @@ const GO_REPLAY_ENVELOPE_HEX: &str = "a4624944783b6261666b726569626579647533777a
 
 fn fixture_ok() -> InternalResponse {
     InternalResponse {
-            id: "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku".to_string(),
-            err: String::new(),
-            data: b"hello".to_vec(),
-            from: b"\x12\x20\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x20".to_vec(),
-        }
+        id: "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku".to_string(),
+        err: String::new(),
+        data: b"hello".to_vec(),
+        from: b"\x12\x20\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x20".to_vec(),
+    }
 }
 
 fn fixture_err() -> InternalResponse {
@@ -117,4 +117,14 @@ fn go_replay_envelope_matches_its_request_and_reply() {
         hex::encode(envelope.to_cbor().expect("encode envelope")),
         GO_REPLAY_ENVELOPE_HEX
     );
+}
+
+#[test]
+fn invalid_envelope_keeps_its_typed_decode_error() {
+    let error = InternalResponse::from_cbor(&[0xff]).unwrap_err();
+    assert!(error.to_string().starts_with("cbor decode: "));
+    assert!(matches!(
+        error,
+        p2p::Error::Envelope(p2p::pubsub_rpc::envelope::EnvelopeError::Decode(_))
+    ));
 }

@@ -20,12 +20,15 @@ fn not_sent() -> p2p::Error {
 }
 
 /// Sends one PushLog `request` to `peer_id` and waits for its reply.
-pub(crate) async fn send_pushlog<T: P2PTransport>(
+pub(crate) async fn send_pushlog<T>(
     network: &Network,
     transport: &T,
     peer_id: &PeerId,
     request: PushLogRequest,
-) -> p2p::Result<PushLogReply> {
+) -> p2p::Result<PushLogReply>
+where
+    T: P2PTransport,
+{
     let (transport, peer_id) = (transport.clone(), peer_id.clone());
     network
         .hand_off(move || async move { transport.send_two_stream_request(&peer_id, request).await })
@@ -34,12 +37,15 @@ pub(crate) async fn send_pushlog<T: P2PTransport>(
 }
 
 /// Sends SE artifacts to `peer_id`.
-pub(crate) async fn send_se_artifacts<T: P2PTransport>(
+pub(crate) async fn send_se_artifacts<T>(
     network: &Network,
     transport: &T,
     peer_id: &PeerId,
     request: PushSEArtifactsRequest,
-) -> p2p::Result<()> {
+) -> p2p::Result<()>
+where
+    T: P2PTransport,
+{
     let (transport, peer_id) = (transport.clone(), peer_id.clone());
     network
         .hand_off(move || async move { transport.send_se_artifacts(&peer_id, request).await })
@@ -49,12 +55,15 @@ pub(crate) async fn send_se_artifacts<T: P2PTransport>(
 
 /// Waits until `peer_id` is connected, polling every 50 ms for at most
 /// [`CONNECT_TIMEOUT`], or until `stop` is raised.
-pub(crate) async fn wait_for_peer<T: P2PTransport>(
+pub(crate) async fn wait_for_peer<T>(
     network: &Network,
     transport: &T,
     peer_id: &PeerId,
     stop: &SelectedPushStop,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    T: P2PTransport,
+{
     let (transport, peer_id, clock) = (transport.clone(), peer_id.clone(), network.clone());
     let stop = stop.clone();
     let wait = move || async move {
@@ -120,7 +129,7 @@ mod tests {
                 let peer = PeerId::new("peer-1".to_string());
                 let started = web_time::Instant::now();
                 for _ in 0..2 {
-                    gate.send_pushlog(&peer, async { Ok(PushLogReply::success("message")) })
+                    gate.send_pushlog_merge(&peer, async { Ok(PushLogReply::success("message")) })
                         .await
                         .unwrap();
                 }

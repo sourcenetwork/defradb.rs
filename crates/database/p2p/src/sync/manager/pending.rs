@@ -347,13 +347,13 @@ impl PendingDagRegistry {
 pub(super) struct SharedPendingDags(Atom<PendingDagRegistry>);
 
 impl SharedPendingDags {
-    pub(super) fn read<R>(&self, f: impl FnOnce(&PendingDagRegistry) -> R) -> R {
+    pub(super) fn read<R>(&self, f: impl ReadCallback<R>) -> R {
         self.0.peek(f)
     }
 
     /// Apply `f` to a copy of the registry and publish it. `f` may run more
     /// than once under contention, so it must stay pure.
-    pub(super) fn update<R>(&self, mut f: impl FnMut(&mut PendingDagRegistry) -> R) -> R {
+    pub(super) fn update<R>(&self, mut f: impl UpdateCallback<R>) -> R {
         loop {
             let current = self.0.load();
             let mut next = PendingDagRegistry::clone(&current);
@@ -394,4 +394,18 @@ pub const PENDING_RECOVERY_WORST_CASE_SECS: u64 = 60;
 pub fn retry_backoff(dispatches: u32) -> Duration {
     let shifted = PENDING_RETRY_BASE.saturating_mul(1u32 << dispatches.min(5));
     shifted.min(PENDING_RETRY_CAP)
+}
+
+pub(super) trait ReadCallback<R>: FnOnce(&PendingDagRegistry) -> R {}
+
+impl<CallbackImplementation, R> ReadCallback<R> for CallbackImplementation where
+    CallbackImplementation: FnOnce(&PendingDagRegistry) -> R + ?Sized
+{
+}
+
+pub(super) trait UpdateCallback<R>: FnMut(&mut PendingDagRegistry) -> R {}
+
+impl<CallbackImplementation, R> UpdateCallback<R> for CallbackImplementation where
+    CallbackImplementation: FnMut(&mut PendingDagRegistry) -> R + ?Sized
+{
 }

@@ -43,13 +43,19 @@ pub struct CommitsQueryOptions {
 }
 
 /// Fetcher for commit history from the merkle DAG
-pub struct CommitsFetcher<S: Store> {
+pub struct CommitsFetcher<S>
+where
+    S: Store,
+{
     /// The transaction it reads; a detached fetcher has none and only orders
     /// commits it is given.
     txn: Option<LentTxn<S>>,
 }
 
-impl<S: Store> CommitsFetcher<S> {
+impl<S> CommitsFetcher<S>
+where
+    S: Store,
+{
     /// Create a new commits fetcher with a shared transaction
     pub fn new(txn: LentTxn<S>) -> Self {
         Self { txn: Some(txn) }
@@ -233,7 +239,7 @@ impl<S: Store> CommitsFetcher<S> {
         }
 
         let cid_offset = HeadstorePriorityKey::cid_offset(doc_short_id);
-        let mut iter = headstore.iterator(opts).await.map_err(Error::Storage)?;
+        let mut iter = headstore.iterator(opts).await.map_err(Error::from)?;
         let mut commits = Vec::new();
         let mut visited = RapidHashSet::new();
 
@@ -418,9 +424,7 @@ impl<S: Store> CommitsFetcher<S> {
         };
 
         let opts = IterOptions::new().with_prefix(doc_prefix);
-        let mut iter = crate::block::heads::document::iterator(&headstore, opts)
-            .await
-            .map_err(Error::Storage)?;
+        let mut iter = crate::block::heads::document::iterator(&headstore, opts).await?;
 
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
             // Key: /d/{short_id uvarint}/{field}/{cid} — the short-ID segment

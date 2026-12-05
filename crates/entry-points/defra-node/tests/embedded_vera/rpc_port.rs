@@ -3,7 +3,7 @@
 /// Whether the start failed because the Vera node could not bind its RPC
 /// address.
 fn lost_the_port(error: &defra_node::Error) -> bool {
-    matches!(error, defra_node::Error::EmbeddedVera(host) if host.is_rpc_bind())
+    matches!(error, defra_node::Error::EmbeddedVera(defra_node::vera_embedded::Error::Host(host)) if host.is_rpc_bind())
 }
 
 /// A start on a port another listener holds fails as a lost port.

@@ -29,10 +29,7 @@ struct Untouched;
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for Untouched {
-    async fn reconcile(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -41,7 +38,7 @@ impl db::DocumentMutationProjector for Untouched {
         _context: &db::DocumentMutationContext<'_>,
         _collection: &str,
         _doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 }

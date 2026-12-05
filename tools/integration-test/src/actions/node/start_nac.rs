@@ -44,7 +44,7 @@ impl Op for Start {
         self.expected_error.as_deref()
     }
 
-    fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
+    fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
         if self.default_identity_seed.is_some() && state.client_type() == ClientType::GoHttp {
             return Err(Failure::unsupported(format!(
                 "{} argument defaultIdentitySeed under {:?}",

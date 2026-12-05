@@ -45,11 +45,10 @@ pub mod txn;
 // Re-export commonly used types
 pub use error::{Error, Result};
 pub use multistore::{
-    DocumentMutationProjector, NamespaceView, NodeAccessWrites, RootView, SharedTxn,
-    WeakNamespaceView,
+    NamespaceView, NodeAccessWrites, OwnerContext, RootView, SharedTxn, WeakNamespaceView,
 };
 pub use traits::Txn;
-pub use transact::transact;
+pub use transact::{transact, TransactCallback, TransactFuture};
 pub use txn::BasicTxn;
 
 // Re-export storage types for convenience

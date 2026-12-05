@@ -28,7 +28,7 @@ struct Ids {
 /// the collection's.
 async fn merge_commits<M, F>(patched: bool, merge: M)
 where
-    M: FnOnce(Handler, BlockResult, Ids) -> F + Send + 'static,
+    M: MergeCommitsCallback<F> + Send + 'static,
     F: Future<Output = Result<MergeOutcome, MergeError>> + Send + 'static,
 {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -127,4 +127,17 @@ fn batch_merge_commits_with_transactional_schema_validation() {
         .await;
     })
     .unwrap()
+}
+
+trait MergeCommitsCallback<F>: FnOnce(Handler, BlockResult, Ids) -> F
+where
+    F: Future<Output = Result<MergeOutcome, MergeError>> + Send + 'static,
+{
+}
+
+impl<CallbackImplementation, F> MergeCommitsCallback<F> for CallbackImplementation
+where
+    F: Future<Output = Result<MergeOutcome, MergeError>> + Send + 'static,
+    CallbackImplementation: FnOnce(Handler, BlockResult, Ids) -> F + ?Sized,
+{
 }

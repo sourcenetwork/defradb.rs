@@ -1,7 +1,7 @@
 use document::{FieldOp, NormalValue};
 use schema::FieldDescription;
 
-use super::{FieldCrdt, FieldCrdtError};
+use super::FieldCrdt;
 
 /// One block of a field's history, as a causal replay reads it.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,14 +39,10 @@ pub struct CausalBlock {
 pub trait CausalCrdt: Send + Sync {
     /// The operation that turns `current` into `value`: how a write that sets
     /// the field is expressed against the stored value it replaces.
-    fn diff(
-        &self,
-        current: Option<&NormalValue>,
-        value: &NormalValue,
-    ) -> Result<FieldOp, FieldCrdtError>;
+    fn diff(&self, current: Option<&NormalValue>, value: &NormalValue) -> crate::Result<FieldOp>;
 
     /// The operation a block of this type carries in `data`, decrypted.
-    fn block_op(&self, field: &FieldDescription, data: &[u8]) -> Result<FieldOp, FieldCrdtError>;
+    fn block_op(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<FieldOp>;
 
     /// The value a field's history gives. `history` holds each block once,
     /// with every parent its blocks name, in any order: every order gives the
@@ -56,7 +52,7 @@ pub trait CausalCrdt: Send + Sync {
         &self,
         field: &FieldDescription,
         history: &[CausalBlock],
-    ) -> Result<NormalValue, FieldCrdtError>;
+    ) -> crate::Result<NormalValue>;
 
     /// The value after merging the block `new` into `current`, the value of
     /// every other block, from a critical block whose data is `critical`:
@@ -73,7 +69,7 @@ pub trait CausalCrdt: Send + Sync {
         _critical: &[u8],
         _after: &[CausalBlock],
         _new: &[u8],
-    ) -> Result<Option<NormalValue>, FieldCrdtError> {
+    ) -> crate::Result<Option<NormalValue>> {
         Ok(None)
     }
 
@@ -87,7 +83,7 @@ pub trait CausalCrdt: Send + Sync {
         _field: &FieldDescription,
         _data: &[u8],
         _value: &NormalValue,
-    ) -> Result<(), FieldCrdtError> {
+    ) -> crate::Result<()> {
         Ok(())
     }
 }
@@ -99,7 +95,7 @@ pub fn history_op(
     writer: &dyn FieldCrdt,
     field: &FieldDescription,
     data: &[u8],
-) -> Result<FieldOp, FieldCrdtError> {
+) -> crate::Result<FieldOp> {
     match writer.causal() {
         Some(causal) => causal.block_op(field, data),
         None => Ok(FieldOp::Set(writer.decode(field, data)?)),

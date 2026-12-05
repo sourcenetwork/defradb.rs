@@ -26,6 +26,6 @@ pub mod tls {
 }
 
 /// Sends a GET to `url` with a client of default settings on `edge`.
-pub async fn get(url: impl IntoUrl, edge: edge::Edge) -> Result<Response, Error> {
+pub async fn get(url: impl IntoUrl, edge: edge::Edge) -> crate::Result<Response> {
     Client::new(edge).get(url).send().await
 }

@@ -13,7 +13,7 @@ use rand::rngs::SysRng;
 use rand::TryRng;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use defra_core::Result;
+use crate::Result;
 
 use crate::types::AES_NONCE_SIZE;
 

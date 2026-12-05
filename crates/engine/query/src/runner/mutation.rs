@@ -46,7 +46,11 @@ fn preserve_acp_input_error(action: &str, doc_id: &str, error: QueryError) -> Qu
     }
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry + 'static,
+{
     pub(crate) async fn check_doc_access_for_read(
         &self,
         identity: &Identity,
@@ -440,8 +444,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
                     update_input: &RapidHashMap::default(),
                     update_ops: &RapidHashMap::default(),
                 })
-                .await
-                .map_err(QueryError::execution)?;
+                .await?;
             if let Some(inputs) = inputs {
                 inputs.insert(input, Arc::<[u8]>::from(b"ok".as_slice()));
             }
@@ -548,10 +551,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
                     return Err(QueryError::NeedsInput(prepared_request));
                 }
             } else {
-                validator
-                    .validate_write(&request)
-                    .await
-                    .map_err(QueryError::execution)?;
+                validator.validate_write(&request).await?;
                 // The attempts look the approval up under this exact request.
                 if let Some(inputs) = prepared_inputs {
                     inputs.insert(prepared_request()?, Arc::<[u8]>::from(b"ok".as_slice()));
@@ -1452,7 +1452,7 @@ mod tests {
         async fn validate_write(
             &self,
             request: &crate::access_hooks::WriteRequest<'_>,
-        ) -> std::result::Result<(), String> {
+        ) -> crate::Result<()> {
             assert_eq!(request.kind, MutationType::Truncate);
             assert_eq!(request.collection.name, "User");
             assert!(request.doc_ids.is_empty());

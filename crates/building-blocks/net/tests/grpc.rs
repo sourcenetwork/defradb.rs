@@ -51,7 +51,10 @@ fn an_unreachable_endpoint_fails_at_connect() {
                     .connect::<Full<Bytes>>()
                     .await;
 
-            assert!(matches!(connected, Err(net::grpc::Error::Connect { .. })));
+            assert!(matches!(
+                connected,
+                Err(net::Error::Grpc(net::grpc::Error::Connect { .. }))
+            ));
         })
         .unwrap();
 }

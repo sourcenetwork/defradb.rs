@@ -201,10 +201,14 @@ impl Home {
     }
 }
 
+trait SettlingCheck<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> SettlingCheck<Fut> for F where F: FnMut() -> Fut {}
+
 /// Wait up to a minute for `holds`.
 async fn settles<F, Fut>(what: &str, mut holds: F)
 where
-    F: FnMut() -> Fut,
+    F: SettlingCheck<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);

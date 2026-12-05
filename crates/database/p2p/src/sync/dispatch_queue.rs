@@ -226,7 +226,7 @@ where
 /// none. A lane looked at before an event arrived in it is looked at again
 /// after any later event is found, so an event sent before a head is a head
 /// too.
-fn fill_heads<T>(heads: &mut [Option<T>; LANES], mut poll: impl FnMut(usize) -> Option<T>) {
+fn fill_heads<T>(heads: &mut [Option<T>; LANES], mut poll: impl FillHeadsCallback<T>) {
     loop {
         let mut found = false;
         for (lane, head) in heads.iter_mut().enumerate() {
@@ -283,6 +283,13 @@ where
     async fn next(&mut self, _completion_open: bool) -> Option<Queued<E>> {
         self.recv().await.map(|event| Queued { event, lease: None })
     }
+}
+
+trait FillHeadsCallback<T>: FnMut(usize) -> Option<T> {}
+
+impl<CallbackImplementation, T> FillHeadsCallback<T> for CallbackImplementation where
+    CallbackImplementation: FnMut(usize) -> Option<T> + ?Sized
+{
 }
 
 #[cfg(test)]
