@@ -674,6 +674,7 @@ fn signing_key(spec: &NodeSpec) -> defra_node::SigningKey {
     let key = crate::scenario::identity::node_private_key(seed).to_vec();
     match spec.signing.unwrap_or_default() {
         KeyType::Secp256k1 => defra_node::SigningKey::Secp256k1(key),
+        KeyType::MlDsa65 => defra_node::SigningKey::MlDsa65(key),
         // An Ed25519 key is stored as its seed and its public key.
         KeyType::Ed25519 => defra_node::SigningKey::Ed25519(
             crypto::keys::ed25519::ed25519_key_from_seed(&key)
@@ -692,6 +693,7 @@ fn register_node_identity(spec: &NodeSpec) -> Result<String, String> {
     let (key_type, signing_key_type) = match spec.signing.unwrap_or_default() {
         KeyType::Secp256k1 => (::identity::KeyType::Secp256k1, SigningKeyType::Secp256k1),
         KeyType::Ed25519 => (::identity::KeyType::Ed25519, SigningKeyType::Ed25519),
+        KeyType::MlDsa65 => (::identity::KeyType::MlDsa65, SigningKeyType::MlDsa65),
     };
     let raw = ::identity::RawIdentity::from_bytes(
         key_type,
@@ -746,6 +748,7 @@ pub fn signer_public_key(spec: &NodeSpec) -> Option<(String, KeyType)> {
         defra_node::SigningKey::Secp256k1(key) => public(::identity::KeyType::Secp256k1, key),
         // The seed, then the public key.
         defra_node::SigningKey::Ed25519(pair) => pair[32..].to_vec(),
+        defra_node::SigningKey::MlDsa65(seed) => public(::identity::KeyType::MlDsa65, seed),
         _ => unreachable!("a test node signs with secp256k1 or Ed25519"),
     };
     Some((hex::encode(public), spec.signing.unwrap_or_default()))

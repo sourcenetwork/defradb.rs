@@ -7,6 +7,7 @@ mod client_signed;
 mod commit;
 mod doc_id_determinism;
 mod fallback_signer;
+mod ml_dsa;
 mod peer;
 mod per_op_signing;
 mod query;

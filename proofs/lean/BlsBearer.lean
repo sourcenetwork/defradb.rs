@@ -4,7 +4,7 @@ checks the signature and the audience, then acts as the token's did:key.
 Postgres password login, a pinc peer-identity challenge, and a P2P
 management actor token call `from_token`, then `refuse_verify_only_key`,
 then `verify_auth_token`. The gate refuses `Bls12381`. Ed25519, secp256k1,
-and secp256r1 pass it. A verifier can still reject a signing key outside
+secp256r1, and ML-DSA-65 pass it. A verifier can still reject a signing key outside
 this gate: the signature check in `from_token` before it, or the
 not-before, expiry, and audience checks in `verify_auth_token` after it.
 This file does not claim those checks.
@@ -23,7 +23,7 @@ Rust owners:
 
 namespace BlsBearer
 
--- The four identity key types. Only the last one is verify-only.
+-- The five identity key types. Only the last one is verify-only.
 inductive KeyType where
   -- A signing key `new_token` can mint.
   | ed25519
@@ -31,6 +31,8 @@ inductive KeyType where
   | secp256k1
   -- A signing key `new_token` can mint.
   | secp256r1
+  -- An ML-DSA-65 signing key `new_token` can mint.
+  | mldsa65
   -- A verify-only HTTP bearer. There is no signer for it in this process.
   | bls12381
 deriving DecidableEq
@@ -63,6 +65,7 @@ def refuseVerifyOnly : KeyType → Decision
   | .ed25519 => .accept
   | .secp256k1 => .accept
   | .secp256r1 => .accept
+  | .mldsa65 => .accept
 
 -- One verifier's answer for one key type. HTTP accepts every key type.
 -- The other three ask `refuse_verify_only_key`.
@@ -95,6 +98,7 @@ theorem signing_keys_accepted (key : KeyType) (signing : key ≠ .bls12381) :
     refuseVerifyOnly key = .accept := by
   -- Each signing key is its own accept arm. The BLS case is the one `signing` rules out.
   cases key
+  · rfl
   · rfl
   · rfl
   · rfl

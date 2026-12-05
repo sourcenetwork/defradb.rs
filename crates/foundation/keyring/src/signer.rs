@@ -53,6 +53,8 @@ pub enum KeyType {
     ///
     /// This matches Go's ed25519.PrivateKey type which stores the full keypair.
     Ed25519,
+    /// ML-DSA-65 signing seed.
+    MlDsa65,
 }
 
 impl KeyType {
@@ -61,6 +63,7 @@ impl KeyType {
         match self {
             KeyType::Secp256k1 => 32,
             KeyType::Ed25519 => 64,
+            KeyType::MlDsa65 => 32,
         }
     }
 }

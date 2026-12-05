@@ -91,7 +91,7 @@ pub fn get_data_from_args(data: &Option<String>, file: &Option<PathBuf>) -> Resu
 /// Interact with a DefraDB node
 #[derive(Args, Debug)]
 pub struct ClientArgs {
-    /// Hex formatted private key used to authenticate with ACP
+    /// Hex private key for ACP authentication. Use mldsa65:<hex> for an ML-DSA-65 seed.
     #[arg(long, short = 'i', global = true)]
     pub identity: Option<String>,
 
@@ -237,7 +237,19 @@ fn load_identity_bytes_from_keyring(config: &Config, name: &str) -> Result<Vec<u
 }
 
 fn decode_identity_hex(identity_hex: &str) -> Result<Vec<u8>> {
-    hex::decode(identity_hex).map_err(|e| Error::InvalidIdentity(format!("invalid hex: {}", e)))
+    let (prefix, hex) = match identity_hex.strip_prefix("mldsa65:") {
+        Some(seed) => (super::identity::ML_DSA_SEED_PREFIX, seed),
+        None => (&[][..], identity_hex),
+    };
+    let decoded = zeroize::Zeroizing::new(
+        hex::decode(hex).map_err(|e| Error::InvalidIdentity(format!("invalid hex: {e}")))?,
+    );
+    if !prefix.is_empty() && decoded.len() != 32 {
+        return Err(Error::InvalidIdentity(
+            "ML-DSA-65 seed must be 32 bytes".into(),
+        ));
+    }
+    Ok([prefix, decoded.as_slice()].concat())
 }
 
 pub(crate) const AUTH_TOKEN_LIFETIME: std::time::Duration = std::time::Duration::from_secs(15 * 60);
@@ -246,6 +258,9 @@ pub(crate) fn key_type_from_identity_bytes(
     name: &str,
     key_bytes: &[u8],
 ) -> Result<crypto::KeyType> {
+    if super::identity::ml_dsa_seed_from_keyring(key_bytes).is_some() {
+        return Ok(crypto::KeyType::MlDsa65);
+    }
     match key_bytes.len() {
         32 => Ok(crypto::KeyType::Secp256k1),
         64 => Ok(crypto::KeyType::Ed25519),
@@ -261,7 +276,8 @@ pub(crate) fn raw_identity_from_key_bytes(
     key_bytes: &[u8],
 ) -> Result<identity::RawIdentity> {
     let key_type = key_type_from_identity_bytes(name, key_bytes)?;
-    identity::RawIdentity::from_bytes(key_type, key_bytes)
+    let raw = super::identity::ml_dsa_seed_from_keyring(key_bytes).unwrap_or(key_bytes);
+    identity::RawIdentity::from_bytes(key_type, raw)
         .map_err(|e| Error::InvalidIdentity(format!("invalid key '{}': {}", name, e)))
 }
 

@@ -4,7 +4,7 @@ use keyring::Keyring;
 
 #[test]
 fn keyring_identity_roundtrips_all_supported_types_without_rotation() {
-    for name in ["ed25519", "secp256k1", "secp256r1"] {
+    for name in ["ed25519", "secp256k1", "secp256r1", "mldsa65"] {
         let root = tempfile::tempdir().unwrap();
         let keyring = keyring::FileKeyring::open(root.path(), b"test-secret").unwrap();
         let first = load_or_create(&keyring, name).unwrap();
@@ -61,7 +61,7 @@ fn bls12381_default_type_is_a_config_error() {
     let error = load_or_create(&keyring, "bls12381").unwrap_err();
     assert_eq!(
         error.to_string(),
-        "invalid config: default-key-type must be ed25519, secp256k1, or secp256r1"
+        "invalid config: default-key-type must be ed25519, secp256k1, secp256r1, or mldsa65"
     );
     assert!(matches!(
         keyring.get(NODE_IDENTITY_KEY),

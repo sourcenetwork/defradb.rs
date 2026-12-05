@@ -64,6 +64,9 @@ impl Node {
                         identity::IdentityKeyType::Secp256r1 => {
                             defra_core::signing::SigningKeyType::Secp256r1
                         }
+                        identity::IdentityKeyType::MlDsa65 => {
+                            defra_core::signing::SigningKeyType::MlDsa65
+                        }
                         other => {
                             return Err(Error::InvalidIdentity(format!(
                                 "unsupported identity key type for node signing: {}",
