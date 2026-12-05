@@ -1,8 +1,9 @@
 //! A graph-only similarity (`includePending: false`) on a `@chunk` parent
 //! follows its chunks' vector index (`defra.query.simple.similarity.graph_only`).
 
-use integration_test::actions::{Actions, AddCollection, Request};
-use integration_test::scenario::{Common, Eventually, Text};
+use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
+use integration_test::m;
+use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -127,6 +128,56 @@ fn a_graph_only_doc_id_query_on_a_chunk_index_is_refused() {
         }
         .into(),
     ]);
+}
+
+/// The same refusal covers a one-to-many child whose similarity field is a
+/// `@chunk` field: the child does not route through the chunk index, so a
+/// graph-only query would otherwise score every chunk exactly.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_nested_graph_only_query_on_a_chunk_index_is_refused() {
+    let mut actions = vec![
+        model_embedded(&[]),
+        AddCollection {
+            sdl: article_schema(
+                None,
+                UNTRAINED_DISKANN,
+                r#"series: Series @relation(name: "series_articles")"#,
+                r#"type Series { title: String articles: [Article] @relation(name: "series_articles") }"#,
+            ),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Series".into(),
+            doc_map: Some(json!({ "title": "series" })),
+            common: Common {
+                capture: captures([("series", "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Article".into(),
+            doc_map: Some(json!({
+                "title": "late",
+                "body": "Paragraph 0 is about rivers and nothing else.",
+                "_seriesID": m::r("series"),
+            })),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    actions.push(
+        Request {
+            request: "query { Series { articles(order: {_alias: {sim: DESC}}, limit: 1) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0], includePending: false}) } } }".into(),
+            expected_error: Some(UNROUTED_ERROR.into()),
+            ..Default::default()
+        }
+        .into(),
+    );
+    run(actions);
 }
 
 /// Chunks grouped by their source rank every chunk of the collection, which

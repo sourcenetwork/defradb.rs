@@ -131,15 +131,8 @@ pub trait VectorIndexEngine: MaybeSendSync {
         effort: Option<usize>,
         admit: &A,
         _include_pending: bool,
-    ) -> Result<Vec<Neighbor>> {
-        self.search_where(query, k, effort, admit).await
-    }
-
-    /// Whether the kind holds writes apart from its graph now, which a
-    /// graph-only search leaves out. Kinds without a separate pending set
-    /// hold none.
-    async fn keeps_writes_apart(&self) -> Result<bool> {
-        Ok(false)
+    ) -> Result<(Vec<Neighbor>, bool)> {
+        Ok((self.search_where(query, k, effort, admit).await?, false))
     }
 }
 

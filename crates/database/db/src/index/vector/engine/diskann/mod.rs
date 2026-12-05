@@ -298,6 +298,7 @@ impl<S: VectorNodeStore> VectorIndexEngine for DiskAnn<S> {
     ) -> Result<Vec<Neighbor>> {
         self.search_where_with_pending(query, k, effort, admit, true)
             .await
+            .map(|(hits, _)| hits)
     }
 
     async fn search_where_with_pending<E: Element, A: Admit>(
@@ -307,21 +308,19 @@ impl<S: VectorNodeStore> VectorIndexEngine for DiskAnn<S> {
         effort: Option<usize>,
         admit: &A,
         include_pending: bool,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<(Vec<Neighbor>, bool)> {
         match self.trained().await? {
             // Before training every vector is in the exact staging set and
             // nothing is pending, so a graph-only search reads it too.
-            None => self.staging.search_where(query, k, effort, admit).await,
-            Some(trained) => {
+            None => Ok((
+                self.staging.search_where(query, k, effort, admit).await?,
+                false,
+            )),
+            Some(trained) => Ok((
                 self.search_graph(&trained, query, k, effort, admit, include_pending)
-                    .await
-            }
+                    .await?,
+                !include_pending,
+            )),
         }
-    }
-
-    /// Only a trained index keeps a pending set; before training every vector
-    /// is in the exact staging set.
-    async fn keeps_writes_apart(&self) -> Result<bool> {
-        Ok(self.trained().await?.is_some())
     }
 }

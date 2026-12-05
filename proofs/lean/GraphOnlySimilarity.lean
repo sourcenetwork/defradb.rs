@@ -4,23 +4,25 @@
 The story, in plain words. A vector index answers a similarity query with the
 `k` documents nearest a vector. A DISKANN index keeps writes made after
 training in a pending set, and a deferred index keeps a backlog; before
-training a DISKANN index has no graph, only a staging set holding every
-vector. A caller who sets `includePending: false` wants the graph alone.
+training a DISKANN index has no graph, only a staging set holding the vectors
+already applied to it. A caller who sets `includePending: false` wants the
+graph alone.
 
 A page the index cannot fill has two ways to fill up: the DISKANN engine's
 exact staging scan and the query's collection scan. Both read the pending
 writes, so a graph-only search that left pending writes out takes neither.
-An untrained index left nothing out, so its graph-only page is still topped
-up from the collection. A query the index does not answer scores every
-document, so a graph-only query of that shape is refused. An index without
+A synchronous untrained index left nothing out, so its graph-only page is
+still topped up from the collection. An untrained deferred index still keeps
+its backlog, so its page stays short. A query the index does not answer scores
+every document, so a graph-only query of that shape is refused. An index without
 pending writes treats every query as including them. An update not merged
 yet leaves a document both in the graph and pending; a graph-only answer may
 hold it, found by its graph entry.
 
 What must never happen: a graph-only answer holds a document only the pending
-set holds; a graph-only query on an untrained index misses a document; the
-option changes anything on an index without pending writes; or the default
-stops reading the pending writes.
+set holds; a graph-only query on a synchronous untrained index misses a
+document; the option changes anything on an index without pending writes; or
+the default stops reading the pending writes.
 
 Rust anchors: `vector_routing::route`, `keeps_pending_writes` and
 `refuse_unrouted_graph_only` in `crates/engine/query/src/planner/vector_routing.rs`;
@@ -38,7 +40,7 @@ namespace GraphOnlySimilarity
 structure Index where
   -- Whether it keeps writes apart from its graph (DISKANN, or deferred).
   keepsPending : Bool
-  -- Whether it has a graph yet; a deferred index has one from the start.
+  -- Whether it has a graph yet.
   trained : Bool
   -- Documents linked into the graph.
   graph : List Nat
@@ -81,10 +83,10 @@ def engine (i : Index) (inc : Bool) (k : Nat) : List Nat :=
   else (engineSource i inc).take k
 
 -- Whether a search left pending writes out: a graph-only search of an index
--- that keeps them and has a graph.
+-- that keeps them.
 def leftOut (i : Index) (inc : Bool) : Bool :=
-  -- Skipped, and there was a graph to keep them apart from.
-  !effective i inc && i.trained
+  -- Skipped pending writes, on any index that keeps them apart.
+  !effective i inc && i.keepsPending
 
 -- Topping `r` up from the collection scan with documents it does not hold.
 def topUp (i : Index) (r : List Nat) (k : Nat) : List Nat :=
@@ -137,7 +139,7 @@ theorem graph_only_no_pending (i : Index) (routed : Bool) (k : Nat) (r : List Na
   -- So neither fallback ran: the answer is the engine's first cut.
   have hmem : x ∈ (engineSource i false).take k := by
     -- Both fallback conditions are false.
-    simp only [routedAnswer, leftOut, engine, heff, ht] at hx
+    simp only [routedAnswer, leftOut, engine, heff, hkeeps, ht] at hx
     -- What is left is the first cut.
     simpa using hx
   -- A member of a cut is a member of the source, which is the graph.
@@ -145,12 +147,13 @@ theorem graph_only_no_pending (i : Index) (routed : Bool) (k : Nat) (r : List Na
   -- The source of a trained graph-only search.
   simpa [engineSource, heff, ht] using hsrc
 
--- Promise: a routed graph-only query on an untrained index, with a page as
--- wide as the collection, misses no document: the engine reads the staging
--- set and the collection scan tops the page up with the rest.
-theorem untrained_finds_all (i : Index) (k : Nat) (r : List Nat)
-    -- The index is not trained, so it has no graph and nothing pending.
+-- Promise: a routed graph-only query on an untrained index without pending
+-- writes, with a page as wide as the collection, misses no document: the
+-- engine reads the staging set and the collection scan tops the page up.
+theorem untrained_no_pending_finds_all (i : Index) (k : Nat) (r : List Nat)
+    -- The index is not trained and keeps no pending writes.
     (huntrained : i.trained = false)
+    (hkeeps : i.keepsPending = false)
     (hgraph : i.graph = [])
     (hpending : i.pending = [])
     -- The page covers the collection.
@@ -176,7 +179,7 @@ theorem untrained_finds_all (i : Index) (k : Nat) (r : List Nat)
   have heng : engine i false k = i.staged := by
     simp [engine, engineSource, huntrained, List.take_of_length_le hsl]
   -- Nothing was left out.
-  have hleft : leftOut i false = false := by simp [leftOut, huntrained]
+  have hleft : leftOut i false = false := by simp [leftOut, hkeeps]
   -- The answer, unfolded.
   simp only [routedAnswer, heng, hleft]
   -- Whether the staging set fills the page.

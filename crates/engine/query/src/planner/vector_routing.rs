@@ -256,7 +256,7 @@ pub fn refuse_unrouted_graph_only(
     indexes: &[IndexDescription],
     routed: bool,
 ) -> crate::error::Result<()> {
-    if routed {
+    if routed && select.doc_ids.is_none() {
         return Ok(());
     }
     for field in &select.fields {

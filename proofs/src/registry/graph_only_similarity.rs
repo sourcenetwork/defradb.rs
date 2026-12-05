@@ -3,9 +3,9 @@ use super::{Axis::*, Property, Tier::*};
 /// The crates this family's models cover.
 pub(super) const CRATES: &str = "db-index (vector), query";
 
-const TLA_ANCHOR: &str = "crates/engine/query/src/planner/vector_routing.rs route, keeps_pending_writes, refuse_unrouted_graph_only; crates/database/db/src/index/vector/index.rs search_counted; crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending, keeps_writes_apart; crates/database/db/src/index/vector/engine/diskann/graph.rs search_graph; crates/engine/query/src/plan/scan.rs open_vector_stream, open_vector_fallback_scan; crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::init";
+const TLA_ANCHOR: &str = "crates/engine/query/src/planner/vector_routing.rs route, keeps_pending_writes, refuse_unrouted_graph_only; crates/database/db/src/index/vector/index.rs search_counted; crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending; crates/database/db/src/index/vector/engine/diskann/graph.rs search_graph; crates/engine/query/src/plan/scan.rs open_vector_stream, open_vector_fallback_scan; crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::init";
 
-const BOUND_BY: &str = "tools/integration-test/tests/testo/query/simple/with_similarity_graph_only.rs graph_only_similarity_skips_pending_writes, a_graph_only_page_the_graph_cannot_fill_stays_short, a_graph_only_page_wider_than_the_budget_searches_the_graph, a_graph_only_query_on_an_untrained_index_misses_no_document, a_graph_only_query_the_index_does_not_answer_is_refused, a_graph_only_query_on_an_index_without_pending_writes_is_unchanged, a_graph_only_refusal_follows_the_index_of_the_querys_metric; tools/integration-test/tests/testo/chunk/rank_graph_only.rs a_graph_only_chunk_page_keeps_the_parents_it_found, an_untrained_graph_only_chunk_page_reads_the_collection, a_graph_only_doc_id_query_on_a_chunk_index_is_refused, a_graph_only_grouped_chunk_query_is_refused; crates/database/db/tests/index/deferred_vector.rs a_graph_only_search_leaves_out_the_backlog, a_graph_only_search_of_an_empty_graph_returns_nothing; crates/database/db/tests/vector/diskann_streaming.rs graph_only_search_skips_a_pending_insert";
+const BOUND_BY: &str = "tools/integration-test/tests/testo/query/simple/with_similarity_graph_only.rs graph_only_similarity_skips_pending_writes, a_graph_only_page_the_graph_cannot_fill_stays_short, a_graph_only_page_wider_than_the_budget_searches_the_graph, a_graph_only_query_on_an_untrained_index_misses_no_document, a_graph_only_query_on_an_untrained_deferred_index_stays_short, a_graph_only_query_the_index_does_not_answer_is_refused, a_graph_only_doc_id_query_on_a_vector_index_is_refused, a_graph_only_query_on_an_index_without_pending_writes_is_unchanged, a_graph_only_refusal_follows_the_index_of_the_querys_metric; tools/integration-test/tests/testo/chunk/rank_graph_only.rs a_graph_only_chunk_page_keeps_the_parents_it_found, an_untrained_graph_only_chunk_page_reads_the_collection, a_graph_only_doc_id_query_on_a_chunk_index_is_refused, a_nested_graph_only_query_on_a_chunk_index_is_refused, a_graph_only_grouped_chunk_query_is_refused; crates/database/db/tests/index/deferred_vector.rs a_graph_only_search_leaves_out_the_backlog, a_graph_only_search_of_an_empty_graph_returns_nothing; crates/database/db/tests/vector/diskann_streaming.rs graph_only_search_skips_a_pending_insert";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -19,10 +19,10 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Graph-only similarity",
-        name: "INV_UntrainedFindsAll / INV_UntrainedRanksStaging — a graph-only query on an untrained DISKANN index reads the staging set and, having left nothing out, is topped up from the collection, so it misses no document",
+        name: "INV_UntrainedFindsAll / INV_UntrainedRanksStaging — a graph-only query on an untrained DISKANN index reads the staging set; a synchronous index left nothing out and is topped up from the collection, while a deferred index keeps its backlog and stays short",
         axis: Tla,
-        anchor: "crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending, keeps_writes_apart; crates/database/db/src/index/vector/index.rs search_counted; crates/engine/query/src/plan/scan.rs open_vector_fallback_scan; crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::init",
-        model_ref: "MC_GraphOnlySimilarity_Green.cfg (GREEN) / MC_GraphOnlySimilarity_Red_UntrainedEmpty.cfg, MC_GraphOnlySimilarity_Red_UntrainedNoFallback.cfg (RED)",
+        anchor: "crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending; crates/database/db/src/index/vector/index.rs search_counted; crates/engine/query/src/plan/scan.rs open_vector_fallback_scan; crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::init",
+        model_ref: "MC_GraphOnlySimilarity_Green.cfg (GREEN) / MC_GraphOnlySimilarity_Red_UntrainedEmpty.cfg, MC_GraphOnlySimilarity_Red_UntrainedDeferredFallback.cfg (RED)",
         tiers: &[Contract],
         bound_by: BOUND_BY,
     },
@@ -37,10 +37,10 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Graph-only similarity",
-        name: "graph_only_no_pending / untrained_finds_all / no_pending_set_unchanged / default_includes_pending — a graph-only answer holds no document only the pending set holds, an untrained index's page misses no document, an index without pending writes answers both queries alike, and the default keeps the pending writes",
+        name: "graph_only_no_pending / untrained_no_pending_finds_all / no_pending_set_unchanged / default_includes_pending — a graph-only answer holds no document only the pending set holds, a synchronous untrained index's page misses no document, a deferred untrained index keeps its backlog out, an index without pending writes answers both queries alike, and the default keeps the pending writes",
         axis: Lean,
         anchor: TLA_ANCHOR,
-        model_ref: "GraphOnlySimilarity.graph_only_no_pending / untrained_finds_all / no_pending_set_unchanged / default_includes_pending",
+        model_ref: "GraphOnlySimilarity.graph_only_no_pending / untrained_no_pending_finds_all / no_pending_set_unchanged / default_includes_pending",
         tiers: &[Contract],
         bound_by: BOUND_BY,
     },

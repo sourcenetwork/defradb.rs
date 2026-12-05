@@ -151,6 +151,21 @@ fn an_unrouted_graph_only_query_is_refused_by_the_index_of_its_metric() {
 }
 
 #[test]
+fn a_routed_doc_id_graph_only_query_is_refused() {
+    let query = hybrid_query(None, SIMILARITY_ALIAS, 20)
+        .replace(
+            "SIMILARITY(embedding: {",
+            "SIMILARITY(embedding: {includePending: false, ",
+        )
+        .replace("Article(", r#"Article(docID: "bae-1","#);
+    let select = parse(&query);
+    assert!(select.doc_ids.is_some());
+    let indexes = vector_index_with(VectorIndexMaintenance::Deferred);
+    assert!(route(&similarity_query(&select), &indexes).is_ok());
+    assert!(refuse_unrouted_graph_only(&select, &indexes, true).is_err());
+}
+
+#[test]
 fn the_filter_does_not_change_the_route() {
     let filtered = route_query(&hybrid_query(
         Some(r#"{status: {_eq: "published"}}"#),

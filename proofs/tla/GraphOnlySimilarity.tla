@@ -14,10 +14,11 @@
 \* out must take neither. A query the index does not answer (no limit, a
 \* filter, ...) scores every document exactly, which reads the pending writes
 \* too, so a graph-only query of that shape is refused. Before training a
-\* DISKANN index has no graph and nothing pending: every vector is in the
-\* staging set, which a graph-only query reads, and since the search left
-\* nothing out the collection scan still tops the page up. A deferred index
-\* has a graph from the start, so it counts as trained. An update not merged
+\* synchronous DISKANN index has no graph and nothing pending: every vector is
+\* in the staging set, which a graph-only query reads, and since the search
+\* left nothing out the collection scan still tops the page up. A deferred
+\* index keeps its backlog before training too, so its graph-only page reads
+\* the staging set and stays short. An update not merged
 \* yet leaves a document both in the graph and pending; a graph-only search
 \* finds it by its graph entry. An index that keeps no pending writes has
 \* nothing to skip, so there the option must change nothing, the collection
@@ -32,8 +33,7 @@
 \*   crates/engine/query/src/planner/vector_routing.rs route, keeps_pending_writes,
 \*     refuse_unrouted_graph_only
 \*   crates/database/db/src/index/vector/index.rs search_counted
-\*   crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending,
-\*     keeps_writes_apart
+\*   crates/database/db/src/index/vector/engine/diskann/mod.rs search_where_with_pending
 \*   crates/database/db/src/index/vector/engine/diskann/graph.rs search_graph
 \*   crates/engine/query/src/plan/scan.rs open_vector_stream, open_vector_fallback_scan, init
 \*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::init
@@ -46,19 +46,19 @@ EXTENDS Naturals, FiniteSets, TLC
 \*   NoCollectionFallback: a short page whose search left pending writes out
 \*     does not read the collection.
 \*   UntrainedReadsStaging: an untrained graph-only search reads the staging set.
-\*   UntrainedFallback: an untrained graph-only search left nothing out, so its
-\*     short page still reads the collection.
+\*   DeferredLeftOut: a deferred index's backlog counts as pending even before
+\*     its DISKANN engine is trained.
 \*   RefuseUnrouted: a graph-only query the index does not answer is refused.
 \*   NormalizeNoPending: on an index without pending writes the route counts
 \*     the query as including them, so nothing changes there.
 CONSTANTS Docs, MaxK,
           SkipPending, NoStagingFallback, NoCollectionFallback,
-          UntrainedReadsStaging, UntrainedFallback, RefuseUnrouted,
+          UntrainedReadsStaging, DeferredLeftOut, RefuseUnrouted,
           NormalizeNoPending
 
 \* Every guard is a yes or no.
 ASSUME {SkipPending, NoStagingFallback, NoCollectionFallback,
-        UntrainedReadsStaging, UntrainedFallback, RefuseUnrouted,
+        UntrainedReadsStaging, DeferredLeftOut, RefuseUnrouted,
         NormalizeNoPending} \subseteq BOOLEAN
 \* A page asks for at least one document.
 ASSUME MaxK \in Nat \ {0}
@@ -99,8 +99,8 @@ Placed ==
   /\ pending \cap staged = {} /\ pending \cap unindexed = {} /\ staged \cap unindexed = {}
   \* A trained index has no staging set left.
   /\ trained => staged = {}
-  \* An untrained index has no graph and nothing pending.
-  /\ ~trained => graph = {} /\ pending = {}
+  \* An untrained index has no graph. A deferred one may still hold a backlog.
+  /\ ~trained => graph = {}
   \* An index without pending writes keeps none.
   /\ ~keepsPending => pending = {}
 
@@ -127,9 +127,10 @@ Effective(inc) == inc \/ (NormalizeNoPending /\ ~keepsPending)
 
 \* What the engine searches before any fallback.
 EngineSource(inc) ==
-  \* Untrained: the staging set, which a graph-only search reads too.
+  \* Untrained: the staging set, plus a deferred backlog when included.
   IF ~trained
-  THEN IF Effective(inc) \/ UntrainedReadsStaging THEN staged ELSE {}
+  THEN (IF Effective(inc) \/ UntrainedReadsStaging THEN staged ELSE {}) \cup
+       (IF Effective(inc) THEN pending ELSE {})
   \* Trained: the graph, and the pending writes unless they are skipped.
   ELSE graph \cup (IF Effective(inc) \/ ~SkipPending THEN pending ELSE {})
 
@@ -145,8 +146,9 @@ EngineAnswers(inc, want) ==
    ELSE r : r \in first}
 
 \* Whether the search left pending writes out: a graph-only search of an index
-\* that keeps them and has a graph (the RED forgets the graph).
-LeftOut(inc) == ~Effective(inc) /\ (trained \/ ~UntrainedFallback)
+\* that keeps them, trained or deferred (the RED forgets an untrained deferred
+\* index's backlog).
+LeftOut(inc) == ~Effective(inc) /\ keepsPending /\ (trained \/ DeferredLeftOut)
 
 \* A routed page: the engine's answer, then, when it is short, documents from
 \* the collection scan if the search left no pending write out.
@@ -193,11 +195,13 @@ INV_GraphOnlyAddsNoPending ==
   \* Whatever it returned holds no document that is pending and not in the graph.
   mode = "graphOnly" => result \cap (pending \ graph) = {}
 
-\* Promise: a graph-only query on an untrained index misses no document a full
-\* page covers, as the default does.
+\* Promise: a graph-only query on an untrained index without pending writes
+\* misses no document a full page covers, as the default does.
 INV_UntrainedFindsAll ==
-  \* A full routed graph-only page on an untrained index holds every document.
-  (mode = "graphOnly" /\ routed /\ ~trained /\ k >= Cardinality(Docs))
+  \* A full routed graph-only page on an untrained index without pending writes
+  \* holds every document.
+  (mode = "graphOnly" /\ routed /\ ~trained /\ ~keepsPending /\
+   k >= Cardinality(Docs))
     => result = Docs
 
 \* Promise: a graph-only page on an untrained index ranks from the staging set
@@ -212,6 +216,13 @@ INV_UntrainedRanksStaging ==
 INV_NoPendingSetUnchanged ==
   \* A full page returns the whole collection.
   (mode # "none" /\ ~keepsPending /\ k >= Cardinality(Docs)) => result = Docs
+
+\* Promise: the route normalizes a graph-only query on an index without
+\* pending writes to the default. The engine's own answer keeps the returned
+\* rows the same either way, so this guard is checked in its own right.
+INV_NoPendingSetNormalized ==
+  \* A routed graph-only query on such an index searches with pending included.
+  (mode = "graphOnly" /\ routed /\ ~keepsPending) => Effective(include)
 
 \* Promise: the default query still reads the pending writes.
 INV_DefaultIncludesPending ==

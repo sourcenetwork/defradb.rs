@@ -56,16 +56,18 @@ fn graph_only_search_skips_a_pending_insert() {
         let vector = fresh(0xA11D);
         index.insert(id, &vector).await.unwrap();
 
-        let default_hits = index
+        let (default_hits, left_out) = index
             .search_where_with_pending(vector.as_slice(), K, None, &AdmitAll, true)
             .await
             .unwrap();
         assert_eq!(default_hits[0].id, id);
+        assert!(!left_out);
 
-        let graph_hits = index
+        let (graph_hits, left_out) = index
             .search_where_with_pending(vector.as_slice(), K, None, &AdmitAll, false)
             .await
             .unwrap();
+        assert!(left_out);
         assert!(
             graph_hits.iter().all(|hit| hit.id != id),
             "graph-only search returned pending {id:?}: {graph_hits:?}"

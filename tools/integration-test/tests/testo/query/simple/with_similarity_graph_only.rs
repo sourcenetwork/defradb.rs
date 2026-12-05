@@ -4,6 +4,7 @@
 
 use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
 use integration_test::m;
+use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
@@ -23,6 +24,17 @@ const DISKANN_SDL: &str = r#"
         name: String
         vector: [Float32!] @index(vector: {
             dimensions: 2,
+            diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+        })
+    }
+"#;
+
+const DEFERRED_DISKANN_SDL: &str = r#"
+    type User {
+        name: String
+        vector: [Float32!] @index(vector: {
+            dimensions: 2,
+            maintenance: DEFERRED,
             diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
         })
     }
@@ -182,6 +194,32 @@ fn a_graph_only_query_on_an_untrained_index_misses_no_document() {
     );
 }
 
+/// A deferred index's backlog is pending even before its DISKANN engine has a
+/// graph. A graph-only page reads the staging set and stays short rather than
+/// reading the collection, which would include the backlog and documents with
+/// no vector.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_graph_only_query_on_an_untrained_deferred_index_stays_short() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            collection(DEFERRED_DISKANN_SDL),
+            add("graph-near", json!([0.9, 0.1])),
+            add("far", json!([0.0, 1.0])),
+            add("novec", Value::Null),
+            nearest(
+                ", includePending: false",
+                3,
+                json!([
+                    graph_near(),
+                    { "name": "far", "sim": m::similarity_score("COSINE", json!([0.0, 1.0]), json!([1, 0])) },
+                ]),
+            ),
+        ],
+    );
+}
+
 /// Scoring documents exactly would read the pending writes, so a graph-only
 /// query the index does not answer is refused rather than run.
 #[test]
@@ -206,6 +244,41 @@ fn a_graph_only_query_the_index_does_not_answer_is_refused() {
             refused(
                 r#"query { User(filter: {name: {_eq: "graph-near"}}, order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"#,
             ),
+        ],
+    );
+}
+
+/// A direct `docID` query may route through the field's own vector index, but
+/// it does not answer the graph-only shape the requirement permits.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+fn a_graph_only_doc_id_query_on_a_vector_index_is_refused() {
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            collection(DISKANN_SDL),
+            AddDoc {
+                collection: "User".into(),
+                doc_map: Some(json!({ "name": "graph-near", "vector": [0.9, 0.1] })),
+                common: Common {
+                    capture: captures([("graphNear", "/docID")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { User(docID: ""#),
+                    Text::reference("graphNear"),
+                    Text::from(
+                        r#"", order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"#,
+                    ),
+                ]),
+                expected_error: Some(UNROUTED_ERROR.into()),
+                ..Default::default()
+            }
+            .into(),
         ],
     );
 }
