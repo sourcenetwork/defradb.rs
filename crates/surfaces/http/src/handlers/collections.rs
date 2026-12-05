@@ -15,7 +15,7 @@ use query::rest::{CollectionDocIdsPage, CollectionDocIdsPagination};
 use rapidhash::RapidHashMap;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{http_error_from_backend_message, HttpError};
+use crate::error::{http_error_from_operation, HttpError};
 use crate::handlers::collection_selector::CollectionSelectorQuery;
 use crate::handlers::txn_header::{call_context, rest_for_request};
 use crate::identity_extractor::ExtractIdentity;
@@ -50,7 +50,7 @@ impl From<CollectionDocIdsPage> for CollectionDocIdsResponse {
 
 fn parse_collection_doc_ids_pagination(
     params: &RapidHashMap<String, String>,
-) -> Result<CollectionDocIdsPagination, HttpError> {
+) -> crate::Result<CollectionDocIdsPagination> {
     let limit = match params.get("limit") {
         Some(raw) => {
             let limit = raw.parse::<usize>().map_err(|_| {
@@ -88,7 +88,7 @@ pub async fn list_collections(
     identity: ExtractIdentity,
     headers: HeaderMap,
     query: CollectionSelectorQuery,
-) -> Result<Json<Vec<schema::CollectionVersion>>, HttpError> {
+) -> crate::Result<Json<Vec<schema::CollectionVersion>>> {
     let context = call_context(&identity, &headers)?;
     let collections = state
         .executor
@@ -110,7 +110,7 @@ pub async fn get_collection_doc_ids(
     headers: HeaderMap,
     Path(name): Path<String>,
     Query(params): Query<RapidHashMap<String, String>>,
-) -> Result<Json<CollectionDocIdsResponse>, HttpError> {
+) -> crate::Result<Json<CollectionDocIdsResponse>> {
     require_permission(&state, &identity, NodePermission::CollectionGet).await?;
 
     let pagination = parse_collection_doc_ids_pagination(&params)?;
@@ -146,7 +146,7 @@ pub async fn patch_collection(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(body): Json<PatchCollectionRequest>,
-) -> Result<StatusCode, HttpError> {
+) -> crate::Result<StatusCode> {
     let context = call_context(&identity, &headers)?;
     let patch = match body.patch {
         serde_json::Value::String(text) => text,
@@ -174,7 +174,7 @@ pub async fn set_active(
     identity: ExtractIdentity,
     headers: HeaderMap,
     body: axum::body::Bytes,
-) -> Result<StatusCode, HttpError> {
+) -> crate::Result<StatusCode> {
     let context = call_context(&identity, &headers)?;
     let version_id = String::from_utf8(body.to_vec())
         .map_err(|_| HttpError::BadRequest("invalid UTF-8".into()))?;
@@ -203,7 +203,7 @@ pub async fn truncate_collection(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Result<Json<()>, HttpError> {
+) -> crate::Result<Json<()>> {
     let filter = if body.is_empty() {
         None
     } else {
@@ -249,7 +249,7 @@ pub async fn purge_documents(
     headers: HeaderMap,
     Path(name): Path<String>,
     body: axum::body::Bytes,
-) -> Result<Json<PurgeDocumentsResponse>, HttpError> {
+) -> crate::Result<Json<PurgeDocumentsResponse>> {
     let request: PurgeDocumentsRequest = serde_json::from_slice(&body)
         .map_err(|error| HttpError::BadRequest(format!("invalid request body: {error}")))?;
     let doc_ids = request
@@ -276,7 +276,7 @@ pub async fn collection_exists(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Path(name): Path<String>,
-) -> Result<Json<serde_json::Value>, HttpError> {
+) -> crate::Result<Json<serde_json::Value>> {
     require_permission(&state, &identity, NodePermission::CollectionGet).await?;
 
     let collection_mgmt = bound(state.require_collection_mgmt()?, &identity.context());
@@ -284,7 +284,7 @@ pub async fn collection_exists(
     let exists = collection_mgmt
         .has_collection(&name)
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(Json(serde_json::json!({ "exists": exists })))
 }
@@ -300,7 +300,7 @@ pub async fn delete_collection_versions(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(version_ids): Json<Vec<String>>,
-) -> Result<Json<serde_json::Value>, HttpError> {
+) -> crate::Result<Json<serde_json::Value>> {
     require_permission(&state, &identity, NodePermission::CollectionPatch).await?;
 
     let collection_mgmt = bound(state.require_collection_mgmt()?, &identity.context());
@@ -308,7 +308,7 @@ pub async fn delete_collection_versions(
     collection_mgmt
         .delete_collection_versions(version_ids)
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(Json(serde_json::json!({})))
 }
@@ -327,7 +327,7 @@ pub async fn delete_collections_by_names(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<RapidHashMap<String, String>>,
-) -> Result<StatusCode, HttpError> {
+) -> crate::Result<StatusCode> {
     require_permission(&state, &identity, NodePermission::CollectionPatch).await?;
 
     let raw_names = params
@@ -360,7 +360,7 @@ pub async fn delete_collections_by_names(
     collection_mgmt
         .delete_collections(names, active_only)
         .await
-        .map_err(http_error_from_backend_message)?;
+        .map_err(http_error_from_operation)?;
 
     Ok(StatusCode::OK)
 }

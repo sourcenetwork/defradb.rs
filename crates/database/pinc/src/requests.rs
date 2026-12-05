@@ -76,7 +76,10 @@ impl CarOutcome {
     }
 }
 
-impl<H: Hosted + 'static> Node<H> {
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     /// Open a `tag` stream to `peer_id`, dialing it if no connection is held,
     /// write `body` and end the request.
     async fn open_request(

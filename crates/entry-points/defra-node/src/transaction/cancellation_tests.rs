@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use query::{QueryExecutor, QueryRequest, QueryResponse, TransactionError, TransactionHandle};
+use query::{QueryExecutor, QueryRequest, QueryResponse, TransactionHandle};
 
 #[derive(Default)]
 struct HeldCommit {
@@ -34,7 +34,7 @@ impl QueryExecutor for HeldCommit {
         self.execute(request).await
     }
 
-    async fn begin_txn(&self, _readonly: bool) -> Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
         if self.hold_begin {
             self.started.set();
             self.release.wait().await;
@@ -43,14 +43,14 @@ impl QueryExecutor for HeldCommit {
         Ok(TransactionHandle::new("42".to_string()))
     }
 
-    async fn commit_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         self.started.set();
         self.release.wait().await;
         self.completed.set();
         Ok(())
     }
 
-    async fn discard_txn(&self, _handle: &TransactionHandle) -> Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
         Ok(())
     }
 

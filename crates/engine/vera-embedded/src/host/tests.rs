@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use vera_node::{Device, DeviceKey, Switching};
 
+use crate::Error;
+
 use super::{device, release, Deployment, HostConfig, HostDevice, HostError, HostedNode};
 
 fn config(directory: &Path) -> HostConfig {
@@ -90,7 +92,10 @@ async fn a_stop_begun_under_a_device_change_drops_the_change() {
         host.stopping.set();
         drop(reading);
         let dropped = changing.await;
-        assert!(matches!(dropped, Err(HostError::NotRunning)), "{dropped:?}");
+        assert!(
+            matches!(dropped, Err(Error::Host(HostError::NotRunning))),
+            "{dropped:?}"
+        );
     }
     host.stop().await.expect("stop");
 }
@@ -182,6 +187,9 @@ async fn an_unreadable_active_record_fails_only_a_backups_start() {
     let refused = HostedNode::start(backup, &edge)
         .await
         .expect_err("a backup that cannot read its record");
+    let Error::Host(refused) = refused else {
+        panic!("expected a host error, got {refused}");
+    };
     assert!(
         matches!(refused, HostError::ActiveRecordUnreadable(_)),
         "{refused}"

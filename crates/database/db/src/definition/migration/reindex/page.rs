@@ -365,8 +365,7 @@ async fn clear(
                 .get_index(&index.name)
                 .ok_or_else(|| Error::Other(format!("index '{}' not found", index.name)))?
                 .remove_page(&mut datastore.clone(), from.as_deref(), limit)
-                .await
-                .map_err(Error::Storage)?;
+                .await?;
             (used, last, done) = (removed.min(limit), at, removed < limit);
         }
         if done && !deferred.contains(&index.id) {

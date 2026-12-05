@@ -30,7 +30,7 @@ impl Op for GetNACStatus {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         state
             .block_on(
@@ -45,7 +45,7 @@ impl Op for GetNACStatus {
 }
 
 /// Go's `NACStatusResult` as the scenarios read it.
-fn status(printed: Value) -> Result<Value, Failure> {
+fn status(printed: Value) -> crate::Result<Value> {
     match printed.get("Status").and_then(Value::as_str) {
         Some(status) => Ok(json!({ "status": status })),
         None => Err(Failure::operation(format!("no NAC status in {printed}"))),
@@ -79,7 +79,7 @@ impl CliRun for GetNACStatus {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
             let printed = state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     None,
                     identity,

@@ -183,9 +183,10 @@ fn a_unique_clash_backs_off_across_sweeps_without_delaying_other_collections() {
     let sweep = Duration::from_secs(5);
     backoff.record(
         "Users".into(),
-        &Error::ReindexUniqueViolation {
+        &Error::RebuildUniqueViolation {
             index_id: 1,
-            message: "duplicate value".into(),
+            doc_id: "duplicate".into(),
+            fields: ". Name: same value".into(),
         },
         sweep,
     );

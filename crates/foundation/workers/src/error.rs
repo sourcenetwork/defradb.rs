@@ -1,19 +1,21 @@
 //! The pool's one error type.
 
-use std::fmt;
-
 /// What can go wrong submitting to, waiting on or running the pool.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// A blocking wait was called on a worker thread, where it would wait on
     /// the very thread that has to finish the work.
+    #[error("a blocking wait was called on a worker thread; await the completion instead")]
     OnWorker,
     /// A worker-local call (`spawn_local`, `sleep`) was made off a worker.
+    #[error("this call works only on a worker thread")]
     NotOnWorker,
     /// The pool is shut down, or shut down before the task ran or finished.
+    #[error("the worker pool is shut down")]
     ShutDown,
     /// The task panicked; the worker went on.
+    #[error("task {task} panicked: {message}")]
     Panicked {
         /// The task's name.
         task: &'static str,
@@ -21,6 +23,7 @@ pub enum Error {
         message: String,
     },
     /// A target named a worker the pool does not have.
+    #[error("worker {index} does not exist; the pool has {workers}")]
     NoSuchWorker {
         /// The index asked for.
         index: usize,
@@ -28,42 +31,24 @@ pub enum Error {
         workers: usize,
     },
     /// A target named a node with no worker.
+    #[error("no worker runs on node {0}")]
     NoSuchNode(usize),
     /// A wait passed its deadline.
+    #[error("the wait timed out")]
     TimedOut,
     /// The configuration cannot be run.
+    #[error("invalid worker pool configuration: {0}")]
     Config(String),
     /// A thread could not be started.
+    #[error("could not start a pool thread: {0}")]
     Spawn(String),
     /// A completion was polled again after it returned its result.
+    #[error("the completion already returned its result")]
     Consumed,
     /// A submission that may not wait found no room on the worker.
+    #[error("the worker has no room for more work now; try again")]
     Full,
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::OnWorker => f.write_str(
-                "a blocking wait was called on a worker thread; await the completion instead",
-            ),
-            Error::NotOnWorker => f.write_str("this call works only on a worker thread"),
-            Error::ShutDown => f.write_str("the worker pool is shut down"),
-            Error::Panicked { task, message } => write!(f, "task {task} panicked: {message}"),
-            Error::NoSuchWorker { index, workers } => {
-                write!(f, "worker {index} does not exist; the pool has {workers}")
-            }
-            Error::NoSuchNode(node) => write!(f, "no worker runs on node {node}"),
-            Error::TimedOut => f.write_str("the wait timed out"),
-            Error::Config(reason) => write!(f, "invalid worker pool configuration: {reason}"),
-            Error::Spawn(reason) => write!(f, "could not start a pool thread: {reason}"),
-            Error::Consumed => f.write_str("the completion already returned its result"),
-            Error::Full => f.write_str("the worker has no room for more work now; try again"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
 
 impl Error {
     /// The sentence shown to a caller when work fails on the pool.

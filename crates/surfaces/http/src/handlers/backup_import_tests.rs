@@ -7,8 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use query::error::{Result, TransactionError};
-use query::{QueryExecutor, QueryRequest, QueryResponse, TransactionHandle};
+use query::{QueryExecutor, QueryRequest, QueryResponse, Result, TransactionHandle};
 use tower::ServiceExt;
 
 use crate::mock::{MockClient, MockQueryExecutor};
@@ -43,24 +42,15 @@ impl QueryExecutor for Counting {
         self.inner.execute_in_txn(request, handle).await
     }
 
-    async fn begin_txn(
-        &self,
-        readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, readonly: bool) -> Result<TransactionHandle> {
         self.inner.begin_txn(readonly).await
     }
 
-    async fn commit_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, handle: &TransactionHandle) -> Result<()> {
         self.inner.commit_txn(handle).await
     }
 
-    async fn discard_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, handle: &TransactionHandle) -> Result<()> {
         self.inner.discard_txn(handle).await
     }
 

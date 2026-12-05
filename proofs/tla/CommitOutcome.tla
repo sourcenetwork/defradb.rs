@@ -30,6 +30,8 @@
 \* crates/engine/storage/src/corekv/errors.rs (Error::at_commit,
 \* Error::commit_outcome), crates/engine/query/src/txn/registry.rs
 \* (WriteOutcome::of_commit, the one conversion to the wire),
+\* crates/engine/query/src/error.rs (QueryError::commit_outcome preserves the
+\* wrapped TransactionError::commit_outcome),
 \* crates/database/db/src/txn/owner/mod.rs (Outcome::of),
 \* crates/database/db/src/txn/registry/lifecycle.rs (commit_as,
 \* commit_unavailable, outcome_as),

@@ -131,7 +131,10 @@ fn document(vector: &[f32]) -> Document {
 /// store transaction for the direct-save path, a `NamespaceView` for the
 /// manager path. `is_trained` needs none of `IvfPq`'s own configuration, only
 /// the store location, so any valid params construct a throwaway reader.
-async fn is_trained<T: Reader + Writer + MaybeSend>(txn: &mut T, index_id: u32) -> bool {
+async fn is_trained<T>(txn: &mut T, index_id: u32) -> bool
+where
+    T: Reader + Writer + MaybeSend,
+{
     let kv = KvNodeStore::new(txn, COLLECTION, index_id, 0);
     let engine = IvfPq::try_new(kv, Metric::Cosine, IvfPqParams::default(), 0).unwrap();
     engine.is_trained().await.unwrap()

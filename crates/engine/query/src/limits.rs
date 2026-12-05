@@ -84,7 +84,7 @@ pub fn max_fragment_nesting_for_stack(stack_bytes: usize) -> usize {
 impl QueryLimits {
     /// Refuse a fragment nesting limit a query thread's stack cannot hold,
     /// or one of zero, which would refuse every fragment.
-    pub fn check_fragment_nesting(&self) -> Result<(), FragmentNestingError> {
+    pub fn check_fragment_nesting(&self) -> crate::Result<()> {
         let stack_bytes = query_thread_stack_bytes();
         let safe_max = max_fragment_nesting_for_stack(stack_bytes);
         match self.max_fragment_nesting {
@@ -93,7 +93,8 @@ impl QueryLimits {
                 configured,
                 stack_kib: stack_bytes / 1024,
                 safe_max,
-            }),
+            }
+            .into()),
         }
     }
 }

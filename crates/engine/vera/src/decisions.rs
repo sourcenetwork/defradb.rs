@@ -115,6 +115,6 @@ impl inputs::Source for RemoteDecisions {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "decisions_tests.rs"]
 mod tests;

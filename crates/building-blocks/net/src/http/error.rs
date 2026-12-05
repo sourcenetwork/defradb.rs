@@ -2,8 +2,6 @@
 
 use http::StatusCode;
 
-use crate::BoxError;
-
 /// Why an HTTP request failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -16,7 +14,7 @@ pub enum Error {
     Connect {
         url: String,
         #[source]
-        source: BoxError,
+        source: hyper_util::client::legacy::Error,
     },
     /// The request, or its connection, ran past its time limit.
     #[error("the request to {url} timed out")]
@@ -26,7 +24,7 @@ pub enum Error {
     Request {
         url: String,
         #[source]
-        source: BoxError,
+        source: hyper_util::client::legacy::Error,
     },
     /// The server answered with an error status ([`Response::error_for_status`](super::Response::error_for_status)).
     #[error("{url} answered {status}")]
@@ -36,7 +34,7 @@ pub enum Error {
     Body {
         url: String,
         #[source]
-        source: BoxError,
+        source: hyper::Error,
     },
     /// The response body is not what was asked for.
     #[error("the response from {url} cannot be decoded: {source}")]
@@ -60,10 +58,7 @@ impl Error {
     pub(crate) fn from_client(url: &url::Url, error: hyper_util::client::legacy::Error) -> Self {
         let url = url.to_string();
         if !error.is_connect() {
-            return Self::Request {
-                url,
-                source: Box::new(error),
-            };
+            return Self::Request { url, source: error };
         }
         if timed_out(&error) {
             return Self::Timeout {
@@ -71,10 +66,7 @@ impl Error {
                 connecting: true,
             };
         }
-        Self::Connect {
-            url,
-            source: Box::new(error),
-        }
+        Self::Connect { url, source: error }
     }
 
     pub fn is_timeout(&self) -> bool {
@@ -122,4 +114,23 @@ fn timed_out(error: &(dyn std::error::Error + 'static)) -> bool {
         cause = error.source();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::timed_out;
+
+    #[test]
+    fn connect_timeout_keeps_its_io_cause_through_crate_boundary() {
+        let timeout = crate::Error::from(crate::ConnectError::from(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "connect timed out",
+        )));
+        assert!(timed_out(&timeout));
+        let refused = crate::Error::from(crate::ConnectError::from(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        )));
+        assert!(!timed_out(&refused));
+    }
 }

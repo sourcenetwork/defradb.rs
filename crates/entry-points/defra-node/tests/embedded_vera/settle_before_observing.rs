@@ -30,10 +30,7 @@ impl db::DocumentMutationProjector for GrantOnce {
         &self.rules
     }
 
-    async fn reconcile(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -42,7 +39,7 @@ impl db::DocumentMutationProjector for GrantOnce {
         context: &db::DocumentMutationContext<'_>,
         collection: &str,
         doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         let policy: Option<String> = Option::clone(&self.policy.load());
         let Some(policy) = policy.filter(|_| collection == "Users" && !doc_id.is_empty()) else {
             return Ok(());

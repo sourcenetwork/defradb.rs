@@ -75,7 +75,7 @@ where
 /// transaction conflict, which a write racing a backfill batch may hit once.
 async fn retrying<T, F, Fut>(mut attempt: F) -> T
 where
-    F: FnMut() -> Fut,
+    F: RetryingCallback<T, Fut>,
     Fut: std::future::Future<Output = query::error::Result<T>>,
 {
     let mut tries = 0;
@@ -1183,4 +1183,17 @@ fn concurrent_ordinary_index_ensure_creates_one_definition() {
         );
     })
     .unwrap()
+}
+
+trait RetryingCallback<T, Fut>: FnMut() -> Fut
+where
+    Fut: std::future::Future<Output = query::error::Result<T>>,
+{
+}
+
+impl<CallbackImplementation, T, Fut> RetryingCallback<T, Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = query::error::Result<T>>,
+    CallbackImplementation: FnMut() -> Fut + ?Sized,
+{
 }

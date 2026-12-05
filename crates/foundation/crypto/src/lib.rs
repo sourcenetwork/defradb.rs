@@ -24,7 +24,7 @@ pub mod types;
 // Go compatibility tests extracted to crates/foundation/crypto/tests/go_compat_*.rs
 
 // Re-export commonly used types
-pub use defra_core::{Error, Result};
+pub use error::{Error, Result};
 pub use types::KeyType;
 
 // Re-export key types

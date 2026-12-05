@@ -697,8 +697,10 @@ mod tests {
             _target_addr: &str,
             _auth_token: Vec<u8>,
             _op: RemoteManageOp,
-        ) -> Result<(), String> {
-            Err("unauthorized".to_string())
+        ) -> defra_p2p_adapter::Result<()> {
+            Err(defra_p2p_adapter::Error::Management(
+                "unauthorized".to_owned(),
+            ))
         }
 
         async fn manage_query(
@@ -706,8 +708,10 @@ mod tests {
             _target_addr: &str,
             _auth_token: Vec<u8>,
             _op: RemoteManageQueryOp,
-        ) -> Result<RemoteManageQueryResult, String> {
-            Err("unauthorized".to_string())
+        ) -> defra_p2p_adapter::Result<RemoteManageQueryResult> {
+            Err(defra_p2p_adapter::Error::Management(
+                "unauthorized".to_owned(),
+            ))
         }
     }
 

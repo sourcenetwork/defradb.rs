@@ -12,18 +12,11 @@ use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::router::{
     AppState, NodePermission, RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult,
-    MANAGE_UNAUTHORIZED,
 };
 
-/// Map a [`ManageRequester`](crate::router::ManageRequester) error string to an
-/// HTTP error. A remote NAC denial surfaces as `"unauthorized"` → 403 Forbidden;
-/// any other failure is a relayed remote-op failure → 400 Bad Request.
-fn map_manage_err(message: String) -> HttpError {
-    if message == MANAGE_UNAUTHORIZED {
-        HttpError::Forbidden(MANAGE_UNAUTHORIZED.into())
-    } else {
-        HttpError::BadRequest(message)
-    }
+/// A management denial is forbidden; other relay failures are bad requests.
+fn map_manage_err(source: crate::router::P2PError) -> HttpError {
+    HttpError::Management(source)
 }
 
 /// Request body for a relayed mutating management operation.
@@ -66,7 +59,7 @@ pub async fn manage(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(body): Json<ManageRequestBody>,
-) -> Result<Json<()>, HttpError> {
+) -> crate::Result<Json<()>> {
     require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
 
     let manage = state.require_manage()?;
@@ -90,7 +83,7 @@ pub async fn manage_query(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(body): Json<ManageQueryRequestBody>,
-) -> Result<Json<RemoteManageQueryResult>, HttpError> {
+) -> crate::Result<Json<RemoteManageQueryResult>> {
     require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
 
     let manage = state.require_manage()?;
@@ -105,19 +98,60 @@ pub async fn manage_query(
 
 #[cfg(test)]
 mod tests {
+
+    #[nuclei::test]
+    async fn relay_error_keeps_its_cause_status_and_message() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        use std::error::Error as _;
+
+        for (message, status, display) in [
+            (
+                crate::router::MANAGE_UNAUTHORIZED,
+                StatusCode::FORBIDDEN,
+                "forbidden: unauthorized",
+            ),
+            (
+                "remote operation failed",
+                StatusCode::BAD_REQUEST,
+                "invalid request: remote operation failed",
+            ),
+        ] {
+            let cause = crate::router::P2PError::Management(message.to_owned());
+            let error = super::map_manage_err(cause.clone());
+            assert_eq!(error.to_string(), display);
+            assert_eq!(
+                error
+                    .source()
+                    .and_then(|source| source.downcast_ref::<crate::router::P2PError>()),
+                Some(&cause)
+            );
+            let response = error.into_response();
+            assert_eq!(response.status(), status);
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], message);
+        }
+    }
+
     use super::*;
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
 
     #[test]
     fn map_manage_err_unauthorized_is_forbidden() {
-        let err = map_manage_err("unauthorized".into());
+        let err = map_manage_err(crate::router::P2PError::Management(
+            "unauthorized".to_owned(),
+        ));
         assert_eq!(err.into_response().status(), StatusCode::FORBIDDEN);
     }
 
     #[test]
     fn map_manage_err_other_is_bad_request() {
-        let err = map_manage_err("dial failed".into());
+        let err = map_manage_err(crate::router::P2PError::Management(
+            "dial failed".to_owned(),
+        ));
         assert_eq!(err.into_response().status(), StatusCode::BAD_REQUEST);
     }
 

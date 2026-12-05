@@ -4,7 +4,10 @@ import Lean
 intent and observed history. Native execution independently checks DAC and
 the resulting signing waves against the transaction's current document; a
 stale history cannot authorize a different graph. A no-op has no signed wave
-and cannot establish the caller's authority for an embedded handoff. -/
+and cannot establish the caller's authority for an embedded handoff. The public signature builders return DB-owned Results. Their unchanged
+validation bodies live in private `_checked` helpers; this model still owns
+the graph, intent, history and exact-wave decisions in those bodies.
+-/
 namespace VerifiedMutationHandoff
 open Lean
 

@@ -117,7 +117,7 @@ impl Host {
         self: Arc<Self>,
         callback: DefraRemoteSignAsyncCallback,
         payloads: Vec<Arc<[u8]>>,
-    ) -> impl Future<Output = Vec<Signed>> + Send + 'static {
+    ) -> impl Future<Output = Vec<defra_core::Result<Vec<u8>>>> + Send + 'static {
         async move {
             let mut wave = Wave::new(payloads.len());
             for (index, payload) in payloads.iter().enumerate() {
@@ -165,22 +165,27 @@ impl RemoteSigner for FfiRemoteSigner {
         &self,
         data: &[u8],
         _authorization: Option<&SigningAuthorization>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> defra_core::Result<Vec<u8>> {
         let callback = match self.host.callback {
             HostCallback::Sync(callback) => {
-                return self.host.sign_now(callback, data).map_err(|f| f.message)
+                return self
+                    .host
+                    .sign_now(callback, data)
+                    .map_err(defra_core::Error::from)
             }
             HostCallback::Async(callback) => callback,
         };
-        let edge = crate::runtime::edge()
-            .ok_or_else(|| crate::helpers::ERR_RUNTIME_NOT_INITIALIZED.to_string())?;
+        let edge = crate::runtime::edge().ok_or_else(|| {
+            defra_core::Error::RemoteSigning(
+                crate::helpers::ERR_RUNTIME_NOT_INITIALIZED.to_string(),
+            )
+        })?;
         let wave = Arc::clone(&self.host).start(callback, vec![Arc::from(data)]);
         edge.block_on(edge.timeout(edge.deadline(), wave))
-            .map_err(String::from)?
-            .map_err(String::from)?
+            .map_err(|error| defra_core::Error::RemoteSigning(String::from(error)))?
+            .map_err(|error| defra_core::Error::RemoteSigning(String::from(error)))?
             .pop()
-            .unwrap_or_else(|| Err(SignFailure::refused("the signature was never reported")))
-            .map_err(|failure| failure.message)
+            .unwrap_or_else(|| Err(SignFailure::refused("the signature was never reported").into()))
     }
 
     /// The asynchronous callback starts every payload at once and the wave
@@ -190,7 +195,7 @@ impl RemoteSigner for FfiRemoteSigner {
         &self,
         payloads: Vec<Arc<[u8]>>,
         _authorization: Option<SigningAuthorization>,
-    ) -> MaybeBoxFuture<'static, Vec<Signed>> {
+    ) -> MaybeBoxFuture<'static, Vec<defra_core::Result<Vec<u8>>>> {
         let host = Arc::clone(&self.host);
         let callback = match host.callback {
             HostCallback::Async(callback) => return Box::pin(host.start(callback, payloads)),
@@ -200,7 +205,10 @@ impl RemoteSigner for FfiRemoteSigner {
         let sign = move || {
             payloads
                 .iter()
-                .map(|payload| host.sign_now(callback, payload))
+                .map(|payload| {
+                    host.sign_now(callback, payload)
+                        .map_err(defra_core::Error::from)
+                })
                 .collect::<Vec<_>>()
         };
         // Without the runtime (it could not start) there are no blocking
@@ -210,8 +218,15 @@ impl RemoteSigner for FfiRemoteSigner {
         };
         let wave = edge.spawn_blocking(sign);
         Box::pin(async move {
-            wave.await
-                .unwrap_or_else(|error| vec![Err(SignFailure::transient(error.to_string())); count])
+            wave.await.unwrap_or_else(|error| {
+                failed_wave(SignFailure::transient(error.to_string()), count)
+            })
         })
     }
+}
+
+fn failed_wave(failure: SignFailure, count: usize) -> Vec<defra_core::Result<Vec<u8>>> {
+    std::iter::repeat_n(Err(failure), count)
+        .map(|result| result.map_err(defra_core::Error::from))
+        .collect()
 }

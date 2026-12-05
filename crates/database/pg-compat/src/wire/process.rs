@@ -42,7 +42,7 @@ pub async fn serve<H>(
     peer: std::net::SocketAddr,
     handlers: H,
     edge: Edge,
-) -> io::Result<()>
+) -> crate::Result<()>
 where
     H: PgWireServerHandlers,
 {
@@ -61,7 +61,7 @@ where
     if peeked? == 1 && first[0] == TLS_HANDSHAKE {
         return Ok(());
     }
-    run(
+    Ok(run(
         socket,
         peer,
         deadline,
@@ -74,7 +74,7 @@ where
         handlers.cancel_handler(),
         handlers.error_handler(),
     )
-    .await
+    .await?)
 }
 
 #[allow(clippy::too_many_arguments)]

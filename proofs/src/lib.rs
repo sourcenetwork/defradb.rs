@@ -21,7 +21,10 @@
 
 pub mod anchor;
 pub mod constants;
+mod error;
 pub mod lean_contract;
 pub mod matrix;
 pub mod model_trace;
 pub mod registry;
+
+pub use error::{Error, Result};

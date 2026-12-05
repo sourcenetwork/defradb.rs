@@ -87,8 +87,8 @@ impl DefraClient {
     /// const client = await DefraClient.create({ dbName: 'defradb' });
     /// ```
     #[wasm_bindgen(js_name = create)]
-    pub async fn create(config: JsValue) -> std::result::Result<DefraClient, JsValue> {
-        Self::new_impl(config).await.map_err(|e| e.into())
+    pub async fn create(config: JsValue) -> crate::Result<DefraClient> {
+        Self::new_impl(config).await
     }
 
     /// Add a GraphQL schema definition.
@@ -111,10 +111,9 @@ impl DefraClient {
     /// `);
     /// ```
     #[wasm_bindgen(js_name = addCollection)]
-    pub async fn add_collection(&mut self, sdl: &str) -> std::result::Result<JsValue, JsValue> {
+    pub async fn add_collection(&mut self, sdl: &str) -> crate::Result<JsValue> {
         self.add_collection_impl(sdl, schema::IfExists::Refuse)
             .await
-            .map_err(|e| e.into())
     }
 
     /// [`addCollection`](Self::add_collection), for a page that adds its
@@ -122,13 +121,9 @@ impl DefraClient {
     /// definition is kept and listed as if added, and one that exists with
     /// a different definition rejects.
     #[wasm_bindgen(js_name = addCollectionIfMissing)]
-    pub async fn add_collection_if_missing(
-        &mut self,
-        sdl: &str,
-    ) -> std::result::Result<JsValue, JsValue> {
+    pub async fn add_collection_if_missing(&mut self, sdl: &str) -> crate::Result<JsValue> {
         self.add_collection_impl(sdl, schema::IfExists::KeepSame)
             .await
-            .map_err(|e| e.into())
     }
 
     /// Execute a GraphQL request, a query or a mutation, as Go's `execRequest`
@@ -152,33 +147,27 @@ impl DefraClient {
     /// }`);
     /// ```
     #[wasm_bindgen(js_name = execRequest)]
-    pub async fn exec_request(
-        &self,
-        request: &str,
-        opts: JsValue,
-    ) -> std::result::Result<JsValue, JsValue> {
-        self.exec_request_impl(request, opts)
-            .await
-            .map_err(|e| e.into())
+    pub async fn exec_request(&self, request: &str, opts: JsValue) -> crate::Result<JsValue> {
+        self.exec_request_impl(request, opts).await
     }
 
     /// Begin a transaction and resolve to its ID. Pass the ID as `txnId` to
     /// `execRequest`, then end it with `txnCommit` or `txnDiscard`.
     #[wasm_bindgen(js_name = txnBegin)]
-    pub async fn txn_begin(&self, read_only: bool) -> std::result::Result<String, JsValue> {
-        self.txn_begin_impl(read_only).await.map_err(|e| e.into())
+    pub async fn txn_begin(&self, read_only: bool) -> crate::Result<String> {
+        self.txn_begin_impl(read_only).await
     }
 
     /// Make the writes of transaction `id` durable and end it.
     #[wasm_bindgen(js_name = txnCommit)]
-    pub async fn txn_commit(&self, id: &str) -> std::result::Result<(), JsValue> {
-        self.txn_end_impl(id, true).await.map_err(|e| e.into())
+    pub async fn txn_commit(&self, id: &str) -> crate::Result<()> {
+        self.txn_end_impl(id, true).await
     }
 
     /// Drop the writes of transaction `id` and end it.
     #[wasm_bindgen(js_name = txnDiscard)]
-    pub async fn txn_discard(&self, id: &str) -> std::result::Result<(), JsValue> {
-        self.txn_end_impl(id, false).await.map_err(|e| e.into())
+    pub async fn txn_discard(&self, id: &str) -> crate::Result<()> {
+        self.txn_end_impl(id, false).await
     }
 
     /// Author with a key this client holds, given as hex.
@@ -193,11 +182,7 @@ impl DefraClient {
     /// const did = client.setIdentity(privateKeyHex, 'ed25519');
     /// ```
     #[wasm_bindgen(js_name = setIdentity)]
-    pub fn set_identity(
-        &mut self,
-        private_key_hex: &str,
-        key_type: &str,
-    ) -> std::result::Result<String, JsValue> {
+    pub fn set_identity(&mut self, private_key_hex: &str, key_type: &str) -> crate::Result<String> {
         self.ensure_open()?;
         let identity = ClientIdentity::from_private_key(private_key_hex, key_type)?;
         let did = identity.did().to_string();
@@ -214,7 +199,7 @@ impl DefraClient {
     /// Notifications of documents changing in this client, by a local write
     /// or a merge from a peer. See [`DocumentChanges`].
     #[wasm_bindgen(js_name = documentChanges)]
-    pub fn document_changes(&self) -> std::result::Result<DocumentChanges, JsValue> {
+    pub fn document_changes(&self) -> crate::Result<DocumentChanges> {
         self.ensure_open()?;
         Ok(DocumentChanges::new(
             self.event_bus.subscribe_document_changes(),
@@ -225,13 +210,12 @@ impl DefraClient {
     /// of the node's HTTP API it will be sent to, which is what that node checks
     /// it against.
     #[wasm_bindgen(js_name = authToken)]
-    pub fn auth_token(&self, audience: Option<String>) -> std::result::Result<String, JsValue> {
+    pub fn auth_token(&self, audience: Option<String>) -> crate::Result<String> {
         self.ensure_open()?;
-        Ok(self
-            .identity
+        self.identity
             .as_ref()
             .ok_or(WasmError::Identity("client holds no key".into()))?
-            .auth_token(audience)?)
+            .auth_token(audience)
     }
 
     /// Get the version object for every registered collection.
@@ -240,8 +224,8 @@ impl DefraClient {
     /// `CollectionVersion` JavaScript shape. Go's `getCollections` instead
     /// returns collection handles with methods.
     #[wasm_bindgen(js_name = getCollections)]
-    pub fn get_collections(&self) -> std::result::Result<JsValue, JsValue> {
-        self.get_collections_impl().map_err(|e| e.into())
+    pub fn get_collections(&self) -> crate::Result<JsValue> {
+        self.get_collections_impl()
     }
 
     /// Persist pending data to OPFS.
@@ -264,16 +248,16 @@ impl DefraClient {
     /// setInterval(() => client.persist(), 10000);
     /// ```
     #[wasm_bindgen]
-    pub async fn persist(&self) -> std::result::Result<(), JsValue> {
-        self.persist_impl().await.map_err(|e| e.into())
+    pub async fn persist(&self) -> crate::Result<()> {
+        self.persist_impl().await
     }
 
     /// Close the client and release resources.
     ///
     /// After closing, the client cannot be used.
     #[wasm_bindgen]
-    pub async fn close(&mut self) -> std::result::Result<(), JsValue> {
-        self.close_impl().await.map_err(|e| e.into())
+    pub async fn close(&mut self) -> crate::Result<()> {
+        self.close_impl().await
     }
 }
 
@@ -294,7 +278,7 @@ impl DefraClient {
         // The page's thread is the pool's one worker, driven by the event
         // loop; it polls the store's I/O queue between its tasks.
         let pool = edge::page_pool(storage::with_worker_io(workers::Config::default()))
-            .map_err(|e| WasmError::Storage(format!("Failed to start the worker: {}", e)))?;
+            .map_err(WasmError::WorkerStart)?;
 
         // A regolith store on the origin-private filesystem, which is the
         // only filesystem this target has.
@@ -383,7 +367,7 @@ impl DefraClient {
         let added = db
             .add_collection_with(&defra_core::RequestContext::default(), sdl, if_exists)
             .await
-            .map_err(|e| WasmError::Schema(e.to_string()))?
+            .map_err(|source| WasmError::Schema(Box::new(source)))?
             .into_iter()
             .map(|collection| collection.name)
             .collect::<Vec<_>>();
@@ -942,7 +926,7 @@ mod tests {
         .unwrap();
         let refused = match DefraClient::create(required).await {
             Ok(_) => panic!("a client requiring sync handles opened off a worker"),
-            Err(error) => error.as_string().unwrap_or_default(),
+            Err(error) => JsValue::from(error).as_string().unwrap_or_default(),
         };
         assert!(
             refused.contains("sync access handles"),
@@ -1227,7 +1211,7 @@ mod tests {
             "#,
         ] {
             let error = client.add_collection(sdl).await.unwrap_err();
-            assert!(error
+            assert!(JsValue::from(error)
                 .as_string()
                 .unwrap()
                 .contains("relation name is not unique within collection"));

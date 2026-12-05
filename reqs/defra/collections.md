@@ -576,7 +576,7 @@ With the option, two adds of the same missing collection at once both succeed: o
 
 Patching a version and then branching again from that same version in one explicit transaction produces the same two version IDs as issuing those patches in separate commits. A patch sees the heads and priorities left by earlier successful statements in its transaction. Rolling back a failed or cancelled statement restores those heads and priorities to their values before the statement. For example, if a patch also tries to deactivate a collection that contains documents, it fails with `invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version`. A later patch in that transaction still produces the version ID it would have produced without the failed statement.
 
-Removing versions refreshes the patch head from the surviving concrete versions, preferring the active version and using the surviving concrete version count as the height. Creating an inactive branch, removing it, and patching its active parent produces the same ID in one transaction as in separate commits.
+Removing versions refreshes the patch head from the surviving concrete versions, retaining the current staged or published head if it survives, otherwise preferring the active survivor and then the greatest CID. The surviving concrete version count becomes the height. Creating an inactive branch, removing it, and patching its active parent produces the same ID in one transaction as in separate commits.
 
 # `defra.collection_version.transaction_rename_lookup`: Rename patches use the registered lookup name
 

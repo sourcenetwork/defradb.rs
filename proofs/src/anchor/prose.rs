@@ -486,10 +486,14 @@ fn line_suffix(suffix: &str) -> bool {
     number(start) && lines.next().is_none_or(number) && lines.next().is_none()
 }
 
+trait CharMatch: Fn(char) -> bool {}
+
+impl<F> CharMatch for F where F: Fn(char) -> bool {}
+
 /// The byte index just past the last char of `text` that `stop` matches.
 fn after_last<F>(text: &str, stop: F) -> usize
 where
-    F: Fn(char) -> bool,
+    F: CharMatch,
 {
     text.char_indices()
         .rev()

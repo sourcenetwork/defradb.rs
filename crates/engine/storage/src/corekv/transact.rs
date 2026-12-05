@@ -26,6 +26,13 @@ use super::{
 /// Runs `attempt` as one engine transaction of `store` and returns the value
 /// of the run that committed. Only a commit conflict re-runs it; an error the
 /// attempt returns ends the transaction with that error.
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "dyn-compatible extension forwards the caller's typed abort unchanged; storage failures stay typed"
+    )
+)]
 pub async fn transact<S, T>(
     store: &S,
     options: RetryOptions,

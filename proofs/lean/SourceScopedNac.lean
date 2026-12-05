@@ -17,7 +17,11 @@ authority; a missing one needs the actor's own authority; node authority is
 never borrowed. A refused descendant rolls the whole statement back. An
 untrusted request caller gets no replay. Rust owners: `source_permission_job_for`
 in query `txn/source_nac.rs` and `DocumentMutationContext::change_source_permission`
-in db `document_projection.rs`.
+in db `document_projection.rs`. The context now returns DB's owned
+Result, retaining the same storage permission refusal. DB dispatch resolves its
+immutable owner metadata through `bound`; ProjectionContext models that boundary.
+The source permission decisions below, their actor, and their transaction stay
+unchanged.
 -/
 namespace SourceScopedNac
 open Lean

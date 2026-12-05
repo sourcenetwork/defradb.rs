@@ -41,6 +41,8 @@
 \* lookup); crates/database/db/src/txn/mod.rs DbTxn::validate_collection_for_write;
 \* crates/database/db/src/read/lensed/fetcher/migration.rs (no write-back through a
 \* pin); crates/entry-points/ffi/src/document/run.rs DocumentCall (sets the version).
+\* The public migration methods own DB errors; their unchanged bodies live in
+\* process_document_query. The version pin and write-back guard stay in place.
 EXTENDS Naturals
 
 CONSTANTS

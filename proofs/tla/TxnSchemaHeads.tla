@@ -15,7 +15,7 @@
 \* DbTxn::cache_collection_named.
 EXTENDS Naturals
 \* These switches let the checks simulate reading the wrong head or keeping a failed patch.
-CONSTANTS PreferLocal, RestoreHeads, OrderedDeletion, RefreshLocal, RefreshCommitted, RegisteredLookup, KeepSurvivingHead, CheckSurvivors, SurvivorAfterCreate
+CONSTANTS PreferLocal, RestoreHeads, OrderedDeletion, RefreshLocal, RefreshCommitted, RegisteredLookup, KeepSurvivingHead
 \* A pair holds the latest head and its priority. Zero is the original head.
 NodeHead == <<0, 1>>
 \* The first patch creates head 1 at priority 2 in either execution.
@@ -52,11 +52,11 @@ DeleteCollection == /\ step = "start" /\ step' = "deleted"
                     /\ UNCHANGED <<localHead, savedHead, secondInputs, forbidden, committedHead, lookupKey>>
 RecreateCollection == /\ step = "deleted" /\ step' = "recreated"
                       /\ UNCHANGED <<localHead, savedHead, secondInputs, forbidden, committedHead, lookupKey>>
-\* Deletion forbids the ID unless the durable version set already holds the recreation.
-DurableRecreated == step = "recreated" \/ (SurvivorAfterCreate /\ step = "create published")
+\* The deletion callback always forbids the collection ID. When callbacks are
+\* ordered, the creation callback that follows clears it again.
 PublishDelete == /\ step \in {"recreated", "create published"}
                  /\ step' = IF step = "recreated" THEN "delete published" ELSE "published"
-                 /\ forbidden' = IF CheckSurvivors /\ DurableRecreated THEN FALSE ELSE TRUE
+                 /\ forbidden' = TRUE
                  /\ UNCHANGED <<localHead, savedHead, secondInputs, committedHead, lookupKey>>
 \* Creation clears the mark. The order guard makes it wait for deletion.
 PublishCreate == /\ step = "delete published" \/ (~OrderedDeletion /\ step = "recreated")

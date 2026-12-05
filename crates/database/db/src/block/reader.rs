@@ -10,11 +10,14 @@ use document::{DocID, Document};
 /// `Coordinator.retrySEArtifacts`). The read transaction is owned and discarded
 /// internally; no transaction reference crosses an `.await`, so the returned
 /// future is `Send` and can run on the background retry task.
-pub async fn read_document_for_se<S: storage::corekv::Store>(
+pub async fn read_document_for_se<S>(
     db: &crate::database::DB<S>,
     collection_id: &str,
     doc_id: &str,
-) -> Result<Option<Document>, String> {
+) -> crate::Result<Option<Document>>
+where
+    S: storage::corekv::Store,
+{
     let collection = match db
         .find_collection_by_id(collection_id)
         .map_err(|e| format!("failed to load collection: {e}"))?
@@ -91,10 +94,13 @@ pub async fn read_document_for_se<S: storage::corekv::Store>(
 /// Use this instead of `build_blocks_from_document` for P2P broadcast after
 /// updates/deletes, since `build_blocks_from_document` recreates blocks from
 /// scratch with wrong priority/heads.
-pub async fn read_latest_composite_block<S: storage::corekv::Store>(
+pub async fn read_latest_composite_block<S>(
     db: &crate::database::DB<S>,
     doc_id: &str,
-) -> Result<BlockResult, String> {
+) -> crate::Result<BlockResult>
+where
+    S: storage::corekv::Store,
+{
     let txn = db
         .new_txn(true)
         .await

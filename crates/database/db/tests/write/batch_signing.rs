@@ -46,7 +46,7 @@ fn create_many_collects_field_and_composite_cids_for_both_documents() {
 
 async fn collect_failed_write<F, Fut>(session: &str, write: F) -> Vec<cid::Cid>
 where
-    F: FnOnce() -> Fut,
+    F: CollectFailedWriteCallback<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     batch_signing::batch_start(session);
@@ -100,4 +100,17 @@ fn create_discard_collects_no_cids() {
         assert_eq!(collected, Vec::new());
     })
     .unwrap()
+}
+
+trait CollectFailedWriteCallback<Fut>: FnOnce() -> Fut
+where
+    Fut: std::future::Future<Output = bool>,
+{
+}
+
+impl<CallbackImplementation, Fut> CollectFailedWriteCallback<Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = bool>,
+    CallbackImplementation: FnOnce() -> Fut + ?Sized,
+{
 }

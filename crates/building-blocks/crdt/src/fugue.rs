@@ -135,7 +135,7 @@ struct Chunk {
 impl Order {
     fn new<F>(nodes: Vec<usize>, weight: F) -> Self
     where
-        F: Fn(usize) -> usize,
+        F: VisibleNodeWeight,
     {
         let mut chunks: Vec<Chunk> = nodes
             .chunks(CHUNK)
@@ -200,7 +200,7 @@ impl Order {
     /// [`Order::visible`] means the chunk counts are wrong, and is an error.
     fn nth_visible<F>(&self, mut k: usize, weight: F) -> Result<(Spot, usize)>
     where
-        F: Fn(usize) -> usize,
+        F: VisibleNodeWeight,
     {
         for (chunk, held) in self.chunks.iter().enumerate() {
             if k >= held.visible {
@@ -224,7 +224,7 @@ impl Order {
     /// it sits.
     fn insert<F>(&mut self, spot: Spot, node: usize, w: usize, weight: F) -> Spot
     where
-        F: Fn(usize) -> usize,
+        F: VisibleNodeWeight,
     {
         let held = &mut self.chunks[spot.chunk];
         held.nodes.insert(spot.index, node);
@@ -604,7 +604,7 @@ pub fn merge_text(
     base: usize,
     blocks: &[TextBlock],
     new: &[u8],
-) -> Result<Option<String>> {
+) -> crate::Result<Option<String>> {
     if blocks
         .iter()
         .any(|block| block.parents.iter().any(|p| p == new))
@@ -615,7 +615,8 @@ pub fn merge_text(
     let Some(new_step) = tree.ids.iter().position(|id| *id == new) else {
         return Err(Error::MergeError(
             "the merged Text block is not among the blocks replayed".into(),
-        ));
+        )
+        .into());
     };
     // Where the version without `new` shows a character, the stored text has
     // it: that is where each placeholder span learns its characters.
@@ -833,6 +834,13 @@ fn topological(blocks: &[TextBlock], outside: bool) -> Result<Vec<usize>> {
 mod checkpoint;
 
 pub use checkpoint::replay;
+
+trait VisibleNodeWeight: Fn(usize) -> usize {}
+
+impl<CallbackImplementation> VisibleNodeWeight for CallbackImplementation where
+    CallbackImplementation: Fn(usize) -> usize + ?Sized
+{
+}
 
 #[cfg(test)]
 #[path = "fugue_tests.rs"]

@@ -13,9 +13,7 @@ use defra_core::thread_bounds::MaybeSendSync;
 use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use std::sync::Arc;
-use storage::corekv::{
-    IterOptions, Key, Reader, RetryAttemptError, RetryAttemptValue, RetryOptions, Store,
-};
+use storage::corekv::{IterOptions, Key, Reader, RetryOptions, Store};
 use storage::keys::systemstore::P2PCollectionKey;
 use storage::stores::Systemstore;
 
@@ -41,13 +39,19 @@ pub trait P2PCollectionStorage: MaybeSendSync {
 }
 
 /// The subscribed set in the systemstore.
-pub struct P2PCollectionStore<S: Store> {
+pub struct P2PCollectionStore<S>
+where
+    S: Store,
+{
     store: Arc<S>,
     systemstore: Systemstore<S>,
     retry: RetryOptions,
 }
 
-impl<S: Store> P2PCollectionStore<S> {
+impl<S> P2PCollectionStore<S>
+where
+    S: Store,
+{
     /// Create a new P2P collection store.
     pub fn new(store: Arc<S>) -> Self {
         Self {
@@ -71,7 +75,7 @@ impl<S: Store> P2PCollectionStore<S> {
             Box::pin(change.clone().apply(txn))
         })
         .await
-        .map_err(|error| Error::Storage(error.into_storage().to_string()))
+        .map_err(|error| Error::Storage(error.to_string()))
     }
 }
 
@@ -95,10 +99,7 @@ impl SubscriptionChange {
 
     /// Applies the change in one attempt; its value is how many collections
     /// it subscribed.
-    async fn apply(
-        self,
-        txn: &mut BasicTxn,
-    ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
+    async fn apply(self, txn: &mut BasicTxn) -> datastore::Result<usize> {
         let systemstore = txn.systemstore();
         let mut added = 0usize;
         match self {
@@ -116,13 +117,16 @@ impl SubscriptionChange {
                 }
             }
         }
-        Ok(Box::new(added) as RetryAttemptValue)
+        Ok(added)
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> P2PCollectionStorage for P2PCollectionStore<S> {
+impl<S> P2PCollectionStorage for P2PCollectionStore<S>
+where
+    S: Store + 'static,
+{
     async fn add_collections(&self, collection_ids: &[String]) -> Result<usize> {
         if collection_ids.is_empty() {
             return Ok(0);
@@ -227,7 +231,7 @@ impl PooledCollectionStore {
     /// Runs `call` on `inner` on the least-loaded worker.
     async fn on_pool<T, F, Fut>(&self, call: F) -> Result<T>
     where
-        F: FnOnce(Arc<dyn P2PCollectionStorage>) -> Fut + Send + 'static,
+        F: OnPoolCallback<T, Fut> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -316,6 +320,23 @@ impl P2PCollectionStorage for MemoryCollectionStorage {
     async fn is_subscribed(&self, collection_id: &str) -> Result<bool> {
         Ok(self.collections.contains_key(collection_id))
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn P2PCollectionStorage>) -> Fut
+where
+    Fut: std::future::Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+{
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce(Arc<dyn P2PCollectionStorage>) -> Fut + ?Sized,
+{
 }
 
 #[cfg(test)]

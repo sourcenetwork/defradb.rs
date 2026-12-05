@@ -286,6 +286,43 @@ fn rename_patch_keeps_the_registered_lookup_name() {
                 ..Default::default()
             }
             .into(),
+            TxnBegin::default().into(),
+            SetActiveCollectionVersion {
+                txn: Some(1),
+                version_id: Text::reference("renamed"),
+                ..Default::default()
+            }
+            .into(),
+            registered(Some(1)).into(),
+            unregistered(Some(1), "collection 'Actors' not found").into(),
+            TxnCommit {
+                txn: 1,
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin::default().into(),
+            PatchCollection {
+                txn: Some(2),
+                patch: json!([
+                    { "op": "replace", "path": "/Users/IsPlaceholder", "value": true }
+                ])
+                .to_string()
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            registered(Some(2)).into(),
+            unregistered(Some(2), "collection 'Actors' not found").into(),
+            TxnDiscard {
+                txn: 2,
+                ..Default::default()
+            }
+            .into(),
+            SetActiveCollectionVersion {
+                version_id: BASE.into(),
+                ..Default::default()
+            }
+            .into(),
             PatchCollection {
                 patch: Text::concat([
                     Text::from(r#"[{"op":"add","path":"/"#),
