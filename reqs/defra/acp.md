@@ -280,3 +280,10 @@ An HTTP request accepts an identity token whose JWT header algorithm is `BLS_AUG
 - **Scenarios:** ["handler::auth::tests::a_bls_password_is_invalid", "tests::peer_identity::a_bls_identity_token_is_a_transport_error", "manage::auth::tests::a_bls_actor_token_is_refused"]
 
 An identity token whose JWT header algorithm is `BLS_AUG_V1` and whose `key_type` claim is `bls12381` is refused everywhere it would authenticate a caller except an HTTP request, with `Bls12381 is not supported for identity operations`: a Postgres cleartext password, a pinc peer-identity challenge, and a P2P management actor token. The Postgres client sees an invalid password. The challenge and the management token fail before a DID is accepted.
+
+# `defra.acp.vera_header_catchup`: A network subscription catches up to an already finalized revocation
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::dac::vera_revocation_visibility::revocation_is_visible_on_a_subscription_opened_after_finalization"]
+
+After a reconnect or restart, a revocation finalized before a networked DefraDB node opens its Vera header subscription is enforced without waiting for another block. The fetched head goes through the same certificate and freshness checks as streamed headers. A failed head lookup leaves the subscription usable, and headers that finalize after it opens are still delivered.

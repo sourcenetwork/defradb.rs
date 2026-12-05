@@ -22,6 +22,7 @@ use super::bearer;
 use super::client::{HttpTransport, VeraRsClient};
 use super::did_spelling;
 use super::follow::{Follow, ProviderChain};
+use super::header_catchup::NetworkHeaders;
 use super::policy_cmd;
 #[cfg(test)]
 use super::provider_commands::resolve_registered_or_passthrough_bearer_token;
@@ -129,8 +130,14 @@ impl VeraRsProvider {
     ) -> crate::Result<Self> {
         // A bad key is reported before either client is built.
         trusted_key(trusted_consensus_key)?;
-        let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
-            .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
+        let acp = NetworkHeaders {
+            inner: Arc::new(
+                HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+                    .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            ),
+            timeout: tuning.request_timeout,
+            edge: edge.clone(),
+        };
         let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
         Self::with_transport(
             Arc::new(rpc),
@@ -159,8 +166,14 @@ impl VeraRsProvider {
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
         trusted_key(trusted_consensus_key)?;
-        let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
-            .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
+        let acp = NetworkHeaders {
+            inner: Arc::new(
+                HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+                    .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            ),
+            timeout: tuning.request_timeout,
+            edge: edge.clone(),
+        };
         let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
         Self::with_signer(
             Arc::new(rpc),
