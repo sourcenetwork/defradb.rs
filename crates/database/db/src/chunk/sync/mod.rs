@@ -145,7 +145,7 @@ pub(crate) struct ChunkWrites<'a, S>
 where
     S: Store + 'static,
 {
-    pub(crate) db: &'a Arc<DB<S>>,
+    pub(crate) db: &'a DB<S>,
     pub(crate) txn: &'a DbTxn<S>,
     pub(crate) context: &'a RequestContext,
     pub(crate) prepared_inputs: Option<&'a PreparedInputMemo>,
@@ -246,7 +246,7 @@ where
                 crate::chunk::source::set_source(&mut doc, &named)
                     .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
                 if let Some(miss) = self
-                    .embed(&target, &mut doc)
+                    .embed(&target.collection, &mut doc)
                     .map_err(|error| owner.name_in(error))?
                 {
                     first_miss.get_or_insert(miss);

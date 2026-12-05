@@ -214,6 +214,9 @@ where
             .map(schema::ChunkedField::from)
             .collect();
         schema.chunk_of = payload.chunk_of.as_deref().map(schema::ChunkSource::from);
+        if schema.is_generated() {
+            schema.embedding_generation = payload.embedding_generation.as_deref().cloned();
+        }
         // The version ID binds the policy by a CID over its reference. The
         // record keeps the binding, and the policy itself only when a version
         // this node holds of the same collection supplies the reference the
