@@ -309,10 +309,10 @@ opt-level = "z"
 opt-level = "z"
 
 [patch.crates-io]
-# Temporary: the unreleased Vera 0.2.0 crates, from vera.rs main.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+# Vera native SDK revision for hybrid worker requests.
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "1c169565e32e630c45eb9d9abfe6b5aff213b53a" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "1c169565e32e630c45eb9d9abfe6b5aff213b53a" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "1c169565e32e630c45eb9d9abfe6b5aff213b53a" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "1c169565e32e630c45eb9d9abfe6b5aff213b53a" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "1c169565e32e630c45eb9d9abfe6b5aff213b53a" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "1c169565e32e630c45eb9d9abfe6b5aff213b53a" }

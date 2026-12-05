@@ -3,6 +3,7 @@ use alloy_primitives::Address;
 use nuclei::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use nuclei::net::TcpListener;
 use serde_json::{json, Value};
+use vera_domain::NativeTx;
 
 async fn server(response: String) -> (VeraRsClient, nuclei::Task<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -217,28 +218,44 @@ async fn injected_transport_keeps_the_submission_and_receipt_checks() {
         .sign_native_tx_with_sequence(Address::ZERO, Bytes::new(), 0)
         .unwrap();
     let hash = NativeTx::decode_wire(&wire).unwrap().tx_id().0;
-    for returned in [B256::ZERO, hash] {
-        let transport = Recorded::answering(Ok(json!(returned)));
-        let client = VeraRsClient::with_transport(transport.clone());
-        let result = client.send(&wire).await;
-        if returned == hash {
-            assert_eq!(result.unwrap(), hash);
-        } else {
-            assert!(matches!(
-                result,
-                Err(crate::ProviderError::Client(ClientError::InvalidResponse(
-                    "submission ID mismatch"
-                )))
-            ));
+    let key = vera_crypto::mldsa65::SigningKey::from_seed(&[7; 32]);
+    let hybrid = signer
+        .sign_hybrid_native_tx_with_sequence(
+            Address::ZERO,
+            Bytes::new(),
+            0,
+            &vera_domain::HybridSigningContext {
+                genesis_id: [8; 32],
+                generation: 1,
+            },
+            &key,
+            &mut rand::rngs::SysRng,
+        )
+        .unwrap();
+    for wire in [&wire, &hybrid] {
+        for returned in [B256::ZERO, hash] {
+            let transport = Recorded::answering(Ok(json!(returned)));
+            let client = VeraRsClient::with_transport(transport.clone());
+            let result = client.send(&wire).await;
+            if returned == hash {
+                assert_eq!(result.unwrap(), hash);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(crate::ProviderError::Client(ClientError::InvalidResponse(
+                        "submission ID mismatch"
+                    )))
+                ));
+            }
+            assert_eq!(
+                transport.only_call(),
+                (
+                    "vera_sendNativeTx".to_owned(),
+                    json!([Bytes::copy_from_slice(&wire)]),
+                    4096
+                )
+            );
         }
-        assert_eq!(
-            transport.only_call(),
-            (
-                "vera_sendNativeTx".to_owned(),
-                json!([Bytes::copy_from_slice(&wire)]),
-                4096
-            )
-        );
     }
 
     let trusted = {

@@ -5,7 +5,7 @@ use std::time::Duration;
 use alloy_primitives::{Bytes, B256};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use serde::de::DeserializeOwned;
-use vera_domain::{ConsensusPublicKey, NativeTx, ReceiptResponse, RECEIPT_RESPONSE_BYTES};
+use vera_domain::{ConsensusPublicKey, NativeRequest, ReceiptResponse, RECEIPT_RESPONSE_BYTES};
 
 use super::transport::RpcTransport;
 
@@ -134,7 +134,8 @@ impl VeraRsClient {
     }
 
     pub async fn send(&self, wire: &[u8]) -> crate::Result<B256> {
-        let expected = NativeTx::decode_wire(wire)
+        let expected = NativeRequest::decode_wire(wire)
+            .map(NativeRequest::into_native)
             .map_err(|_| ClientError::InvalidResponse("invalid signed request"))?
             .tx_id()
             .0;

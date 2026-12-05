@@ -1,7 +1,7 @@
 use crate::vera_rs::client::ClientError;
 use alloy_primitives::Bytes;
 use regolith::sync::OwnedMutexGuard;
-use vera_domain::{ExecutionReceipt, NativeTx};
+use vera_domain::{ExecutionReceipt, NativeRequest};
 use vera_modules::acp::types::PolicyCmd;
 
 use super::{policy_cmd, NativeWorker, ProviderError, VeraRsProvider, ACP_ADDRESS};
@@ -112,7 +112,9 @@ impl VeraRsProvider {
         // changes still to owe again.
         self.follower.admit()?;
         if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
-            let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
+            let tx = NativeRequest::decode_wire(&wire)
+                .map(NativeRequest::into_native)
+                .map_err(unavailable)?;
             let retry = tx.target == ACP_ADDRESS && tx.calldata == data;
             // Noted even when its bytes are ours: the drainer may have
             // journaled them and know the request by its digest alone.
@@ -153,7 +155,21 @@ impl VeraRsProvider {
         note: Note,
         start: Start,
     ) -> crate::Result<(OwnedMutexGuard<NativeWorker>, ConfirmedSubmission)> {
-        let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
+        let (worker, wire) = if start == Start::Ask && worker.needs_hybrid_recovery() {
+            self.edge
+                .spawn_blocking(move || {
+                    let mut worker = worker;
+                    let wire = worker.recover_wire(&wire)?;
+                    Ok::<_, ProviderError>((worker, wire))
+                })
+                .await
+                .map_err(unavailable)??
+        } else {
+            (worker, wire)
+        };
+        let tx = NativeRequest::decode_wire(&wire)
+            .map(NativeRequest::into_native)
+            .map_err(unavailable)?;
         let hash = tx.tx_id().0;
         let (client, trusted, wire) = (&self.client, &self.trusted, &wire);
         let response = nuclei::time::timeout(

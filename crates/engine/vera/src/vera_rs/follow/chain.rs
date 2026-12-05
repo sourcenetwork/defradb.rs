@@ -7,7 +7,9 @@ use std::time::Duration;
 use acp_light_client::AcpLightClient;
 use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
-use vera_domain::{ConsensusPublicKey, NativeTx, ReceiptResponse, RefusalKind, RefusingModule};
+use vera_domain::{
+    ConsensusPublicKey, NativeRequest, ReceiptResponse, RefusalKind, RefusingModule,
+};
 
 use super::{Chain, Replayed};
 use crate::provider::ProviderError;
@@ -53,7 +55,11 @@ impl ProviderChain {
     /// term admits, asking at each newly verified height
     /// (`receipt_wait.rs`).
     async fn send_and_confirm(&self, wire: &[u8]) -> crate::Result<Replayed> {
-        let submission = NativeTx::decode_wire(wire).map_err(unavailable)?.tx_id().0;
+        let submission = NativeRequest::decode_wire(wire)
+            .map(NativeRequest::into_native)
+            .map_err(unavailable)?
+            .tx_id()
+            .0;
         let response = until_receipt(
             self.light_client.as_ref(),
             &self.fallback,
