@@ -89,6 +89,36 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // A collection is its own NAC object, keyed by its stable collection
+        // ID, whose parent is implicitly the node: one decision is the node
+        // arm first and then the collection's own relations, and the
+        // relations nest (`manager ⊇ writer ⊇ reader`). The creator's
+        // owner tuple is written in the collection's transaction and the
+        // collection's relations are removed in the delete's; the node's
+        // identity and an anonymous caller get none. A committed yes obeyed
+        // the tiers that allow it, a caller the tiers allow is never
+        // refused, a manager neither deletes the collection nor grants
+        // `manager` (the owner and the node owner do), and a committed
+        // decision read the tuples in its own transaction, so a revoke that
+        // lands first aborts it.
+        family: "Node access control operations",
+        name: "INV_OwnerMatchesCreator / INV_NoStaleYes / INV_CommittedIsBounded / INV_NoWrongRefusal / INV_DeleteIsOwnersOnly / INV_GrantsStayInTier",
+        axis: Tla,
+        anchor: "crates/engine/acp/src/nac/policy.rs create_node_policy; crates/engine/acp/src/nac/permission.rs NodePermission; crates/database/db/src/collection/ops/add/mod.rs add_collection; crates/database/db/src/collection/ops/create.rs create_collections_atomic; crates/database/db/src/collection/ops/delete.rs delete_collection_as, delete_collections_as; crates/surfaces/http/src/handlers/collections.rs delete_collections_by_names; crates/entry-points/cli/src/commands/client/collection/document.rs CollectionDeleteArgs::execute; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/definition/patch/mod.rs patch_collection_with_txn; crates/database/db/src/nac/write.rs NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs add_nac_actor_relationship_as, delete_nac_actor_relationship_as; crates/engine/query/src/runner/turn.rs lent; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner",
+        model_ref: "MC_CollectionOwnership_{Green,Red_OwnerOutsideTxn,Red_SkipNodeArm,Red_SkipOwnerArm,Red_NoRevalidate,Red_KeepOwnerOnDelete,Red_OverGrant,Red_ManagerDeletes,Red_ManagerGrantsManager}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Node access control operations",
+        name: "node_grant_works / nothing_without_grant_or_relation / owner_holds_every / stronger_holds_every_weaker / reader_cannot_update_a_document / reader_cannot_delete_an_encrypted_index / writer_cannot_patch_the_collection / writer_cannot_add_an_encrypted_index / writer_cannot_delete_an_encrypted_index / manager_cannot_delete_the_collection / manager_cannot_grant_a_manager / nobody_grants_the_owner / manager_grants_readers_and_writers / the_call_never_lets_a_manager_grant_a_manager / readers_and_writers_change_no_relation / owner_changes_only_grantable_relations / node_owner_grants_every_relation / order_only_affects_cost / one_parent_tuple_arrow / no_parent_tuple_grants_only_relations",
+        axis: Lean,
+        anchor: "crates/engine/acp/src/nac/policy.rs create_node_policy; crates/engine/acp/src/nac/permission.rs NodePermission; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/nac/write.rs NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs add_nac_actor_relationship_as, delete_nac_actor_relationship_as; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner",
+        model_ref: "NacCollectionScope (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
         // A read whose bypass the engine resolves bypasses document access
         // control exactly when node access control is on and grants the
         // caller `bypass-dac`, decided at the read's own snapshot, and its
