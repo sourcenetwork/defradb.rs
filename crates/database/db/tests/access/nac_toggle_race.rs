@@ -237,15 +237,9 @@ type Shared = Arc<PersistentZanzibarStore<RegolithStore>>;
 /// The first handle, whose write scopes run `race` once, and the store it
 /// shares with the second handle, which `prepare` sets up first and `race`
 /// acts through.
-async fn racing_nodes<F>(
-    prepare: impl AsyncFnOnce(&DB<RegolithStore>, &NacManager<PersistentZanzibarStore<RegolithStore>>),
-    race: F,
-) -> (Arc<DB<RegolithStore>>, Shared)
+async fn racing_nodes<F>(prepare: impl PrepareNacRace, race: F) -> (Arc<DB<RegolithStore>>, Shared)
 where
-    F: Fn(Arc<DB<RegolithStore>>) -> Pin<Box<dyn Future<Output = ()> + Send>>
-        + Send
-        + Sync
-        + 'static,
+    F: NacRace + Send + Sync + 'static,
 {
     racing_nodes_with(NacConfig::new().with_enabled(), prepare, race).await
 }
@@ -253,14 +247,11 @@ where
 /// [`racing_nodes`] whose first handle runs on `config`.
 async fn racing_nodes_with<F>(
     config: NacConfig,
-    prepare: impl AsyncFnOnce(&DB<RegolithStore>, &NacManager<PersistentZanzibarStore<RegolithStore>>),
+    prepare: impl PrepareNacRace,
     race: F,
 ) -> (Arc<DB<RegolithStore>>, Shared)
 where
-    F: Fn(Arc<DB<RegolithStore>>) -> Pin<Box<dyn Future<Output = ()> + Send>>
-        + Send
-        + Sync
-        + 'static,
+    F: NacRace + Send + Sync + 'static,
 {
     let shared = Arc::new(PersistentZanzibarStore::from_store(Arc::new(
         RegolithStore::in_memory().unwrap(),
@@ -307,7 +298,7 @@ fn a_revocation_that_commits_first_denies_the_disable() {
 
         let error = db.disable_nac_as(&acting(WRITER)).await.unwrap_err();
         assert!(
-            matches!(error, NodeAcpError::Db(Error::NotAuthorized { .. })),
+            matches!(error, Error::NotAuthorized { .. }),
             "a revoked caller must be denied, got: {error:?}"
         );
         assert_eq!(stored_status(shared.clone()).await, NacStatus::Enabled);
@@ -330,7 +321,8 @@ fn of_two_disables_one_wins_and_the_other_is_already_disabled() {
 
         let error = db.disable_nac_as(&acting(OWNER)).await.unwrap_err();
         assert!(
-            matches!(error, NodeAcpError::AlreadyDisabled),
+            matches!(&error, Error::NodeAcp(source)
+                if matches!(source.as_ref(), NodeAcpError::AlreadyDisabled)),
             "the losing disable must hear Go's error, got: {error:?}"
         );
         assert_eq!(error.to_string(), "node acp is already disabled");
@@ -363,7 +355,8 @@ fn of_two_re_enables_one_wins_and_the_other_is_already_enabled() {
 
         let error = db.re_enable_nac_as(&acting(OWNER)).await.unwrap_err();
         assert!(
-            matches!(error, NodeAcpError::AlreadyEnabled),
+            matches!(&error, Error::NodeAcp(source)
+                if matches!(source.as_ref(), NodeAcpError::AlreadyEnabled)),
             "the losing re-enable must hear Go's error, got: {error:?}"
         );
         assert_eq!(error.to_string(), "node acp is already enabled");
@@ -390,7 +383,8 @@ fn a_disable_that_commits_first_refuses_the_relationship_with_gos_error() {
             .await
             .unwrap_err();
         assert!(
-            matches!(error, NodeAcpError::AcpNotAvailable),
+            matches!(&error, Error::NodeAcp(source)
+                if matches!(source.as_ref(), NodeAcpError::AcpNotAvailable)),
             "a relationship change after a disable must hear Go's error, got: {error:?}"
         );
         assert_eq!(
@@ -417,7 +411,7 @@ fn a_write_that_loses_every_try_is_a_conflict() {
 
         let error = db.disable_nac_as(&acting(OWNER)).await.unwrap_err();
         assert!(
-            error.is_conflict(),
+            matches!(error, Error::Nac(db::nac::Error::Conflict(_))),
             "a write with no retries left must report the conflict, got: {error:?}"
         );
         assert_eq!(
@@ -447,4 +441,23 @@ fn a_relationship_change_decides_on_the_stored_status_not_a_stale_copy() {
         assert_eq!(stored_status(shared.clone()).await, NacStatus::Enabled);
     })
     .unwrap()
+}
+
+trait NacRace: Fn(Arc<DB<RegolithStore>>) -> Pin<Box<dyn Future<Output = ()> + Send>> {}
+
+impl<CallbackImplementation> NacRace for CallbackImplementation where
+    CallbackImplementation:
+        Fn(Arc<DB<RegolithStore>>) -> Pin<Box<dyn Future<Output = ()> + Send>> + ?Sized
+{
+}
+
+trait PrepareNacRace:
+    AsyncFnOnce(&DB<RegolithStore>, &NacManager<PersistentZanzibarStore<RegolithStore>>)
+{
+}
+
+impl<CallbackImplementation> PrepareNacRace for CallbackImplementation where
+    CallbackImplementation: AsyncFnOnce(&DB<RegolithStore>, &NacManager<PersistentZanzibarStore<RegolithStore>>)
+        + ?Sized
+{
 }

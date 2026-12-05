@@ -34,7 +34,7 @@ use std::fmt::Display;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use acp_light_client::{AcpLightClient, HeaderChain, TransportError};
+use acp_light_client::{AcpLightClient, AssignmentReadError, HeaderChain, TransportError};
 use alloy_primitives::B256;
 use inputs::Jitter;
 use regolith::sync::Lazy;
@@ -128,7 +128,7 @@ impl Pace for WallPace<'_> {
 pub(super) async fn verified<T, E, F, Fut>(heads: &HeaderChain, read: F) -> Result<T, E>
 where
     E: AsRef<dyn Error + Send + Sync + 'static> + Display,
-    F: FnMut() -> Fut,
+    F: VerifiedCallback<T, E, Fut>,
     Fut: Future<Output = Result<T, E>>,
 {
     edge::compat(async {
@@ -148,7 +148,7 @@ where
 async fn verified_within<T, E, F, Fut, P>(patience: Duration, pace: &P, mut read: F) -> Result<T, E>
 where
     E: AsRef<dyn Error + Send + Sync + 'static> + Display,
-    F: FnMut() -> Fut,
+    F: VerifiedCallback<T, E, Fut>,
     Fut: Future<Output = Result<T, E>>,
     P: Pace,
 {
@@ -174,26 +174,77 @@ where
     }
 }
 
-/// Wraps an error implementing `AsRef<dyn Error + Send + Sync + 'static>`
-/// (such as `eyre::Report` from `acp-light-client`) as a `std::error::Error`
-/// whose `source()` exposes the inner concrete error (e.g., `TransportError`
-/// or `std::io::Error`), so `verified::busy` and `reach::read_error` see the
-/// full cause chain.
-#[derive(Debug)]
-pub(super) struct BoxedCause<E>(pub E);
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ProofReadError {
+    #[error("{0}")]
+    Provider(#[from] crate::ProviderError),
+    #[error("{0}")]
+    Assignment(#[from] AssignmentReadError),
+    #[error("{0}")]
+    Permission(#[from] vera_permission::PermissionError),
+    #[error("{0}")]
+    Report(
+        #[source]
+        #[cfg_attr(
+            dylint_lib = "defra_code_shape",
+            expect(
+                erased_error_signature,
+                reason = "the light client returns a report with no concrete error type"
+            )
+        )]
+        Box<dyn Error + Send + Sync>,
+    ),
+}
 
-impl<E> Display for BoxedCause<E>
+impl ProofReadError {
+    pub(super) fn report<Report>(error: Report) -> Self
+    where
+        Report: AsRef<dyn Error + Send + Sync + 'static>
+            + Display
+            + std::fmt::Debug
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self::Report(Box::new(ReportCause(error)))
+    }
+}
+
+impl AsRef<dyn Error + Send + Sync> for ProofReadError {
+    fn as_ref(&self) -> &(dyn Error + Send + Sync + 'static) {
+        match self {
+            Self::Provider(error) => error,
+            Self::Assignment(error) => error,
+            Self::Permission(error) => error,
+            Self::Report(error) => error.as_ref(),
+        }
+    }
+}
+
+/// The report's owned error conversion hides the concrete root type.
+/// Retain the report and expose that root for transport classification.
+#[derive(Debug)]
+struct ReportCause<Report>(Report);
+
+impl<Report> Display for ReportCause<Report>
 where
-    E: Display,
+    Report: Display,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         Display::fmt(&self.0, f)
     }
 }
 
-impl<E> Error for BoxedCause<E>
+#[cfg_attr(
+    dylint_lib = "defra_code_shape",
+    expect(
+        manual_error_impl,
+        reason = "the external report is not Error and exposes the concrete root only by borrowing"
+    )
+)]
+impl<Report> Error for ReportCause<Report>
 where
-    E: AsRef<dyn Error + Send + Sync + 'static> + Display + std::fmt::Debug,
+    Report: AsRef<dyn Error + Send + Sync + 'static> + Display + std::fmt::Debug,
 {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(self.0.as_ref())
@@ -222,6 +273,19 @@ where
     E: AsRef<dyn Error + Send + Sync + 'static> + Display,
 {
     !has_rpc_transport_error(error.as_ref()) && error.to_string().starts_with(OVERTAKEN)
+}
+
+pub(super) trait VerifiedCallback<T, E, Fut>: FnMut() -> Fut
+where
+    Fut: Future<Output = Result<T, E>>,
+{
+}
+
+impl<Callback, T, E, Fut> VerifiedCallback<T, E, Fut> for Callback
+where
+    Callback: FnMut() -> Fut + ?Sized,
+    Fut: Future<Output = Result<T, E>>,
+{
 }
 
 fn overtaken<E>(error: &E) -> bool

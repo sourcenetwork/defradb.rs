@@ -14,7 +14,11 @@ use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// The live documents of `collection` an index names for `filter`, in
     /// collection order, or `None` when no index answers it in that order.
     ///

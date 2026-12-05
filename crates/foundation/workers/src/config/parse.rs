@@ -26,7 +26,7 @@ fn invalid(setting: &str, value: &str, accepted: &str) -> Error {
 impl FromStr for Workers {
     type Err = Error;
 
-    fn from_str(value: &str) -> Result<Self, Error> {
+    fn from_str(value: &str) -> crate::Result<Self> {
         match value.trim() {
             "auto" => Ok(Workers::Auto),
             count => match count.parse::<usize>() {
@@ -40,7 +40,7 @@ impl FromStr for Workers {
 impl FromStr for Placement {
     type Err = Error;
 
-    fn from_str(value: &str) -> Result<Self, Error> {
+    fn from_str(value: &str) -> crate::Result<Self> {
         match value.trim() {
             "unpinned" => Ok(Placement::Unpinned),
             "spread" => Ok(Placement::Spread),
@@ -64,7 +64,7 @@ impl FromStr for Placement {
 impl FromStr for Smt {
     type Err = Error;
 
-    fn from_str(value: &str) -> Result<Self, Error> {
+    fn from_str(value: &str) -> crate::Result<Self> {
         match value.trim() {
             "physical" => Ok(Smt::PhysicalOnly),
             "all" => Ok(Smt::All),
@@ -76,7 +76,7 @@ impl FromStr for Smt {
 impl FromStr for MemoryPolicy {
     type Err = Error;
 
-    fn from_str(value: &str) -> Result<Self, Error> {
+    fn from_str(value: &str) -> crate::Result<Self> {
         let trimmed = value.trim();
         match trimmed {
             "off" => return Ok(MemoryPolicy::Off),
@@ -100,7 +100,7 @@ impl FromStr for MemoryPolicy {
 impl FromStr for MemoryLock {
     type Err = Error;
 
-    fn from_str(value: &str) -> Result<Self, Error> {
+    fn from_str(value: &str) -> crate::Result<Self> {
         let (base, on_fault) = match value.trim().strip_suffix("+on-fault") {
             Some(base) => (base, true),
             None => (value.trim(), false),
@@ -128,7 +128,7 @@ impl FromStr for MemoryLock {
 impl FromStr for Priority {
     type Err = Error;
 
-    fn from_str(value: &str) -> Result<Self, Error> {
+    fn from_str(value: &str) -> crate::Result<Self> {
         let accepted = "inherit, rr:<1-99>, fifo:<1-99>, nice:<-20..19>, user-interactive, \
                         user-initiated, default, utility, background";
         let trimmed = value.trim();

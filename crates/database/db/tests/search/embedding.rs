@@ -89,10 +89,10 @@ fn resolve_embedding_config_requires_model() {
     let embedding = embedding_with("https://schema.example/v1", "");
     let config = EmbeddingClientConfig::new();
 
-    assert_eq!(
+    assert!(matches!(
         resolve_embedding_config(&embedding, &config),
-        Err(MissingEmbeddingConfig::Model)
-    );
+        Err(db::Error::EmbeddingConfig(MissingEmbeddingConfig::Model))
+    ));
 }
 
 #[test]

@@ -12,7 +12,11 @@ use crate::signing::sign_with_transport;
 use crate::sync::manager::links::find_all_missing_links;
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     async fn send_branchable_sync_reply(
         &self,
         peer_id: &PeerId,

@@ -28,7 +28,11 @@ use crate::sync::peer_state::PeerStateTracker;
 use crate::sync::rate_limiter::PeerRateLimiter;
 use crate::transport::P2PTransport;
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Create a new sync coordinator with default Open access mode.
     ///
     /// Returns the coordinator and a receiver for sync events.

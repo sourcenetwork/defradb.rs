@@ -46,7 +46,10 @@ fn signer() -> Signer {
     Signer { key, did }
 }
 
-fn push<T: Clone + Send + Sync + 'static>(log: &Atom<Vec<T>>, item: T) {
+fn push<T>(log: &Atom<Vec<T>>, item: T)
+where
+    T: Clone + Send + Sync + 'static,
+{
     log.rcu(|entries| {
         let mut next = entries.clone();
         next.push(item.clone());
@@ -78,7 +81,7 @@ impl MergeValidator for GrantValidator {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         push(&self.seen, (*candidate.cid, candidate.signature.clone()));
         let signer = match &candidate.signature {
             SignatureStatus::Verified(did) => did.clone(),
@@ -673,7 +676,7 @@ impl MergeValidator for GenesisFirst {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         push(&self.seen, (*candidate.cid, candidate.signature.clone()));
         match &candidate.signature {
             SignatureStatus::Verified(_) => {}
@@ -899,7 +902,7 @@ impl MergeValidator for LookupValidator {
         &self,
         _candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let matches = view
             .find_documents(
                 self.collection,
@@ -1000,7 +1003,7 @@ impl MergeValidator for AwaitMutableField {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         Ok(MergeVerdict::defer(
             "grant not merged",
             [Awaited::immutable_field(
@@ -1062,7 +1065,7 @@ impl MergeValidator for ReadComposite {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         if candidate.collection.name == "Notes" {
             let cid = *self.cid.load();
             self.full.store(Some(view.composite_fields(&cid).await?));
@@ -1123,7 +1126,7 @@ impl MergeValidator for ReadImmutable {
         &self,
         _candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let doc_id = self.doc_id.load_clone();
         let fields = view.immutable_fields(self.collection, &doc_id).await?;
         self.read.store(Some(fields));
@@ -1213,7 +1216,7 @@ impl MergeValidator for AwaitComposite {
         &self,
         _candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         Ok(if view.composite_fields(&self.0).await?.is_some() {
             MergeVerdict::Accept
         } else {
@@ -1261,7 +1264,7 @@ impl MergeValidator for AwaitAbsentCollection {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         Ok(MergeVerdict::defer(
             "grant not replicated",
             [Awaited::immutable_field(

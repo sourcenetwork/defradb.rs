@@ -138,7 +138,7 @@ impl Config {
                 .map(u64::from)
                 .collect(),
         )
-        .map_err(Error::InvalidConfig)
+        .map_err(Error::InvalidRetrySchedule)
     }
 
     /// Resolve the rootdir path

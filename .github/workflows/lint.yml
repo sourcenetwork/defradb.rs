@@ -1,0 +1,38 @@
+name: Code shape
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  DEFRA_NODE_BUILD_TIME_OVERRIDE: ci
+
+jobs:
+  code-shape:
+    name: Code shape (${{ matrix.mode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native, wasm, tools]
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}/spot=${{ github.event_name == 'merge_group' && 'false' || 'pco' }}/cpu=16+32/family=c6*+c7*/volume=80gb/env=v3/extras=s3-cache+git-cache
+    steps:
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v7
+      - run: .github/scripts/install-linux-ci-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: code-shape-${{ matrix.mode }}
+          key: ${{ hashFiles('tools/code-shape/Cargo.lock', 'tools/code-shape/rust-toolchain.toml') }}
+          workspaces: '. -> target/code-shape'
+          cache-directories: .tooling
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install pinned lint tools
+        run: .github/scripts/code-shape.sh setup
+      - name: Check all code-shape violations
+        run: .github/scripts/code-shape.sh ${{ matrix.mode }}

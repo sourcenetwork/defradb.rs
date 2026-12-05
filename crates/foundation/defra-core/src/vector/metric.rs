@@ -48,7 +48,10 @@ pub const NORM_THRESHOLD: f64 = 1e-30;
 
 impl Metric {
     /// Distance between two vectors, over their shared prefix.
-    pub fn distance<T: Element>(self, a: &[T], b: &[T]) -> f64 {
+    pub fn distance<T>(self, a: &[T], b: &[T]) -> f64
+    where
+        T: Element,
+    {
         // Sliced here, once, rather than left to the kernels. They already stop
         // at the shorter slice, but a norm does not: cosine over the full `a`
         // against a shared-prefix dot product would divide by a magnitude the
@@ -74,7 +77,10 @@ impl Metric {
     /// millions of times.
     ///
     /// The other metrics are unaffected by normalization.
-    pub fn distance_normalized<T: Element>(self, a: &[T], b: &[T]) -> f64 {
+    pub fn distance_normalized<T>(self, a: &[T], b: &[T]) -> f64
+    where
+        T: Element,
+    {
         match self {
             // The premise is `|a| = |b| = 1`, which is a property of the whole
             // vector. Prefixes of unequal-length vectors are not unit length,
@@ -87,7 +93,10 @@ impl Metric {
     }
 
     /// Distance between two vectors already in the form the index stored them.
-    pub fn distance_stored<T: Element>(self, a: &[T], b: &[T]) -> f64 {
+    pub fn distance_stored<T>(self, a: &[T], b: &[T]) -> f64
+    where
+        T: Element,
+    {
         if self.requires_normalized() {
             self.distance_normalized(a, b)
         } else {
@@ -112,7 +121,10 @@ impl Metric {
     ///
     /// Every engine converts through here, so an engine cannot disagree with
     /// another about whether its metric normalizes.
-    pub fn prepare<T: Element>(self, vector: &[T]) -> Vec<f32> {
+    pub fn prepare<T>(self, vector: &[T]) -> Vec<f32>
+    where
+        T: Element,
+    {
         let mut out: Vec<f32> = vector.iter().map(|x| f32::narrow(x.widen())).collect();
         if self.requires_normalized() {
             normalize(&mut out);
@@ -137,7 +149,10 @@ impl Metric {
     /// Only the shared leading elements are compared. A caller that requires
     /// equal lengths checks first, because for a query that is a mistake worth
     /// reporting rather than absorbing.
-    pub fn similarity<T: Element>(self, a: &[T], b: &[T]) -> f64 {
+    pub fn similarity<T>(self, a: &[T], b: &[T]) -> f64
+    where
+        T: Element,
+    {
         let shared = a.len().min(b.len());
         let (a, b) = (&a[..shared], &b[..shared]);
         match self {
@@ -162,13 +177,19 @@ impl Metric {
 }
 
 /// Euclidean norm of a vector.
-pub fn norm<T: Element>(v: &[T]) -> f64 {
+pub fn norm<T>(v: &[T]) -> f64
+where
+    T: Element,
+{
     squared_norm(v).sqrt()
 }
 
 /// Squared euclidean norm. Cheaper than [`norm`], and what [`NORM_THRESHOLD`]
 /// is compared against.
-pub fn squared_norm<T: Element>(v: &[T]) -> f64 {
+pub fn squared_norm<T>(v: &[T]) -> f64
+where
+    T: Element,
+{
     kernel::dot(v, v)
 }
 
@@ -179,7 +200,10 @@ pub fn squared_norm<T: Element>(v: &[T]) -> f64 {
 /// would truncate `[3, 4]` to `[0, 0]`. The index rejects directionless vectors
 /// at insert rather than storing a point it can never rank, and converts an
 /// integral vector to its stored width before it gets here.
-pub fn normalize<T: Element>(v: &mut [T]) -> bool {
+pub fn normalize<T>(v: &mut [T]) -> bool
+where
+    T: Element,
+{
     if T::IS_INTEGRAL {
         return false;
     }
@@ -198,7 +222,10 @@ fn usable_norm(squared: f64) -> bool {
     squared.is_finite() && squared >= NORM_THRESHOLD
 }
 
-fn cosine_distance<T: Element>(a: &[T], b: &[T]) -> f64 {
+fn cosine_distance<T>(a: &[T], b: &[T]) -> f64
+where
+    T: Element,
+{
     let sq_a = squared_norm(a);
     let sq_b = squared_norm(b);
     if !usable_norm(sq_a) || !usable_norm(sq_b) {

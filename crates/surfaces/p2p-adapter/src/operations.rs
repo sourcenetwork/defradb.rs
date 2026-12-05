@@ -2,8 +2,6 @@
 //! node) calls: `P2POperations`, its inputs and errors, and the management
 //! channel's requester.
 
-use thiserror::Error;
-
 /// The `bind_request` an operations trait provides: the handle that serves
 /// one request (see `crate::request_scope`).
 macro_rules! bind_request {
@@ -82,47 +80,7 @@ pub struct ExplicitReplayCapabilityInput {
     pub capability: String,
 }
 
-/// P2P error categories every edge maps to its own status or code.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum P2PError {
-    #[error("invalid request: {0}")]
-    InvalidInput(String),
-
-    #[error("not found: {0}")]
-    NotFound(String),
-
-    #[error("unauthorized: {0}")]
-    Unauthorized(String),
-
-    #[error("unsupported operation: {0}")]
-    Unsupported(String),
-
-    #[error("transport error: {0}")]
-    Transport(String),
-
-    #[error("internal error: {0}")]
-    Internal(String),
-}
-
-pub type P2PResult<T> = Result<T, P2PError>;
-
-impl From<String> for P2PError {
-    fn from(message: String) -> Self {
-        Self::Internal(message)
-    }
-}
-
-impl From<&str> for P2PError {
-    fn from(message: &str) -> Self {
-        Self::Internal(message.to_string())
-    }
-}
-
-impl P2PError {
-    pub fn unsupported(message: impl Into<String>) -> Self {
-        Self::Unsupported(message.into())
-    }
-}
+pub use crate::error::{P2PError, P2PResult};
 
 /// Raw transport-specific peer identifier.
 ///
@@ -566,14 +524,14 @@ pub trait ManageRequester: defra_core::thread_bounds::MaybeSendSync {
     ///
     /// `target_addr` is the peer's shareable address (this node dials it).
     /// `auth_token` is the caller-minted JWT (`aud` = the target peer-id).
-    /// Returns `Ok(())` on success, or an error string (`"unauthorized"` when
-    /// the remote NAC denies the operation).
+    /// Returns `Ok(())` on success, or an error whose message is `"unauthorized"` when
+    /// the remote NAC denies the operation.
     async fn manage(
         &self,
         target_addr: &str,
         auth_token: Vec<u8>,
         op: RemoteManageOp,
-    ) -> Result<(), String>;
+    ) -> crate::Result<()>;
 
     /// Relay a read-only management query to the peer at `target_addr`.
     async fn manage_query(
@@ -581,7 +539,7 @@ pub trait ManageRequester: defra_core::thread_bounds::MaybeSendSync {
         target_addr: &str,
         auth_token: Vec<u8>,
         op: RemoteManageQueryOp,
-    ) -> Result<RemoteManageQueryResult, String>;
+    ) -> crate::Result<RemoteManageQueryResult>;
 }
 
 #[cfg(test)]

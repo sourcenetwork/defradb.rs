@@ -9,10 +9,7 @@ use vera_domain::{ConsensusPublicKey, NativeTx, ReceiptResponse, RECEIPT_RESPONS
 
 use super::transport::RpcTransport;
 
-#[cfg(not(target_arch = "wasm32"))]
 use net::http as http_client;
-#[cfg(target_arch = "wasm32")]
-use reqwest as http_client;
 
 pub struct VeraRsClient {
     transport: Arc<dyn RpcTransport>,
@@ -30,17 +27,14 @@ impl HttpTransport {
         url: String,
         request_timeout: Duration,
         edge: &edge::Edge,
-    ) -> Result<Self, ClientError> {
-        #[cfg(not(target_arch = "wasm32"))]
+    ) -> crate::Result<Self> {
         let http = http_client::Client::builder(edge.clone());
-        #[cfg(target_arch = "wasm32")]
-        let http = {
-            let _ = edge;
-            http_client::Client::builder()
-        };
         Ok(Self {
             url,
-            http: http.timeout(request_timeout).build()?,
+            http: http
+                .timeout(request_timeout)
+                .build()
+                .map_err(ClientError::from)?,
             next_id: AtomicU64::new(1),
         })
     }
@@ -50,7 +44,7 @@ impl HttpTransport {
         method: &str,
         params: serde_json::Value,
         maximum: usize,
-    ) -> Result<serde_json::Value, ClientError> {
+    ) -> crate::Result<serde_json::Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut response = self
             .http
@@ -59,26 +53,29 @@ impl HttpTransport {
                 "jsonrpc": "2.0", "id": id, "method": method, "params": params,
             }))
             .send()
-            .await?
-            .error_for_status()?;
+            .await
+            .map_err(ClientError::from)?
+            .error_for_status()
+            .map_err(ClientError::from)?;
         if response
             .content_length()
             .is_some_and(|size| size > maximum as u64)
         {
-            return Err(ClientError::InvalidResponse("response exceeds byte limit"));
+            return Err(ClientError::InvalidResponse("response exceeds byte limit").into());
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = response.chunk().await.map_err(ClientError::from)? {
             if chunk.len() > maximum - bytes.len() {
-                return Err(ClientError::InvalidResponse("response exceeds byte limit"));
+                return Err(ClientError::InvalidResponse("response exceeds byte limit").into());
             }
             bytes.extend_from_slice(&chunk);
         }
-        let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(ClientError::from)?;
         if value["jsonrpc"] != "2.0" || value["id"].as_u64() != Some(id) {
-            return Err(ClientError::InvalidResponse(
-                "request ID or protocol version mismatch",
-            ));
+            return Err(
+                ClientError::InvalidResponse("request ID or protocol version mismatch").into(),
+            );
         }
         if let Some(error) = value.get("error") {
             return Err(ClientError::Rpc {
@@ -87,7 +84,8 @@ impl HttpTransport {
                     .as_str()
                     .unwrap_or("unspecified error")
                     .into(),
-            });
+            }
+            .into());
         }
         Ok(value
             .get_mut("result")
@@ -97,23 +95,19 @@ impl HttpTransport {
 }
 
 impl RpcTransport for HttpTransport {
-    fn call<'a>(
-        &'a self,
-        method: &'a str,
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
         params: serde_json::Value,
         max_bytes: usize,
-    ) -> MaybeBoxFuture<'a, Result<serde_json::Value, ClientError>> {
+    ) -> MaybeBoxFuture<'request, crate::Result<serde_json::Value>> {
         Box::pin(self.post(method, params, max_bytes))
     }
 }
 
 impl VeraRsClient {
     /// A client of the node at `url` whose connections run on `edge`.
-    pub fn new(
-        url: String,
-        request_timeout: Duration,
-        edge: &edge::Edge,
-    ) -> Result<Self, ClientError> {
+    pub fn new(url: String, request_timeout: Duration, edge: &edge::Edge) -> crate::Result<Self> {
         Ok(Self::with_transport(Arc::new(HttpTransport::new(
             url,
             request_timeout,
@@ -131,15 +125,15 @@ impl VeraRsClient {
         method: &str,
         params: serde_json::Value,
         maximum: usize,
-    ) -> Result<T, ClientError>
+    ) -> crate::Result<T>
     where
         T: DeserializeOwned,
     {
         let result = self.transport.call(method, params, maximum).await?;
-        Ok(serde_json::from_value(result)?)
+        Ok(serde_json::from_value(result).map_err(ClientError::from)?)
     }
 
-    pub async fn send(&self, wire: &[u8]) -> Result<B256, ClientError> {
+    pub async fn send(&self, wire: &[u8]) -> crate::Result<B256> {
         let expected = NativeTx::decode_wire(wire)
             .map_err(|_| ClientError::InvalidResponse("invalid signed request"))?
             .tx_id()
@@ -152,7 +146,7 @@ impl VeraRsClient {
             )
             .await?;
         if returned != expected {
-            return Err(ClientError::InvalidResponse("submission ID mismatch"));
+            return Err(ClientError::InvalidResponse("submission ID mismatch").into());
         }
         Ok(expected)
     }
@@ -161,7 +155,7 @@ impl VeraRsClient {
         &self,
         hash: B256,
         trusted: &ConsensusPublicKey,
-    ) -> Result<Option<ReceiptResponse>, ClientError> {
+    ) -> crate::Result<Option<ReceiptResponse>> {
         let response: Option<ReceiptResponse> = self
             .rpc(
                 "vera_getReceiptProof",
@@ -170,7 +164,7 @@ impl VeraRsClient {
             )
             .await?;
         if let Some(response) = &response {
-            response.verify(hash, trusted)?;
+            response.verify(hash, trusted).map_err(ClientError::from)?;
         }
         Ok(response)
     }
@@ -179,7 +173,7 @@ impl VeraRsClient {
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error(transparent)]
-    Http(#[from] http_client::Error),
+    Http(#[from] net::Error),
     #[error("RPC error ({code}): {message}")]
     Rpc { code: i64, message: String },
     #[error("invalid RPC response: {0}")]

@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 description = "Vera delegations and the policy commands they are bound to, without the provider"
 
+[package.metadata.cargo-machete]
+# Only enables the browser entropy backend for Vera's transitive rand_core.
+ignored = ["getrandom"]
+
 [lib]
 bench = false
 
@@ -52,6 +56,9 @@ regolith = { workspace = true, optional = true }
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 sha2 = { workspace = true, features = ["asm"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
 # Tests run with ordered JSON maps: bytes built from a map in any order but the sorted one then differ from the

@@ -13,7 +13,7 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 fn lists<F>(path: &str, column: &str, mut each: F)
 where
-    F: FnMut(i64, &dyn Array),
+    F: ListsCallback,
 {
     let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path).unwrap())
         .unwrap()
@@ -80,4 +80,11 @@ fn main() {
     );
     w.flush().unwrap();
     eprintln!("gt10.u64: {q} queries");
+}
+
+trait ListsCallback: FnMut(i64, &dyn Array) {}
+
+impl<CallbackImplementation> ListsCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(i64, &dyn Array) + ?Sized
+{
 }

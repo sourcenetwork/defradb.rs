@@ -162,6 +162,14 @@ where
     }
 }
 
+// Preserve the node's established relationship error categories.
+fn relationship_error(error: db::Error) -> Error {
+    match error {
+        db::Error::DocAcp(source) => (*source).into(),
+        other => other.into(),
+    }
+}
+
 #[async_trait::async_trait]
 impl<S> AcpOps for DbAcpOps<S>
 where
@@ -173,10 +181,10 @@ where
         identity: &str,
         relationship: transactional::Relationship<'_>,
     ) -> Result<bool> {
-        Ok(self
-            .relationships
+        self.relationships
             .observe_as(context, identity, relationship)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn list_dac_relationships(
@@ -186,10 +194,10 @@ where
         collection: &str,
         doc_id: &str,
     ) -> Result<Vec<acp::DocumentRelationship>> {
-        Ok(self
-            .relationships
+        self.relationships
             .list_as(context, identity, collection, doc_id)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn change_nac_source_for_in_txn(
@@ -225,11 +233,21 @@ where
                 .run_as(transaction_context, &handle, None, job)
                 .await?
             {
-                Err(query::TransactionError::NeedsInput(request)) => inputs
+                Err(query::QueryError::Transaction(query::TransactionError::NeedsInput(
+                    request,
+                ))) => inputs
                     .answer_wave(&request, |wave| {
-                        self.registry
-                            .db()
-                            .resolve_projection_inputs(actor_context, &inputs, wave)
+                        let inputs = &inputs;
+                        async move {
+                            self.registry
+                                .db()
+                                .resolve_projection_inputs(actor_context, inputs, wave)
+                                .await
+                                .map_err(|error| match error {
+                                    db::Error::QueryBoundary(source) => source,
+                                    error => query::QueryError::execution(error.to_string()),
+                                })
+                        }
                     })
                     .await
                     .map_err(Error::from)?,
@@ -254,10 +272,10 @@ where
         relationship: transactional::Relationship<'_>,
         delete: bool,
     ) -> Result<transactional::RelationshipChange> {
-        Ok(self
-            .relationships
+        self.relationships
             .change_for_in_txn(transaction_context, actor_context, relationship, delete)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn change_dac_actor_relationship(
@@ -267,10 +285,10 @@ where
         relationship: transactional::Relationship<'_>,
         delete: bool,
     ) -> Result<transactional::RelationshipChange> {
-        Ok(self
-            .relationships
+        self.relationships
             .change_as(context, identity, relationship, delete)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn add_dac_actor_relationship(
@@ -288,10 +306,10 @@ where
             relation,
             target,
         };
-        Ok(self
-            .relationships
+        self.relationships
             .add_as(context, identity, relationship)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 
     async fn delete_dac_actor_relationship(
@@ -309,9 +327,9 @@ where
             relation,
             target,
         };
-        Ok(self
-            .relationships
+        self.relationships
             .delete_as(context, identity, relationship)
-            .await?)
+            .await
+            .map_err(relationship_error)
     }
 }

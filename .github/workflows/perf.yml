@@ -204,12 +204,13 @@ jobs:
           DEFRA_BASELINE_PROFILE: bench
         run: |
           set -uo pipefail
+          read -r -a criterion_args <<< "$DEFRA_BENCH_CRITERION_ARGS"
           failed=""
           for family in $FAMILIES; do
             echo "::group::$family"
             raw="$GITHUB_WORKSPACE/criterion-raw/$family"
             CRITERION_HOME="$raw" DEFRA_BENCH_OUT="$GITHUB_WORKSPACE/bench-$family.jsonl" \
-              cargo bench -p benches --bench "$family" -- $DEFRA_BENCH_CRITERION_ARGS \
+              cargo bench -p benches --bench "$family" -- "${criterion_args[@]}" \
               || failed="$failed $family"
             mkdir -p "criterion-out/$family"
             if [ -d "$raw" ]; then
@@ -398,7 +399,7 @@ jobs:
           echo "collect: $(wc -l < "$DEFRA_BENCH_OUT") family record(s) for ${{ matrix.target }}"
           mkdir -p criterion-merged
           for d in artifacts/*/criterion-out; do
-            [ -d "$d" ] && cp -R "$d/." criterion-merged/ || true
+            if [ -d "$d" ]; then cp -R "$d/." criterion-merged/ || true; fi
           done
           # Any runner's guard verdict speaks for the platform: the matrix runs
           # the same image, and a single busy runner is enough to stop the
@@ -564,7 +565,13 @@ jobs:
             cat report.md >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          cur="$(ls branch/runs/*.json | grep -v index.json | head -1)"
+          cur=
+          for file in branch/runs/*.json; do
+            [[ -f "$file" && ${file##*/} != index.json ]] || continue
+            cur="$file"
+            break
+          done
+          test -n "$cur"
           python3 tools/perf-site/compare.py \
             --baseline "${{ steps.baseline.outputs.file }}" \
             --current "$cur" \

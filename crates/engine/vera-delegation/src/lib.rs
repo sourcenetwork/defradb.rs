@@ -9,6 +9,10 @@
 //! the typed policy commands those digests are computed from. It depends on
 //! neither the vera.rs client nor a network runtime; the `vera` crate's
 //! provider builds on it and re-exports these names.
+//!
+//! Fallible APIs return [`Result`]. [`Error`] distinguishes token failures,
+//! policy commands, policy IDs, and signer failures without changing their
+//! diagnostic messages.
 
 pub mod abi;
 pub mod bearer;
@@ -37,3 +41,20 @@ pub use signer::{
 };
 pub use subject_ref::SubjectRef;
 pub use vera_crypto::jwt::DelegationScope;
+
+/// A failure to build a delegation, use its signer, or encode its policy command.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error(transparent)]
+    Bearer(#[from] BearerError),
+    #[error(transparent)]
+    Command(#[from] CommandError),
+    #[error(transparent)]
+    PolicyId(#[from] PolicyIdError),
+    #[error(transparent)]
+    Signer(#[from] SignerError),
+}
+
+/// The result of a fallible delegation operation.
+pub type Result<T, E = Error> = std::result::Result<T, E>;

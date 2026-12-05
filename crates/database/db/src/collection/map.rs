@@ -109,7 +109,7 @@ impl CollectionMap {
     /// it, which must keep its name and version.
     pub(crate) fn update<F>(&mut self, collection_id: &str, update: F)
     where
-        F: FnOnce(&Collection) -> Collection,
+        F: UpdateCallback,
     {
         if let Some(entry) = self.by_id.get(collection_id) {
             let updated = update(entry);
@@ -213,4 +213,11 @@ impl CollectionMap {
         }
         self.chunk_collections -= usize::from(gone.schema().is_generated());
     }
+}
+
+pub(crate) trait UpdateCallback: FnOnce(&Collection) -> Collection {}
+
+impl<CallbackImplementation> UpdateCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&Collection) -> Collection + ?Sized
+{
 }

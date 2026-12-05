@@ -68,7 +68,7 @@ impl Op for AddCollection {
         }
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let (node, scope) = (
             state.node_on(self.common.node())?,
@@ -84,14 +84,14 @@ impl Op for AddCollection {
                 }
             })
             .map(|collections| json!({ "collections": collections }))
-            .map_err(|e| Failure::operation(e.to_string()).with_code(e.code()))
+            .map_err(Failure::into_coded_node_failure)
     }
 }
 
 impl AddCollection {
     /// The collections an HTTP or CLI add printed, as the in-process add
     /// returns them, when the action checks them.
-    fn printed(&self, output: Value) -> Result<Value, Failure> {
+    fn printed(&self, output: Value) -> crate::Result<Value> {
         if self.expected_results.is_null() {
             return Ok(json!({}));
         }
@@ -102,7 +102,7 @@ impl AddCollection {
 
     /// The refusal of an add posted straight to the HTTP API, after its status
     /// is checked: the client reports a refusal without one.
-    fn refused_with(&self, state: &State, expected: u16) -> Result<Value, Failure> {
+    fn refused_with(&self, state: &State, expected: u16) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         let query = if self.if_missing {
             "?if-missing=true"
@@ -124,7 +124,7 @@ impl AddCollection {
                 }
                 let response = request.body(sdl).send().await?;
                 let status = response.status().as_u16();
-                Ok::<_, net::http::Error>((status, response.text().await?))
+                Ok::<_, net::Error>((status, response.text().await?))
             }))
             .map_err(|error| Failure::operation(error.to_string()))?
             .map_err(|error| Failure::operation(error.to_string()))?;
@@ -141,7 +141,7 @@ impl AddCollection {
     }
 
     /// Fails on the Rust-only directives and options a Go node does not know.
-    fn check_go(&self, state: &State) -> Result<(), Failure> {
+    fn check_go(&self, state: &State) -> crate::Result<()> {
         let go = state.node(self.common.node())?.is_go();
         if go && self.if_missing {
             return Err(Failure::unsupported(format!(
@@ -200,7 +200,7 @@ impl CliRun for AddCollection {
                 args.push("--if-missing");
             }
             state
-                .defra_client_as(action.common.node(), action.txn, identity, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, identity, &args)
                 .map_err(Failure::operation)
                 .and_then(|output| action.printed(output))
         });

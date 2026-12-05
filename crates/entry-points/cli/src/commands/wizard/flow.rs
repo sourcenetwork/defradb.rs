@@ -171,6 +171,10 @@ pub(crate) fn answer(
     }
 }
 
+pub(crate) trait TaskObserver: FnMut(Task) {}
+
+impl<Observer> TaskObserver for Observer where Observer: FnMut(Task) {}
+
 /// Runs the tasks and branches from `at` until a screen, a failure or the end.
 /// `on_task` is told before each task starts, so a long one can be shown.
 pub(crate) async fn settle<E, F>(
@@ -182,7 +186,7 @@ pub(crate) async fn settle<E, F>(
 ) -> Stop
 where
     E: Effects,
-    F: FnMut(Task),
+    F: TaskObserver,
 {
     while let Some(id) = at {
         at = match step(id, labels, answers) {

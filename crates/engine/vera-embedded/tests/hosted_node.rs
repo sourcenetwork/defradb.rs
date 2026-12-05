@@ -7,7 +7,8 @@ use std::time::Duration;
 use vera::vera_rs::{NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
 use vera_embedded::{
-    Deployment, DeviceChange, HostConfig, HostError, HostedNode, SignedAdministrativeRequest,
+    Deployment, DeviceChange, DeviceRefusal, Error, HostConfig, HostError, HostedNode,
+    SignedAdministrativeRequest,
 };
 
 const DEPLOYMENT: u64 = 9404;
@@ -117,10 +118,12 @@ async fn a_stopped_nodes_deployment_is_reopened_by_the_next() {
             4096
         )
         .await,
-        Err(vera::vera_rs::ClientError::Transport {
-            retryable: false,
-            ..
-        })
+        Err(vera::ProviderError::Client(
+            vera::vera_rs::ClientError::Transport {
+                retryable: false,
+                ..
+            }
+        ))
     ));
 
     let second = HostedNode::start(config(directory.path()), &edge)
@@ -144,7 +147,7 @@ async fn a_start_over_a_held_directory_fails_at_its_deadline() {
     assert!(
         matches!(
             &refused,
-            Err(vera_embedded::HostError::StartElapsed { directory: named, .. })
+            Err(vera_embedded::Error::Host(vera_embedded::HostError::StartElapsed { directory: named, .. }))
                 if named == directory.path()
         ),
         "a start over a held directory fails at its deadline, got {refused:?}"
@@ -168,7 +171,12 @@ fn an_operator_policy_the_node_would_refuse_fails_the_start() {
     let refused = edge
         .block_on(HostedNode::start(config, &edge))
         .expect("the network runtime runs the start");
-    assert!(matches!(refused, Err(vera_embedded::HostError::Start(_))));
+    assert!(matches!(
+        refused,
+        Err(vera_embedded::Error::Host(vera_embedded::HostError::Start(
+            _
+        )))
+    ));
 }
 
 fn now() -> u64 {
@@ -233,7 +241,10 @@ async fn a_node_on_port_zero_reports_the_port_it_bound() {
     let refused = HostedNode::start(taken, &edge)
         .await
         .expect_err("the address is the first node's");
-    assert!(refused.is_p2p_bind(), "{refused}");
+    assert!(
+        matches!(&refused, Error::Host(error) if error.is_p2p_bind()),
+        "{refused}"
+    );
 
     node.set_devices(Vec::new())
         .await
@@ -250,16 +261,16 @@ async fn a_node_on_port_zero_reports_the_port_it_bound() {
         .expect_err("a lone validator does not switch");
     assert!(
         matches!(
-            refused,
-            vera_embedded::HostError::Devices(vera_embedded::DeviceRefusal::NotSwitching)
+            &refused,
+            Error::Host(HostError::Devices(DeviceRefusal::NotSwitching))
         ),
         "{refused}"
     );
-    assert!(refused.node_runs());
+    assert!(matches!(&refused, Error::Host(error) if error.node_runs()));
     node.stop().await.expect("stop");
     assert!(matches!(
         node.set_devices(Vec::new()).await,
-        Err(vera_embedded::HostError::NotRunning)
+        Err(Error::Host(HostError::NotRunning))
     ));
 }
 
@@ -292,12 +303,12 @@ async fn a_host_held_lone_validator_refuses_devices_and_runs_on() {
         .expect_err("a lone validator does not switch");
     assert!(
         matches!(
-            refused,
-            vera_embedded::HostError::Devices(vera_embedded::DeviceRefusal::NotSwitching)
+            &refused,
+            Error::Host(HostError::Devices(DeviceRefusal::NotSwitching))
         ),
         "{refused}"
     );
-    assert!(refused.node_runs());
+    assert!(matches!(&refused, Error::Host(error) if error.node_runs()));
 
     let transport = node.transport(Duration::from_secs(5));
     vera::vera_rs::RpcTransport::call(&transport, "vera_nodeStatus", serde_json::json!([]), 4096)
@@ -389,7 +400,7 @@ async fn a_device_change_sent_again_after_it_applied_returns_as_applied() {
         .await
         .expect_err("a removal at a taken sequence");
     assert!(
-        matches!(refused, HostError::AdministrationRefused(_)),
+        matches!(refused, Error::Host(HostError::AdministrationRefused(_))),
         "{refused}"
     );
     assert!(lists(&node, &key).await);
@@ -410,7 +421,7 @@ async fn a_device_change_sent_again_after_it_applied_returns_as_applied() {
         .await
         .expect_err("a removal of a device never listed, at a taken sequence");
     assert!(
-        matches!(refused, HostError::AdministrationRefused(_)),
+        matches!(refused, Error::Host(HostError::AdministrationRefused(_))),
         "{refused}"
     );
     node.stop().await.expect("stop");

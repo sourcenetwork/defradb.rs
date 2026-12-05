@@ -112,7 +112,7 @@ impl Request {
 
     /// The node's database.
     pub(crate) fn database(&self) -> Result<Arc<FfiDatabase>, DefraResult> {
-        crate::helpers::get_node_database(self.node())
+        crate::helpers::get_node_database(self.node()).map_err(Into::into)
     }
 
     /// The node, whose operations run in the transaction the call's

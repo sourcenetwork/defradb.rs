@@ -11,7 +11,6 @@ use acp::{DocumentACP, OwedOp, OwedScope, OwedSubject};
 use db::{DocumentMutationContext, DocumentMutationProjector, GenesisReadAccess};
 use identity::Did;
 use query::QueryExecutor;
-use storage::corekv::Result as StoreResult;
 use storage::RegolithStore;
 
 use super::external_registration::{alice, bob, gate, mallory, request, RemoteAcp};
@@ -36,7 +35,7 @@ impl DocumentMutationProjector for Host {
         }
     }
 
-    async fn reconcile(&self, _context: &DocumentMutationContext<'_>) -> StoreResult<()> {
+    async fn reconcile(&self, _context: &DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -45,7 +44,7 @@ impl DocumentMutationProjector for Host {
         _context: &DocumentMutationContext<'_>,
         _collection: &str,
         _doc_id: &str,
-    ) -> StoreResult<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 }

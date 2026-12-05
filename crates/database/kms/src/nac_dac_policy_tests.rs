@@ -132,7 +132,7 @@ struct FakeNac {
 }
 #[async_trait::async_trait]
 impl NodeAcpRead for FakeNac {
-    async fn check_node_permission(&self, _: &identity::Did, _: &str) -> acp::Result<bool> {
+    async fn check_node_permission(&self, _: &identity::Did, _: &str) -> crate::Result<bool> {
         Ok(self.allow)
     }
 }

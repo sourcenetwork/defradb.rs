@@ -1,20 +1,24 @@
 //! Why a service could not answer a key.
 
-use std::fmt;
 use std::time::Duration;
 
 /// Why a key has no answer. `E` is the source's own error.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Error<E> {
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error<E = crate::embeddings::EmbeddingCallError> {
     /// The remote side answered with an error, after the retries it allowed.
+    #[error("{0}")]
     Source(E),
     /// No answer came within the deadline.
+    #[error("no answer within {0:?}")]
     Deadline(Duration),
     /// The runtime stopped the round trip before it ended.
+    #[error("the network runtime stopped before the answer came")]
     Closed,
     /// The round trip panicked; only its own keys failed.
+    #[error("the request panicked")]
     Panicked,
     /// The source answered a different number of keys than it was asked.
+    #[error("asked for {expected} answers, got {got}")]
     Answers {
         /// Keys asked.
         expected: usize,
@@ -33,21 +37,8 @@ impl<E> Error<E> {
     }
 }
 
-impl<E> fmt::Display for Error<E>
-where
-    E: fmt::Display,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Source(error) => error.fmt(f),
-            Self::Deadline(limit) => write!(f, "no answer within {limit:?}"),
-            Self::Closed => f.write_str("the network runtime stopped before the answer came"),
-            Self::Panicked => f.write_str("the request panicked"),
-            Self::Answers { expected, got } => {
-                write!(f, "asked for {expected} answers, got {got}")
-            }
-        }
+impl From<crate::embeddings::EmbeddingCallError> for Error {
+    fn from(error: crate::embeddings::EmbeddingCallError) -> Self {
+        Self::Source(error)
     }
 }
-
-impl<E> std::error::Error for Error<E> where E: fmt::Display + fmt::Debug {}

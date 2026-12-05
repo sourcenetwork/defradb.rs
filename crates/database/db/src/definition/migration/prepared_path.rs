@@ -27,8 +27,7 @@ pub(super) async fn recover_path_modules(
 async fn read_block(blocks: &NamespaceView, cid: &cid::Cid) -> Result<bytes::Bytes> {
     let bytes = blocks
         .get(&cid.to_bytes())
-        .await
-        .map_err(Error::Storage)?
+        .await?
         .ok_or_else(|| Error::Lens(format!("missing block {cid}")))?;
     blockstore::verify_block_cid(cid, &bytes).map_err(|error| Error::Lens(error.to_string()))?;
     Ok(bytes)

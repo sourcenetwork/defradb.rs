@@ -72,7 +72,9 @@ pub unsafe extern "C" fn defra_query_execute_async_sized(
 ) {
     let opts = match crate::options::read(opts, opts_size) {
         Ok(opts) => opts,
-        Err(message) => return Reply::new(callback, context).send(DefraResult::error(message)),
+        Err(error) => {
+            return Reply::new(callback, context).send(DefraResult::error(error.to_string()))
+        }
     };
     query::defra_query_execute_async(
         target,

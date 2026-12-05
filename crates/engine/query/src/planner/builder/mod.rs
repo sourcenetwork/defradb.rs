@@ -426,7 +426,7 @@ impl Planner {
                 }
                 None
             } else {
-                match vector_routing::route(&sim_query, &route_indexes) {
+                match vector_routing::route_raw(&sim_query, &route_indexes) {
                     Ok(route) => Some(route),
                     Err(reason) => {
                         debug!(

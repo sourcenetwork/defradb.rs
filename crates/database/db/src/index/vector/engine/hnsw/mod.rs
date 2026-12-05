@@ -90,7 +90,10 @@ impl<S> Hnsw<S> {
     /// corpus. A vector with no usable direction is stored unchanged, matching
     /// the reference; rejecting it belongs at the index boundary, where there
     /// is a document to name.
-    fn prepared<E: Element>(&self, vector: &[E]) -> Vec<f32> {
+    fn prepared<E>(&self, vector: &[E]) -> Vec<f32>
+    where
+        E: Element,
+    {
         self.metric.prepare(vector)
     }
 
@@ -100,7 +103,10 @@ impl<S> Hnsw<S> {
     }
 }
 
-impl<S: VectorNodeStore> Hnsw<S> {
+impl<S> Hnsw<S>
+where
+    S: VectorNodeStore,
+{
     /// Tombstones `id`, returning whether this call was the one that did it.
     ///
     /// Links are left intact on purpose, even when the tombstoned node is the
@@ -156,12 +162,18 @@ impl<S: VectorNodeStore> Hnsw<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: VectorNodeStore> VectorIndexEngine for Hnsw<S> {
+impl<S> VectorIndexEngine for Hnsw<S>
+where
+    S: VectorNodeStore,
+{
     fn kind(&self) -> EngineKind {
         EngineKind::Hnsw
     }
 
-    async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()> {
+    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element,
+    {
         Hnsw::insert(self, id, vector).await
     }
 
@@ -184,13 +196,17 @@ impl<S: VectorNodeStore> VectorIndexEngine for Hnsw<S> {
     }
 
     /// `effort` is `ef_search`, defaulting to the configured value.
-    async fn search_where<E: Element, A: Admit>(
+    async fn search_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         self.search_with_ef_where(query, k, effort.unwrap_or(self.params.ef_search), admit)
             .await
     }

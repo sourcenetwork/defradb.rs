@@ -347,7 +347,7 @@ fn delta_per_op<F>(
     in_past: F,
 ) -> Frontier
 where
-    F: Fn(&[u8]) -> bool,
+    F: DeltaPerOpCallback,
 {
     let mut removes = Removes::new();
     let mut entries = Vec::new();
@@ -443,7 +443,7 @@ fn an_indexed_merge_matches_one_scan_per_op_and_a_full_rebuild() {
 /// both ways, and so does composing the two operands one after the other.
 fn check_merge<F>(frontier: &Frontier, ops: &[JsonOp], in_past: F)
 where
-    F: Fn(&[u8]) -> bool + Copy,
+    F: DeltaPerOpCallback + Copy,
 {
     for count in 0..=ops.len() {
         let ops = &ops[..count];
@@ -534,4 +534,11 @@ fn an_update_carries_its_nonce_so_equal_edits_take_different_ids() {
         block_id(2, &parents, &second)
     );
     assert_ne!(encode_ops(&ops).unwrap(), first);
+}
+
+trait DeltaPerOpCallback: Fn(&[u8]) -> bool {}
+
+impl<CallbackImplementation> DeltaPerOpCallback for CallbackImplementation where
+    CallbackImplementation: Fn(&[u8]) -> bool + ?Sized
+{
 }
