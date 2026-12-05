@@ -214,6 +214,7 @@ pub fn verified_signature_signer_did(
         defra_core::block::SignatureType::ES256 => crypto::KeyType::Secp256r1,
         defra_core::block::SignatureType::EdDSA => crypto::KeyType::Ed25519,
         defra_core::block::SignatureType::BLSAugV1 => crypto::KeyType::Bls12381,
+        defra_core::block::SignatureType::MlDsa65 => crypto::KeyType::MlDsa65,
     };
     let public_key = crypto::public_key_from_string(key_type, signature_identity)
         .map_err(|e| format!("invalid signature identity: {}", e))?;

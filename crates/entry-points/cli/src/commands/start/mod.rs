@@ -122,7 +122,7 @@ pub struct StartArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub at_rest_encryption: Option<bool>,
 
-    /// Hex formatted private key used to authenticate with ACP.
+    /// Hex private key for ACP authentication. Use mldsa65:<hex> for an ML-DSA-65 seed.
     ///
     /// The key type is auto-detected from the key length:
     /// - 64 bytes (128 hex chars) -> Ed25519
@@ -500,6 +500,15 @@ impl StartArgs {
     /// Build an identity from a hex private key, choosing the key type by
     /// length: 64 bytes is ed25519 (seed + public key), 32 is secp256k1.
     fn identity_from_hex(hex_key: &str) -> Result<identity::RawIdentity> {
+        if let Some(seed) = hex_key.strip_prefix("mldsa65:") {
+            let bytes = zeroize::Zeroizing::new(hex::decode(seed).map_err(|e| {
+                Error::InvalidIdentity(format!("invalid hex in identity key: {e}"))
+            })?);
+            return Ok(identity::RawIdentity::from_bytes(
+                crypto::KeyType::MlDsa65,
+                &bytes,
+            )?);
+        }
         let hex_str = hex_key.strip_prefix("0x").unwrap_or(hex_key);
         let key_bytes = hex::decode(hex_str)
             .map_err(|e| Error::InvalidIdentity(format!("invalid hex in identity key: {}", e)))?;

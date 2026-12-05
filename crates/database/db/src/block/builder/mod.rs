@@ -254,6 +254,14 @@ pub fn compute_signature(
                     .sign(&block_bytes)
                     .map_err(|e| format!("Failed to sign block: {}", e))?
             }
+            defra_core::signing::SigningKeyType::MlDsa65 => {
+                let private_key =
+                    crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&signer.private_key_bytes)
+                        .map_err(|e| format!("Failed to load ML-DSA-65 private key: {e}"))?;
+                private_key
+                    .sign(&block_bytes)
+                    .map_err(|e| format!("Failed to sign block: {e}"))?
+            }
             defra_core::signing::SigningKeyType::BlsAugV1 => {
                 return Err(crate::Error::Other(
                     "BLS signing requires a remote signer".to_string(),

@@ -280,3 +280,10 @@ An HTTP request accepts an identity token whose JWT header algorithm is `BLS_AUG
 - **Scenarios:** ["handler::auth::tests::a_bls_password_is_invalid", "tests::peer_identity::a_bls_identity_token_is_a_transport_error", "manage::auth::tests::a_bls_actor_token_is_refused"]
 
 An identity token whose JWT header algorithm is `BLS_AUG_V1` and whose `key_type` claim is `bls12381` is refused everywhere it would authenticate a caller except an HTTP request, with `Bls12381 is not supported for identity operations`: a Postgres cleartext password, a pinc peer-identity challenge, and a P2P management actor token. The Postgres client sees an invalid password. The challenge and the management token fail before a DID is accepted.
+
+# `defra.acp.ml_dsa_identity`: ML-DSA-65 bearer identity
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["signature::ml_dsa::ml_dsa_bearer_authenticates_over_http"]
+
+A Rust HTTP node accepts a bearer signed with `ML-DSA-65` whose `key_type` is `mldsa65`, `sub` is the hex public key, and `iss` is the matching `did:key` with multicodec `0x1211`. The actor can create and read its own protected document, and an ungranted actor reads nothing. A signature that fails verification receives HTTP 403 with `Invalid token: token decoding failed: verification error: crypto error: signature verification failed`.
