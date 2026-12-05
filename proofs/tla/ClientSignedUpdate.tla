@@ -8,6 +8,12 @@
 \* excludes writes to immutable fields and checks their genesis signature.
 \* Rust owners: db client_update.rs and client_waves.rs, HTTP signing,
 \* and the transactional update and ACP reads.
+\* DB public signature builders wrap errors; their unchanged validation
+\* bodies now live in private _checked helpers. The exact-wave protocol and
+\* all transaction, authorization and completion decisions stay in place.
+\* HTTP public client functions wrap errors and delegate to private _signing
+\* helpers holding their unchanged bodies. The handshake, timing, intent,
+\* exact wave checks and socket sequence do not move.
 EXTENDS Naturals
 \* RED models remove exactly one guard.
 CONSTANT CheckIntent, CheckLive, ValidateField, ValidateAcp

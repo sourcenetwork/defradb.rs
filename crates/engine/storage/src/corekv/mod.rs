@@ -69,6 +69,7 @@ pub mod errors;
 mod io_failure;
 pub mod iterator;
 pub mod retry;
+mod shared_failure;
 pub mod traits;
 pub mod transact;
 pub mod types;
@@ -88,6 +89,7 @@ pub use retry::{
     RetryAttemptFuture, RetryAttemptIO, RetryAttemptValue, RetryOptions, RetryTxn,
     RetryWriteInterceptor,
 };
+pub use shared_failure::{CidFailure, RetryPayloadFailure, SharedFailure};
 pub use traits::private;
 pub use traits::{
     Dropable, MaybeSend, MaybeSendSync, MaybeSync, Reader, ReaderWriter, Store, Txn, TxnStore,

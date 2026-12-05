@@ -1,0 +1,173 @@
+//! The account's device list, which the deployment's finalized state holds.
+//!
+//! The list names the devices whose approvals count for a term change, and
+//! every node of the deployment admits, asks and follows by it
+//! (`docs/consensus-membership.md` in vera.rs, "Device records"). Only the
+//! deployment's operators, the account key, change it: the host asks for
+//! the request ([`HostedNode::device_request`]), has the account key
+//! approve its digest, and sends it ([`HostedNode::administer`]).
+
+use alloy_sol_types::SolCall as _;
+use serde_json::json;
+use vera_domain::{PublicKey, ViewCallResult};
+use vera_jsonrpc::LocalRpc;
+use vera_modules::vera::abi::IVera;
+use vera_modules::vera::administration::{
+    AdministrationState, AdministrativeCommand, AdministrativeRequest,
+};
+use vera_modules::vera::devices::DeviceSet;
+
+use super::{HostError, HostedNode};
+use crate::deadline::PROOF_READ;
+
+/// A change of the account's device list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceChange {
+    /// List the device with this transport key from the block that applies
+    /// the change on: it approves term changes and may hold the active role.
+    Add(PublicKey),
+    /// Remove the listed device with this transport key: every node drops
+    /// it, whatever its host names.
+    Remove(PublicKey),
+}
+
+impl DeviceChange {
+    /// The administrative command that makes the change. A transport key
+    /// is an Ed25519 key, 32 bytes long.
+    fn command(&self) -> Result<AdministrativeCommand, HostError> {
+        let listed = |key: &PublicKey| {
+            <[u8; 32]>::try_from(key.as_ref()).map_err(|_| {
+                HostError::Administration(format!("device key {key} is not 32 bytes long"))
+            })
+        };
+        Ok(match self {
+            Self::Add(key) => AdministrativeCommand::AddDevice(listed(key)?),
+            Self::Remove(key) => AdministrativeCommand::RemoveDevice(listed(key)?),
+        })
+    }
+}
+
+impl HostedNode {
+    /// The device list in the node's finalized state, removed devices
+    /// included ([`DeviceSet::entries`]). Fails with
+    /// [`HostError::DeviceList`] while the node has not read it, as after a
+    /// read that failed; the node reads it again after its next block.
+    pub async fn devices(&self) -> crate::Result<DeviceSet> {
+        let slot = self.held.read().await;
+        slot.node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .devices()
+            .map_err(|error| HostError::DeviceList(error).into())
+    }
+
+    /// The administrative request that makes `change`, for the account key
+    /// to approve: it signs [`AdministrativeRequest::signing_digest`], and
+    /// the host sends the request with that approval through
+    /// [`administer`](Self::administer). The request names the deployment's
+    /// genesis block ([`genesis_id`](Self::genesis_id)), and the administrative sequence the
+    /// node's state expects next; it is valid until `expires_at`, in Unix
+    /// seconds. Another administrative request applied first takes that
+    /// sequence, and this one is then refused: ask for it again.
+    pub async fn device_request(
+        &self,
+        change: DeviceChange,
+        expires_at: u64,
+    ) -> crate::Result<AdministrativeRequest> {
+        let command = change.command()?;
+        let rpc = self.rpc().await?;
+        let sequence = self.administrative_sequence(&rpc).await?;
+        Ok(AdministrativeRequest {
+            genesis_id: self.genesis_id,
+            sequence,
+            expires_at,
+            command,
+        })
+    }
+
+    /// The method table of the node in the slot, which outlives the slot's
+    /// lock: a switch is not held up by a read that waits for the node.
+    pub(super) async fn rpc(&self) -> Result<LocalRpc, HostError> {
+        let slot = self.held.read().await;
+        Ok(slot
+            .node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .rpc()
+            .clone())
+    }
+
+    /// The administrative sequence the node's state expects next.
+    pub(super) async fn administrative_sequence(&self, rpc: &LocalRpc) -> Result<u64, HostError> {
+        let calldata = IVera::getAdministrationCall {}.abi_encode();
+        let answer: ViewCallResult = self
+            .ask(
+                rpc,
+                "vera_call",
+                vec![
+                    json!(vera_client::VERA_ADDRESS),
+                    json!(format!("0x{}", hex::encode(calldata))),
+                ],
+            )
+            .await?;
+        if let Some(refusal) = answer.refusal {
+            return Err(HostError::Administration(format!(
+                "the administration state was not read: {refusal}"
+            )));
+        }
+        let bytes = IVera::getAdministrationCall::abi_decode_returns(&answer.output)
+            .map_err(|error| HostError::Administration(error.to_string()))?;
+        let state: Option<AdministrationState> = serde_json::from_slice(&bytes)
+            .map_err(|error| HostError::Administration(error.to_string()))?;
+        state.map(|state| state.sequence).ok_or_else(|| {
+            HostError::Administration("the deployment has no operator policy".into())
+        })
+    }
+
+    /// `method`'s answer from `rpc`, within a light client read's deadline.
+    pub(super) async fn ask<R>(
+        &self,
+        rpc: &LocalRpc,
+        method: &str,
+        params: Vec<serde_json::Value>,
+    ) -> Result<R, HostError>
+    where
+        R: serde::de::DeserializeOwned,
+    {
+        match self
+            .edge
+            .timeout(PROOF_READ, rpc.request(method, params))
+            .await
+        {
+            Ok(answer) => {
+                answer.map_err(|error| HostError::Administration(format!("{method}: {error}")))
+            }
+            Err(edge::EdgeError::Deadline(deadline)) => Err(HostError::Administration(format!(
+                "{method}: no answer within {deadline:?}"
+            ))),
+            Err(error) => Err(HostError::Runtime(error)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vera_node::DeviceKey;
+
+    use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.acp.vera_embedded_device_terms")]
+    fn a_device_change_names_the_transport_key_it_changes() {
+        let key = DeviceKey::generate().unwrap().public_key();
+        let listed = <[u8; 32]>::try_from(key.as_ref()).unwrap();
+        assert_eq!(
+            DeviceChange::Add(key.clone()).command().unwrap(),
+            AdministrativeCommand::AddDevice(listed)
+        );
+        assert_eq!(
+            DeviceChange::Remove(key).command().unwrap(),
+            AdministrativeCommand::RemoveDevice(listed)
+        );
+    }
+}

@@ -58,4 +58,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/vector/diskann_pending_cache.rs evicting_drops_only_the_named_caches",
     },
+    Property {
+        family: "DiskANN pending cache",
+        name: "INV_ClosedHasNoCopy — a cache closed by an index drop ends with no charged copy, whether the drop or an in-flight publisher or reload owns the update",
+        axis: Tla,
+        anchor: "crates/database/db/src/index/vector/engine/diskann/pending_cache.rs PendingCache::close, PendingCache::publish, PendingUpdate::drop, PendingCache::clear_current",
+        model_ref: "MC_PendingCacheClose_Green.cfg (GREEN) / MC_PendingCacheClose_Red_NoRecheck.cfg / MC_PendingCacheClose_Red_MarkAfterAsk.cfg (RED)",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/vector/reclamation_lifecycle.rs a_pending_copy_published_while_its_index_is_dropped_gives_its_room_back, a_drop_during_an_update_clears_the_pending_copy_when_the_update_ends",
+    },
 ];

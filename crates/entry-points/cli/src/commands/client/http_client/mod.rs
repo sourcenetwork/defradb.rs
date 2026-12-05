@@ -121,7 +121,10 @@ impl Answer {
         self.response.status()
     }
 
-    async fn json<T: DeserializeOwned>(self) -> Result<T> {
+    async fn json<T>(self) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let Self { response, commits } = self;
         response
             .json()
@@ -232,7 +235,7 @@ impl HttpClient {
     }
 
     /// Check if an error is retryable (connection errors, timeouts)
-    fn is_retryable_error(error: &net::http::Error) -> bool {
+    fn is_retryable_error(error: &net::Error) -> bool {
         error.is_connect() || error.is_timeout()
     }
 
@@ -249,7 +252,7 @@ impl HttpClient {
     /// the server may have committed (`defra.txn.commit_outcome.indeterminate`).
     /// A request that never connected, or that the client could not build,
     /// never reached it.
-    fn send_error(is_write: bool, error: net::http::Error) -> Error {
+    fn send_error(is_write: bool, error: net::Error) -> Error {
         match !is_write || error.is_connect() || error.is_builder() {
             true => Error::HttpRequest(error),
             false => Error::Unanswered(error),
@@ -260,10 +263,11 @@ impl HttpClient {
     /// request that commits was sent is a lost answer, as in
     /// [`Self::send_error`]; a body that arrived whole but does not decode
     /// says nothing of the commit.
-    fn body_error(commits: bool, error: net::http::Error) -> Error {
-        match error {
-            error @ net::http::Error::Decode { .. } => Error::HttpRequest(error),
-            error => Self::send_error(commits, error),
+    fn body_error(commits: bool, error: net::Error) -> Error {
+        if matches!(error.http(), Some(net::http::Error::Decode { .. })) {
+            Error::HttpRequest(error)
+        } else {
+            Self::send_error(commits, error)
         }
     }
 
@@ -448,7 +452,7 @@ impl HttpClient {
     /// status, a 503's included, as in [`Self::body_error`]; a body that
     /// arrived but does not decode is classified by its status alone, as
     /// [`Self::reply_error`] does (`defra.txn.commit_outcome.indeterminate`).
-    fn unread_body(commits: bool, status: StatusCode, error: net::http::Error) -> Error {
+    fn unread_body(commits: bool, status: StatusCode, error: net::Error) -> Error {
         let body = format!("[failed to read body: {error}]");
         match Self::body_error(commits, error) {
             Error::Unanswered(_) => {
@@ -513,7 +517,10 @@ impl HttpClient {
     }
 
     /// Helper for POST requests with JSON body
-    async fn post_json<T: DeserializeOwned>(&self, url: &str, body: &impl Serialize) -> Result<T> {
+    async fn post_json<T>(&self, url: &str, body: &impl Serialize) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let body_str = serde_json::to_string(body)?;
         let response = self.send_with_retry("POST", url, Some(&body_str)).await?;
 
@@ -587,12 +594,10 @@ impl HttpClient {
         answer.json().await
     }
 
-    async fn request_json<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        url: &str,
-        body: Option<&str>,
-    ) -> Result<T> {
+    async fn request_json<T>(&self, method: &str, url: &str, body: Option<&str>) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let response = self.send_with_retry(method, url, body).await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);

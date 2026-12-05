@@ -41,14 +41,14 @@
 \*                                            rebuild_if_due (apply_all_pending before the clear)
 \*   crates/database/db/src/index/vector/pending/search.rs  merge_pending (stale graph hits dropped,
 \*                                            pending upserts scored)
-\*   crates/database/db/src/index/vector/pending/drain.rs  drain_vector_turn (plan on a snapshot),
-\*                                            apply_attempt
+\*   crates/database/db/src/index/vector/pending/drain.rs  DeferredVector::plan (on a snapshot),
+\*                                            DeferredVector::apply, apply_attempt
 \*   crates/database/db/src/index/vector/index/deferred.rs  VectorIndex::apply_planned (get_pending, a
 \*                                            validated read, then apply_pending and delete_pending
 \*                                            in one transaction), apply_all_pending
 \*   crates/database/db/src/index/manager/deferred.rs  IndexManager::ask_vector_drains (the commit
 \*                                            callback that asks for the drain)
-\*   crates/database/db/src/index/deferred/task.rs  the settle at open, a sweep of every deferred index
+\*   crates/database/db/src/owed/task.rs  the settle at open, a sweep of every deferred index
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

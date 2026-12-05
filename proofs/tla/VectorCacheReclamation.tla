@@ -71,6 +71,7 @@
 \*   KeepCharge     MC_VectorCacheReclamation_Red_KeepCharge.cfg
 \*   RoomCheck      MC_VectorCacheReclamation_Red_RoomCheck.cfg
 \*   SameGeneration MC_VectorCacheReclamation_Red_SameGeneration.cfg
+\*   RestoreGuard   MC_VectorCacheReclamation_Red_RestoreGuard.cfg
 
 \* Natural numbers count table versions, generations and units of room.
 EXTENDS Naturals
@@ -88,7 +89,9 @@ CONSTANTS
     \* Room is only handed out when it fits in the budget.
     RoomCheck,
     \* A search keeps a code only in a table of its own generation.
-    SameGeneration
+    SameGeneration,
+    \* A restore only replaces the empty table the taker put in.
+    RestoreGuard
 
 \* The victim's published table.
 VARIABLES
@@ -366,7 +369,8 @@ Swap ==
 Restore ==
     \* The taker swapped, looks again, and sees a search; the empty table it
     \* put in is still the published one.
-    /\ phase = "swapped" /\ Recheck /\ touched /\ version = put
+    /\ phase = "swapped" /\ Recheck /\ touched
+    /\ (RestoreGuard => version = put)
     \* Versions remain for one more publish.
     /\ version < MaxVersion
     \* The old table is published again, with the charge it never lost.

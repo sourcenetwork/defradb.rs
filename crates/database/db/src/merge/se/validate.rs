@@ -33,7 +33,10 @@ pub enum ValidationError {
 /// - search_tag is exactly SEARCH_TAG_SIZE (16) bytes
 /// - collection_id, index_id, doc_id are non-empty
 /// - No field exceeds MAX_FIELD_LEN
-pub fn validate_artifact(artifact: &Artifact) -> Result<(), ValidationError> {
+pub fn validate_artifact(artifact: &Artifact) -> crate::Result<()> {
+    validate_artifact_se(artifact).map_err(crate::Error::from)
+}
+pub(crate) fn validate_artifact_se(artifact: &Artifact) -> Result<(), ValidationError> {
     if artifact.search_tag.len() != SEARCH_TAG_SIZE {
         return Err(ValidationError::InvalidTagSize {
             expected: SEARCH_TAG_SIZE,
@@ -56,7 +59,7 @@ pub fn validate_batch(artifacts: &[Artifact]) -> Vec<(usize, ValidationError)> {
     artifacts
         .iter()
         .enumerate()
-        .filter_map(|(i, a)| validate_artifact(a).err().map(|e| (i, e)))
+        .filter_map(|(i, a)| validate_artifact_se(a).err().map(|e| (i, e)))
         .collect()
 }
 

@@ -151,7 +151,7 @@ where
         mut visit: F,
     ) -> Result<bool>
     where
-        F: FnMut(NodeId, Cow<'_, [u8]>),
+        F: EachEdgeCallback,
     {
         if self.params.resident_codes {
             let Some((record, _)) = self.record_under(m, id, reads).await? else {
@@ -245,7 +245,7 @@ where
             return Ok(());
         };
         self.store()
-            .iterate_aux_while(codec::CODE, b"", |key, value| {
+            .iterate_aux_while(codec::CODE, b"", |key: &[u8], value: &[u8]| {
                 let (code, cluster) = codec::decode_code(value, m)?;
                 reload.insert(codec::id_from_key(key)?, code, cluster)
             })
@@ -328,4 +328,11 @@ where
             )
             .await
     }
+}
+
+pub(super) trait EachEdgeCallback: FnMut(NodeId, Cow<'_, [u8]>) {}
+
+impl<CallbackImplementation> EachEdgeCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(NodeId, Cow<'_, [u8]>) + ?Sized
+{
 }

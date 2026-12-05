@@ -23,7 +23,11 @@ pub struct ReservedPort {
 impl ReservedPort {
     /// Bind `address` alongside its current owner, which must have bound it
     /// with `SO_REUSEPORT` as this user.
-    pub fn hold(address: SocketAddr) -> io::Result<Self> {
+    pub fn hold(address: SocketAddr) -> crate::Result<Self> {
+        Self::hold_harness(address).map_err(crate::Error::from)
+    }
+
+    pub(crate) fn hold_harness(address: SocketAddr) -> io::Result<Self> {
         let socket = Socket::new(
             Domain::for_address(address),
             Type::STREAM,

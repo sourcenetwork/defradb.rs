@@ -126,7 +126,7 @@ fn a_stalled_provider_ends_at_the_query_deadline() {
         assert!(
             error
                 .message
-                .contains("query execution timed out after 1 seconds"),
+                .contains("query execution timed out after 1 second;"),
             "{error:?}"
         );
     })

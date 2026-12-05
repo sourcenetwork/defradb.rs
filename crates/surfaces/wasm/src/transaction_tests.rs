@@ -25,6 +25,7 @@ mod tests {
             .add_collection_as(
                 &defra_core::RequestContext::default().with_txn(Some(id)),
                 "type TxnOnly { value: Int }",
+                schema::IfExists::Refuse,
             )
             .await
             .unwrap();

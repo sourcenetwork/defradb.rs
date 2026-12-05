@@ -72,7 +72,7 @@ pub(crate) async fn record(
             Some(&once_key(collection, doc_short_id, cid)),
         )
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// One page of the journal as `reader` may see it.

@@ -21,7 +21,7 @@ pub use client::{
     settle_owed_changes, DocAcpError, DocRelationship, DocumentRelationships, RelationshipChange,
     OWED_SETTLE_DEADLINE,
 };
-pub use error::DacPolicyError;
+pub use error::{DacPolicyCause, DacPolicyError};
 pub use policies::DacPolicies;
 
 /// The counter a policy is built with before a remote ACP names it: the
@@ -61,8 +61,8 @@ where
         &self,
         context: &RequestContext,
         policy: &str,
-    ) -> Result<String, DacPolicyError> {
-        self.add_policy(context, policy, IdSeed::Next).await
+    ) -> crate::Result<String> {
+        Ok(self.add_policy(context, policy, IdSeed::Next).await?)
     }
 
     /// [`Self::add_dac_policy_as`] with the local policy ID built from
@@ -73,9 +73,10 @@ where
         context: &RequestContext,
         policy: &str,
         counter: u64,
-    ) -> Result<String, DacPolicyError> {
-        self.add_policy(context, policy, IdSeed::Counter(counter))
-            .await
+    ) -> crate::Result<String> {
+        Ok(self
+            .add_policy(context, policy, IdSeed::Counter(counter))
+            .await?)
     }
 
     /// [`Self::add_dac_policy_as`] with the remote ACP's policy ID derived
@@ -89,8 +90,10 @@ where
         context: &RequestContext,
         policy: &str,
         nonce: PolicyNonce,
-    ) -> Result<String, DacPolicyError> {
-        self.add_policy(context, policy, IdSeed::Nonce(nonce)).await
+    ) -> crate::Result<String> {
+        Ok(self
+            .add_policy(context, policy, IdSeed::Nonce(nonce))
+            .await?)
     }
 
     /// Checked in Go's order: node access, an ACP, a creator, a policy;
@@ -114,7 +117,7 @@ where
             return Err(DacPolicyError::DataEmpty);
         }
         let failed = |message: String| DacPolicyError::AddFailed {
-            message,
+            source: message.into(),
             acp: policies.kind(),
             creator: creator.to_owned(),
         };
@@ -134,6 +137,11 @@ where
             policies.keep(&built).await.map_err(failed)?;
             return Ok(built.id);
         };
+        let remote_failed = |source: acp::Error| DacPolicyError::AddFailed {
+            source: source.into(),
+            acp: policies.kind(),
+            creator: creator.to_owned(),
+        };
         let mut built = build(&parsed, UNASSIGNED_ID_COUNTER).map_err(failed)?;
         built.validate().map_err(|e| failed(e.to_string()))?;
         built.validate_dpi().map_err(|e| failed(e.to_string()))?;
@@ -145,7 +153,7 @@ where
         let policy_id = remote
             .add_policy(creator, policy, nonce)
             .await
-            .map_err(failed)?;
+            .map_err(remote_failed)?;
         built.id = policy_id.clone();
         policies.keep(&built).await.map_err(failed)?;
         Ok(policy_id)
@@ -155,7 +163,7 @@ where
     pub async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> Result<Vec<Policy>, DacPolicyError> {
+    ) -> crate::Result<Vec<Policy>> {
         self.check_node_access_as(context, NodePermission::DacStatus)
             .await?;
         self.dac_policies()
@@ -170,7 +178,7 @@ where
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> Result<Option<Policy>, DacPolicyError> {
+    ) -> crate::Result<Option<Policy>> {
         self.check_node_access_as(context, NodePermission::DacStatus)
             .await?;
         self.dac_policies()
@@ -183,15 +191,16 @@ where
     pub async fn acp_light_client_status_as(
         &self,
         context: &RequestContext,
-    ) -> Result<LightClientStatus, DacPolicyError> {
+    ) -> crate::Result<LightClientStatus> {
         self.check_node_access_as(context, NodePermission::DacStatus)
             .await?;
-        self.dac_policies()
+        Ok(self
+            .dac_policies()
             .ok_or(DacPolicyError::AcpNotAvailable)?
             .remote_policies()
             .ok_or(DacPolicyError::NoLightClient)?
             .light_client_status()
-            .map_err(DacPolicyError::LightClient)
+            .map_err(|source| DacPolicyError::LightClient(source.into()))?)
     }
 
     /// Return assignments only for the authenticated subject.
@@ -199,13 +208,13 @@ where
         &self,
         context: &RequestContext,
         query: &acp::AssignmentQuery,
-    ) -> Result<acp::CertifiedAssignments, DacPolicyError> {
+    ) -> crate::Result<acp::CertifiedAssignments> {
         self.check_node_access_as(context, NodePermission::DacStatus)
             .await?;
         if context.identity().filter(|identity| !identity.is_empty())
             != Some(query.subject.as_str())
         {
-            return Err(DacPolicyError::AssignmentSubject);
+            return Err(DacPolicyError::AssignmentSubject.into());
         }
         self.dac_policies()
             .ok_or(DacPolicyError::AcpNotAvailable)?
@@ -213,7 +222,10 @@ where
             .ok_or(DacPolicyError::NoLightClient)?
             .certified_assignments(query)
             .await
-            .map_err(DacPolicyError::Assignments)
+            .map_err(|error| match error {
+                acp::Error::AssignmentRead(source) => DacPolicyError::Assignments(source).into(),
+                other => crate::Error::DocumentAcp(other),
+            })
     }
 
     /// Whether resource `resource_name` of policy `policy_id` can guard a
@@ -223,25 +235,27 @@ where
         &self,
         policy_id: &str,
         resource_name: &str,
-    ) -> Result<(), DacPolicyError> {
+    ) -> crate::Result<()> {
         let stored = self
             .dac_policies()
             .ok_or(DacPolicyError::AcpNotAvailable)?
             .get(policy_id)
             .await?;
-        acp::validate_resource_interface(policy_id, resource_name, stored.as_ref())
-            .map_err(DacPolicyError::ResourceInterface)
+        Ok(
+            acp::validate_resource_interface(policy_id, resource_name, stored.as_ref())
+                .map_err(DacPolicyError::ResourceInterface)?,
+        )
     }
 }
 
 /// `policy` parsed and checked as Go's ACP checks it before storing it.
 fn parse(policy: &str) -> Result<ParsedPolicy, String> {
-    policy_yaml::check_duplicate_yaml_keys(policy)?;
-    let parsed = policy_yaml::parse_policy_yaml(policy)?;
+    policy_yaml::check_duplicate_yaml_keys(policy).map_err(|error| error.to_string())?;
+    let parsed = policy_yaml::parse_policy_yaml(policy).map_err(|error| error.to_string())?;
     if parsed.name.is_empty() {
         return Err("name required".to_owned());
     }
-    policy_yaml::validate_policy_expressions(&parsed)?;
+    policy_yaml::validate_policy_expressions(&parsed).map_err(|error| error.to_string())?;
     Ok(parsed)
 }
 

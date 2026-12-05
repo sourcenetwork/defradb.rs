@@ -17,6 +17,7 @@
 //! built by the first create. A replaced snapshot waits for kovan's deferred
 //! reclamation, so what it holds alone is what a load leaves behind.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rapidhash::RapidHashSet;
@@ -40,7 +41,16 @@ pub(super) struct Catalog {
     /// which it never changes, so clearing it puts every lookup back
     /// (`proofs/lean/CatalogPin.lean`, `proofs/tla/VersionPin.tla`).
     pinned: Atom<Option<Collection>>,
+    /// Which catalog this is, unique in the process: no two transactions'
+    /// views share it.
+    serial: u64,
+    /// How many changes this catalog has taken, the pin and every savepoint
+    /// restore included, each counted once it is in place.
+    generation: AtomicU64,
 }
+
+/// The serial the next catalog takes.
+static NEXT_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 /// What a statement savepoint puts back.
 pub(super) struct Snapshot {
@@ -54,18 +64,32 @@ impl Catalog {
             collections: Atom::new(Collections::default()),
             owed: SegQueue::new(),
             pinned: Atom::new(None),
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+            generation: AtomicU64::new(0),
         }
+    }
+
+    /// This catalog's serial and how many changes it has taken: equal pairs
+    /// read at two moments mean no change landed between them.
+    pub(super) fn stamp(&self) -> (u64, u64) {
+        (self.serial, self.generation.load(Ordering::Acquire))
+    }
+
+    fn changed(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Pins `collection` for the running request: lookups of its name answer
     /// it until [`unpin`](Self::unpin).
     pub(super) fn pin(&self, collection: Collection) {
         self.pinned.store(Some(collection));
+        self.changed();
     }
 
     /// Clears the pin, so lookups answer the cache again.
     pub(super) fn unpin(&self) {
         self.pinned.store(None);
+        self.changed();
     }
 
     /// The pinned collection, when it carries the name `name`.
@@ -87,12 +111,13 @@ impl Catalog {
         })
     }
 
-    fn update(&self, mut change: impl FnMut(&mut Collections)) {
+    fn update(&self, mut change: impl UpdateCallback) {
         self.collections.rcu(|current| {
             let mut next = current.clone();
             change(&mut next);
             next
         });
+        self.changed();
     }
 
     /// The collection named `name`: the pinned version when it carries that
@@ -174,6 +199,7 @@ impl Catalog {
     /// Puts `snapshot` back. Called with the transaction held alone.
     pub(super) fn restore(&self, snapshot: Snapshot) {
         self.collections.store(snapshot.collections);
+        self.changed();
         while self.owed.pop().is_some() {}
         snapshot
             .owed
@@ -182,16 +208,52 @@ impl Catalog {
     }
 }
 
+trait UpdateCallback: FnMut(&mut Collections) {}
+
+impl<CallbackImplementation> UpdateCallback for CallbackImplementation where
+    CallbackImplementation: FnMut(&mut Collections) + ?Sized
+{
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use schema::CollectionVersion;
+
+    type CatalogChange = fn(&Catalog);
 
     fn collection(name: &str) -> Collection {
         Collection::new(
             CollectionVersion::new(name, name, name, vec![]),
             crdt::Crdts::default(),
         )
+    }
+
+    /// Every change moves the stamp, a restore to an earlier snapshot too,
+    /// and no two catalogs share a serial.
+    #[test]
+    fn every_change_moves_the_stamp() {
+        let catalog = Catalog::new();
+        assert_ne!(catalog.stamp().0, Catalog::new().stamp().0);
+        let snapshot = catalog.snapshot();
+        let changes: [CatalogChange; 7] = [
+            |catalog| catalog.add(collection("users")),
+            |catalog| catalog.remove("users"),
+            |catalog| catalog.populate(vec![collection("books")]),
+            |catalog| catalog.mark_created("books".into()),
+            |catalog| catalog.pin(collection("books")),
+            |catalog| catalog.unpin(),
+            |catalog| catalog.restore(catalog.snapshot()),
+        ];
+        for change in changes {
+            let before = catalog.stamp();
+            change(&catalog);
+            assert_eq!(catalog.stamp().0, before.0);
+            assert!(catalog.stamp().1 > before.1);
+        }
+        let before = catalog.stamp();
+        catalog.restore(snapshot);
+        assert!(catalog.stamp().1 > before.1);
     }
 
     #[test]

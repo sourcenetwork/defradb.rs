@@ -15,7 +15,8 @@ pub mod entry;
 mod search;
 
 pub use backlog::{Backlog, Backlogs, PENDING_LIMIT};
-pub(crate) use drain::{drain_vector_turn, VectorTurn};
+pub use drain::KIND;
+pub(crate) use drain::{kind, target};
 pub use entry::{PendingEntry, PendingOp, PENDING};
 pub(crate) use search::merge_pending;
 
@@ -63,7 +64,7 @@ where
     S: VectorNodeStore,
 {
     let mut entries = Vec::new();
-    visit_pending(store, |key, value| {
+    visit_pending(store, |key: &[u8], value: &[u8]| {
         if entries.len() >= limit {
             return Ok(ControlFlow::Break(()));
         }
@@ -81,7 +82,7 @@ where
     S: VectorNodeStore,
 {
     let mut count = 0;
-    visit_pending(store, |_, _| {
+    visit_pending(store, |_: &[u8], _: &[u8]| {
         count += 1;
         Ok(ControlFlow::Continue(()))
     })
@@ -89,12 +90,19 @@ where
     Ok(count)
 }
 
+trait VisitPending: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> {}
+
+impl<Callback> VisitPending for Callback where
+    Callback: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + ?Sized
+{
+}
+
 /// The store's aux scan has no early stop, so a break ends it with a marker
 /// error that is swallowed here.
 async fn visit_pending<S, F>(store: &S, mut visit: F) -> Result<()>
 where
     S: VectorNodeStore,
-    F: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + defra_core::thread_bounds::MaybeSend,
+    F: VisitPending + defra_core::thread_bounds::MaybeSend,
 {
     const STOP: &str = "vector index: pending scan stopped early";
     let mut stopped = false;

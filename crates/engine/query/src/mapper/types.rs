@@ -95,6 +95,21 @@ pub struct Limit {
     pub offset: u64,
 }
 
+/// An equality join between arbitrary scalar fields on two collections.
+///
+/// Each pair is `(parent_field, target_field)`. All pairs must match for a
+/// target document to join to a parent document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneralJoin {
+    pub on: Vec<(String, String)>,
+}
+
+impl GeneralJoin {
+    pub fn new(on: Vec<(String, String)>) -> Self {
+        Self { on }
+    }
+}
+
 impl Limit {
     pub fn new(limit: Option<u64>, offset: u64) -> Self {
         Self { limit, offset }
@@ -481,6 +496,8 @@ pub struct Select {
     pub order_by: Option<OrderBy>,
     /// Optional grouping
     pub group_by: Option<GroupBy>,
+    /// Whether this nested select joins two collections by arbitrary fields.
+    pub general_join: Option<GeneralJoin>,
     /// Document ID filter
     pub doc_ids: Option<Vec<String>>,
     /// CID filter (for versioned queries)
@@ -527,6 +544,7 @@ impl Select {
             limit: None,
             order_by: None,
             group_by: None,
+            general_join: None,
             doc_ids: None,
             cid: None,
             depth: None,

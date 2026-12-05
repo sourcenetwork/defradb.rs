@@ -11,15 +11,22 @@ use crate::index::vector::quantize::Quantizer;
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::vector::Element;
 
-impl<S: VectorNodeStore> IvfPq<S> {
-    pub(super) async fn search_lists<E: Element, A: Admit>(
+impl<S> IvfPq<S>
+where
+    S: VectorNodeStore,
+{
+    pub(super) async fn search_lists<E, A>(
         &self,
         state: &TrainedState,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         if k == 0 {
             return Ok(Vec::new());
         }

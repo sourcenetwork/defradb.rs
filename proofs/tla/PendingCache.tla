@@ -290,8 +290,9 @@ OwnWrite(r, n) == /\ rs[r].phase = "snap"
 Newer(next) == \/ next.gen > cache.gen
                \/ next.gen = cache.gen /\ next.pos > cache.pos
 
-\* Publishes `next` if it is newer, as PendingCache::publish's rcu does.
-Publish(next) == cache' = IF Newer(next) THEN next ELSE cache
+\* Publishes `next` if it is newer and the cache is still open, as
+\* PendingCache::publish's rcu does. A drop closes the cache for good.
+Publish(next) == cache' = IF ~evicted /\ Newer(next) THEN next ELSE cache
 
 \* The search itself (graph.rs pending_candidates), in one step: it decides
 \* by the rules in the story, and records whether its candidates held every
@@ -393,10 +394,12 @@ Again(r) == /\ rs[r].phase = "done"
             /\ rs' = [rs EXCEPT ![r] = Idle]
             /\ UNCHANGED <<db, cache, marks, evicted>>
 
-\* The node forgets a loaded cache (CodeCaches::evict), as a drop does. A
-\* search that loaded it before keeps its copy and may publish again
-\* afterwards. Once per run: a second eviction reaches no new kind of state,
-\* only more of them. Markers are facts about the log, so they stay.
+\* The node closes and forgets a loaded cache (CodeCaches::evict), as a drop
+\* does. A search that loaded it before keeps its own copy, but a later
+\* publish is refused. PendingCacheClose.tla follows the close handshake that
+\* clears a copy an in-flight update would otherwise leave behind. Once per
+\* run: a second eviction reaches no new kind of state, only more of them.
+\* Markers are facts about the log, so they stay.
 Evict == /\ Evictions
          /\ ~evicted
          /\ cache.gen >= 0

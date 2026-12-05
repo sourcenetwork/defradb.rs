@@ -3,7 +3,10 @@ import Lean
 /-! A graph handoff contains only public blocks and signatures. The native
 transaction retains its owner, and each signed create is authorized as the
 identity derived from its verified signing key. Native signature verification,
-transaction isolation and ACP decisions are external premises. -/
+transaction isolation and ACP decisions are external premises. The public signature builders return DB-owned Results. Their unchanged
+validation bodies live in private `_checked` helpers; this model still owns
+the graph, intent, history and exact-wave decisions in those bodies.
+-/
 namespace VerifiedCreateHandoff
 open Lean
 

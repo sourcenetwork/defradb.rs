@@ -313,3 +313,23 @@ fn pressure_is_counted_between_looks() {
     hot.search().unwrap().finish(1);
     assert!(!cold.contains(ID));
 }
+
+#[test]
+fn refused_codes_are_reset_even_when_a_look_finds_no_idle_index() {
+    let caches = CodeCaches::new(MemoryBudget::new(1_024));
+    let cold = caches.get(1, 1);
+    let hot = caches.get(2, 1);
+    load(&cold, 1);
+
+    for _ in 0..IDLE_SEARCHES - 1 {
+        hot.search().unwrap().finish(REFUSED_CODES);
+    }
+    cold.search().unwrap().finish(0);
+    hot.search().unwrap().finish(REFUSED_CODES);
+    assert!(cold.contains(ID));
+
+    for _ in 0..IDLE_SEARCHES {
+        hot.search().unwrap().finish(0);
+    }
+    assert!(cold.contains(ID));
+}

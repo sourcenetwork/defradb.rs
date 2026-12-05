@@ -41,7 +41,10 @@ fn a_splitter_version_this_node_lacks_fails_loud() {
     field.splitter_version = unknown;
     let error = chunk_config("Article", &field).unwrap_err();
     assert!(
-        matches!(&error, Error::UnknownSplitterVersion { field, source }
+        matches!(&error, Error::UnknownSplitterVersion {
+            field,
+            source: chunk_split::Error::UnknownSplitterVersion(source),
+        }
             if field == "Article.body" && source.version == unknown),
         "{error:?}"
     );

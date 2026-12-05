@@ -24,7 +24,7 @@ fn index(token: &str, len: usize, path: &str) -> Result<usize, ScenarioError> {
         .ok_or_else(|| ScenarioError::Path(format!("invalid array path {path}")))
 }
 
-pub fn pointer<'a>(value: &'a Value, path: &str) -> Result<&'a Value, ScenarioError> {
+pub fn pointer<'a>(value: &'a Value, path: &str) -> crate::Result<&'a Value> {
     let mut current = value;
     for token in tokens(path)? {
         current = match current {
@@ -38,7 +38,7 @@ pub fn pointer<'a>(value: &'a Value, path: &str) -> Result<&'a Value, ScenarioEr
     Ok(current)
 }
 
-pub fn pointer_mut<'a>(value: &'a mut Value, path: &str) -> Result<&'a mut Value, ScenarioError> {
+pub fn pointer_mut<'a>(value: &'a mut Value, path: &str) -> crate::Result<&'a mut Value> {
     let mut current = value;
     for token in tokens(path)? {
         current = match current {
@@ -57,10 +57,7 @@ pub fn pointer_mut<'a>(value: &'a mut Value, path: &str) -> Result<&'a mut Value
 
 /// Replaces `{"$ref": name}` and `{"$concat": [..]}` objects with the value
 /// they name, anywhere in `value`.
-pub fn resolve(
-    value: &Value,
-    captures: &RapidHashMap<String, Value>,
-) -> Result<Value, ScenarioError> {
+pub fn resolve(value: &Value, captures: &RapidHashMap<String, Value>) -> crate::Result<Value> {
     match value {
         Value::Object(map) => {
             if let (1, Some(parts)) = (map.len(), map.get("$concat")) {

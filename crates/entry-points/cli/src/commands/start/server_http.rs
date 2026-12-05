@@ -20,26 +20,56 @@ pub(super) struct HttpServerArgs<'a> {
     pub(super) config: &'a Config,
     pub(super) event_bus: Arc<dyn events::Bus>,
     pub(super) query_setup: &'a QueryRunnerSetup,
+    pub(super) client: Arc<dyn db::Client>,
     pub(super) p2p_adapter: Option<Arc<dyn defra_p2p_adapter::P2POperations>>,
     pub(super) manage_requester: Option<Arc<dyn defra_p2p_adapter::ManageRequester>>,
     pub(super) nac_adapter: Option<Arc<defra_http::nac_adapter::NacAdapter>>,
-    pub(super) acp_setup: &'a DocumentAcpSetup,
     pub(super) user_did: Option<&'a Did>,
     pub(super) node_identity_did: Option<String>,
     pub(super) edge: edge::Edge,
 }
 
+/// The GraphQL parsing and filter evaluation limits `config` sets.
+fn query_limits(config: &Config) -> query::QueryLimits {
+    query::QueryLimits {
+        max_query_depth: config.api.query_max_depth,
+        max_query_width: config.api.query_max_width,
+        max_filter_depth: config.api.query_max_filter_depth,
+        max_fragment_nesting: config.api.query_max_fragment_nesting,
+        max_join_rows: config.api.query_max_join_rows,
+    }
+}
+
 impl Node {
+    /// The node's client API, which every server it runs translates to.
+    pub(super) fn core_client(
+        config: &Config,
+        query_setup: &QueryRunnerSetup,
+        acp_setup: &DocumentAcpSetup,
+    ) -> Arc<dyn db::Client> {
+        let client = db::DbClient::new(
+            query_setup.registry.clone(),
+            query_setup.runner.clone(),
+            acp_setup.document_acp.clone(),
+            query_limits(config),
+        );
+        if config.acp.document_type == AcpDocumentType::None {
+            Arc::new(client.without_document_acp())
+        } else {
+            Arc::new(client)
+        }
+    }
+
     pub(super) fn build_http_server(args: HttpServerArgs<'_>) -> Result<defra_http::Server> {
         let HttpServerArgs {
             database,
             config,
             event_bus,
             query_setup,
+            client,
             p2p_adapter,
             manage_requester,
             nac_adapter,
-            acp_setup,
             user_did,
             node_identity_did,
             edge,
@@ -54,12 +84,7 @@ impl Node {
                     Error::InvalidApiAddress(config.api.address.clone(), e.to_string())
                 })?;
 
-        let query_limits = query::QueryLimits {
-            max_query_depth: config.api.query_max_depth,
-            max_query_width: config.api.query_max_width,
-            max_filter_depth: config.api.query_max_filter_depth,
-            max_fragment_nesting: config.api.query_max_fragment_nesting,
-        };
+        let query_limits = query_limits(config);
 
         let server_config = defra_http::ServerConfig {
             address: api_address,
@@ -122,29 +147,13 @@ impl Node {
             info!("NAC disabled (use --node-acp-enable to enable)");
         }
 
+        server = server.with_client_arc(client);
         if config.acp.document_type != AcpDocumentType::None {
-            let doc_acp_adapter = crate::doc_acp_adapter::DocumentAcpAdapter::new_arc(
-                query_setup.registry.clone(),
-                acp_setup.document_acp.clone(),
-            );
-            server = server.with_doc_acp_arc(doc_acp_adapter);
             info!("Document ACP HTTP endpoints enabled");
         } else {
             info!("Document ACP disabled (use --document-acp-type to enable)");
         }
-
-        let schema_adapter = crate::schema_adapter::SchemaAdapter::new_arc(database.clone());
-        server = server.with_schema_arc(schema_adapter);
-        info!("Schema HTTP endpoint enabled");
-
-        let view_adapter =
-            crate::view_adapter::ViewAdapter::new_arc(query_setup.registry.clone(), query_limits);
-        server = server.with_view_arc(view_adapter);
-        info!("View HTTP endpoints enabled");
-
-        let dump_adapter = crate::dump_adapter::DumpAdapter::new_arc(database.clone());
-        server = server.with_dump_arc(dump_adapter);
-        info!("Dump HTTP endpoint enabled");
+        info!("Schema, view, dump, encrypted index, backup and block HTTP endpoints enabled");
 
         let collection_mgmt_adapter =
             defra_http::collection_mgmt_adapter::CollectionManagementAdapter::new_arc(
@@ -157,28 +166,7 @@ impl Node {
         server = server.with_index_arc(index_adapter);
         info!("Index HTTP endpoints enabled");
 
-        let encrypted_index_adapter =
-            crate::encrypted_index_adapter::EncryptedIndexAdapter::new_arc(
-                query_setup.registry.clone(),
-            );
-        server = server.with_encrypted_index_arc(encrypted_index_adapter);
-        info!("Encrypted index HTTP endpoints enabled");
-
-        let backup_adapter = crate::backup_adapter::BackupAdapter::new_arc(
-            database.clone(),
-            query_setup.runner.clone(),
-        );
-        server = server
-            .with_backup_arc(backup_adapter)
-            .with_storage_stats(database.clone());
-        info!("Backup HTTP endpoints enabled");
-
-        let block_adapter = crate::block_adapter::BlockAdapter::new_arc(
-            database.clone(),
-            acp_setup.document_acp.clone(),
-        );
-        server = server.with_block_arc(block_adapter);
-        info!("Block HTTP endpoints enabled");
+        server = server.with_storage_stats(database.clone());
 
         server = server.with_event_bus_arc(event_bus);
         info!("Subscription event bus enabled");
@@ -201,7 +189,7 @@ impl Node {
 
     #[cfg(feature = "postgres")]
     pub(super) fn build_pg_server(
-        database: Arc<db::DB<storage::DynStore>>,
+        client: Arc<dyn db::Client>,
         config: &Config,
         query_setup: &QueryRunnerSetup,
         edge: &edge::Edge,
@@ -219,7 +207,8 @@ impl Node {
                     Error::InvalidApiAddress(config.api.pg_address.clone(), e.to_string())
                 })?;
 
-        let pg_schema_manager = crate::schema_adapter::SchemaAdapter::new_pg_arc(database);
+        let pg_schema_manager: Arc<dyn pg_compat::SchemaManager> =
+            Arc::new(crate::pg_schema::PgSchema(client));
 
         Ok(Some(pg_compat::PgServer::new(
             pg_addr,

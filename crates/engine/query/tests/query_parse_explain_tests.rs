@@ -61,6 +61,24 @@ fn test_parse_explain_directive_with_type_execute() {
 }
 
 #[test]
+fn test_parse_explain_directive_with_type_predict() {
+    use query::query_parse::{parse_request, ExplainType, ParsedOperation};
+
+    let query = "query @explain(type: predict) { Users { _docID name } }";
+    let result = parse_request(query).unwrap();
+
+    match result {
+        ParsedOperation::Query {
+            selects, explain, ..
+        } => {
+            assert_eq!(explain, Some(ExplainType::Predict));
+            assert_eq!(selects.len(), 1);
+        }
+        _ => panic!("Expected query"),
+    }
+}
+
+#[test]
 fn test_parse_explain_directive_with_type_debug() {
     use query::query_parse::{parse_request, ExplainType, ParsedOperation};
 

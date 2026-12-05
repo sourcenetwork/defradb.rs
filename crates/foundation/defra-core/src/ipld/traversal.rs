@@ -65,7 +65,10 @@ pub trait IpldVisitor {
 ///
 /// Calls visitor methods for each node in the tree. If the visitor's `visit`
 /// method returns `false`, children of that node are skipped.
-pub fn walk_ipld<V: IpldVisitor>(ipld: &Ipld, visitor: &mut V) -> Result<()> {
+pub fn walk_ipld<V>(ipld: &Ipld, visitor: &mut V) -> Result<()>
+where
+    V: IpldVisitor,
+{
     let mut stack = vec![ipld];
 
     while let Some(current) = stack.pop() {

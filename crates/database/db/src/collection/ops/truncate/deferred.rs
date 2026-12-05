@@ -8,7 +8,10 @@ use async_trait::async_trait;
 use super::*;
 use crate::index::pages::{Page, PAGE_ITEMS};
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Removes the position records and the pending log of every index of
     /// `collection`, one page per transaction.
     pub(super) async fn truncate_deferred_indexes(

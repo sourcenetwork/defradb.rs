@@ -18,7 +18,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_NoActiveVictim / INV_SameTable / INV_ReloadKeepsClaim / INV_DroppedStaysDropped — an index searched between the idle check and the swap keeps its codes, only the table that was checked is taken, a graph refresh in progress keeps its claim, and a dropped index never gets a usable table back",
         axis: Tla,
         anchor: "crates/database/db/src/index/vector/engine/diskann/cache.rs CodeCache::idle, CodeCache::take, CodeCache::detach; crates/database/db/src/index/vector/engine/diskann/reclamation.rs Activity::publish, CodeCaches::evict; crates/database/db/src/index/vector/engine/diskann/reload.rs Reload::begin, Reload::finish",
-        model_ref: "MC_VectorCacheReclamation_Green.cfg (GREEN) / MC_VectorCacheReclamation_Red_NoRecheck.cfg / MC_VectorCacheReclamation_Red_SameTable.cfg / MC_VectorCacheReclamation_Red_EmptyVictim.cfg / MC_VectorCacheReclamation_Red_EmptyVictimDropped.cfg (RED)",
+        model_ref: "MC_VectorCacheReclamation_Green.cfg (GREEN) / MC_VectorCacheReclamation_Red_NoRecheck.cfg / MC_VectorCacheReclamation_Red_SameTable.cfg / MC_VectorCacheReclamation_Red_RestoreGuard.cfg / MC_VectorCacheReclamation_Red_EmptyVictim.cfg / MC_VectorCacheReclamation_Red_EmptyVictimDropped.cfg (RED)",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/vector/reclamation_lifecycle.rs a_search_that_begins_between_the_idle_check_and_the_swap_keeps_its_codes, refresh_and_drop_do_not_publish_stale_tables",
     },

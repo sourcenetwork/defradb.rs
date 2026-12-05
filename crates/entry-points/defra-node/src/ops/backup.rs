@@ -44,12 +44,12 @@ impl ImportHost for NodeHost {
         Box::pin(self.path.path().execute(request, None, Admit::Continuation))
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, std::result::Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         let ops = self.ops.clone();
         Box::pin(async move {
             ops.on_pool(move || async move { Ok(job().await) })
                 .await
-                .unwrap_or_else(|error| Err(error.to_string()))
+                .map_err(|error| db::Error::Other(error.to_string()))?
         })
     }
 }
@@ -64,10 +64,9 @@ impl NodeOps {
     ) -> Result<String> {
         let (database, runner) = (self.database.clone(), self.runner.clone());
         self.on_pool(move || async move {
-            Ok(
-                db::backup::export_database_as(&context, &database, &runner, &collections, pretty)
-                    .await?,
-            )
+            db::backup::export_database_as(&context, &database, &runner, &collections, pretty)
+                .await
+                .map_err(crate::Error::Backup)
         })
         .await
     }
@@ -81,15 +80,9 @@ impl NodeOps {
         host: &dyn ImportHost,
         data: &str,
     ) -> Result<db::backup::ImportStats> {
-        Ok(db::backup::import_database_as(&context, &self.database, host, data).await?)
-    }
-
-    /// [`crate::Node::print_dump`], on a database worker.
-    #[cfg(feature = "http")]
-    pub(crate) async fn print_dump(&self) -> Result<Vec<String>> {
-        let database = self.database.clone();
-        self.on_pool(move || async move { Ok(database.print_dump().await?) })
+        db::backup::import_database_as(&context, &self.database, host, data)
             .await
+            .map_err(crate::Error::Backup)
     }
 
     /// [`crate::Node::print_dump`] for `context`'s caller, checked before the
@@ -100,7 +93,7 @@ impl NodeOps {
             database
                 .check_node_access_as(&context, acp::nac::NodePermission::DocumentRead)
                 .await?;
-            Ok(database.print_dump().await?)
+            database.print_dump().await.map_err(crate::Error::Backup)
         })
         .await
     }

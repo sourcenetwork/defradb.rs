@@ -8,11 +8,16 @@ use serde_json::Value as JsonValue;
 
 use crate::error::Result;
 use crate::mapper::{AggregateTarget, Requestable, Select};
+use crate::plan::aggregate::{Extreme, Extremum};
 use crate::txn::TransactionRegistry;
 
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Compute aggregate values from joined relation data.
     ///
     /// For each relation-based aggregate (e.g., _count(books: {})), this function:
@@ -142,6 +147,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 for (output_name, agg_type, targets) in &aggregates_info {
                     let mut total_value: f64 = 0.0;
                     let mut total_count: i64 = 0;
+                    let mut extremum = match agg_type {
+                        AggregateType::Min => Extremum::new(Extreme::Min),
+                        _ => Extremum::new(Extreme::Max),
+                    };
 
                     for target in targets {
                         let relation_name = &target.host_name;
@@ -311,23 +320,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                                             }
                                         }
                                     }
-                                    AggregateType::Min => {
+                                    AggregateType::Min | AggregateType::Max => {
                                         for item in &final_items {
-                                            if let Some(n) = extract_numeric(item, field_name) {
-                                                if total_count == 0 || n < total_value {
-                                                    total_value = n;
-                                                }
-                                                total_count += 1;
-                                            }
-                                        }
-                                    }
-                                    AggregateType::Max => {
-                                        for item in &final_items {
-                                            if let Some(n) = extract_numeric(item, field_name) {
-                                                if total_count == 0 || n > total_value {
-                                                    total_value = n;
-                                                }
-                                                total_count += 1;
+                                            if let Some(value) = extract_value(item, field_name) {
+                                                extremum.offer(value);
                                             }
                                         }
                                     }
@@ -344,17 +340,8 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                                             total_value += n;
                                             total_count += 1;
                                         }
-                                        AggregateType::Min => {
-                                            if total_count == 0 || n < total_value {
-                                                total_value = n;
-                                            }
-                                            total_count += 1;
-                                        }
-                                        AggregateType::Max => {
-                                            if total_count == 0 || n > total_value {
-                                                total_value = n;
-                                            }
-                                            total_count += 1;
+                                        AggregateType::Min | AggregateType::Max => {
+                                            extremum.offer(relation_data);
                                         }
                                     }
                                 }
@@ -393,22 +380,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                                 JsonValue::Number(0.into())
                             }
                         }
-                        AggregateType::Min | AggregateType::Max => {
-                            if total_count > 0 {
-                                if total_value == total_value.floor()
-                                    && total_value.abs() < i64::MAX as f64
-                                {
-                                    JsonValue::Number((total_value as i64).into())
-                                } else {
-                                    JsonValue::Number(
-                                        serde_json::Number::from_f64(total_value)
-                                            .unwrap_or_else(|| 0.into()),
-                                    )
-                                }
-                            } else {
-                                JsonValue::Null
-                            }
-                        }
+                        AggregateType::Min | AggregateType::Max => extremum.to_integral_json(),
                     };
 
                     obj.insert(output_name.clone(), computed_value);
@@ -419,12 +391,14 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 // aggregate's raw relation data ("book") must also be removed since
                 // the display data is at the alias key ("books2020").
                 for relation_name in &aggregate_relation_names {
-                    let selected_with_same_key = select.fields.iter().any(|f| {
-                        if let Requestable::Select(s) = f {
+                    let selected_with_same_key = select.fields.iter().any(|f| match f {
+                        Requestable::Select(s) => {
                             s.field.name == *relation_name && s.field.output_name() == relation_name
-                        } else {
-                            false
                         }
+                        Requestable::Field(field) => {
+                            field.name == *relation_name && field.output_name() == relation_name
+                        }
+                        _ => false,
                     });
                     if !selected_with_same_key {
                         obj.remove(relation_name.as_str());
@@ -626,17 +600,20 @@ fn distinct_group_count(items: &[&JsonValue], group_by: &crate::mapper::GroupBy)
 /// - Inline array items: raw values like `JsonValue::Number(5)` — field_name is None
 /// - Relation items: objects like `{"score": 5}` — field_name specifies which key
 fn extract_numeric(item: &JsonValue, field_name: Option<&str>) -> Option<f64> {
-    let val = match field_name {
-        Some(field) => {
-            // Relation aggregate: extract field from object
-            item.as_object()?.get(field)?
-        }
-        None => {
-            // Inline array aggregate: item is the value itself
-            item
-        }
-    };
+    let val = extract_value(item, field_name)?;
     val.as_f64().or_else(|| val.as_i64().map(|n| n as f64))
+}
+
+/// The value an aggregate reads from an item: the item itself in an inline
+/// array, or its `field_name` in a related object.
+fn extract_value<'item>(
+    item: &'item JsonValue,
+    field_name: Option<&str>,
+) -> Option<&'item JsonValue> {
+    match field_name {
+        Some(field) => item.as_object()?.get(field),
+        None => Some(item),
+    }
 }
 
 /// The key [`float32_relation_targets`] records a target under.

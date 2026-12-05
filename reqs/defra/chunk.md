@@ -567,6 +567,91 @@ With only a string equality filter on a source field, such as `Book__body_chunk(
 
 Under a local policy, with Alice's article about rivers and a public article about engines created with no identity, the same search returns Alice's two chunks to Alice, and the public article's two chunks, with similarity 0, to Bob and to a request with no identity. A filter selecting only Alice's title still shows her chunks to Alice and returns an empty page to Bob. The filtered execute explain reports zero chunk document, field and index reads to Bob.
 
+# `defra.chunk.passage`: Passage search through the vector index
+
+- **Parents:** ["defra.chunk.embed"]
+
+`Article__body_chunk(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with one `sim: SIMILARITY(body_v: ...)`, no filter and no `docID`, is answered by the vector index on `body_v`. The index returns the nearest chunks, each goes through the same read check as a chunk query without a limit, and the search asks for twice as many while fewer than `k + m` chunks pass. The page holds the best of all the chunks the index returned, a nearer one an approximate index found only in a wider search included. It gives up, as a ranking of articles does (`defra.chunk.rank`), and then checks and scores every chunk: when asking again would take more than 4096 chunks for each row the page needs, when the index returns nothing new, or when it returns fewer chunks than asked for and the page is still short. With an exact index (flat) the page is the one the query without a limit starts with, in the same order, but for chunks the index doesn't hold (`defra.chunk.passage.not_indexed`). An approximate index such as HNSW, the default, can miss a near chunk, but it never leaves a page short while the reader may see more chunks. Equal scores of different vectors can differ in the last digits of the index's 32-bit vectors, and then the index's order decides which of them makes the page.
+
+The index holds no chunk without a vector, and under COSINE none whose vector is zero or too short to have a direction (a squared length below 1e-30). What a page shows of those is in `defra.chunk.passage.not_indexed`.
+
+# `defra.chunk.passage.index_answers`: A page reads only the chunks the index returned
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_index_answers::a_page_reads_only_the_chunks_the_index_returned"]
+
+With a flat vector index on `body_v`, an article whose first paragraph is about rivers and whose 40 other paragraphs are about music, and one about rivers and engines, `Article__body_chunk(order: {_alias: {near: DESC}}, limit: 2) { text near: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the rivers chunk with similarity 1 and the rivers and engines chunk with 0.7071, with no warning. Under `@explain(type: execute)` the scan names the chunk collection's vector index in `vectorIndex`, reads it once and fetches two documents.
+
+# `defra.chunk.passage.source`: A passage shows its article
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_index_answers::a_passage_shows_its_article"]
+
+With the same articles, the same query with `source { title }` returns each chunk with its article's title, and the scan of the chunks still fetches two documents.
+
+# `defra.chunk.passage.offset`: An offset skips the nearest passages
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_index_answers::an_offset_skips_the_nearest_passages"]
+
+With the same articles, `limit: 1, offset: 1` returns the rivers and engines chunk. The scan fetches two documents, the one it skips and the one it shows.
+
+# `defra.chunk.passage.order_ties`: Equal scores keep the order of the unlimited query
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_index_answers::equal_scores_keep_the_order_of_the_unlimited_query"]
+
+With two articles of four paragraphs about rivers each, `limit: 5` and `limit: 2, offset: 3` return the same documents, in the same order, as those places of the query with no limit.
+
+# `defra.chunk.passage.access`: A page holds only chunks the reader may read
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_access::a_page_holds_only_chunks_the_reader_may_read", "chunk::passage_access::a_deleted_article_and_a_replaced_paragraph_leave_the_page"]
+
+Under a local policy, with Alice's article of 20 paragraphs about rivers and a public article about engines, `limit: 1` returns one of Alice's chunks, with similarity 1, to Alice, and the public chunk, with similarity 0, to Bob and to a request with no identity. Once Alice makes Bob a reader, it returns one of hers to Bob. Once she removes him, it returns the public chunk to Bob again. When Alice edits her article to be about music, `limit: 1` for `[1, 0, 0]` and for `[0, 0, 1]` shows her no chunk about rivers. Once she deletes it, it returns the public chunk to her.
+
+# `defra.chunk.passage.hidden_counts`: Execute explain tells nothing of hidden chunks
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_access::execute_explain_counts_only_the_passages_shown"]
+
+Where the article has a policy, or an app read validator governs the article or the chunk collection, `@explain(type: execute)` counts only the rows the scan handed up: `docFetches` and `fieldFetches` count them, `indexFetches` is 1 when there is a row and 0 when there is none, however often the search widened, and there is no `fallback`. With the articles of `defra.chunk.passage.access`, `limit: 1` reports one document and one index fetch to Alice and to Bob alike. With Alice's article alone, Bob gets no rows and the scan reports no documents and no index fetches.
+
+# `defra.chunk.passage.own_app`: A page holds no chunk the app refuses
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_own_app::a_page_holds_no_chunk_the_app_refuses"]
+
+With an app read validator that refuses every read of `Article__body_chunk`, or every read of `Article`, `limit: 1` returns `[]`, with no warning, where an open node returns the article's chunk.
+
+# `defra.chunk.passage.copies`: A page shows each chunk once
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_copies::a_page_shows_each_chunk_once_with_the_copy_the_listing_shows"]
+
+On a node that holds two copies of each of three chunks, its own and one from a peer that encrypted the same text with a key of its own, `limit: 3` returns three different texts, each with the document and the score the query with no limit shows for it.
+
+# `defra.chunk.passage.fallback`: An index that can't fill the page falls back to every chunk
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_fallback::an_index_that_cannot_fill_the_page_falls_back_to_every_chunk"]
+
+With three chunks, `limit: 5` returns all three, best first. Under `@explain(type: execute)` the scan names the chunk vector index, reads it once, then reads every chunk, six documents in all, and reports `fallback: "ranOut"`. `fallback` is `"budget"` or `"nothingNew"` when the search gave up for those reasons.
+
+# `defra.chunk.passage.not_indexed`: A chunk the index doesn't hold fills only a short page
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_fallback::a_chunk_the_index_does_not_hold_fills_only_a_short_page", "chunk::passage_fallback::a_single_vector_field_shows_unindexed_documents_the_same_way"]
+
+A limited passage search shows a chunk without a vector, or under COSINE one with a zero vector, only when the index can't fill the page, as a single-vector field does. With a chunk about gardens, whose vector is `[0, 0, 0]`, then one about rivers and one about engines, the query with no limit returns rivers (1), gardens (0) and engines (0), `limit: 2` returns rivers and engines, and `limit: 3` returns all three. Three documents with those vectors in an ordinary collection with a flat COSINE index on the field give the same three sets of rows; only its `limit: 3` lists engines before gardens, since among equal scores a document scan lists the ones its index returned first.
+
+# `defra.chunk.passage.unrouted`: Other passage queries score every chunk and say why
+
+- **Parents:** ["defra.chunk.passage"]
+- **Scenarios:** ["chunk::passage_unrouted::other_passage_queries_score_every_chunk_and_say_why"]
+
+A passage search warns `VECTOR_INDEX_UNUSED` and checks and scores every chunk it asks about when it has a filter or a `docID` (reason `filter`), no limit (`noLimit`), an ascending order (`notOrderedBySimilarityDesc`), or `showDeleted: true` (`showDeleted`).
+
 # `defra.chunk.embed.failure`: A failing model fails the write
 
 - **Parents:** ["defra.chunk.embed"]
@@ -613,7 +698,7 @@ A write with more than 256 different chunk texts sends at most 256 texts in each
 
 - **Parents:** ["defra.chunk.embed"]
 
-`SIMILARITY(body_v: ...)` on `Article`, where `body_v` embeds a `@chunk` field, scores each article by its best chunk: the highest similarity among the chunks its current text lists. Each article appears once. A query the vector index can answer, as for a single-vector field, reads the chunk index nearest first, widens until the chunks it read name enough articles, and scores every article from its listed chunks when the index runs out. A routed article's score is the best of the chunks the index returned that its current text lists and the reader may read: the index's answer is the answer, as for a single-vector field, and no other chunk of the article is read. With an exact index (flat) that is its best listed chunk's. An approximate index such as HNSW, the default, can miss an article's best chunk, so it can score an article lower or leave out an article an exact one would return. Any other query scores every article from its listed chunks, with the same `VECTOR_INDEX_UNUSED` warning a single-vector field gives.
+`SIMILARITY(body_v: ...)` on `Article`, where `body_v` embeds a `@chunk` field, scores each article by its best chunk: the highest similarity among the chunks its current text lists. Each article appears once. A query the vector index can answer, as for a single-vector field, reads the chunk index nearest first and widens until the chunks it read name enough articles. When they can't, it scores every article, with the score an unrouted query gives it: from the chunks the index returned (`defra.chunk.rank.ran_out`), and from the stored chunks it did not return, because it missed them (`defra.chunk.rank.probed`) or holds no entry for them (`defra.chunk.rank.unindexed`). When the search reached its candidate budget, or the chunks the index did not return are more than 4096, every article is scored from its listed chunks instead. A routed article's score is the best of the chunks the index returned that its current text lists and the reader may read: the index's answer is the answer, as for a single-vector field, and no other chunk of the article is read. With an exact index (flat) that is its best listed chunk's. An approximate index such as HNSW, the default, can miss an article's best chunk, so it can score an article lower or leave out an article an exact one would return. Any other query scores every article from its listed chunks, with the same `VECTOR_INDEX_UNUSED` warning a single-vector field gives.
 
 # `defra.chunk.rank.best_chunk`: Articles rank by their best chunk, through the chunk index
 
@@ -683,7 +768,28 @@ With an article about rivers and one about rivers and engines, `limit: 1, docID:
 - **Parents:** ["defra.chunk.rank"]
 - **Scenarios:** ["chunk::rank_fallback::an_index_that_cannot_fill_the_page_falls_back_to_every_article"]
 
-With two articles that have chunks and one with no body, `limit: 3` returns all three, best first, the one with no body with similarity `null`. Under `@explain(type: execute)` the article scan names the chunk vector index, reads it twice before reading every article, and reports `fallback: "nothingNew"`, the reason it gave up.
+With two articles that have chunks and one with no body, `limit: 3` returns all three, best first, the one with no body with similarity `null`. Under `@explain(type: execute)` the article scan names the chunk vector index, reads it twice, reads the index that lists the collection's chunks once, then reads every article, and reports `fallback: "nothingNew"`, the reason it gave up.
+
+# `defra.chunk.rank.ran_out`: An index that ran out scores every article from what it returned
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_ran_out::an_index_that_ran_out_scores_every_article_from_what_it_returned", "db::chunk::rank_unindexed::one_index_read_confirms_the_chunks_of_any_number_of_articles"]
+
+With an exact (`flat`) vector index on `body_v`, an article whose paragraphs are about rivers, music and music, one about rivers and engines, and one with no body, `Article(order: {_alias: {sim: DESC}}, limit: 5) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns all three, best first: the first with similarity 1, the second with 0.7071, and the one with no body with `null`. The index holds fewer chunks than the query asks for. The query reads the index that lists the collection's chunks once, whatever the number of articles, and finds that the vector index returned every one. Each article then scores its best listed chunk among those, and an article the index returned no chunk for scores `null`; no chunk is read again. Under `@explain(type: execute)` the article scan reports `fallback: "ranOut"`, reads the chunk vector index once and the index that lists the chunks once, and fetches nine documents: the four chunks, the two articles they name, and the three articles it scans. A wider search that returns no chunk it hasn't returned already has run out too, and reports `fallback: "nothingNew"`.
+
+# `defra.chunk.rank.probed`: An index that came up short costs no article its score
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_probed::an_article_whose_chunks_sit_in_an_unprobed_list_keeps_its_score"]
+
+An index can run out without having returned every chunk it holds: a trained IVF_FLAT or IVF_PQ index searches only the lists it probes, and an HNSW or SSG index only the chunks its graph reaches. Then an article with a chunk the index did not return is scored from that chunk too. With `body_v` indexed by `ivfflat: {metric: COSINE, nlist: 2, nprobe: 1}`, an article of 40 paragraphs about rivers, one of 40 about music and a last one about music, music and rivers, and one with no body, `limit: 2` returns the first with similarity 1 and the second with similarity 0.4472, though its chunks all sit in the list the query does not probe, and `limit: 5` returns the one with no body after them, with `null`. Under `@explain(type: execute)`, `limit: 5` reports `fallback: "nothingNew"` and reads the 41 chunks the index did not return.
+
+# `defra.chunk.rank.unindexed`: A chunk with no index entry still scores its article
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_unindexed::an_article_whose_only_chunk_has_no_index_entry_keeps_its_score", "chunk::rank_unindexed::a_chunk_with_no_index_entry_can_be_its_articles_best", "db::chunk::rank_unindexed::a_search_that_gave_up_scores_every_article_as_an_exhaustive_ranking_does"]
+
+A COSINE index holds no entry for a vector with no usable direction: one that is all zeros, or whose squared length is below 1e-30. Such a chunk still scores: 0 for all zeros. With a `flat` COSINE index on `body_v`, an article about rivers, one about stones, whose only chunk's vector is `[0, 0, 0]`, and one with no body, `limit: 5` returns the first with similarity 1, the second with 0 and the one with no body with `null`. Under `@explain(type: execute)` the article scan reports `fallback: "ranOut"`, reads the chunk vector index once and the index that lists the chunks once, and reads two chunks: the one the vector index returned and the one it did not. With an article about rivers and one with a paragraph about rivers and one about stones, ranked by the vector `[-1, 0, 0]`, `limit: 5` returns the second article with similarity 0, its stones chunk's, above the first with similarity -1. With any algorithm and metric the scores are those the same query gives without a limit.
 
 # `defra.chunk.rank.metric`: A chunk index with another metric ranks by it
 

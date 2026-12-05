@@ -89,7 +89,7 @@ fn slot(did: &str) -> Slot {
 /// Pins `did`'s signing config for the life of the process. A pin may
 /// replace the signer of a DID only pinned; a DID something holds keeps its
 /// signer, and a pin with another one is refused.
-pub fn store_identity(did: &str, config: SigningConfig) -> Result<(), IdentityConflict> {
+pub fn store_identity(did: &str, config: SigningConfig) -> crate::Result<()> {
     let mut refused = false;
     slot(did).rcu(|current| {
         refused = current.holds > 0
@@ -109,7 +109,8 @@ pub fn store_identity(did: &str, config: SigningConfig) -> Result<(), IdentityCo
     match refused {
         true => Err(IdentityConflict {
             did: did.to_owned(),
-        }),
+        }
+        .into()),
         false => Ok(()),
     }
 }
@@ -117,7 +118,7 @@ pub fn store_identity(did: &str, config: SigningConfig) -> Result<(), IdentityCo
 /// Stores `did`'s signing config and takes one hold on it, given back with
 /// [`release_identity`]. Refused, taking nothing, when `did` already has a
 /// key with another signer.
-pub fn hold_identity(did: &str, config: SigningConfig) -> Result<(), IdentityConflict> {
+pub fn hold_identity(did: &str, config: SigningConfig) -> crate::Result<()> {
     let mut refused = false;
     slot(did).rcu(|current| {
         refused = current
@@ -136,7 +137,8 @@ pub fn hold_identity(did: &str, config: SigningConfig) -> Result<(), IdentityCon
     match refused {
         true => Err(IdentityConflict {
             did: did.to_owned(),
-        }),
+        }
+        .into()),
         false => Ok(()),
     }
 }
@@ -150,7 +152,7 @@ pub struct IdentityHold {
 impl IdentityHold {
     /// Stores `did`'s signing config and holds it until this is dropped.
     /// Refused as [`hold_identity`] is.
-    pub fn new(did: &str, config: SigningConfig) -> Result<Self, IdentityConflict> {
+    pub fn new(did: &str, config: SigningConfig) -> crate::Result<Self> {
         hold_identity(did, config)?;
         Ok(Self {
             did: did.to_owned(),

@@ -3,7 +3,7 @@
 use axum::{extract::State, Json};
 
 use super::sync_refused;
-use crate::error::{peer_refused, HttpError};
+use crate::error::peer_refused;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
@@ -19,7 +19,7 @@ use crate::router::{peer, AppState, NodePermission, SyncDocumentsRequest};
 pub async fn list_documents(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<Vec<String>>, HttpError> {
+) -> crate::Result<Json<Vec<String>>> {
     require_permission(&state, &identity, NodePermission::P2pDocumentList).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     Ok(Json(
@@ -34,7 +34,7 @@ pub async fn add_documents(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(doc_ids): Json<Vec<String>>,
-) -> Result<(), HttpError> {
+) -> crate::Result<()> {
     require_permission(&state, &identity, NodePermission::P2pDocumentAdd).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::add_p2p_documents(&*p2p, &doc_ids)
@@ -47,7 +47,7 @@ pub async fn remove_documents(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(doc_ids): Json<Vec<String>>,
-) -> Result<(), HttpError> {
+) -> crate::Result<()> {
     require_permission(&state, &identity, NodePermission::P2pDocumentDelete).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::delete_p2p_documents(&*p2p, &doc_ids)
@@ -66,7 +66,7 @@ pub async fn sync_documents(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(body): Json<SyncDocumentsRequest>,
-) -> Result<Json<()>, HttpError> {
+) -> crate::Result<Json<()>> {
     require_permission(&state, &identity, NodePermission::P2pSyncDocuments).await?;
 
     let p2p = bound(state.require_p2p()?, &identity.context());

@@ -16,7 +16,7 @@
 
 use cid::Cid;
 use datastore::NamespaceView;
-use storage::corekv::Result;
+use datastore::Result;
 
 const COUNT_KEY: &[u8] = b"/p2p/pending_dag_peer";
 const CHARGE_PREFIX: &str = "/p2p/pending_dag_charge/";

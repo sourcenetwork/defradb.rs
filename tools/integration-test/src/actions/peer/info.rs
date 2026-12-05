@@ -35,7 +35,7 @@ impl Op for PeerInfo {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         self.check_arguments()?;
         if self.captures_only() {
             return Ok(self.shape(addresses_of(state, &[self.common.node()])?));
@@ -54,7 +54,7 @@ impl Op for PeerInfo {
 }
 
 impl PeerInfo {
-    fn check_arguments(&self) -> Result<(), Failure> {
+    fn check_arguments(&self) -> crate::Result<()> {
         self.common.client_identity(Self::name())?;
         match self.validated {
             true => Err(Failure::unsupported("PeerInfo argument validated")),
@@ -115,7 +115,7 @@ impl CliRun for PeerInfo {
                 return Ok(action.shape(addresses_of(state, &[action.common.node()])?));
             }
             let printed = state
-                .defra_client_as(
+                .defra_client_as_harness(
                     action.common.node(),
                     None,
                     action.common.identity_seed,

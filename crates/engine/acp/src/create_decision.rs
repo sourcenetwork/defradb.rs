@@ -52,6 +52,11 @@ pub fn admits(
     Ok(evaluate(&parse(create)?, derived, answers))
 }
 
+/// Answers one linked-object permission check for a collection create.
+pub trait CreateCheckCallback<Fut>: FnMut(CreateCheck) -> Fut {}
+
+impl<F, Fut> CreateCheckCallback<Fut> for F where F: FnMut(CreateCheck) -> Fut {}
+
 /// Decide `create` over `derived`, asking `check` for each linked object.
 pub async fn authorize_create<F, Fut>(
     create: &str,
@@ -59,7 +64,7 @@ pub async fn authorize_create<F, Fut>(
     mut check: F,
 ) -> Result<bool>
 where
-    F: FnMut(CreateCheck) -> Fut,
+    F: CreateCheckCallback<Fut>,
     Fut: Future<Output = Result<bool>>,
 {
     if !is_gated(Some(create)) {
@@ -83,7 +88,7 @@ pub async fn authorize_create_through(
     create: &str,
     derived: &[DerivedRelationship],
 ) -> Result<bool> {
-    authorize_create(create, derived, |wanted| async move {
+    authorize_create(create, derived, |wanted: CreateCheck| async move {
         provider
             .check_named_permission(
                 actor,

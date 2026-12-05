@@ -63,7 +63,7 @@ fn populated_db() -> Arc<DB<RegolithStore>> {
 /// measures another's startup.
 fn throughput<W>(threads: usize, duration: std::time::Duration, work: W) -> f64
 where
-    W: Fn(usize) -> u64 + Send + Sync + 'static,
+    W: ThroughputCallback + Send + Sync + 'static,
 {
     let work = Arc::new(work);
     let ready = Arc::new(AtomicUsize::new(0));
@@ -175,3 +175,10 @@ fn event_publish(c: &mut Criterion) {
 
 criterion_group!(benches, collection_cache, event_publish);
 criterion_main!(benches);
+
+trait ThroughputCallback: Fn(usize) -> u64 {}
+
+impl<CallbackImplementation> ThroughputCallback for CallbackImplementation where
+    CallbackImplementation: Fn(usize) -> u64 + ?Sized
+{
+}

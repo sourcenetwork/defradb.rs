@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use defra_p2p_adapter::peer::Replicator;
 
-use crate::error::{peer_refused, HttpError};
+use crate::error::peer_refused;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
@@ -51,7 +51,7 @@ pub struct ReplicatorDeleteRequest {
 pub async fn list_replicators(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<Vec<Replicator>>, HttpError> {
+) -> crate::Result<Json<Vec<Replicator>>> {
     require_permission(&state, &identity, NodePermission::P2pReplicatorList).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     Ok(Json(
@@ -65,7 +65,7 @@ pub async fn add_replicator(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(request): Json<ReplicatorRequest>,
-) -> Result<Json<()>, HttpError> {
+) -> crate::Result<Json<()>> {
     require_permission(&state, &identity, NodePermission::P2pReplicatorAdd).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     let extras = peer::ReplicatorExtras {
@@ -85,7 +85,7 @@ pub async fn remove_replicator(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(request): Json<ReplicatorDeleteRequest>,
-) -> Result<(), HttpError> {
+) -> crate::Result<()> {
     require_permission(&state, &identity, NodePermission::P2pReplicatorDelete).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::delete_replicator(&*p2p, &request.id, &request.collections)

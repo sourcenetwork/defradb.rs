@@ -81,7 +81,7 @@ pub(crate) async fn get(
     State(state): State<AppState>,
     headers: HeaderMap,
     query: Result<Query<StorageStatsQuery>, axum::extract::rejection::QueryRejection>,
-) -> Result<Json<StorageStats>, HttpError> {
+) -> crate::Result<Json<StorageStats>> {
     if txn_id_from_headers(&headers)?.is_some() {
         return Err(HttpError::BadRequest(
             "storage statistics do not run in a transaction".into(),

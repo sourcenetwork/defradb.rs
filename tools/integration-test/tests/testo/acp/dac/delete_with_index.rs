@@ -130,6 +130,10 @@ resources:
             }
             .into(),
             TxnBegin {
+                common: Common {
+                    identity_seed: Some(2),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
@@ -148,6 +152,10 @@ resources:
             .into(),
             TxnCommit {
                 txn: 0,
+                common: Common {
+                    identity_seed: Some(2),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),

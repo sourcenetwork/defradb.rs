@@ -108,7 +108,7 @@ defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 edge = { path = "../../foundation/edge", features = ["testing"] }
 proptest.workspace = true
 futures-lite.workspace = true
-blst = "0.3"
+blst.workspace = true
 getrandom = "0.2"
 tempfile = "3"
 mantra-macros = "0.9"
