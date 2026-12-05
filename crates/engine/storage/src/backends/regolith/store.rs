@@ -56,15 +56,18 @@ struct StoreInner {
 
 impl RegolithStore {
     /// Open at `path` with the profile for this target.
-    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+    pub fn open<P>(path: P) -> Result<Self>
+    where
+        P: AsRef<Path>,
+    {
         Self::open_with_options(path, RegolithStoreOptions::default())
     }
 
     /// Open at `path` with explicit options.
-    pub fn open_with_options<P: AsRef<Path>>(
-        path: P,
-        options: RegolithStoreOptions,
-    ) -> Result<Self> {
+    pub fn open_with_options<P>(path: P, options: RegolithStoreOptions) -> Result<Self>
+    where
+        P: AsRef<Path>,
+    {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -202,6 +205,46 @@ impl RegolithStore {
     /// Where the database lives.
     pub fn path(&self) -> &Path {
         &self.inner.path
+    }
+
+    /// Copy the persistent store into a directory that does not yet exist.
+    /// Run this administrative operation off database workers. A failed
+    /// checkpoint may leave an incomplete directory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn checkpoint_to_new_directory(&self, destination: &Path) -> Result<()> {
+        self.ensure_open()?;
+        let directory = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let directory = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut directory = directory;
+            directory.mode(0o700);
+            directory
+        };
+        directory.create(destination).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::Backend(format!(
+                    "storage checkpoint destination already exists: {}",
+                    destination.display()
+                ))
+            } else {
+                Error::Backend(format!(
+                    "failed to create checkpoint destination '{}': {error}",
+                    destination.display()
+                ))
+            }
+        })?;
+        self.inner
+            .db
+            .db()
+            .checkpoint(destination)
+            .await
+            .map_err(|error| {
+                Error::Backend(format!(
+                    "failed to checkpoint into '{}': {error}",
+                    destination.display()
+                ))
+            })
     }
 
     /// The engine, for tests that reach under the adapter.

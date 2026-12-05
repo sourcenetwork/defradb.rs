@@ -23,8 +23,8 @@ pub use node_init_options::NodeInitOptions;
 pub struct DefraResult {
     /// Status code: 0=success, 1=error, 2=subscription
     pub status: c_int,
-    /// Reserved, so the struct has no padding: always zero. It never
-    /// becomes a field.
+    /// Reserved, so the struct has no padding: always zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field.
     pub _reserved0: u32,
     /// Error message; empty, never null, on success. Freed with the result.
     pub error: *mut c_char,
@@ -107,6 +107,15 @@ impl DefraResult {
     }
 }
 
+impl From<crate::Error> for DefraResult {
+    fn from(error: crate::Error) -> Self {
+        match error {
+            crate::Error::Message(message) => Self::error(message),
+            error => Self::error(error.to_string()),
+        }
+    }
+}
+
 /// A call's JSON value, or its error.
 impl From<Result<String, String>> for DefraResult {
     fn from(result: Result<String, String>) -> Self {
@@ -135,8 +144,8 @@ impl From<Result<(), String>> for DefraResult {
 pub struct DefraNewNodeResult {
     /// Status code: 0=success, 1=error
     pub status: c_int,
-    /// Reserved, so the struct has no padding: always zero. It never
-    /// becomes a field.
+    /// Reserved, so the struct has no padding: always zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field.
     pub _reserved0: u32,
     /// Error message; empty, never null, on success. Freed with the result.
     pub error: *mut c_char,
@@ -177,8 +186,8 @@ impl DefraNewNodeResult {
 pub struct DefraNewTxnResult {
     /// Status code: 0=success, 1=error
     pub status: c_int,
-    /// Reserved, so the struct has no padding: always zero. It never
-    /// becomes a field.
+    /// Reserved, so the struct has no padding: always zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field.
     pub _reserved0: u32,
     /// Error message; empty, never null, on success. Freed with the result.
     pub error: *mut c_char,
@@ -216,8 +225,8 @@ impl DefraNewTxnResult {
 pub struct DefraNewIdentityResult {
     /// Status code: 0=success, 1=error
     pub status: c_int,
-    /// Reserved, so the struct has no padding: always zero. It never
-    /// becomes a field.
+    /// Reserved, so the struct has no padding: always zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field.
     pub _reserved0: u32,
     /// Error message; empty, never null, on success. Freed with the result.
     pub error: *mut c_char,

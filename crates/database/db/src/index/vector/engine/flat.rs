@@ -37,13 +37,19 @@ impl<S> Flat<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: VectorNodeStore> VectorIndexEngine for Flat<S> {
+impl<S> VectorIndexEngine for Flat<S>
+where
+    S: VectorNodeStore,
+{
     fn kind(&self) -> EngineKind {
         EngineKind::Flat
     }
 
     /// No graph to maintain, so a node is stored with no layers at all.
-    async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()> {
+    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element,
+    {
         let vector = self.metric.prepare(vector);
         self.store
             .put_node(Node {
@@ -69,50 +75,66 @@ impl<S: VectorNodeStore> VectorIndexEngine for Flat<S> {
 
     /// `effort` is ignored: an exhaustive scan has no accuracy to trade. Holds
     /// `k` results rather than scoring the whole corpus and sorting.
-    async fn search_where<E: Element, A: Admit>(
+    async fn search_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         _effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         if k == 0 {
             return Ok(Vec::new());
         }
         let query = self.metric.prepare(query);
 
-        // A max-heap of size k: the worst of the current best is on top, so a
-        // new candidate is one comparison and at most one pop.
-        let mut best: std::collections::BinaryHeap<Ranked> =
-            std::collections::BinaryHeap::with_capacity(k + 1);
-        let metric = self.metric;
-        self.store
-            .iterate_nodes(|node| {
-                if !admit.admits(node.id) {
-                    return Ok(());
-                }
-                let distance = metric.distance_stored(&query, &node.vector);
-                best.push(Ranked {
-                    id: node.id,
-                    distance,
-                });
-                if best.len() > k {
-                    best.pop();
-                }
-                Ok(())
-            })
-            .await?;
-
-        let mut out: Vec<Ranked> = best.into_vec();
-        out.sort();
-        Ok(out
-            .into_iter()
-            .map(|r| Neighbor {
-                id: r.id,
-                distance: r.distance,
-            })
-            .collect())
+        search_prepared(&self.store, self.metric, &query, k, admit).await
     }
+}
+
+pub(super) async fn search_prepared<S, A>(
+    store: &S,
+    metric: Metric,
+    query: &[f32],
+    k: usize,
+    admit: &A,
+) -> Result<Vec<Neighbor>>
+where
+    S: VectorNodeStore,
+    A: Admit,
+{
+    // The farthest kept candidate is on top, so the heap can discard it
+    // without sorting the entire corpus.
+    let mut best = std::collections::BinaryHeap::new();
+    store
+        .iterate_nodes(|node| {
+            if !admit.admits(node.id) {
+                return Ok(());
+            }
+            let distance = metric.distance_stored(query, &node.vector);
+            best.push(Ranked {
+                id: node.id,
+                distance,
+            });
+            if best.len() > k {
+                best.pop();
+            }
+            Ok(())
+        })
+        .await?;
+
+    let mut out: Vec<Ranked> = best.into_vec();
+    out.sort();
+    Ok(out
+        .into_iter()
+        .map(|r| Neighbor {
+            id: r.id,
+            distance: r.distance,
+        })
+        .collect())
 }
 
 /// Nearest is least, so the heap's top is the worst kept result.

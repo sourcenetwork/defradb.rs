@@ -82,7 +82,11 @@ pub fn is_valid_nac_relation(relation: &str) -> bool {
 /// Validate the NAC policy is correctly configured.
 ///
 /// This is a sanity check to ensure the policy has all expected relations.
-pub fn validate_node_policy(policy: &Policy) -> Result<(), String> {
+pub fn validate_node_policy(policy: &Policy) -> crate::Result<()> {
+    validate_node_policy_detail(policy).map_err(crate::Error::PolicyValidation)
+}
+
+fn validate_node_policy_detail(policy: &Policy) -> Result<(), String> {
     let resource = policy
         .get_resource(NODE_RESOURCE_NAME)
         .ok_or_else(|| format!("missing resource '{}'", NODE_RESOURCE_NAME))?;

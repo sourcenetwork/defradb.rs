@@ -155,7 +155,9 @@ fn when_both_families_refuse_the_last_refusal_comes_back() {
             let Err(error) = connected else {
                 panic!("nothing listens on either address");
             };
-            let error = error.downcast::<io::Error>().expect("an I/O error");
+            let net::Error::Connect(net::ConnectError::Io(error)) = error else {
+                panic!("expected an I/O error, got {error:?}");
+            };
             assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
         })
         .unwrap();

@@ -1,5 +1,5 @@
 //! Bringing a node's persisted replicators and document subscriptions back
-//! after a restart, whichever transport the node speaks.
+//! after a restart.
 
 use std::sync::Arc;
 
@@ -11,34 +11,48 @@ use rapidhash::{HashSetExt, RapidHashSet};
 /// Restore persisted replicators into the coordinator and resubscribe persisted
 /// document topics, returning the document ids that were resubscribed.
 ///
-/// One body for every transport: the peerstore's records and the document
-/// subscriptions are the transport's only difference, and both arrive through
-/// `P2PTransport::subscribe`.
+/// The document subscriptions go back through `P2PTransport::subscribe`, so
+/// the body names no transport.
 pub async fn restore_p2p_state<S, B, T>(
     store: Arc<S>,
+    pool: Option<&workers::Pool>,
     transport: &T,
     coordinator: &Arc<SyncCoordinator<B, T>>,
+    pusher: Option<&Arc<dyn crate::TransportDocPusher>>,
 ) -> RapidHashSet<String>
 where
-    S: storage::corekv::Store + 'static,
+    S: storage::corekv::Store + Send + Sync + 'static,
     B: Blockstore + 'static,
     T: P2PTransport,
 {
-    let peerstore = storage::stores::Peerstore::new(store);
+    // The peerstore is read on the database's workers, like every other
+    // storage call; only the coordinator and transport work runs here.
+    let (replicators, documents) = match workers::run_on(
+        pool,
+        workers::Target::LeastLoaded,
+        move || async move {
+            let peerstore = storage::stores::Peerstore::new(store);
+            (
+                peerstore.list_replicators().await,
+                peerstore.load_documents().await,
+            )
+        },
+    )
+    .await
+    {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            tracing::warn!(error = %error.report("P2P state restore"), "failed to load persisted P2P state");
+            return RapidHashSet::new();
+        }
+    };
 
-    match peerstore.list_replicators().await {
+    match replicators {
         Ok(entries) => {
             for (peer_id_str, data) in entries {
-                let replicator = match p2p::ReplicatorInfo::from_bytes(&data) {
-                    Ok(replicator) => replicator,
-                    Err(error) => {
-                        tracing::warn!(
-                            peer_id = %peer_id_str,
-                            error = %error,
-                            "failed to decode persisted P2P replicator"
-                        );
-                        continue;
-                    }
+                let Some(replicator) = crate::restored_replicator(pusher, &peer_id_str, &data)
+                else {
+                    continue;
                 };
                 let peer_id = p2p::transport::PeerId::new(replicator.peer_id_str().to_string());
                 // Restore the complete durable record. Reconstructing it from
@@ -65,7 +79,7 @@ where
     }
 
     let mut restored_doc_ids = RapidHashSet::new();
-    match peerstore.load_documents().await {
+    match documents {
         Ok(doc_ids) => {
             let followed = coordinator.followed_documents();
             for doc_id in doc_ids {

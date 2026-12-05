@@ -20,7 +20,7 @@
 \*   crates/database/db/src/backup/export.rs export_database_as  the core's
 \*     check, then the read
 \*   crates/entry-points/defra-node/src/ops/backup.rs NodeOps::export_backup,
-\*     crates/entry-points/cli/src/backup_adapter.rs BackupAdapter::export and
+\*     crates/database/db/src/client/db_client.rs DbClient::export_backup and
 \*     crates/entry-points/ffi/src/backup/export.rs defra_backup_export  the
 \*     ways in, which only forward to the core
 \*   crates/surfaces/http/src/handlers/backup.rs export  the route's own check

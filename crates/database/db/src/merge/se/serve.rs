@@ -12,15 +12,11 @@ use std::future::Future;
 use std::sync::Arc;
 
 use defra_core::thread_bounds::MaybeSend;
-#[cfg(feature = "p2p")]
-use p2p::message::PushSEArtifactsReply;
 use p2p::message::{QuerySEArtifactsReply, QuerySEArtifactsRequest};
 use p2p::transport::{P2PTransport, PeerId};
-#[cfg(feature = "p2p")]
-use p2p::P2PHostHandle;
 use storage::corekv::Store;
 
-use super::receive_and_store;
+use super::receiver::receive_and_store_se as receive_and_store;
 
 /// Runs `work` on `pool` when the node has one, so a peer's SE request reads
 /// and writes storage on a worker, never on the network thread that took it.
@@ -31,7 +27,7 @@ async fn on_pool<S, T, F, Fut>(
 ) -> std::result::Result<T, String>
 where
     S: Store + 'static,
-    F: FnOnce(Arc<S>) -> Fut + MaybeSend + 'static,
+    F: OnPoolCallback<S, T, Fut> + MaybeSend + 'static,
     Fut: Future<Output = std::result::Result<T, String>> + 'static,
     T: MaybeSend + 'static,
 {
@@ -50,7 +46,7 @@ where
         work(store).await
     }
 }
-use super::storage::{fetch_doc_ids, FieldQuery};
+use super::storage::{fetch_doc_ids_se as fetch_doc_ids, FieldQuery};
 
 /// Handle an inbound `QuerySEArtifactsRequest` on the serving (replicator) node.
 ///
@@ -103,10 +99,13 @@ pub async fn handle_query_request<S, T>(
     }
 }
 
-async fn build_reply<S: Store>(
+async fn build_reply<S>(
     store: &S,
     request: &QuerySEArtifactsRequest,
-) -> std::result::Result<Vec<String>, String> {
+) -> std::result::Result<Vec<String>, String>
+where
+    S: Store,
+{
     // Artifacts live in the datastore namespace, where truncate and purge
     // delete them (Go's `DatastoreSE` keys go through the datastore too).
     let txn = datastore::BasicTxn::new(store, 0, true)
@@ -204,176 +203,19 @@ where
     result.doc_ids
 }
 
-/// Extract the `MessageID` from a CBOR-encoded `PushSEArtifactsRequest`.
-#[cfg(feature = "p2p")]
-fn extract_push_message_id(data: &[u8]) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct MsgIdOnly {
-        #[serde(rename = "MessageID")]
-        message_id: String,
-    }
-    defra_core::cbor::from_slice::<MsgIdOnly>(data)
-        .ok()
-        .map(|m| m.message_id)
-}
-
-/// Store inbound SE artifacts AND send a signed `PushSEArtifactsReply` ack.
-///
-/// Go's artifact push (`storeSEProto.SendRequest`) blocks until it receives this
-/// reply, so a Rust replicator MUST acknowledge or the Go owner's write hangs.
-/// Returns the stored doc IDs for bus events.
-#[cfg(feature = "p2p")]
-pub async fn handle_artifacts_push<S>(
-    store: &Arc<S>,
-    pool: Option<&workers::Pool>,
-    handle: &P2PHostHandle,
-    peer_id: p2p::PeerId,
-    data: &[u8],
-) -> Vec<String>
+trait OnPoolCallback<S, T, Fut>: FnOnce(Arc<S>) -> Fut
 where
     S: Store + 'static,
+    Fut: Future<Output = std::result::Result<T, String>> + 'static,
+    T: MaybeSend + 'static,
 {
-    let doc_ids = handle_artifacts_received(store, pool, &peer_id.to_string(), data).await;
-
-    if let Some(message_id) = extract_push_message_id(data) {
-        let mut reply = PushSEArtifactsReply::success(&message_id);
-        match p2p::sign_message(handle.keypair(), &mut reply) {
-            Ok(()) => {
-                if let Err(error) = handle.send_se_artifacts_response(peer_id, reply).await {
-                    tracing::warn!(peer_id = %peer_id, error = %error, "failed to ack SE artifacts push");
-                }
-            }
-            Err(error) => {
-                tracing::warn!(peer_id = %peer_id, error = %error, "failed to sign SE artifacts ack");
-            }
-        }
-    } else {
-        tracing::warn!(peer_id = %peer_id, "SE artifacts push missing MessageID; cannot ack");
-    }
-
-    doc_ids
 }
 
-#[cfg(all(test, feature = "p2p", not(target_arch = "wasm32")))]
-mod tests {
-    use std::sync::Arc;
-
-    use defra_core::RequestContext;
-    use document::{Document, NormalValue};
-    use p2p::message::{PushSEArtifactsRequest, SEArtifact, SEFieldQuery};
-    use query::DocMutator;
-    use schema::CollectionVersion;
-    use storage::corekv::{IterOptions, Iterator, Reader, Store};
-    use storage::RegolithStore;
-
-    use super::*;
-    use crate::{AutoCommitMutator, DB};
-
-    const TAG: [u8; 16] = [7; 16];
-
-    const USERS_SDL: &str = "type Users { name: String age: Int }";
-
-    fn users_schema() -> CollectionVersion {
-        query::parse_sdl(USERS_SDL).unwrap().remove(0)
-    }
-
-    fn collection_id() -> String {
-        users_schema().collection_id
-    }
-
-    /// Pushes one artifact per doc the way a document owner does, through
-    /// the libp2p push entry point the node's event loop calls.
-    async fn push(store: &Arc<RegolithStore>, handle: &P2PHostHandle, doc_ids: &[&str]) {
-        let artifacts = doc_ids
-            .iter()
-            .map(|doc_id| SEArtifact::new(*doc_id, "name", TAG.to_vec()))
-            .collect();
-        let mut request = PushSEArtifactsRequest::new(collection_id(), artifacts);
-        request.message_id = "push-1".into();
-        let data = defra_core::cbor::to_vec(&request).unwrap();
-        let mut stored =
-            handle_artifacts_push(store, None, handle, p2p::PeerId::random(), &data).await;
-        stored.sort();
-        assert_eq!(stored, doc_ids);
-    }
-
-    async fn served(store: &Arc<RegolithStore>) -> Vec<String> {
-        let request = QuerySEArtifactsRequest::new(
-            collection_id(),
-            vec![SEFieldQuery::new("name", "name", TAG.to_vec())],
-        );
-        let mut doc_ids = build_reply(&**store, &request).await.unwrap();
-        doc_ids.sort();
-        doc_ids
-    }
-
-    /// Every `/se/` key, in the root keyspace and in the datastore namespace.
-    async fn se_keys(store: &RegolithStore) -> Vec<Vec<u8>> {
-        let txn = store.new_txn(true).await.unwrap();
-        let mut keys = Vec::new();
-        for prefix in [b"/se/".to_vec(), b"d/se/".to_vec()] {
-            let mut iter = txn
-                .iterator(IterOptions::new().with_prefix(prefix))
-                .await
-                .unwrap();
-            while let Some(pair) = iter.next().await.unwrap() {
-                keys.push(pair.key.to_vec());
-            }
-            iter.close().await.unwrap();
-        }
-        keys
-    }
-
-    #[test]
-    fn received_se_artifacts_removed_by_truncate() {
-        workers::block_on(edge::compat(async {
-            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
-            db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
-                .await
-                .unwrap();
-            let store = Arc::clone(db.store());
-            // A host that is not running: the push's ack fails and is
-            // logged, which leaves the stored artifacts as they are.
-            let (_, handle, _events, _replicators) = p2p::P2PHost::new(
-                p2p::testutil::MockBitswapStore::new(),
-                edge::testing::edge(),
-            )
-            .await
-            .unwrap();
-
-            let mut doc = Document::new(users_schema());
-            doc.set("name", NormalValue::String("alice".into()))
-                .unwrap();
-            doc.set("age", NormalValue::Int(30)).unwrap();
-            let alice = AutoCommitMutator::new(db.clone())
-                .create("Users", doc)
-                .await
-                .unwrap()
-                .doc_id
-                .to_string();
-
-            push(&store, &handle, &[&alice]).await;
-            assert_eq!(served(&store).await, vec![alice.clone()]);
-
-            let filter: query::documents::Filter = serde_json::json!({"age": {"_eq": 30}}).into();
-            db.truncate_collection_as(&RequestContext::ambient(), "Users", Some(&filter))
-                .await
-                .unwrap();
-            assert!(served(&store).await.is_empty());
-            assert!(se_keys(&store).await.is_empty());
-
-            // A replicator also holds artifacts for documents it never
-            // received; only the collection-wide truncate reaches those.
-            let unheld = "bae-00000000-0000-0000-0000-000000000000";
-            push(&store, &handle, &[unheld]).await;
-            assert_eq!(served(&store).await, vec![unheld.to_owned()]);
-
-            db.truncate_collection_as(&RequestContext::ambient(), "Users", None)
-                .await
-                .unwrap();
-            assert!(served(&store).await.is_empty());
-            assert!(se_keys(&store).await.is_empty());
-        }))
-        .unwrap()
-    }
+impl<CallbackImplementation, S, T, Fut> OnPoolCallback<S, T, Fut> for CallbackImplementation
+where
+    S: Store + 'static,
+    Fut: Future<Output = std::result::Result<T, String>> + 'static,
+    T: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(Arc<S>) -> Fut + ?Sized,
+{
 }

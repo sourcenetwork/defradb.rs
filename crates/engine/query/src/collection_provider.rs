@@ -2,11 +2,26 @@
 
 use async_trait::async_trait;
 use rapidhash::RapidHashMap;
-use schema::CollectionVersion;
+use schema::{CollectionVersion, PolicyDescription};
 use std::sync::Arc;
 use storage::corekv::MaybeSendSync;
 
 use crate::error::Result;
+
+/// What a provider's view of the collections depends on, for a provider
+/// with no committed epoch, such as a transaction's: equal stamps read from
+/// one provider mean the collections it lists and returns are unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewStamp([u64; 4]);
+
+impl ViewStamp {
+    /// A transaction's own stamp (`DbTxn::view_stamp`) beside the epoch of
+    /// the committed collections it can also read.
+    pub fn new(transaction: [u64; 3], epoch: u64) -> Self {
+        let [serial, generation, writes] = transaction;
+        Self([serial, generation, writes, epoch])
+    }
+}
 
 /// Trait for resolving collection schemas by name.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -28,6 +43,13 @@ pub trait CollectionProvider: MaybeSendSync {
         None
     }
 
+    /// For a provider with no epoch, a stamp that changes whenever the
+    /// collections it lists or returns can, read before them. `None` (the
+    /// default) means it cannot tell, and its view is materialized again.
+    fn view_stamp(&self) -> Option<ViewStamp> {
+        None
+    }
+
     /// Resolve a collection by its (schema) version id, **including inactive
     /// versions**. This is required by ACP-gated paths (e.g. `_commits`) that
     /// must resolve the collection a historical block was authored under — after
@@ -39,6 +61,16 @@ pub trait CollectionProvider: MaybeSendSync {
     ) -> Result<Option<Arc<CollectionVersion>>> {
         let _ = version_id;
         Ok(None)
+    }
+
+    /// The policy that governs `version` through its collection's active
+    /// version. Historical blocks name the version that created them, so a
+    /// binding made later is visible only by resolving the active version.
+    async fn effective_policy_for_version(
+        &self,
+        version: &CollectionVersion,
+    ) -> Result<Option<PolicyDescription>> {
+        Ok(version.policy.clone())
     }
 }
 
@@ -88,5 +120,19 @@ impl CollectionProvider for StaticCollectionProvider {
             .values()
             .find(|c| c.version_id == version_id)
             .cloned())
+    }
+
+    async fn effective_policy_for_version(
+        &self,
+        version: &CollectionVersion,
+    ) -> Result<Option<PolicyDescription>> {
+        Ok(self
+            .collections
+            .values()
+            .find(|collection| {
+                collection.collection_id == version.collection_id && collection.is_active
+            })
+            .and_then(|collection| collection.policy.clone())
+            .or_else(|| version.policy.clone()))
     }
 }

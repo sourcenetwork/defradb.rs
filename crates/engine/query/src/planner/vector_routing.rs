@@ -5,19 +5,20 @@
 //!
 //! A top-level select (`planner/builder/mod.rs`) is not routed when its filter
 //! has conditions, as in Go. It reads its candidates through a secondary index
-//! when one serves the filter, or the whole collection otherwise, scores every
-//! match exactly, then sorts and applies the limit. When the similarity field
+//! when one serves the filter, via a point read for an exact document ID, or by
+//! scanning the collection. It scores every eligible match exactly, then sorts
+//! and applies pagination. When the similarity field
 //! has a vector index, the planner attaches the `VECTOR_INDEX_UNUSED` warning
 //! with reason `filter`; a field without one never warns. That check runs
-//! before [`route`], so a filtered query without a limit warns `filter` where
-//! Go warns `noLimit`. An empty filter does not keep a query from routing;
+//! before [`route`], so a filtered query warns `filter` even when Go reports
+//! `noLimit` or `multipleSimilarityFields`. An empty filter permits routing;
 //! [`route`] still decides on the rest of its shape.
 //!
-//! A one-to-many child select (`planner/joins/child_plan.rs`) differs from Go:
-//! a scalar filter does not keep it from routing. The routed child scan applies
-//! that filter to each candidate and widens the search when it drops some. A
-//! relation or `_alias` filter keeps the child off the vector index, and a
-//! child that is not routed gets no warning.
+//! An eligible one-to-many child select (`planner/joins/child_plan.rs`) can
+//! route with a scalar filter. The child scan applies the filter and parent
+//! scope before counting matches toward the page, widening the search when
+//! necessary. Relation and `_alias` filters take the exact path. Child routing
+//! decisions do not emit warnings.
 
 use crate::executor::{GqlWarning, WARNING_CODE_VECTOR_INDEX_UNUSED};
 use crate::mapper::{OrderDirection, Requestable, Select};
@@ -40,7 +41,8 @@ pub struct VectorRoute {
 
 /// Why a query was not routed. Diagnostic only, but it is what an explain
 /// output needs in order to say something more useful than "no".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.reason())]
 pub enum NotRouted {
     /// No limit, so there is no `k` to ask for.
     NoLimit,
@@ -173,7 +175,11 @@ pub fn similarity_query(select: &Select) -> SimilarityQuery {
 }
 
 /// Decides whether `query` can be answered by one of `indexes`.
-pub fn route(
+pub fn route(query: &SimilarityQuery, indexes: &[IndexDescription]) -> crate::Result<VectorRoute> {
+    route_raw(query, indexes).map_err(crate::error::QueryError::from)
+}
+
+pub(crate) fn route_raw(
     query: &SimilarityQuery,
     indexes: &[IndexDescription],
 ) -> Result<VectorRoute, NotRouted> {
@@ -199,7 +205,7 @@ pub fn route(
     }
 
     let (index_id, vector) =
-        vector_index_for(indexes, &similarity.target_field, similarity.metric)?;
+        vector_index_for_raw(indexes, &similarity.target_field, similarity.metric)?;
 
     // A wrong-length query would be scored on its shared leading elements
     // only, which is silently wrong rather than merely approximate. Zero
@@ -306,6 +312,14 @@ pub fn scoring_metric(
 /// results rather than just the cost. With one named, the index built with that
 /// metric answers, and no such index is a mismatch rather than a fallback.
 pub fn vector_index_for(
+    indexes: &[IndexDescription],
+    field_name: &str,
+    requested: Option<DistanceMetric>,
+) -> crate::Result<(u32, VectorIndexDescription)> {
+    vector_index_for_raw(indexes, field_name, requested).map_err(crate::error::QueryError::from)
+}
+
+fn vector_index_for_raw(
     indexes: &[IndexDescription],
     field_name: &str,
     requested: Option<DistanceMetric>,

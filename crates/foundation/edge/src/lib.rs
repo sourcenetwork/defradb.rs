@@ -51,6 +51,9 @@ mod timer;
 pub use compat::{compat, Compat};
 pub use config::{EdgeConfig, ThreadStart};
 pub use error::EdgeError;
+
+/// A result from the network edge runtime.
+pub type Result<Value> = std::result::Result<Value, EdgeError>;
 pub use handle::{Drained, Edge, Scope};
 #[cfg(not(target_arch = "wasm32"))]
 pub use on_demand::on_demand;

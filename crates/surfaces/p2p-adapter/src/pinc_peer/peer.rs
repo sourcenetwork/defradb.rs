@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use p2p::bitswap::{LateBoundServeAcp, ServeAcp};
-use p2p::pinc::PincTransport;
+use defra_pinc::PincTransport;
+use p2p::access::{LateBoundServeAcp, ServeAcp};
 use p2p::P2PTransport;
 use storage::corekv::Store;
 
@@ -17,8 +17,14 @@ use crate::{
 };
 
 pub type PincBlockstore<S> = blockstore::DefraBlockstore<S>;
-pub type PincCoordinator<S> = p2p::sync::PincSyncCoordinator<PincBlockstore<S>>;
+pub type PincCoordinator<S> = defra_pinc::PincSyncCoordinator<PincBlockstore<S>>;
 pub type PincReplicationStack<S> = db::merge::ReplicationStack<S, PincBlockstore<S>, PincTransport>;
+
+#[cfg(feature = "kms")]
+pub trait KmsBinder: FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {}
+
+#[cfg(feature = "kms")]
+impl<F> KmsBinder for F where F: FnOnce(Arc<dyn kms::KmsService>) + Send + 'static {}
 
 /// The management channel: inbound requests are served once `hooks` is
 /// populated, and `requester` relays outbound ones.
@@ -30,7 +36,10 @@ pub struct PincManageChannel {
 }
 
 /// A running pinc peer. Stop it with [`PincPeerShutdown::shutdown`].
-pub struct PincPeer<S: Store + 'static> {
+pub struct PincPeer<S>
+where
+    S: Store + 'static,
+{
     pub transport: PincTransport,
     pub coordinator: Arc<PincCoordinator<S>>,
     pub replication: PincReplicationStack<S>,
@@ -42,11 +51,13 @@ pub struct PincPeer<S: Store + 'static> {
     pub kms_transport: Arc<p2p::kms::PubsubKeyTransport<PincTransport>>,
     pub local_peer_id: String,
     pub shutdown: PincPeerShutdown,
-    #[cfg(not(target_arch = "wasm32"))]
     se_correlator: p2p::SeQueryCorrelator,
 }
 
-impl<S: Store + 'static> PincPeer<S> {
+impl<S> PincPeer<S>
+where
+    S: Store + 'static,
+{
     /// Binds the endpoint and starts every peer task on `config.edge`, so
     /// the caller may be on any thread or executor.
     pub async fn start(
@@ -54,26 +65,19 @@ impl<S: Store + 'static> PincPeer<S> {
         database: Arc<db::DB<S>>,
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
-    ) -> p2p::Result<Self> {
+    ) -> crate::Result<Self> {
         let edge = config.edge.clone();
         edge.spawn(Self::assemble(store, database, event_bus, config))
             .await
-            .map_err(|error| {
-                p2p::Error::Transport(format!(
-                    "pinc peer did not start on the network runtime: {error}"
-                ))
-            })?
+            .map_err(crate::Error::PeerStart)?
     }
 
-    // Nothing here is Send on wasm32, and nothing needs to be: the browser has
-    // one thread.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     async fn assemble(
         store: Arc<S>,
         database: Arc<db::DB<S>>,
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
-    ) -> p2p::Result<Self> {
+    ) -> crate::Result<Self> {
         let PincPeerConfig {
             endpoint,
             edge,
@@ -84,12 +88,15 @@ impl<S: Store + 'static> PincPeer<S> {
             rebroadcast_on_merge,
             max_merge_depth,
             retry_schedule,
+            replay_rate_limit_burst,
+            replay_rate_limit_rate,
             load_persisted_collections,
             replicator_push_options,
         } = config;
 
         let (transport, events, replicators, endpoint_task) =
-            p2p::pinc::spawn_endpoint(endpoint, edge.clone()).await?;
+            defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
+        let endpoint_task = p2p::Completion::new(endpoint_task);
         let local_peer_id = transport.local_peer_id().to_string();
         p2p::model_trace!(Crash {
             node: &local_peer_id,
@@ -126,7 +133,7 @@ impl<S: Store + 'static> PincPeer<S> {
                 Ok(coordinator) => coordinator,
                 Err(error) => {
                     stop_endpoint(&transport, endpoint_task).await;
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
 
@@ -149,7 +156,7 @@ impl<S: Store + 'static> PincPeer<S> {
         #[cfg(feature = "kms")]
         let kms_transport = match p2p::kms::PubsubKeyTransport::new(
             transport.clone(),
-            Arc::new(p2p::pinc::PincPeerIdentityResolver::new(transport.clone())),
+            Arc::new(defra_pinc::PincPeerIdentityResolver::new(transport.clone())),
             edge.clone(),
         )
         .await
@@ -158,15 +165,13 @@ impl<S: Store + 'static> PincPeer<S> {
             Err(error) => {
                 coordinator.shutdown().await;
                 stop_endpoint(&transport, endpoint_task).await;
-                return Err(p2p::Error::Transport(format!(
-                    "failed to create KMS transport: {error}"
-                )));
+                return Err(crate::Error::KmsTransport(crate::CapturedCause::new(error)));
             }
         };
         #[cfg(feature = "kms")]
         coordinator.install_kms_transport(Arc::clone(&kms_transport));
 
-        // The topics every libp2p node joins at start, so peers see each other
+        // The topics every node joins at start, as Go's nodes do, so peers see each other
         // JOINED on them. Raw: pinc has no pubsub doc-sync service, so what
         // arrives is never decoded as a head hint.
         for topic in [p2p::DOC_SYNC_TOPIC, p2p::SYNC_BRANCHABLE_TOPIC] {
@@ -187,13 +192,14 @@ impl<S: Store + 'static> PincPeer<S> {
                 transport.clone(),
                 coordinator.head_hint_car_authority(),
             )
-            .with_retry_schedule(retry_schedule.clone()),
+            .with_retry_schedule(retry_schedule.clone())
+            .with_replay_pacing(replay_rate_limit_burst, replay_rate_limit_rate),
         );
 
         // Inbound events queue in the endpoint's channel until the handler
         // below drains them, so binding ACP here precedes every merge and serve.
         serve_acp.set(ServeAcp {
-            resolver: Arc::new(p2p::pinc::PincPeerIdentityResolver::new(transport.clone())),
+            resolver: Arc::new(defra_pinc::PincPeerIdentityResolver::new(transport.clone())),
             gate: DbBlockReadGate::new_arc(Arc::clone(&document_acp)),
         });
         coordinator.set_document_acp(Arc::clone(&document_acp));
@@ -219,19 +225,15 @@ impl<S: Store + 'static> PincPeer<S> {
             }
         }
 
-        #[cfg(not(target_arch = "wasm32"))]
         let se_correlator = p2p::SeQueryCorrelator::new();
         let manage_correlator = p2p::ManageCorrelator::new();
         let manage_query_correlator = p2p::ManageQueryCorrelator::new();
         let manage_hooks = crate::manage::hooks::new_manage_hooks_cell();
 
         let replication_coordinator = Arc::clone(&coordinator);
-        // Natively each merge runs on the database's worker pool, on its
-        // document's worker; a browser's one worker is this thread.
-        #[cfg(not(target_arch = "wasm32"))]
+        // Each merge runs on the database's worker pool, on its document's
+        // worker.
         let merge_handler = replication.merge_handler_on_pool();
-        #[cfg(target_arch = "wasm32")]
-        let merge_handler = Arc::clone(&replication.merge_handler);
         let replication_bus = Arc::clone(&event_bus);
         let replication_peer = local_peer_id.clone();
         tracing::info!("Starting replication loop for P2P sync (pinc)");
@@ -280,28 +282,13 @@ impl<S: Store + 'static> PincPeer<S> {
         // The fallback for a deferred verdict no arrival can release: one
         // named nothing, one past the index's capacity, and everything the
         // index held before this process started.
-        // Natively it runs on the database's worker pool; in a browser the
-        // page's one worker is this thread, so the sweep is a task here.
-        // Either way it ends with the coordinator's shutdown.
-        #[cfg(not(target_arch = "wasm32"))]
+        // It runs on the database's worker pool and ends with the
+        // coordinator's shutdown.
         drop(db::merge::governance::start_governance_sweep(
             Arc::clone(&replication.merge_handler_inner),
             db::merge::governance::SWEEP_INTERVAL,
             coordinator.shutdown_handle(),
         ));
-        #[cfg(target_arch = "wasm32")]
-        {
-            let sweep_handler = Arc::clone(&replication.merge_handler_inner);
-            let sweep_shutdown = coordinator.shutdown_handle();
-            coordinator.spawn_background_task("governance_sweep", async move {
-                db::merge::governance::run_governance_sweep(
-                    sweep_handler,
-                    db::merge::governance::SWEEP_INTERVAL,
-                    sweep_shutdown,
-                )
-                .await;
-            });
-        }
 
         let event_handler_task = spawn_event_handler(
             events,
@@ -311,7 +298,6 @@ impl<S: Store + 'static> PincPeer<S> {
             Arc::clone(&event_bus),
             transport.clone(),
             manage_hooks.clone(),
-            #[cfg(not(target_arch = "wasm32"))]
             se_correlator.clone(),
             &edge,
         );
@@ -325,7 +311,6 @@ impl<S: Store + 'static> PincPeer<S> {
         );
         let se_repusher =
             db::merge::pooled_se_repusher(replication.broadcast_mutator.clone(), database.pool());
-        #[cfg(not(target_arch = "wasm32"))]
         replication
             .merge_handler_inner
             .set_se_repusher(se_repusher.clone());
@@ -343,8 +328,14 @@ impl<S: Store + 'static> PincPeer<S> {
             Arc::clone(&database),
             transport.clone(),
         );
-        let restored_doc_ids =
-            crate::restore_p2p_state(Arc::clone(&store), &transport, &coordinator).await;
+        let restored_doc_ids = crate::restore_p2p_state(
+            Arc::clone(&store),
+            database.pool(),
+            &transport,
+            &coordinator,
+            Some(&doc_pusher),
+        )
+        .await;
         p2p::model_trace!(RestoreReplicators);
         let mut adapter = PincP2PAdapter::with_full_context(
             transport.clone(),
@@ -390,20 +381,24 @@ impl<S: Store + 'static> PincPeer<S> {
             #[cfg(feature = "kms")]
             kms_transport,
             local_peer_id,
-            #[cfg(not(target_arch = "wasm32"))]
             se_correlator,
         })
     }
 
-    /// Bind the KMS built after the peer.
+    /// What binds the KMS built after the peer: merges decrypt with it, and
+    /// a key's arrival wakes the merges parked waiting for it.
     #[cfg(feature = "kms")]
-    pub fn wire_kms(&self, kms: Arc<dyn kms::KmsService>) {
-        self.replication.merge_handler_inner.set_kms(kms);
+    pub fn kms_binder(&self) -> impl KmsBinder {
+        let coordinator = Arc::downgrade(&self.coordinator);
+        let merge_handler = Arc::clone(&self.replication.merge_handler_inner);
+        move |kms| {
+            kms.set_key_arrival_listener(crate::key_arrival_promoter(coordinator));
+            merge_handler.set_kms(kms);
+        }
     }
 
     /// The searchable-encryption query transport, fanning encrypted queries
     /// to this peer's replicators under `key`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn se_query_transport(
         &self,
         key: db::merge::SeKeyHandle,
@@ -418,7 +413,7 @@ impl<S: Store + 'static> PincPeer<S> {
     }
 }
 
-async fn stop_endpoint(transport: &PincTransport, endpoint_task: edge::Task<()>) {
+async fn stop_endpoint(transport: &PincTransport, endpoint_task: p2p::Completion<edge::Task<()>>) {
     if let Err(error) = transport.shutdown().await {
         tracing::debug!(%error, "failed to signal pinc endpoint during setup rollback");
     }

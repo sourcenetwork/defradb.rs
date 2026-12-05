@@ -4,7 +4,7 @@
 //! multi-level filter path sub-joins, nested filter relation sub-joins,
 //! BM25 nodes, SelectNode filter wrapping, and ACP.
 
-use rapidhash::RapidHashMap;
+use rapidhash::{RapidHashMap, RapidHashSet};
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
@@ -56,9 +56,8 @@ impl Planner {
         // but the render_keys at THIS level were already correctly set when child_scan_mapping
         // was built. Reassigning would lose those render_keys, causing empty selection items
         // when both an aggregate and selection target the same relation.
-        // Leaf relation selects have no recursive join work; skipping the
-        // full planner call keeps nested synthetic order dependencies from
-        // burning another large synchronous planner stack frame.
+        // Leaf selections only need secondary ID joins. Skip the full planner
+        // call to avoid another large frame for synthetic order dependencies.
         let needs_recursive_joins = nested_select
             .fields
             .iter()
@@ -87,6 +86,13 @@ impl Planner {
             aggregate_internal_keys.extend(nested_joins_result.2);
             nested_joins_result.3
         } else {
+            child_plan = self.apply_secondary_id_joins(
+                child_plan,
+                &mut child_scan_mapping,
+                nested_select,
+                &target_collection,
+                &RapidHashSet::default(),
+            )?;
             false
         };
 
@@ -275,24 +281,20 @@ impl Planner {
                 }
             })
             .collect();
-        for remaining_path in &multi_level_paths_for_relation {
-            if let Some(first_nested) = remaining_path.first() {
-                if nested_joined_relations.contains(&first_nested.as_str()) {
-                    // Already joined from the nested selection (e.g., publisher in
-                    // book { publisher { yearOpened } }). Skip to avoid overwriting
-                    // the selection's child mapping with a full-field mapping.
-                    continue;
-                }
-            }
-            let (new_child_plan, new_child_mapping) = self.apply_multi_level_sub_joins(
-                child_plan,
-                remaining_path,
-                &target_collection,
-                child_scan_mapping.clone(),
-            )?;
-            child_plan = new_child_plan;
-            child_scan_mapping = new_child_mapping;
-        }
+        let unselected_paths: Vec<_> = multi_level_paths_for_relation
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|path| {
+                path.first()
+                    .is_some_and(|name| !nested_joined_relations.contains(&name.as_str()))
+            })
+            .collect();
+        (child_plan, child_scan_mapping) = self.apply_multi_level_filter_joins(
+            child_plan,
+            &unselected_paths,
+            &target_collection,
+            child_scan_mapping,
+        )?;
 
         // Add TypeJoinOne sub-joins for relation fields in the nested select's own filter.
         // For example, book(filter: {publisher: {yearOpened: {_geq: 2020}}}) needs a

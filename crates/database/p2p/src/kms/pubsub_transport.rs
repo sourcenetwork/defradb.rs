@@ -39,25 +39,22 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::peer_identity::PeerIdentityResolver;
-#[cfg(feature = "libp2p-transport")]
-use crate::pubsub_rpc::response_topic;
 use crate::pubsub_rpc::{derive_request_id, Correlator, InternalResponse, PublishOptions};
 use crate::topics::{DefraTopic, ENCRYPTION_TOPIC};
 use crate::transport::{P2PTransport, PeerId};
 
 /// Upper bound on how long `send_request` waits for at least one peer to be
-/// known as an encryption-topic subscriber before publishing. gossipsub
-/// propagates SUBSCRIBE control messages on its heartbeat (default 1s), so a
-/// fetch issued immediately on a key-miss can race subscription propagation.
-/// Without this wait, `flood_publish` has zero targets and the publish fails
-/// with `InsufficientPeers` — the request never reaches the wire (#976).
+/// known as an encryption-topic subscriber before publishing. A peer's join
+/// of the topic reaches this node some time after the peer connects, so a
+/// fetch issued immediately on a key-miss can race it. Without this wait the
+/// publish finds no topic peer and the request never reaches the wire (Go's
+/// gossipsub refuses it with `InsufficientPeers`) (#976).
 const SUBSCRIBER_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Gossipsub's heartbeat: it grafts the mesh on this beat, and no event
-/// marks a graft. A wait for a subscriber wakes on the transport's
-/// subscription event, and re-checks at most once a beat for a transport that
-/// surfaces none.
-const GOSSIP_HEARTBEAT: Duration = Duration::from_secs(1);
+/// How often a wait for a subscriber re-checks the topic's peers. The wait
+/// wakes on the transport's subscription event, and re-checks at most this
+/// often for a transport that surfaces none.
+const SUBSCRIBER_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Upper bound on the total wait for a key-holding peer's reply. Mirrors Go's
 /// `fetchEncryptionKeyResponseTimeout` (internal/kms/pubsub.go). Without this
@@ -69,8 +66,8 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// republished. Mirrors Go's `fetchEncryptionKeyRetryInterval`: pubsub topic
 /// membership can lag behind direct peer connections (especially right after
 /// a connect), so the first publish can be silently lost even when the
-/// subscriber is already known locally. Republishing (fresh gossipsub seqno ⇒
-/// fresh message id, so no duplicate suppression) re-solicits the reply.
+/// subscriber is already known locally. Republishing (a fresh message id, so
+/// no duplicate suppression) re-solicits the reply.
 const REPUBLISH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Upper bound on requests buffered before a handler is installed. Also the
@@ -83,12 +80,15 @@ const PENDING_CAP: usize = 32;
 /// arrive on the local `encryption/<self>/_response` sub-topic as
 /// `internalResponse` envelopes. Inbound requests on `encryption` are answered
 /// by publishing an envelope on the caller's `_response` sub-topic.
-pub struct PubsubKeyTransport<T: P2PTransport> {
+pub struct PubsubKeyTransport<T>
+where
+    T: P2PTransport,
+{
     transport: T,
     identity_resolver: Arc<dyn PeerIdentityResolver>,
     handler: AtomOption<Arc<dyn IncomingHandler>>,
     correlator: Correlator,
-    /// This node's libp2p peer id (gossip source string form).
+    /// This node's peer id, as the transport names it.
     local_peer_id: String,
     /// Pre-formatted `encryption/<self>/_response` topic this node subscribes
     /// to in order to receive replies addressed to it.
@@ -110,7 +110,10 @@ pub struct PubsubKeyTransport<T: P2PTransport> {
     subscribed: regolith::sync::Notify,
 }
 
-impl<T: P2PTransport> PubsubKeyTransport<T> {
+impl<T> PubsubKeyTransport<T>
+where
+    T: P2PTransport,
+{
     /// Construct, subscribe to ENCRYPTION_TOPIC and the local `_response`
     /// sub-topic, and register both for raw routing. Requests that arrive
     /// before a handler is installed are replayed on `edge`.
@@ -118,51 +121,10 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
         transport: T,
         identity_resolver: Arc<dyn PeerIdentityResolver>,
         edge: Edge,
-    ) -> KmsResult<Arc<Self>> {
-        let local_peer_id = transport.local_peer_id().to_string();
-        // Canonicalize through `libp2p::PeerId` when that dep is compiled in
-        // (Go wire-compat guarantee); otherwise -- and for peer ids that do
-        // not parse as libp2p ids, e.g. iroh hex -- join the transport-native
-        // string. For a base58 libp2p id both spellings are identical.
-        #[cfg(feature = "libp2p-transport")]
-        let self_response_topic = match local_peer_id.parse::<libp2p::PeerId>() {
-            Ok(pid) => response_topic(ENCRYPTION_TOPIC, &pid),
-            Err(_) => format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response"),
-        };
-        #[cfg(not(feature = "libp2p-transport"))]
-        let self_response_topic = format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response");
-
-        transport
-            .subscribe(DefraTopic::Encryption)
+    ) -> crate::Result<Arc<Self>> {
+        Self::new_port(transport, identity_resolver, edge)
             .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption topic: {e}")))?;
-        transport
-            .register_pubsub_rpc_topic(ENCRYPTION_TOPIC.to_string())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("register raw routing: {e}")))?;
-        transport
-            .subscribe_raw(self_response_topic.clone())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("subscribe encryption _response: {e}")))?;
-        transport
-            .register_pubsub_rpc_topic(self_response_topic.clone())
-            .await
-            .map_err(|e| kms::Error::Internal(format!("register _response routing: {e}")))?;
-
-        let transport = Arc::new(Self {
-            transport,
-            identity_resolver,
-            handler: AtomOption::none(),
-            correlator: Correlator::new(),
-            local_peer_id,
-            self_response_topic,
-            pending_requests: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
-            self_ref: regolith::sync::OnceCell::new(),
-            edge,
-            subscribed: regolith::sync::Notify::new(),
-        });
-        let _ = transport.self_ref.set(Arc::downgrade(&transport));
-        Ok(transport)
+            .map_err(crate::Error::Kms)
     }
 
     /// Called by the sync coordinator when a peer subscribes to `topic`: a
@@ -187,10 +149,10 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
     /// - `topic == encryption/<self>/_response`: decode the `internalResponse`
     ///   envelope and route it to the correlator for the waiting `send_request`.
     pub async fn dispatch_incoming(&self, from_peer: String, topic: String, payload: Vec<u8>) {
-        // `from_peer` is the verified gossip source in transport-native form
-        // (libp2p base58 over libp2p, iroh hex over iroh). It is forwarded
-        // through correlation/AAD as an opaque string and never parsed, so the
-        // KMS pubsub path is transport-agnostic (#976).
+        // `from_peer` is the verified gossip source as the transport names it
+        // (pinc: lowercase hex). It is forwarded through correlation/AAD as an
+        // opaque string and never parsed, so the KMS pubsub path is
+        // transport-agnostic (#976).
 
         // Reply path: our own `_response` sub-topic.
         if topic == self.self_response_topic {
@@ -319,15 +281,9 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
                 return;
             }
         };
-        // Build the caller's `_response` sub-topic from the transport-native
-        // peer-id string. Identical to `response_topic(ENCRYPTION_TOPIC, &pid)`
-        // for a libp2p base58 `from` (Go wire-compat), and correct for iroh hex
-        // peer ids that do not parse as a `libp2p::PeerId`.
+        // The caller's `_response` sub-topic, from its peer id.
         let reply_topic = format!("{ENCRYPTION_TOPIC}/{from}/_response");
-        if let Err(e) = self
-            .publish_with_graft_retry(reply_topic.clone(), bytes)
-            .await
-        {
+        if let Err(e) = self.publish(reply_topic.clone(), bytes).await {
             warn!(
                 topic = %reply_topic,
                 error = %e,
@@ -369,7 +325,7 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
     }
 
     /// Waits for a peer to subscribe to the encryption topic, or for the next
-    /// gossip heartbeat, whichever comes first: `false` once `deadline`
+    /// subscriber recheck, whichever comes first: `false` once `deadline`
     /// passes before either.
     async fn next_chance<D>(subscribed: regolith::sync::Notified<'_>, deadline: Pin<&mut D>) -> bool
     where
@@ -378,7 +334,7 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
         use futures_lite::FutureExt;
         async {
             subscribed
-                .or(crate::rt::time::sleep(GOSSIP_HEARTBEAT))
+                .or(crate::rt::time::sleep(SUBSCRIBER_RECHECK_INTERVAL))
                 .await;
             true
         }
@@ -389,40 +345,66 @@ impl<T: P2PTransport> PubsubKeyTransport<T> {
         .await
     }
 
-    /// Publish on `topic`, retrying on `InsufficientPeers` once a peer
-    /// subscribes or the mesh's next graft (a gossip heartbeat) may have
-    /// added one, within the same bounded window.
-    ///
-    /// Even after a subscriber is known, the very first publish can still race
-    /// the mesh graft (gossipsub heartbeat). Retry within the same bounded
-    /// window rather than failing outright.
-    async fn publish_with_graft_retry(&self, topic: String, payload: Vec<u8>) -> KmsResult<()> {
-        let mut deadline = std::pin::pin!(crate::rt::time::sleep(SUBSCRIBER_WAIT_TIMEOUT));
-        loop {
-            let subscribed = self.subscribed.notified();
-            match self
-                .transport
-                .publish_raw(topic.clone(), payload.clone())
-                .await
-            {
-                Ok(_) => return Ok(()),
-                Err(ref e @ crate::error::Error::GossipSubPublish(ref message))
-                    if message == "InsufficientPeers" =>
-                {
-                    debug!(topic = %topic, error = %e, "publish not yet ready; retrying");
-                    if !Self::next_chance(subscribed, deadline.as_mut()).await {
-                        return Err(kms::Error::Internal(format!("publish KMS message: {e}")));
-                    }
-                }
-                Err(e) => return Err(kms::Error::Internal(format!("publish KMS message: {e}"))),
-            }
-        }
+    /// Publish on `topic`. pinc delivers to the topic's current subscribers
+    /// and has no mesh to wait for, so there is nothing to retry.
+    async fn publish(&self, topic: String, payload: Vec<u8>) -> KmsResult<()> {
+        self.transport
+            .publish_raw(topic, payload)
+            .await
+            .map(drop)
+            .map_err(|e| kms::Error::Internal(format!("publish KMS message: {e}")))
+    }
+
+    pub(crate) async fn new_port(
+        transport: T,
+        identity_resolver: Arc<dyn PeerIdentityResolver>,
+        edge: Edge,
+    ) -> KmsResult<Arc<Self>> {
+        let local_peer_id = transport.local_peer_id().to_string();
+        // The transport's own peer id string: a pinc id is lowercase hex, and
+        // requesters address the reply topic with the same spelling.
+        let self_response_topic = format!("{ENCRYPTION_TOPIC}/{local_peer_id}/_response");
+
+        transport
+            .subscribe(DefraTopic::Encryption)
+            .await
+            .map_err(|e| kms::Error::Internal(format!("subscribe encryption topic: {e}")))?;
+        transport
+            .register_pubsub_rpc_topic(ENCRYPTION_TOPIC.to_string())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("register raw routing: {e}")))?;
+        transport
+            .subscribe_raw(self_response_topic.clone())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("subscribe encryption _response: {e}")))?;
+        transport
+            .register_pubsub_rpc_topic(self_response_topic.clone())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("register _response routing: {e}")))?;
+
+        let transport = Arc::new(Self {
+            transport,
+            identity_resolver,
+            handler: AtomOption::none(),
+            correlator: Correlator::new(),
+            local_peer_id,
+            self_response_topic,
+            pending_requests: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
+            self_ref: regolith::sync::OnceCell::new(),
+            edge,
+            subscribed: regolith::sync::Notify::new(),
+        });
+        let _ = transport.self_ref.set(Arc::downgrade(&transport));
+        Ok(transport)
     }
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<T: P2PTransport> KeyTransport for PubsubKeyTransport<T> {
+impl<T> KeyTransport for PubsubKeyTransport<T>
+where
+    T: P2PTransport,
+{
     fn name(&self) -> &'static str {
         "pubsub"
     }
@@ -452,7 +434,7 @@ impl<T: P2PTransport> KeyTransport for PubsubKeyTransport<T> {
 
         self.wait_for_subscriber().await;
         if let Err(e) = self
-            .publish_with_graft_retry(ENCRYPTION_TOPIC.to_string(), prep.data.clone())
+            .publish(ENCRYPTION_TOPIC.to_string(), prep.data.clone())
             .await
         {
             // Drop the correlation slot before returning so it doesn't linger.
@@ -597,7 +579,7 @@ impl<T: P2PTransport> KeyTransport for PubsubKeyTransport<T> {
     }
 }
 
-#[cfg(all(test, feature = "libp2p-transport"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::{Error, Result};
@@ -614,12 +596,13 @@ mod tests {
 
     type PublishedRawMessages = Arc<Atom<Vec<(String, Vec<u8>)>>>;
 
-    fn a_libp2p_peer() -> libp2p::PeerId {
-        libp2p::PeerId::from_public_key(&libp2p::identity::Keypair::generate_ed25519().public())
+    /// A fresh peer id, 64 hex digits as a pinc id is spelled.
+    fn a_peer() -> String {
+        hex::encode(uuid::Uuid::new_v4().as_bytes().repeat(2))
     }
 
-    /// Mock transport that records raw publishes and mimics the gossipsub
-    /// subscription-propagation race for `topic_peers`/`publish_raw`.
+    /// Mock transport that records raw publishes and mimics the race between
+    /// a peer's topic join and `topic_peers`/`publish_raw`.
     #[derive(Clone)]
     #[allow(clippy::type_complexity)]
     struct RacyTransport {
@@ -634,10 +617,10 @@ mod tests {
 
     impl RacyTransport {
         fn new(subscriber_visible_after: usize) -> Self {
-            let lp = a_libp2p_peer().to_string();
+            let lp = a_peer().to_string();
             Self {
                 local_peer_id: PeerId::new(lp),
-                peer: PeerId::new(a_libp2p_peer().to_string()),
+                peer: PeerId::new(a_peer().to_string()),
                 topic_peers_calls: Arc::new(AtomicUsize::new(0)),
                 subscriber_visible_after,
                 publish_attempts: Arc::new(AtomicUsize::new(0)),
@@ -675,9 +658,7 @@ mod tests {
         async fn disconnect(&self, _p: &PeerId) -> Result<()> {
             Ok(())
         }
-        async fn listen(&self, _a: PeerAddr) -> Result<()> {
-            Ok(())
-        }
+
         async fn connected_peers(&self) -> Result<Vec<PeerId>> {
             Ok(vec![self.peer.clone()])
         }
@@ -723,7 +704,7 @@ mod tests {
                 });
                 Ok(MessageId::new("ok".to_string()))
             } else {
-                Err(Error::GossipSubPublish("InsufficientPeers".to_string()))
+                Err(Error::TopicPublish("InsufficientPeers".to_string()))
             }
         }
         async fn subscribe_raw(&self, _t: String) -> Result<bool> {
@@ -742,15 +723,11 @@ mod tests {
         ) -> Result<PushLogReply> {
             Err(Error::Transport("n/a".to_string()))
         }
-        async fn send_two_stream_response(&self, _p: &PeerId, _r: PushLogReply) -> Result<()> {
-            Ok(())
-        }
+
         async fn send_doc_sync_request(&self, _p: &PeerId, _r: DocSyncRequest) -> Result<()> {
             Ok(())
         }
-        async fn send_doc_sync_response(&self, _p: &PeerId, _r: DocSyncReply) -> Result<()> {
-            Ok(())
-        }
+
         async fn send_branchable_sync_request(
             &self,
             _p: &PeerId,
@@ -758,19 +735,7 @@ mod tests {
         ) -> Result<()> {
             Ok(())
         }
-        async fn send_branchable_sync_response(
-            &self,
-            _p: &PeerId,
-            _r: BranchableSyncReply,
-        ) -> Result<()> {
-            Ok(())
-        }
-        async fn send_car_request(&self, _p: &PeerId, _c: cid::Cid) -> Result<()> {
-            Ok(())
-        }
-        async fn send_car_response(&self, _p: &PeerId, _c: Vec<u8>) -> Result<()> {
-            Ok(())
-        }
+
         async fn send_car_response_token(&self, _t: (), _c: Vec<u8>) -> Result<()> {
             Ok(())
         }
@@ -860,9 +825,9 @@ mod tests {
     }
 
     /// A subscription event wakes a request waiting for a subscriber at once,
-    /// not at the next gossip heartbeat.
+    /// not at the next subscriber recheck.
     #[nuclei::test(start_paused = true)]
-    async fn a_subscription_event_wakes_a_waiting_request_before_the_heartbeat() {
+    async fn a_subscription_event_wakes_a_waiting_request_before_the_recheck() {
         let transport = RacyTransport::new(2);
         let published = transport.published.clone();
         let kt = PubsubKeyTransport::new(
@@ -885,7 +850,7 @@ mod tests {
         sent.expect("send_request must succeed");
         assert_eq!(published.load().len(), 1);
         assert!(
-            started.elapsed() < GOSSIP_HEARTBEAT,
+            started.elapsed() < SUBSCRIBER_RECHECK_INTERVAL,
             "woken by the event: {:?}",
             started.elapsed()
         );
@@ -952,7 +917,7 @@ mod tests {
             data,
             from: Vec::new(),
         };
-        let responder = a_libp2p_peer();
+        let responder = a_peer();
         kt.dispatch_incoming(
             responder.to_string(),
             kt.self_response_topic().to_string(),
@@ -1004,7 +969,7 @@ mod tests {
             from: Vec::new(),
         };
         kt.dispatch_incoming(
-            a_libp2p_peer().to_string(),
+            a_peer().to_string(),
             kt.self_response_topic().to_string(),
             empty_envelope.to_cbor().unwrap(),
         )
@@ -1015,7 +980,7 @@ mod tests {
             blocks: vec![vec![4, 5, 6]],
             ephemeral_public_key: vec![7; 32],
         };
-        let key_responder = a_libp2p_peer();
+        let key_responder = a_peer();
         let key_envelope = InternalResponse {
             id: request_id.to_string(),
             err: String::new(),
@@ -1081,7 +1046,7 @@ mod tests {
                 from: Vec::new(),
             };
             kt.dispatch_incoming(
-                a_libp2p_peer().to_string(),
+                a_peer().to_string(),
                 kt.self_response_topic().to_string(),
                 envelope.to_cbor().unwrap(),
             )
@@ -1151,7 +1116,7 @@ mod tests {
                 from: Vec::new(),
             };
             kt.dispatch_incoming(
-                a_libp2p_peer().to_string(),
+                a_peer().to_string(),
                 kt.self_response_topic().to_string(),
                 envelope.to_cbor().unwrap(),
             )
@@ -1226,7 +1191,7 @@ mod tests {
                 from: Vec::new(),
             };
             kt.dispatch_incoming(
-                a_libp2p_peer().to_string(),
+                a_peer().to_string(),
                 kt.self_response_topic().to_string(),
                 envelope.to_cbor().unwrap(),
             )
@@ -1312,7 +1277,7 @@ mod tests {
         let transport = RacyTransport::new(0);
         let published = transport.published.clone();
         let source_peer_id = transport.local_peer_id().to_string();
-        let caller = a_libp2p_peer();
+        let caller = a_peer();
         let authorizer =
             identity::RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
         let capability = crate::generate_explicit_replay_capability(
@@ -1346,7 +1311,7 @@ mod tests {
             .await;
 
         let pubs = published.load();
-        let expected_topic = response_topic(ENCRYPTION_TOPIC, &caller);
+        let expected_topic = format!("{ENCRYPTION_TOPIC}/{caller}/_response");
         let reply_pub = pubs
             .iter()
             .find(|(t, _)| *t == expected_topic)
@@ -1392,7 +1357,7 @@ mod tests {
 
     async fn assert_buffered_request_is_served<I>(install: I)
     where
-        I: FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>),
+        I: AssertBufferedRequestIsServedCallback,
     {
         struct FixedIdentityResolver(identity::Did);
         #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -1425,7 +1390,7 @@ mod tests {
 
         let transport = RacyTransport::new(0);
         let published = transport.published.clone();
-        let caller = a_libp2p_peer();
+        let caller = a_peer();
         let resolved_did: identity::Did = "did:key:zalice".parse().unwrap();
         let seen = Arc::new(AtomOption::none());
         let kt = PubsubKeyTransport::new(
@@ -1451,7 +1416,7 @@ mod tests {
             Arc::new(EchoHandler { seen: seen.clone() }),
         );
 
-        let expected_topic = response_topic(ENCRYPTION_TOPIC, &caller);
+        let expected_topic = format!("{ENCRYPTION_TOPIC}/{caller}/_response");
         let mut served = false;
         for _ in 0..100 {
             if published.load().iter().any(|(t, _)| *t == expected_topic) {
@@ -1468,5 +1433,16 @@ mod tests {
             seen.load().map(|seen| seen.peer_id.clone()),
             Some(caller.to_string())
         );
+    }
+
+    trait AssertBufferedRequestIsServedCallback:
+        FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>)
+    {
+    }
+
+    impl<CallbackImplementation> AssertBufferedRequestIsServedCallback for CallbackImplementation where
+        CallbackImplementation:
+            FnOnce(Arc<PubsubKeyTransport<RacyTransport>>, Arc<dyn IncomingHandler>) + ?Sized
+    {
     }
 }

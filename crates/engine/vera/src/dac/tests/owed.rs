@@ -34,8 +34,12 @@ struct OwedProvider {
     expired: AtomicBool,
     /// Expire the delegation while the write is on its way.
     expires_in_flight: AtomicBool,
+    /// Report a lapsed delegation with the provider's validity window.
+    windowed: AtomicBool,
     /// The tokens the writes were sent with.
     tokens: SegQueue<String>,
+    /// How many registrations were submitted.
+    registrations: std::sync::atomic::AtomicUsize,
 }
 
 impl OwedProvider {
@@ -48,7 +52,9 @@ impl OwedProvider {
             key_vanishes: AtomicBool::new(false),
             expired: AtomicBool::new(false),
             expires_in_flight: AtomicBool::new(false),
+            windowed: AtomicBool::new(false),
             tokens: SegQueue::new(),
+            registrations: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -60,7 +66,11 @@ impl OwedProvider {
         std::iter::from_fn(|| self.tokens.pop()).collect()
     }
 
-    fn write(&self, token: &str) -> std::result::Result<bool, ProviderError> {
+    fn registrations(&self) -> usize {
+        self.registrations.load(Ordering::Relaxed)
+    }
+
+    fn write(&self, token: &str) -> crate::Result<bool> {
         self.tokens.push(token.to_string());
         if self.expires_in_flight.load(Ordering::Relaxed) {
             self.expired.store(true, Ordering::Relaxed);
@@ -84,7 +94,7 @@ impl VeraProvider for OwedProvider {
         "0x0".to_string()
     }
 
-    async fn create_bearer_token(&self, did: &str) -> std::result::Result<String, ProviderError> {
+    async fn create_bearer_token(&self, did: &str) -> crate::Result<String> {
         self.create_bearer_token_as(&RequestContext::ambient(), did)
             .await
     }
@@ -93,7 +103,7 @@ impl VeraProvider for OwedProvider {
         &self,
         context: &RequestContext,
         did: &str,
-    ) -> std::result::Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         if self.holds_key_for(did) {
             return Ok(format!("signed:{did}"));
         }
@@ -134,10 +144,7 @@ impl VeraProvider for OwedProvider {
         })
     }
 
-    fn caller_of_delegation(
-        &self,
-        token: &str,
-    ) -> Option<std::result::Result<acp::AuthenticatedCaller, ProviderError>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<acp::AuthenticatedCaller>> {
         let did = token.strip_prefix("delegation:")?;
         Some(if self.expired.load(Ordering::Relaxed) {
             Err(ProviderError::Config("caller delegation: expired".into()))
@@ -153,10 +160,21 @@ impl VeraProvider for OwedProvider {
         &self,
         token: &str,
         command: &crate::PolicyCommand<'_>,
-    ) -> Option<std::result::Result<String, ProviderError>> {
+    ) -> Option<crate::Result<String>> {
         let (did, names) = token.strip_prefix("request:")?.split_once('|')?;
         Some(if self.expired.load(Ordering::Relaxed) {
-            Err(ProviderError::Config("request delegation: expired".into()))
+            if self.windowed.load(Ordering::Relaxed) {
+                Err(ProviderError::DelegationOutsideWindow(
+                    acp::DelegationWindow {
+                        not_before: 10,
+                        expires_at: 20,
+                        provider_time: 21,
+                        refusal: acp::WindowRefusal::Expired,
+                    },
+                ))
+            } else {
+                Err(ProviderError::Config("request delegation: expired".into()))
+            }
         } else if names != named(command) {
             Err(ProviderError::Config(
                 "request delegation: bound to another request".into(),
@@ -170,7 +188,7 @@ impl VeraProvider for OwedProvider {
         &self,
         _policy_yaml: &str,
         _nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         unreachable!("no policy is created here")
     }
 
@@ -181,7 +199,8 @@ impl VeraProvider for OwedProvider {
         _resource: &str,
         _object_id: &str,
         _relationships: &[acp::DerivedRelationship],
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
+        self.registrations.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -191,7 +210,7 @@ impl VeraProvider for OwedProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         Ok(())
     }
 
@@ -203,7 +222,7 @@ impl VeraProvider for OwedProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write(bearer_token)
     }
 
@@ -215,7 +234,7 @@ impl VeraProvider for OwedProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write(bearer_token)
     }
 
@@ -230,7 +249,7 @@ impl VeraProvider for OwedProvider {
         _subject_resource: &str,
         _subject_object_id: &str,
         _subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write(bearer_token)
     }
 
@@ -245,7 +264,7 @@ impl VeraProvider for OwedProvider {
         _subject_resource: &str,
         _subject_object_id: &str,
         _subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write(bearer_token)
     }
 
@@ -259,14 +278,14 @@ impl VeraProvider for OwedProvider {
         _subject_resource: &str,
         _subject_object_id: &str,
         _subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.write("the providers own actor")
     }
 
     async fn query_policy(
         &self,
         _policy_id: &str,
-    ) -> std::result::Result<Option<crate::ProviderPolicyInfo>, ProviderError> {
+    ) -> crate::Result<Option<crate::ProviderPolicyInfo>> {
         Ok(None)
     }
 
@@ -275,7 +294,7 @@ impl VeraProvider for OwedProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(bool, String), ProviderError> {
+    ) -> crate::Result<(bool, String)> {
         Ok((false, String::new()))
     }
 
@@ -286,7 +305,7 @@ impl VeraProvider for OwedProvider {
         _object_id: &str,
         permission: &str,
         actor_did: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         Ok(permission == "manager" && actor_did == HELD)
     }
 }
@@ -716,6 +735,100 @@ fn a_delegation_bound_to_one_request_counts_for_the_command_it_names_only() {
     provider.expired.store(true, Ordering::Relaxed);
     assert!(unavailable(
         bound.command_authority(&did(REMOTE), registration("doc-1"))
+    ));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.request_bound_authority")]
+fn a_host_prechecks_the_presented_delegation() {
+    let provider = OwedProvider::new(true);
+    let acp = VeraDocumentACP::new(provider.clone());
+    let registration = |object| acp::ProviderCommand::RegisterObject {
+        relationships: &[],
+        policy_id: "policy-1",
+        resource: "users",
+        object,
+    };
+    let answer = |result: Result<OwedAuthority>| match result {
+        Ok(authority) => format!("accepted: {authority:?}"),
+        Err(error) => format!("refused: {error:?}"),
+    };
+    let compare = |actor: &str, token: &str, object: &'static str| {
+        let sent =
+            presenting(&acp, actor, token).command_authority(&did(actor), registration(object));
+        let checked = acp.request_bound_authority(&did(actor), token, registration(object));
+        assert_eq!(
+            answer(sent),
+            answer(checked),
+            "actor: {actor}, token: {token}"
+        );
+    };
+
+    let accepted = bound_to(REMOTE, "register doc-1");
+    compare(REMOTE, &accepted, "doc-1");
+    compare(REMOTE, &accepted, "doc-2");
+    compare(REMOTE, &bound_to(HELD, "register doc-1"), "doc-1");
+    compare(REMOTE, "delegation:not-a-request-binding", "doc-1");
+    assert!(matches!(
+        acp.request_bound_authority(&did(REMOTE), &accepted, registration("doc-1")),
+        Ok(OwedAuthority::Delegation { .. })
+    ));
+    let held = bound_to(HELD, "register doc-1");
+    assert_eq!(
+        acp.request_bound_authority(&did(HELD), &held, registration("doc-1"))
+            .unwrap(),
+        OwedAuthority::Delegation { token: held }
+    );
+    assert!(matches!(
+        acp.request_bound_authority(&did(HELD), "not-a-delegation-at-all", registration("doc-1")),
+        Err(acp::Error::OwedAuthorityUnavailable { ref actor, .. }) if actor == HELD
+    ));
+
+    provider.expired.store(true, Ordering::Relaxed);
+    compare(REMOTE, &accepted, "doc-1");
+
+    provider.windowed.store(true, Ordering::Relaxed);
+    let sent =
+        presenting(&acp, REMOTE, &accepted).command_authority(&did(REMOTE), registration("doc-1"));
+    let checked = acp.request_bound_authority(&did(REMOTE), &accepted, registration("doc-1"));
+    assert!(matches!(
+        sent,
+        Err(acp::Error::DelegationOutsideWindow { .. })
+    ));
+    let acp::Error::DelegationOutsideWindow { actor, window } = checked.unwrap_err() else {
+        panic!("the precheck reports the delegation outside its window");
+    };
+    assert_eq!(actor, REMOTE);
+    assert_eq!(
+        window,
+        acp::DelegationWindow {
+            not_before: 10,
+            expires_at: 20,
+            provider_time: 21,
+            refusal: acp::WindowRefusal::Expired,
+        }
+    );
+    assert!(provider.sent().is_empty(), "the check sent nothing");
+    assert_eq!(provider.registrations(), 0, "the check registered nothing");
+
+    let gate = acp::ExternalDocumentAcp::new(
+        Arc::new(VeraDocumentACP::new(OwedProvider::new(true))),
+        Arc::new(storage::RegolithStore::in_memory().unwrap()),
+    );
+    assert_eq!(
+        gate.request_bound_authority(&did(REMOTE), &accepted, registration("doc-1"))
+            .unwrap(),
+        OwedAuthority::Delegation {
+            token: accepted.clone()
+        }
+    );
+    assert!(matches!(
+        gate.request_bound_authority(&did(REMOTE), "delegation:not-a-request-binding", registration("doc-1")),
+        Err(acp::Error::OwedAuthorityUnavailable { ref actor, .. }) if actor == REMOTE
+    ));
+    assert!(matches!(
+        gate.request_bound_authority(&did(HELD), "not-a-delegation-at-all", registration("doc-1")),
+        Err(acp::Error::OwedAuthorityUnavailable { ref actor, .. }) if actor == HELD
     ));
 }
 

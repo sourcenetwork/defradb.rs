@@ -3,8 +3,8 @@
 use clap::{Parser, Subcommand};
 
 use crate::commands::{
-    ClientArgs, IdentityArgs, KeyringArgs, SdlArgs, ServerDumpArgs, StartCommand, StorageArgs,
-    VersionArgs,
+    ClientArgs, HubArgs, IdentityArgs, KeyringArgs, SdlArgs, ServerDumpArgs, StartCommand,
+    StorageArgs, VersionArgs, WizardArgs,
 };
 use crate::config::Config;
 use crate::error::Result;
@@ -182,6 +182,9 @@ pub enum Command {
     /// Start a DefraDB node
     Start(StartCommand),
 
+    /// Run a pinc hub, which nodes' topics and KMS key exchange run through
+    Hub(HubArgs),
+
     /// Display the version information of DefraDB and its components
     Version(VersionArgs),
 
@@ -200,8 +203,11 @@ pub enum Command {
     /// Dump server-side data
     ServerDump(ServerDumpArgs),
 
-    /// Inspect local database storage.
+    /// Inspect or checkpoint local database storage.
     Storage(StorageArgs),
+
+    /// Runs the DefraDB setup wizard
+    Wizard(WizardArgs),
 }
 
 impl Cli {
@@ -209,6 +215,7 @@ impl Cli {
     pub async fn execute(self, config: Config, edge: edge::Edge) -> Result<()> {
         match self.command {
             Command::Start(args) => args.execute(config, edge).await,
+            Command::Hub(args) => args.execute(config, edge).await,
             Command::Version(args) => args.execute(),
             Command::Keyring(args) => args.execute(config),
             Command::Client(args) => args.execute(config, self.url, edge).await,
@@ -216,6 +223,7 @@ impl Cli {
             Command::Sdl(args) => args.execute(),
             Command::ServerDump(args) => args.execute(&config).await,
             Command::Storage(args) => args.execute(&config).await,
+            Command::Wizard(args) => args.execute(config, edge).await,
         }
     }
 }

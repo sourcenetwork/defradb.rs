@@ -36,8 +36,18 @@ impl State {
         name: &str,
         txn: Option<usize>,
         args: &[&str],
+    ) -> crate::Result<Value> {
+        self.defra_client_on_harness(name, txn, args)
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn defra_client_on_harness(
+        &self,
+        name: &str,
+        txn: Option<usize>,
+        args: &[&str],
     ) -> Result<Value, String> {
-        self.defra_client_as(name, txn, None, args)
+        self.defra_client_as_harness(name, txn, None, args)
     }
 
     /// [`State::defra_client_on`] as client identity `identity` when the
@@ -48,9 +58,39 @@ impl State {
         txn: Option<usize>,
         identity: Option<u64>,
         args: &[&str],
+    ) -> crate::Result<Value> {
+        self.defra_client_as_harness(name, txn, identity, args)
+            .map_err(crate::Error::operation)
+    }
+
+    pub(crate) fn defra_client_as_harness(
+        &self,
+        name: &str,
+        txn: Option<usize>,
+        identity: Option<u64>,
+        args: &[&str],
     ) -> Result<Value, String> {
-        self.defra_client_output(name, txn, identity, args)
-            .and_then(|output| client_result(&output))
+        let output = self
+            .defra_client_output(name, txn, identity, args)
+            .map_err(|error| error.to_string())?;
+        client_result(&output)
+    }
+
+    /// [`State::defra_client_as`], keeping the exit status of a failed run.
+    pub fn defra_client_status_as(
+        &self,
+        name: &str,
+        txn: Option<usize>,
+        identity: Option<u64>,
+        args: &[&str],
+    ) -> crate::Result<Value> {
+        let output = self.defra_client_output(name, txn, identity, args)?;
+        client_result(&output).map_err(|stderr| {
+            crate::Error::cli(CliFailure {
+                stderr,
+                status: output.status.code(),
+            })
+        })
     }
 
     /// `defra client query` as [`State::defra_client_as`] runs it: what
@@ -61,9 +101,8 @@ impl State {
         txn: Option<usize>,
         identity: Option<u64>,
         args: &[&str],
-    ) -> Result<Value, String> {
-        self.defra_client_output(name, txn, identity, args)
-            .and_then(|output| query_result(&output))
+    ) -> crate::Result<Value> {
+        query_result(&self.defra_client_output(name, txn, identity, args)?)
     }
 
     fn defra_client_output(
@@ -72,8 +111,8 @@ impl State {
         txn: Option<usize>,
         identity: Option<u64>,
         args: &[&str],
-    ) -> Result<Output, String> {
-        let url = self.url_on(name).map_err(|failure| failure.message)?;
+    ) -> crate::Result<Output> {
+        let url = self.url_on(name)?;
         let txn = self.txn_id(txn);
         let key = identity.map(crate::scenario::identity::private_key_hex);
         let mut all = Vec::with_capacity(args.len() + 4);
@@ -108,10 +147,10 @@ impl State {
 /// A response with errors must come with a non-zero exit and `Error: server
 /// returned error: <the messages, joined by "; ">` on stderr, and one without
 /// errors with a zero exit (`defra.cli.query.error_code`).
-fn query_result(output: &Output) -> Result<Value, String> {
+fn query_result(output: &Output) -> crate::Result<Value> {
     let response = match serde_json::from_slice::<Value>(&output.stdout) {
         Ok(response) if response.is_object() => response,
-        _ => return client_result(output),
+        _ => return client_result(output).map_err(crate::Error::operation),
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
     let messages: Vec<&str> = response["errors"]
@@ -123,15 +162,13 @@ fn query_result(output: &Output) -> Result<Value, String> {
     let reported = format!("Error: server returned error: {}", messages.join("; "));
     match (messages.is_empty(), output.status.success()) {
         (true, true) => Ok(response),
-        (true, false) => Err(stderr.trim().to_owned()),
-        (false, true) => Err(format!(
-            "`defra client query` printed errors but exited zero: {response}"
-        )),
+        (true, false) => Err(crate::Error::operation(stderr.trim().to_owned())),
+        (false, true) => Err(crate::Error::CliQueryExitedZero(response)),
         (false, false) if stderr.contains(&reported) => Ok(response),
-        (false, false) => Err(format!(
-            "`defra client query` printed errors but its stderr lacks {reported:?}: {}",
-            stderr.trim()
-        )),
+        (false, false) => Err(crate::Error::CliQueryStderr {
+            expected: reported,
+            stderr: stderr.trim().to_owned(),
+        }),
     }
 }
 
@@ -179,19 +216,26 @@ mod tests {
     #[test]
     fn errors_with_a_zero_exit_fail() {
         let printed = output(0, REFUSED, "");
-        assert!(query_result(&printed).unwrap_err().contains("exited zero"));
+        let error = query_result(&printed).unwrap_err();
+        assert!(matches!(error, crate::Error::CliQueryExitedZero(_)));
+        assert!(error.to_string().contains("exited zero"));
     }
 
     #[test]
     fn errors_without_their_stderr_fail() {
         let printed = output(1, REFUSED, "Error: something else\n");
-        assert!(query_result(&printed).unwrap_err().contains("stderr lacks"));
+        let error = query_result(&printed).unwrap_err();
+        assert!(matches!(error, crate::Error::CliQueryStderr { .. }));
+        assert!(error.to_string().contains("stderr lacks"));
     }
 
     #[test]
     fn data_with_a_failed_exit_fails_with_its_stderr() {
         let printed = output(1, r#"{"data": {"User": []}}"#, "Error: boom\n");
-        assert_eq!(query_result(&printed).unwrap_err(), "Error: boom");
+        assert_eq!(
+            query_result(&printed).unwrap_err().to_string(),
+            "Error: boom"
+        );
     }
 
     #[test]
@@ -202,4 +246,12 @@ mod tests {
             json!({"data": {"User": []}})
         );
     }
+}
+
+/// A `defra client` run that failed: what it printed to stderr and its exit
+/// status (`None` when it was killed by a signal or never ran).
+#[derive(Clone, Debug)]
+pub struct CliFailure {
+    pub stderr: String,
+    pub status: Option<i32>,
 }

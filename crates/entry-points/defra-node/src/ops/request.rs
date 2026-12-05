@@ -100,10 +100,14 @@ pub(crate) fn acting_identity(context: &RequestContext) -> Result<Option<Did>> {
 }
 
 /// A transaction failure with Go's words: only a missing transaction has its
-/// own text, and a refused field type keeps its code.
-pub(crate) fn transaction_error(error: TransactionError) -> Error {
+/// own text, and a refused field type keeps its code. The commit outcome the
+/// error carries stays with it.
+pub(crate) fn transaction_error(error: query::QueryError) -> Error {
+    let query::QueryError::Transaction(error) = error else {
+        return error.into();
+    };
     match error {
-        TransactionError::NotFound(_) => Error::TransactionNotFound,
+        TransactionError::NotFound(_) => Error::TransactionNotFound(error.commit_outcome()),
         conflict @ TransactionError::Conflict(_) => Error::TransactionConflict(conflict),
         TransactionError::UnsupportedFieldType(refusals) => {
             Error::AddCollection(db::AddCollectionError::UnsupportedFieldType(refusals))

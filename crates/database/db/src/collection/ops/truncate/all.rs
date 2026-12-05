@@ -4,7 +4,10 @@ use super::*;
 
 const CHUNK_SIZE: usize = 1000;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Delete every document of `collection`, with its heads, blocks and
     /// index entries, keeping the collection; the number of documents.
     ///
@@ -25,11 +28,20 @@ impl<S: Store> crate::database::DB<S> {
         self.truncate_documents(collection).await
     }
 
+    /// Every document is marked deleted before any chunk is purged. A purge
+    /// deletes the keys writers merge into, so a writer committing during a
+    /// purge attempt would make it run again; once the markers commit, no
+    /// local writer of these documents can commit, and each purge attempt
+    /// meets only creates, deletes and merges from peers
+    /// (proofs/tla/TruncateUnderWriters.tla).
     async fn truncate_documents(self: &Arc<Self>, collection: &Collection) -> Result<usize>
     where
         S: 'static,
     {
         let doc_ids = self.collect_doc_short_ids(collection).await?;
+        for chunk in doc_ids.chunks(CHUNK_SIZE) {
+            self.mark_chunk_deleted(collection, chunk).await?;
+        }
         for chunk in doc_ids.chunks(CHUNK_SIZE) {
             self.truncate_chunk(collection, chunk).await?;
         }
@@ -52,7 +64,7 @@ impl<S: Store> crate::database::DB<S> {
             let doc_prefix = collection.collection_key_prefix();
             let prefix_len = doc_prefix.len();
             let opts = IterOptions::new().with_prefix(doc_prefix);
-            let mut iter = datastore.iterator(opts).await.map_err(Error::Storage)?;
+            let mut iter = datastore.iterator(opts).await.map_err(Error::from)?;
             let mut ids = Vec::new();
             while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
                 if let Ok(doc_short_id) = decode_doc_short_id(&pair.key[prefix_len..]) {
@@ -64,6 +76,35 @@ impl<S: Store> crate::database::DB<S> {
         }
         let _ = txn.discard();
         Ok(doc_ids)
+    }
+
+    /// Set the deletion marker of a chunk of documents in one engine-retried
+    /// transaction. It reads nothing and puts only markers, which no update
+    /// writes, so an update never makes it run again.
+    async fn mark_chunk_deleted(
+        self: &Arc<Self>,
+        collection: &Collection,
+        doc_short_ids: &[u64],
+    ) -> Result<()>
+    where
+        S: 'static,
+    {
+        let collection = collection.clone();
+        let doc_short_ids = doc_short_ids.to_vec();
+        self.transact_db(move |txn| {
+            let collection = collection.clone();
+            let doc_short_ids = doc_short_ids.clone();
+            Box::pin(async move {
+                let datastore = txn.datastore()?;
+                for &doc_short_id in &doc_short_ids {
+                    collection
+                        .set_deletion_marker(&datastore, doc_short_id)
+                        .await?;
+                }
+                Ok(())
+            })
+        })
+        .await
     }
 
     /// Delete data for a chunk of doc short IDs in one engine-retried write
@@ -103,17 +144,15 @@ impl<S: Store> crate::database::DB<S> {
                 collection.deleted_key(doc_short_id),
                 collection.version_key(doc_short_id),
             ] {
-                datastore.delete(&key).await.map_err(Error::Storage)?;
+                datastore.delete(&key).await.map_err(Error::from)?;
             }
 
-            let heads = crate::block::heads::document::load(&headstore, doc_short_id)
-                .await
-                .map_err(Error::Storage)?;
+            let heads = crate::block::heads::document::load(&headstore, doc_short_id).await?;
             let block_cids = crate::block::heads::document::live_cids(&heads);
             headstore
                 .delete(&crate::block::heads::document::set_key(doc_short_id))
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             delete_prefix(
                 &headstore,
                 HeadstorePriorityKey::document_prefix(doc_short_id),
@@ -127,10 +166,8 @@ impl<S: Store> crate::database::DB<S> {
                         "document short ID {doc_short_id} has no canonical DocID"
                     ))
                 })?;
-            datastore
-                .project_document(collection.name(), &doc_id)
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(&(datastore), collection.name(), &doc_id)
+                .await?;
             crate::block::cleanup::delete_owned_dag(
                 &blockstore,
                 &systemstore,
@@ -213,13 +250,12 @@ impl<S: Store> crate::database::DB<S> {
         // Collect block CIDs from the collection's heads, then delete them
         // with the guards that record their publication.
         let block_cids = crate::block::heads::live_collection_heads(&headstore, short_id)
-            .await
-            .map_err(Error::Storage)?
+            .await?
             .live;
         headstore
             .delete(&HeadstoreColSetKey::new(short_id).bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         delete_prefix(
             &headstore,
             HeadstoreColPublishedKey::collection_prefix(short_id),

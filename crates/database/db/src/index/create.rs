@@ -74,7 +74,7 @@ where
                 collection.schema(),
                 self.name.as_deref().unwrap_or(""),
                 &self.fields,
-                self.kind,
+                self.kind.clone(),
             )
             .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let index = self
@@ -86,20 +86,25 @@ where
                     IndexCreation {
                         name: self.name.as_deref(),
                         fields: self.fields.clone(),
-                        kind: self.kind,
+                        kind: self.kind.clone(),
                     },
                 )
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let collection_id = collection.collection_id().to_string();
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new((index, collection_id)) as RetryAttemptValue)
         })
     }
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Create an index of `kind` over `fields` on `collection_name`, then
     /// index every document the collection already holds. A missing or empty
     /// `name` is generated.
@@ -296,6 +301,30 @@ impl<S: Store> DB<S> {
         creation: IndexCreation<'_>,
     ) -> Result<IndexDescription> {
         crate::chunk::ensure_admin_changeable(collection.schema())?;
+        if let IndexKind::FullText(fulltext) = &creation.kind {
+            let field = collection
+                .schema()
+                .fields
+                .iter()
+                .find(|field| field.name == fulltext.field_name)
+                .ok_or_else(|| {
+                    Error::Other(format!(
+                        "full-text index field '{}' does not exist",
+                        fulltext.field_name
+                    ))
+                })?;
+            if !matches!(
+                field.kind,
+                schema::FieldKind::Scalar(
+                    schema::ScalarKind::String | schema::ScalarKind::NillableString
+                )
+            ) {
+                return Err(Error::Other(format!(
+                    "full-text index field '{}' must be a String",
+                    fulltext.field_name
+                )));
+            }
+        }
         let collection_id = collection.collection_id().to_string();
         let (index, committed_schema) = {
             let datastore = txn.datastore()?;
@@ -490,7 +519,9 @@ where
                 )
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(definition) as RetryAttemptValue)
         })

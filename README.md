@@ -2,7 +2,7 @@
 
 Rust implementation of [DefraDB](https://github.com/sourcenetwork/defradb) — a peer-to-peer document database with content-addressed CRDTs, access control, and GraphQL.
 
-Targets embedded, edge, browser (WASM), and server deployments with **full Go DefraDB network interoperability**.
+Targets embedded, edge, browser (WASM), and server deployments, with Go DefraDB's CLI, HTTP API and GraphQL behaviour.
 
 Storage is [Regolith](https://github.com/sourcenetwork/regolith), an ACID,
 pure-Rust embedded LSM-tree engine built for edge systems. It is the only
@@ -13,12 +13,12 @@ being held and not by the size of the data.
 
 ## Status
 
-Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API, GraphQL query engine, and P2P replication. Go and Rust nodes can connect and replicate data.
+Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API and GraphQL query engine. P2P replication runs on [pinc](https://github.com/sourcenetwork/pinc), which Go nodes do not speak.
 
 ## Features
 
 - **GraphQL query engine** — queries, mutations, subscriptions, aggregates, explain - full coverage of the defradb test suite
-- **P2P replication** — `libp2p` (primary, go compatable) and [`iroh`](https://github.com/n0-computer/iroh) (optional) transports
+- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc): direct QUIC connections, and topics through hubs (`defradb hub`)
 - **Access control** — local Zanzibar engine, and remote via [`vera.rs`](https://github.com/sourcenetwork/vera.rs) (Commonware)
 - **Full-text search** — (rust only) BM25 ranking with language-aware tokenization
 - **Schema migration** — non-destructive evolution via WASM transforms (Lens)
@@ -28,6 +28,13 @@ Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API,
 - **WASM client** — full database client compiled to WebAssembly for browsers
 - **FFI bindings** — C-compatible static library for embedding in Go and other languages
 - **Docker** — multi-arch images at `ghcr.io/sourcenetwork/defradb-rs`
+
+The browser ships English BM25 stemming and stop words. It accepts the
+`@fulltext` default and any name that native builds resolve to English, such
+as `en`. Existing non-English indexes do not block ordinary browser reads
+or writes, but their postings are neither searchable nor maintained there.
+Drop and recreate an index with English to search it in a browser, or rebuild
+it on a native build to use its original analyzer.
 
 ## Building
 
@@ -82,7 +89,7 @@ nix shell nixpkgs#temurin-bin nixpkgs#elan   # java for TLC, lake for Lean
 
 `just setup` includes browser setup. On macOS, missing Firefox produces a
 warning rather than blocking setup; install it in `/Applications` or
-`~/Applications` before running `just test-wasm` or `just test-browser-p2p`.
+`~/Applications` before running `just test-wasm`.
 Browsers already on `PATH` are also recognized. Run `just setup-browser` to
 retry browser setup separately.
 
@@ -99,11 +106,10 @@ just ci                # Reproduce the CI pipeline locally
 
 ### FFI release variants
 
-Every release ships three FFI families: **full** (`defra-ffi_*`), carrying the
-libp2p transport and Lens migrations; **iroh**
-(`defra-ffi-iroh_*`), an iOS XCFramework that adds the iroh transport on top of
-libp2p; and **lean** (`defra-ffi-lean_*`), libp2p-only with no Lens migrations. Iroh ships in that XCFramework alone, so no single
-artifact carries every capability. All of them expose the same `defra.h`
+Every release ships FFI families that differ in what they carry: **full**
+(`defra-ffi_*`), with P2P over pinc and Lens migrations; and **lean**
+(`defra-ffi-lean_*`), with P2P over pinc and no Lens migrations. All of them
+expose the same `defra.h`
 and the same mobile JSON schema, so the choice is a size tradeoff and not an API
 one: configuring a capability the build does not carry fails with an explicit
 error naming the missing feature. The per-release capability matrix is in the
@@ -120,6 +126,7 @@ The CLI exposes GraphQL query guardrails on `defradb start`:
 | `--query-max-width` | `100` | Max fields at any GraphQL selection level (`0` = unlimited). |
 | `--query-max-filter-depth` | `50` | Max recursive filter nesting depth (`0` = unlimited). |
 | `--query-max-fragment-nesting` | `32` | Max fragments one spread chain nests, from 1 to what a query thread's stack holds (checked at startup; 85 on a debug build, 341 on release, with the default 2 MiB stack). Env `DEFRA_QUERY_MAX_FRAGMENT_NESTING`. |
+| `--query-max-join-rows` | `1000000` | Max target documents one general join (`_join`) indexes before its query is refused (`0` = unlimited). Env `DEFRA_QUERY_MAX_JOIN_ROWS`. |
 
 ## Telemetry (OpenTelemetry)
 
@@ -300,7 +307,7 @@ A replicator can carry an optional per-collection predicate so a source node onl
 
 ```bash
 defradb client p2p replicator add -c MyCollection \
-  --filter-field agent_did --filter-value did:key:alice <peer-multiaddr>
+  --filter-field agent_did --filter-value did:key:alice <peer-id>@<ip>:<port>
 ```
 
 The filter field must be a scalar, `@immutable` LWW field on the collection.
@@ -309,7 +316,16 @@ The filter field must be a scalar, `@immutable` LWW field on the collection.
 
 ## Storage Diagnostics
 
-Stop the node before inspecting its on-disk store:
+Query a running node through the CLI or send `GET /api/v1/storage/stats`
+(`?versions=true` to include version counts). With Node Access Control enabled,
+the request requires the `read-document` permission.
+
+```bash
+defradb --url localhost:9181 client storage stats
+defradb --url localhost:9181 client storage stats --versions
+```
+
+For an offline report, stop the node and point the command at its on-disk store.
 
 ```bash
 defradb --rootdir /path/to/node storage stats

@@ -13,7 +13,11 @@ use crate::merge::merge_handler::{DbMergeHandler, MergeError};
 /// enumeration of the unmerged set plus a bounded number of verdicts.
 pub const SWEEP_BUDGET: usize = 256;
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
+{
     /// One bounded pass over the composites of governed collections that this
     /// node holds unmerged, re-driving each through the normal verifying merge
     /// path. Returns how many were enqueued.
@@ -116,7 +120,7 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
         // A composite whose document cannot be identified is left alone: the
         // merge path would only defer it again on the same missing ancestor,
         // which its own arrival re-drives.
-        let doc_id = self.resolve_composite_doc_id(cid, &block, 0).await?;
+        let doc_id = self.resolve_composite_doc_id_merge(cid, &block, 0).await?;
 
         Ok(Some(MergeBlock {
             cid: *cid,
@@ -195,7 +199,7 @@ pub fn start_governance_sweep<S, B>(
     handler: std::sync::Arc<DbMergeHandler<S, B>>,
     interval: std::time::Duration,
     shutdown: p2p::sync::SyncShutdownHandle,
-) -> workers::Background
+) -> crate::Background
 where
     S: Store + 'static,
     B: blockstore::Blockstore + MaybeSendSync + 'static,
@@ -204,4 +208,5 @@ where
     workers::spawn_background(pool.as_ref(), "db::governance_sweep", move || {
         run_governance_sweep(handler, interval, shutdown)
     })
+    .into()
 }

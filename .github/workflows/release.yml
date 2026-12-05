@@ -162,49 +162,49 @@ jobs:
             runner: '["ubuntu-latest"]'
             variant: full
             artifact: defra-ffi
-            features: "native,wasmtime-runtime,libp2p"
+            features: "native,wasmtime-runtime,p2p"
           - target: aarch64-unknown-linux-gnu
             platform: linux_arm64
             runner: '["self-hosted", "Linux", "ARM64"]'
             variant: full
             artifact: defra-ffi
-            features: "native,wasmtime-runtime,libp2p"
+            features: "native,wasmtime-runtime,p2p"
           - target: x86_64-apple-darwin
             platform: darwin_amd64
             runner: '["self-hosted", "macOS", "ARM64", "studio"]'
             variant: full
             artifact: defra-ffi
-            features: "native,wasmtime-runtime,libp2p"
+            features: "native,wasmtime-runtime,p2p"
           - target: aarch64-apple-darwin
             platform: darwin_arm64
             runner: '["self-hosted", "macOS", "ARM64", "studio"]'
             variant: full
             artifact: defra-ffi
-            features: "native,wasmtime-runtime,libp2p"
+            features: "native,wasmtime-runtime,p2p"
           - target: x86_64-unknown-linux-gnu
             platform: linux_amd64
             runner: '["ubuntu-latest"]'
             variant: lean
             artifact: defra-ffi-lean
-            features: "native,libp2p"
+            features: "native,p2p"
           - target: aarch64-unknown-linux-gnu
             platform: linux_arm64
             runner: '["self-hosted", "Linux", "ARM64"]'
             variant: lean
             artifact: defra-ffi-lean
-            features: "native,libp2p"
+            features: "native,p2p"
           - target: x86_64-apple-darwin
             platform: darwin_amd64
             runner: '["self-hosted", "macOS", "ARM64", "studio"]'
             variant: lean
             artifact: defra-ffi-lean
-            features: "native,libp2p"
+            features: "native,p2p"
           - target: aarch64-apple-darwin
             platform: darwin_arm64
             runner: '["self-hosted", "macOS", "ARM64", "studio"]'
             variant: lean
             artifact: defra-ffi-lean
-            features: "native,libp2p"
+            features: "native,p2p"
     steps:
       - uses: actions/checkout@v7
 
@@ -323,12 +323,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: iroh
-            artifact: defra-ffi-iroh
-            features: iroh,native,libp2p
+          - variant: full
+            artifact: defra-ffi-ios
+            features: native,p2p
           - variant: lean
             artifact: defra-ffi-lean
-            features: native,libp2p
+            features: native,p2p
     steps:
       - uses: actions/checkout@v7
 
@@ -357,7 +357,8 @@ jobs:
           OUT_DIR: ${{ github.workspace }}/target/apple-ffi
         run: |
           if command -v protoc >/dev/null 2>&1; then
-            export PROTOC="$(command -v protoc)"
+            PROTOC="$(command -v protoc)"
+            export PROTOC
           fi
           tools/apple/build-ffi.sh
 
@@ -420,8 +421,8 @@ jobs:
 
       - name: Extract binaries
         run: |
-          cd docker-context/linux/amd64 && tar xzf *.tar.gz && rm *.tar.gz
-          cd ../arm64 && tar xzf *.tar.gz && rm *.tar.gz
+          cd docker-context/linux/amd64 && tar xzf ./*.tar.gz && rm ./*.tar.gz
+          cd ../arm64 && tar xzf ./*.tar.gz && rm ./*.tar.gz
 
       - uses: docker/build-push-action@v7
         with:

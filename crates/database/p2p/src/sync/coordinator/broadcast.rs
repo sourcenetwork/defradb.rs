@@ -9,11 +9,13 @@ use blockstore::Blockstore;
 use bytes::Bytes;
 use cid::Cid;
 use serde_json::Value as JsonValue;
+use std::sync::Arc;
 
 use super::push_worker::{report_observed_head, report_push_failure};
 use super::SyncCoordinator;
 use crate::error::Result;
 use crate::message::{PushSEArtifactsRequest, SEArtifact};
+use crate::replicator::Admission;
 use crate::sync::broadcaster::Broadcaster;
 use crate::sync::push_backlog::{EnqueueOutcome, PushJobSpec};
 use crate::sync::BroadcastResult;
@@ -25,12 +27,16 @@ struct PendingPush {
     doc_id: String,
     collection_id: String,
     creator: String,
-    document: Option<JsonValue>,
+    document: Option<Arc<JsonValue>>,
     // The collection whose filter decides this head. For a chunk, its parent's.
     decided_in: String,
 }
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     async fn list_replicators_for_push(&self) -> Result<Vec<crate::replicator::ReplicatorInfo>> {
         if self.runtime.shutdown.is_shutting_down() {
             return Err(crate::error::Error::DurableHeadMarker(
@@ -136,10 +142,9 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
         let mut broadcast =
             Broadcaster::<T>::create_broadcast(cid, block, doc_id, collection_id, creator);
-        // Iroh exposes only the immediate relay for received gossip. Carry
-        // and authenticate the publisher so a directly connected receiver can
-        // recover from the actual DAG owner; sparse receivers safely fall back
-        // to their separately authenticated propagation hop.
+        // Carry and sign the publisher so a receiver authenticates the DAG
+        // owner however the hint reached it: a receiver connected to the
+        // owner recovers from it, and one that is not rejects the hint.
         broadcast.source_peer_id = Some(self.access.local_peer_id.clone());
         let origin_bytes = broadcast.origin_signing_bytes()?;
         broadcast.origin_signature = Some(self.runtime.transport.sign(&origin_bytes)?);
@@ -153,7 +158,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         let peers = &self.access.peer_state;
         if !peers.has_subscriber(collection_id) && !peers.has_subscriber(doc_id) {
             let Some(_slot) = self.publish_slot().await else {
-                return Err(crate::error::Error::GossipSubPublish(
+                return Err(crate::error::Error::TopicPublish(
                     crate::error::BROADCAST_SLOT_ELAPSED.to_string(),
                 ));
             };
@@ -173,7 +178,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     .map_err(|error| error.to_string())
             })
             .await
-            .map_err(crate::error::Error::GossipSubPublish)
+            .map_err(crate::error::Error::TopicPublish)
     }
 
     /// Announce one current head block to replicator peers. The receiver pulls
@@ -235,7 +240,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             doc_id: doc_id.to_string(),
             collection_id: collection_id.to_string(),
             creator: creator.to_string(),
-            document: Some(document.clone()),
+            document: Some(Arc::new(document.clone())),
             decided_in: collection_id.to_string(),
         })
         .await
@@ -251,7 +256,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         doc_id: &str,
         collection_id: &str,
         parent_collection_id: &str,
-        parent_document: Option<&JsonValue>,
+        parent_document: Option<&Arc<JsonValue>>,
         creator_override: Option<&str>,
     ) -> Result<()> {
         let creator = creator_override.unwrap_or(&self.access.local_peer_id);
@@ -280,9 +285,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         // fence any later ACK against a newer update to the same scope.
         // Each peer's registration stands alone: a removed, re-added or
         // failing replicator must not cost the other peers their obligation.
-        // They are asked for together, so the recorder commits them at once
-        // and the write waits for one device sync, not one per replicator
-        // (#3471, RetryRegistrationFence.tla).
+        // Submitting them together lets the recorder commit them concurrently
+        // and share WAL syncs across peers (#3471).
         let mut jobs = self.push_jobs(&push).await?;
         let generations = futures::future::join_all(
             jobs.iter()
@@ -337,6 +341,33 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
 
     async fn push_jobs(&self, push: &PendingPush) -> Result<Vec<PushJobSpec>> {
         let replicators = self.list_replicators_for_push().await?;
+        let filtered_document = if push.document.is_none()
+            && push.collection_id == push.decided_in
+            && !push.doc_id.is_empty()
+            && replicators
+                .iter()
+                .any(|rep| rep.is_filtered_for_collection(&push.decided_in))
+        {
+            match self
+                .subscriptions
+                .head_provider
+                .get_document_json(&push.collection_id, &push.doc_id)
+                .await
+            {
+                Ok(document) => document,
+                Err(error) => {
+                    tracing::warn!(
+                        collection_id = %push.collection_id,
+                        doc_id = %push.doc_id,
+                        %error,
+                        "Failed to read a document for filtered replicators"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut jobs = Vec::new();
         let mut collection_misses = 0usize;
         let mut missing_documents = 0usize;
@@ -356,16 +387,33 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 missing_documents += 1;
                 continue;
             }
-            if rep.is_filtered_for_collection(&push.decided_in) {
-                let Some(document) = push.document.as_ref() else {
+            let admission = rep.admission(
+                self.runtime.filter_matcher.as_ref(),
+                &push.collection_id,
+                &push.decided_in,
+                push.document.as_deref().or(filtered_document.as_ref()),
+            );
+            if admission != Admission::Admit
+                && (push.decided_in != push.collection_id
+                    || rep.is_filtered_chunk(&push.collection_id))
+            {
+                tracing::debug!(
+                    target: "p2p::sync::delivery_admission",
+                    peer_id = %peer_id,
+                    chunks = %push.collection_id,
+                    parent = %push.decided_in,
+                    doc_id = %push.doc_id,
+                    outcome = ?admission,
+                    "Followed head not pushed to a filtered replicator"
+                );
+            }
+            match admission {
+                Admission::Admit => {}
+                Admission::NoDocument => {
                     missing_documents += 1;
                     continue;
-                };
-                if !rep.matches_filter(
-                    self.runtime.filter_matcher.as_ref(),
-                    &push.decided_in,
-                    document,
-                ) {
+                }
+                Admission::FilterMiss => {
                     filter_misses += 1;
                     continue;
                 }
@@ -456,6 +504,30 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     )
                     .await;
                 }
+            }
+        }
+    }
+
+    /// SE artifacts for a document that may not have encoded: without it only
+    /// unfiltered peers get them.
+    pub async fn push_se_artifacts_with_found_document(
+        &self,
+        collection_id: &str,
+        artifacts: Vec<SEArtifact>,
+        document: Option<&JsonValue>,
+    ) {
+        match document {
+            Some(document) => {
+                self.push_se_artifacts_to_replicators_for_document(
+                    collection_id,
+                    artifacts,
+                    document,
+                )
+                .await
+            }
+            None => {
+                self.push_se_artifacts_to_replicators(collection_id, artifacts)
+                    .await
             }
         }
     }

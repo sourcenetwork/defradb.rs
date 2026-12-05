@@ -15,7 +15,7 @@ use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
-use crate::mapper::{parse_mutation_name, FullTextSearch, Mutation, MutationType, Similarity};
+use crate::mapper::{parse_mutation_name_raw, FullTextSearch, Mutation, MutationType, Similarity};
 
 use super::filters::parse_filter_value;
 use super::limits::FragmentPath;
@@ -48,7 +48,7 @@ pub(super) fn parse_field_to_mutation(
 
     // Parse mutation name to get operation type and collection
     let (mutation_type, collection_name) =
-        parse_mutation_name(field_name).map_err(QueryError::parse)?;
+        parse_mutation_name_raw(field_name).map_err(QueryError::parse)?;
 
     // Create base mutation
     let mut mutation = match mutation_type {
@@ -251,7 +251,7 @@ pub(super) fn parse_field_to_mutation(
 
     // Parse selection set (fields to return after mutation)
     // For mutations, we don't support fragments in return fields
-    let empty_fragments: FragmentMap<'_> = RapidHashMap::new();
+    let empty_fragments: FragmentMap<'_, '_> = RapidHashMap::new();
     let mut empty_visiting = FragmentPath::new(QueryLimits::default());
     let (fields, mapping) = parse_selection_set(
         &field.selection_set,

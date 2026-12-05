@@ -29,9 +29,11 @@ pub use guard::TransactionGuard;
 pub use handle::TransactionHandle;
 pub use observed_owners::{ObservedOwners, OwnerAnswer, OwnerChanged};
 pub use read_access::OverlayChecker;
-pub use registry::{NoOpTransactionRegistry, TransactionOutcome, TransactionRegistry};
+pub use registry::{
+    NoOpTransactionRegistry, TransactionOutcome, TransactionRegistry, WriteOutcome,
+};
 pub use source_nac::{
     embedded_source_permission_job, host_source_permission_job, source_permission_job,
     SourcePermission,
 };
-pub use turn::{txn_job, SharedTurn, TxnJob, TxnTurn};
+pub use turn::{txn_job, SharedTurn, TxnJob, TxnOperation, TxnTurn};

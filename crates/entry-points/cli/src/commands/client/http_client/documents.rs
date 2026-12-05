@@ -1,6 +1,6 @@
 //! Document writes over Go's HTTP API.
 
-use net::http::{Method, Response};
+use net::http::Method;
 use query::documents::{self, AddOptions, DocumentsResult, Filter};
 use query::executor::{QueryRequest, QueryResponse, QueryResponseError};
 use serde_json::{json, Value};
@@ -25,11 +25,10 @@ impl HttpClient {
         };
         let path = format!("collections/{}", encode(collection));
         let query = add_params(options);
-        Ok(self
-            .send(Method::POST, &path, &query, Some(body), txn)
+        self.send(Method::POST, &path, &query, Some(body), txn)
             .await?
             .json()
-            .await?)
+            .await
     }
 
     /// Set the fields `patch` names on document `doc_id`. Go's
@@ -109,11 +108,10 @@ impl HttpClient {
     ) -> Result<DocumentsResult> {
         let body = json!({"filter": filter_body(filter)?, "updater": updater}).to_string();
         let path = format!("collections/{}", encode(collection));
-        Ok(self
-            .send(Method::PATCH, &path, &[], Some(body), txn)
+        self.send(Method::PATCH, &path, &[], Some(body), txn)
             .await?
             .json()
-            .await?)
+            .await
     }
 
     /// Delete every document `filter` matches. Go's
@@ -126,11 +124,10 @@ impl HttpClient {
     ) -> Result<DocumentsResult> {
         let body = json!({"filter": filter_body(filter)?}).to_string();
         let path = format!("collections/{}", encode(collection));
-        Ok(self
-            .send(Method::DELETE, &path, &[], Some(body), txn)
+        self.send(Method::DELETE, &path, &[], Some(body), txn)
             .await?
             .json()
-            .await?)
+            .await
     }
 
     /// Send `body` to `path` under the API root, in transaction `txn`, as
@@ -142,8 +139,10 @@ impl HttpClient {
         query: &[(&str, String)],
         body: Option<String>,
         txn: Option<&str>,
-    ) -> Result<Response> {
+    ) -> Result<super::Answer> {
         let url = format!("{}/api/v0/{path}", self.base_url);
+        // A write outside a transaction may commit; one inside commits nothing.
+        let is_write = method != Method::GET && txn.is_none();
         let mut request = self.add_auth_header(self.client.request(method, url).query(query));
         if let Some(body) = body {
             request = request
@@ -153,7 +152,14 @@ impl HttpClient {
         if let Some(id) = txn {
             request = request.header("x-defradb-tx", id);
         }
-        let response = request.send().await.map_err(Error::HttpRequest)?;
+        let response = request
+            .send()
+            .await
+            .map_err(|error| Self::send_error(is_write, error))?;
+        let response = super::Answer {
+            response,
+            commits: is_write,
+        };
         match response.status().is_success() {
             true => Ok(response),
             false => Err(Self::extract_error(response).await),
@@ -181,7 +187,7 @@ impl HttpClient {
         }
         let run = |request: QueryRequest| async move {
             match self
-                .graphql(&request.query, None, Some(txn.to_owned()))
+                .graphql(&request.query, None, None, Some(txn.to_owned()))
                 .await
             {
                 Ok(response) => QueryResponse {

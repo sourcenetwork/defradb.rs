@@ -24,11 +24,17 @@ use crate::txn::DbTxn;
 /// This is useful for queries that don't need explicit transaction control.
 /// Each operation creates a new read-only transaction, performs the query,
 /// and commits (or discards on error).
-pub struct AutoCommitFetcher<S: Store> {
+pub struct AutoCommitFetcher<S>
+where
+    S: Store,
+{
     db: Arc<DB<S>>,
 }
 
-impl<S: Store> AutoCommitFetcher<S> {
+impl<S> AutoCommitFetcher<S>
+where
+    S: Store,
+{
     /// Create a new auto-committing fetcher wrapping the given database.
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self { db }
@@ -37,7 +43,10 @@ impl<S: Store> AutoCommitFetcher<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
+impl<S> DocFetcher for AutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,
@@ -158,6 +167,52 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
         }
 
         result
+    }
+
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> query::error::Result<Option<u64>> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!("failed to create txn: {}", e))
+        })?;
+        let datastore = txn.datastore().map_err(|e| {
+            query::error::QueryError::execution(format!(
+                "failed to get datastore for collection '{}': {}",
+                collection_name, e
+            ))
+        })?;
+        let result = collection
+            .count_documents_with_datastore(&datastore, show_deleted, cap)
+            .await
+            .map(Some)
+            .map_err(|e| crate::error::storage_query_error(e, "storage error"));
+        if let Err(e) = txn.discard() {
+            warn!(
+                collection = %collection_name,
+                error = %e,
+                "Failed to discard read-only transaction after estimate_document_scan"
+            );
+        }
+        result
+    }
+
+    async fn is_collection_cid(&self, cid: &str) -> query::error::Result<Option<bool>> {
+        self.db
+            .read_lent(|txn| async move { VersionedFetcher::new(txn).is_collection_cid(cid).await })
+            .await
+            .map_err(|e| {
+                query::error::QueryError::execution(format!("failed to create txn: {}", e))
+            })?
+            .map(Some)
+            .map_err(|e| query::error::QueryError::execution(e.to_string()))
     }
 
     async fn stream_by_doc_short_ids(
@@ -401,7 +456,12 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
             .map_err(|e| {
                 query::error::QueryError::execution(format!("failed to create txn: {}", e))
             })?
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn get_documents_at_cid(
@@ -427,7 +487,12 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
             .map_err(|e| {
                 query::error::QueryError::execution(format!("failed to create txn: {}", e))
             })?
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))
+            .map_err(|e| match e {
+                crate::error::Error::HistoryPruned { doc_id, cid } => {
+                    query::error::QueryError::HistoryPruned { doc_id, cid }
+                }
+                other => query::error::QueryError::execution(other.to_string()),
+            })
     }
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
@@ -476,13 +541,19 @@ impl<S: Store + 'static> DocFetcher for AutoCommitFetcher<S> {
 /// `release_read_txn` drops the inner stream first so its `NamespaceView`s
 /// give up their `Arc<SharedTxn>` clones, then discards the transaction -
 /// `BasicTxn::discard` requires sole ownership of that Arc.
-pub struct AutoCommitDocStream<S: Store + 'static> {
+pub struct AutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     inner: Option<Box<dyn DocStream>>,
     index_fetches: u64,
     txn: Option<DbTxn<S>>,
 }
 
-impl<S: Store + 'static> AutoCommitDocStream<S> {
+impl<S> AutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     /// Wrap an inner stream that owns `txn` until the stream closes.
     pub fn new(inner: Box<dyn DocStream>, txn: DbTxn<S>) -> Self {
         Self {
@@ -536,7 +607,10 @@ impl<S: Store + 'static> AutoCommitDocStream<S> {
     }
 }
 
-impl<S: Store + 'static> Drop for AutoCommitDocStream<S> {
+impl<S> Drop for AutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     fn drop(&mut self) {
         self.release_read_txn();
     }
@@ -544,7 +618,10 @@ impl<S: Store + 'static> Drop for AutoCommitDocStream<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocStream for AutoCommitDocStream<S> {
+impl<S> DocStream for AutoCommitDocStream<S>
+where
+    S: Store + 'static,
+{
     fn index_fetches(&self) -> u64 {
         self.inner
             .as_ref()

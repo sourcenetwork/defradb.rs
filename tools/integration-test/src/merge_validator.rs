@@ -1,6 +1,6 @@
 //! A merge validator for tests: it rejects a replicated document that sets
 //! one field to one value, and accepts every other. A test node embeds it
-//! through `IrohSpec::merge_validator`.
+//! through `StreamNodeSpec::merge_validator`.
 
 use async_trait::async_trait;
 use db::merge::governance::{FieldValue, MergeCandidate, MergeValidator, MergeVerdict, MergeView};

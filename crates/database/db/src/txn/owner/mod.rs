@@ -22,8 +22,6 @@ mod actor;
 mod id;
 mod idle;
 mod table;
-#[cfg(test)]
-mod tests;
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -43,7 +41,7 @@ use workers::{Pool, Submit};
 use actor::Message;
 use table::{Entry, Table};
 
-use crate::txn::fence::{CommitFences, Fence, Landing};
+use crate::txn::fence::{CommitFences, CommitToken, Fence, Landing};
 
 pub(crate) use id::TxnId;
 
@@ -88,11 +86,29 @@ pub(crate) enum Outcome {
     Committed,
     /// The transaction ended without a commit.
     Aborted,
+    /// The commit failed while the engine made it durable: it may have
+    /// landed, and only a read after a restart tells.
+    Indeterminate,
 }
 
 impl Outcome {
     fn is_final(self) -> bool {
-        matches!(self, Outcome::Committed | Outcome::Aborted)
+        matches!(
+            self,
+            Outcome::Committed | Outcome::Aborted | Outcome::Indeterminate
+        )
+    }
+
+    /// The outcome a finished commit attempt leaves: committed, aborted, or
+    /// indeterminate when its error says the commit may have landed.
+    pub(crate) fn of<T>(result: &query::Result<T>) -> Self {
+        match result {
+            Ok(_) => Outcome::Committed,
+            Err(error) => match error.commit_outcome() {
+                Some(defra_core::CommitOutcome::Indeterminate) => Outcome::Indeterminate,
+                _ => Outcome::Aborted,
+            },
+        }
     }
 
     pub(crate) fn store_committing_if_open(status: &AtomicU8) {
@@ -118,6 +134,7 @@ impl TryFrom<u8> for Outcome {
             1 => Ok(Outcome::Open),
             2 => Ok(Outcome::Committed),
             3 => Ok(Outcome::Aborted),
+            4 => Ok(Outcome::Indeterminate),
             _ => Err(value),
         }
     }
@@ -393,7 +410,7 @@ where
         make: F,
     ) -> Result<Fut::Output, Unavailable>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: workers::TaskFactory<Future = Fut> + Send + 'static,
         Fut: Future + 'static,
         Fut::Output: Send + 'static,
     {
@@ -410,7 +427,7 @@ where
         make: F,
     ) -> Result<Fut::Output, Unavailable>
     where
-        F: FnOnce() -> Fut + 'static,
+        F: workers::TaskFactory<Future = Fut> + 'static,
         Fut: Future + 'static,
     {
         Ok(make().await)
@@ -425,7 +442,7 @@ where
         make: F,
     ) -> Result<Fut::Output, Unavailable>
     where
-        F: FnOnce() -> Fut + MaybeSend + 'static,
+        F: workers::TaskFactory<Future = Fut> + MaybeSend + 'static,
         Fut: Future + 'static,
         Fut::Output: MaybeSend + 'static,
     {
@@ -446,7 +463,7 @@ where
         open: O,
     ) -> Result<Result<TxnId, E>, Unavailable>
     where
-        O: FnOnce(TxnId) -> Fut + MaybeSend + 'static,
+        O: BeginCallback<T, Fut, E> + MaybeSend + 'static,
         Fut: Future<Output = Result<T, E>> + 'static,
         E: MaybeSend + 'static,
     {
@@ -508,7 +525,7 @@ where
     pub(crate) async fn run<R, W>(&self, id: TxnId, key: &K, work: W) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        W: for<'t> FnOnce(&'t mut T) -> LocalBoxFuture<'t, R> + MaybeSend + 'static,
+        W: RunCallback<T, R> + MaybeSend + 'static,
     {
         // Early, for a caller turned away without a hop; `send` decides.
         if !self.table(id).runs(id, key) {
@@ -542,7 +559,7 @@ where
     pub(crate) async fn finish<R, L>(&self, id: TxnId, key: &K, last: L) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T) -> LocalBoxFuture<'static, R> + MaybeSend + 'static,
+        L: FinishCallback<T, R> + MaybeSend + 'static,
     {
         let table = self.table(id);
         if !table.admits(id, key) {
@@ -556,9 +573,9 @@ where
         let fence_on_drop = FenceOnDrop(Some(Arc::clone(&fence)));
         let (reply, answer) = unbounded();
         let queued = entry.mailbox.try_send(Message::Finish {
-            last: Box::new(move |txn| {
+            last: Box::new(move |txn, token| {
                 Box::pin(async move {
-                    let _ = reply.try_send(last(txn).await);
+                    let _ = reply.try_send(last(txn, token).await);
                 })
             }),
             fence: Landing::new(fence),
@@ -586,7 +603,7 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T) -> LocalBoxFuture<'static, R> + MaybeSend + 'static,
+        L: FinishCallback<T, R> + MaybeSend + 'static,
     {
         let table = self.table(id);
         if !table.admits(id, key) {
@@ -597,9 +614,9 @@ where
         let fence_on_drop = FenceOnDrop(Some(Arc::clone(&fence)));
         let (reply, answer) = unbounded();
         let queued = entry.mailbox.try_send(Message::Finish {
-            last: Box::new(move |txn| {
+            last: Box::new(move |txn, token| {
                 Box::pin(async move {
-                    let _ = reply.try_send(last(txn).await);
+                    let _ = reply.try_send(last(txn, token).await);
                 })
             }),
             fence: Landing::new(fence),
@@ -628,13 +645,13 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        L: FnOnce(T) -> LocalBoxFuture<'static, Ending<T, R>> + MaybeSend + 'static,
+        L: FinishCallback<T, Ending<T, R>> + MaybeSend + 'static,
     {
         let shared = Arc::downgrade(&self.shared);
         let keeper = key.clone();
-        self.finish(id, key, move |txn| {
+        self.finish(id, key, move |txn, token| {
             Box::pin(async move {
-                match last(txn).await {
+                match last(txn, token).await {
                     Ending::Ended(answer) => answer,
                     Ending::Kept(txn, answer) => {
                         reinstate(&shared, id, keeper, txn);
@@ -740,7 +757,7 @@ where
     ) -> Result<R, Unavailable>
     where
         R: MaybeSend + 'static,
-        B: FnOnce(regolith::sync::UnboundedSender<R>) -> Message<T> + MaybeSend + 'static,
+        B: SendCallback<T, R> + MaybeSend + 'static,
     {
         let shared = Arc::downgrade(&self.shared);
         let owner = id.owner(self.workers());
@@ -884,3 +901,70 @@ where
     drop(n0_future::task::spawn(actor));
     Ok(())
 }
+
+pub(crate) trait BeginCallback<T, Fut, E>: FnOnce(TxnId) -> Fut
+where
+    T: MaybeSend + 'static,
+    Fut: Future<Output = Result<T, E>> + 'static,
+    E: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, Fut, E> BeginCallback<T, Fut, E> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    Fut: Future<Output = Result<T, E>> + 'static,
+    E: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(TxnId) -> Fut + ?Sized,
+{
+}
+
+pub(crate) trait RunCallback<T, R>:
+    for<'input> FnOnce(&'input mut T) -> LocalBoxFuture<'input, R>
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> RunCallback<T, R> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+    CallbackImplementation: for<'input> FnOnce(&'input mut T) -> LocalBoxFuture<'input, R> + ?Sized,
+{
+}
+
+pub(crate) trait FinishCallback<T, R>:
+    FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R>
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> FinishCallback<T, R> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(T, CommitToken) -> LocalBoxFuture<'static, R> + ?Sized,
+{
+}
+
+trait SendCallback<T, R>: FnOnce(regolith::sync::UnboundedSender<R>) -> Message<T>
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, R> SendCallback<T, R> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    R: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(regolith::sync::UnboundedSender<R>) -> Message<T> + ?Sized,
+{
+}
+
+#[cfg(test)]
+mod tests;

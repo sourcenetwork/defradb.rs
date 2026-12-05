@@ -99,7 +99,7 @@ where
         if let Some(start) = start_key {
             options = options.with_start(start);
         }
-        let mut iter = blockstore.iterator(options).await.map_err(Error::Storage)?;
+        let mut iter = blockstore.iterator(options).await.map_err(Error::from)?;
         let mut nominees = Vec::new();
         while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
             if report.scanned == scan_limit {
@@ -145,7 +145,7 @@ where
                         let expired = blockstore
                             .get(&mark)
                             .await
-                            .map_err(Error::Storage)?
+                            .map_err(Error::from)?
                             .and_then(|value| marker_time(&value))
                             .is_some_and(|fetched| fetched < cutoff_unix);
                         if !expired {
@@ -159,10 +159,10 @@ where
                             blockstore
                                 .delete(&BlockstoreKey::new(cid).bytes())
                                 .await
-                                .map_err(Error::Storage)?;
+                                .map_err(Error::from)?;
                             reclaimed += 1;
                         }
-                        blockstore.delete(&mark).await.map_err(Error::Storage)?;
+                        blockstore.delete(&mark).await.map_err(Error::from)?;
                     }
                     Ok((reclaimed, repaired))
                 })
@@ -181,7 +181,7 @@ where
 pub const MARKS_PER_SWEEP: usize = 100_000;
 
 /// When the orphan sweep runs: the node configuration's
-/// `Libp2pConfig::orphan_sweep`.
+/// `PincConfig::orphan_sweep`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrphanSweepConfig {
     /// Whether the sweep runs at all. Off by default, so a node that does not
@@ -277,7 +277,7 @@ pub fn start_orphan_sweep<S>(
     db: Arc<crate::database::DB<S>>,
     config: OrphanSweepConfig,
     shutdown: p2p::sync::SyncShutdownHandle,
-) -> Option<workers::Background>
+) -> Option<crate::Background>
 where
     S: Store + 'static,
 {
@@ -285,9 +285,10 @@ where
         return None;
     }
     let pool = db.pool().cloned();
-    Some(workers::spawn_background(
-        pool.as_ref(),
-        "db::orphan_sweep",
-        move || run_orphan_sweep(db, config, async move { shutdown.cancelled().await }),
-    ))
+    Some(
+        workers::spawn_background(pool.as_ref(), "db::orphan_sweep", move || {
+            run_orphan_sweep(db, config, async move { shutdown.cancelled().await })
+        })
+        .into(),
+    )
 }

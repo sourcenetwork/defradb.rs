@@ -7,9 +7,11 @@ use query::planner::index_selection::{IndexScanParams, IndexScanType};
 use storage::corekv::Store;
 use storage::index::IndexIterator;
 
+use crate::error::index_read_query_error;
 use crate::index::IndexManager;
 use crate::read::seek::apply_cursor_seek_to_iterator;
 
+use super::super::index_prefix::read_index_prefix;
 use super::LensedAutoCommitFetcher;
 
 /// Fails with [`query::error::QueryError::IndexOwed`] when `collection` owes a
@@ -33,7 +35,45 @@ pub(super) async fn refuse_owed_index(
     Ok(())
 }
 
-impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
+impl<S> LensedAutoCommitFetcher<S>
+where
+    S: Store + 'static,
+{
+    pub(super) fn get_by_index_prefix_with_values_impl<'a>(
+        &'a self,
+        collection_name: &'a str,
+        index_name: &'a str,
+        prefix_values: &'a [document::NormalValue],
+    ) -> MaybeBoxFuture<'a, query::error::Result<Option<Vec<query::fetcher::IndexScanEntry>>>> {
+        Box::pin(async move {
+            let collection = self
+                .db
+                .get_collection(collection_name)
+                .map_err(|e| query::error::QueryError::execution(format!("db error: {e}")))?
+                .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+            let txn = self.db.new_txn(true).await.map_err(|e| {
+                query::error::QueryError::execution(format!("failed to create txn: {e}"))
+            })?;
+            let datastore = txn.datastore().map_err(|e| {
+                query::error::QueryError::execution(format!("failed to get datastore: {e}"))
+            })?;
+            let systemstore = txn.systemstore().map_err(|e| {
+                query::error::QueryError::execution(format!("failed to get systemstore: {e}"))
+            })?;
+            let entries = read_index_prefix(
+                &collection,
+                &datastore,
+                &systemstore,
+                self.db.lens_store(),
+                index_name,
+                prefix_values,
+            )
+            .await?;
+            let _ = txn.discard();
+            Ok(entries)
+        })
+    }
+
     pub(super) fn get_by_index_scan_impl<'a>(
         &'a self,
         collection_name: &'a str,
@@ -88,7 +128,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
                 &params.index_name,
             )
             .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?
+            .map_err(|e| index_read_query_error(e, None))?
             .ok_or_else(|| {
                 query::error::QueryError::execution(format!(
                     "index '{}' not found on collection '{}'",
@@ -99,19 +139,24 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
         let limit = params.limit;
         let offset = params.offset;
 
-        async fn collect_with_limit<I: IndexIterator>(
+        async fn collect_with_limit<I>(
             iter: &mut I,
             limit: Option<u64>,
             offset: u64,
             value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
-        ) -> Result<(Vec<u64>, u64), query::error::QueryError> {
+        ) -> Result<(Vec<u64>, u64), query::error::QueryError>
+        where
+            I: IndexIterator,
+        {
             let mut entries = Vec::new();
             let mut skipped = 0u64;
             let mut total_iterated = 0u64;
 
-            while let Some(entry) = iter.next().await.map_err(|e| {
-                query::error::QueryError::execution(format!("index iteration error: {}", e))
-            })? {
+            while let Some(entry) = iter
+                .next()
+                .await
+                .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
+            {
                 total_iterated += 1;
 
                 if let Some(filter) = value_filter {
@@ -144,9 +189,10 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
             IndexScanType::ExactMatch { values } => {
                 // Cursor seek is intentionally not applied: ExactMatch fetches a single
                 // value; pagination over a single value is meaningless.
-                let mut iter = index.get(&datastore, values).await.map_err(|e| {
-                    query::error::QueryError::execution(format!("index error: {}", e))
-                })?;
+                let mut iter = index
+                    .get(&datastore, values)
+                    .await
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 // The full equal-key set, so indexFetches counts every entry; its page is cut below.
                 let (ids, n) = collect_with_limit(&mut iter, None, 0, vf).await?;
                 (ids, n)
@@ -167,40 +213,28 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
                     let entries = if has_full_key {
                         let mut key_values = vec![value.clone()];
                         key_values.extend(suffix_values.iter().cloned());
-                        let mut iter = index.get(&datastore, &key_values).await.map_err(|e| {
-                            query::error::QueryError::execution(format!("index error: {}", e))
-                        })?;
+                        let mut iter = index
+                            .get(&datastore, &key_values)
+                            .await
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
                         iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
+                            index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else if is_composite {
                         let mut iter = index
                             .scan_prefix(&datastore, std::slice::from_ref(value), false)
                             .await
-                            .map_err(|e| {
-                                query::error::QueryError::execution(format!("index error: {}", e))
-                            })?;
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
                         iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
+                            index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else {
                         let mut iter = index
                             .get(&datastore, std::slice::from_ref(value))
                             .await
-                            .map_err(|e| {
-                                query::error::QueryError::execution(format!("index error: {}", e))
-                            })?;
+                            .map_err(|e| index_read_query_error(e, Some("index error")))?;
                         iter.collect_all().await.map_err(|e| {
-                            query::error::QueryError::execution(format!(
-                                "index iteration error: {}",
-                                e
-                            ))
+                            index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     };
                     raw_count += entries.len() as u64;
@@ -219,9 +253,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
                 let mut iter = index
                     .scan_prefix(&datastore, prefix_values, *reverse)
                     .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!("index error: {}", e))
-                    })?;
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,
@@ -247,9 +279,7 @@ impl<S: Store + 'static> LensedAutoCommitFetcher<S> {
                         *reverse,
                     )
                     .await
-                    .map_err(|e| {
-                        query::error::QueryError::execution(format!("index error: {}", e))
-                    })?;
+                    .map_err(|e| index_read_query_error(e, Some("index error")))?;
                 apply_cursor_seek_to_iterator(
                     &mut iter,
                     &params.cursor_seek,

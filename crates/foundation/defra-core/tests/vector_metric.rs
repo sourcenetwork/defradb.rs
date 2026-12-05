@@ -33,20 +33,29 @@ macro_rules! for_every_width {
 /// Distances accumulate in `f64`, but `f32` inputs carry only 24 bits of
 /// mantissa, so the bound is set by the input width. Round-tripping a value
 /// through `T` learns its epsilon without naming it.
-fn tolerance<T: Element>() -> f64 {
+fn tolerance<T>() -> f64
+where
+    T: Element,
+{
     let one_ulp = T::narrow(1.0 + f64::from(f32::EPSILON)).widen() - 1.0;
     let epsilon = if one_ulp > 0.0 { one_ulp } else { f64::EPSILON };
     // A few operations' worth of headroom over a single rounding.
     8.0 * epsilon
 }
 
-fn vector<T: Element>(values: &[f64]) -> Vec<T> {
+fn vector<T>(values: &[f64]) -> Vec<T>
+where
+    T: Element,
+{
     values.iter().map(|v| T::narrow(*v)).collect()
 }
 
 /// Hand-computed cosine values. This is the test the adapted source would have
 /// failed: its cosine returned NaN for every non-zero vector.
-fn cosine_oracle<T: Element>(width: &str) {
+fn cosine_oracle<T>(width: &str)
+where
+    T: Element,
+{
     let tol = tolerance::<T>();
     let x = vector::<T>(&[1.0, 0.0, 0.0]);
     let y = vector::<T>(&[0.0, 1.0, 0.0]);
@@ -77,7 +86,10 @@ fn cosine_matches_hand_computed_oracle() {
 /// A nearest-neighbour search orders distances, and NaN is not orderable.
 #[test]
 fn no_metric_produces_nan() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let cases: [(Vec<T>, Vec<T>); 8] = [
             (vector(&[1.0, 2.0, 3.0]), vector(&[4.0, 5.0, 6.0])),
             (vector(&[0.0, 0.0, 0.0]), vector(&[1.0, 2.0, 3.0])),
@@ -109,7 +121,10 @@ fn no_metric_produces_nan() {
 
 #[test]
 fn cosine_distance_stays_within_its_range() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         for (a, b) in [
             (vec![1.0, 0.0], vec![1.0, 0.0]),
             (vec![1.0, 0.0], vec![-1.0, 0.0]),
@@ -130,7 +145,10 @@ fn cosine_distance_stays_within_its_range() {
 /// The normalized fast path must agree with the general one.
 #[test]
 fn normalized_path_agrees_with_general_path() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let mut a = vector::<T>(&[3.0, 4.0, 0.0]);
         let mut b = vector::<T>(&[1.0, 2.0, 2.0]);
         assert!(normalize(&mut a));
@@ -148,7 +166,10 @@ fn normalized_path_agrees_with_general_path() {
 
 #[test]
 fn normalize_yields_unit_length() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let tol = tolerance::<T>();
         let mut v = vector::<T>(&[3.0, 4.0]);
         assert!(normalize(&mut v));
@@ -163,7 +184,10 @@ fn normalize_yields_unit_length() {
 
 #[test]
 fn normalize_refuses_a_vector_with_no_direction() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         for values in [
             vec![0.0, 0.0, 0.0],
             vec![f64::INFINITY, 0.0],
@@ -190,7 +214,10 @@ fn normalize_refuses_a_vector_with_no_direction() {
 /// still `1 - cos45` apart.
 #[test]
 fn a_distance_is_floating_point_whatever_the_element_width() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let tol = tolerance::<T>();
 
         let cosine = Metric::Cosine.distance(&vector::<T>(&[1.0, 0.0]), &vector::<T>(&[1.0, 1.0]));
@@ -223,7 +250,10 @@ fn a_distance_is_floating_point_whatever_the_element_width() {
 /// direction it was asked to preserve.
 #[test]
 fn normalize_refuses_an_integral_width() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let mut v = vector::<T>(&[3.0, 4.0]);
         assert!(!normalize(&mut v), "{width}: must refuse");
         assert_eq!(
@@ -267,7 +297,10 @@ fn the_norm_threshold_is_on_the_squared_norm() {
 
 #[test]
 fn euclidean_matches_hand_computed_oracle() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         // 3-4-5 triangle.
         let d = Metric::Euclidean.distance(&vector::<T>(&[0.0, 0.0]), &vector::<T>(&[3.0, 4.0]));
         assert!((d - 5.0).abs() < tolerance::<T>(), "{width}: got {d}");
@@ -280,7 +313,10 @@ fn euclidean_matches_hand_computed_oracle() {
 /// larger product and outranks the query's own twin.
 #[test]
 fn negative_dot_ranks_a_longer_collinear_vector_above_an_identical_one() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let query = vector::<T>(&[1.0, 0.0]);
         let longer = vector::<T>(&[10.0, 0.0]);
         let identical = vector::<T>(&[1.0, 0.0]);
@@ -303,7 +339,10 @@ fn negative_dot_ranks_a_longer_collinear_vector_above_an_identical_one() {
 /// *is* its own nearest, because magnitude is normalized away.
 #[test]
 fn cosine_ranks_an_identical_vector_nearest() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let query = vector::<T>(&[1.0, 0.0]);
         let longer = vector::<T>(&[10.0, 0.0]);
         let identical = vector::<T>(&[1.0, 0.0]);
@@ -329,7 +368,10 @@ fn cosine_ranks_an_identical_vector_nearest() {
 /// prefixes must give distance 0 however long the ignored tail is.
 #[test]
 fn a_length_mismatch_uses_the_shared_prefix() {
-    fn check<T: Element>(width: &str) {
+    fn check<T>(width: &str)
+    where
+        T: Element,
+    {
         let tol = tolerance::<T>();
         let long = vector::<T>(&[0.0, 0.0, 9.0, 9.0]);
         let short = vector::<T>(&[3.0, 4.0]);

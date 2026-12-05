@@ -21,7 +21,11 @@ pub(super) fn indexes_field(collection: &Collection, field: &str) -> bool {
             .any(|index| index.field_name == field)
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     pub(crate) async fn process_linked_field_blocks(
         &self,
         datastore: &mut NamespaceView,
@@ -150,15 +154,24 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                     if link_name == IMMUTABLE_LINK_NAME
                         && payload.collection_version_id == context.payload.collection_version_id
                     {
-                        state.genesis_reader = context.collection.as_ref().and_then(|collection| {
-                            let binding = collection.schema().policy.as_ref()?;
+                        let binding = context.collection.as_ref().and_then(|collection| {
+                            collection
+                                .schema()
+                                .policy
+                                .as_ref()
+                                .map(|binding| (collection, binding))
+                        });
+                        state.genesis_reader = if let Some((collection, binding)) = binding {
+                            let access = crate::document_projection::genesis_read_access(
+                                datastore,
+                                collection.name(),
+                                &binding.id,
+                                &binding.resource_name,
+                            )
+                            .map_err(MergeError::Database)?;
                             super::genesis_access::genesis_reader(
-                                datastore.genesis_read_access(
-                                    collection.name(),
-                                    &binding.id,
-                                    &binding.resource_name,
-                                ),
-                                |field| {
+                                access,
+                                |field: &str| {
                                     payload
                                         .fields
                                         .get(field)
@@ -167,7 +180,9 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                                 },
                                 self.db.node_did().as_ref(),
                             )
-                        });
+                        } else {
+                            None
+                        };
                     }
                     state
                         .immutable_block_fields
@@ -237,7 +252,10 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             let follows_refusal = context.block.heads.is_some()
                 && crate::block::heads::document::load(headstore, context.doc_short_id)
                     .await
-                    .map_err(|e| MergeError::Storage(e.to_string()))?
+                    .map_err(|e| {
+                        let e = crate::error::storage_detail(&e);
+                        MergeError::Storage(e.to_string())
+                    })?
                     .live()
                     .next()
                     .is_none();
@@ -323,6 +341,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                             field: delta.field_name,
                             collection_id: context.metadata.collection_id,
                             priority: delta.priority,
+                            encrypted: state.is_encrypted(context.block),
                         },
                     )
                     .await?;
@@ -440,7 +459,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         if linked_block.encryption.is_some() {
             if let Some(data) = effective_linked_delta.field_data_mut() {
                 match self
-                    .decrypt_block_data(
+                    .decrypt_block_data_merge(
                         data,
                         linked_block.encryption.as_ref(),
                         Some(context.metadata),

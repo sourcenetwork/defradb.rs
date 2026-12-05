@@ -108,12 +108,20 @@ pub struct CompositeMergeState {
     pub(crate) unique_conflicts: Vec<events::UniqueIndexConflictData>,
     /// The chunks this merge built for the merged text, published after commit.
     pub(crate) rebuilt_chunks: Vec<events::Update>,
+    /// A merged chunked parent and whether it is encrypted, for its chunks after the heads.
+    pub(crate) chunked_parent: Option<(Document, bool)>,
     /// The document before this composite's field merges, read only when the
     /// collection has an index.
     pub(crate) indexed_before: Option<Option<Document>>,
     /// A counter operation on another version was translated onto the active
     /// representation. Its value must be stored there, not migrated again.
     pub(crate) active_result: bool,
+}
+
+impl CompositeMergeState {
+    pub(super) fn is_encrypted(&self, block: &Block) -> bool {
+        block.encryption.is_some() || !self.linked_encryption_cids.is_empty()
+    }
 }
 
 pub(super) enum CompositeMergePreparation {
@@ -142,7 +150,11 @@ enum CompositeMergeFrame {
     },
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Process a Composite delta from a block.
     ///
     /// Composite deltas contain links to the actual field blocks.
@@ -154,6 +166,20 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
     /// handles collection headstore updates, so we skip creating local collection blocks
     /// to avoid race conditions with _commits queries.
     pub async fn process_composite_delta(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        payload: &defra_core::block::CompositeDeltaPayload,
+        metadata: &BlockMetadata<'_>,
+        from_collection: bool,
+        depth: usize,
+    ) -> crate::Result<MergeOutcome> {
+        self.process_composite_delta_merge(cid, block, payload, metadata, from_collection, depth)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn process_composite_delta_merge(
         &self,
         cid: &Cid,
         block: &Block,
@@ -184,7 +210,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
         }
 
-        let doc_id_str = match self.resolve_composite_doc_id(cid, block, depth).await {
+        let doc_id_str = match self.resolve_composite_doc_id_merge(cid, block, depth).await {
             Ok(doc_id) => doc_id,
             Err(error) => {
                 return self
@@ -343,6 +369,21 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                                 });
                             }
                         }
+                        if let Some(preparation) = self
+                            .prepare_chunk_merge(
+                                super::chunk_signer::ChunkFrame {
+                                    cid,
+                                    block,
+                                    payload,
+                                    metadata,
+                                    doc_id,
+                                },
+                                collection.schema(),
+                            )
+                            .await?
+                        {
+                            return Ok(preparation);
+                        }
                     }
                 }
                 Judgement::Accept => {}
@@ -393,7 +434,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             match frame {
                 CompositeMergeFrame::Enter { cid, source, depth } => {
                     let is_root = source.is_root();
-                    self.ensure_merge_depth(&cid, depth)?;
+                    self.ensure_merge_depth_merge(&cid, depth)?;
                     if self.has_merged_composite(&cid) {
                         if is_root {
                             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
@@ -622,10 +663,19 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                     .await
                 {
                     Ok(Some(outcome)) => Ok(Some(outcome)),
-                    Ok(None) => self
-                        .update_heads(&headstore, &context, &mut state)
-                        .await
-                        .map(|()| None),
+                    Ok(None) => match self.update_heads(&headstore, &context, &mut state).await {
+                        Ok(()) => self
+                            .reconcile_chunks(
+                                &datastore,
+                                &systemstore,
+                                &headstore,
+                                &context,
+                                &mut state,
+                            )
+                            .await
+                            .map(|()| None),
+                        Err(e) => Err(e),
+                    },
                     Err(MergeError::UniqueConstraintViolation(reason)) => {
                         Ok(Some(MergeOutcome::rejected(reason)))
                     }
@@ -850,7 +900,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 )
                 .await;
         }
-        self.ensure_merge_depth(cid, depth)?;
+        self.ensure_merge_depth_merge(cid, depth)?;
         if systemstore
             .has(&super::history::state_key(cid))
             .await
@@ -897,7 +947,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             match frame {
                 CompositeMergeFrame::Enter { cid, source, depth } => {
                     let is_root = source.is_root();
-                    self.ensure_merge_depth(&cid, depth)?;
+                    self.ensure_merge_depth_merge(&cid, depth)?;
                     if self.has_merged_composite(&cid)
                         || Self::has_batch_merged_composite(batch_merged, &cid)
                     {
@@ -1136,6 +1186,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             }
             Ok(None) => {
                 self.update_heads(headstore, &context, &mut state).await?;
+                self.reconcile_chunks(datastore, systemstore, headstore, &context, &mut state)
+                    .await?;
                 self.record_block_ownership(
                     systemstore,
                     doc_id_str,

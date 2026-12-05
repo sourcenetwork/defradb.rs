@@ -43,7 +43,10 @@ impl NodeCore<'_> {
             .txn_registry
             .change_host_nac_source_permission(owner, edge.clone())
             .await
-            .map_err(transaction_error)
+            .map_err(|error| match error {
+                db::Error::Transaction(error) => transaction_error(error),
+                error => error.into(),
+            })
     }
 
     /// The node's NAC status. Go's `GetNACStatus`.
@@ -62,7 +65,7 @@ impl NodeCore<'_> {
 
     /// Every way `subject` (a DID) holds each node permission, for a caller
     /// who is `subject`, an admin, or holds `NacStatus`: owner, admin, a
-    /// direct grant, or the shortest chain of sources.
+    /// direct grant, or each granting source with its shortest chain.
     pub(crate) async fn explain_nac_subject(
         &self,
         context: &RequestContext,

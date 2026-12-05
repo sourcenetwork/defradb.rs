@@ -44,7 +44,7 @@ impl Rt {
 
     pub(crate) fn blocking<F, T>(&self, work: F) -> JoinHandle<T>
     where
-        F: FnOnce() -> T + Send + 'static,
+        F: BlockingCallback<T> + Send + 'static,
         T: Send + 'static,
     {
         JoinHandle::new(self.handle.spawn_blocking(work))
@@ -98,7 +98,7 @@ impl<T> JoinHandle<T> {
 }
 
 impl<T> Future for JoinHandle<T> {
-    type Output = Result<T, EdgeError>;
+    type Output = crate::Result<T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let Some(join) = self.join.as_mut() else {
@@ -130,7 +130,7 @@ impl<T> Drop for JoinHandle<T> {
 /// error.
 pub(crate) fn wait_here<T, W>(wait: W) -> thread::Result<T>
 where
-    W: FnOnce() -> T,
+    W: WaitHereCallback<T>,
 {
     catch_unwind(AssertUnwindSafe(wait))
 }
@@ -153,7 +153,7 @@ impl Owner {
     pub(crate) fn start(
         config: &EdgeConfig,
         gate: &Arc<Gate>,
-    ) -> Result<(Arc<Shared>, Self), EdgeError> {
+    ) -> crate::Result<(Arc<Shared>, Self)> {
         let control = Arc::new(Control::default());
         let (started, starting) = std::sync::mpsc::sync_channel(1);
         let thread = thread::Builder::new()
@@ -191,7 +191,7 @@ impl Owner {
     }
 
     /// Waits on the calling thread until the owner dropped the runtime.
-    pub(crate) fn wait(&mut self) -> Result<Drained, EdgeError> {
+    pub(crate) fn wait(&mut self) -> crate::Result<Drained> {
         let Some(thread) = self.thread.take() else {
             return self.drained();
         };
@@ -203,13 +203,13 @@ impl Owner {
         }
     }
 
-    pub(crate) async fn finish(&mut self) -> Result<Drained, EdgeError> {
+    pub(crate) async fn finish(&mut self) -> crate::Result<Drained> {
         self.request_stop();
         self.control.finished.wait().await;
         self.drained()
     }
 
-    fn drained(&self) -> Result<Drained, EdgeError> {
+    fn drained(&self) -> crate::Result<Drained> {
         self.control
             .drained
             .get()
@@ -218,7 +218,7 @@ impl Owner {
     }
 }
 
-type Started = std::sync::mpsc::SyncSender<Result<Arc<Shared>, EdgeError>>;
+type Started = std::sync::mpsc::SyncSender<crate::Result<Arc<Shared>>>;
 
 fn own(config: EdgeConfig, gate: Arc<Gate>, control: Arc<Control>, started: Started) {
     let cores = Arc::new(match config.threads {
@@ -318,4 +318,24 @@ fn build(
             }
         })
         .build()
+}
+
+pub(crate) trait BlockingCallback<T>: FnOnce() -> T
+where
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, T> BlockingCallback<T> for CallbackImplementation
+where
+    T: Send + 'static,
+    CallbackImplementation: FnOnce() -> T + ?Sized,
+{
+}
+
+pub(crate) trait WaitHereCallback<T>: FnOnce() -> T {}
+
+impl<CallbackImplementation, T> WaitHereCallback<T> for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> T + ?Sized
+{
 }

@@ -14,18 +14,18 @@ use crate::{
     ReplicatorPushOptionsState, TransportPeerId,
 };
 
-use p2p::pinc::{
+use defra_pinc::PincSyncCoordinator;
+use defra_pinc::{
     best_shareable_public_addr, canonical_peer_id, format_public_listen_addrs,
     parse_canonical_peer_id, parse_public_peer_addr, PincTransport,
 };
-use p2p::sync::PincSyncCoordinator;
 use p2p::topics::DefraTopic;
 use p2p::P2PTransport;
 
 const DOC_SYNC_DISPATCH_PARALLELISM: usize = 16;
 
 /// Wait for `collection_id`'s merges until none came for `idle_timeout`, or
-/// `overall_timeout` from `start` passed. A copy of libp2p's wait.
+/// `overall_timeout` from `start` passed.
 async fn wait_for_branchable_merges(
     sub: &mut events::Subscription,
     collection_id: &str,
@@ -87,6 +87,63 @@ where
                 .await
                 .map_err(crate::map_nac_error)?;
         }
+        Ok(())
+    }
+
+    /// Dial `addr` on the node's own behalf, as for its bootstrap peers: no
+    /// caller's access is checked. An `explicit` dial (`ConnectPeers`) lifts
+    /// a disconnect; a bootstrap dial is refused while one holds.
+    async fn dial_as_node(&self, addr: &str, explicit: bool) -> P2PResult<()> {
+        let (peer_id, direct_addrs) = parse_public_peer_addr(addr)
+            .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+        // Connecting to an already-connected peer is a no-op (matching Go
+        // DefraDB, where libp2p `Connect` returns immediately when connected):
+        // a redundant dial is not just wasted work — on Linux it can time out
+        // against a healthy connection and fail the caller. Refresh the
+        // address book and return.
+        if self.is_transport_connected(&peer_id).await {
+            self.peer_addresses
+                .insert(peer_id.to_string(), addr.to_string());
+            return Ok(());
+        }
+
+        let dial_timeout = if direct_addrs.is_empty() {
+            std::time::Duration::from_secs(10)
+        } else {
+            std::time::Duration::from_secs(5)
+        };
+
+        let dial = async {
+            if explicit {
+                self.transport.dial_explicit(&peer_id, direct_addrs).await
+            } else {
+                self.transport
+                    .dial(&peer_id, direct_addrs)
+                    .await
+                    .map_err(defra_pinc::Error::P2p)
+            }
+        };
+        p2p::rt::time::timeout(dial_timeout, dial)
+            .await
+            .map_err(|_| {
+                P2PError::transport(format!("failed to connect: timeout dialing {peer_id}"))
+            })?
+            .map_err(|error| match error {
+                defra_pinc::Error::P2p(p2p::Error::Unauthorized(message)) => {
+                    P2PError::unauthorized(message)
+                }
+                // The endpoint's own connect bound is as long as this one, so
+                // whichever fires first is the same timeout.
+                defra_pinc::Error::P2p(p2p::Error::ConnectionTimeout(_)) => {
+                    P2PError::transport(format!("failed to connect: timeout dialing {peer_id}"))
+                }
+                error => P2PError::transport(format!("failed to connect: {error}")),
+            })?;
+
+        self.peer_addresses
+            .insert(peer_id.to_string(), addr.to_string());
+        self.resubscribe_tracked_document_topics().await;
+
         Ok(())
     }
 
@@ -242,12 +299,7 @@ where
 
     /// Resolve collection names to CIDs for removal, mirroring `add_replicator`.
     fn resolve_collections_for_remove(&self, collections: Vec<String>) -> Vec<String> {
-        match self.doc_pusher {
-            Some(ref pusher) => crate::resolve_remove_collections(collections, |name| {
-                pusher.get_collection_id(name)
-            }),
-            None => collections,
-        }
+        crate::collections_to_remove(self.doc_pusher.as_ref(), collections)
     }
 
     /// Drop every trace of a revoked peer's replication, so nothing dials it
@@ -284,8 +336,7 @@ where
     }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[async_trait]
 impl<B> P2POperations for PincP2PAdapter<B>
 where
     B: Blockstore + 'static,
@@ -458,41 +509,11 @@ where
     async fn connect_peer(&self, addr: &str) -> P2PResult<()> {
         self.check_nac(acp::nac::NodePermission::P2pPeerConnect)
             .await?;
+        self.dial_as_node(addr, true).await
+    }
 
-        let (peer_id, direct_addrs) = parse_public_peer_addr(addr)
-            .map_err(|error| P2PError::invalid_input(error.to_string()))?;
-        // Connecting to an already-connected peer is a no-op (matching Go
-        // DefraDB, where libp2p `Connect` returns immediately when connected):
-        // a redundant dial is not just wasted work — on Linux it can time out
-        // against a healthy connection and fail the caller. Refresh the
-        // address book and return.
-        if self.is_transport_connected(&peer_id).await {
-            self.peer_addresses
-                .insert(peer_id.to_string(), addr.to_string());
-            return Ok(());
-        }
-
-        let dial_timeout = if direct_addrs.is_empty() {
-            std::time::Duration::from_secs(10)
-        } else {
-            std::time::Duration::from_secs(5)
-        };
-
-        p2p::rt::time::timeout(dial_timeout, self.transport.dial(&peer_id, direct_addrs))
-            .await
-            .map_err(|_| {
-                P2PError::transport(format!("failed to connect: timeout dialing {peer_id}"))
-            })?
-            .map_err(|error| match error {
-                p2p::error::Error::Unauthorized(message) => P2PError::unauthorized(message),
-                error => P2PError::transport(format!("failed to connect: {error}")),
-            })?;
-
-        self.peer_addresses
-            .insert(peer_id.to_string(), addr.to_string());
-        self.resubscribe_tracked_document_topics().await;
-
-        Ok(())
+    async fn connect_bootstrap_peer(&self, addr: &str) -> P2PResult<()> {
+        self.dial_as_node(addr, false).await
     }
 
     async fn disconnect_peer(&self, addr: &str) -> P2PResult<()> {
@@ -536,7 +557,7 @@ where
         self.transport
             .allow_peer(
                 &peer_id,
-                p2p::pinc::AdmissionAuthority::new(true, may_revoke),
+                defra_pinc::AdmissionAuthority::new(true, may_revoke),
             )
             .await
             .map_err(|error| P2PError::transport(error.to_string()))
@@ -641,6 +662,8 @@ where
         } else {
             collections
         };
+        let effective_collections =
+            crate::with_chunk_collections(self.doc_pusher.as_ref(), effective_collections)?;
 
         let mut collection_cids = Vec::new();
         if let Some(ref pusher) = self.doc_pusher {
@@ -680,7 +703,7 @@ where
         // entry is still refreshed either way.
         if !self.is_transport_connected(&peer_id).await {
             self.transport
-                .dial(&peer_id, direct_addrs)
+                .dial_explicit(&peer_id, direct_addrs)
                 .await
                 .map_err(|error| {
                     P2PError::transport(format!("failed to connect to replicator peer: {error}"))
@@ -690,12 +713,14 @@ where
         self.peer_addresses
             .insert(peer_id.to_string(), addr_str.to_string());
 
-        let replicator_info = p2p::ReplicatorInfo::from_raw_with_filters(
+        let mut replicator_info = p2p::ReplicatorInfo::from_raw_with_filters(
             peer_id.to_string(),
             collection_cids.clone(),
             vec![addr_str.to_string()],
             replication_filters.clone(),
         );
+        replicator_info.last_status_change = chrono::Utc::now();
+        crate::set_chunk_sources(self.doc_pusher.as_ref(), &mut replicator_info)?;
         let mut replay = if let Some(pusher) = &self.doc_pusher {
             let request = crate::ReplicatorInstallRequest::new(
                 replicator_info.clone(),
@@ -727,7 +752,7 @@ where
                 .map_err(|error| P2PError::transport(error.to_string()))?;
         } else {
             self.transport
-                .create_replicator_info(&peer_id, replicator_info)
+                .create_replicator_info(&peer_id, replicator_info.clone())
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
         }
@@ -787,7 +812,7 @@ where
                 let push_options = self.replicator_push_options.load();
                 let push_se_key = push_options.se_encryption_key;
                 let push_identity = push_options.se_identity_pubkey;
-                let push_filters = replication_filters.clone();
+                let push_replicator = replicator_info.clone();
 
                 tracing::info!(
                     peer_id = %push_peer,
@@ -800,7 +825,7 @@ where
                         .push_existing_docs(
                             &push_peer,
                             &collections,
-                            &push_filters,
+                            &push_replicator,
                             push_se_key.as_ref().map(|key| key.as_slice()),
                             push_identity.as_deref(),
                             install_incarnation,
@@ -850,6 +875,7 @@ where
 
         // Push registry is CID-keyed; resolve names symmetric with add_replicator.
         let collections = self.resolve_collections_for_remove(collections);
+        let removed = collections.clone();
 
         let fully_deleted = if let Some(ref coordinator) = self.sync_coordinator {
             coordinator
@@ -875,22 +901,16 @@ where
                     .delete_persisted_replicator(&peer_id.to_string())
                     .await?;
             } else {
-                let remaining = self
-                    .transport
-                    .get_replicator(&peer_id)
+                // Only what this removal dropped: an add since then keeps its collections.
+                if let Err(error) = pusher
+                    .remove_persisted_collections(&peer_id.to_string(), &removed)
                     .await
-                    .map_err(|error| P2PError::transport(error.to_string()))?;
-                if let Some(info) = remaining {
-                    if let Err(error) = pusher
-                        .persist_replicator(&peer_id.to_string(), &info.collections)
-                        .await
-                    {
-                        tracing::warn!(
-                            peer_id = %peer_id,
-                            error = %error,
-                            "Failed to update persisted replicator"
-                        );
-                    }
+                {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        error = %error,
+                        "Failed to update persisted replicator"
+                    );
                 }
             }
         }
@@ -1086,13 +1106,19 @@ where
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no event bus for sync"))?;
 
-        crate::doc_sync::sync::sync_documents(
+        let coordinator = self.sync_coordinator.clone();
+        crate::doc_sync::sync::sync_documents_tracked(
             Arc::new(self.transport.clone()),
             event_bus.as_ref(),
             &self.network,
             doc_ids,
             timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
             DOC_SYNC_DISPATCH_PARALLELISM,
+            Arc::new(move |peer, request| {
+                if let Some(coordinator) = coordinator.as_ref() {
+                    coordinator.track_doc_sync_request(peer, request);
+                }
+            }),
         )
         .await
     }
@@ -1118,7 +1144,7 @@ where
             P2PError::internal(format!("failed to sign BranchableSync request: {error}"))
         })?;
 
-        // As on libp2p, the call returns once the merges the replies started
+        // The call returns once the merges the replies started
         // have gone quiet, so a read right after it sees the synced documents.
         let mut merges = self.event_bus.as_ref().map(|bus| {
             (
@@ -1127,7 +1153,7 @@ where
             )
         });
         let start = web_time::Instant::now();
-        // Each request runs on its own, as on libp2p, so a silent peer cannot
+        // Each request runs on its own, so a silent peer cannot
         // hold the others back or use up the merge window before they are asked.
         for peer in connected_peers {
             let transport = self.transport.clone();
@@ -1174,7 +1200,7 @@ where
             .version_syncer
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("version syncer required"))?;
-        // The call returns once the versions are synced, as libp2p's and Go's do.
+        // The call returns once the versions are synced, as Go's does.
         syncer.sync_versions(version_ids, connected_peers).await
     }
 

@@ -18,10 +18,13 @@ pub enum EventName {
     MergeComplete,
     /// Replicator configuration completed (initial docs pushed).
     ReplicatorCompleted,
-    /// GossipSub peer joined/left a topic.
+    /// A peer joined or left a topic this node holds.
     TopicPeerEvent,
     /// A transport connection to a peer opened or closed.
     PeerConnection,
+    /// pinc: a peer list from a peer was read and every discovery dial it
+    /// scheduled has settled.
+    PeersLearned,
     /// SE artifact received after merge (encrypted index document).
     SEArtifactReceived,
     /// ACP light client advanced to a new finalized header.
@@ -71,6 +74,7 @@ impl std::fmt::Display for EventName {
             EventName::ReplicatorCompleted => write!(f, "replicator-completed"),
             EventName::TopicPeerEvent => write!(f, "topic-peer-event"),
             EventName::PeerConnection => write!(f, "peer-connection"),
+            EventName::PeersLearned => write!(f, "peers-learned"),
             EventName::SEArtifactReceived => write!(f, "se-artifact-received"),
             EventName::AcpHeightAdvanced => write!(f, "acp-height-advanced"),
             EventName::AcpCacheInvalidated => write!(f, "acp-cache-invalidated"),
@@ -100,7 +104,7 @@ pub struct MergeCompleteData {
     pub by_peer: String,
 }
 
-/// GossipSub topic peer event data.
+/// A peer joining or leaving a topic this node holds.
 #[derive(Debug, Clone)]
 pub struct TopicPeerEventData {
     /// The peer ID that joined or left.
@@ -118,6 +122,14 @@ pub struct PeerConnectionData {
     pub peer_id: String,
     /// True when the connection opened, false when it closed.
     pub connected: bool,
+}
+
+/// A peer list one peer sent was read, and every discovery dial it scheduled
+/// has landed, failed or been skipped (pinc peer exchange).
+#[derive(Debug, Clone)]
+pub struct PeersLearnedData {
+    /// The peer whose list was read.
+    pub peer_id: String,
 }
 
 /// SE artifact received event data.
@@ -317,6 +329,10 @@ pub struct Update {
     pub is_retry: bool,
     /// Whether this update came from P2P relay (vs local mutation).
     pub is_relay: bool,
+    /// The tag of the client whose request made this change
+    /// ([`defra_core::RequestContext::origin`]); `None` for a change no
+    /// tagged request made here, such as one merged from a peer.
+    pub origin: Option<String>,
 }
 
 impl Update {
@@ -338,6 +354,7 @@ impl Update {
             block: block.into(),
             is_retry,
             is_relay,
+            origin: None,
         }
     }
 
@@ -345,6 +362,12 @@ impl Update {
     /// version identifier, CID, payload or authorization subject.
     pub fn with_observation_collection_id(mut self, collection_id: String) -> Self {
         self.observation_collection_id = Some(collection_id);
+        self
+    }
+
+    /// Tag the event with the origin of the request that made the change.
+    pub fn with_origin(mut self, origin: Option<String>) -> Self {
+        self.origin = origin;
         self
     }
 
@@ -375,6 +398,7 @@ impl Update {
             block: block.into(),
             is_retry,
             is_relay,
+            origin: None,
         }
     }
 }
@@ -412,10 +436,12 @@ pub enum MessageData {
     ReplicatorCompleted,
     /// Completion of a particular replicator installation.
     ReplicatorCompletedWithData(ReplicatorCompletedData),
-    /// GossipSub topic peer event.
+    /// A peer joined or left a topic this node holds.
     TopicPeerEvent(TopicPeerEventData),
     /// Peer connection opened or closed.
     PeerConnection(PeerConnectionData),
+    /// A peer's list was read and its discovery dials settled.
+    PeersLearned(PeersLearnedData),
     /// SE artifact received after merge.
     SEArtifactReceived(SEArtifactReceivedData),
     /// ACP light client finalized height advanced.
@@ -498,6 +524,14 @@ impl Message {
         Self {
             name: EventName::PeerConnection,
             data: MessageData::PeerConnection(data),
+        }
+    }
+
+    /// Create a new PeersLearned message.
+    pub fn peers_learned(data: PeersLearnedData) -> Self {
+        Self {
+            name: EventName::PeersLearned,
+            data: MessageData::PeersLearned(data),
         }
     }
 

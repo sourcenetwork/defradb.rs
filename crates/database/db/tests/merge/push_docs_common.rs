@@ -195,7 +195,7 @@ fn stale_retry_heads_cannot_clear_a_newer_document_marker() {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("heads changed"));
+        assert!(error.to_string().contains("heads changed"));
         assert_eq!(
             peerstore.get_retry_documents(peer_id).await.unwrap().len(),
             1
@@ -320,7 +320,7 @@ fn multi_head_doc_reads_acknowledged_after_ladder() {
             &doc_id,
             push_note_collection_id(),
             generation,
-            &p2p::ReplicationFilters::new(),
+            &p2p::ReplicatorInfo::from_raw(String::new(), Vec::new(), Vec::new()),
             &p2p::EqOnlyFilterMatcher,
             &p2p::sync::HeadHintCarAuthority::default(),
         )

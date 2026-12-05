@@ -14,7 +14,7 @@ pub async fn export_database<S>(
     runner: &Arc<dyn query::QueryExecutor>,
     collections: &[String],
     pretty: bool,
-) -> Result<String, BackupError>
+) -> crate::Result<String>
 where
     S: Store,
 {
@@ -43,7 +43,7 @@ pub async fn export_database_as<S>(
     runner: &Arc<dyn query::QueryExecutor>,
     collections: &[String],
     pretty: bool,
-) -> Result<String, BackupError>
+) -> crate::Result<String>
 where
     S: Store,
 {
@@ -52,7 +52,10 @@ where
         .await?;
     export(context, database, runner, collections, pretty)
         .await
-        .map_err(BackupError::Export)
+        .map_err(|error| match error {
+            crate::Error::Other(message) => BackupError::Export(message).into(),
+            error => error,
+        })
 }
 
 async fn export<S>(
@@ -61,7 +64,7 @@ async fn export<S>(
     runner: &Arc<dyn query::QueryExecutor>,
     collections: &[String],
     pretty: bool,
-) -> Result<String, String>
+) -> crate::Result<String>
 where
     S: Store,
 {
@@ -79,10 +82,10 @@ where
     } else {
         for name in collections {
             if !all_names.contains(name) {
-                return Err(format!(
+                return Err(crate::Error::Other(format!(
                     "failed to get collection: collection not found. Name: {}",
                     name
-                ));
+                )));
             }
         }
         collections.to_vec()
@@ -177,7 +180,11 @@ where
 
         if !response.errors.is_empty() {
             let errs: Vec<String> = response.errors.iter().map(|e| e.message.clone()).collect();
-            return Err(format!("query errors for '{}': {}", name, errs.join("; ")));
+            return Err(crate::Error::Other(format!(
+                "query errors for '{}': {}",
+                name,
+                errs.join("; ")
+            )));
         }
 
         let response_json = serde_json::to_value(&response.data)
@@ -279,10 +286,13 @@ where
 
 /// `names` with the chunk collection of every chunked field they hold, so a
 /// parent's export keeps its chunk vectors.
-fn with_chunk_collections<S: Store>(
+fn with_chunk_collections<S>(
     database: &Arc<DB<S>>,
     mut names: Vec<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, String>
+where
+    S: Store,
+{
     let mut chunk_collections = Vec::new();
     for name in &names {
         let Some(collection) = database
@@ -304,7 +314,7 @@ fn with_chunk_collections<S: Store>(
     Ok(names)
 }
 
-/// Each current chunk's text with its vectors, once per text.
+/// Each current chunk's parent, `sourceCID` and text with its vectors, once per parent and text.
 async fn chunk_vectors(
     runner: &Arc<dyn query::QueryExecutor>,
     context: &defra_core::RequestContext,
@@ -320,8 +330,10 @@ async fn chunk_vectors(
     // A restore answers each text once, so peers that embedded the same text
     // differently keep the vector of the lowest `_docID`, the same every export.
     let query = format!(
-        "{{ {}(order: {{_docID: ASC}}) {{ {} {} }} }}",
+        "{{ {}(order: {{_docID: ASC}}) {{ {} {} {} {} }} }}",
         name,
+        schema::CHUNK_SOURCE_ID_FIELD,
+        schema::CHUNK_SOURCE_CID_FIELD,
         schema::CHUNK_TEXT_FIELD,
         vectors.join(" ")
     );
@@ -347,22 +359,33 @@ async fn chunk_vectors(
             continue;
         };
         doc_map.retain(|_, v| !v.is_null());
-        let text = doc_map
-            .get(schema::CHUNK_TEXT_FIELD)
-            .and_then(JsonValue::as_str);
-        if doc_map.len() > 1 && text.is_some_and(|text| seen.insert(text.to_string())) {
-            docs.push(doc_map);
-        }
-    }
-    // A stable order keeps two exports of the same data byte for byte equal.
-    docs.sort_by(|a, b| {
-        let text = |doc: &Map<String, JsonValue>| {
-            doc.get(schema::CHUNK_TEXT_FIELD)
+        let field = |doc: &Map<String, JsonValue>, name: &str| {
+            doc.get(name)
                 .and_then(JsonValue::as_str)
                 .unwrap_or("")
                 .to_string()
         };
-        text(a).cmp(&text(b))
+        let has_vector = vectors.iter().any(|vector| doc_map.contains_key(*vector));
+        let key = (
+            field(&doc_map, schema::CHUNK_SOURCE_ID_FIELD),
+            field(&doc_map, schema::CHUNK_TEXT_FIELD),
+        );
+        if has_vector && !key.1.is_empty() && seen.insert(key) {
+            docs.push(doc_map);
+        }
+    }
+    // A stable order keeps two exports of the same data byte for byte equal.
+    docs.sort_by_key(|doc| {
+        let field = |name: &str| {
+            doc.get(name)
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        (
+            field(schema::CHUNK_TEXT_FIELD),
+            field(schema::CHUNK_SOURCE_ID_FIELD),
+        )
     });
     Ok(docs)
 }

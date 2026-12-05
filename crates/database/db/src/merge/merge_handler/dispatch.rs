@@ -12,7 +12,11 @@ use crate::merge::governance::{RedrivenMerge, REDRIVE_BUDGET};
 use kovan_queue::seg_queue::SegQueue;
 use std::sync::Arc;
 
-struct MergeRetryAttempt<S: Store, B: blockstore::Blockstore> {
+struct MergeRetryAttempt<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     handler: DbMergeHandler<S, B>,
     cid: Cid,
     block_data: Vec<u8>,
@@ -27,8 +31,10 @@ struct MergeRetryAttempt<S: Store, B: blockstore::Blockstore> {
     history_rejection: Option<Box<super::HistoryRejection>>,
 }
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> storage::corekv::RetryAttemptFn
-    for MergeRetryAttempt<S, B>
+impl<S, B> storage::corekv::RetryAttemptFn for MergeRetryAttempt<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
 {
     fn run<'a>(
         &'a mut self,
@@ -43,7 +49,11 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> storage::corekv::R
     }
 }
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> MergeRetryAttempt<S, B> {
+impl<S, B> MergeRetryAttempt<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
+{
     async fn run_attempt(
         &mut self,
         retry: &mut dyn storage::corekv::RetryTxn,
@@ -171,9 +181,7 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> MergeRetryAttempt<
                 })))?;
             }
         }
-        let (io, callbacks) = txn
-            .into_retry_attempt()
-            .map_err(crate::error::Error::Storage)?;
+        let (io, callbacks) = txn.into_retry_attempt().map_err(MergeError::Database)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|error| MergeError::Database(crate::error::Error::Storage(error)))?;
@@ -183,8 +191,10 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> MergeRetryAttempt<
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> MergeHandler
-    for DbMergeHandler<S, B>
+impl<S, B> MergeHandler for DbMergeHandler<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
 {
     type Error = MergeError;
 
@@ -230,7 +240,11 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> MergeHandler
     }
 }
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
+{
     async fn merge_with_retries(
         &self,
         cid: &Cid,
@@ -382,6 +396,7 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
         }
         match result {
             Err(MergeError::RetryRejected(reason)) => Ok(MergeOutcome::rejected(reason)),
+            Err(MergeError::DroppedChunk(reason)) => Ok(MergeOutcome::terminal_skip(reason)),
             Err(error) if error.disposition() == MergeErrorDisposition::Terminal => {
                 Ok(MergeOutcome::rejected(error.to_string()))
             }

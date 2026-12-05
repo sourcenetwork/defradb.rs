@@ -9,7 +9,6 @@
 use std::sync::Arc;
 
 use crate::transport_doc_pusher::TransportDocPusher;
-#[cfg(not(target_arch = "wasm32"))]
 use {
     crate::{P2PError, P2PErrorExt as _, P2PResult},
     async_trait::async_trait,
@@ -25,33 +24,26 @@ pub fn pooled(
     inner: Arc<dyn TransportDocPusher>,
     pool: Option<&workers::Pool>,
 ) -> Arc<dyn TransportDocPusher> {
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(pool) = pool {
         return Arc::new(PooledDocPusher {
             inner,
             pool: pool.clone(),
         });
     }
-    // A browser's one worker is the page's thread: a call runs where it is
-    // made.
-    #[cfg(target_arch = "wasm32")]
-    let _ = pool;
     inner
 }
 
 /// `inner`'s storage calls, run on a pool's workers.
-#[cfg(not(target_arch = "wasm32"))]
 struct PooledDocPusher {
     inner: Arc<dyn TransportDocPusher>,
     pool: workers::Pool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl PooledDocPusher {
     /// Runs `call` on `inner` on the least-loaded worker.
     async fn on_pool<T, F, Fut>(&self, call: F) -> P2PResult<T>
     where
-        F: FnOnce(Arc<dyn TransportDocPusher>) -> Fut + Send + 'static,
+        F: OnPoolCallback<T, Fut> + Send + 'static,
         Fut: Future<Output = P2PResult<T>> + 'static,
         T: Send + 'static,
     {
@@ -64,7 +56,6 @@ impl PooledDocPusher {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[async_trait]
 impl TransportDocPusher for PooledDocPusher {
     async fn prepare_replicator_install(
@@ -150,13 +141,13 @@ impl TransportDocPusher for PooledDocPusher {
         &self,
         peer_id: &PeerId,
         collections: &[String],
-        filters: &p2p::ReplicationFilters,
+        replicator: &p2p::ReplicatorInfo,
         se_key: Option<&[u8]>,
         se_identity_pubkey: Option<&[u8]>,
         install_incarnation: u64,
     ) -> P2PResult<()> {
-        let (peer_id, collections, filters) =
-            (peer_id.clone(), collections.to_vec(), filters.clone());
+        let (peer_id, collections, replicator) =
+            (peer_id.clone(), collections.to_vec(), replicator.clone());
         let (se_key, se_identity_pubkey) = (
             se_key.map(<[u8]>::to_vec),
             se_identity_pubkey.map(<[u8]>::to_vec),
@@ -166,7 +157,7 @@ impl TransportDocPusher for PooledDocPusher {
                 .push_existing_docs(
                     &peer_id,
                     &collections,
-                    &filters,
+                    &replicator,
                     se_key.as_deref(),
                     se_identity_pubkey.as_deref(),
                     install_incarnation,
@@ -252,7 +243,7 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.get_collection_id(name)
     }
 
-    fn chunk_collections(&self, name: &str) -> Vec<String> {
+    fn chunk_collections(&self, name: &str) -> P2PResult<Vec<String>> {
         self.inner.chunk_collections(name)
     }
 
@@ -268,11 +259,15 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.validate_replication_filters(filters)
     }
 
-    async fn persist_replicator(&self, peer_id: &str, collections: &[String]) -> P2PResult<()> {
-        let (peer_id, collections) = (peer_id.to_owned(), collections.to_vec());
-        self.on_pool(
-            move |inner| async move { inner.persist_replicator(&peer_id, &collections).await },
-        )
+    async fn remove_persisted_collections(
+        &self,
+        peer_id: &str,
+        removed: &[String],
+    ) -> P2PResult<()> {
+        let (peer_id, removed) = (peer_id.to_owned(), removed.to_vec());
+        self.on_pool(move |inner| async move {
+            inner.remove_persisted_collections(&peer_id, &removed).await
+        })
         .await
     }
 
@@ -319,7 +314,24 @@ impl TransportDocPusher for PooledDocPusher {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
+trait OnPoolCallback<T, Fut>: FnOnce(Arc<dyn TransportDocPusher>) -> Fut
+where
+    Fut: Future<Output = P2PResult<T>> + 'static,
+    T: Send + 'static,
+{
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<CallbackImplementation, T, Fut> OnPoolCallback<T, Fut> for CallbackImplementation
+where
+    Fut: Future<Output = P2PResult<T>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce(Arc<dyn TransportDocPusher>) -> Fut + ?Sized,
+{
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -342,7 +354,7 @@ mod tests {
             &self,
             _: &PeerId,
             _: &[String],
-            _: &p2p::ReplicationFilters,
+            _: &p2p::ReplicatorInfo,
             _: Option<&[u8]>,
             _: Option<&[u8]>,
             _: u64,
@@ -370,7 +382,7 @@ mod tests {
         fn list_collections(&self) -> P2PResult<Vec<String>> {
             Ok(Vec::new())
         }
-        async fn persist_replicator(&self, _: &str, _: &[String]) -> P2PResult<()> {
+        async fn remove_persisted_collections(&self, _: &str, _: &[String]) -> P2PResult<()> {
             self.note()
         }
         async fn delete_persisted_replicator(&self, _: &str) -> P2PResult<()> {

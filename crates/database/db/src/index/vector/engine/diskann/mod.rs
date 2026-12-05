@@ -24,6 +24,13 @@
 //! transaction with point reads and writes only, so a writer appending to the
 //! pending set meanwhile does not abort it.
 //!
+//! With resident codes a record holds ids only, and a node's record is keyed
+//! by a cluster: the cluster of the nearest node its walk found that still has
+//! room, or a new one it founds. A cluster holds about [`CLUSTER_BYTES`] of
+//! records, so the records a walk reads near its target share pages. A node
+//! keeps its cluster until a consolidation removes it; edges name ids, so no
+//! edge ever changes with a cluster.
+//!
 //! Unlike the paper the pending set is not an in-memory graph: it lives in the
 //! store, which keeps it transactional and durable without a redo log. Every
 //! pending write also appends to a commit-ordered log, so searches share an
@@ -43,19 +50,22 @@ mod graph;
 mod merge;
 mod params;
 mod pending_cache;
+mod record;
+mod reload;
 
 #[cfg(test)]
 pub(crate) use cache::BUILT as CODE_CACHES_BUILT;
-pub use cache::{CodeCache, CodeCaches, Codes};
+pub use cache::{CodeCache, CodeCaches, Coded, Codes};
 pub use codec::State;
 pub use merge::MergePlan;
 pub use params::{
-    DiskAnnParams, CONSOLIDATE_MIN_DELETED, MAX_ALPHA_PERCENT, MAX_L, MAX_M, MAX_PLAN_PENDING,
-    MAX_R, MERGE_MIN_BATCH, SLACK_PERCENT, TRAIN_THRESHOLD,
+    DiskAnnParams, CLUSTER_BYTES, CLUSTER_CANDIDATES, CONSOLIDATE_MIN_DELETED, MAX_ALPHA_PERCENT,
+    MAX_L, MAX_M, MAX_PLAN_PENDING, MAX_R, MERGE_MIN_BATCH, SLACK_PERCENT, TRAIN_THRESHOLD,
 };
 pub use pending_cache::{
     Copy, PendingCache, Segment, Tag, ENTRY_OVERHEAD, MAX_PENDING_CACHE_BYTES,
 };
+pub use reload::Reload;
 
 use std::sync::Arc;
 
@@ -88,7 +98,10 @@ pub struct DiskAnn<S> {
     shared: Option<Arc<CodeCache>>,
 }
 
-impl<S: VectorNodeStore> DiskAnn<S> {
+impl<S> DiskAnn<S>
+where
+    S: VectorNodeStore,
+{
     pub fn try_new(store: S, metric: Metric, params: DiskAnnParams, seed: u64) -> Result<Self> {
         params.validate()?;
         if metric != Metric::Cosine && metric != Metric::Euclidean {
@@ -192,7 +205,10 @@ impl<S: VectorNodeStore> DiskAnn<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: VectorNodeStore> VectorIndexEngine for DiskAnn<S> {
+impl<S> VectorIndexEngine for DiskAnn<S>
+where
+    S: VectorNodeStore,
+{
     fn kind(&self) -> EngineKind {
         EngineKind::DiskAnn
     }
@@ -204,16 +220,20 @@ impl<S: VectorNodeStore> VectorIndexEngine for DiskAnn<S> {
     /// Once trained it joins the pending set with its code: one append to the
     /// pending log. The writes are blind, so an insert reads nothing a merge
     /// writes but the node itself.
-    async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()> {
+    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element,
+    {
         self.params.validate_dimensions(vector.len())?;
         let Some(trained) = self.trained().await? else {
             return self.staging.insert(id, vector).await;
         };
         if vector.len() != trained.dimensions as usize {
-            return Err(Error::VectorDimensionMismatch {
+            return Err(crate::index::error::VectorDimensionMismatch {
                 indexed: trained.dimensions as usize,
                 got: vector.len(),
-            });
+            }
+            .into());
         }
         self.staging.insert(id, vector).await?;
         let pq = self.quantizer(&trained).await?;
@@ -278,13 +298,17 @@ impl<S: VectorNodeStore> VectorIndexEngine for DiskAnn<S> {
         }
     }
 
-    async fn search_where<E: Element, A: Admit>(
+    async fn search_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         match self.trained().await? {
             None => self.staging.search_where(query, k, effort, admit).await,
             Some(trained) => self.search_graph(&trained, query, k, effort, admit).await,

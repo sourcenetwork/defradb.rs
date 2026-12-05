@@ -10,11 +10,13 @@ use query::subscription::is_subscription_operation_with_limits;
 use serde::{Deserialize, Serialize};
 
 use crate::error::HttpError;
-use crate::handlers::graphql::{check_encrypted_fields, graphql_required_permission};
+use crate::handlers::graphql::{
+    check_encrypted_fields, graphql_required_permission, mark_write_error_outcome,
+};
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::query_context::execute_with_context;
-use crate::router::AppState;
+use crate::router::{AppState, NodePermission};
 
 #[derive(Debug, Deserialize)]
 struct CcipRequest {
@@ -41,7 +43,7 @@ pub async fn get(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Path((_sender, data)): Path<(String, String)>,
-) -> Result<Json<CcipResponse>, HttpError> {
+) -> crate::Result<Json<CcipResponse>> {
     execute(state, identity, &data).await
 }
 
@@ -49,7 +51,7 @@ pub async fn post(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     body: Bytes,
-) -> Result<Json<CcipResponse>, HttpError> {
+) -> crate::Result<Json<CcipResponse>> {
     let request: CcipRequest =
         serde_json::from_slice(&body).map_err(|error| HttpError::BadRequest(error.to_string()))?;
     execute(state, identity, &request.data).await
@@ -59,7 +61,7 @@ async fn execute(
     state: AppState,
     identity: ExtractIdentity,
     data: &str,
-) -> Result<Json<CcipResponse>, HttpError> {
+) -> crate::Result<Json<CcipResponse>> {
     let bytes = hex::decode(data.strip_prefix("0x").unwrap_or(data))
         .map_err(|error| HttpError::BadRequest(error.to_string()))?;
     let request: GraphqlRequest =
@@ -75,10 +77,20 @@ async fn execute(
     }
 
     check_encrypted_fields(&state, &request.query)?;
-    let permission = graphql_required_permission(&request.query, state.query_limits);
-    require_permission(&state, &identity, permission).await?;
+    let permission = graphql_required_permission(
+        &request.query,
+        request.operation_name.as_deref(),
+        state.query_limits,
+    );
+    let is_write = permission != NodePermission::DocumentRead;
+    require_permission(&state, &identity, permission)
+        .await
+        .map_err(|error| match is_write {
+            true => error.write_aborted(),
+            false => error,
+        })?;
 
-    let response = execute_with_context(
+    let mut response = execute_with_context(
         &state,
         &identity,
         QueryRequest {
@@ -93,10 +105,11 @@ async fn execute(
         },
     )
     .await;
+    mark_write_error_outcome(&mut response, is_write);
     encode_response(response)
 }
 
-fn encode_response(response: QueryResponse) -> Result<Json<CcipResponse>, HttpError> {
+fn encode_response(response: QueryResponse) -> crate::Result<Json<CcipResponse>> {
     let bytes =
         serde_json::to_vec(&response).map_err(|error| HttpError::Internal(error.to_string()))?;
     Ok(Json(CcipResponse {

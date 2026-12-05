@@ -183,6 +183,20 @@ impl<'a> Collections<'a> {
         self.missing.get()
     }
 
+    /// The loaded collection called `name`. Like [`Self::related`], a miss
+    /// is recorded, so the walk loads every collection and runs again.
+    pub(super) fn named(&self, name: &str) -> Option<&'a CollectionVersion> {
+        let found = self
+            .all
+            .iter()
+            .map(Arc::as_ref)
+            .find(|collection| collection.name == name);
+        if found.is_none() {
+            self.missing.set(true);
+        }
+        found
+    }
+
     /// The collection a relation of `kind` on `from` points at. A self
     /// reference with a relative ID names a member of `from`'s collection
     /// set: in a cycle `A.b -> B.c -> C.a`, `A.b` names B's place.

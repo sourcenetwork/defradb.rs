@@ -1,18 +1,24 @@
-//! DB-backed serve-gate adapters shared by libp2p Bitswap and CAR.
+//! DB-backed serve-gate adapters for CAR serving.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use cid::Cid;
 use defra_core::{is_lens_block, Block as DefraBlock, Signature};
-use p2p::bitswap::{BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate};
+use p2p::access::{BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate};
 use storage::corekv::Store;
 
-pub struct DbBlockClassifier<S: Store + 'static> {
+pub struct DbBlockClassifier<S>
+where
+    S: Store + 'static,
+{
     db: Arc<db::DB<S>>,
 }
 
-impl<S: Store + 'static> DbBlockClassifier<S> {
+impl<S> DbBlockClassifier<S>
+where
+    S: Store + 'static,
+{
     pub fn new(db: Arc<db::DB<S>>) -> Self {
         Self { db }
     }
@@ -83,8 +89,11 @@ impl<S: Store + 'static> DbBlockClassifier<S> {
         let meta = |collection: &schema::CollectionVersion, doc_ids| BlockAcpMeta {
             collection_id: collection.collection_id.clone(),
             is_branchable: collection.is_branchable,
-            policy: collection
-                .policy
+            policy: self
+                .db
+                .effective_policy_for_version(collection)
+                .ok()
+                .flatten()
                 .as_ref()
                 .map(|p| (p.id.clone(), p.resource_name.clone())),
             doc_ids,
@@ -148,9 +157,11 @@ impl<S: Store + 'static> DbBlockClassifier<S> {
     }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> BlockClassifier for DbBlockClassifier<S> {
+#[async_trait]
+impl<S> BlockClassifier for DbBlockClassifier<S>
+where
+    S: Store + 'static,
+{
     async fn classify(&self, cid: &Cid, data: &[u8]) -> BlockClass {
         match defra_core::block::generate_cid_from_bytes(data) {
             Ok(actual) if &actual == cid => {}
@@ -203,13 +214,11 @@ impl DbBlockReadGate {
     }
 
     pub fn new_arc(acp: Arc<dyn acp::DocumentACP>) -> Arc<dyn BlockReadGate> {
-        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         Arc::new(Self::new(acp))
     }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+#[async_trait]
 impl BlockReadGate for DbBlockReadGate {
     async fn may_read(&self, identity: &acp::Identity, meta: &BlockAcpMeta) -> bool {
         let Some((policy_id, resource_name)) = meta.policy.as_ref() else {
@@ -262,8 +271,14 @@ mod chunk_tests;
 mod tests {
     use std::sync::Arc;
 
-    use acp::{DocumentACP, Identity, LocalDocumentACP, MemoryAcpStore};
-    use p2p::bitswap::{BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate};
+    use acp::{
+        DocumentACP, Identity, LocalDocumentACP, MemoryAcpStore, PersistentZanzibarStore,
+        ZanzibarDocumentACP,
+    };
+    use db::{AutoCommitMutator, DB};
+    use document::Document;
+    use p2p::access::{BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate};
+    use query::DocMutator;
     use schema::CollectionVersion;
     use storage::RegolithStore;
 
@@ -442,6 +457,69 @@ mod tests {
         assert!(
             classifier.classify_indexed(&absent).await.is_none(),
             "an unmapped block stays unattributable"
+        );
+    }
+
+    #[nuclei::test]
+    async fn a_bound_policy_governs_blocks_retained_at_the_previous_version() {
+        let owner =
+            identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+        let stranger =
+            identity::Did::new("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR").unwrap();
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let context = defra_core::RequestContext::default().with_identity(Some(owner.to_string()));
+        db.add_collection(
+            &context,
+            r#"type User @governed(root: "users-root") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let collection = db.get_collection("User").unwrap().unwrap();
+        let mut document = Document::new(collection.schema_arc());
+        document.set("name", "Alice").unwrap();
+        let created = AutoCommitMutator::new(db.clone())
+            .create("User", document)
+            .await
+            .unwrap();
+        let bytes = created.commit_block.expect("created block bytes");
+        let cid = created.commit_cid.expect("created block CID");
+
+        let acp: Arc<dyn DocumentACP> = Arc::new(ZanzibarDocumentACP::new(Arc::new(
+            PersistentZanzibarStore::from_store(store),
+        )));
+        db.set_document_acp(acp.clone());
+        db.patch_collection(
+            &context,
+            r#"[{"op":"add","path":"/User/Policy","value":{"ID":"users-policy","ResourceName":"users"}}]"#,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let classifier = DbBlockClassifier::new(db);
+        let BlockClass::Data(meta) = classifier.classify(&cid, &bytes).await else {
+            panic!("the retained block must be attributed");
+        };
+        assert_eq!(
+            meta.policy,
+            Some(("users-policy".to_string(), "users".to_string()))
+        );
+
+        let gate = DbBlockReadGate::new(acp);
+        assert!(
+            gate.may_read(&Identity::Authenticated(owner), &meta).await,
+            "the binding caller owns the retained document"
+        );
+        assert!(
+            !gate
+                .may_read(&Identity::Authenticated(stranger), &meta)
+                .await,
+            "an unrelated identity cannot read a retained block"
+        );
+        assert!(
+            !gate.may_read(&Identity::Anonymous, &meta).await,
+            "an anonymous peer cannot read a retained block"
         );
     }
 

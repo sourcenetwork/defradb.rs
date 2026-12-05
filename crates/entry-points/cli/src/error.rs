@@ -7,6 +7,61 @@ use thiserror::Error;
 /// CLI result type
 pub type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// The commit outcome the server answered with, or that the client
+    /// concluded for a write it got no answer to (`defra.txn.commit_outcome`).
+    pub fn commit_outcome(&self) -> Option<defra_core::CommitOutcome> {
+        match self {
+            Self::Reply { outcome, .. } => *outcome,
+            Self::Unanswered(_) => Some(defra_core::CommitOutcome::Indeterminate),
+            _ => None,
+        }
+    }
+
+    /// This server answer to a write, `indeterminate` unless the server said
+    /// what the commit did: the write may have committed before the server
+    /// failed (`defra.txn.commit_outcome.indeterminate`).
+    pub fn unless_outcome_known(self) -> Self {
+        let indeterminate = Some(defra_core::CommitOutcome::Indeterminate);
+        match self {
+            Self::Server(message) => Self::Reply {
+                message,
+                code: None,
+                outcome: indeterminate,
+            },
+            Self::Reply {
+                message,
+                code,
+                outcome: None,
+            } => Self::Reply {
+                message,
+                code,
+                outcome: indeterminate,
+            },
+            other => other,
+        }
+    }
+
+    /// This server answer to a request that commits nothing, with any
+    /// commit outcome its body carried dropped: there is no commit for it to
+    /// describe (`defra.txn.commit_outcome.indeterminate`).
+    pub fn without_outcome(self) -> Self {
+        match self {
+            Self::Reply {
+                message,
+                code: None,
+                ..
+            } => Self::Server(message),
+            Self::Reply { message, code, .. } => Self::Reply {
+                message,
+                code,
+                outcome: None,
+            },
+            other => other,
+        }
+    }
+}
+
 /// CLI errors
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -65,11 +120,11 @@ pub enum Error {
     #[error("invalid datastore type: {0}")]
     InvalidDatastore(String),
 
-    #[error("invalid transport type: {0}")]
-    InvalidTransport(String),
-
     #[error("invalid config: {0}")]
     InvalidConfig(String),
+
+    #[error("invalid config: {0}")]
+    InvalidRetrySchedule(#[source] storage::Error),
 
     #[error("invalid ACP type: {0}")]
     InvalidAcpType(String),
@@ -79,6 +134,12 @@ pub enum Error {
 
     #[error("P2P error: {0}")]
     P2P(#[from] p2p::Error),
+
+    #[error("P2P error: {0}")]
+    Pinc(#[from] defra_pinc::Error),
+
+    #[error("P2P error: {0}")]
+    P2PAdapter(#[from] defra_p2p_adapter::Error),
 
     #[error("crypto error: {0}")]
     Crypto(#[from] crypto::Error),
@@ -92,11 +153,11 @@ pub enum Error {
     #[error("signal handling error: {0}")]
     Signal(String),
 
-    #[error("invalid multiaddr: {0}")]
-    InvalidMultiaddr(String),
-
     #[error("JSON serialization error: {0}")]
     JsonSerialization(#[from] serde_json::Error),
+
+    #[error(transparent)]
+    Schema(schema::SchemaError),
 
     #[error("invalid API address '{0}': {1}")]
     InvalidApiAddress(String, String),
@@ -109,6 +170,11 @@ pub enum Error {
     #[error("keyring error: {0}")]
     Keyring(String),
 
+    #[error(
+        "the keyring already holds the {0}, and it was not chosen to be replaced; nothing was overwritten"
+    )]
+    KeyExists(&'static str),
+
     #[error("identity error: {0}")]
     Identity(#[from] identity::Error),
 
@@ -116,18 +182,35 @@ pub enum Error {
     InvalidIdentity(String),
 
     #[error("HTTP request failed: {0}")]
-    HttpRequest(#[from] net::http::Error),
+    HttpRequest(#[from] net::Error),
+
+    /// A write that was sent and got no answer (a timeout, a connection
+    /// closed mid-reply): it may have committed. The same text as
+    /// [`Error::HttpRequest`].
+    #[error("HTTP request failed: {0}")]
+    Unanswered(#[source] net::Error),
 
     #[error("server returned error: {0}")]
     Server(String),
 
-    /// The server's refusal with the stable code its body carries. Printed
-    /// as [`Self::Server`] is, so the CLI shows Go's text alone.
+    #[error("server returned error: {0}")]
+    DatabaseServer(#[source] db::Error),
+
+    /// The server's refusal with the stable code its body carries, and the
+    /// commit outcome when it says what the commit did. Printed as
+    /// [`Self::Server`] is, so the CLI shows Go's text alone.
     #[error("server returned error: {message}")]
-    ServerRefused { message: String, code: String },
+    Reply {
+        message: String,
+        code: Option<String>,
+        outcome: Option<defra_core::CommitOutcome>,
+    },
 
     #[error(transparent)]
     Documents(#[from] query::documents::Error),
+
+    #[error(transparent)]
+    Query(query::QueryError),
 
     #[error("failed to read file {path}: {source}")]
     ReadFile {
@@ -173,6 +256,29 @@ pub enum Error {
 
     #[error("invalid URL '{0}': {1}")]
     InvalidUrl(String, String),
+
+    /// Names where the key is not hex, never the character found there: the
+    /// message is shown on screen, and the key is a secret.
+    #[error("invalid hex key: {0}")]
+    InvalidHexKey(String),
+
+    #[error("invalid AES-256 key length: {0} bytes, expected 32")]
+    InvalidAes256KeyLength(usize),
+
+    #[error("invalid Ed25519 key length: {0} bytes, expected 64")]
+    InvalidEd25519KeyLength(usize),
+
+    #[error("invalid peer key: {0}")]
+    InvalidPeerKey(String),
+
+    #[error("failed to resolve binary: {0}")]
+    ResolveBinary(std::io::Error),
+
+    #[error("failed to start defradb: {0}")]
+    StartDefraDb(String),
+
+    #[error("setup did not complete: {0}")]
+    SetupIncomplete(String),
 }
 
 impl Error {
@@ -180,9 +286,27 @@ impl Error {
     /// refusal, when it reported one.
     pub fn code(&self) -> Option<&str> {
         match self {
-            Self::ServerRefused { code, .. } => Some(code),
+            Self::Reply { code, .. } => code.as_deref(),
             Self::Documents(error) => error.code(),
             _ => None,
+        }
+    }
+}
+
+impl From<schema::SchemaError> for Error {
+    fn from(error: schema::SchemaError) -> Self {
+        match error {
+            schema::SchemaError::JsonValue(cause) => Self::JsonSerialization(cause),
+            cause => Self::Schema(cause),
+        }
+    }
+}
+
+impl From<query::QueryError> for Error {
+    fn from(error: query::QueryError) -> Self {
+        match error {
+            query::QueryError::Documents(source) => Self::Documents(source),
+            source => Self::Query(source),
         }
     }
 }

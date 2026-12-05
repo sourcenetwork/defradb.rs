@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use defra_node::{
     EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraPolicy,
-    EmbeddedVeraTrust, Node, P2PConfig, PeerKeySource, ReplicaGrant, ReplicaOwnership,
+    EmbeddedVeraTrust, Node, PeerKeySource, PincConfig, ReplicaGrant, ReplicaOwnership,
     ReplicaRegistration, SigningKey, VeraActor, VeraConfig,
 };
 use identity::Did;
@@ -74,10 +74,7 @@ impl db::DocumentMutationProjector for Addressed {
         (collection == "Notes").then_some(db::GenesisReadAccess::AddressedBy("addressee"))
     }
 
-    async fn reconcile(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-    ) -> storage::corekv::Result<()> {
+    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }
 
@@ -86,7 +83,7 @@ impl db::DocumentMutationProjector for Addressed {
         _context: &db::DocumentMutationContext<'_>,
         _collection: &str,
         _doc_id: &str,
-    ) -> storage::corekv::Result<()> {
+    ) -> db::Result<()> {
         Ok(())
     }
 }
@@ -102,7 +99,7 @@ fn signer(spec: &PeerSpec) -> Arc<dyn DelegationSigner> {
     signer
 }
 
-/// The builder every peer starts from: its store, its key, iroh on the
+/// The builder every peer starts from: its store, its key, pinc on the
 /// peer's port (one the system chooses on its first start), and unsigned
 /// writes when asked for.
 fn builder(spec: &PeerSpec) -> defra_node::NodeBuilder {
@@ -110,12 +107,12 @@ fn builder(spec: &PeerSpec) -> defra_node::NodeBuilder {
         .data_path(spec.home.join("data"))
         .with_document_projector(Arc::new(Addressed))
         .with_signing_key(SigningKey::Ed25519(spec.owner.key.clone()))
-        .with_p2p(P2PConfig {
+        .with_pinc(PincConfig {
+            bind: std::net::SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                spec.port.unwrap_or(0),
+            ),
             peer_key: PeerKeySource::Store,
-            bind_addr: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-            port: spec.port,
-            relay_mode: p2p::iroh::IrohRelayModeConfig::Disabled,
-            discovery: p2p::iroh::IrohDiscoveryConfig::Disabled,
             ..Default::default()
         });
     match spec.blocks {
@@ -146,8 +143,11 @@ pub(crate) async fn own(
                 operator_keys: vec![ACCOUNT_KEY.to_string()],
                 created: now(),
                 policies: vec![seed()],
+                devices: Vec::new(),
             },
+            device: defra_node::EmbeddedVeraDevice::Alone,
             listen: "127.0.0.1:0".parse().expect("address"),
+            dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
             actor: EmbeddedVeraActor::Signer(signer(spec)),

@@ -54,7 +54,7 @@ pub async fn import_database<S>(
     database: &Arc<DB<S>>,
     runner: &Arc<dyn query::QueryExecutor>,
     data: &str,
-) -> Result<ImportStats, BackupError>
+) -> crate::Result<ImportStats>
 where
     S: Store + 'static,
 {
@@ -94,13 +94,16 @@ pub async fn import_database_as<S>(
     database: &Arc<DB<S>>,
     host: &dyn ImportHost,
     data: &str,
-) -> Result<ImportStats, BackupError>
+) -> crate::Result<ImportStats>
 where
     S: Store + 'static,
 {
     import(context, database, host, data)
         .await
-        .map_err(BackupError::Import)
+        .map_err(|error| match error {
+            crate::Error::Other(message) => BackupError::Import(message).into(),
+            error => error,
+        })
 }
 
 async fn import<S>(
@@ -108,19 +111,18 @@ async fn import<S>(
     database: &Arc<DB<S>>,
     host: &dyn ImportHost,
     data: &str,
-) -> Result<ImportStats, String>
+) -> crate::Result<ImportStats>
 where
     S: Store + 'static,
 {
-    let parsed: JsonValue =
-        serde_json::from_str(data).map_err(|e| format!("failed to parse JSON: {}", e))?;
+    let parsed: JsonValue = serde_json::from_str(data).map_err(BackupError::ImportJson)?;
 
     let root = match parsed.as_object() {
         Some(obj) => obj,
         None => {
-            return Err(
+            return Err(crate::Error::Other(
                 "invalid JSON: expected JSON object at root, got array or primitive".to_string(),
-            )
+            ));
         }
     };
 
@@ -130,7 +132,7 @@ where
             checked
                 .check_node_access_as(&caller, NodePermission::DocumentUpdate)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|error| crate::Error::Other(error.to_string()))
         })
     }))
     .await?;
@@ -171,10 +173,10 @@ where
         let docs = match docs_value.as_array() {
             Some(arr) => arr,
             None => {
-                return Err(format!(
+                return Err(crate::Error::Other(format!(
                     "invalid JSON: expected JSON array for collection '{}', got object",
                     collection_name
-                ))
+                )));
             }
         };
 
@@ -187,10 +189,10 @@ where
                         continue;
                     }
                     if !valid_field_names.contains(&key.as_str()) {
-                        return Err(format!(
+                        return Err(crate::Error::Other(format!(
                             "failed to create document in '{}': the given field does not exist. Name: {}",
                             collection_name, key
-                        ));
+                        )));
                     }
                 }
             }
@@ -259,10 +261,10 @@ where
                 Document::from_map(doc_map.clone().into_iter().collect(), schema.clone())
             {
                 save(host, database, &known, &target, &mut batch, &mut imported).await?;
-                return Err(format!(
+                return Err(crate::Error::Other(format!(
                     "failed to create document in '{}': {}",
                     collection_name, e
-                ));
+                )));
             }
 
             batch.push(Gathered {
@@ -320,7 +322,7 @@ async fn save<S>(
     target: &Target,
     batch: &mut Batch,
     imported: &mut Imported,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store + 'static,
 {
@@ -364,7 +366,7 @@ async fn create<S>(
     target: &Target,
     gathered: &[Gathered],
     docs: &[JsonValue],
-) -> Result<Vec<String>, String>
+) -> crate::Result<Vec<String>>
 where
     S: Store + 'static,
 {
@@ -383,7 +385,7 @@ where
         &AddOptions::default(),
     )
     .await
-    .map_err(|e| create_error(&target.name, e.to_string()))
+    .map_err(|error| create_error(&target.name, error.to_string()).into())
 }
 
 /// Registers the aliases of the created documents `gathered`, whose new IDs
@@ -400,7 +402,7 @@ async fn record<S>(
     gathered: Vec<Gathered>,
     ids: Vec<String>,
     imported: &mut Imported,
-) -> Result<(), String>
+) -> crate::Result<()>
 where
     S: Store + 'static,
 {
@@ -492,7 +494,12 @@ where
                 .as_object()
                 .ok_or_else(|| invalid("expected a JSON object".into()))?;
             if let Some(key) = doc_map.keys().find(|key| {
-                *key != schema::CHUNK_TEXT_FIELD
+                ![
+                    schema::CHUNK_TEXT_FIELD,
+                    schema::CHUNK_SOURCE_ID_FIELD,
+                    schema::CHUNK_SOURCE_CID_FIELD,
+                ]
+                .contains(&key.as_str())
                     && !schema
                         .vector_embeddings
                         .iter()
@@ -507,6 +514,22 @@ where
                 .get(schema::CHUNK_TEXT_FIELD)
                 .and_then(JsonValue::as_str)
                 .ok_or_else(|| invalid("a chunk has no text".into()))?;
+            // The chunk keeps the commit it names, so it keeps its `_docID`.
+            if let (Some(parent), Some(source)) = (
+                doc_map
+                    .get(schema::CHUNK_SOURCE_ID_FIELD)
+                    .and_then(JsonValue::as_str),
+                doc_map
+                    .get(schema::CHUNK_SOURCE_CID_FIELD)
+                    .and_then(JsonValue::as_str),
+            ) {
+                let request = crate::chunk::source::imported_source_request(
+                    collection.resolved_root_id(),
+                    parent,
+                    &chunk_split::hash::text_hash(text),
+                );
+                known.insert(request, Arc::from(source.as_bytes()));
+            }
             let mut chunk = Document::new(collection.schema_arc());
             chunk
                 .set(

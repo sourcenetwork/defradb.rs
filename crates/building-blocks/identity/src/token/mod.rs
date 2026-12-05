@@ -45,9 +45,12 @@ use crate::{FullIdentity, Result};
 pub const DEFAULT_CLOCK_SKEW_SECONDS: u64 = 60;
 
 pub use claims::IdentityClaims;
-use decoding::{decode_ed25519, decode_secp256k1, decode_secp256r1, parse_algorithm};
+use decoding::{
+    decode_bls12381, decode_ed25519, decode_secp256k1, decode_secp256r1, parse_algorithm,
+};
 use encoding::{
-    encode_ed25519, encode_secp256k1, encode_secp256r1, EDDSA_ALG, ES256K_ALG, ES256_ALG,
+    encode_ed25519, encode_secp256k1, encode_secp256r1, BLS_AUG_V1_ALG, EDDSA_ALG, ES256K_ALG,
+    ES256_ALG,
 };
 pub use identity::TokenIdentity;
 
@@ -64,12 +67,15 @@ pub use identity::TokenIdentity;
 ///
 /// # Errors
 /// Returns an error if token encoding fails.
-pub fn new_token<I: FullIdentity>(
+pub fn new_token<I>(
     identity: &I,
     duration: Duration,
     audience: Option<String>,
     authorized_account: Option<String>,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>>
+where
+    I: FullIdentity,
+{
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| Error::TokenEncoding(format!("system time error: {}", e)))?;
@@ -107,13 +113,17 @@ pub fn new_token<I: FullIdentity>(
 ///
 /// This preserves DefraDB's standard identity claims and signature format while
 /// allowing callers to bind request-specific authorization metadata into the JWT.
-pub fn new_token_with_custom_claims<I: FullIdentity, T: Serialize>(
+pub fn new_token_with_custom_claims<I, T>(
     identity: &I,
     duration: Duration,
     audience: Option<String>,
     authorized_account: Option<String>,
     custom_claims: T,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>>
+where
+    I: FullIdentity,
+    T: Serialize,
+{
     #[derive(Serialize)]
     struct CombinedClaims<T> {
         #[serde(flatten)]
@@ -272,6 +282,7 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
         "EdDSA" => decode_ed25519(token_str)?,
         "ES256K" => decode_secp256k1(token_str)?,
         "ES256" => decode_secp256r1(token_str)?,
+        "BLS_AUG_V1" => decode_bls12381(token_str)?,
         alg => {
             return Err(Error::TokenDecoding(format!(
                 "unsupported algorithm: {}",
@@ -286,6 +297,7 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
         IdentityKeyType::Ed25519 => EDDSA_ALG,
         IdentityKeyType::Secp256k1 => ES256K_ALG,
         IdentityKeyType::Secp256r1 => ES256_ALG,
+        IdentityKeyType::Bls12381 => BLS_AUG_V1_ALG,
     };
     if header_alg != expected_alg {
         return Err(Error::TokenDecoding(format!(
@@ -331,4 +343,18 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
         key_type,
         claims,
     })
+}
+
+/// Refuse a verify-only key.
+///
+/// HTTP bearer authentication is the one verifier that accepts
+/// [`IdentityKeyType::Bls12381`]. A Postgres password, a peer-identity
+/// challenge and a P2P management actor token call this and refuse it.
+pub fn refuse_verify_only_key(identity: &TokenIdentity) -> Result<()> {
+    match identity.key_type() {
+        IdentityKeyType::Bls12381 => Err(Error::UnsupportedKeyType(KeyType::Bls12381)),
+        IdentityKeyType::Ed25519 | IdentityKeyType::Secp256k1 | IdentityKeyType::Secp256r1 => {
+            Ok(())
+        }
+    }
 }

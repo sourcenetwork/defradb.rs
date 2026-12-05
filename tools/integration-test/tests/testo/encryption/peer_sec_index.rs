@@ -558,7 +558,9 @@ fn doc_encryption_peer_if_encrypted_doc_has_indexed_field_should_index_after_dec
                     }
                 "#
                 .into(),
-                expected_data: json!({ "User": [{ "name": "Andy" }, { "name": "John" }] }),
+                expected_data: json!({
+                    "User": m::unordered(json!([{ "name": "Andy" }, { "name": "John" }]))
+                }),
                 common: Common {
                     node: Some("db0".into()),
                     ..Default::default()
@@ -575,7 +577,9 @@ fn doc_encryption_peer_if_encrypted_doc_has_indexed_field_should_index_after_dec
                     }
                 "#
                 .into(),
-                expected_data: json!({ "User": [{ "name": "Andy" }, { "name": "John" }] }),
+                expected_data: json!({
+                    "User": m::unordered(json!([{ "name": "Andy" }, { "name": "John" }]))
+                }),
                 common: Common {
                     node: Some("db1".into()),
                     ..Default::default()

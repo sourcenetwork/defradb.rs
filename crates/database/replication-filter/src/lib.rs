@@ -5,6 +5,15 @@ use rapidhash::fast::RandomState;
 use schema::{CType, FieldDescription, FieldKind};
 use serde_json::Value as JsonValue;
 
+/// Why a replication filter cannot be applied to its collection.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    InvalidFilter(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
 /// Validate a replication filter against a collection's schema fields.
 ///
 /// Every field referenced anywhere in the predicate must be @immutable scalar-LWW,
@@ -13,7 +22,15 @@ pub fn validate_replication_filter(
     fields: &[FieldDescription],
     collection_id: &str,
     filter: &ReplicationFilter,
-) -> Result<(), String> {
+) -> Result<()> {
+    validate_filter(fields, collection_id, filter).map_err(Error::InvalidFilter)
+}
+
+fn validate_filter(
+    fields: &[FieldDescription],
+    collection_id: &str,
+    filter: &ReplicationFilter,
+) -> std::result::Result<(), String> {
     match filter {
         ReplicationFilter::Acp { .. } => {
             Err("acp-scoped replication filters are not yet implemented (see #1036)".to_string())
@@ -26,7 +43,7 @@ fn validate_conditions(
     conds: &serde_json::Map<String, JsonValue>,
     fields: &[FieldDescription],
     collection_id: &str,
-) -> Result<(), String> {
+) -> std::result::Result<(), String> {
     for (key, val) in conds {
         match key.as_str() {
             "_and" | "_or" => {
@@ -86,7 +103,7 @@ fn validate_op(
     kind: &FieldKind,
     field_name: &str,
     collection_id: &str,
-) -> Result<(), String> {
+) -> std::result::Result<(), String> {
     match op {
         "_eq" | "_ne" | "_gt" | "_gte" | "_lt" | "_lte" => {
             if !kind.accepts_filter_value(opval) {
@@ -231,7 +248,7 @@ mod tests {
         );
         let err = validate_replication_filter(&fields, "col", &filter).unwrap_err();
         assert!(
-            err.contains("not supported"),
+            err.to_string().contains("not supported"),
             "expected not supported error, got: {err}"
         );
     }
@@ -244,7 +261,7 @@ mod tests {
         };
         let err = validate_replication_filter(&fields, "col", &filter).unwrap_err();
         assert!(
-            err.contains("not yet implemented"),
+            err.to_string().contains("not yet implemented"),
             "expected not yet implemented error, got: {err}"
         );
     }
@@ -257,7 +274,7 @@ mod tests {
         };
         let err = validate_replication_filter(&fields, "AgentDoc", &filter).unwrap_err();
         assert!(
-            err.contains("not yet implemented"),
+            err.to_string().contains("not yet implemented"),
             "expected not yet implemented error, got: {err}"
         );
     }
@@ -304,5 +321,28 @@ mod tests {
         assert!(!m.matches("col", &f, &json!({"agent_did": "did:c"})));
         assert!(m.matches("col", &f, &json!({"agent_did": "did:b"})));
         assert!(!m.matches("col", &f, &json!({"agent_did": "did:z"})));
+    }
+
+    #[test]
+    fn a_negative_filter_decides_a_chunk_by_its_parent_never_its_own_document() {
+        let not_secret = predicate(json!({"kind": {"_ne": "secret"}}));
+        let peer = p2p::ReplicatorInfo::from_raw_with_filters(
+            "peer".to_string(),
+            vec!["articles".to_string(), "chunks".to_string()],
+            vec![],
+            [("articles".to_string(), not_secret)].into(),
+        )
+        .with_chunk_sources([("chunks".to_string(), "articles".to_string())]);
+        let chunk = json!({"_sourceID": "bae-secret", "text": "t", "hash": "h"});
+        let by_parent = |parent: serde_json::Value| {
+            peer.admission(&matcher(), "chunks", "articles", Some(&parent))
+        };
+
+        assert!(!peer.matches_filter(&matcher(), "chunks", &chunk));
+        assert_eq!(
+            by_parent(json!({"kind": "secret"})),
+            p2p::Admission::FilterMiss
+        );
+        assert_eq!(by_parent(json!({"kind": "public"})), p2p::Admission::Admit);
     }
 }

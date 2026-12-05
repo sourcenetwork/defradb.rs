@@ -26,10 +26,18 @@ pub struct Request {
     /// The transaction to run it in, by the order it began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<usize>,
+    /// The client origin tag the request carries (the `x-defradb-origin`
+    /// header over HTTP). Go has no such tag and ignores the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_extensions: Value,
+    /// The whole `extensions` object the error matching `expected_error`
+    /// carries. Rust clients report write outcomes here.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_error_extensions: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error: Option<String>,
     /// The `extensions.code` the error matching `expected_error` carries; see
@@ -37,6 +45,11 @@ pub struct Request {
     /// fails as unsupported against a Go node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_error_code: Option<String>,
+    /// The CLI's exit status for the failed request; see
+    /// [`Op::expected_exit_code`]. Under the CLI the request's failure is
+    /// then what `defra client query` printed to stderr.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_exit_code: Option<i32>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -60,11 +73,19 @@ impl Op for Request {
         self.expected_error_code.as_deref()
     }
 
+    fn expected_error_extensions(&self) -> &Value {
+        &self.expected_error_extensions
+    }
+
+    fn expected_exit_code(&self) -> Option<i32> {
+        self.expected_exit_code
+    }
+
     fn expected_extensions(&self) -> &Value {
         &self.expected_extensions
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.check_arguments(state)?;
         let node = state.node_on(self.common.node())?;
         let response = state.block_on(
@@ -77,10 +98,16 @@ impl Op for Request {
             .map(|extensions| serde_json::to_value(extensions).unwrap_or_default());
         self.typed(envelope(
             response.data,
-            response
-                .errors
-                .iter()
-                .map(|e| (e.message.as_str(), self.kept_code(e.code()))),
+            response.errors.iter().map(|e| {
+                let extensions = e
+                    .extensions
+                    .as_ref()
+                    .and_then(|extensions| serde_json::to_value(extensions).ok());
+                (
+                    e.message.as_str(),
+                    self.checked_error_extensions(e.code(), extensions),
+                )
+            }),
             self.checked_extensions(extensions),
         ))
     }
@@ -92,7 +119,7 @@ impl Request {
     /// value or as its shortest decimal (Go's and defradb.rs's Float32
     /// rendering). That is the most a JSON answer can show of Go's
     /// `[]float32` assignability check.
-    fn typed(&self, envelope: Value) -> Result<Value, Failure> {
+    fn typed(&self, envelope: Value) -> crate::Result<Value> {
         let Some(types) = self.result_types.as_ref().and_then(Value::as_object) else {
             return Ok(envelope);
         };
@@ -120,22 +147,34 @@ impl Request {
     /// The scope the request runs in: a mutation signs with the acting
     /// identity's key where Go would sign with it ([`State::scope_on`]).
     fn scope(&self, state: &State, identity: Option<u64>) -> crate::node_scope::NodeScope {
-        match self.request.as_str().trim_start().starts_with("mutation") {
-            true => state.scope_on(self.common.node(), self.txn, identity, None),
-            false => state.scope_as(self.txn, identity),
-        }
+        let query = self.request.as_str();
+        let mutation = self
+            .operation_name
+            .as_deref()
+            .and_then(|name| query::selected_operation_is_mutation(query, Some(name)))
+            .unwrap_or_else(|| query.trim_start().starts_with("mutation"));
+        let scope = if mutation {
+            state.scope_on(self.common.node(), self.txn, identity, None)
+        } else {
+            state.scope_as(self.txn, identity)
+        };
+        scope.with_origin(self.origin.clone())
     }
 
     fn query_request(&self) -> QueryRequest {
         let request = QueryRequest::new(self.request.as_str());
-        match &self.variables {
+        let request = match &self.variables {
             Some(variables) => request.with_variables(variables.clone()),
+            None => request,
+        };
+        match &self.operation_name {
+            Some(operation_name) => request.with_operation_name(operation_name),
             None => request,
         }
     }
 
     /// Fails on the arguments no client supports yet.
-    fn check_arguments(&self, state: &State) -> Result<Option<u64>, Failure> {
+    fn check_arguments(&self, state: &State) -> crate::Result<Option<u64>> {
         let identity = self.common.acting_identity(Self::name(), state)?;
         if self.expected_error_code.is_some() && state.node(self.common.node())?.is_go() {
             return Err(Failure::unsupported(format!(
@@ -143,10 +182,13 @@ impl Request {
                 Self::name()
             )));
         }
-        let unsupported = [
-            ("nonFiniteFloats", self.non_finite_floats.is_some()),
-            ("operationName", self.operation_name.is_some()),
-        ];
+        if !self.expected_error_extensions.is_null() && state.node(self.common.node())?.is_go() {
+            return Err(Failure::unsupported(format!(
+                "{} argument expectedErrorExtensions on a Go node: Go reports no write outcome",
+                Self::name()
+            )));
+        }
+        let unsupported = [("nonFiniteFloats", self.non_finite_floats.is_some())];
         match unsupported.iter().find(|(_, set)| *set) {
             Some((name, _)) => Err(Failure::unsupported(format!(
                 "{} argument {name}",
@@ -165,10 +207,22 @@ impl Request {
         }
     }
 
-    /// An error's code, kept only when the action checks one, so a response
-    /// the action compares whole keeps the shape every client gives it.
-    fn kept_code<'a>(&self, code: Option<&'a str>) -> Option<&'a str> {
-        code.filter(|_| self.expected_error_code.is_some())
+    fn checked_error_extensions(
+        &self,
+        code: Option<&str>,
+        extensions: Option<Value>,
+    ) -> Option<Value> {
+        if self.expected_error_code.is_none() && self.expected_error_extensions.is_null() {
+            return None;
+        }
+        let mut checked = match self.expected_error_extensions.is_null() {
+            true => json!({}),
+            false => extensions.unwrap_or_default(),
+        };
+        if self.expected_error_code.is_some() {
+            checked["code"] = json!(code);
+        }
+        Some(checked)
     }
 
     /// The response `defra client query` printed, in the shape [`envelope`]
@@ -178,7 +232,10 @@ impl Request {
         let errors = errors.map(|error| {
             let message = error["message"].as_str().unwrap_or_default();
             let code = error.pointer("/extensions/code").and_then(Value::as_str);
-            (message, self.kept_code(code))
+            (
+                message,
+                self.checked_error_extensions(code, error.get("extensions").cloned()),
+            )
         });
         let extensions = response.get("extensions").cloned();
         envelope(
@@ -200,12 +257,12 @@ fn is_float32(value: f64) -> bool {
 /// its extensions when the action checks them.
 fn envelope<'a, I>(data: Option<Value>, errors: I, extensions: Option<Value>) -> Value
 where
-    I: Iterator<Item = (&'a str, Option<&'a str>)>,
+    I: Iterator<Item = (&'a str, Option<Value>)>,
 {
     let mut envelope = json!({"data": data.unwrap_or_default()});
     let errors: Vec<Value> = errors
-        .map(|(message, code)| match code {
-            Some(code) => json!({"message": message, "extensions": {"code": code}}),
+        .map(|(message, extensions)| match extensions {
+            Some(extensions) => json!({"message": message, "extensions": extensions}),
             None => json!({"message": message}),
         })
         .collect();
@@ -232,17 +289,29 @@ impl HttpRun for Request {
             let identity = action.check_arguments(state)?;
             let request = action.request.as_str().to_owned();
             let variables = action.variables.clone();
+            let operation_name = action.operation_name.clone();
             let txn = state.txn_id(action.txn);
+            let origin = action.origin.clone();
             state
                 .http_as(action.common.node(), identity, |client| async move {
-                    client.graphql(&request, variables, txn).await
+                    client
+                        .with_origin(origin)
+                        .graphql(&request, variables, operation_name, txn)
+                        .await
                 })?
                 .map(|response| {
                     envelope(
                         response.data,
                         response.errors.iter().map(|e| {
                             let code = e.extensions.as_ref().map(|x| x.code.as_str());
-                            (e.message.as_str(), action.kept_code(code))
+                            let extensions = e
+                                .extensions
+                                .as_ref()
+                                .and_then(|extensions| serde_json::to_value(extensions).ok());
+                            (
+                                e.message.as_str(),
+                                action.checked_error_extensions(code, extensions),
+                            )
                         }),
                         action.checked_extensions(response.extensions),
                     )
@@ -257,15 +326,30 @@ impl CliRun for Request {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.check_arguments(state)?;
+            if action.origin.is_some() {
+                return Err(Failure::unsupported(format!(
+                    "{} argument origin over the CLI",
+                    Self::name()
+                )));
+            }
             let variables = action.variables.as_ref().map(Value::to_string);
             let mut args = vec!["query", action.request.as_str()];
+            if let Some(operation_name) = &action.operation_name {
+                args.extend(["--operation", operation_name.as_str()]);
+            }
             if let Some(variables) = &variables {
                 args.extend(["--variables", variables.as_str()]);
+            }
+            // An expected exit status is the run's: its failure is what it
+            // printed to stderr, with that status.
+            if action.expected_exit_code.is_some() {
+                return state
+                    .defra_client_status_as(action.common.node(), action.txn, identity, &args)
+                    .and_then(|response| action.typed(action.printed(response)));
             }
             state
                 .defra_query_as(action.common.node(), action.txn, identity, &args)
                 .map(|response| action.printed(response))
-                .map_err(Failure::operation)
                 .and_then(|envelope| action.typed(envelope))
         });
     }

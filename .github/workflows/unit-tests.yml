@@ -19,14 +19,14 @@ env:
   CARGO_PROFILE_SUPER_DEV_DEBUG: '0'
   # A called workflow does not inherit its caller's env, so the sccache settings
   # are repeated from ci.yml. Only the RunsOn (Linux) jobs can reach the bucket.
-  SCCACHE_BUCKET: defradb.rs.sscache-575155546886-us-east-2-an
-  SCCACHE_REGION: us-east-2
-  SCCACHE_S3_KEY_PREFIX: ci/
   SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
   SCCACHE_IDLE_TIMEOUT: '0'
   # Repeated from ci.yml for the same reason: a per-second build time would
   # change defra-node's compile inputs on every build.
   DEFRA_NODE_BUILD_TIME_OVERRIDE: ci
+  # A clean checkout: without this, defra-node's build script runs `git status`,
+  # which rewrites .git/index, and each later cargo step rebuilds defra-node.
+  DEFRA_NODE_GIT_DIRTY_OVERRIDE: ''
 
 jobs:
   # Linux splits the workspace five ways across RunsOn runners. macOS runs it
@@ -49,35 +49,93 @@ jobs:
         -p replication-filter -p telemetry
       DATA: -p query -p db -p vera -p vera-embedded -p pg-compat
       NETWORK: >-
-        -p p2p -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
+        -p p2p -p defra-pinc -p defra-p2p-adapter -p orbis -p net -p edge -p inputs
         -p workers
       SURFACES: >-
         -p defra-http -p cli -p ffi -p defra-node
         -p lens-host -p defra-wasm -p benches -p ffi-test
-      NODE_P2P: -p defra-node --features p2p,http,libp2p
+      NODE_P2P: -p defra-node --features p2p,http
     steps:
+      # macOS builds one feature set for every step: each cargo command with other
+      # features or packages rebuilt a large part of the tree. So `all` turns on the
+      # node's P2P features and takes conformance's library tests into the same run,
+      # and leaves gen_scenarios and the separate node P2P run to Linux. Linux still
+      # covers the crates without those features.
       - name: Pick the packages
         env:
           GROUP: ${{ matrix.group }}
         run: |
+          features=""
+          filter="all()"
           case "$GROUP" in
-            all) packages="$CORE $DATA $NETWORK $SURFACES" ;;
+            all)
+              packages="$CORE $DATA $NETWORK $SURFACES -p conformance"
+              features="--features defra-node/p2p,defra-node/http"
+              filter="not (package(conformance) & not kind(lib))" ;;
             core) packages="$CORE" ;; data) packages="$DATA" ;;
             network) packages="$NETWORK" ;; surfaces) packages="$SURFACES" ;;
             node-p2p) packages="$NODE_P2P" ;;
           esac
-          echo "PACKAGES=$packages" >> "$GITHUB_ENV"
+          {
+            echo "PACKAGES=$packages"
+            echo "FEATURES=$features"
+            echo "FILTER=$filter"
+          } >> "$GITHUB_ENV"
       - if: inputs.os == 'linux'
         uses: runs-on/action@v2
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - if: inputs.os == 'linux'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned macOS Rust toolchain
+        if: runner.os == 'macOS'
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile default --target wasm32-unknown-unknown
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: .github/scripts/install-linux-ci-deps.sh
       - if: inputs.os == 'linux'
         uses: mozilla-actions/sccache-action@v0.0.11
       - if: inputs.os == 'linux'
-        run: sccache --start-server && echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV" || true
+        env:
+          SCCACHE_BUCKET: defradb.rs.sscache-575155546886-us-east-2-an
+          SCCACHE_REGION: us-east-2
+          SCCACHE_S3_KEY_PREFIX: ci/
+        run: |
+          if sccache --start-server; then
+            {
+              echo "RUSTC_WRAPPER=sccache"
+              echo "SCCACHE_BUCKET=$SCCACHE_BUCKET"
+              echo "SCCACHE_REGION=$SCCACHE_REGION"
+              echo "SCCACHE_S3_KEY_PREFIX=$SCCACHE_S3_KEY_PREFIX"
+            } >> "$GITHUB_ENV"
+          fi
+      - name: Start the Tart compiler cache
+        if: inputs.os == 'macos-fred'
+        run: |
+          # The runner provisions sccache and supplies a writable host mount or persistent VM path.
+          if [ -z "${DEFRA_TART_SCCACHE_DIR:-}" ]; then
+            echo "::notice::Tart runner has no configured compiler cache"
+            exit 0
+          fi
+          if [[ ! -d "$DEFRA_TART_SCCACHE_DIR" || ! -w "$DEFRA_TART_SCCACHE_DIR" ]]; then
+            echo "::error::Tart compiler cache directory is missing or unwritable"
+            exit 1
+          fi
+          export SCCACHE_DIR="$DEFRA_TART_SCCACHE_DIR"
+          export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-40G}"
+          sccache --version
+          rustc -vV
+          printf 'Cargo home: %s\nCheckout: %s\nTarget: %s\n' \
+            "${CARGO_HOME:-$HOME/.cargo}" "$GITHUB_WORKSPACE" "${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}"
+          sccache --start-server
+          sccache --zero-stats
+          {
+            echo "SCCACHE_DIR=$SCCACHE_DIR"
+            echo "SCCACHE_CACHE_SIZE=$SCCACHE_CACHE_SIZE"
+            echo "RUSTC_WRAPPER=sccache"
+          } >> "$GITHUB_ENV"
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
         run: brew install protobuf
@@ -88,16 +146,21 @@ jobs:
         with:
           shared-key: unit
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.group == 'surfaces' || matrix.group == 'all') }}
-      - run: cargo nextest run --cargo-profile super-dev $PACKAGES
+      - run: |
+          read -r -a package_args <<< "$PACKAGES"
+          read -r -a feature_args <<< "$FEATURES"
+          cargo nextest run --cargo-profile super-dev "${package_args[@]}" "${feature_args[@]}" -E "$FILTER"
+      - if: matrix.group == 'surfaces'
+        run: cargo nextest run --cargo-profile super-dev -p integration-test --features generator --bin gen_scenarios
       # The proofs registry anchors and family matrix are static checks the merge
       # queue kept failing on (#3308); they reuse this group's p2p build.
-      - if: matrix.group == 'network' || matrix.group == 'all'
+      - if: matrix.group == 'network'
         run: cargo nextest run --cargo-profile super-dev -p conformance --lib
-      # The node's P2P tests need features the workspace run leaves off.
-      - if: matrix.group == 'all'
-        run: cargo nextest run --cargo-profile super-dev $NODE_P2P
-      - name: Check loopback gateway discovery listeners
-        if: runner.os == 'macOS'
-        run: cargo test --profile super-dev -p p2p --features iroh-transport --lib iroh::endpoint_config::bind_tests::loopback_endpoint_does_not_open_wildcard_gateway_discovery_listeners -- --exact --ignored
       # nextest does not run doctests.
-      - run: cargo test --doc --profile super-dev $PACKAGES
+      - run: |
+          read -r -a package_args <<< "$PACKAGES"
+          read -r -a feature_args <<< "$FEATURES"
+          cargo test --doc --profile super-dev "${package_args[@]}" "${feature_args[@]}"
+      - name: Report Tart compiler cache statistics
+        if: ${{ always() && inputs.os == 'macos-fred' && env.RUSTC_WRAPPER == 'sccache' }}
+        run: sccache --show-stats

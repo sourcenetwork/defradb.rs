@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,9 +8,7 @@ use crate::provider::{
     ProviderError, ProviderPolicyInfo, SubjectRef, VeraProvider,
 };
 use crate::tuning::AcpTuning;
-use acp_light_client::{
-    AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport, ProofClient,
-};
+use acp_light_client::{AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport};
 use alloy_primitives::{Bytes, FixedBytes, B256};
 use alloy_sol_types::SolCall;
 use async_trait::async_trait;
@@ -50,6 +49,7 @@ mod registration_list;
 #[cfg(test)]
 mod signer_tests;
 mod submission;
+mod term_read;
 mod terms;
 #[cfg(test)]
 mod transport_tests;
@@ -57,7 +57,7 @@ mod verified;
 
 pub use genesis::GenesisSource;
 use terms::Follower;
-use verified::verified;
+use verified::{verified, ProofReadError};
 
 pub struct VeraRsProvider {
     light_client: Arc<AcpLightClient>,
@@ -68,8 +68,8 @@ pub struct VeraRsProvider {
     worker_did: String,
     actor_did: String,
     deployment: u64,
-    /// The deployment's genesis identity, once the light client has proven
-    /// the first block.
+    /// The deployment's genesis identity: configured, given by the hosted
+    /// node, or once the light client has proven the first block.
     genesis_id: Arc<regolith::sync::OnceCell<[u8; 32]>>,
     trusted: ConsensusPublicKey,
     signer: Arc<dyn DelegationSigner>,
@@ -87,7 +87,7 @@ fn derive_ws_url(rpc_url: &str) -> String {
         .replacen("https://", "wss://", 1)
 }
 
-fn trusted_key(encoded: &str) -> Result<ConsensusPublicKey, ProviderError> {
+fn trusted_key(encoded: &str) -> crate::Result<ConsensusPublicKey> {
     let encoded = hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded))
         .map_err(|e| ProviderError::Config(format!("invalid trusted consensus key: {e}")))?;
     ConsensusPublicKey::decode(encoded)
@@ -102,11 +102,11 @@ enum Actor<'a> {
 }
 
 impl Actor<'_> {
-    fn signer(self) -> Result<Arc<dyn DelegationSigner>, ProviderError> {
+    fn signer(self) -> crate::Result<Arc<dyn DelegationSigner>> {
         match self {
             Self::Key(private_key) => Secp256k1Signer::from_slice(private_key)
                 .map(|signer| Arc::new(signer) as Arc<dyn DelegationSigner>)
-                .map_err(|e| ProviderError::Config(format!("actor key: {e}"))),
+                .map_err(Into::into),
             Self::Signer(signer) => Ok(signer),
         }
     }
@@ -126,13 +126,12 @@ impl VeraRsProvider {
         tuning: &AcpTuning,
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
-    ) -> Result<Self, ProviderError> {
+    ) -> crate::Result<Self> {
         // A bad key is reported before either client is built.
         trusted_key(trusted_consensus_key)?;
         let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
             .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
-        let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)
-            .map_err(|e| ProviderError::Config(format!("HTTP client: {e}")))?;
+        let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
         Self::with_transport(
             Arc::new(rpc),
             Arc::new(acp),
@@ -158,12 +157,11 @@ impl VeraRsProvider {
         tuning: &AcpTuning,
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
-    ) -> Result<Self, ProviderError> {
+    ) -> crate::Result<Self> {
         trusted_key(trusted_consensus_key)?;
         let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
             .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
-        let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)
-            .map_err(|e| ProviderError::Config(format!("HTTP client: {e}")))?;
+        let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
         Self::with_signer(
             Arc::new(rpc),
             Arc::new(acp),
@@ -193,7 +191,7 @@ impl VeraRsProvider {
         tuning: &AcpTuning,
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
-    ) -> Result<Self, ProviderError> {
+    ) -> crate::Result<Self> {
         Self::connect(
             rpc,
             acp,
@@ -222,7 +220,7 @@ impl VeraRsProvider {
         tuning: &AcpTuning,
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
-    ) -> Result<Self, ProviderError> {
+    ) -> crate::Result<Self> {
         Self::connect(
             rpc,
             acp,
@@ -248,23 +246,12 @@ impl VeraRsProvider {
         tuning: &AcpTuning,
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
-    ) -> Result<Self, ProviderError> {
+    ) -> crate::Result<Self> {
         let trusted = trusted_key(trusted_consensus_key)?;
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
         let light_client = edge::compat(async {
             let named = match genesis {
-                GenesisSource::Configured(id) => Some(id),
-                GenesisSource::Hosted => {
-                    let proofs = ProofClient::with_transport(acp.clone(), trusted_consensus_key)
-                        .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
-                    Some(
-                        genesis::read_within(&proofs, &trusted, tuning.receipt_timeout)
-                            .await
-                            .map_err(|e| {
-                                ProviderError::Config(format!("hosted genesis identity: {e}"))
-                            })?,
-                    )
-                }
+                GenesisSource::Configured(id) | GenesisSource::Hosted(id) => Some(id),
                 GenesisSource::Unnamed => {
                     tracing::warn!(
                         "no Vera genesis identifier is configured: after a switch of the \
@@ -280,14 +267,14 @@ impl VeraRsProvider {
                         acp,
                         trusted_consensus_key,
                         B256::from(id),
-                        10,
+                        ROOT_BOUND_CACHE_STALENESS,
                         FreshnessPolicy::default(),
                     )
                 }
                 None => AcpLightClient::with_transport(
                     acp,
                     trusted_consensus_key,
-                    10,
+                    ROOT_BOUND_CACHE_STALENESS,
                     FreshnessPolicy::default(),
                 ),
             }
@@ -297,7 +284,15 @@ impl VeraRsProvider {
                 .wait_for_height(1, tuning.receipt_timeout)
                 .await
                 .map_err(|e| ProviderError::Config(format!("initial verified state: {e}")))?;
-            match genesis::read(light_client.proof_client(), &trusted).await {
+            // A hosted node's identifier is its own genesis record's, and its
+            // first block may already be pruned.
+            let served = match genesis {
+                GenesisSource::Hosted(_) => return Ok(light_client),
+                GenesisSource::Configured(_) | GenesisSource::Unnamed => {
+                    genesis::read(light_client.proof_client(), &trusted).await
+                }
+            };
+            match served {
                 Ok(served) => match named {
                     Some(id) if id != served => {
                         return Err(ProviderError::Config(format!(
@@ -324,8 +319,7 @@ impl VeraRsProvider {
 
         let client = Arc::new(VeraRsClient::with_transport(rpc));
         let signer = actor.signer()?;
-        admission::actor_key(signer.as_ref())
-            .map_err(|e| ProviderError::Config(format!("actor signer: {e}")))?;
+        admission::actor_key(signer.as_ref())?;
         let actor_did = did_spelling::defra(signer.did()).into_owned();
         let worker_did = worker.did().to_owned();
         let deployment = worker.deployment_id();
@@ -348,7 +342,7 @@ impl VeraRsProvider {
             sink: regolith::sync::OnceCell::new(),
             recovery: regolith::sync::OnceCell::new(),
             shared: std::sync::atomic::AtomicBool::new(false),
-            holds_key: Box::new(move |did| did == own || holds_registered_key(did)),
+            holds_key: Box::new(move |did: &str| did == own || holds_registered_key(did)),
         });
 
         let _light_client_observer = edge.spawn_service(edge::compat(run_light_client_observer(
@@ -387,7 +381,7 @@ impl VeraRsProvider {
     /// checked: not while a switch of the deployment's active device is
     /// unchecked, nor once the node could not tell what one voided. A switch
     /// not yet checked is checked here, on the caller's task.
-    async fn admitted(&self) -> Result<u64, ProviderError> {
+    async fn admitted(&self) -> crate::Result<u64> {
         match self.follower.admit() {
             Ok(epoch) => Ok(epoch),
             Err(_) => {
@@ -397,18 +391,18 @@ impl VeraRsProvider {
         }
     }
 
-    /// `read`, refused unless the provider is admitted before it and still
-    /// admitted at the same checked term after it: a term certified, or
-    /// checked, while the read was on its way may void the state it was
-    /// answered at.
-    async fn admitted_read<T>(
-        &self,
-        read: impl std::future::Future<Output = Result<T, ProviderError>>,
-    ) -> Result<T, ProviderError> {
-        let epoch = self.admitted().await?;
-        let answer = read.await?;
-        self.follower.still(epoch)?;
-        Ok(answer)
+    /// The answer of `read`, served only when the provider is admitted
+    /// before it and still admitted at the same checked term after it: a
+    /// term certified, or checked, while the read was on its way may void
+    /// the state it was answered at. A read so overtaken is asked again once
+    /// the term is checked ([`term_read::at_one_term`]): the first revision
+    /// of a new term may be the very one the read is answered at.
+    async fn admitted_read<Value, Read, ReadFuture>(&self, read: Read) -> crate::Result<Value>
+    where
+        Read: term_read::ReadAttempt<Value, ReadFuture>,
+        ReadFuture: Future<Output = crate::Result<Value>>,
+    {
+        term_read::at_one_term(|| self.admitted(), |epoch| self.follower.still(epoch), read).await
     }
 
     /// How many waits for a receipt ended at
@@ -418,8 +412,8 @@ impl VeraRsProvider {
         self.receipt_fallback.expired()
     }
 
-    fn policy_id_to_bytes32(policy_id: &str) -> Result<FixedBytes<32>, ProviderError> {
-        vera_client::parse_policy_id(policy_id).map_err(|e| ProviderError::Query(e.to_string()))
+    fn policy_id_to_bytes32(policy_id: &str) -> crate::Result<FixedBytes<32>> {
+        vera_delegation::parse_policy_id(policy_id).map_err(Into::into)
     }
 }
 
@@ -428,7 +422,7 @@ fn access_request(
     object_id: &str,
     permission: &str,
     actor_did: &str,
-) -> Result<acp_light_client::AccessRequest, ProviderError> {
+) -> crate::Result<acp_light_client::AccessRequest> {
     let actor = did_spelling::wire(actor_did)
         .parse()
         .map_err(|e| ProviderError::Query(format!("actor DID: {e}")))?;
@@ -463,12 +457,24 @@ async fn learn_genesis(
     light_client: &AcpLightClient,
     trusted: &ConsensusPublicKey,
     known: &regolith::sync::OnceCell<[u8; 32]>,
-) -> Result<(), ProviderError> {
+) -> crate::Result<()> {
     if known.get().is_none() {
         let _ = known.set(genesis::read(light_client.proof_client(), trusted).await?);
     }
     Ok(())
 }
+
+/// Maximum block-height delta before `AcpCache` treats an entry at the same
+/// `module_state_root` as stale.
+///
+/// Header recency is already enforced by `FreshnessPolicy` on
+/// `HeaderChain::fresh_state()`, and `AcpCache::get` checks exact
+/// `module_state_root` equality (plus `current_height >= verified_height`),
+/// while `invalidate_stale` evicts entries whenever the root changes. A small
+/// height delta (such as 10 blocks) silently expires cached policies every
+/// ~1.4 s on a 7-block/s cluster whenever empty blocks preserve the committed
+/// state root.
+const ROOT_BOUND_CACHE_STALENESS: u64 = u64::MAX;
 
 /// How long the observer waits for the next height before it asks the
 /// light client for its height again: a term that voids the head lowers the
@@ -551,7 +557,7 @@ impl VeraProvider for VeraRsProvider {
         true
     }
 
-    async fn create_bearer_token(&self, did: &str) -> Result<String, ProviderError> {
+    async fn create_bearer_token(&self, did: &str) -> crate::Result<String> {
         self.create_bearer_token_as(&defra_core::RequestContext::ambient(), did)
             .await
     }
@@ -560,7 +566,7 @@ impl VeraProvider for VeraRsProvider {
         &self,
         context: &defra_core::RequestContext,
         did: &str,
-    ) -> Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         if did_spelling::defra(did) == self.actor_did {
             return bearer::create_bearer_token(
                 self.signer.as_ref(),
@@ -570,9 +576,7 @@ impl VeraProvider for VeraRsProvider {
                 300,
             )
             .await
-            .map_err(|e| {
-                ProviderError::Config(format!("node bearer token creation failed: {}", e))
-            });
+            .map_err(Into::into);
         }
 
         if let Some(token) = resolve_registered_or_passthrough_bearer_token_as(
@@ -622,18 +626,15 @@ impl VeraProvider for VeraRsProvider {
         true
     }
 
-    fn owed_request(
-        &self,
-        calls: &[crate::provider::OwedCall<'_>],
-    ) -> Result<Vec<u8>, ProviderError> {
+    fn owed_request(&self, calls: &[crate::provider::OwedCall<'_>]) -> crate::Result<Vec<u8>> {
         self.prepare_owed_request(calls)
     }
 
-    async fn owed_request_floor(&self) -> Result<u64, ProviderError> {
+    async fn owed_request_floor(&self) -> crate::Result<u64> {
         self.owed_floor().await
     }
 
-    async fn journal_owed_request(&self, request: &[u8]) -> Result<String, ProviderError> {
+    async fn journal_owed_request(&self, request: &[u8]) -> crate::Result<String> {
         self.journal_owed(request).await
     }
 
@@ -642,7 +643,7 @@ impl VeraProvider for VeraRsProvider {
         digest: &str,
         tx: Option<&str>,
         floor: Option<u64>,
-    ) -> Result<crate::provider::OwedRequestOutcome, ProviderError> {
+    ) -> crate::Result<crate::provider::OwedRequestOutcome> {
         self.owed_outcome(digest, tx, floor).await
     }
 
@@ -650,7 +651,7 @@ impl VeraProvider for VeraRsProvider {
         &self,
         policy_yaml: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         self.create_policy_with(policy_yaml, nonce).await
     }
 
@@ -661,7 +662,7 @@ impl VeraProvider for VeraRsProvider {
         resource: &str,
         object_id: &str,
         relationships: &[acp::DerivedRelationship],
-    ) -> Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         let command = crate::PolicyCommand {
             policy_id,
             resource,
@@ -683,7 +684,7 @@ impl VeraProvider for VeraRsProvider {
         &self,
         bearer_token: &str,
         objects: &[acp::AcpObject<'_>],
-    ) -> Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         let calldata = registration_list::calldata(bearer_token, objects)?;
         let send_tx_start = Instant::now();
         self.send_tx(calldata).await?;
@@ -701,7 +702,7 @@ impl VeraProvider for VeraRsProvider {
         policy_id: &str,
         resource: &str,
         object_id: &str,
-    ) -> Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         let command = policy_cmd::archive_object(resource, object_id);
         self.send_policy_cmd(bearer_token, policy_id, &command)
             .await
@@ -714,7 +715,7 @@ impl VeraProvider for VeraRsProvider {
         resource: &str,
         object_id: &str,
         new_owner: &str,
-    ) -> Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         let command = crate::PolicyCommand {
             policy_id,
             resource,
@@ -732,7 +733,7 @@ impl VeraProvider for VeraRsProvider {
         object_id: &str,
         relation: &str,
         subject: &SubjectRef,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let command = crate::PolicyCommand {
             policy_id,
             resource,
@@ -754,7 +755,7 @@ impl VeraProvider for VeraRsProvider {
         object_id: &str,
         relation: &str,
         subject: &SubjectRef,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let command = crate::PolicyCommand {
             policy_id,
             resource,
@@ -778,7 +779,7 @@ impl VeraProvider for VeraRsProvider {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let token = self.create_bearer_token(&self.actor_did).await?;
         self.set_relationship_subject_as(
             &token,
@@ -804,7 +805,7 @@ impl VeraProvider for VeraRsProvider {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let token = self.create_bearer_token(&self.actor_did).await?;
         self.delete_relationship_subject_as(
             &token,
@@ -831,7 +832,7 @@ impl VeraProvider for VeraRsProvider {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let subject = crate::PolicySubject::Structured {
             kind,
             resource: subject_resource,
@@ -859,7 +860,7 @@ impl VeraProvider for VeraRsProvider {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let subject = crate::PolicySubject::Structured {
             kind,
             resource: subject_resource,
@@ -876,13 +877,10 @@ impl VeraProvider for VeraRsProvider {
         Ok(true)
     }
 
-    async fn query_policy(
-        &self,
-        policy_id: &str,
-    ) -> Result<Option<ProviderPolicyInfo>, ProviderError> {
+    async fn query_policy(&self, policy_id: &str) -> crate::Result<Option<ProviderPolicyInfo>> {
         let id = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
         let proof = self
-            .admitted_read(async {
+            .admitted_read(|| async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_policy(&id)
                 })
@@ -912,14 +910,14 @@ impl VeraProvider for VeraRsProvider {
         policy_id: &str,
         resource: &str,
         object_id: &str,
-    ) -> Result<(bool, String), ProviderError> {
+    ) -> crate::Result<(bool, String)> {
         let policy = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
         let object = acp_light_client::Object {
             resource: resource.into(),
             id: object_id.into(),
         };
         let owner = self
-            .admitted_read(async {
+            .admitted_read(|| async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_object_owner(&policy, &object)
                 })
@@ -936,26 +934,24 @@ impl VeraProvider for VeraRsProvider {
     async fn read_certified_assignments(
         &self,
         query: AssignmentQuery<'_>,
-    ) -> Result<CertifiedAssignments, ProviderError> {
-        self.admitted_read(assignments::read(self, query)).await
+    ) -> crate::Result<CertifiedAssignments> {
+        self.admitted_read(|| assignments::read(self, query)).await
     }
 
     async fn query_actor_relationship(
         &self,
         query: ActorRelationshipQuery<'_>,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         // An observation overtaken by a block between its reads is asked
         // again from the policy read, as every overtaken read is.
-        self.admitted_read(async {
-            verified(self.light_client.header_chain(), || async {
+        self.admitted_read(|| async {
+            verified(self.light_client.header_chain(), || {
                 exact_relationship::query(&self.light_client, query)
-                    .await
-                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
             })
             .await
-            .map_err(|error| match error.downcast::<ProviderError>() {
-                Ok(error) => *error,
-                Err(error) => ProviderError::Query(error.to_string()),
+            .map_err(|error| match error {
+                ProofReadError::Provider(error) => error,
+                other => reach::read_error(&self.light_client, "exact relationship", other),
             })
         })
         .await
@@ -964,17 +960,15 @@ impl VeraProvider for VeraRsProvider {
     async fn verify_transport_sentinel(
         &self,
         query: &acp::TransportSentinelQuery,
-    ) -> Result<bool, ProviderError> {
-        self.admitted_read(async {
-            verified(self.light_client.header_chain(), || async {
+    ) -> crate::Result<bool> {
+        self.admitted_read(|| async {
+            verified(self.light_client.header_chain(), || {
                 exact_relationship::sentinel(&self.light_client, query)
-                    .await
-                    .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
             })
             .await
-            .map_err(|error| match error.downcast::<ProviderError>() {
-                Ok(error) => *error,
-                Err(error) => ProviderError::Query(error.to_string()),
+            .map_err(|error| match error {
+                ProofReadError::Provider(error) => error,
+                other => reach::read_error(&self.light_client, "transport sentinel", other),
             })
         })
         .await
@@ -984,8 +978,8 @@ impl VeraProvider for VeraRsProvider {
         &self,
         group: &acp::ReplicaGroup,
         signer: &identity::Did,
-    ) -> Result<bool, ProviderError> {
-        self.admitted_read(assignments::group_member(self, group, signer))
+    ) -> crate::Result<bool> {
+        self.admitted_read(|| assignments::group_member(self, group, signer))
             .await
     }
 
@@ -996,9 +990,9 @@ impl VeraProvider for VeraRsProvider {
         object_id: &str,
         permission: &str,
         actor_did: &str,
-    ) -> Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let request = access_request(resource, object_id, permission, actor_did)?;
-        self.admitted_read(async {
+        self.admitted_read(|| async {
             verified(self.light_client.header_chain(), || {
                 self.light_client.verify_access(policy_id, &request)
             })
@@ -1015,7 +1009,7 @@ impl VeraProvider for VeraRsProvider {
         object_id: &str,
         permission: &str,
         actor_did: &str,
-    ) -> Result<Option<String>, ProviderError> {
+    ) -> crate::Result<Option<String>> {
         let request = access_request(resource, object_id, permission, actor_did)?;
         let call = IAcp::checkAccessCall {
             policyId: Self::policy_id_to_bytes32(policy_id)?,
@@ -1035,7 +1029,7 @@ impl VeraProvider for VeraRsProvider {
             request,
         };
         let decision = self
-            .admitted_read(async {
+            .admitted_read(|| async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.verify_access_decision(&expected)
                 })
@@ -1074,7 +1068,7 @@ impl VeraProvider for VeraRsProvider {
             })
     }
 
-    fn acp_light_client_status(&self) -> Result<AcpLightClientStatus, ProviderError> {
+    fn acp_light_client_status(&self) -> crate::Result<AcpLightClientStatus> {
         let sync = self.light_client.header_chain().state();
         let last_invalidation_height = self.light_client_observability.load(Ordering::Relaxed);
 
@@ -1120,10 +1114,7 @@ impl VeraProvider for VeraRsProvider {
         })
     }
 
-    fn caller_of_delegation(
-        &self,
-        token: &str,
-    ) -> Option<Result<acp::AuthenticatedCaller, ProviderError>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<acp::AuthenticatedCaller>> {
         bearer::is_delegation(token).then(|| {
             bearer::caller_of_delegation(token, &self.worker_did, self.deployment)
                 .map_err(|error| refused("caller delegation", error))
@@ -1134,7 +1125,7 @@ impl VeraProvider for VeraRsProvider {
         &self,
         token: &str,
         command: &crate::PolicyCommand<'_>,
-    ) -> Option<Result<String, ProviderError>> {
+    ) -> Option<crate::Result<String>> {
         let audience = self.delegation_audience()?;
         bearer::caller_of_request_delegation(token, &audience, || request_digest(command))
             .map(|caller| caller.map_err(|error| refused("request delegation", error)))
@@ -1144,17 +1135,19 @@ impl VeraProvider for VeraRsProvider {
 impl VeraRsProvider {
     /// Whether `term` is still the certified one. A pass asks before and
     /// after each proof it reads, so a page holds only what its term showed.
-    fn still_recovering(&self, term: u64) -> Result<(), String> {
+    fn still_recovering(&self, term: u64) -> acp::Result<()> {
         if self.follower.certified() == term {
             return Ok(());
         }
-        Err(format!("Vera recovery term changed from {term}"))
+        Err(acp::Error::RecoveryObservation(format!(
+            "Vera recovery term changed from {term}"
+        )))
     }
 }
 
 #[async_trait]
 impl acp::RecoveryVerifier for VeraRsProvider {
-    async fn term(&self) -> Result<u64, String> {
+    async fn term(&self) -> acp::Result<u64> {
         Ok(self.follower.certified())
     }
 
@@ -1164,10 +1157,10 @@ impl acp::RecoveryVerifier for VeraRsProvider {
         policy_id: &str,
         resource: &str,
         object_id: &str,
-    ) -> Result<Option<String>, String> {
+    ) -> acp::Result<Option<String>> {
         self.still_recovering(term)?;
         let policy = Self::policy_id_to_bytes32(policy_id)
-            .map_err(|error| error.to_string())
+            .map_err(|error| acp::Error::RecoveryObservation(error.to_string()))
             .map(hex::encode)?;
         let object = acp_light_client::Object {
             resource: resource.into(),
@@ -1178,7 +1171,9 @@ impl acp::RecoveryVerifier for VeraRsProvider {
         })
         .await
         .map_err(|error| {
-            reach::read_error(&self.light_client, "recovery owner proof", error).to_string()
+            acp::Error::RecoveryObservation(
+                reach::read_error(&self.light_client, "recovery owner proof", error).to_string(),
+            )
         })?;
         self.still_recovering(term)?;
         Ok(owner.map(|owner| did_spelling::defra(owner.0.as_str()).into_owned()))
@@ -1193,7 +1188,7 @@ impl acp::RecoveryVerifier for VeraRsProvider {
         object_id: &str,
         relation: &str,
         subject: &acp::OwedSubject,
-    ) -> Result<acp::Observed, String> {
+    ) -> acp::Result<acp::Observed> {
         self.still_recovering(term)?;
         // The deployment is asked about one explicit actor, as every other
         // observation is; any other subject cannot be read.
@@ -1216,35 +1211,39 @@ impl acp::RecoveryVerifier for VeraRsProvider {
             object: object_id,
             relation,
         };
-        let observed = verified(self.light_client.header_chain(), || async {
+        let observed = verified(self.light_client.header_chain(), || {
             exact_relationship::query(&self.light_client, query)
-                .await
-                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
         })
         .await;
         self.still_recovering(term)?;
         match observed {
             Ok(true) => Ok(acp::Observed::Held),
             Ok(false) => Ok(acp::Observed::Absent),
-            Err(error) => match error.downcast::<ProviderError>() {
-                Ok(error) if matches!(*error, ProviderError::RelationshipObservationDenied) => {
-                    Ok(acp::Observed::Unobservable(error.to_string()))
-                }
-                Ok(error) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
-            },
+            Err(ProofReadError::Provider(error @ ProviderError::RelationshipObservationDenied)) => {
+                Ok(acp::Observed::Unobservable(error.to_string()))
+            }
+            Err(ProofReadError::Provider(error)) => {
+                Err(acp::Error::RecoveryObservation(error.to_string()))
+            }
+            Err(error) => Err(acp::Error::RecoveryObservation(
+                reach::read_error(&self.light_client, "recovery relationship proof", error)
+                    .to_string(),
+            )),
         }
     }
 }
 
 /// A delegation refused as `what`: one that does not hold at the node's
 /// time keeps its window, so its signer can issue it again at that time.
-fn refused(what: &str, error: bearer::CallerDelegationError) -> ProviderError {
+fn refused(what: &'static str, error: bearer::CallerDelegationError) -> ProviderError {
     match error {
         bearer::CallerDelegationError::Window(window) => {
             ProviderError::DelegationOutsideWindow(window)
         }
-        other => ProviderError::Config(format!("{what}: {other}")),
+        source => ProviderError::Delegation {
+            operation: what,
+            source,
+        },
     }
 }
 
@@ -1388,5 +1387,28 @@ mod tests {
         assert_eq!(claims["scope"], "acp:policy");
 
         defra_core::signing::clear_request_bearer_token(&did);
+    }
+
+    #[test]
+    fn root_bound_cache_survives_empty_blocks_and_invalidates_on_root_or_height_regression() {
+        let cache = acp_light_client::AcpCache::new(ROOT_BOUND_CACHE_STALENESS);
+        let root_a = B256::repeat_byte(0xaa);
+        let root_b = B256::repeat_byte(0xbb);
+        let value = Arc::<[u8]>::from(&b"policy-record"[..]);
+
+        cache.insert("0xpolicy", Some(value.clone()), 100, root_a);
+
+        // Unchanged module_state_root across thousands of empty blocks stays hot.
+        let hit = cache
+            .get("0xpolicy", 10_100, root_a)
+            .expect("identical root across empty blocks must hit");
+        assert_eq!(hit.value.as_deref(), Some(value.as_ref()));
+        assert_eq!(hit.module_state_root, root_a);
+
+        // Any module_state_root change is an immediate miss.
+        assert!(cache.get("0xpolicy", 101, root_b).is_none());
+
+        // Height regression (e.g. after a term switch) is still rejected.
+        assert!(cache.get("0xpolicy", 99, root_a).is_none());
     }
 }

@@ -20,7 +20,7 @@ when its bounded pending-DAG map is full.
 ## Mechanism
 
 A pushed head block whose DAG has missing links must be **registered** in the hub's
-bounded pending-DAG map (`SyncConfig::max_pending_dags`) so Bitswap completion is
+bounded pending-DAG map (`SyncConfig::max_pending_dags`) so the DAG fetch's completion is
 tracked and the DAG eventually merges. The pusher drives its **persisted retry ladder**
 off the `PushLogReply`: a success reply clears the sender's document/collection marker
 only after the receiver has merged or durably registered the head. Go's direct
@@ -114,10 +114,11 @@ both pass it before the view shows either record.
 
 ## Conformance fence
 
-The Rust-side fence for the same invariant is the fan-in integration test
-(`tools/integration-test/tests/legacy/p2p/`, #1088 W5) plus the coordinator unit tests around
-the capacity-nack reply — both assert that no document is success-acked on a pusher
-while unmerged and unregistered on the hub. For siblings:
+The Rust-side fence for the same invariant is the coordinator unit tests around the
+capacity-nack reply: they assert that no document is success-acked on a pusher while
+unmerged and unregistered on the hub. The fan-in integration test that also fenced it
+(`tools/integration-test/tests/legacy/p2p/`, #1088 W5) ran on libp2p and was deleted
+in #3415; it is `Pending(3411)` until #3411 ports it to pinc. For siblings:
 `sibling_heads_from_one_sender_are_both_retained` and
 `a_head_retires_only_the_scope_head_it_links` (`pushlog.rs`),
 `sibling_heads_from_one_sender_are_both_durable` (`crates/database/p2p/tests/sync_manager_tests.rs`),

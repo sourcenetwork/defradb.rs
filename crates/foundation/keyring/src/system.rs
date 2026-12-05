@@ -49,6 +49,27 @@ impl Keyring for SystemKeyring {
             .map_err(|e| Error::SystemKeyring(format!("failed to store key: {}", e)))
     }
 
+    /// An OS keychain has no write that fails on a stored key, so this looks
+    /// the name up, writes, and reads the key back. Two creators racing on
+    /// one name both read back the key written last: the one whose key that
+    /// is keeps it, the other gets `AlreadyExists` and loads it. A creator
+    /// that reads its key back before the other writes still loses it.
+    fn create(&self, name: &str, key: &[u8]) -> Result<()> {
+        match self.get(name) {
+            Err(Error::NotFound(_)) => {}
+            Ok(_) | Err(Error::Decryption(_)) => {
+                return Err(Error::AlreadyExists(name.to_owned()));
+            }
+            Err(error) => return Err(error),
+        }
+        self.set(name, key)?;
+        match self.get(name) {
+            Ok(stored) if stored.as_slice() == key => Ok(()),
+            Ok(_) | Err(Error::Decryption(_)) => Err(Error::AlreadyExists(name.to_owned())),
+            Err(error) => Err(error),
+        }
+    }
+
     fn get(&self, name: &str) -> Result<Zeroizing<Vec<u8>>> {
         use base64::Engine;
 

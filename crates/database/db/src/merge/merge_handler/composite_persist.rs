@@ -10,7 +10,11 @@ fn build_deleted_key(collection_id: &str, doc_short_id: u64) -> Vec<u8> {
     storage::keys::deleted_doc_key(collection_id, doc_short_id)
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Record, in the genesis merge's transaction, what the node owes or
     /// waits for on a replicated document it was planned to register or
     /// adopt ([`ReplicaStep`]). A remote provider only: a local one has just
@@ -109,7 +113,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             if collection.schema().chunk_of.is_some() {
                 let chunk_id = DocID::from_string(context.doc_id_str)
                     .map_err(|e| MergeError::MergeFailed(format!("Invalid doc_id: {}", e)))?;
-                if let Some(reason) = crate::chunk::peer_delete::delete_must_wait(
+                use crate::chunk::peer_delete::DeleteVerdict;
+                match crate::chunk::peer_delete::delete_verdict(
                     &self.db,
                     datastore,
                     systemstore,
@@ -120,10 +125,27 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 .await
                 .map_err(MergeError::Database)?
                 {
-                    return Ok(Some(MergeOutcome::retryable_skip(reason)));
+                    DeleteVerdict::Merge => {}
+                    DeleteVerdict::Wait(reason) => {
+                        return Ok(Some(MergeOutcome::retryable_skip(reason)));
+                    }
+                    DeleteVerdict::Drop(reason) => {
+                        return Err(MergeError::DroppedChunk(reason.to_string()));
+                    }
                 }
             }
             self.handle_deletion(datastore, context, collection).await?;
+            if !collection.schema().chunked_fields.is_empty() {
+                let removed = crate::chunk::rebuild::remove_all(
+                    &self.db,
+                    datastore,
+                    systemstore,
+                    collection,
+                    context.doc_id_str,
+                )
+                .await?;
+                state.rebuilt_chunks.extend(removed);
+            }
             return Ok(None);
         }
 
@@ -163,10 +185,28 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 .map_err(|e| MergeError::MergeFailed(e.to_string()))?;
         }
         if collection.schema().chunk_of.is_some() {
-            let encrypted =
-                context.block.encryption.is_some() || !state.linked_encryption_cids.is_empty();
+            let encrypted = state.is_encrypted(context.block);
             crate::chunk::guard::check_chunk_merge(old_doc.as_ref(), &doc, encrypted)
                 .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
+            if old_doc.is_none() {
+                self.check_chunk_signer(datastore, systemstore, context, collection, &doc)
+                    .await?;
+            }
+            // Encrypted and embedded chunks only come from their writer, so they are kept.
+            if old_doc.is_none() && !encrypted && collection.schema().vector_embeddings.is_empty() {
+                if let Some(reason) = crate::chunk::peer_create::create_is_stale(
+                    &self.db,
+                    datastore,
+                    systemstore,
+                    collection,
+                    &doc,
+                )
+                .await
+                .map_err(MergeError::Database)?
+                {
+                    return Err(MergeError::DroppedChunk(reason.to_string()));
+                }
+            }
         }
 
         let known_fields: rapidhash::RapidHashSet<&str> = collection
@@ -203,14 +243,14 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         let doc_is_tombstoned = datastore
             .has(&deleted_marker_key)
             .await
-            .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+            .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
         if old_doc.is_none() && !doc_is_tombstoned {
             if context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
                 if let (Some(provider), Some(policy), Some(signer)) = (
                     self.db.document_acp(),
                     collection.schema().policy.as_ref(),
-                    self.verify_block_signature(context.cid, context.block, &[])
+                    self.verify_block_signature_merge(context.cid, context.block, &[])
                         .await?,
                 ) {
                     if let Some(scoped) = provider.bind_transaction(
@@ -227,7 +267,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                             state.genesis_reader.as_ref(),
                         )
                         .await
-                        .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                        .map_err(MergeError::SignedGenesisRegistration)?;
                     }
                 }
                 self.record_replica(systemstore, context, collection.schema())
@@ -267,7 +307,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         let short_id = collection.resolved_root_id();
         let index_manager =
             IndexManager::from_collection(short_id, collection.schema(), collection.crdts())
-                .map(|manager| manager.with_drains(Some(&self.db.deferred_drains)));
+                .map(|manager| manager.with_drains(Some(&self.db.owed.requests)));
         match index_manager {
             Ok(index_manager) if !doc_is_tombstoned => {
                 // Merge-path index maintenance resolves live unique conflicts
@@ -367,22 +407,8 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         }
 
         if !doc_is_tombstoned && !collection.schema().chunked_fields.is_empty() {
-            let rebuilt = crate::chunk::rebuild::build_missing(
-                &self.db,
-                datastore,
-                systemstore,
-                crate::chunk::rebuild::MergedParent {
-                    collection,
-                    doc_short_id: context.doc_short_id,
-                    doc_id: context.doc_id_str,
-                    doc: &doc,
-                    merged: &state.field_values,
-                    encrypted: context.block.encryption.is_some()
-                        || !state.linked_encryption_cids.is_empty(),
-                },
-            )
-            .await?;
-            state.rebuilt_chunks.extend(rebuilt);
+            let encrypted = state.is_encrypted(context.block);
+            state.chunked_parent = Some((doc.clone(), encrypted));
         }
 
         if let Some(enc_key) = self.se_enc_key() {
@@ -419,11 +445,66 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             );
         }
 
-        datastore
-            .project_document(collection.name(), context.doc_id_str)
-            .await
-            .map_err(|error| MergeError::Database(crate::error::Error::Storage(error)))?;
+        crate::document_projection::project_document(
+            datastore,
+            collection.name(),
+            context.doc_id_str,
+        )
+        .await
+        .map_err(MergeError::Database)?;
         Ok(None)
+    }
+
+    /// Makes a merged parent's chunks follow its text, once its heads are written.
+    pub(crate) async fn reconcile_chunks(
+        &self,
+        datastore: &NamespaceView,
+        systemstore: &NamespaceView,
+        headstore: &NamespaceView,
+        context: &CompositeMergeContext<'_, '_>,
+        state: &mut CompositeMergeState,
+    ) -> std::result::Result<(), MergeError> {
+        let (Some((doc, encrypted)), Some(collection)) =
+            (state.chunked_parent.take(), context.collection.as_ref())
+        else {
+            return Ok(());
+        };
+        let commits: Vec<(String, Cid)> = context
+            .block
+            .links
+            .iter()
+            .flatten()
+            .filter(|link| {
+                state.linked_field_cids.contains(&link.link)
+                    && collection.schema().chunked_field(&link.name).is_some()
+            })
+            .map(|link| (link.name.clone(), link.link))
+            .collect();
+        if commits.is_empty() {
+            return Ok(());
+        }
+        let heads = state
+            .reads
+            .heads(headstore, context.doc_short_id)
+            .await
+            .map_err(|e| MergeError::Storage(e.to_string()))?;
+        let rebuilt = crate::chunk::rebuild::reconcile(
+            &self.db,
+            datastore,
+            systemstore,
+            crate::chunk::rebuild::MergedParent {
+                collection,
+                doc_short_id: context.doc_short_id,
+                doc_id: context.doc_id_str,
+                doc: &doc,
+                commits: &commits,
+                heads,
+                encrypted,
+            },
+        )
+        .await?;
+        state.rebuilt_chunks.extend(rebuilt);
+        Ok(())
     }
 
     pub(crate) async fn handle_deletion(
@@ -444,7 +525,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 let short_id = collection.resolved_root_id();
                 if let Ok(index_manager) =
                     IndexManager::from_collection(short_id, collection.schema(), collection.crdts())
-                        .map(|manager| manager.with_drains(Some(&self.db.deferred_drains)))
+                        .map(|manager| manager.with_drains(Some(&self.db.owed.requests)))
                 {
                     if let Err(e) = index_manager
                         .on_document_delete(
@@ -472,12 +553,15 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         datastore
             .set(&deleted_key, &[DELETED_MARKER])
             .await
-            .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+            .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
-        datastore
-            .project_document(collection.name(), context.doc_id_str)
-            .await
-            .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+        crate::document_projection::project_document(
+            datastore,
+            collection.name(),
+            context.doc_id_str,
+        )
+        .await
+        .map_err(MergeError::Database)?;
 
         if context.mode.is_standalone() {
             tracing::info!(

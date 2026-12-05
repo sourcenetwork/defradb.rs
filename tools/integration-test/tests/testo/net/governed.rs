@@ -3,9 +3,9 @@
 //! merge validator replicates such a collection as it replicates any other.
 //! `@governed` is defradb.rs only, so these run only against the Rust node.
 
-use integration_test::actions::stream::IrohSpec;
+use integration_test::actions::stream::StreamNodeSpec;
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddReplicator, NewIrohNode, NewNode, Request, Wait,
+    Actions, AddCollection, AddDoc, AddReplicator, NewNode, NewStreamNode, Request, Wait,
     WaitForBlocks, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::merge_validator::RejectValue;
@@ -168,13 +168,13 @@ fn a_node_with_no_merge_validator_merges_a_governed_collection_as_before() {
 #[mantra_macros::req_test("defra.net.governed.judged")]
 fn a_merge_validator_judges_a_governed_collection_defined_after_it_started() {
     let mut actions: Vec<Actions> = vec![
-        NewIrohNode {
+        NewStreamNode {
             common: on(SENDER),
             ..Default::default()
         }
         .into(),
-        NewIrohNode {
-            iroh: IrohSpec {
+        NewStreamNode {
+            stream: StreamNodeSpec {
                 merge_validator: Some(RejectValue {
                     field: "entry".into(),
                     value: "forbidden".into(),
@@ -221,13 +221,13 @@ fn validating_nodes_agree_when_one_claims_a_governed_collection_and_the_other_do
         value: "forbidden".into(),
     };
     let mut actions: Vec<Actions> = vec![
-        NewIrohNode {
+        NewStreamNode {
             common: on(SENDER),
             ..Default::default()
         }
         .into(),
-        NewIrohNode {
-            iroh: IrohSpec {
+        NewStreamNode {
+            stream: StreamNodeSpec {
                 claimed_collections: vec!["Ledger".into()],
                 merge_validator: Some(validator.clone()),
                 ..Default::default()
@@ -236,8 +236,8 @@ fn validating_nodes_agree_when_one_claims_a_governed_collection_and_the_other_do
             ..Default::default()
         }
         .into(),
-        NewIrohNode {
-            iroh: IrohSpec {
+        NewStreamNode {
+            stream: StreamNodeSpec {
                 merge_validator: Some(validator),
                 ..Default::default()
             },

@@ -72,7 +72,7 @@ pub trait MergeValidator: MaybeSendSync {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String>;
+    ) -> crate::Result<MergeVerdict>;
 }
 
 /// The validator that judges governed collections, and the collections an

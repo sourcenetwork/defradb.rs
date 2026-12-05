@@ -20,6 +20,8 @@
 \*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (maybe_wrap_with_acp_filter,
 \*                                          then add_similarity_nodes and add_chunk_similarity_nodes,
 \*                                          then apply_similarity_alias_filter)
+\*   crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::best_of (a passage scan scores only the
+\*                                          chunks its own access check let through)
 \*   crates/engine/query/src/planner/joins/sub_joins.rs Planner::apply_relation_sub_joins (split_for_scores, the row
 \*                                          filter, maybe_wrap_with_acp_filter, the scoring nodes, then
 \*                                          the alias filter)

@@ -13,6 +13,13 @@ use testo::prelude::*;
 pub struct HoldCommit {
     pub txn: usize,
     pub expected_error: String,
+    /// The commit outcome the bound's answer must carry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_commit_outcome: Option<String>,
+    /// The CLI's exit status for the bound's answer; not checked under other
+    /// clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(flatten)]
@@ -32,9 +39,17 @@ impl Op for HoldCommit {
         Some(&self.expected_error)
     }
 
-    /// The commit's answer as an error, for the scenario to match: the
-    /// bound's 503 with `outcome: "unknown"`, given while the commit is held
-    /// at the gate.
+    fn expected_commit_outcome(&self) -> Option<&str> {
+        self.expected_commit_outcome.as_deref()
+    }
+
+    fn expected_exit_code(&self) -> Option<i32> {
+        self.expected_exit_code
+    }
+
+    /// The commit's answer as a failure, for the scenario to match: the
+    /// bound's 503 with the outcome it carries, given while the commit is
+    /// held at the gate.
     fn run(&self, state: &State) -> Result<Value, Failure> {
         let identity = self.common.client_identity(Self::name())?;
         let id = state
@@ -48,7 +63,7 @@ impl Op for HoldCommit {
             .commit_gate
             .clone()
             .ok_or_else(|| Failure::operation("the node has no commit gate".to_owned()))?;
-        let error = match state.client_type() {
+        let failure = match state.client_type() {
             ClientType::RustHttp => {
                 let url = state.url_on(self.common.node())?;
                 let (status, body) = state
@@ -65,21 +80,22 @@ impl Op for HoldCommit {
                         }
                         let response = request.body("").send().await?;
                         let status = response.status().as_u16();
-                        Ok::<_, net::http::Error>((status, response.text().await?))
+                        Ok::<_, net::Error>((status, response.text().await?))
                     }))
                     .map_err(|error| Failure::operation(error.to_string()))?
                     .map_err(|error| Failure::operation(error.to_string()))?;
                 let value: Value = serde_json::from_str(&body).map_err(|error| {
                     Failure::operation(format!("bad bounded-commit body {body:?}: {error}"))
                 })?;
-                if status != 503 || value["outcome"] != json!("unknown") {
+                if status != 503 {
                     return Err(Failure::operation(format!(
-                        "the bounded commit answered {status}: {value}"
+                        "the bounded commit answered {status}, not 503"
                     )));
                 }
-                value["error"].as_str().unwrap_or_default().to_owned()
+                Failure::operation(value["error"].as_str().unwrap_or_default().to_owned())
+                    .with_wire_outcome(value["outcome"].as_str())
             }
-            ClientType::Cli => match state.defra_client_as(
+            ClientType::Cli => match state.defra_client_status_as(
                 self.common.node(),
                 None,
                 identity,
@@ -108,10 +124,11 @@ impl Op for HoldCommit {
             .is_err()
         {
             return Err(Failure::operation(format!(
-                "the commit answered {error:?} without reaching its gate"
+                "the commit answered {:?} without reaching its gate",
+                failure.to_string()
             )));
         }
-        Err(Failure::operation(error))
+        Err(failure)
     }
 }
 

@@ -10,7 +10,7 @@ use acp::nac::NodePermission;
 use defra_core::RequestContext;
 use identity::Did;
 
-use crate::error::{Result, TransactionError};
+use crate::error::{QueryError, Result, TransactionError};
 use crate::executor::{GqlWarning, QueryExecutor, QueryRequest, QueryResponse, QueryResponseError};
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::txn::{TransactionHandle, TransactionRegistry};
@@ -22,28 +22,33 @@ use super::{DocFetcher, QueryRunner};
 /// the deadline could not be kept. A worker runs its timer locally; an
 /// off-worker caller uses the process default. A browser keeps no deadline:
 /// the future runs to its end.
-pub async fn within_deadline<F: Future>(
+pub async fn within_deadline<F>(
     limit: Option<std::time::Duration>,
     future: F,
-) -> std::result::Result<F::Output, String> {
-    within_deadline_on(limit, None, future).await
+) -> crate::Result<F::Output>
+where
+    F: Future,
+{
+    within_deadline_on(limit, None, future)
+        .await
+        .map_err(crate::error::QueryError::Deadline)
 }
 
 /// [`within_deadline`] using an explicit owner for off-worker timers.
-async fn within_deadline_on<F: Future>(
+async fn within_deadline_on<F>(
     limit: Option<std::time::Duration>,
     deadline_pool: Option<&workers::Pool>,
     future: F,
-) -> std::result::Result<F::Output, String> {
+) -> std::result::Result<F::Output, String>
+where
+    F: Future,
+{
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(limit) = limit {
         return workers::timeout_on(deadline_pool, limit, future)
             .await
             .map_err(|error| match error {
-                workers::Error::TimedOut => format!(
-                    "query execution timed out after {} seconds",
-                    limit.as_secs()
-                ),
+                workers::Error::TimedOut => timed_out(limit),
                 error => format!("the query's deadline could not be kept: {error}"),
             });
     }
@@ -52,12 +57,28 @@ async fn within_deadline_on<F: Future>(
     Ok(future.await)
 }
 
+/// Names every place the limit is set, since the runner cannot tell which
+/// surface configured it.
+#[cfg(not(target_arch = "wasm32"))]
+fn timed_out(limit: std::time::Duration) -> String {
+    let seconds = limit.as_secs();
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    format!(
+        "query execution timed out after {seconds} {unit}; raise or turn off the node's query \
+         timeout: api.query_timeout in its config, with_query_timeout on its NodeBuilder, or \
+         query_timeout_secs in its C options"
+    )
+}
+
 /// [`within_deadline`] for a query's own result.
-async fn await_with_timeout<T, F: Future<Output = Result<T>>>(
+async fn await_with_timeout<T, F>(
     future: F,
     limit: Option<std::time::Duration>,
     deadline_pool: Option<&workers::Pool>,
-) -> Result<T> {
+) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
     within_deadline_on(limit, deadline_pool, future)
         .await
         .map_err(crate::error::QueryError::execution)?
@@ -92,11 +113,15 @@ pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> NodePermissi
 /// Go enforces NAC at the data layer — denied queries return HTTP 200 with
 /// empty data (not a GraphQL error). We match that by returning an empty
 /// JSON object as data when NAC denies a request.
-pub(super) async fn check_nac<F: DocFetcher + 'static, R: crate::txn::TransactionRegistry>(
+pub(super) async fn check_nac<F, R>(
     runner: &QueryRunner<F, R>,
     identity: &Option<Did>,
     parsed: &ParsedOperation,
-) -> Option<QueryResponse> {
+) -> Option<QueryResponse>
+where
+    F: DocFetcher + 'static,
+    R: crate::txn::TransactionRegistry,
+{
     let did = match identity {
         Some(d) => d.clone(),
         None => Did::wildcard(),
@@ -125,7 +150,11 @@ pub(super) fn convert_variables(
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRunner<F, R> {
+impl<F, R> QueryExecutor for QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     async fn prepare_request(
         &self,
         request: &QueryRequest,
@@ -158,12 +187,27 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         // Inputs are fetched as the identity acting in the request, the one
         // its attempts act as.
         let runner = self.for_query(request);
-        let runner = runner.for_caller(runner.resolve_identity(request.identity.clone()).as_ref());
         let Some(prepared) = prepared else {
             return Err(crate::error::QueryError::execution(
                 "retry input has no request preparation capsule",
             ));
         };
+        // An attempt decided the other DAC bypass than the write's documents
+        // were chosen under: they are chosen again under the attempt's.
+        if let Some(bypassed) = crate::prepared::PreparedDacBypass::decided(input) {
+            let again = await_with_timeout(
+                runner.prepare_mutations_again(request, &prepared, bypassed),
+                self.deadline(),
+                self.deadline_pool.as_ref(),
+            )
+            .await?;
+            return again.map(Some).ok_or_else(|| {
+                crate::error::QueryError::permission_denied(
+                    "node access control refused the write while its documents were chosen again",
+                )
+            });
+        }
+        let runner = runner.for_caller(runner.resolve_identity(request.identity.clone()).as_ref());
         prepared
             .inputs
             .answer_wave(input, |wave| runner.resolve_wave(&prepared.inputs, wave))
@@ -246,10 +290,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
             .await
     }
 
-    async fn begin_txn(
-        &self,
-        readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, readonly: bool) -> crate::Result<TransactionHandle> {
         self.registry.begin(readonly).await
     }
 
@@ -257,14 +298,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    ) -> crate::Result<TransactionHandle> {
         self.registry.begin_as(context, readonly).await
     }
 
-    async fn commit_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
         self.commit_confirming(&RequestContext::ambient(), handle)
             .await
     }
@@ -273,14 +311,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.commit_confirming(context, handle).await
     }
 
-    async fn discard_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, handle: &TransactionHandle) -> crate::Result<()> {
         self.registry.discard(handle).await
     }
 
@@ -288,7 +323,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry.discard_as(context, handle).await
     }
 
@@ -296,7 +331,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<crate::txn::TransactionOutcome, TransactionError> {
+    ) -> crate::Result<crate::txn::TransactionOutcome> {
         self.registry.outcome_as(context, handle).await
     }
 
@@ -304,15 +339,18 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         sdl: &str,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        self.registry.add_collection_as(context, sdl).await
+        if_exists: schema::IfExists,
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
+        self.registry
+            .add_collection_as(context, sdl, if_exists)
+            .await
     }
 
     async fn get_collections_as(
         &self,
         context: &RequestContext,
         selector: &schema::CollectionSelector,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
         self.registry.get_collections_as(context, selector).await
     }
 
@@ -321,7 +359,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         context: &RequestContext,
         patch: &str,
         migration: Option<lens::LensConfig>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .patch_collection_as(context, patch, migration)
             .await
@@ -334,7 +372,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         name: Option<&str>,
         fields: Vec<schema::IndexedFieldDescription>,
         kind: schema::IndexKind,
-    ) -> std::result::Result<schema::IndexDescription, TransactionError> {
+    ) -> crate::Result<schema::IndexDescription> {
         self.registry
             .create_index_in_txn_as(context, collection, name, fields, kind)
             .await
@@ -345,7 +383,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         context: &RequestContext,
         collection: &str,
         name: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .drop_index_in_txn_as(context, collection, name)
             .await
@@ -355,13 +393,10 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         collection: &str,
-    ) -> std::result::Result<
-        (
-            schema::CollectionVersion,
-            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
-        ),
-        TransactionError,
-    > {
+    ) -> crate::Result<(
+        schema::CollectionVersion,
+        rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+    )> {
         self.registry.indexes_in_txn_as(context, collection).await
     }
 
@@ -369,7 +404,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         version_id: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .set_active_collection_version_as(context, version_id)
             .await
@@ -380,7 +415,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         context: &RequestContext,
         name: &str,
         filter: Option<&crate::documents::Filter>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .truncate_collection_as(context, name, filter)
             .await
@@ -391,7 +426,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         context: &RequestContext,
         name: &str,
         doc_ids: &[document::DocID],
-    ) -> std::result::Result<usize, TransactionError> {
+    ) -> crate::Result<usize> {
         self.registry
             .purge_by_doc_ids_as(context, name, doc_ids)
             .await
@@ -402,7 +437,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         context: &RequestContext,
         policy: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         self.registry
             .add_dac_policy_as(context, policy, nonce)
             .await
@@ -411,7 +446,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<Vec<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Vec<acp::Policy>> {
         self.registry.list_dac_policies_as(context).await
     }
 
@@ -419,21 +454,18 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> std::result::Result<Option<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Option<acp::Policy>> {
         self.registry.get_dac_policy_as(context, policy_id).await
     }
 
     async fn acp_light_client_status_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<acp::LightClientStatus, TransactionError> {
+    ) -> crate::Result<acp::LightClientStatus> {
         self.registry.acp_light_client_status_as(context).await
     }
 
-    async fn nac_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<acp::nac::NacStatus, TransactionError> {
+    async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         self.registry.nac_status_as(context).await
     }
 
@@ -441,21 +473,15 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         subject: &str,
-    ) -> std::result::Result<Vec<acp::nac::PermissionProvenance>, TransactionError> {
+    ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
         self.registry.explain_nac_subject_as(context, subject).await
     }
 
-    async fn disable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn disable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         self.registry.disable_nac_as(context).await
     }
 
-    async fn re_enable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn re_enable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         self.registry.re_enable_nac_as(context).await
     }
 
@@ -464,7 +490,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         self.registry
             .add_nac_actor_relationship_as(context, relation, target_actor)
             .await
@@ -474,7 +500,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         edge: &crate::txn::SourcePermission,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         self.registry
             .change_nac_source_permission_as(context, edge)
             .await
@@ -485,7 +511,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         self.registry
             .delete_nac_actor_relationship_as(context, relation, target_actor)
             .await
@@ -495,7 +521,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         config: &str,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         self.registry.set_migration_as(context, config).await
     }
 
@@ -503,14 +529,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         &self,
         context: &RequestContext,
         config: lens::LensConfig,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         self.registry.add_lens_as(context, config).await
     }
 
-    async fn list_lenses_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<String, TransactionError> {
+    async fn list_lenses_as(&self, context: &RequestContext) -> crate::Result<String> {
         self.registry.list_lenses_as(context).await
     }
 
@@ -519,7 +542,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         context: &RequestContext,
         targets: Vec<String>,
         active_only: bool,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .delete_collections_as(context, targets, active_only)
             .await
@@ -530,7 +553,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         context: &RequestContext,
         version_id: &str,
         is_active: bool,
-    ) -> std::result::Result<schema::CollectionVersion, TransactionError> {
+    ) -> crate::Result<schema::CollectionVersion> {
         self.registry
             .set_collection_active_as(context, version_id, is_active)
             .await
@@ -544,7 +567,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
         public_key: &str,
         key_type: &str,
         caller: &acp::Identity,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.registry
             .verify_block_signature_as(context, document_acp, cid, public_key, key_type, caller)
             .await
@@ -569,7 +592,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryExecutor for QueryRun
     }
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// [`QueryExecutor::execute_prepared`] on a runner bound to the request.
     async fn run_prepared(
         &self,
@@ -584,33 +611,23 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .as_ref()
             .and_then(|prepared| prepared.parsed.as_deref())
         {
-            Some(parsed) => parsed.clone(),
-            None => match request.operation(variables.as_ref(), self.query_limits) {
-                Ok(p) => p,
-                Err(e) => {
-                    // A request that does not parse is invalid, whatever the error.
-                    return QueryResponse::error(
-                        QueryResponseError::new(e.to_string()).with_invalid_request(true),
-                    );
-                }
-            },
+            Some(parsed) => Ok(parsed.clone()),
+            None if prepared.is_none() => {
+                await_with_timeout(
+                    self.checked_operation(&request, variables.as_ref()),
+                    self.deadline(),
+                    self.deadline_pool.as_ref(),
+                )
+                .await
+            }
+            None => request.operation(variables.as_ref(), self.query_limits),
+        };
+        let parsed = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => return QueryResponse::error(QueryResponseError::from_query_error(error)),
         };
 
         if matches!(&parsed, ParsedOperation::Query { .. }) {
-            let graphql_text = request.parsed.is_none();
-            if let Err(error) = validate_operation(
-                &parsed,
-                self.effective_provider().as_ref(),
-                graphql_text,
-                request.checks_filter_shapes(),
-            )
-            .await
-            {
-                return QueryResponse::error(
-                    QueryResponseError::new(error.to_string())
-                        .with_invalid_request(error.is_invalid_request()),
-                );
-            }
             // A standalone query reads a snapshot of its own on a worker,
             // which nothing registers. Its first run takes a copy of this
             // parse; a registry that runs none leaves the query to the path
@@ -622,8 +639,12 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                 })
                 .await
             {
-                Err(TransactionError::NotSupported(_)) => {}
-                Err(error @ (TransactionError::Execution(_) | TransactionError::Storage(_))) => {
+                Err(crate::QueryError::Transaction(TransactionError::NotSupported(_))) => {}
+                Err(
+                    error @ crate::QueryError::Transaction(
+                        TransactionError::Execution(_) | TransactionError::Storage(_),
+                    ),
+                ) => {
                     return answered(Err(error));
                 }
                 Err(error) => {
@@ -638,20 +659,17 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
 
         // Validate that all referenced collections exist before execution
         let graphql_text = request.parsed.is_none();
-        if !matches!(&parsed, ParsedOperation::Query { .. }) {
-            if let Err(e) = validate_operation(
-                &parsed,
-                self.effective_provider().as_ref(),
-                graphql_text,
-                request.checks_filter_shapes(),
-            )
-            .await
-            {
-                return QueryResponse::error(
-                    QueryResponseError::new(e.to_string())
-                        .with_invalid_request(e.is_invalid_request()),
-                );
-            }
+        if let Err(e) = validate_operation(
+            &parsed,
+            self.effective_provider().as_ref(),
+            graphql_text,
+            request.checks_filter_shapes(),
+        )
+        .await
+        {
+            return QueryResponse::error(
+                QueryResponseError::new(e.to_string()).with_invalid_request(e.is_invalid_request()),
+            );
         }
 
         // NAC check uses the raw request identity (not default fallback).
@@ -706,10 +724,34 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
                     mutations, explain, ..
                 } => {
                     if let Some(explain_type) = explain {
-                        // Return mutation plan instead of executing
-                        runner
-                            .explain_mutation_with_identity(&request.query, identity, explain_type)
-                            .await
+                        if explain_type == crate::query_parse::ExplainType::Execute {
+                            match runner
+                                .execute_mutations_explain(
+                                    &mutations,
+                                    prepared.as_deref(),
+                                    identity.clone(),
+                                )
+                                .await
+                            {
+                                Ok(explain) => Ok(explain),
+                                Err(QueryError::NeedsInput(input)) => {
+                                    Err(QueryError::NeedsInput(input))
+                                }
+                                Err(error) => Ok(Self::mutation_explain_value(
+                                    Vec::new(),
+                                    vec![error.to_string()],
+                                )),
+                            }
+                        } else {
+                            // Return mutation plan instead of executing
+                            runner
+                                .explain_mutation_with_identity(
+                                    &request.query,
+                                    identity,
+                                    explain_type,
+                                )
+                                .await
+                        }
                     } else {
                         // Use pre-parsed mutations to avoid redundant re-parsing
                         match runner.mutator.as_ref() {
@@ -880,18 +922,21 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
             .map_err(|_| {
                 crate::error::QueryError::execution("invalid identity in write validation request")
             })?;
+        let truncate_filter = request.truncate_filter.map(|(conditions, max_depth)| {
+            crate::mapper::Filter::from_conditions_with_max_depth(conditions, max_depth)
+        });
         validator
             .validate_write(&crate::access_hooks::WriteRequest {
                 identity: identity.as_ref(),
                 collection: &request.collection,
                 kind,
+                truncate_filter: truncate_filter.as_ref(),
                 doc_ids: &request.doc_ids,
                 create_input: &request.create_input,
                 update_input: &request.update_input,
                 update_ops: &request.update_ops,
             })
-            .await
-            .map_err(crate::error::QueryError::execution)?;
+            .await?;
         Ok(std::sync::Arc::from(b"ok".as_slice()))
     }
 

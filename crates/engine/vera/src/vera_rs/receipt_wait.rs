@@ -69,6 +69,10 @@ pub(crate) enum Start {
     Send,
 }
 
+pub(crate) trait ReceiptAttempt<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> ReceiptAttempt<Fut> for F where F: FnMut() -> Fut {}
+
 /// Asks through `ask` until it returns a receipt, sending through `send`
 /// until a send is known to have reached the node. `ask` answers `None` for
 /// no receipt yet and `send` `false` for a send that may not have arrived;
@@ -84,9 +88,9 @@ pub(crate) async fn until_receipt<T, E, Ask, Asked, Send, Sent>(
     mut send: Send,
 ) -> Result<T, E>
 where
-    Ask: FnMut() -> Asked,
+    Ask: ReceiptAttempt<Asked>,
     Asked: Future<Output = Result<Option<T>, E>>,
-    Send: FnMut() -> Sent,
+    Send: ReceiptAttempt<Sent>,
     Sent: Future<Output = Result<bool, E>>,
 {
     let mut asks = start == Start::Ask;

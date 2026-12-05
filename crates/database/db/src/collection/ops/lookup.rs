@@ -1,7 +1,10 @@
 use super::*;
 use crate::collection::Cached;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// List all collection names using the transaction's cache.
     ///
     /// This loads all collections from the store into the transaction cache
@@ -127,6 +130,27 @@ impl<S: Store> crate::database::DB<S> {
             .peek(|cache| cache.by_id(collection_id).cloned()))
     }
 
+    /// The policy that currently governs `version`'s collection.
+    ///
+    /// A bound policy lives on the active version, while retained document
+    /// blocks still name the policy-less version that created them. Resolve
+    /// by stable collection ID so serving and verification enforce the active
+    /// binding. An older policy is kept when the cache holds no newer one, so
+    /// a missing active version never turns a protected lineage public.
+    pub fn effective_policy_for_version(
+        &self,
+        version: &schema::CollectionVersion,
+    ) -> Result<Option<schema::PolicyDescription>> {
+        let active_policy = self
+            .find_collection_by_id(&version.collection_id)?
+            .and_then(|collection| collection.schema().policy.clone());
+        Ok(self
+            .binding_policies
+            .get(&version.collection_id)
+            .or(active_policy)
+            .or_else(|| version.policy.clone()))
+    }
+
     /// Find a collection by the root ID its documents' refs carry.
     pub fn find_collection_by_root_id(&self, root_id: u32) -> Option<Collection> {
         self.collections
@@ -138,10 +162,9 @@ impl<S: Store> crate::database::DB<S> {
         self.collections.peek(|cache| cache.has_chunk_collections())
     }
 
-    pub(crate) fn forbid_collection_id(&self, collection_id: &str) -> Result<()> {
+    pub(crate) fn forbid_collection_id(&self, collection_id: &str) {
         self.forbidden_collection_ids
             .insert(collection_id.to_string(), ());
-        Ok(())
     }
 
     pub(crate) fn unforbid_collection_id(&self, collection_id: &str) -> Result<()> {

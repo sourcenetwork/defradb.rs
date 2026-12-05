@@ -51,13 +51,16 @@ impl RangeIterator {
     /// Create a new range iterator that scans all entries in an index.
     ///
     /// This is equivalent to a full index scan with optional ordering.
-    pub async fn new_scan<R: Reader + MaybeSend + ?Sized>(
+    pub async fn new_scan<R>(
         txn: &R,
         collection_short_id: u32,
         desc: &IndexDescription,
         is_unique: bool,
         reverse: bool,
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        R: Reader + MaybeSend + ?Sized,
+    {
         let key_prefix = IndexDataStoreKey::index_prefix(collection_short_id, desc.id);
         let index_prefix_len = key_prefix.len();
 
@@ -84,14 +87,43 @@ impl RangeIterator {
     ///
     /// Scans all entries where the first `prefix_values.len()` fields match exactly.
     /// Useful for composite indexes where you want to filter on the first field(s).
-    pub async fn new_prefix<R: Reader + MaybeSend + ?Sized>(
+    pub async fn new_prefix<R>(
         txn: &R,
         collection_short_id: u32,
         desc: &IndexDescription,
         is_unique: bool,
         prefix_values: &[NormalValue],
         reverse: bool,
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        R: Reader + MaybeSend + ?Sized,
+    {
+        Self::new_prefix_with(
+            txn,
+            collection_short_id,
+            desc,
+            is_unique,
+            prefix_values,
+            reverse,
+            false,
+        )
+        .await
+    }
+
+    /// A prefix scan whose range is validated at commit when `validated`, for
+    /// a decision on the set of entries it reads.
+    pub async fn new_prefix_with<R>(
+        txn: &R,
+        collection_short_id: u32,
+        desc: &IndexDescription,
+        is_unique: bool,
+        prefix_values: &[NormalValue],
+        reverse: bool,
+        validated: bool,
+    ) -> Result<Self>
+    where
+        R: Reader + MaybeSend + ?Sized,
+    {
         // Build key prefix with the exact field values
         let mut key_prefix = IndexDataStoreKey::index_prefix(collection_short_id, desc.id);
         let index_prefix_len = key_prefix.len();
@@ -104,7 +136,8 @@ impl RangeIterator {
 
         let opts = IterOptions::default()
             .with_prefix(key_prefix.clone())
-            .with_reverse(reverse);
+            .with_reverse(reverse)
+            .with_validation(validated);
         let inner = txn.iterator(opts).await?;
 
         Ok(Self {
@@ -126,7 +159,7 @@ impl RangeIterator {
     /// Optionally match first `prefix_values.len()` fields exactly, then apply
     /// range bounds on the next field.
     #[allow(clippy::too_many_arguments)]
-    pub async fn new_range<R: Reader + MaybeSend + ?Sized>(
+    pub async fn new_range<R>(
         txn: &R,
         collection_short_id: u32,
         desc: &IndexDescription,
@@ -135,7 +168,10 @@ impl RangeIterator {
         lower: Bound,
         upper: Bound,
         reverse: bool,
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        R: Reader + MaybeSend + ?Sized,
+    {
         // Build base key prefix with collection/index and prefix values
         let mut key_prefix = IndexDataStoreKey::index_prefix(collection_short_id, desc.id);
         let index_prefix_len = key_prefix.len();

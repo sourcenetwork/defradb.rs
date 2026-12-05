@@ -20,6 +20,8 @@ use crate::scenario::{Bindings, Failure};
 #[derive(Clone, Default)]
 pub struct State {
     pub client_type: Option<ClientType>,
+    /// Nodes that need a gate for a staged action listing.
+    pub(crate) action_gate_nodes: rapidhash::RapidHashSet<String>,
     pub nodes: Nodes,
     pub captures: RapidHashMap<String, Value>,
     pub bindings: Bindings,
@@ -29,6 +31,9 @@ pub struct State {
     pub subscriptions: crate::actions::Subscriptions,
     /// Stream-protocol streams the test keeps open across actions.
     pub streams: crate::actions::stream::KeptStreams,
+    /// `defradb hub` processes by name, with the rootdir each keeps across
+    /// a stop.
+    pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
     /// The Vera node the test's nodes share for document ACP, once a
@@ -93,14 +98,14 @@ impl State {
     }
 
     /// The running node `name`.
-    pub fn node(&self, name: &str) -> Result<Arc<TestNode>, Failure> {
+    pub fn node(&self, name: &str) -> crate::Result<Arc<TestNode>> {
         self.slot(name)
             .and_then(|slot| slot.node.clone())
             .ok_or_else(|| Failure::operation(format!("node {name} is not running")))
     }
 
     /// The running node `name` as the in-process client calls it.
-    pub fn node_on(&self, name: &str) -> Result<Arc<Node>, Failure> {
+    pub fn node_on(&self, name: &str) -> crate::Result<Arc<Node>> {
         self.node(name)?.node.clone().ok_or_else(|| {
             Failure::operation(format!(
                 "node {name} has no in-process node: this client reaches it by URL"
@@ -109,7 +114,7 @@ impl State {
     }
 
     /// The URL the HTTP and CLI clients reach the running node `name` at.
-    pub fn url_on(&self, name: &str) -> Result<String, Failure> {
+    pub fn url_on(&self, name: &str) -> crate::Result<String> {
         self.node(name)?.url.clone().ok_or_else(|| {
             Failure::operation(format!(
                 "node {name} has no URL: this client calls it in-process"
@@ -134,7 +139,7 @@ impl State {
 
     /// The client seed that acts as node `name`'s identity, as an
     /// `identityNode` argument asks.
-    pub fn node_as_client(&self, op: &str, name: &str) -> Result<u64, Failure> {
+    pub fn node_as_client(&self, op: &str, name: &str) -> crate::Result<u64> {
         self.node_identity_of(name)
             .and_then(|seed| crate::scenario::identity::NODE_IDENTITY_BASE.checked_add(seed))
             .ok_or_else(|| {
@@ -154,6 +159,9 @@ impl State {
     /// Start node `name` as `spec` says, closing any node of that name first.
     pub fn start_node(&mut self, name: &str, spec: NodeSpec) {
         self.stop_node(name, false);
+        let spec = self
+            .with_action_gate(name, spec)
+            .unwrap_or_else(|error| panic!("{error}"));
         let node = Arc::new(TestNode::start(self.client_type(), spec.clone()));
         let slot = Slot {
             spec,
@@ -164,7 +172,7 @@ impl State {
 
     /// [`State::start_node`], failing with the node builder's error and
     /// leaving no node `name` when the start is refused.
-    pub fn try_start_node(&mut self, name: &str, spec: NodeSpec) -> Result<(), Failure> {
+    pub fn try_start_node(&mut self, name: &str, spec: NodeSpec) -> crate::Result<()> {
         self.stop_node(name, false);
         self.start_stopped(name, spec)
     }
@@ -172,14 +180,48 @@ impl State {
     /// Start node `name`, already stopped, keeping its stopped slot when the
     /// start is refused.
     fn start_stopped(&mut self, name: &str, spec: NodeSpec) -> Result<(), Failure> {
-        let node =
-            TestNode::try_start(self.client_type(), spec.clone()).map_err(Failure::operation)?;
+        let spec = self.with_action_gate(name, spec)?;
+        let node = TestNode::try_start(self.client_type(), spec.clone())?;
         let slot = Slot {
             spec,
             node: Some(Arc::new(node)),
         };
         self.nodes.0.insert(name.to_owned(), slot);
         Ok(())
+    }
+
+    fn with_action_gate(&self, name: &str, mut spec: NodeSpec) -> Result<NodeSpec, Failure> {
+        if self.action_gate_nodes.contains(name) && spec.action_gate.is_none() {
+            let gate = if self.client_type() == ClientType::GoHttp && !spec.needs_rust_node() {
+                crate::action_gate::TestActionGate::for_go().map_err(|error| {
+                    Failure::operation(format!("create Go action gate: {error}"))
+                })?
+            } else {
+                crate::action_gate::TestActionGate::default()
+            };
+            spec.action_gate = Some(Arc::new(gate));
+        }
+        Ok(spec)
+    }
+
+    /// Under go-http a node with a Rust node's options runs as a Rust node
+    /// and every other node as a Go one. A Rust node speaks pinc and a Go node
+    /// libp2p, so a scenario networking both kinds is a Rust-only scenario.
+    pub fn check_p2p_peers(&self, name: &str, spec: &NodeSpec) -> crate::Result<()> {
+        if self.client_type() != ClientType::GoHttp || !spec.network {
+            return Ok(());
+        }
+        let rust = spec.needs_rust_node();
+        let mixed = self.nodes.0.iter().any(|(other, slot)| {
+            other != name && slot.spec.network && slot.spec.needs_rust_node() != rust
+        });
+        match mixed {
+            true => Err(Failure::unsupported(format!(
+                "node {name} under go-http: a Rust node's options next to a Go node, and pinc \
+                 and libp2p do not reach each other"
+            ))),
+            false => Ok(()),
+        }
     }
 
     /// Start stopped node `name` again with NAC options, as Go's `Start`:
@@ -191,9 +233,9 @@ impl State {
         enable_nac: bool,
         owner: Option<u64>,
         configure: C,
-    ) -> Result<(), Failure>
+    ) -> crate::Result<()>
     where
-        C: FnOnce(&mut NodeSpec),
+        C: StartNodeWithNacCallback,
     {
         let mut spec = self
             .slot(name)
@@ -201,16 +243,19 @@ impl State {
             .unwrap_or_default();
         spec.enable_nac = enable_nac;
         spec.nac_owner = owner;
+        // The restart's NAC options replace the ones its first start's flags named.
+        spec.node_acp_owner = None;
         configure(&mut spec);
+        self.check_p2p_peers(name, &spec)?;
         self.stop_node(name, true);
         self.start_stopped(name, spec)
     }
 
-    /// Start the in-process iroh node `name` as `spec` says, failing with the
-    /// builder's error, closing any node of that name first.
-    pub fn start_iroh_node(&mut self, name: &str, spec: NodeSpec) -> Result<(), String> {
+    /// Start the in-process stream node `name` as `spec` says, failing with
+    /// the builder's error, closing any node of that name first.
+    pub fn start_stream_node(&mut self, name: &str, spec: NodeSpec) -> crate::Result<()> {
         self.stop_node(name, false);
-        let node = Arc::new(TestNode::start_iroh(spec.clone())?);
+        let node = Arc::new(TestNode::start_stream(spec.clone())?);
         let slot = Slot {
             spec,
             node: Some(node),
@@ -249,7 +294,7 @@ impl State {
     /// End node `name`'s process with SIGKILL and keep its data for a later
     /// start. With `crashed` the process kills itself at an armed crash
     /// point, and this only waits for that.
-    pub fn kill_node(&mut self, name: &str, crashed: bool) -> Result<(), Failure> {
+    pub fn kill_node(&mut self, name: &str, crashed: bool) -> crate::Result<()> {
         let node = self.node(name)?;
         match (node.process(), crashed) {
             (Some(process), true) => process.killed(),
@@ -262,8 +307,7 @@ impl State {
                      ownProcess)"
                 )))
             }
-        }
-        .map_err(Failure::operation)?;
+        }?;
         if let Some(slot) = self.nodes.0.get_mut(name) {
             slot.node = None;
         }
@@ -273,11 +317,16 @@ impl State {
     /// Restart node `name`: start it again when it is stopped; stop and start
     /// it when it keeps its data; leave an in-memory node as it is, as Go's
     /// harness does.
-    pub fn restart_node(&mut self, name: &str) -> Result<(), Failure> {
+    pub fn restart_node(&mut self, name: &str) -> crate::Result<()> {
         let (running, persistent) = self
             .slot(name)
             .map(|slot| (slot.node.is_some(), slot.spec.dir.is_some()))
             .ok_or_else(|| Failure::operation(format!("no node {name} to restart")))?;
+        // A store latches a failed log sync until it reopens: the node starts
+        // again on its files with the fault gone.
+        if let Some(fault) = self.slot(name).and_then(|slot| slot.spec.fault.clone()) {
+            fault.disarm();
+        }
         if running {
             if !persistent {
                 return Ok(());
@@ -288,8 +337,7 @@ impl State {
             .slot(name)
             .map(|slot| slot.spec.clone())
             .unwrap_or_default();
-        self.start_node(name, spec);
-        Ok(())
+        self.start_stopped(name, spec)
     }
 
     /// The context a request runs in: inside transaction number `txn` when
@@ -319,6 +367,7 @@ impl State {
             bearer: None,
             signing: None,
             txn: self.context(txn).txn(),
+            origin: None,
         }
     }
 
@@ -526,9 +575,25 @@ impl TestCase {
         trace_from_env();
         let actions = testo::multiplier::apply(&self.actions, &multipliers);
         let actions = with_stub_embedder(&actions);
+        let action_gate_nodes: rapidhash::RapidHashSet<_> = actions
+            .iter()
+            .filter_map(|instance| match instance {
+                ActionInstance::Sync(Actions::ListActions(list))
+                | ActionInstance::Async(Actions::ListActions(list))
+                    if list.after_action.is_some() =>
+                {
+                    Some(list.common.node().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
         for client_type in clients {
             let actions = client_type.apply(&actions);
-            drop(testo::action::execute(State::default(), &actions));
+            let state = State {
+                action_gate_nodes: action_gate_nodes.clone(),
+                ..State::default()
+            };
+            drop(testo::action::execute(state, &actions));
         }
     }
 }
@@ -607,4 +672,11 @@ fn active_client_types() -> Vec<ClientType> {
         ClientType::names()
     );
     active.into_iter().cloned().collect()
+}
+
+pub trait StartNodeWithNacCallback: FnOnce(&mut NodeSpec) {}
+
+impl<CallbackImplementation> StartNodeWithNacCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&mut NodeSpec) + ?Sized
+{
 }

@@ -68,7 +68,7 @@ Status is the GREEN value's: implemented on main@`d23a8cf47`, on the gents rc1 p
 | `StartupOrder` | `RestoreFirst` | proposed | `LoopFirst`: loops start at `peer.rs:233-332`, restore at `:341` | `Red_F4_LoopFirst` | `INV_ObligationOwned` | `h` restarts, `a` pushes `ya`, `h` merges it before its replicator list is restored and forwards to nobody. |
 | `FailedIntent` | `Kept`: a failed registration is retried for its own peer | proposed | `Dropped`: the error is logged, nobody retries (`txn_broadcaster.rs:103-127`) | `Red_F5_FailedDropped` | `INV_ObligationOwned` | `a`'s one registration, for `h`, fails and `ya` is owed by nobody. |
 | `FanoutMode` | `PerPeer`: a failure touches no other peer | proposed (#2553) | `AbortOnFirstFail`: the fan-out returns on the first `None` (`broadcast.rs:219-235`) | `Red_F5_FanoutAbort` | `INV_ObligationOwned` | `h` commits `yb`; its registration for `a` fails and drops `b`'s intent. |
-| `ConnMode` | `Served`: every new connection is adopted on both sides | pin only | `HalfRegistered`: `connect_with_cache` does not adopt what it dials; the acceptor caches it (`endpoint_streams.rs:91`) | `Red_F27_HalfRegistered` | `INV_ReverseBorrowServed` | `h` dials `{a, h}` while `a` holds a marker for `h`: `a` pushes on a connection `h` does not serve. |
+| `ConnMode` | `Served`: every new connection is adopted on both sides | pin only | `HalfRegistered`: the iroh endpoint deleted in #3415 did not adopt what it dialed (`connect_with_cache`) while the acceptor cached it; pinc serves every connection | `Red_F27_HalfRegistered` | `INV_ReverseBorrowServed` | `h` dials `{a, h}` while `a` holds a marker for `h`: `a` pushes on a connection `h` does not serve. |
 | `SlotBeforePermit` | `FALSE`: slot and permits are taken together | proposed (#2569) | `TRUE`: slot reserved (`mod.rs:1091`), permits awaited later (`dag_fetcher.rs:232`) | `Red_F8_SlotBeforePermit` | `LIVE_HeadDelivered` | A pull fetch holds `c`'s one permit for ever; `t` takes the slot and parks on it, and stays parked once its dropped connection is back. |
 | `DispatchPath` | `Direct` | proposed | `MergeFifo`: `try_reserve` on the merge loop's channel (`mod.rs:1096`) | `Red_F9_MergeFifo` | `LIVE_HeadDelivered` | Storms keep the channel full whenever the clock looks, so it never dispatches. |
 
@@ -206,7 +206,7 @@ provider's permit.
 
 | Action | Code |
 |---|---|
-| `Commit` | `crates/database/db/src/merge/txn_broadcaster.rs:68` `SyncTxnBroadcaster::submit_update` → `crates/database/p2p/src/sync/coordinator/broadcast.rs:108` `broadcast_local_update`; the node is returned only after `crates/entry-points/defra-node/src/assemble.rs:234` awaits `setup_iroh` |
+| `Commit` | `crates/database/db/src/merge/txn_broadcaster.rs:68` `SyncTxnBroadcaster::submit_update` → `crates/database/p2p/src/sync/coordinator/broadcast.rs:108` `broadcast_local_update`; the node is returned only after `crates/entry-points/defra-node/src/assemble.rs:234` awaits `setup_pinc` |
 | `Register`, `RegFail` | `broadcast.rs:213` `admit_replicator_push` (returns on the first `None`, `:219-235`); `crates/surfaces/p2p-adapter/src/retry.rs:89` `record_failure`; `crates/engine/storage/src/stores/peerstore.rs:856` `register_scope_marker`; the failure is logged at `txn_broadcaster.rs:103-127` |
 | `Push` (sender) | `crates/surfaces/p2p-adapter/src/retry.rs:374` `run_retry_pass`; `crates/database/db/src/merge/push_docs.rs:833` `retry_doc`; ack clear `peerstore.rs:1323` `complete_retry_scope` |
 | `Push` (admission) | `crates/database/p2p/src/sync/manager/process/pushlog.rs:241` `process_block_inner`: merged check, capacity shed, durable covered check (`:445`), the missing-link walk, whose failure is the frontier `[root]` (`frontier_or_unknown`, `DagReadiness.tla`), `try_insert_pending_dag` (`:470`), durable register (`:568`) |
@@ -220,9 +220,9 @@ provider's permit.
 | `Resync` | `pending_dag.rs:955` `resync_persisted_pending_dags`, `:1188` `records_after_resync_cursor` (resumes after the root admitted last, cap and quota skip) |
 | `StartCont`, `EndCont` | `pending_dag.rs:609` `continue_merge`, `:679` `consume_pending_merge_continuation` (`MergeTurn`) |
 | `PullStart`, `PullEnd` | `crates/database/p2p/src/sync/coordinator/event_handler/doc_sync.rs:214` `handle_doc_sync_reply` (shares `DagFetchLimiter`, no slot) |
-| `Crash`, `RestoreReplicators` | `crates/entry-points/defra-node/src/lib.rs:824` `Node::shutdown`: `stop_transport` (`:849`) before `network.drain` (`:855`); `crates/surfaces/p2p-adapter/src/iroh_peer/peer.rs:70` `IrohPeer::assemble`: replication loop (`:233`), resync (`:258`) and retry loop (`:326`) start before `restore_iroh_p2p_state` (`:341`) |
-| `Reconnect` | `crates/database/p2p/src/iroh/endpoint_rpc.rs:392` `connect_with_cache` (caches, does not adopt); `crates/database/p2p/src/iroh/endpoint_streams.rs:35` `handle_incoming` (the acceptor caches it for its own requests, `:91`) |
-| `RetireTimedOut` | `endpoint_rpc.rs:52` `REQUEST_RESPONSE_TIMEOUT`, `:327` `retire_timed_out_connection` (evicts and closes, peer-map clones included) |
+| `Crash`, `RestoreReplicators` | `crates/entry-points/defra-node/src/lib.rs:824` `Node::shutdown`: `stop_transport` (`:849`) before `network.drain` (`:855`); `crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs` `PincPeer::assemble`: the replication loop, resync and retry loop start before `restore_p2p_state` |
+| `Reconnect` | `crates/database/pinc/src/endpoint.rs` `Node::connected`: every connection, dialed or accepted, is served before it is tracked |
+| `RetireTimedOut` | `crates/database/pinc/src/requests.rs` `REQUEST_RESPONSE_TIMEOUT`: pinc gives up on an unanswered request. The step retires a half-registered connection, which only the deleted iroh endpoint made (`retire_timed_out_connection`), so under `Served` it never fires |
 
 ## Conformance binding
 
@@ -279,10 +279,10 @@ is the number of its events).
 | `Resync` | head | `pending_dag.rs` `resync_persisted_pending_dags_inner`, after admission | `Resync` of this head |
 | `Expire` | head, record removed | `pending_dag.rs`, one per root the TTL evicts, at every eviction: `evict_expired`, `try_insert_pending_dag` and `retry_pending_dag` | no step for an entry with no durable record; an acknowledged root never expires |
 | `PullStart`, `PullEnd` | provider | `poll_fetch_dag` around an attempt without a pending lease (doc sync, branchable sync) | `PullStart` from `PullPeer`, `PullEnd` |
-| `Crash` | node | `p2p-adapter/src/iroh_peer/peer.rs` `assemble`, at every start | `Crash`; also names the node's peer ID |
-| `RestoreReplicators` | | `assemble`, after `restore_iroh_p2p_state` | `RestoreReplicators`, or no step when replicators were restored first |
-| `Reconnect` | peer, `full`/`dialer` | `iroh/endpoint_commands.rs` `handle_dial` (`full`), `iroh/endpoint_rpc.rs` `connect_with_cache` for a new connection (`dialer`) | `Reconnect` of a down pair; no step for a pair already up |
-| `Disconnect` | peer | `iroh/endpoint_streams.rs`, the last connection to the peer closed | `Disconnect`; no step for a pair already down |
+| `Crash` | node | `p2p-adapter/src/pinc_peer/peer.rs` `assemble`, at every start | `Crash`; also names the node's peer ID |
+| `RestoreReplicators` | | `assemble`, after `restore_p2p_state` | `RestoreReplicators`, or no step when replicators were restored first |
+| `Reconnect` | peer, `full` | `pinc/src/endpoint.rs` `Node::connected`, the first connection to the peer | `Reconnect` of a down pair; no step for a pair already up |
+| `Disconnect` | peer | `pinc/src/endpoint.rs` `Node::disconnected`, the last connection to the peer closed | `Disconnect`; no step for a pair already down |
 
 The vocabulary also has `FloodOn`, `FloodOff`, `StartCont` and `EndCont`, which
 the code logs nowhere: the clock dispatches on a lane of its own, and local

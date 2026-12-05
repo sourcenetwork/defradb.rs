@@ -7,7 +7,6 @@
 //! 4. Default values
 
 mod go_layout;
-mod iroh_relay_server;
 mod removed_keys;
 mod secret_file;
 mod sections;
@@ -23,12 +22,10 @@ use crate::cli::Cli;
 use crate::error::{Error, Result};
 
 // Re-export types and sections for external use
-pub use iroh_relay_server::{IrohRelayServerConfig, IrohRelayServerTlsConfig};
 pub use sections::{
     AcpConfig, ApiConfig, DatastoreConfig, EmbeddingConfig, KeyringConfig, LogConfig, NetConfig,
-    NetworkSecretHex,
 };
-pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, TransportType};
+pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput};
 pub use workers::WorkersConfig;
 // KeyringBackend is available but not currently used externally
 #[allow(unused_imports)]
@@ -141,7 +138,7 @@ impl Config {
                 .map(u64::from)
                 .collect(),
         )
-        .map_err(Error::InvalidConfig)
+        .map_err(Error::InvalidRetrySchedule)
     }
 
     /// Resolve the rootdir path
@@ -181,7 +178,7 @@ impl Config {
         })
     }
 
-    fn load_secret_file(&self) -> Result<()> {
+    pub(crate) fn load_secret_file(&self) -> Result<()> {
         secret_file::load(Path::new(&self.secret_file))
     }
 
@@ -308,10 +305,6 @@ impl Config {
         if !self.api.privkey_path.is_empty() && !Path::new(&self.api.privkey_path).is_absolute() {
             self.api.privkey_path = rootdir.join(&self.api.privkey_path).display().to_string();
         }
-
-        if let Some(relay_server) = &mut self.net.iroh_relay_server {
-            relay_server.resolve_paths(rootdir);
-        }
     }
 
     /// Create the config file with defaults if it doesn't exist
@@ -351,6 +344,23 @@ impl Config {
             PathBuf::from(&self.keyring.path)
         } else {
             self.rootdir.join(&self.keyring.path)
+        }
+    }
+
+    /// Serves the API over TLS with `certs/server.crt` and `certs/server.key`
+    /// under the rootdir when no certificate is configured, as `start` does.
+    /// Whatever talks to this node chooses its scheme after this.
+    pub(crate) fn discover_api_certificates(&mut self) {
+        if !self.api.pubkey_path.is_empty() || !self.api.privkey_path.is_empty() {
+            return;
+        }
+        let cert = self.rootdir.join("certs/server.crt");
+        let key = self.rootdir.join("certs/server.key");
+        if cert.is_file() {
+            self.api.pubkey_path = cert.display().to_string();
+        }
+        if key.is_file() {
+            self.api.privkey_path = key.display().to_string();
         }
     }
 }

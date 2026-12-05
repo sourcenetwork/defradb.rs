@@ -38,14 +38,14 @@ fn decode_error(field: &FieldDescription, error: impl std::fmt::Display) -> Fiel
     }
 }
 
-fn frontier(field: &FieldDescription, state: Option<Part<'_>>) -> Result<Frontier, FieldCrdtError> {
+fn frontier(field: &FieldDescription, state: Option<Part<'_>>) -> crate::Result<Frontier> {
     match state.filter(|state| !state.value.is_empty()) {
         Some(state) => Frontier::decode(state.value).map_err(|error| decode_error(field, error)),
         None => Ok(Frontier::default()),
     }
 }
 
-fn stored(name: &str, priority: u64, frontier: &Frontier) -> Result<StoredField, FieldCrdtError> {
+fn stored(name: &str, priority: u64, frontier: &Frontier) -> crate::Result<StoredField> {
     Ok(StoredField {
         name: name.to_owned(),
         kind: ValueKind::Json,
@@ -56,11 +56,11 @@ fn stored(name: &str, priority: u64, frontier: &Frontier) -> Result<StoredField,
     })
 }
 
-fn encode_ops(ops: &[JsonOp]) -> Result<Vec<u8>, FieldCrdtError> {
+fn encode_ops(ops: &[JsonOp]) -> crate::Result<Vec<u8>> {
     json_crdt::encode_ops(ops).map_err(|error| FieldCrdtError::Encode(error.to_string()))
 }
 
-fn encode_write(nonce: i64, ops: &[JsonOp]) -> Result<Vec<u8>, FieldCrdtError> {
+fn encode_write(nonce: i64, ops: &[JsonOp]) -> crate::Result<Vec<u8>> {
     json_crdt::encode_write(nonce, ops).map_err(|error| FieldCrdtError::Encode(error.to_string()))
 }
 
@@ -193,7 +193,7 @@ fn mismatch(landed: Option<&Value>, read: Option<&Value>) -> Option<Vec<String>>
 /// The ops a block carries for `op` written over `current`: a set is the
 /// diff from `current`, and a set of an object at a path is a set of each of
 /// its leaves. Each op is read against the value the ones before it left.
-fn block_ops(current: Option<&Value>, op: &FieldOp) -> Result<Vec<JsonOp>, FieldCrdtError> {
+fn block_ops(current: Option<&Value>, op: &FieldOp) -> crate::Result<Vec<JsonOp>> {
     let edits = match op {
         FieldOp::Set(value) => return Ok(json_crdt::diff(current, json_of(Some(value)).as_ref())),
         FieldOp::Paths(edits) => edits,
@@ -227,7 +227,7 @@ impl JsonField {
     pub fn conflicts(
         field: &FieldDescription,
         state: Option<Part<'_>>,
-    ) -> Result<Vec<Conflict>, FieldCrdtError> {
+    ) -> crate::Result<Vec<Conflict>> {
         if field.crdt_type != CType::Json {
             return Err(FieldCrdtError::UnsupportedOp {
                 crdt: field.crdt_type,
@@ -249,13 +249,13 @@ impl FieldCrdt for JsonField {
 
     /// A written value replaces the field's, as the diff from the stored one
     /// once the write reads it ([`TaggedCrdt::write_data`]).
-    fn op(&self, input: NormalValue, _creating: bool) -> Result<FieldOp, FieldCrdtError> {
+    fn op(&self, input: NormalValue, _creating: bool) -> crate::Result<FieldOp> {
         Ok(FieldOp::Set(input))
     }
 
     /// A named set sets each leaf of the value at its path and leaves every
     /// other key alone; path edits are taken as they are.
-    fn named_op(&self, op: FieldOp) -> Result<FieldOp, FieldCrdtError> {
+    fn named_op(&self, op: FieldOp) -> crate::Result<FieldOp> {
         match op {
             FieldOp::Set(value) => Ok(FieldOp::Paths(vec![JsonOp {
                 path: Vec::new(),
@@ -274,7 +274,7 @@ impl FieldCrdt for JsonField {
         _field: &FieldDescription,
         current: Option<&NormalValue>,
         op: &FieldOp,
-    ) -> Result<NormalValue, FieldCrdtError> {
+    ) -> crate::Result<NormalValue> {
         let mut value = json_of(current);
         let ops = block_ops(value.as_ref(), op)?;
         apply_ops(&mut value, &ops);
@@ -301,7 +301,7 @@ impl FieldCrdt for JsonField {
         &self,
         value: &NormalValue,
         op: Option<&FieldOp>,
-    ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
+    ) -> crate::Result<Option<Vec<u8>>> {
         match op {
             Some(FieldOp::Operand { data, .. }) => Ok(Some(data.clone())),
             Some(op) => encode_ops(&block_ops(None, op)?).map(Some),
@@ -311,12 +311,12 @@ impl FieldCrdt for JsonField {
     }
 
     /// The edits that write `data` over an absent field.
-    fn encode(&self, data: &NormalValue) -> Result<Vec<u8>, FieldCrdtError> {
+    fn encode(&self, data: &NormalValue) -> crate::Result<Vec<u8>> {
         encode_ops(&json_crdt::diff(None, json_of(Some(data)).as_ref()))
     }
 
     /// The value a block's edits make of an absent field.
-    fn decode(&self, field: &FieldDescription, data: &[u8]) -> Result<NormalValue, FieldCrdtError> {
+    fn decode(&self, field: &FieldDescription, data: &[u8]) -> crate::Result<NormalValue> {
         let ops = json_crdt::decode_ops(data).map_err(|error| decode_error(field, error))?;
         let mut value = None;
         apply_ops(&mut value, &ops);
@@ -339,7 +339,7 @@ impl FieldCrdt for JsonField {
         field: &FieldDescription,
         priority: u64,
         value: &NormalValue,
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         let ops = json_crdt::diff(None, json_of(Some(value)).as_ref());
         let data = encode_ops(&ops)?;
         let frontier = Frontier::default().local_delta(
@@ -391,7 +391,7 @@ impl TaggedCrdt for JsonField {
         json_crdt::block_id(priority, parents, data)
     }
 
-    fn tags(&self, field: &FieldDescription, state: Part<'_>) -> Result<Vec<Tag>, FieldCrdtError> {
+    fn tags(&self, field: &FieldDescription, state: Part<'_>) -> crate::Result<Vec<Tag>> {
         Ok(frontier(field, Some(state))?
             .entries()
             .iter()
@@ -408,7 +408,7 @@ impl TaggedCrdt for JsonField {
         state: Option<Part<'_>>,
         op: &FieldOp,
         nonce: i64,
-    ) -> Result<Vec<u8>, FieldCrdtError> {
+    ) -> crate::Result<Vec<u8>> {
         let frontier = frontier(field, state)?;
         let current = frontier.materialize();
         let mut ops = block_ops(current.as_ref(), op)?;
@@ -444,7 +444,7 @@ impl TaggedCrdt for JsonField {
         id: &[u8],
         priority: u64,
         in_past: &InPast<'_>,
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         let ops = json_crdt::decode_ops(data).map_err(|error| decode_error(field, error))?;
         let delta = frontier(field, state)?.delta(&ops, id, priority, in_past);
         stored(&field.name, priority, &delta)
@@ -456,7 +456,7 @@ impl TaggedCrdt for JsonField {
         &self,
         field: &FieldDescription,
         history: &[TaggedBlock],
-    ) -> Result<Option<StoredField>, FieldCrdtError> {
+    ) -> crate::Result<Option<StoredField>> {
         let Some(priority) = history.iter().map(|block| block.priority).max() else {
             return Ok(None);
         };

@@ -6,10 +6,14 @@ use storage::corekv::Store;
 use storage::index::{IndexIterator, SimpleIndex};
 
 use super::view::DbMergeView;
-use crate::collection::loader::load_collection_from_systemstore;
+use crate::collection::loader::load_collection_from_systemstore_query;
 use crate::collection::Collection;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeView<'_, S, B> {
+impl<S, B> DbMergeView<'_, S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// The documents `field`'s secondary index lists under `value` on this
     /// verdict's snapshot, or `None` when no index can stand in for a scan.
     ///
@@ -35,7 +39,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeView<'_, S, B> {
             None => {
                 // The definition as the snapshot holds it: an index defined or
                 // still backfilling after the snapshot opened is incomplete on it.
-                let index = load_collection_from_systemstore(&systemstore, collection.name())
+                let index = load_collection_from_systemstore_query(&systemstore, collection.name())
                     .await
                     .map_err(|error| error.to_string())?
                     .and_then(|stored| {
@@ -80,7 +84,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeView<'_, S, B> {
 }
 
 fn serves(index: &IndexDescription, field: &str) -> bool {
-    !index.is_vector()
+    index.is_ordered()
         && !index.resolved_unique()
         && matches!(index.fields.as_slice(), [only] if only.name == field)
 }

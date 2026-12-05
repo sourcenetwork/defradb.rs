@@ -67,7 +67,7 @@ pub async fn load_persisted_collection_short_id(
     let Some(short_id_bytes) = systemstore
         .get(&short_id_key.bytes())
         .await
-        .map_err(Error::Storage)?
+        .map_err(Error::from)?
     else {
         return Ok(None);
     };
@@ -105,7 +105,7 @@ pub async fn ensure_persisted_collection_short_id(
 
     let seq_key = CollectionIDSequenceKey;
     let key_bytes = seq_key.bytes();
-    let current: u32 = match systemstore.get(&key_bytes).await.map_err(Error::Storage)? {
+    let current: u32 = match systemstore.get(&key_bytes).await.map_err(Error::from)? {
         Some(bytes) if bytes.len() == 4 => {
             u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
         }
@@ -115,13 +115,13 @@ pub async fn ensure_persisted_collection_short_id(
     systemstore
         .set(&key_bytes, &next.to_be_bytes())
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     let short_id_key = CollectionID::new(collection_id);
     systemstore
         .set(&short_id_key.bytes(), next.to_string().as_bytes())
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
 
     Ok(next)
 }
@@ -157,12 +157,12 @@ pub struct Collection {
     /// still fetch the persisted value and require an exact byte match.
     definition_wire: Option<Arc<[u8]>>,
     /// The indexes writers maintain.
-    write_indexes: Vec<IndexDescription>,
+    write_indexes: Arc<[IndexDescription]>,
     /// The indexes a rebuild fills: those writers maintain, and the unique
     /// index the owed reindex's last rebuild could not fill.
-    rebuilt_indexes: Vec<IndexDescription>,
+    rebuilt_indexes: Arc<[IndexDescription]>,
     /// The indexes that were built and that no action is changing.
-    built_indexes: Vec<IndexDescription>,
+    built_indexes: Arc<[IndexDescription]>,
     /// A reindex is owed, so no index answers queries ([`index_status`]).
     reindex_owed: bool,
     failed_rebuild: Option<u32>,
@@ -188,27 +188,34 @@ fn queryable(built_indexes: &[IndexDescription], reindex_owed: bool) -> &[IndexD
     }
 }
 
-/// `def` with the queryable index set substituted in.
-/// The definition queries see: its queryable indexes, and no field of a
-/// custom CRDT type the node lacks, so a query naming one fails as for any
-/// field the collection does not have.
+/// The definition the query planner sees. BM25 finds full-text indexes
+/// through its fetcher, and fields of unregistered CRDT types are hidden.
 fn query_schema_of(
     def: &Arc<CollectionVersion>,
     queryable_indexes: &[IndexDescription],
     crdts: &crdt::Crdts,
 ) -> Arc<CollectionVersion> {
     let lacks = |field: &schema::FieldDescription| crdts.is_unregistered(field.crdt_type);
-    if def.indexes == queryable_indexes && !def.fields.iter().any(lacks) {
+    if def.indexes == queryable_indexes
+        && queryable_indexes
+            .iter()
+            .all(|index| index.fulltext().is_none())
+        && !def.fields.iter().any(lacks)
+    {
         return Arc::clone(def);
     }
     let mut schema = def.as_ref().clone();
-    schema.indexes = queryable_indexes.to_vec();
+    schema.indexes = queryable_indexes
+        .iter()
+        .filter(|index| index.fulltext().is_none())
+        .cloned()
+        .collect();
     schema.fields.retain(|field| !lacks(field));
     Arc::new(schema)
 }
 
 /// `rebuilt` without `failed`, the index writers stop maintaining.
-fn maintained(rebuilt: &[IndexDescription], failed: Option<u32>) -> Vec<IndexDescription> {
+fn maintained(rebuilt: &[IndexDescription], failed: Option<u32>) -> Arc<[IndexDescription]> {
     rebuilt
         .iter()
         .filter(|index| failed != Some(index.id))
@@ -242,13 +249,13 @@ impl Collection {
     pub fn new(def: CollectionVersion, crdts: crdt::Crdts) -> Self {
         let def = Arc::new(def);
         let definition_wire = serialize_definition_hint(&def);
-        let indexes = def.indexes.clone();
+        let indexes: Arc<[IndexDescription]> = def.indexes.clone().into();
         let query_schema = query_schema_of(&def, &indexes, &crdts);
         Self {
             def,
             definition_wire,
-            write_indexes: indexes.clone(),
-            rebuilt_indexes: indexes.clone(),
+            write_indexes: Arc::clone(&indexes),
+            rebuilt_indexes: Arc::clone(&indexes),
             built_indexes: indexes,
             reindex_owed: false,
             failed_rebuild: None,
@@ -278,18 +285,72 @@ impl Collection {
         Self::with_index_actions_and_wire(Arc::new(def), None, Arc::default(), statuses, crdts)
     }
 
+    /// The query-side schema for `def` under `statuses`, without building a
+    /// full `Collection` or serializing a definition wire hint.
+    pub(crate) fn query_schema_with_index_actions(
+        def: CollectionVersion,
+        statuses: &IndexStatuses,
+        crdts: &crdt::Crdts,
+    ) -> Arc<CollectionVersion> {
+        let def = Arc::new(def);
+        if statuses.reindex_owed() {
+            return query_schema_of(&def, &[], crdts);
+        }
+        let built_indexes: Vec<IndexDescription> = def
+            .indexes
+            .iter()
+            .filter(|index| statuses.is_built(index))
+            .cloned()
+            .collect();
+        query_schema_of(&def, &built_indexes, crdts)
+    }
+
+    /// This collection's query-side schema under fresh `statuses`, sharing the
+    /// prebuilt `Arc<CollectionVersion>` with no index-vector allocations when
+    /// the queryable index set matches.
+    pub(crate) fn query_schema_with_index_actions_reusing(
+        &self,
+        statuses: &IndexStatuses,
+    ) -> Arc<CollectionVersion> {
+        if statuses.reindex_owed() {
+            if self.queryable_indexes().is_empty() {
+                return Arc::clone(&self.query_schema);
+            }
+            return query_schema_of(&self.def, &[], &self.crdts);
+        }
+        if self
+            .def
+            .indexes
+            .iter()
+            .filter(|index| statuses.is_built(index))
+            .eq(self.queryable_indexes().iter())
+        {
+            return Arc::clone(&self.query_schema);
+        }
+        let built_indexes: Vec<IndexDescription> = self
+            .def
+            .indexes
+            .iter()
+            .filter(|index| statuses.is_built(index))
+            .cloned()
+            .collect();
+        query_schema_of(&self.def, &built_indexes, &self.crdts)
+    }
+
     /// `expected`'s definition with fresh index statuses. The definition is
-    /// the same version, so its decoded part-ID map is shared as well.
+    /// the same version, so its decoded part-ID map is shared as well; when the
+    /// queryable index set also matches, the prebuilt query schema is shared.
     pub(crate) fn with_index_actions_reusing_schema(
         expected: &Self,
         statuses: &IndexStatuses,
     ) -> Self {
-        Self::with_index_actions_and_wire(
+        Self::build_with_index_actions(
             Arc::clone(&expected.def),
             expected.definition_wire.clone(),
             Arc::clone(&expected.part_id_snapshot),
             statuses,
             expected.crdts.clone(),
+            Some((expected.queryable_indexes(), &expected.query_schema)),
         )
     }
 
@@ -300,26 +361,52 @@ impl Collection {
         statuses: &IndexStatuses,
         crdts: crdt::Crdts,
     ) -> Self {
-        let write_indexes = def
+        Self::build_with_index_actions(
+            def,
+            definition_wire,
+            part_id_snapshot,
+            statuses,
+            crdts,
+            None,
+        )
+    }
+
+    fn build_with_index_actions(
+        def: Arc<CollectionVersion>,
+        definition_wire: Option<Arc<[u8]>>,
+        part_id_snapshot: Arc<parts::PartIdSnapshot>,
+        statuses: &IndexStatuses,
+        crdts: crdt::Crdts,
+        reusable_query_schema: Option<(&[IndexDescription], &Arc<CollectionVersion>)>,
+    ) -> Self {
+        let write_indexes: Arc<[IndexDescription]> = def
             .indexes
             .iter()
             .filter(|index| statuses.takes_writes(index))
             .cloned()
             .collect();
-        let rebuilt_indexes = def
+        let rebuilt_indexes: Arc<[IndexDescription]> = def
             .indexes
             .iter()
             .filter(|index| statuses.rebuilds(index))
             .cloned()
             .collect();
-        let built_indexes: Vec<IndexDescription> = def
+        let built_indexes: Arc<[IndexDescription]> = def
             .indexes
             .iter()
             .filter(|index| statuses.is_built(index))
             .cloned()
             .collect();
         let reindex_owed = statuses.reindex_owed();
-        let query_schema = query_schema_of(&def, queryable(&built_indexes, reindex_owed), &crdts);
+        let queryable_indexes = queryable(&built_indexes, reindex_owed);
+        let query_schema = match reusable_query_schema {
+            Some((expected_queryable, expected_schema))
+                if expected_queryable == queryable_indexes =>
+            {
+                Arc::clone(expected_schema)
+            }
+            _ => query_schema_of(&def, queryable_indexes, &crdts),
+        };
         Self {
             def,
             definition_wire,
@@ -510,6 +597,28 @@ impl Collection {
         queryable(&self.built_indexes, self.reindex_owed)
     }
 
+    pub(crate) fn fulltext_index_for_query(
+        &self,
+        field_name: &str,
+    ) -> query::error::Result<String> {
+        let name = crate::index::fulltext_index_name(field_name);
+        if self
+            .get_indexes()
+            .iter()
+            .any(|index| index.name == name && index.fulltext().is_some())
+            && !self
+                .queryable_indexes()
+                .iter()
+                .any(|index| index.name == name)
+        {
+            return Err(query::error::QueryError::FullTextIndexNotReady {
+                field: field_name.to_owned(),
+                collection: self.name().to_owned(),
+            });
+        }
+        Ok(name)
+    }
+
     pub(crate) fn schema_for_queries(&self) -> Arc<CollectionVersion> {
         Arc::clone(&self.query_schema)
     }
@@ -559,7 +668,7 @@ impl Collection {
         let active = system
             .get(&CollectionNameKey::new(self.name()).bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         let Some(active) = active else {
             return Err(Error::CollectionNotFound(self.name().to_string()));
         };
@@ -569,7 +678,7 @@ impl Collection {
         let Some(definition) = system
             .get(&CollectionKey::new(self.version_id()).bytes())
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
         else {
             return Err(Error::CollectionNotFound(self.name().to_string()));
         };
@@ -686,19 +795,13 @@ impl Collection {
         version: &str,
     ) -> Result<()> {
         let key = self.version_key(doc_short_id);
-        if datastore
-            .get(&key)
-            .await
-            .map_err(Error::Storage)?
-            .as_deref()
-            == Some(version.as_bytes())
-        {
+        if datastore.get(&key).await.map_err(Error::from)?.as_deref() == Some(version.as_bytes()) {
             return Ok(());
         }
         datastore
             .set(&key, version.as_bytes())
             .await
-            .map_err(Error::Storage)
+            .map_err(Error::from)
     }
 
     /// Load the schema version for a document.
@@ -709,7 +812,7 @@ impl Collection {
     ) -> Result<Option<String>> {
         let key = self.version_key(doc_short_id);
 
-        match datastore.get(&key).await.map_err(Error::Storage)? {
+        match datastore.get(&key).await.map_err(Error::from)? {
             Some(bytes) => {
                 let version = String::from_utf8(bytes.into())
                     .map_err(|e| Error::text_decode("invalid version encoding", e))?;
@@ -726,7 +829,7 @@ impl Collection {
         doc_short_id: u64,
     ) -> Result<()> {
         let key = self.version_key(doc_short_id);
-        datastore.delete(&key).await.map_err(Error::Storage)
+        datastore.delete(&key).await.map_err(Error::from)
     }
 }
 
@@ -806,6 +909,35 @@ mod tests {
 
         let retried = published.with_reindex_owed(true, None);
         assert_eq!(ids(retried.write_indexes()), [1, 2]);
+    }
+
+    #[test]
+    fn reused_schema_shares_query_schema_arc_when_queryable_indexes_match() {
+        let mut schema = CollectionVersion::new("users", "version", "collection", vec![]);
+        let mut index = IndexDescription::new("by_name");
+        index.id = 1;
+        schema.indexes.push(index);
+        let expected =
+            Collection::new(schema, crdt::Crdts::default()).with_reindex_owed(true, None);
+
+        let matching = Collection::with_index_actions_reusing_schema(
+            &expected,
+            &IndexStatuses::from_parts(RapidHashMap::new(), true, None),
+        );
+        assert!(Arc::ptr_eq(
+            &expected.schema_for_queries(),
+            &matching.schema_for_queries()
+        ));
+
+        let settled = Collection::with_index_actions_reusing_schema(
+            &expected,
+            &IndexStatuses::from_parts(RapidHashMap::new(), false, None),
+        );
+        assert!(!Arc::ptr_eq(
+            &expected.schema_for_queries(),
+            &settled.schema_for_queries()
+        ));
+        assert_eq!(settled.schema_for_queries().indexes.len(), 1);
     }
 }
 

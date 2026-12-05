@@ -29,6 +29,13 @@ macro_rules! transactional_ops {
             /// as Go's in-process client does.
             fn add_collection(sdl: &str) -> crate::Result<Vec<schema::CollectionVersion>>;
 
+            /// [`add_collection`](Self::add_collection), for an app that adds
+            /// its schema on every start: a collection that exists with the
+            /// same definition is kept and returned as if added, and one that
+            /// exists with another definition fails with
+            /// `collection already exists with a different definition`.
+            fn add_collection_if_missing(sdl: &str) -> crate::Result<Vec<schema::CollectionVersion>>;
+
             /// Create the views `target_sdl` defines over `source_query`
             /// (`"SourceType { field1 field2 ... }"`), their documents run
             /// through the stored lens `transform` when it names one; the
@@ -148,6 +155,7 @@ macro_rules! transactional_ops {
                 fields: Vec<schema::IndexedFieldDescription>,
                 unique: bool,
                 vector: Option<schema::VectorIndexDescription>,
+                fulltext: Option<schema::FullTextIndexDescription>,
             ) -> crate::Result<schema::IndexDescription>;
 
             /// Create an index as `create_index` does, returning once it is
@@ -159,6 +167,7 @@ macro_rules! transactional_ops {
                 fields: Vec<schema::IndexedFieldDescription>,
                 unique: bool,
                 vector: Option<schema::VectorIndexDescription>,
+                fulltext: Option<schema::FullTextIndexDescription>,
             ) -> crate::Result<schema::IndexDescription>;
 
             /// The indexes of `collection`, each with the state of the action
@@ -303,7 +312,8 @@ macro_rules! standalone_ops {
             fn nac_status() -> crate::Result<acp::nac::NacStatus>;
 
             /// Every way `subject` (a DID) holds each node permission: owner,
-            /// admin, a direct grant, or the shortest chain of sources.
+            /// admin, a direct grant, or each granting source with its
+            /// shortest chain.
             fn explain_nac_subject(
                 subject: &str,
             ) -> crate::Result<Vec<acp::nac::PermissionProvenance>>;
@@ -348,6 +358,12 @@ macro_rules! standalone_ops {
             /// What `actor` still owes the remote document ACP provider, for
             /// that actor or the node's principal.
             fn owed_acp(actor: &str) -> crate::Result<Vec<acp::OwedEntry>>;
+
+            /// Send what `actor` owes the remote document ACP provider now,
+            /// for that actor or the node's principal, and return what it
+            /// still owes afterwards: on an embedded Vera backup, the listing
+            /// with nothing settled.
+            fn send_owed_acp(actor: &str) -> crate::Result<Vec<acp::OwedEntry>>;
 
             /// Wait, for at most `deadline`, until what the committed
             /// transaction `txn` owes the provider is settled or has come to

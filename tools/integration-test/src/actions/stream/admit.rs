@@ -6,7 +6,7 @@ use super::{in_process, peer_id};
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 
-/// This iroh node admits `target`, through `Node::allow_p2p_peer`.
+/// This node admits `target`, through `Node::allow_p2p_peer`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AllowStreamPeer {
@@ -19,7 +19,7 @@ pub struct AllowStreamPeer {
     pub common: Common,
 }
 
-/// This iroh node revokes `target`, through `Node::deny_p2p_peer`.
+/// This node revokes `target`, through `Node::deny_p2p_peer`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DenyStreamPeer {
@@ -32,7 +32,7 @@ pub struct DenyStreamPeer {
     pub common: Common,
 }
 
-fn admit(state: &State, node: &str, target: &str, allow: bool, op: &str) -> Result<Value, Failure> {
+fn admit(state: &State, node: &str, target: &str, allow: bool, op: &str) -> crate::Result<Value> {
     let node = in_process(state, node, op)?;
     let target = in_process(state, target, op)?;
     let peer = peer_id(state, &target)?;
@@ -59,7 +59,7 @@ macro_rules! admission_op {
                 self.expected_error.as_deref()
             }
 
-            fn run(&self, state: &State) -> Result<Value, Failure> {
+            fn run(&self, state: &State) -> crate::Result<Value> {
                 self.common.plain(Self::name())?;
                 admit(
                     state,

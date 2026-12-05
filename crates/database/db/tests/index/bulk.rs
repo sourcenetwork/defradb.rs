@@ -58,7 +58,7 @@ impl DocumentSource for CountingSource {
 
 async fn indexed<F, Fut>(run: F) -> db::index::manager::BulkIndexResult
 where
-    F: FnOnce(IndexManager, datastore::NamespaceView, CollectionVersion) -> Fut,
+    F: IndexedCallback<Fut>,
     Fut: std::future::Future<Output = db::index::manager::BulkIndexResult>,
 {
     let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
@@ -224,4 +224,19 @@ fn the_collection_source_streams_every_live_document() {
         assert_eq!(distinct.len(), 25, "no document twice");
     })
     .unwrap()
+}
+
+trait IndexedCallback<Fut>:
+    FnOnce(IndexManager, datastore::NamespaceView, CollectionVersion) -> Fut
+where
+    Fut: std::future::Future<Output = db::index::manager::BulkIndexResult>,
+{
+}
+
+impl<CallbackImplementation, Fut> IndexedCallback<Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = db::index::manager::BulkIndexResult>,
+    CallbackImplementation:
+        FnOnce(IndexManager, datastore::NamespaceView, CollectionVersion) -> Fut + ?Sized,
+{
 }

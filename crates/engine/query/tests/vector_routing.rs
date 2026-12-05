@@ -1,7 +1,7 @@
 //! When a query can be answered by a vector index, and when it cannot.
 
 use query::planner::vector_routing::{
-    route, NotRouted, OrderKey, SimilarityField, SimilarityQuery,
+    route as route_api, NotRouted, OrderKey, SimilarityField, SimilarityQuery,
 };
 use schema::{
     DistanceMetric, HnswParams, IndexDescription, IndexedFieldDescription, VectorAlgorithm,
@@ -9,6 +9,16 @@ use schema::{
 };
 
 const DIMENSIONS: u32 = 4;
+
+fn route(
+    query: &SimilarityQuery,
+    indexes: &[IndexDescription],
+) -> Result<query::planner::vector_routing::VectorRoute, NotRouted> {
+    route_api(query, indexes).map_err(|error| match error {
+        query::error::QueryError::VectorRouting(reason) => reason,
+        other => panic!("unexpected routing boundary error: {other}"),
+    })
+}
 
 /// `SIMILARITY` ranks by dot product, so a routable index must be built with
 /// the matching metric. A cosine index is covered separately.
@@ -33,6 +43,7 @@ fn vector_index(id: u32, field: &str, dimensions: u32) -> IndexDescription {
         ivfflat: None,
         ssg: None,
         diskann: None,
+        maintenance: Default::default(),
     })
 }
 
@@ -74,6 +85,7 @@ fn vector_index_with_metric(id: u32, field: &str, metric: DistanceMetric) -> Ind
         ivfflat: None,
         ssg: None,
         diskann: None,
+        maintenance: Default::default(),
     })
 }
 

@@ -2,7 +2,6 @@
 
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 
-use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::router::{AppState, NodePermission};
@@ -27,7 +26,7 @@ pub async fn version() -> Json<defra_version::VersionInfo> {
 pub async fn schema(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<impl IntoResponse, HttpError> {
+) -> crate::Result<impl IntoResponse> {
     require_permission(&state, &identity, NodePermission::CollectionGet).await?;
 
     match state.executor.schema().await {
@@ -39,6 +38,7 @@ pub async fn schema(
                 Json(crate::error::ErrorResponse {
                     error: "Failed to retrieve schema".to_string(),
                     code: None,
+                    outcome: None,
                 }),
             )
                 .into_response())

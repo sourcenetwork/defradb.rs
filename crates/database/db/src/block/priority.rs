@@ -9,7 +9,10 @@ use crate::{Error, Result, DB};
 
 pub const COMMIT_PRIORITY_INDEX_MARKER_KEY: &[u8] = b"/meta/commit-priority-index-complete";
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     pub(crate) async fn maybe_backfill_commit_priority_index(&self) -> Result<()> {
         let read_txn = self.new_txn(true).await?;
         let already_indexed = {
@@ -17,11 +20,11 @@ impl<S: Store> DB<S> {
             headstore
                 .get(COMMIT_PRIORITY_INDEX_MARKER_KEY)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
             headstore
                 .get(COMMIT_PRIORITY_INDEX_MARKER_KEY)
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .is_some()
         };
         let _ = read_txn.discard();
@@ -45,8 +48,7 @@ impl<S: Store> DB<S> {
                 &headstore,
                 IterOptions::new().with_prefix(b"/d/".to_vec()),
             )
-            .await
-            .map_err(Error::Storage)?;
+            .await?;
 
             // Deltas no longer carry docIDs (Go #4838): the doc short ID is
             // recovered from the head key ("/d/{short_id uvarint}/...") and
@@ -72,10 +74,8 @@ impl<S: Store> DB<S> {
                     continue;
                 }
 
-                let Some(block_bytes) = blockstore
-                    .get(&cid.to_bytes())
-                    .await
-                    .map_err(Error::Storage)?
+                let Some(block_bytes) =
+                    blockstore.get(&cid.to_bytes()).await.map_err(Error::from)?
                 else {
                     continue;
                 };
@@ -87,7 +87,7 @@ impl<S: Store> DB<S> {
                 headstore
                     .set(&key.bytes(), &[])
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
                 indexed_count += 1;
 
                 if let Some(heads) = &block.heads {
@@ -105,11 +105,40 @@ impl<S: Store> DB<S> {
             headstore
                 .set(COMMIT_PRIORITY_INDEX_MARKER_KEY, b"1")
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
         }
 
         write_txn.commit().await?;
         tracing::debug!(indexed_count, "Backfilled commit priority index");
         Ok(())
     }
+}
+
+/// Every priority index entry of the document, as its priority and CID.
+pub(crate) async fn document_entries(
+    headstore: &datastore::NamespaceView,
+    doc_short_id: u64,
+) -> Result<Vec<(u64, Cid)>> {
+    let prefix = HeadstorePriorityKey::document_prefix(doc_short_id);
+    let (prefix_len, cid_offset) = (prefix.len(), HeadstorePriorityKey::cid_offset(doc_short_id));
+    let mut iter = headstore
+        .iterator(IterOptions::new().with_prefix(prefix))
+        .await?;
+    let mut entries = Vec::new();
+    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+        let priority = pair
+            .key
+            .get(prefix_len..cid_offset - 1)
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok());
+        let cid = pair
+            .key
+            .get(cid_offset..)
+            .and_then(|bytes| Cid::try_from(bytes).ok());
+        if let (Some(priority), Some(cid)) = (priority, cid) {
+            entries.push((priority, cid));
+        }
+    }
+    iter.close().await.map_err(Error::Storage)?;
+    Ok(entries)
 }

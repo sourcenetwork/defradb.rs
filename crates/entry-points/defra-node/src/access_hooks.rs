@@ -3,7 +3,7 @@ use std::sync::Arc;
 use db::merge::governance::{MergeGovernance, MergeValidator};
 use query::access_hooks::{ReadValidator, WriteValidator};
 
-/// An app's own access control for an iroh node.
+/// An app's own access control for a P2P node.
 ///
 /// The merge validator decides whether a replicated composite merges into a
 /// collection named in [`AccessHooks::new`] and, once a merge validator is

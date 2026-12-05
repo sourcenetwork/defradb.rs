@@ -23,7 +23,7 @@ impl Node {
     pub(super) async fn init_store_and_server(
         store: Arc<storage::DynStore>,
         config: &Config,
-        peer_keypair: Option<p2p::Keypair>,
+        peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         acp_store: Arc<dyn acp::AcpStore>,
         zanzibar_store: Arc<dyn acp::ZanzibarStore>,
@@ -87,6 +87,7 @@ impl Node {
 
         let mut db_options = db::DbOptions::new()
             .with_max_txn_retries(config.datastore.max_txn_retries)
+            .with_vector_memory_budget(config.datastore.vector_memory_budget)
             .with_pool(pool.clone());
         if let Some(identity) = node_identity.as_ref() {
             db_options = db_options.with_node_identity_arc(identity.clone());
@@ -143,7 +144,7 @@ impl Node {
         let vector_rebuild_task = Some(database.clone().start_vector_rebuild_task());
         info!("Vector index rebuild worker enabled");
 
-        let deferred_index_task = Some(database.clone().start_deferred_index_task());
+        let deferred_index_task = Some(database.clone().start_owed_work());
         database.start_resumed_index_backfills();
 
         let acp_setup = Self::setup_document_acp(
@@ -159,6 +160,7 @@ impl Node {
 
         if config.acp.document_type != AcpDocumentType::None {
             database.set_dac_policies(acp_setup.dac_policies.clone());
+            database.set_document_acp(acp_setup.document_acp.clone());
         }
 
         let mut p2p_setup = Self::setup_p2p(
@@ -166,20 +168,13 @@ impl Node {
             database.clone(),
             event_bus.clone(),
             config,
-            peer_keypair,
+            peer_seed,
             node_identity,
             se_key,
             acp_setup.document_acp.clone(),
             edge,
         )
         .await?;
-
-        if let Some(set_acp) = p2p_setup.wire_merge_acp.take() {
-            set_acp(acp_setup.document_acp.clone());
-        }
-        if let Some(set_acp) = p2p_setup.wire_doc_pusher_acp.take() {
-            set_acp(acp_setup.document_acp.clone());
-        }
 
         let nac = Self::setup_nac_manager(
             config,
@@ -213,6 +208,10 @@ impl Node {
                 correlator: correlator.clone(),
                 query_correlator: query_correlator.clone(),
             });
+        }
+        // Only now, with NAC wired, does the node dial its bootstrap peers.
+        if let Some(connect) = p2p_setup.connect_bootstrap.take() {
+            connect();
         }
 
         // Build + wire the KMS (mirrors crates/entry-points/defra-node/src/assemble.rs). The P2P
@@ -329,6 +328,8 @@ impl Node {
             None
         };
 
+        // Every server the node runs translates to one client API.
+        let client = Self::core_client(config, &query_setup, &acp_setup);
         // The HTTP server runs in a scope of its own, so shutdown drains its
         // requests in flight apart from the rest of the network.
         let http_scope = edge.scope();
@@ -337,12 +338,11 @@ impl Node {
             config,
             event_bus,
             query_setup: &query_setup,
+            client: client.clone(),
             p2p_adapter: p2p_setup.http_adapter.clone(),
             manage_requester: p2p_setup.manage_requester.clone(),
             // The NAC routes, only on a node NAC was configured on.
             nac_adapter: nac.configured.then_some(nac.adapter),
-            acp_setup: &acp_setup,
-            zanzibar_store,
             user_did: user_did.as_ref(),
             node_identity_did: node_did.map(|did| did.to_string()),
             edge: http_scope.edge().clone(),
@@ -350,19 +350,43 @@ impl Node {
         #[cfg(feature = "postgres")]
         let (pg_scope, pg_server) = {
             let pg_scope = edge.scope();
-            let pg_server =
-                Self::build_pg_server(database.clone(), config, &query_setup, pg_scope.edge())?;
+            let pg_server = Self::build_pg_server(client, config, &query_setup, pg_scope.edge())?;
             (pg_scope, pg_server)
         };
 
+        #[cfg(feature = "vera")]
+        let refused_create_cleanup = acp_setup
+            .owed_gate
+            .clone()
+            .map(|gate| database.start_refused_create_cleanup(gate));
+        let owed_drainer = acp_setup.owed_gate.map(|gate| {
+            workers::spawn_background(Some(pool), "acp::redrive_owed", move || async move {
+                match gate.redrive_owed().await {
+                    Ok(report) if report.settled > 0 => info!(
+                        settled = report.settled,
+                        failed = report.failed,
+                        "Settled ACP registrations owed from a previous run"
+                    ),
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(
+                        %error,
+                        "Could not read owed ACP registrations; their documents stay readable only by their creators"
+                    ),
+                }
+                acp::drain_owed_changes(gate).await;
+            })
+        });
+
         Ok(ServerSetup {
             database,
-            p2p_handle: p2p_setup.host_handle,
             p2p_tasks: p2p_setup.p2p_tasks,
             downsample_task,
             vector_rebuild_task,
             deferred_index_task,
+            #[cfg(feature = "vera")]
+            refused_create_cleanup,
             txn_cleanup_task,
+            owed_drainer,
             http_server,
             http_scope,
             #[cfg(feature = "postgres")]

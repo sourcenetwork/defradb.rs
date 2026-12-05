@@ -2,6 +2,8 @@
 //!
 //! This trait defines the interface for document-level access control.
 
+use std::future::Future;
+
 use async_trait::async_trait;
 use defra_core::RequestContext;
 use identity::Did;
@@ -308,7 +310,10 @@ pub trait DocumentACP: MaybeSendSync {
     /// Submit the relationship changes owed to this provider that `scope`
     /// names, once, in order. Nothing is owed to a provider that keeps no
     /// outbox.
-    async fn settle_owed_changes(&self, scope: crate::OwedScope) -> Result<crate::OwedSettlement> {
+    async fn settle_owed_changes(
+        &self,
+        scope: crate::OwedScope<'_>,
+    ) -> Result<crate::OwedSettlement> {
         let _ = scope;
         Ok(crate::OwedSettlement::default())
     }
@@ -385,10 +390,7 @@ pub trait DocumentACP: MaybeSendSync {
     /// act under now for that DID through this node. `None` when `token` is
     /// not a delegation, or this ACP takes none: the caller is then
     /// authenticated by its identity token.
-    fn caller_of_delegation(
-        &self,
-        _token: &str,
-    ) -> Option<std::result::Result<AuthenticatedCaller, String>> {
+    fn caller_of_delegation(&self, _token: &str) -> Option<crate::Result<AuthenticatedCaller>> {
         None
     }
 
@@ -411,6 +413,32 @@ pub trait DocumentACP: MaybeSendSync {
         _command: crate::ProviderCommand<'_>,
     ) -> Result<crate::outbox::OwedAuthority> {
         self.owed_authority(actor)
+    }
+
+    /// Precheck `token` presented by `actor` for `command`, without sending it.
+    /// A provider that validates request-bound delegations checks the presented
+    /// token even when it holds the actor's key; a held key does not make an
+    /// unrelated token acceptable. It may return
+    /// [`Error::OwedAuthorityUnavailable`](crate::Error::OwedAuthorityUnavailable)
+    /// or [`Error::DelegationOutsideWindow`](crate::Error::DelegationOutsideWindow).
+    ///
+    /// The default binds the request context and calls
+    /// [`command_authority`](Self::command_authority). Providers without
+    /// request credential binding fall back to that method without the token;
+    /// consequently a node-held key may yield `NodeKey` regardless of `token`.
+    /// Vera also uses this fallback when its provider has no delegation audience.
+    fn request_bound_authority(
+        &self,
+        actor: &Did,
+        token: &str,
+        command: crate::ProviderCommand<'_>,
+    ) -> Result<crate::outbox::OwedAuthority> {
+        let context =
+            RequestContext::default().with_request_delegation(actor.to_string(), token.to_owned());
+        match self.bind_request(&context) {
+            Some(provider) => provider.command_authority(actor, command),
+            None => self.command_authority(actor, command),
+        }
     }
 
     /// Whether missing registrations allow public access or require a collection grant.
@@ -475,6 +503,14 @@ pub trait DocumentACP: MaybeSendSync {
         Ok(())
     }
 
+    /// Send every registration owed to this provider once, whoever created
+    /// its document: what a node does at start, and again once the provider
+    /// takes submissions after it refused them. Nothing is owed to a
+    /// provider that keeps no outbox.
+    async fn redrive_owed_registrations(&self) -> Result<crate::RedriveReport> {
+        Ok(crate::RedriveReport::default())
+    }
+
     /// [`Self::redrive_registration`] for each of `objects`, in their order:
     /// what each came to. A provider that settles owed registrations sends
     /// those one owner owes together ([`Self::register_objects`]); every
@@ -494,11 +530,7 @@ pub trait DocumentACP: MaybeSendSync {
     /// what [`Self::register_object`] does for each, which a provider that
     /// can sends as one list it applies all or none. It stops at the first
     /// that fails, and says which ([`RegistrationFailure`]).
-    async fn register_objects(
-        &self,
-        identity: &Did,
-        objects: &[AcpObject<'_>],
-    ) -> std::result::Result<(), RegistrationFailure> {
+    async fn register_objects(&self, identity: &Did, objects: &[AcpObject<'_>]) -> Result<()> {
         for (index, object) in objects.iter().enumerate() {
             let registered = if object.relationships.is_empty() {
                 self.register_object(
@@ -838,9 +870,23 @@ pub async fn with_request_bearer<T, F, Fut>(
     call: F,
 ) -> T
 where
-    F: FnOnce(std::sync::Arc<dyn DocumentACP>) -> Fut,
-    Fut: std::future::Future<Output = T>,
+    F: WithRequestBearerCallback<T, Fut>,
+    Fut: Future<Output = T>,
 {
     let context = RequestContext::ambient().with_bearer(did, token);
     context.mirror(call(bound_to_request(acp, &context))).await
+}
+
+pub trait WithRequestBearerCallback<T, Fut>:
+    FnOnce(std::sync::Arc<dyn DocumentACP>) -> Fut
+where
+    Fut: Future<Output = T>,
+{
+}
+
+impl<CallbackImplementation, T, Fut> WithRequestBearerCallback<T, Fut> for CallbackImplementation
+where
+    Fut: Future<Output = T>,
+    CallbackImplementation: FnOnce(std::sync::Arc<dyn DocumentACP>) -> Fut + ?Sized,
+{
 }

@@ -1,15 +1,22 @@
-mod cid_check;
-mod connection_manager;
+mod cli_hub;
 mod disjoint_groups;
 mod gossip_admission;
 mod governed;
-mod iroh_large_update;
+mod large_update;
+mod nac_bootstrap;
 mod peerless_writes;
+mod pinc_bind;
+mod pinc_relay;
+mod pinc_sticky_disconnect;
+mod receive_gate;
+mod replay_overlap;
+mod sticky_disconnect;
 mod stream_protocols;
 mod info {
     mod connect_peers;
     mod disconnect_peers;
     mod disconnect_reconnect;
+    mod pinc_address;
 }
 mod one_to_many {
     mod peer {
@@ -83,6 +90,7 @@ mod simple {
         mod with_no_collections;
         mod with_offline_push;
         mod with_shared_field;
+        mod with_symmetric_restart;
         mod with_update;
     }
 }
@@ -98,6 +106,7 @@ mod sync {
         mod versions;
     }
     mod collection_version {
+        mod field_mutation;
         mod migration_transform;
         mod patch;
         mod simple;

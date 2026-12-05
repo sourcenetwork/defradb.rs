@@ -26,7 +26,7 @@ impl ReadValidator for RefuseChunks {
         collection.name == CHUNKS
     }
 
-    async fn may_read(&self, _request: &ReadRequest<'_>) -> Result<bool, String> {
+    async fn may_read(&self, _request: &ReadRequest<'_>) -> query::Result<bool> {
         Ok(false)
     }
 }
@@ -116,7 +116,7 @@ fn one_index_read_answers_each_parent_and_hash_on_its_own() {
             .iter()
             .find(|index| {
                 let fields: Vec<&str> = index.fields.iter().map(|f| f.name.as_str()).collect();
-                fields == ["_sourceID", "hash"]
+                fields == ["_sourceID", "hash", "sourceCID"]
             })
             .unwrap()
             .name
@@ -137,8 +137,8 @@ fn one_index_read_answers_each_parent_and_hash_on_its_own() {
             .unwrap()
             .unwrap();
         let counts: Vec<usize> = found.iter().map(Vec::len).collect();
-        // The superseded chunk stays stored, so only the parent alone reaches all three.
-        assert_eq!(counts, vec![1, 1, 1, 0, 3]);
+        // The edit deleted the replaced chunk, so its hash finds nothing.
+        assert_eq!(counts, vec![1, 1, 0, 0, 2]);
     })
     .unwrap()
 }

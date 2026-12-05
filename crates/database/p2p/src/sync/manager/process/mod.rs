@@ -19,9 +19,7 @@ mod join;
 mod pending_dag;
 mod pushlog;
 
-pub(crate) use block_sync::{
-    BlockSyncCompletionTracker, FetchCompletion, RootedCarCompletionTracker,
-};
+pub(crate) use block_sync::{BlockSyncCompletionTracker, FetchCompletion};
 pub(crate) use pending_dag::PendingDagLease;
 
 use crate::rt::mpsc;
@@ -72,7 +70,10 @@ use crate::sync::pending_store::{PendingDagStorage, PersistedView};
 ///     }
 /// }
 /// ```
-pub struct SyncManager<B: Blockstore> {
+pub struct SyncManager<B>
+where
+    B: Blockstore,
+{
     /// Blockstore for storing/retrieving blocks
     pub(super) blockstore: Arc<B>,
 
@@ -106,9 +107,6 @@ pub struct SyncManager<B: Blockstore> {
 
     /// Completion waiters for poll-owned exact-CID queries.
     pub(super) block_sync_completions: BlockSyncCompletionTracker,
-
-    /// Completion waiters for libp2p's separately streamed rooted CAR replies.
-    pub(super) rooted_car_completions: RootedCarCompletionTracker,
 
     /// Observability counters (see `SyncDiagnostics`).
     pub(crate) diagnostics: Arc<SyncDiagnostics>,
@@ -165,7 +163,10 @@ pub(super) const PENDING_RESYNC_FORCED_TICK: usize = 10;
 /// retry state, rather than accepting and later dropping it.
 pub(super) const PERSISTED_PENDING_CAP_FACTOR: usize = 4;
 
-impl<B: Blockstore + 'static> SyncManager<B> {
+impl<B> SyncManager<B>
+where
+    B: Blockstore + 'static,
+{
     /// True when the head is its scope's current pending or durable head, or
     /// links it as a parent: registering it retires that head and so takes
     /// no new slot.
@@ -228,7 +229,6 @@ impl<B: Blockstore + 'static> SyncManager<B> {
             block_sync_completions: BlockSyncCompletionTracker::with_capacity(
                 config.max_pending_dags.max(1),
             ),
-            rooted_car_completions: RootedCarCompletionTracker::default(),
             diagnostics: Arc::new(SyncDiagnostics::default()),
             receive_gate: regolith::sync::OnceCell::new(),
             // A zero cap would reject every missing-link push forever

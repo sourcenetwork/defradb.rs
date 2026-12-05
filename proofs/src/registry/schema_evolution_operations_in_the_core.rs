@@ -1,14 +1,37 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "client, db, lens, query, http, cli, ffi, defra-node";
+pub(super) const CRATES: &str = "client, db, lens, query, http, cli, ffi, defra-node, defra-wasm, schema";
 
 pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        // A field name, kind and CRDT change takes the versioned lens path;
+        // unsupported field properties stay refused, and no changed field is
+        // visible in place or without the migration edge.
+        family: "Schema-evolution operations in the core",
+        name: "INV_NoInPlace / INV_NoUnmigratedChange / INV_KindConverted / INV_RenameMoved / INV_IndexFollowsRename / INV_RefusalStable",
+        axis: Tla,
+        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs existing_field_mutations, ExistingFieldMutation::changes_kind, ExistingFieldMutation::renames; crates/foundation/schema/src/definition_validation/update_validators.rs validate_field_not_mutated, validate_indexes_not_modified; crates/foundation/schema/src/field_rename.rs field_renames, carry_field_renames; crates/database/db/src/definition/patch/store.rs DB::store_new_version; crates/database/db/src/definition/migration/set.rs DB::stage_migration",
+        model_ref: "MC_SchemaFieldMigration_{Green,Red_NoLens,Red_NoVersion,Red_EmptyLensKind,Red_EmptyLensRename,Red_AddedRoute,Red_NoIndexCarry}.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_crdt_with_an_empty_lens, collection_version_update_kind_with_an_empty_lens_is_refused, collection_version_update_kind_with_a_preregistered_empty_lens_is_refused, collection_version_update_rename_with_an_empty_lens_is_refused, collection_version_update_rename_with_an_empty_lens_registered_later_is_refused, collection_version_update_making_a_field_non_nillable_is_refused, collection_version_update_renaming_an_indexed_field_carries_the_index, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition; crates/foundation/schema/src/field_rename.rs field_renames, carry_field_renames; crates/foundation/schema/src/collection.rs missing_index_fields",
+    },
+    Property {
+        // The functional classifier keeps the supported set to name, kind and
+        // CRDT changes, and refuses the other existing-field properties.
+        family: "Schema-evolution operations in the core",
+        name: "SchemaFieldMutation.requires_lens_is_narrow / classified / other_property_refused / docid_refused / drops_nillability_refused / unchanged_not_required_or_refused / unchanged_name_kept / shadowed_name_kept / renamed_carried",
+        axis: Lean,
+        anchor: "crates/foundation/schema/src/definition_validation/field_mutation.rs ExistingFieldMutation::requires_lens, ExistingFieldMutation::refusal; crates/foundation/schema/src/field_rename.rs field_renames",
+        model_ref: "SchemaFieldMutation (lake build)",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/collection_version/updates/replace/field/mutation.rs collection_version_update_rename_field_with_lens, collection_version_update_crdt_with_an_empty_lens, collection_version_update_kind_with_an_empty_lens_is_refused, collection_version_update_making_a_field_non_nillable_is_refused, collection_version_update_existing_field_change_requires_lens; tools/integration-test/tests/testo/net/sync/collection_version/field_mutation.rs a_synced_renamed_field_replaces_the_old_field_definition",
+    },
     Property {
         family: "Schema-evolution operations in the core",
         name: "INV_Keep / INV_Match / INV_Real: synced definitions preserve only the matching placeholder's transform and leave held definitions unchanged",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/definition.rs DbMergeHandler::process_collection_definition_delta",
+        anchor: "crates/database/db/src/merge/merge_handler/definition.rs DbMergeHandler::process_collection_definition_delta_merge",
         model_ref: "MC_SyncedMigrationTransform_{Green,Red_Drop,Red_Head}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/merge/collection_predecessor.rs",
@@ -17,23 +40,27 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Schema-evolution operations in the core",
         name: "SyncedMigrationTransform.matching_preserved / mismatched_not_carried / no_edge_no_transform / real_unchanged / absent_no_transform",
         axis: Lean,
-        anchor: "crates/database/db/src/merge/merge_handler/definition.rs DbMergeHandler::process_collection_definition_delta",
+        anchor: "crates/database/db/src/merge/merge_handler/definition.rs DbMergeHandler::process_collection_definition_delta_merge",
         model_ref: "SyncedMigrationTransform (lake build)",
         tiers: &[Boundary],
         bound_by: "crates/database/db/tests/merge/collection_predecessor.rs",
     },
     Property {
-        // Collection patch, set-active, set-migration, add/list lens and get
-        // collections each have one core function every edge calls: it
-        // checks NAC before any effect, runs in the transaction the context
-        // carries or else autocommits, and refuses a patch inside one.
+        // Add collection, collection patch, set-active, set-migration,
+        // add/list lens and get collections each have one core function
+        // every edge calls: it checks NAC before any effect, runs in the
+        // transaction the context carries (a patch included) or else
+        // autocommits, and rolls back a failed patch or set-active
+        // statement. A definition change in a transaction reads the grants
+        // in it, and the HTTP edge leaves that check to it; adding and
+        // listing lenses and listing collections check the committed grants.
         family: "Schema-evolution operations in the core",
-        name: "INV_NoEffectWithoutPermission / INV_TxnNeverAutocommits / INV_PatchInTxnChangesNothing",
+        name: "INV_NoEffectWithoutPermission / INV_TxnNeverAutocommits / INV_TxnDecidesAtItsSnapshot / INV_FailedStatementRollsBack / INV_StuckNeverCommits",
         axis: Tla,
-        anchor: "crates/database/db/src/txn/registry/lifecycle.rs get_collections_as, patch_collection_as, set_active_collection_version_as, set_migration_as, add_lens_as, list_lenses_as; crates/entry-points/defra-node/src/node_core/collection.rs; crates/surfaces/http/src/handlers/{collections,lens}.rs",
-        model_ref: "MC_CoreDispatch_{Green,Red_NoNac,Red_IgnoreTxn}.cfg",
+        anchor: "crates/database/db/src/txn/registry/lifecycle.rs add_collection_as, get_collections_as, patch_collection_as, set_active_collection_version_as, set_migration_as, add_lens_as, list_lenses_as; crates/database/db/src/txn/registry/schemas.rs add_collection, set_migration_in_txn_as; crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as, delete_collections_in_txn_as; crates/database/db/src/txn/registry/patches.rs patch_collection_in_txn_as; crates/database/db/src/txn/registry/owned.rs OwnedTxn::after_request, OwnedTxn::commit; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/route_permissions.rs decided_in_txn; crates/entry-points/defra-node/src/node_core/collection.rs; crates/surfaces/http/src/handlers/{collections,lens}.rs; crates/surfaces/wasm/src/client/collection_ops.rs",
+        model_ref: "MC_CoreDispatch_{Green,Red_NoNac,Red_IgnoreTxn,Red_EdgeOutsideTxn,Red_CommittedRead,Red_KeepFailed,Red_KeepFailedSetActive,Red_CommitStuck}.cfg",
         tiers: &[Boundary],
-        bound_by: "",
+        bound_by: "tools/integration-test/tests/testo/txn/definition_nac_scope.rs txn_add_collection_after_permission_revocation_conflicts, txn_set_active_collection_version_after_permission_revocation_conflicts, txn_set_migration_after_permission_revocation_conflicts, txn_delete_collection_after_permission_revocation_conflicts; tools/integration-test/tests/testo/txn/patch_collection_scope.rs txn_patch_collection_after_permission_revocation_conflicts; crates/surfaces/http/tests/edge_nac_checks.rs definition_routes_in_a_txn_leave_their_permission_to_the_operation; tools/integration-test/tests/testo/txn/patch_collection.rs txn_patch_collection_with_commit_succeeds, txn_patch_collection_without_commit_patch_not_applied, txn_failed_patch_rolls_back_only_its_own_changes",
     },
     Property {
         // Listing lenses returns every module of every lens, in order, as
@@ -76,7 +103,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Schema-evolution operations in the core",
         name: "INV_KindPreserved / INV_SyncWaits",
         axis: Tla,
-        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index; crates/database/db/src/index/create.rs create_index, start_index",
+        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index; crates/database/db/src/index/client.rs DB::create_index_as; crates/database/db/src/index/create.rs create_index, start_index",
         model_ref: "MC_HttpIndexBuild_{Green,Green_Sync,Red_Vector,Red_Early}.cfg",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/index/async_backfill_migration.rs async_backfill_restart_after_non_zero_watermark_resumes_to_ready",
@@ -86,7 +113,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Schema-evolution operations in the core",
         name: "IndexBuildMode.kind_independent / background_ordered / background_vector",
         axis: Lean,
-        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index",
+        anchor: "crates/surfaces/http/src/handlers/index/go_api.rs go_create_index; crates/surfaces/http/src/index_adapter.rs IndexAdapter::create_index; crates/database/db/src/index/client.rs DB::create_index_as",
         model_ref: "IndexBuildMode (lake build)",
         tiers: &[Boundary],
         bound_by: "crates/surfaces/http/src/handlers/index/go_api.rs background_build_and_vector_configuration_are_independent",
@@ -287,5 +314,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "ReindexFailureListing (lake build)",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/collection_version/migrations/query/with_unique_index.rs migration_giving_two_documents_one_unique_value_fails_the_index",
+    },
+    Property {
+        // A changed field's block may omit its name, kind or CRDT type; an
+        // omitted member keeps what the field it replaces holds, so a partial
+        // block from a peer never renames a field or resets its CRDT type.
+        family: "Schema-evolution operations in the core",
+        name: "FieldDefinitionOverlay.overlay_keeps_absent / overlay_states_present / initial_default / oldOverlay_renames",
+        axis: Lean,
+        anchor: "crates/database/db/src/merge/merge_handler/definition.rs DbMergeHandler::field_definition_to_description, DbMergeHandler::process_collection_definition_delta; crates/foundation/defra-core/src/block_delta.rs FieldDefinitionDeltaPayload",
+        model_ref: "FieldDefinitionOverlay (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/merge/field_definition_overlay.rs a_partial_field_block_keeps_the_name_and_crdt_the_field_holds",
     },
 ];

@@ -5,9 +5,9 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use document::{CommitRow, Document};
+use document::{CommitRow, Document, NormalValue};
 use identity::Did;
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use storage::corekv::MaybeSendSync;
 
 use crate::doc_stream::DocStream;
@@ -86,6 +86,13 @@ pub struct IndexScanResult {
     /// Raw number of index entries fetched (before deduplication)
     raw_fetches: u64,
     doc_short_ids: Option<Vec<u64>>,
+}
+
+/// One document named by an index entry, with the indexed values that named it.
+#[derive(Debug, Clone)]
+pub struct IndexScanEntry {
+    pub doc_id: String,
+    pub values: Vec<NormalValue>,
 }
 
 impl IndexScanResult {
@@ -168,8 +175,8 @@ pub trait DocFetcher: MaybeSendSync {
         _doc_id: &str,
         _relation: &str,
         _delete: bool,
-    ) -> acp::Result<bool> {
-        Err(acp::Error::UnsupportedAdministrativeRelationship)
+    ) -> crate::Result<bool> {
+        Err(acp::Error::UnsupportedAdministrativeRelationship.into())
     }
 
     /// An active NAC must make its decision in this fetcher's transaction.
@@ -262,6 +269,16 @@ pub trait DocFetcher: MaybeSendSync {
         _provider: std::sync::Arc<dyn acp::DocumentACP>,
     ) -> Result<Option<acp::TransactionOutbox>> {
         Ok(None)
+    }
+
+    /// Read the schema visible to this fetcher's transaction.
+    async fn transaction_collection(
+        &self,
+        _name: &str,
+    ) -> Result<Option<std::sync::Arc<schema::CollectionVersion>>> {
+        Err(crate::error::QueryError::execution(
+            "transaction-bound schema is unavailable",
+        ))
     }
 
     /// Read a DAC policy through the same transaction as its relationships.
@@ -529,6 +546,32 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(None)
     }
 
+    /// The entries of `index_name` for documents outside `known`, stopping
+    /// after `limit` of them; `None` when this fetcher can't read entries.
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &RapidHashSet<u64>,
+        limit: usize,
+    ) -> Result<Option<Vec<IndexEntryValues>>> {
+        let _ = (collection_name, index_name, known, limit);
+        Ok(None)
+    }
+
+    /// Read the documents under an index prefix together with their indexed
+    /// values. Callers that need one field from many entries can then avoid a
+    /// separate index seek for every document. String keys can be returned
+    /// as raw UTF-8 bytes by the storage index.
+    async fn get_by_index_prefix_with_values(
+        &self,
+        _collection_name: &str,
+        _index_name: &str,
+        _prefix_values: &[NormalValue],
+    ) -> Result<Option<Vec<IndexScanEntry>>> {
+        Ok(None)
+    }
+
     /// Check if this fetcher supports index-based queries.
     ///
     /// Returns true if `get_by_index_scan` is implemented and functional.
@@ -550,6 +593,33 @@ pub trait DocFetcher: MaybeSendSync {
         cap: u64,
     ) -> Result<Option<u64>> {
         let _ = (collection_name, params, cap);
+        Ok(None)
+    }
+
+    /// Estimate the live document rows a collection scan would visit, bounded
+    /// by `cap`.
+    ///
+    /// Explain prediction uses this to report collection-scan costs without
+    /// materializing documents. Returning `cap` can mean the collection has at
+    /// least `cap` rows, so prediction marks the estimate bounded.
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> Result<Option<u64>> {
+        let _ = (collection_name, show_deleted, cap);
+        Ok(None)
+    }
+
+    /// Whether `cid` names a state of a branchable collection's own history
+    /// rather than a document's version, or `None` when this fetcher cannot
+    /// tell.
+    ///
+    /// Explain prediction uses this to predict a collection CID as a scan and
+    /// a document CID as one point read.
+    async fn is_collection_cid(&self, cid: &str) -> Result<Option<bool>> {
+        let _ = cid;
         Ok(None)
     }
 
@@ -700,7 +770,7 @@ pub struct CommitsQueryOptions {
 /// Provides collection schemas on-demand.
 ///
 /// This trait abstracts collection resolution, allowing the QueryRunner to
-pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider};
+pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider, ViewStamp};
 
 #[cfg(test)]
 mod tests {

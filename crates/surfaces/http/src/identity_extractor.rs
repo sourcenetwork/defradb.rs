@@ -80,17 +80,22 @@ impl ExtractIdentity {
 }
 
 /// Error type for identity extraction failures.
-#[derive(Debug)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum IdentityExtractionError {
+    #[error("Token verification failed: {0}")]
+    Delegation(#[source] crate::HttpError),
     /// Invalid token format or signature.
     /// Returns 403 Forbidden to match Go DefraDB behavior.
+    #[error("Invalid token: {0}")]
     InvalidToken(String),
     /// Token verification failed (expired, not yet valid, or audience mismatch).
     /// Returns 403 Forbidden to match Go DefraDB behavior.
+    #[error("Token verification failed: {0}")]
     TokenVerificationFailed(String),
     /// Missing or invalid Host header for authenticated request.
     /// Returns 403 Forbidden because audience verification cannot proceed.
+    #[error("Host header error: {0}")]
     MissingHost(String),
 }
 
@@ -142,7 +147,7 @@ pub(crate) struct MiddlewareIdentity(pub Option<Did>);
 /// checks it.
 pub(crate) fn caller_from_headers(
     headers: &axum::http::HeaderMap,
-    delegations: Option<&dyn crate::router::DocumentAcpOperations>,
+    delegations: Option<&dyn db::Client>,
 ) -> Result<Option<acp::AuthenticatedCaller>, IdentityExtractionError> {
     let delegated = delegations.and_then(|acp| {
         let token = headers.get(AUTHORIZATION)?.to_str().ok()?;
@@ -154,7 +159,7 @@ pub(crate) fn caller_from_headers(
     });
     match delegated {
         Some(Ok(caller)) => Ok(Some(caller)),
-        Some(Err(error)) => Err(IdentityExtractionError::TokenVerificationFailed(error)),
+        Some(Err(error)) => Err(IdentityExtractionError::Delegation(error.into())),
         None => parse_identity_from_headers(headers),
     }
 }
@@ -211,6 +216,10 @@ pub(crate) fn parse_identity_from_headers(
 impl IntoResponse for IdentityExtractionError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
+            IdentityExtractionError::Delegation(source) => (
+                StatusCode::FORBIDDEN,
+                format!("Token verification failed: {source}"),
+            ),
             // Go DefraDB returns 403 Forbidden for invalid tokens, not 401 Unauthorized
             IdentityExtractionError::InvalidToken(msg) => {
                 (StatusCode::FORBIDDEN, format!("Invalid token: {}", msg))
@@ -231,6 +240,7 @@ impl IntoResponse for IdentityExtractionError {
             Json(ErrorResponse {
                 error: message,
                 code: None,
+                outcome: None,
             }),
         )
             .into_response()
@@ -316,7 +326,10 @@ where
         // Fallback: parse from headers (for routes/tests without the middleware).
         let caller = parse_identity_from_headers(&parts.headers)?;
         let context = context
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                RequestContext::default()
+                    .with_origin(crate::auth_middleware::origin_from_headers(&parts.headers))
+            })
             .with_authorization_expiration(caller.as_ref().map(|caller| caller.expires_at));
         Ok(ExtractIdentity {
             did: caller.map(|caller| caller.did),
@@ -358,7 +371,11 @@ impl ExtractTokenIdentity {
     /// Returns the DID if identity is present, or an error if DID derivation fails.
     ///
     /// Use this when you need to explicitly handle DID derivation errors.
-    pub fn try_did(&self) -> Result<Option<Did>, IdentityExtractionError> {
+    pub fn try_did(&self) -> crate::Result<Option<Did>> {
+        self.try_did_identity().map_err(crate::HttpError::from)
+    }
+
+    fn try_did_identity(&self) -> Result<Option<Did>, IdentityExtractionError> {
         match &self.0 {
             Some(id) => {
                 let did = id

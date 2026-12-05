@@ -42,10 +42,7 @@ struct Baton {
 /// which an async closure cannot yet promise.
 fn attempts<F>(attempts: F) -> F
 where
-    F: for<'txn, 'lost> FnMut(
-        &'txn mut regolith::Transaction,
-        Option<&'lost regolith::Conflict>,
-    ) -> RetryAttemptFuture<'txn>,
+    F: AttemptsCallback,
 {
     attempts
 }
@@ -112,7 +109,7 @@ pub(super) async fn transact(
             crate::corekv::TransactionConflict::from(&conflict),
         )),
         Err(regolith::TransactError::Engine(error)) => Err(RetryAttemptError::Storage(
-            super::transaction::map_txn_error(error),
+            super::transaction::commit_failure(error),
         )),
         Err(_other) => Err(RetryAttemptError::Storage(Error::Backend(
             "unknown regolith transaction retry failure".into(),
@@ -257,6 +254,23 @@ impl RetryTxn for RegolithRetryTxn<'_> {
         self.attempt_io_active = false;
         Ok(())
     }
+}
+
+trait AttemptsCallback:
+    for<'txn, 'lost> FnMut(
+    &'txn mut regolith::Transaction,
+    Option<&'lost regolith::Conflict>,
+) -> RetryAttemptFuture<'txn>
+{
+}
+
+impl<CallbackImplementation> AttemptsCallback for CallbackImplementation where
+    CallbackImplementation: for<'txn, 'lost> FnMut(
+            &'txn mut regolith::Transaction,
+            Option<&'lost regolith::Conflict>,
+        ) -> RetryAttemptFuture<'txn>
+        + ?Sized
+{
 }
 
 #[cfg(test)]

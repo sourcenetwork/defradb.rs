@@ -37,8 +37,17 @@ pub(crate) mod doc_dag;
 /// send an arbitrarily large DAG in a single response.
 pub const CAR_MAX_BLOCKS: usize = 10_000;
 
-/// Maximum block payload bytes collected for a CAR response (16 MiB).
+/// Maximum block payload bytes read while classifying a CAR root or keeping a
+/// held region in memory (16 MiB).
 pub const CAR_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum block payload bytes collected for a CAR response (60 MiB).
+///
+/// pinc's CAR reply limit (`defra_pinc::services::MAX_CAR_SIZE`) is 64 MiB.
+/// The payload budget stays below it
+/// so CAR and stream framing fit, without truncating a document whose two
+/// immutable values each fit on their own but together exceed 16 MiB (#1997).
+pub const CAR_MAX_REPLY_BYTES: usize = 60 * 1024 * 1024;
 
 /// Result of collecting blocks for a CAR response.
 #[derive(Debug, Clone, Default)]
@@ -56,12 +65,15 @@ impl CarCollectOutcome {
         self.truncated_by_blocks || self.truncated_by_bytes
     }
 
-    async fn read_block<B: Blockstore>(
+    async fn read_block<B>(
         &mut self,
         blockstore: &B,
         cid: &Cid,
         remaining: usize,
-    ) -> Result<Option<Bytes>> {
+    ) -> Result<Option<Bytes>>
+    where
+        B: Blockstore,
+    {
         let size = blockstore.get_size(cid).await.map_err(|e| {
             Error::BlockstoreError(format!("failed to get block size {}: {}", cid, e))
         })?;
@@ -94,7 +106,7 @@ impl CarCollectOutcome {
             return false;
         }
         self.truncated_by_bytes = true;
-        if size > CAR_MAX_BYTES {
+        if size > CAR_MAX_REPLY_BYTES {
             self.oversized_blocks.push((*cid, size));
         }
         true
@@ -137,12 +149,12 @@ pub(crate) fn encode_car_response(
 /// Cheap peek: does this CAR byte stream contain at least one block section?
 ///
 /// Reads only the header-length varint and checks whether any bytes remain
-/// after the header. Used by the iroh requester to distinguish a header-only
+/// after the header. Used by the pinc requester to distinguish a header-only
 /// "no blocks" response from a usable fetch without paying full decode cost.
 /// Any malformed input — unreadable varint, or declared header length
 /// exceeding the remaining bytes — reports `true` so the caller forwards
 /// the bytes and lets the coordinator surface the decode error.
-pub(crate) fn car_has_any_block(data: &[u8]) -> bool {
+pub fn car_has_any_block(data: &[u8]) -> bool {
     let mut cursor = data;
     let Ok(header_len) = read_varint(&mut cursor) else {
         return true;
@@ -200,17 +212,20 @@ pub fn decode_car(data: &[u8]) -> Result<CarContents> {
 }
 
 #[cfg(test)]
-pub async fn collect_dag_blocks_from_roots<B: Blockstore>(
+pub async fn collect_dag_blocks_from_roots<B>(
     blockstore: &B,
     roots: &[Cid],
-) -> Result<CarCollectOutcome> {
+) -> Result<CarCollectOutcome>
+where
+    B: Blockstore,
+{
     collect_dag_blocks_within(blockstore, roots, None).await
 }
 
 /// Traverse DAGs from a missing frontier, collecting reachable blocks.
 ///
 /// Collection examines at most [`CAR_MAX_BLOCKS`] distinct CIDs and retains at
-/// most [`CAR_MAX_BYTES`] block bytes. Blocks that do not fit are skipped without
+/// most [`CAR_MAX_REPLY_BYTES`] block bytes. Blocks that do not fit are skipped without
 /// walking their links, so later roots and siblings can still be served.
 /// The outcome distinguishes absent blocks, oversized blocks, and truncation.
 /// All roots share the same visited set and response limits, so overlapping
@@ -219,11 +234,14 @@ pub async fn collect_dag_blocks_from_roots<B: Blockstore>(
 ///
 /// `max_depth` cuts the walk that many links below the roots; breadth-first
 /// order means a block is first reached at its shortest distance from a root.
-pub async fn collect_dag_blocks_within<B: Blockstore>(
+pub async fn collect_dag_blocks_within<B>(
     blockstore: &B,
     roots: &[Cid],
     max_depth: Option<u32>,
-) -> Result<CarCollectOutcome> {
+) -> Result<CarCollectOutcome>
+where
+    B: Blockstore,
+{
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;
@@ -240,7 +258,7 @@ pub async fn collect_dag_blocks_within<B: Blockstore>(
         }
 
         let Some(data) = outcome
-            .read_block(blockstore, &cid, CAR_MAX_BYTES - total_bytes)
+            .read_block(blockstore, &cid, CAR_MAX_REPLY_BYTES - total_bytes)
             .await?
         else {
             continue;
@@ -266,10 +284,10 @@ pub async fn collect_dag_blocks_within<B: Blockstore>(
 
 /// Collect exact requested blocks under the same limits as the recursive walk,
 /// without walking descendant links.
-pub async fn collect_exact_blocks<B: Blockstore>(
-    blockstore: &B,
-    cids: &[Cid],
-) -> Result<CarCollectOutcome> {
+pub async fn collect_exact_blocks<B>(blockstore: &B, cids: &[Cid]) -> Result<CarCollectOutcome>
+where
+    B: Blockstore,
+{
     let mut outcome = CarCollectOutcome::default();
     let mut visited = RapidHashSet::new();
     let mut total_bytes: usize = 0;
@@ -284,7 +302,7 @@ pub async fn collect_exact_blocks<B: Blockstore>(
         }
 
         let Some(data) = outcome
-            .read_block(blockstore, cid, CAR_MAX_BYTES - total_bytes)
+            .read_block(blockstore, cid, CAR_MAX_REPLY_BYTES - total_bytes)
             .await?
         else {
             continue;
@@ -312,7 +330,7 @@ pub(crate) fn extract_links(block_data: &[u8]) -> Vec<Cid> {
     // must travel ONLY over the KMS `encryption` topic (ECIES-wrapped,
     // permission-checked), never bundled into a CAR DAG transfer. Including it
     // here ships the DEK to a peer that may lack DAC read permission, bypassing
-    // the dual-gate (issue #976). Mirrors the Bitswap link walker in
+    // the dual-gate (issue #976). Mirrors the block-sync link walker in
     // crates/database/p2p/src/sync/manager/links.rs.
     if let Ok(defra_block) = defra_core::Block::from_dag_cbor(block_data) {
         if let Some(enc_cid) = defra_block.encryption {
@@ -331,9 +349,9 @@ pub(crate) fn extract_links(block_data: &[u8]) -> Vec<Cid> {
 
 /// A shed CAR request is answered with a header-only CAR carrying
 /// `"busy": true`. Older peers ignore the unknown field and decode an empty
-/// CAR, which differs from the zero-byte rejection it replaces: on libp2p an
-/// older requester sees its rooted CAR answered, where zero bytes failed to
-/// decode and timed out, so repeated sheds can lead it to treat the hub as a
+/// CAR, which differs from the zero-byte rejection it replaces: an older
+/// requester sees its rooted CAR answered, where zero bytes failed to decode
+/// and timed out, so repeated sheds can lead it to treat the hub as a
 /// responsive-but-silent publisher and drop the connection.
 pub(crate) fn encode_car_busy(root: &Cid) -> Result<Vec<u8>> {
     let mut out = Vec::new();
@@ -342,7 +360,7 @@ pub(crate) fn encode_car_busy(root: &Cid) -> Result<Vec<u8>> {
 }
 
 /// A CAR that carries any block is a served response, whatever its header.
-pub(crate) fn is_car_busy(data: &[u8]) -> bool {
+pub fn is_car_busy(data: &[u8]) -> bool {
     use ciborium::Value;
     match read_car_header_fields(data) {
         Ok((fields, rest)) => {
@@ -421,7 +439,7 @@ fn read_car_header_fields(data: &[u8]) -> Result<(CarHeaderFields, &[u8])> {
 }
 
 /// Optional notices from a Rust peer, not proof of a block's size or absence.
-pub(crate) fn decode_car_oversized(data: &[u8]) -> Result<Vec<(Cid, usize)>> {
+pub fn decode_car_oversized(data: &[u8]) -> Result<Vec<(Cid, usize)>> {
     use ciborium::Value;
     let (fields, _) = read_car_header_fields(data)?;
     let mut notices = fields
@@ -448,6 +466,7 @@ pub(crate) fn decode_car_oversized(data: &[u8]) -> Result<Vec<(Cid, usize)>> {
             return Err(invalid());
         };
         let size = usize::try_from(i128::from(*size)).map_err(|_| invalid())?;
+        // Older peers still report blocks above CAR_MAX_BYTES.
         if size <= CAR_MAX_BYTES {
             return Err(invalid());
         }
@@ -581,27 +600,6 @@ mod tests {
             !links.contains(&enc_cid),
             "encryption link must be excluded from CAR DAG walk"
         );
-    }
-
-    #[cfg(feature = "iroh-transport")]
-    #[test]
-    fn car_has_any_block_detects_header_only_and_populated_cars() {
-        let cid = make_cid(b"root");
-        let header_only = encode_car(&[cid], &[]).unwrap();
-        assert!(!car_has_any_block(&header_only));
-
-        let data = b"payload";
-        let populated = encode_car(&[cid], &[(&cid, data.as_slice())]).unwrap();
-        assert!(car_has_any_block(&populated));
-
-        // Malformed input: no varint → report `true` so the caller forwards
-        // to the coordinator instead of silently dropping.
-        assert!(car_has_any_block(&[]));
-
-        // Malformed subtype: varint declares a header longer than the
-        // remaining bytes. Also report `true` (fail-safe).
-        // Varint 0x7f = 127, but only 1 byte follows.
-        assert!(car_has_any_block(&[0x7f, 0xaa]));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! Mirrors the SE query requester (`db::merge::DbMergeSeQueryTransport`): build +
 //! sign the request (the signature also mints the UUID `message_id` used as the
 //! correlation key), register a correlator slot, send, then await the reply with
-//! a timeout. Generic over the concrete [`P2PTransport`] (libp2p or iroh).
+//! a timeout. Generic over the concrete [`P2PTransport`].
 
 use std::time::Duration;
 
@@ -26,13 +26,19 @@ const UNAUTHORIZED_ERR: &str = MANAGE_UNAUTHORIZED;
 
 /// Sends management requests to peers and correlates the replies.
 #[derive(Clone)]
-pub struct ManageClient<T: P2PTransport> {
+pub struct ManageClient<T>
+where
+    T: P2PTransport,
+{
     transport: T,
     correlator: ManageCorrelator,
     query_correlator: ManageQueryCorrelator,
 }
 
-impl<T: P2PTransport> ManageClient<T> {
+impl<T> ManageClient<T>
+where
+    T: P2PTransport,
+{
     pub fn new(
         transport: T,
         correlator: ManageCorrelator,
@@ -60,6 +66,17 @@ impl<T: P2PTransport> ManageClient<T> {
         peer_id: &PeerId,
         op: ManageMutateOp,
         auth_token: Vec<u8>,
+    ) -> crate::Result<ManageReply> {
+        self.manage_network(peer_id, op, auth_token)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(super) async fn manage_network(
+        &self,
+        peer_id: &PeerId,
+        op: ManageMutateOp,
+        auth_token: Vec<u8>,
     ) -> Result<ManageReply, Error> {
         let mut req = ManageRequest::new(op, auth_token);
 
@@ -81,6 +98,17 @@ impl<T: P2PTransport> ManageClient<T> {
     /// Send a read-only query op to `peer_id`. Same correlation + error mapping
     /// as [`ManageClient::manage`].
     pub async fn manage_query(
+        &self,
+        peer_id: &PeerId,
+        op: ManageQueryOp,
+        auth_token: Vec<u8>,
+    ) -> crate::Result<ManageQueryReply> {
+        self.manage_query_network(peer_id, op, auth_token)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(super) async fn manage_query_network(
         &self,
         peer_id: &PeerId,
         op: ManageQueryOp,

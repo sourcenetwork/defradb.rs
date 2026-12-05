@@ -36,10 +36,8 @@ impl Collection {
             .on_document_create(datastore, doc, doc_short_id, &self.def)
             .await?;
 
-        datastore
-            .project_document(self.name(), &doc_id.to_string())
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
+            .await?;
 
         Ok(doc_id)
     }
@@ -195,10 +193,8 @@ impl Collection {
             }
         }
 
-        datastore
-            .project_document(self.name(), &doc_id.to_string())
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
+            .await?;
         Ok(())
     }
 
@@ -220,12 +216,12 @@ impl Collection {
         let deleted_key = self.deleted_key(doc_short_id);
 
         // Check if already deleted
-        if datastore.has(&deleted_key).await.map_err(Error::Storage)? {
+        if datastore.has(&deleted_key).await.map_err(Error::from)? {
             return Ok(false); // Already deleted
         }
 
         // Get the document for index cleanup
-        let doc = match datastore.get(&key).await.map_err(Error::Storage)? {
+        let doc = match datastore.get(&key).await.map_err(Error::from)? {
             Some(bytes) => {
                 let mut d =
                     crdt::stored::document_from_storage(&bytes, self.schema_arc(), &self.crdts)?;
@@ -241,24 +237,37 @@ impl Collection {
         datastore
             .set(&deleted_key, &[DELETED_MARKER])
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // Update indexes (remove from indexes since doc is now "deleted")
         index_manager
             .on_document_delete(datastore, &doc, doc_short_id, &self.def)
             .await?;
 
-        datastore
-            .project_document(self.name(), &doc_id.to_string())
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
+            .await?;
 
         Ok(true)
+    }
+
+    /// Set a document's deletion marker without reading the document. Every
+    /// local writer of the document reads the marker validated, so once this
+    /// commits a writer that read it absent conflicts and its re-run finds
+    /// the document gone.
+    pub(crate) async fn set_deletion_marker(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+    ) -> Result<()> {
+        datastore
+            .set(&self.deleted_key(doc_short_id), &[DELETED_MARKER])
+            .await
+            .map_err(Error::from)
     }
 
     /// Check if a document is marked as deleted.
     pub async fn is_deleted(&self, datastore: &NamespaceView, doc_short_id: u64) -> Result<bool> {
         let deleted_key = self.deleted_key(doc_short_id);
-        datastore.has(&deleted_key).await.map_err(Error::Storage)
+        datastore.has(&deleted_key).await.map_err(Error::from)
     }
 }

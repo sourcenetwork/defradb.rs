@@ -1,6 +1,9 @@
 use super::*;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Store a version the patch added under a version ID no stored version
     /// has, as Go's `SaveCollection` does: the version itself, its entry in
     /// its collection's version index, and, when it is active, the
@@ -25,29 +28,29 @@ impl<S: Store> crate::database::DB<S> {
             let systemstore = txn.systemstore()?;
             systemstore
                 .set(&CollectionKey::new(version_id).bytes(), &data)
-                .await
-                .map_err(Error::Storage)?;
+                .await?;
             systemstore
                 .set(
                     &CollectionVersionKey::new(&version.collection_id, version_id).bytes(),
                     b"1",
                 )
-                .await
-                .map_err(Error::Storage)?;
+                .await?;
             if version.is_active {
                 systemstore
                     .set(
                         &CollectionNameKey::new(&version.name).bytes(),
                         version_id.as_bytes(),
                     )
-                    .await
-                    .map_err(Error::Storage)?;
+                    .await?;
             }
         }
 
         if version.is_active {
             let cached_collection =
                 Collection::load_index_actions(version.clone(), &txn.systemstore()?).await?;
+            if txn.is_explicit() {
+                txn.cache_collection(cached_collection.clone());
+            }
             let collections = std::sync::Arc::clone(&self.collections);
             let registered_name = version.name.clone();
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {

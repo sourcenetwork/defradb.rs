@@ -3,7 +3,7 @@
 use defra_core::RequestContext;
 use storage::corekv::Store;
 
-use super::{Result, ViewError};
+use super::ViewError;
 use crate::downsample::GcDownsampleHistoriesOptions;
 use crate::CollectionSelector;
 use crate::DbTransactionRegistry;
@@ -19,17 +19,18 @@ where
         &self,
         context: &RequestContext,
         selector: CollectionSelector,
-    ) -> Result<()> {
+    ) -> crate::Result<()> {
         let db = self.db();
         db.check_node_access_as(context, acp::nac::NodePermission::ViewRefresh)
             .await?;
         match context.txn() {
-            Some(txn) => self
-                .refresh_views_in_txn(context, &txn.to_string(), selector)
-                .await
-                .map_err(ViewError::Refresh),
-            None => db.refresh_views(selector).await.map_err(ViewError::Refresh),
+            Some(txn) => {
+                self.refresh_views_in_txn(context, &txn.to_string(), selector)
+                    .await
+            }
+            None => db.refresh_views(selector).await,
         }
+        .map_err(|error| ViewError::Refresh(error).into())
     }
 
     /// Drop the downsample histories past their retention for the views
@@ -38,11 +39,11 @@ where
         &self,
         context: &RequestContext,
         names: Option<Vec<String>>,
-    ) -> Result<()> {
+    ) -> crate::Result<()> {
         let db = self.db();
         db.check_node_access_as(context, acp::nac::NodePermission::ViewGc)
             .await?;
         let options = names.map(GcDownsampleHistoriesOptions::with_names);
-        Ok(db.gc_downsample_histories_as(context, options).await?)
+        db.gc_downsample_histories_as(context, options).await
     }
 }

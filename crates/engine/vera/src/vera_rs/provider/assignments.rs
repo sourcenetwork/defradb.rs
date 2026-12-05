@@ -1,12 +1,13 @@
 use acp_light_client::{Actor, AssignmentReadError, AssignmentSelector};
 
+use super::verified::ProofReadError;
 use super::{did_spelling, verified, VeraRsProvider};
 use crate::provider::{AssignmentPosition, AssignmentQuery, CertifiedAssignments, ProviderError};
 
-fn assignment_error(error: AssignmentReadError) -> Box<dyn std::error::Error + Send + Sync> {
+fn assignment_error(error: AssignmentReadError) -> ProofReadError {
     match error {
-        AssignmentReadError::Overtaken => Box::new(ProviderError::ProofsOvertaken("assignment")),
-        other => Box::new(other),
+        AssignmentReadError::Overtaken => ProviderError::ProofsOvertaken("assignment").into(),
+        other => other.into(),
     }
 }
 
@@ -107,8 +108,15 @@ pub(super) async fn group_member(
             .proof_client()
             .read_current_object_owner(&policy, &object, revision.height)
             .await
-            .map_err(|e| ProviderError::Query(e.to_string()))?;
+            .map_err(ProofReadError::report)?;
         if at.term != revision.term || at.module_state_root != revision.module_state_root {
+            super::verified::reconcile_overtaken_root(
+                client.as_ref(),
+                revision.height,
+                at.module_state_root,
+                at.height,
+                Some(at.term),
+            );
             return Err(ProviderError::ProofsOvertaken("group ownership").into());
         }
         if !owner.is_some_and(|owner| vera_modules::actor::canonical(&owner.0) == issuer.0) {
@@ -140,9 +148,7 @@ pub(super) async fn group_member(
             )
             .into());
         }
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
-            signer == issuer || signer == receiver || holds(&signer)?,
-        )
+        Ok::<_, ProofReadError>(signer == issuer || signer == receiver || holds(&signer)?)
     })
     .await
     .map_err(|e| super::reach::read_error(client, "replica group membership", e))

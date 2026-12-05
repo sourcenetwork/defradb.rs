@@ -69,11 +69,13 @@ pub fn set_key(doc_short_id: u64) -> Vec<u8> {
 }
 
 /// The document's head set: one point read, never validated.
-pub async fn load<R>(reader: &R, doc_short_id: u64) -> Result<Set>
+pub async fn load<R>(reader: &R, doc_short_id: u64) -> crate::Result<Set>
 where
     R: Reader + ?Sized,
 {
-    read_set(reader, &set_key(doc_short_id)).await
+    read_set(reader, &set_key(doc_short_id))
+        .await
+        .map_err(crate::Error::from)
 }
 
 /// Merge a write into the document's set. One per set per transaction.
@@ -81,7 +83,7 @@ pub async fn commit(
     writer: &datastore::NamespaceView,
     doc_short_id: u64,
     write: &Write,
-) -> Result<()> {
+) -> crate::Result<()> {
     merge_set(writer, &set_key(doc_short_id), write).await
 }
 
@@ -113,7 +115,7 @@ pub async fn publish(
     head: &HeadstoreDocKey,
     priority: u64,
     parents: &[Cid],
-) -> Result<bool> {
+) -> crate::Result<bool> {
     let entry = HeadstorePriorityKey::new(head.doc_short_id, priority, head.cid).bytes();
     if is_published(writer, head.doc_short_id, priority, &head.cid).await? {
         return Ok(false);
@@ -144,7 +146,7 @@ pub async fn is_published(
     doc_short_id: u64,
     priority: u64,
     cid: &Cid,
-) -> Result<bool> {
+) -> crate::Result<bool> {
     let entry = HeadstorePriorityKey::new(doc_short_id, priority, *cid).bytes();
     Ok(writer.get(&entry).await?.as_deref() == Some(PUBLISHED))
 }
@@ -158,7 +160,7 @@ async fn was_published(
     writer: &datastore::NamespaceView,
     doc_short_id: u64,
     cid: &Cid,
-) -> Result<bool> {
+) -> crate::Result<bool> {
     let Some(bytes) = writer
         .sibling(Namespace::Blockstore)
         .get(&cid_bytes(cid))
@@ -175,7 +177,7 @@ async fn was_published(
 /// The live heads of the documents `options` names, as head keys with their
 /// priority as the value: one document's set is one point read, and a prefix
 /// that names no single document walks the sets, one at a time.
-pub async fn iterator<R>(reader: &R, options: IterOptions) -> Result<Box<dyn Iterator>>
+pub async fn iterator<R>(reader: &R, options: IterOptions) -> crate::Result<Box<dyn Iterator>>
 where
     R: Reader + ?Sized,
 {

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use super::codec::{self, GraphState, Trained};
+use super::record::ClusterSizes;
 use super::DiskAnn;
 use crate::index::error::{Error, Result};
 use crate::index::vector::engine::ivf;
@@ -10,7 +11,10 @@ use crate::index::vector::quantize::{KMeans, ProductQuantizer, Reservoir, Sample
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 use defra_core::vector::squared_euclidean;
 
-impl<S: VectorNodeStore> DiskAnn<S> {
+impl<S> DiskAnn<S>
+where
+    S: VectorNodeStore,
+{
     /// Whether at least `wanted` live vectors are stored, counting no further.
     /// See `IvfPq::live_count_at_least` for the early-stop signal.
     pub(super) async fn live_count_at_least(&self, wanted: u64) -> Result<bool> {
@@ -52,10 +56,11 @@ impl<S: VectorNodeStore> DiskAnn<S> {
                     Reservoir::new(dimensions, sample_bytes, seed)
                 });
                 if node.vector.len() != dimensions {
-                    return Err(Error::VectorDimensionMismatch {
+                    return Err(crate::index::error::VectorDimensionMismatch {
                         indexed: dimensions,
                         got: node.vector.len(),
-                    });
+                    }
+                    .into());
                 }
                 sample.offer(&node.vector);
                 ids.push(node.id);
@@ -91,11 +96,12 @@ impl<S: VectorNodeStore> DiskAnn<S> {
             training: Some(rand::random()),
         };
         let mut graph = GraphState::default();
+        let mut sizes = ClusterSizes::default();
         for id in std::iter::once(medoid).chain(ids.into_iter().filter(|id| *id != medoid)) {
             let Some(node) = self.store().get_node(id).await? else {
                 continue;
             };
-            self.graph_insert(&trained, &mut graph, id, &node.vector)
+            self.graph_insert(&trained, &mut graph, &mut sizes, id, &node.vector)
                 .await?;
         }
         self.put_graph_state(&graph).await?;

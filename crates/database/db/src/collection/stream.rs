@@ -256,7 +256,7 @@ impl BackfillSource {
         let iter = datastore
             .iterator(options)
             .await
-            .map_err(crate::error::Error::Storage)?;
+            .map_err(crate::error::Error::from)?;
 
         Ok(Self {
             inner: CollectionDocStream::new(

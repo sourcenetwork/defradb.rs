@@ -1,6 +1,6 @@
 //! Error types for the WASM client.
 //!
-//! All errors are converted to JsError for JavaScript interop.
+//! Errors cross the JavaScript boundary as strings.
 
 use thiserror::Error;
 use wasm_bindgen::JsValue;
@@ -12,11 +12,23 @@ pub type Result<T> = std::result::Result<T, WasmError>;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum WasmError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("Storage error: Failed to start the worker: {0}")]
+    WorkerStart(#[source] edge::EdgeError),
+
+    #[error("Verification error: {0}")]
+    Crypto(#[from] crypto::Error),
+
     #[error("Storage error: {0}")]
     Storage(String),
 
+    #[cfg(target_arch = "wasm32")]
     #[error("Schema error: {0}")]
-    Schema(String),
+    Schema(#[source] Box<db::Error>),
+
+    #[cfg(target_arch = "wasm32")]
+    #[error("Schema error: {0}")]
+    CollectionOperation(#[source] Box<query::QueryError>),
 
     #[error("Query error: {0}")]
     Query(String),
@@ -30,9 +42,6 @@ pub enum WasmError {
     #[error("Serialization error: {0}")]
     Serialization(String),
 
-    #[error("P2P error: {0}")]
-    P2P(String),
-
     #[error("Identity error: {0}")]
     Identity(String),
 
@@ -44,11 +53,19 @@ pub enum WasmError {
 
     #[error("Invalid argument: {0}")]
     InvalidArgument(String),
+
+    #[cfg(target_arch = "wasm32")]
+    #[error("JavaScript exception: {0:?}")]
+    JsException(JsValue),
 }
 
 impl From<WasmError> for JsValue {
     fn from(err: WasmError) -> Self {
-        JsValue::from_str(&err.to_string())
+        match err {
+            #[cfg(target_arch = "wasm32")]
+            WasmError::JsException(exception) => exception,
+            err => JsValue::from_str(&err.to_string()),
+        }
     }
 }
 

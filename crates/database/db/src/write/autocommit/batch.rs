@@ -12,7 +12,9 @@ use storage::corekv::{OnCommit, Store};
 use super::helpers::{ensure_collection_is_active, write_branchable_collection_block};
 use crate::block::builder::write_delete_block_with_inputs;
 use crate::block::builder::DocRef;
-use crate::collection::loader::{get_collection_with_index_manager, get_collection_with_lazy_load};
+use crate::collection::loader::{
+    get_collection_with_index_manager_query, get_collection_with_lazy_load_query,
+};
 use crate::database::DB;
 use crate::event::emission::register_update_event_callback;
 use crate::txn::held::Held;
@@ -24,7 +26,10 @@ use crate::write::WriteStores;
 use datastore::BasicTxn;
 use defra_core::RequestContext;
 
-pub struct BatchMutator<S: Store + 'static> {
+pub struct BatchMutator<S>
+where
+    S: Store + 'static,
+{
     db: Arc<DB<S>>,
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
     txn: Held<S>,
@@ -36,7 +41,10 @@ pub struct BatchMutator<S: Store + 'static> {
     creates: std::sync::atomic::AtomicU64,
 }
 
-impl<S: Store + 'static> BatchMutator<S> {
+impl<S> BatchMutator<S>
+where
+    S: Store + 'static,
+{
     pub async fn new(db: Arc<DB<S>>, txn: LentTxn<S>) -> Self {
         let projection = txn.acp_registration_projection();
         Self::new_with_prepared_inputs(db, txn, None, projection)
@@ -111,7 +119,13 @@ impl<S: Store + 'static> BatchMutator<S> {
         }
     }
 
-    pub async fn take_txn(&self) -> query::error::Result<DbTxn<S>> {
+    pub async fn take_txn(&self) -> crate::Result<DbTxn<S>> {
+        self.take_txn_query()
+            .await
+            .map_err(crate::Error::QueryBoundary)
+    }
+
+    pub(crate) async fn take_txn_query(&self) -> query::error::Result<DbTxn<S>> {
         self.txn.take().ok_or_else(|| {
             query::error::QueryError::execution("mutation batch transaction is no longer active")
         })
@@ -129,12 +143,16 @@ impl<S: Store + 'static> BatchMutator<S> {
         &self,
         name: &str,
     ) -> query::error::Result<crate::collection::Collection> {
-        let (collection, _, _) = get_collection_with_lazy_load(&*self.shared_txn()?, name).await?;
+        let (collection, _, _) =
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, name).await?;
         Ok(collection)
     }
 }
 
-impl<S: Store + 'static> BatchMutator<S> {
+impl<S> BatchMutator<S>
+where
+    S: Store + 'static,
+{
     async fn check_attempt_node_access(
         &self,
         context: &RequestContext,
@@ -202,6 +220,7 @@ impl<S: Store + 'static> BatchMutator<S> {
         doc_cid: Cid,
         doc_block: Bytes,
         collection_block: Option<(Cid, Bytes)>,
+        context: &RequestContext,
     ) -> query::error::Result<()> {
         let txn = &*self.shared_txn()?;
         register_update_event_callback(
@@ -220,6 +239,7 @@ impl<S: Store + 'static> BatchMutator<S> {
             collection_block,
             None,
             None,
+            context.origin().map(str::to_owned),
         )
         .map_err(|e| {
             query::error::QueryError::execution(format!(
@@ -232,7 +252,10 @@ impl<S: Store + 'static> BatchMutator<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> MutationBatchController for BatchMutator<S> {
+impl<S> MutationBatchController for BatchMutator<S>
+where
+    S: Store + 'static,
+{
     async fn run(
         &self,
         operation: query::mutator::MutationBatchOperation,
@@ -266,13 +289,13 @@ impl<S: Store + 'static> MutationBatchController for BatchMutator<S> {
     }
 
     async fn commit(&self) -> query::error::Result<()> {
-        let txn = self.take_txn().await?;
+        let txn = self.take_txn_query().await?;
         let result = txn.commit().await.map_err(crate::error::commit_query_error);
         result
     }
 
     async fn discard(&self) -> query::error::Result<()> {
-        let txn = self.take_txn().await?;
+        let txn = self.take_txn_query().await?;
         let result = txn
             .discard()
             .map_err(|e| query::error::QueryError::execution(format!("discard error: {}", e)));
@@ -373,7 +396,7 @@ where
             let value = match outcome {
                 Ok(value) => value,
                 Err(error) => {
-                    if let Ok(txn) = batch.take_txn().await {
+                    if let Ok(txn) = batch.take_txn_query().await {
                         let _ = txn.discard();
                     }
                     return Err(storage::corekv::RetryAttemptError::Abort(Box::new(error)));
@@ -381,12 +404,12 @@ where
             };
 
             let txn = batch
-                .take_txn()
+                .take_txn_query()
                 .await
                 .map_err(|error| storage::corekv::RetryAttemptError::Abort(Box::new(error)))?;
             let (io, callbacks) = txn
                 .into_retry_attempt()
-                .map_err(storage::corekv::RetryAttemptError::Storage)?;
+                .map_err(crate::error::retry_io_error)?;
             drop(batch);
             retry
                 .finish_attempt_io(io, callbacks)
@@ -398,7 +421,10 @@ where
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static> DocMutator for BatchMutator<S> {
+impl<S> DocMutator for BatchMutator<S>
+where
+    S: Store + 'static,
+{
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
     }
@@ -476,7 +502,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             .await?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
         self.db
@@ -555,14 +581,16 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             created.cid,
             created.block.clone(),
             created.collection_block.clone(),
+            context,
         )
         .await?;
         let parent_id = created.doc_id.to_string();
+        let commit = created.block.clone();
         let mut result = created.into_result();
         result.derived = {
             let txn = self.shared_txn()?;
             self.chunk_writes(&txn, context)
-                .create_missing(&parent_id, chunk_plans)
+                .sync_chunks(&parent_id, &commit, chunk_plans)
                 .await?
         };
         Ok(result)
@@ -594,7 +622,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             .await?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
         self.db
@@ -647,10 +675,13 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
                 .await
                 .map_err(crate::error::commit_query_error)?
         {
-            datastore
-                .project_document(collection_name, &canonical_doc_id.to_string())
-                .await
-                .map_err(|error| crate::error::index_write_query_error("update", error.into()))?;
+            crate::document_projection::project_document(
+                &datastore,
+                collection_name,
+                &canonical_doc_id.to_string(),
+            )
+            .await
+            .map_err(|error| crate::error::index_write_query_error("update", error))?;
             doc.clear_write_preparation();
             return Ok(UpdateResult::new(doc, 0));
         }
@@ -670,7 +701,14 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             doc_id: &doc_id_text,
         };
         let heads = super::helpers::load_update_heads(&datastore, doc_short_id).await?;
-        crate::chunk::sync::inherit_encryption(&mut chunk_plans, &blockstore, &heads).await?;
+        crate::chunk::sync::keep_written(&mut chunk_plans, &modified_fields);
+        crate::chunk::sync::inherit_encryption(
+            &mut chunk_plans,
+            &collection.schema().name,
+            &blockstore,
+            &heads,
+        )
+        .await?;
         update_pipeline::write_local(
             &self.db,
             &stores,
@@ -721,13 +759,14 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
                 doc_cid,
                 doc_block.clone(),
                 col_block_data.clone(),
+                context,
             )
             .await?;
         }
         let derived = {
             let txn = self.shared_txn()?;
             self.chunk_writes(&txn, context)
-                .create_missing(&canonical_doc_id.to_string(), chunk_plans)
+                .sync_chunks(&canonical_doc_id.to_string(), &doc_block, chunk_plans)
                 .await?
         };
 
@@ -761,7 +800,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             .await?;
 
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
         self.db
@@ -869,6 +908,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
             doc_cid,
             doc_block.clone(),
             col_block_data.clone(),
+            context,
         )
         .await?;
         let derived = {
@@ -889,7 +929,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
 
     async fn exists(&self, collection_name: &str, doc_id: &DocID) -> query::error::Result<bool> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .exists_by_doc_id(&datastore, &systemstore, doc_id)
@@ -903,7 +943,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
         doc_id: &DocID,
     ) -> query::error::Result<Option<Document>> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
 
         collection
             .get_by_doc_id(&datastore, &systemstore, doc_id)
@@ -919,7 +959,7 @@ impl<S: Store + 'static> DocMutator for BatchMutator<S> {
         doc_id: &DocID,
     ) -> query::error::Result<bool> {
         let (collection, datastore, systemstore) =
-            get_collection_with_lazy_load(&*self.shared_txn()?, collection_name).await?;
+            get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
         collection
             .is_deleted_by_doc_id(&datastore, &systemstore, doc_id)
             .await

@@ -58,10 +58,9 @@ async fn restart_after_delivery(
     let Some(bytes) = io.get(&key).await? else {
         return Ok(());
     };
-    let mut info = super::RetryInfo::from_bytes(&bytes).map_err(crate::corekv::Error::Other)?;
+    let mut info = super::RetryInfo::from_bytes(&bytes)?;
     if info.restart_after_delivery(peer_id, schedule) {
-        io.set(&key, &info.to_bytes().map_err(crate::corekv::Error::Other)?)
-            .await?;
+        io.set(&key, &info.to_bytes()?).await?;
     }
     Ok(())
 }
@@ -124,7 +123,10 @@ async fn scope_markers_left(
 }
 
 /// Peerstore provides storage for peer and replication metadata
-pub struct Peerstore<S: Store> {
+pub struct Peerstore<S>
+where
+    S: Store,
+{
     store: NamespacedStore<S>,
     retry_schedule: super::RetrySchedule,
     retry: RetryOptions,
@@ -168,6 +170,7 @@ struct RegisterScopeMarkerAttempt {
 
 struct RefreshPushFailureAttempt {
     peer_id: String,
+    expected_incarnation: Option<u64>,
     doc_id: String,
     collection_id: String,
     retry_info_bytes: Vec<u8>,
@@ -312,8 +315,7 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
                     let Some(bytes) = txn.get(&key).await? else {
                         return Ok(Box::new(false) as crate::corekv::RetryAttemptValue);
                     };
-                    let mut info = super::RetryInfo::from_bytes(&bytes)
-                        .map_err(crate::corekv::Error::Other)?;
+                    let mut info = super::RetryInfo::from_bytes(&bytes)?;
                     if let Some(after) = resume_after {
                         info.dispatch_after = Some(after.clone());
                     }
@@ -322,8 +324,7 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
                     } else {
                         info.bump_with_schedule(peer_id, schedule);
                     }
-                    txn.set(&key, &info.to_bytes().map_err(crate::corekv::Error::Other)?)
-                        .await?;
+                    txn.set(&key, &info.to_bytes()?).await?;
                     Ok(Box::new(true) as crate::corekv::RetryAttemptValue)
                 }
                 Attempt::Restart {
@@ -354,15 +355,13 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
                     let Some(bytes) = txn.get(&key).await? else {
                         return Ok(Box::new(false) as crate::corekv::RetryAttemptValue);
                     };
-                    let mut info = super::RetryInfo::from_bytes(&bytes)
-                        .map_err(crate::corekv::Error::Other)?;
+                    let mut info = super::RetryInfo::from_bytes(&bytes)?;
                     if let Some(after) = resume_after {
                         info.dispatch_after = Some(after.clone());
                     }
                     info.num_retries = 0;
                     info.bump_with_schedule(peer_id, schedule);
-                    txn.set(&key, &info.to_bytes().map_err(crate::corekv::Error::Other)?)
-                        .await?;
+                    txn.set(&key, &info.to_bytes()?).await?;
                     Ok(Box::new(true) as crate::corekv::RetryAttemptValue)
                 }
                 Attempt::RecordHint { peer_id, delay } => {
@@ -375,13 +374,11 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
                     }
                     let key = ReplicatorRetryIDKey::new(peer_id.as_str()).bytes();
                     let mut info = match txn.get(&key).await? {
-                        Some(bytes) => super::RetryInfo::from_bytes(&bytes)
-                            .map_err(crate::corekv::Error::Other)?,
+                        Some(bytes) => super::RetryInfo::from_bytes(&bytes)?,
                         None => super::RetryInfo::new_initial(),
                     };
                     info.defer_for_hint(*delay);
-                    txn.set(&key, &info.to_bytes().map_err(crate::corekv::Error::Other)?)
-                        .await?;
+                    txn.set(&key, &info.to_bytes()?).await?;
                     Ok(Box::new(true) as crate::corekv::RetryAttemptValue)
                 }
                 Attempt::Activate { peer_id } => {
@@ -396,11 +393,9 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
                     let Some(bytes) = txn.get(&key).await? else {
                         return Ok(Box::new(false) as crate::corekv::RetryAttemptValue);
                     };
-                    let mut info = super::RetryInfo::from_bytes(&bytes)
-                        .map_err(crate::corekv::Error::Other)?;
+                    let mut info = super::RetryInfo::from_bytes(&bytes)?;
                     info.defer_for(std::time::Duration::ZERO);
-                    txn.set(&key, &info.to_bytes().map_err(crate::corekv::Error::Other)?)
-                        .await?;
+                    txn.set(&key, &info.to_bytes()?).await?;
                     Ok(Box::new(true) as crate::corekv::RetryAttemptValue)
                 }
                 Attempt::CompleteMarker {
@@ -456,18 +451,13 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
                     if !has_markers || delivered {
                         let retry_info_key = ReplicatorRetryIDKey::new(peer_id.as_str()).bytes();
                         if let Some(bytes) = io.get(&retry_info_key).await? {
-                            let mut retry_info = super::RetryInfo::from_bytes(&bytes)
-                                .map_err(crate::corekv::Error::Other)?;
+                            let mut retry_info = super::RetryInfo::from_bytes(&bytes)?;
                             if !has_markers && retry_info.is_backpressure_elapsed() {
                                 io.delete(&retry_info_key).await?;
                             } else if delivered
                                 && retry_info.restart_after_delivery(peer_id, schedule)
                             {
-                                io.set(
-                                    &retry_info_key,
-                                    &retry_info.to_bytes().map_err(crate::corekv::Error::Other)?,
-                                )
-                                .await?;
+                                io.set(&retry_info_key, &retry_info.to_bytes()?).await?;
                             }
                         }
                     }
@@ -504,9 +494,9 @@ impl RetryAttemptFn for PeerstoreRetryAttempt {
                             }
                             let key = ReplicatorRetryIDKey::new(peer_id.as_str()).bytes();
                             let keep_deadline = match io.get(&key).await? {
-                                Some(bytes) => !super::RetryInfo::from_bytes(&bytes)
-                                    .map_err(crate::corekv::Error::Other)?
-                                    .is_backpressure_elapsed(),
+                                Some(bytes) => {
+                                    !super::RetryInfo::from_bytes(&bytes)?.is_backpressure_elapsed()
+                                }
                                 None => false,
                             };
                             if !keep_deadline {
@@ -572,9 +562,7 @@ impl RetryAttemptFn for RegisterScopeMarkerAttempt {
             let existing = txn.get(&id_key.bytes()).await?;
             if existing.is_none() || requested.not_before_unix > 0 {
                 let mut info = match existing {
-                    Some(bytes) => {
-                        super::RetryInfo::from_bytes(&bytes).map_err(crate::corekv::Error::Other)?
-                    }
+                    Some(bytes) => super::RetryInfo::from_bytes(&bytes)?,
                     None => requested.clone(),
                 };
                 if requested.not_before_unix > 0 {
@@ -586,11 +574,7 @@ impl RetryAttemptFn for RegisterScopeMarkerAttempt {
                 } else {
                     info.bump_with_schedule(&self.peer_id, &self.retry_schedule);
                 }
-                txn.set(
-                    &id_key.bytes(),
-                    &info.to_bytes().map_err(crate::corekv::Error::Other)?,
-                )
-                .await?;
+                txn.set(&id_key.bytes(), &info.to_bytes()?).await?;
             }
 
             let Some(marker) = marker else {
@@ -616,6 +600,18 @@ impl RetryAttemptFn for RefreshPushFailureAttempt {
             {
                 return Ok(Box::new(None::<u64>) as crate::corekv::RetryAttemptValue);
             }
+            if let Some(expected) = self.expected_incarnation {
+                let incarnation = match txn
+                    .get(&ReplicatorIncarnationKey::new(&self.peer_id).bytes())
+                    .await?
+                {
+                    Some(bytes) => decode_retry_marker_generation(&bytes),
+                    None => Some(0),
+                };
+                if incarnation != Some(expected) {
+                    return Ok(Box::new(None::<u64>) as crate::corekv::RetryAttemptValue);
+                }
+            }
 
             let marker = if self.doc_id.is_empty() {
                 ReplicatorRetryCollectionKey::new(&self.peer_id, &self.collection_id).bytes()
@@ -633,19 +629,13 @@ impl RetryAttemptFn for RefreshPushFailureAttempt {
             let Some(existing_bytes) = txn.get(&retry_info_key.bytes()).await? else {
                 return Ok(Box::new(None::<u64>) as crate::corekv::RetryAttemptValue);
             };
-            let mut info = super::RetryInfo::from_bytes(&existing_bytes)
-                .map_err(crate::corekv::Error::Other)?;
-            let requested = super::RetryInfo::from_bytes(&self.retry_info_bytes)
-                .map_err(crate::corekv::Error::Other)?;
+            let mut info = super::RetryInfo::from_bytes(&existing_bytes)?;
+            let requested = super::RetryInfo::from_bytes(&self.retry_info_bytes)?;
             if requested.not_before_unix > info.not_before_unix {
                 info.not_before_unix = requested.not_before_unix;
                 info.deferred_at_unix = requested.deferred_at_unix;
                 info.next_retry_unix = info.not_before_unix;
-                txn.set(
-                    &retry_info_key.bytes(),
-                    &info.to_bytes().map_err(crate::corekv::Error::Other)?,
-                )
-                .await?;
+                txn.set(&retry_info_key.bytes(), &info.to_bytes()?).await?;
             }
 
             txn.set(
@@ -757,7 +747,10 @@ impl RetryAttemptFn for UpdateReplicatorAttempt {
     }
 }
 
-impl<S: Store> Peerstore<S> {
+impl<S> Peerstore<S>
+where
+    S: Store,
+{
     /// Every peerstore transaction runs here: one engine transaction, its
     /// re-runs counted in the push-marker retry layer.
     async fn transact_conflicts<T>(&self, attempt: crate::corekv::RetryAttempt) -> Result<T>
@@ -1143,6 +1136,49 @@ impl<S: Store> Peerstore<S> {
         expected_generation: u64,
         retry_info_bytes: &[u8],
     ) -> Result<Option<u64>> {
+        self.refresh_push_failure_with_generation_inner(
+            peer_id,
+            None,
+            doc_id,
+            collection_id,
+            expected_generation,
+            retry_info_bytes,
+        )
+        .await
+    }
+
+    /// Refresh a replay failure only while both its install incarnation and
+    /// marker generation still own the scope. A reconfigured peer neither
+    /// receives the old install's retry marker nor has its status rewritten.
+    pub async fn refresh_replay_failure_with_generation(
+        &self,
+        peer_id: &str,
+        expected_incarnation: u64,
+        doc_id: &str,
+        collection_id: &str,
+        expected_generation: u64,
+        retry_info_bytes: &[u8],
+    ) -> Result<Option<u64>> {
+        self.refresh_push_failure_with_generation_inner(
+            peer_id,
+            Some(expected_incarnation),
+            doc_id,
+            collection_id,
+            expected_generation,
+            retry_info_bytes,
+        )
+        .await
+    }
+
+    async fn refresh_push_failure_with_generation_inner(
+        &self,
+        peer_id: &str,
+        expected_incarnation: Option<u64>,
+        doc_id: &str,
+        collection_id: &str,
+        expected_generation: u64,
+        retry_info_bytes: &[u8],
+    ) -> Result<Option<u64>> {
         if doc_id.is_empty() && collection_id.is_empty() {
             return Ok(None);
         }
@@ -1157,6 +1193,7 @@ impl<S: Store> Peerstore<S> {
             .end;
         self.transact_conflicts(Box::new(RefreshPushFailureAttempt {
             peer_id,
+            expected_incarnation,
             doc_id,
             collection_id,
             retry_info_bytes,
@@ -1221,9 +1258,7 @@ impl<S: Store> Peerstore<S> {
         if doc_id.is_empty() && collection_id.is_empty() {
             return Ok(());
         }
-        let initial = super::RetryInfo::new_initial()
-            .to_bytes()
-            .map_err(crate::corekv::Error::Other)?;
+        let initial = super::RetryInfo::new_initial().to_bytes()?;
         self.register_scope_marker(peer_id, doc_id, collection_id, &initial)
             .await
             .map(|_| ())
@@ -1239,9 +1274,7 @@ impl<S: Store> Peerstore<S> {
         if doc_id.is_empty() && collection_id.is_empty() {
             return Ok(None);
         }
-        let initial = super::RetryInfo::new_initial()
-            .to_bytes()
-            .map_err(crate::corekv::Error::Other)?;
+        let initial = super::RetryInfo::new_initial().to_bytes()?;
         self.register_scope_marker(peer_id, doc_id, collection_id, &initial)
             .await
     }
@@ -1262,40 +1295,12 @@ impl<S: Store> Peerstore<S> {
         if doc_id.is_empty() && collection_id.is_empty() {
             return Ok(ReplayMarkerWrite::Superseded);
         }
-        let initial = super::RetryInfo::new_initial()
-            .to_bytes()
-            .map_err(crate::corekv::Error::Other)?;
+        let initial = super::RetryInfo::new_initial().to_bytes()?;
         self.register_scope_marker_once(
             peer_id,
             doc_id,
             collection_id,
             &initial,
-            install_incarnation,
-        )
-        .await
-    }
-
-    /// Record a replay's unfinished document only while `install_incarnation`
-    /// is still the peer's incarnation, checked in the marker's own
-    /// transaction. Only [`ReplayMarkerWrite::InstallReplaced`] means the peer
-    /// was removed or rewritten; a newer marker already holding the scope is
-    /// [`ReplayMarkerWrite::Superseded`].
-    pub async fn record_push_failure_for_incarnation(
-        &self,
-        peer_id: &str,
-        doc_id: &str,
-        collection_id: &str,
-        retry_info_bytes: &[u8],
-        install_incarnation: u64,
-    ) -> Result<ReplayMarkerWrite> {
-        if doc_id.is_empty() && collection_id.is_empty() {
-            return Ok(ReplayMarkerWrite::Superseded);
-        }
-        self.register_scope_marker_once(
-            peer_id,
-            doc_id,
-            collection_id,
-            retry_info_bytes,
             install_incarnation,
         )
         .await
@@ -1838,11 +1843,14 @@ impl<S: Store> Peerstore<S> {
     }
 }
 
-impl<S: Store> crate::corekv::private::Sealed for Peerstore<S> {}
+impl<S> crate::corekv::private::Sealed for Peerstore<S> where S: Store {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store> Store for Peerstore<S> {
+impl<S> Store for Peerstore<S>
+where
+    S: Store,
+{
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }
@@ -1876,6 +1884,7 @@ impl<S: Store> Store for Peerstore<S> {
 
 #[path = "peerstore_placed.rs"]
 mod placed;
+pub use placed::PeerstoreCall;
 
 #[cfg(test)]
 #[path = "peerstore_tests.rs"]
@@ -1884,7 +1893,3 @@ mod tests;
 #[cfg(test)]
 #[path = "peerstore_schedule_race_tests.rs"]
 mod schedule_race_tests;
-
-#[cfg(test)]
-#[path = "peerstore_scope_batch_tests.rs"]
-mod scope_batch_tests;

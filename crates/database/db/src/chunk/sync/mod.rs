@@ -1,15 +1,13 @@
-//! Keeps a parent's chunk documents in step with its text, inside the parent's
-//! own transaction.
-//!
-//! [`plan_chunks`] splits the text a write sets. [`ChunkWrites`] then creates
-//! the missing chunks, or deletes them all when the parent is deleted.
-//! `proofs/tla/ParentChunks.tla` checks that this keeps them consistent.
+//! Keeps a parent's chunk documents in step with its text, in the parent's transaction.
 
 mod lookup;
 mod prefetch;
+mod remove;
 mod write;
 
+pub(crate) use lookup::Stored;
 pub(crate) use prefetch::embedding_requests;
+pub(crate) use remove::remove;
 pub(crate) use write::chunk_document;
 
 use std::sync::Arc;
@@ -21,10 +19,11 @@ use query::error::{QueryError, Result};
 use query::mutator::DerivedWrite;
 use query::prepared::PreparedInputMemo;
 use rapidhash::RapidHashSet;
-use schema::CollectionVersion;
+use schema::{CType, CollectionVersion};
 use storage::corekv::Store;
 
 use crate::chunk::hash::distinct;
+use crate::chunk::owner::ChunkOwner;
 use crate::chunk::split::split;
 use crate::collection::Collection;
 use crate::database::DB;
@@ -41,10 +40,25 @@ fn json(doc: &Document) -> Option<serde_json::Value> {
 
 /// The chunk documents one field's new text needs.
 pub(crate) struct FieldChunks {
+    collection: String,
     field: String,
     chunk_collection: String,
     chunks: Vec<(String, String)>,
+    text: bool,
     encrypt: bool,
+    /// The parent is protected, so its writer signs the chunks: a peer
+    /// merges a chunk only from a signer who may update the parent.
+    sign: bool,
+}
+
+fn ensure_text_chunk_plaintext(collection: &str, plan: &FieldChunks) -> Result<()> {
+    if plan.text && plan.encrypt {
+        return Err(QueryError::execution(format!(
+            "@chunk on a Text CRDT field cannot be encrypted. Field: {collection}.{}",
+            plan.field
+        )));
+    }
+    Ok(())
 }
 
 /// Splits every chunked field this write sets to a text.
@@ -64,23 +78,40 @@ pub(crate) fn plan_chunks(
         if !written {
             continue;
         }
-        let Some(text) = doc.get(field).and_then(NormalValue::as_str) else {
-            continue;
+        // A text set to null uses no chunk, so its plan deletes them all.
+        let chunks = match doc.get(field).and_then(NormalValue::as_str) {
+            Some(text) => {
+                let config = crate::chunk::chunk_config(&schema.name, chunked)
+                    .map_err(|error| QueryError::execution(error.to_string()))?;
+                distinct(&split(text, &config))
+                    .into_iter()
+                    .map(|chunk| (chunk.text.clone(), chunk.hash.clone()))
+                    .collect()
+            }
+            None => Vec::new(),
         };
-        let config = crate::chunk::chunk_config(&schema.name, chunked)
-            .map_err(|error| QueryError::execution(error.to_string()))?;
-        let chunks = split(text, &config);
-        plans.push(FieldChunks {
+        let is_text = schema
+            .field_by_name(field)
+            .is_some_and(|field| field.crdt_type == CType::Text);
+        let plan = FieldChunks {
+            collection: schema.name.clone(),
             field: field.to_string(),
             chunk_collection: chunked.collection(&schema.name),
-            chunks: distinct(&chunks)
-                .into_iter()
-                .map(|chunk| (chunk.text.clone(), chunk.hash.clone()))
-                .collect(),
+            chunks,
+            text: is_text,
             encrypt: encryption.is_some_and(|config| config.should_encrypt_field(field)),
-        });
+            sign: schema.policy.is_some(),
+        };
+        ensure_text_chunk_plaintext(&schema.name, &plan)?;
+        plans.push(plan);
     }
     Ok(plans)
+}
+
+/// Drops the plans of fields an update no longer writes. A text that did
+/// not change keeps its chunks, and the parent's block has no link to name.
+pub(crate) fn keep_written(plans: &mut Vec<FieldChunks>, written: &RapidHashSet<String>) {
+    plans.retain(|plan| written.contains(&plan.field));
 }
 
 /// Marks the plans whose field the parent's next block encrypts, by
@@ -90,6 +121,7 @@ pub(crate) fn plan_chunks(
 /// keep only the explicit config.
 pub(crate) async fn inherit_encryption(
     plans: &mut [FieldChunks],
+    collection: &str,
     blockstore: &datastore::NamespaceView,
     heads: &crate::block::builder::DocHeadsSnapshot,
 ) -> Result<()> {
@@ -103,6 +135,7 @@ pub(crate) async fn inherit_encryption(
         )
         .await
         .map_err(QueryError::execution)?;
+        ensure_text_chunk_plaintext(collection, plan)?;
     }
     Ok(())
 }
@@ -139,54 +172,127 @@ where
         self
     }
 
-    /// Creates the chunk documents in `plans` that don't exist yet, encrypted
-    /// as each plan says (see [`inherit_encryption`]) and with their vectors
-    /// from the memo. A new parent can have some already: they may arrive by
-    /// P2P before it. On any miss nothing is written and every miss is noted
-    /// for one wave.
-    pub(crate) async fn create_missing(
+    /// Makes the chunk documents match `plans`, encrypted as each plan says
+    /// (see [`inherit_encryption`]); each new one names its field's link in `commit`.
+    pub(crate) async fn sync_chunks(
         &self,
         parent_doc_id: &str,
+        commit: &[u8],
         plans: Vec<FieldChunks>,
     ) -> Result<Vec<DerivedWrite>> {
+        let links = defra_core::block::Block::from_dag_cbor(commit)
+            .map_err(|e| QueryError::execution(format!("parent block: {e}")))?
+            .links
+            .unwrap_or_default();
         let mut missing = Vec::new();
         let mut first_miss = None;
         for plan in plans {
-            let target = self.open(&plan.chunk_collection).await?;
+            let owner = ChunkOwner {
+                collection: &plan.collection,
+                field: &plan.field,
+                doc_id: parent_doc_id,
+            };
+            let source = links
+                .iter()
+                .find(|link| link.name == plan.field)
+                .map(|link| link.link);
+            let target = self
+                .open(&plan.chunk_collection)
+                .await
+                .map_err(|error| owner.name_in(error))?;
             let planned: RapidHashSet<&str> =
                 plan.chunks.iter().map(|(_, hash)| hash.as_str()).collect();
             // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3381): reuse trusts the vector of a chunk any peer sent.
-            let existing = target.existing_of(parent_doc_id, &planned).await?;
+            let stored = target
+                .stored_of(parent_doc_id)
+                .await
+                .map_err(|error| owner.name_in(error))?;
+            let settled = target
+                .settle(
+                    parent_doc_id,
+                    &planned,
+                    &stored,
+                    source.as_ref(),
+                    source.as_ref(),
+                )
+                .await
+                .map_err(|error| owner.name_in(error))?;
             let mut docs = Vec::new();
             for (text, hash) in plan.chunks {
-                if existing.contains(&hash) {
+                if settled.held.contains(&hash) {
                     continue;
                 }
-                let mut doc = Self::chunk_document(&target, parent_doc_id, text, hash.clone())?;
-                if let Some(miss) = self.embed(&target, &mut doc)? {
+                let mut doc = Self::chunk_document(&target, parent_doc_id, text, hash.clone())
+                    .map_err(|error| owner.name_in(error))?;
+                let named = match self
+                    .imported_source(&target, parent_doc_id, &hash)
+                    .map_err(|error| owner.name_in(error))?
+                {
+                    // The commit is the backup's, so the chunk must not wait for it to merge here.
+                    Some(named) => {
+                        crate::docid::map::set_block_doc_id_mapping(
+                            &target.systemstore,
+                            &named.to_string(),
+                            parent_doc_id,
+                        )
+                        .await
+                        .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
+                        named
+                    }
+                    None => source.ok_or_else(|| {
+                        owner.name_in(QueryError::execution("parent block has no field link"))
+                    })?,
+                };
+                crate::chunk::source::set_source(&mut doc, &named)
+                    .map_err(|e| owner.name_in(QueryError::execution(e.to_string())))?;
+                if let Some(miss) = self
+                    .embed(&target, &mut doc)
+                    .map_err(|error| owner.name_in(error))?
+                {
                     first_miss.get_or_insert(miss);
                 }
                 docs.push((doc, hash));
             }
-            missing.push((target, plan.encrypt, docs));
+            missing.push((
+                plan.collection,
+                plan.field,
+                target,
+                settled.delete,
+                plan.encrypt,
+                plan.sign,
+                docs,
+            ));
         }
-        // TODO(https://github.com/sourcenetwork/defradb.rs/issues/3380): one deadline bounds the whole wave.
+        // On a miss nothing is written; every miss is noted for one wave.
         if let Some(miss) = first_miss {
             return Err(QueryError::NeedsInput(miss));
         }
         let mut written = Vec::new();
-        for (target, encrypt, docs) in missing {
-            for (doc, hash) in docs {
-                written.push(
-                    self.create(&target, parent_doc_id, doc, hash, encrypt)
-                        .await?,
+        for (collection, field, target, unneeded, encrypt, sign, docs) in missing {
+            let owner = ChunkOwner {
+                collection: &collection,
+                field: &field,
+                doc_id: parent_doc_id,
+            };
+            for doc_short_id in unneeded {
+                written.extend(
+                    self.delete(&target, doc_short_id)
+                        .await
+                        .map_err(|error| owner.name_in(error))?,
                 );
+            }
+            for (doc, hash) in docs {
+                let write = self
+                    .create(&target, parent_doc_id, doc, hash, encrypt, sign)
+                    .await
+                    .map_err(|error| owner.name_in(error))?;
+                written.push(write);
             }
         }
         Ok(written)
     }
 
-    /// Deletes all chunk documents of `parent_doc_id`, old ones included.
+    /// Deletes all chunk documents of `parent_doc_id`.
     pub(crate) async fn delete_all(
         &self,
         parent: &CollectionVersion,
@@ -194,13 +300,58 @@ where
     ) -> Result<Vec<DerivedWrite>> {
         let mut written = Vec::new();
         for chunked in &parent.chunked_fields {
-            let target = self.open(&chunked.collection(&parent.name)).await?;
-            for doc_short_id in target.chunks_of(parent_doc_id).await? {
-                if let Some(write) = self.delete(&target, doc_short_id).await? {
-                    written.push(write);
-                }
-            }
+            let owner = ChunkOwner {
+                collection: &parent.name,
+                field: &chunked.field_name,
+                doc_id: parent_doc_id,
+            };
+            self.delete_field(&owner, &chunked.collection(&parent.name), &mut written)
+                .await
+                .map_err(|error| owner.name_in(error))?;
         }
         Ok(written)
+    }
+
+    async fn delete_field(
+        &self,
+        owner: &ChunkOwner<'_>,
+        chunk_collection: &str,
+        written: &mut Vec<DerivedWrite>,
+    ) -> Result<()> {
+        let target = self.open(chunk_collection).await?;
+        for doc_short_id in target.chunks_of(owner.doc_id).await? {
+            if let Some(write) = self.delete(&target, doc_short_id).await? {
+                written.push(write);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_planning_refuses_encryption_for_text_crdt_fields() {
+        let schema = query::parse_sdl("type Note { body: String @chunk @crdt(type: text) }")
+            .unwrap()
+            .into_iter()
+            .find(|collection| collection.name == "Note")
+            .unwrap();
+        let mut doc = Document::new(schema.clone());
+        doc.set("body", NormalValue::String("plain text".into()))
+            .unwrap();
+
+        assert_eq!(plan_chunks(&schema, &doc, None, None).unwrap().len(), 1);
+        let encryption = EncryptionConfig {
+            encrypt_fields: vec!["body".into()],
+            ..Default::default()
+        };
+        assert!(matches!(
+            plan_chunks(&schema, &doc, None, Some(&encryption)),
+            Err(QueryError::Execution(message))
+                if message == "@chunk on a Text CRDT field cannot be encrypted. Field: Note.body"
+        ));
     }
 }

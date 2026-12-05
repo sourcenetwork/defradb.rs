@@ -19,10 +19,26 @@ use axum::{
 
 use defra_core::RequestContext;
 
+use crate::handlers::txn_header::txn_id_from_headers;
 use crate::identity_extractor::{caller_from_headers, ExtractIdentity, MiddlewareIdentity};
 use crate::nac_guard::require_permissions;
 use crate::route_permissions::{self, route_permission, RoutePermission};
 use crate::router::{AppState, NodePermission};
+
+/// The header a client names itself by: its writes' update events carry the
+/// tag, and a subscription that sends it skips those events. Go has no such
+/// header and ignores it.
+pub const ORIGIN_HEADER_NAME: &str = "x-defradb-origin";
+
+/// The origin `headers` name ([`ORIGIN_HEADER_NAME`]); an empty or non-ASCII
+/// value names none.
+pub(crate) fn origin_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get(ORIGIN_HEADER_NAME)
+        .and_then(|value| value.to_str().ok())
+        .filter(|origin| !origin.is_empty())
+        .map(str::to_owned)
+}
 
 /// Auth middleware that enforces route-level permissions.
 ///
@@ -43,7 +59,16 @@ pub async fn auth_middleware(
             ""
         });
 
-    let permission = route_permission(path, &method);
+    let names_txn = matches!(txn_id_from_headers(request.headers()), Ok(Some(_)));
+    let permission = match route_permission(path, &method) {
+        // The operation decides it in the transaction the request names.
+        RoutePermission::Required(_)
+            if names_txn && route_permissions::decided_in_txn(path, &method) =>
+        {
+            RoutePermission::IdentityOnly
+        }
+        permission => permission,
+    };
     let is_exempt = matches!(permission, RoutePermission::Exempt);
     let reads_collection_first = route_permissions::reads_collection_first(path, &method);
 
@@ -53,7 +78,7 @@ pub async fn auth_middleware(
     let caller = match permission {
         RoutePermission::Exempt => None,
         RoutePermission::IdentityOnly | RoutePermission::Dynamic | RoutePermission::Required(_) => {
-            match caller_from_headers(request.headers(), state.doc_acp.as_deref()) {
+            match caller_from_headers(request.headers(), state.document_acp()) {
                 Ok(did) => did,
                 Err(err) => return err.into_response(),
             }
@@ -109,10 +134,12 @@ fn bind_caller(
             })
             .map(|token| token.trim().to_owned())
     });
+    let origin = origin_from_headers(request.headers());
     let context = RequestContext::default()
         .with_identity(scoped.clone())
         .with_bearer(scoped, bearer)
-        .with_authorization_expiration(expiration);
+        .with_authorization_expiration(expiration)
+        .with_origin(origin);
     request.extensions_mut().insert(context.clone());
     (acting_did, context)
 }
@@ -125,7 +152,7 @@ pub async fn authenticate_application(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let caller = match caller_from_headers(request.headers(), state.doc_acp.as_deref()) {
+    let caller = match caller_from_headers(request.headers(), state.document_acp()) {
         Ok(caller) => caller,
         Err(error) => return error.into_response(),
     };

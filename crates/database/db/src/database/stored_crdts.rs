@@ -30,15 +30,18 @@ where
 pub(crate) async fn record(
     datastore: &NamespaceView,
     crdts: Vec<CrdtName>,
-) -> std::result::Result<(), storage::corekv::Error> {
+) -> storage::corekv::Result<()> {
     if crdts.is_empty() {
         return Ok(());
     }
-    let systemstore = datastore.sibling(Namespace::Systemstore);
+    let mut systemstore = datastore.sibling(Namespace::Systemstore);
     for crdt in crdts {
-        systemstore
-            .set(&StoredCrdtTypeKey::new(crdt.as_str()).bytes(), &[])
-            .await?;
+        storage::corekv::Writer::set(
+            &mut systemstore,
+            &StoredCrdtTypeKey::new(crdt.as_str()).bytes(),
+            &[],
+        )
+        .await?;
     }
     Ok(())
 }

@@ -16,7 +16,11 @@ mod dac {
         mod with_perm_invalid_expr;
         mod with_unused_relations;
     }
+    mod authoritative_absence;
     mod avg;
+    mod bind_existing;
+    mod bind_existing_deactivate;
+    mod bls_identity;
     mod branchable {
         mod collection_commits;
         mod collection_mutation;
@@ -93,6 +97,7 @@ mod dac {
     mod similarity;
     mod relationship {
         mod doc_actor {
+            mod checks;
             mod add {
                 mod invalid;
                 mod with_delete;
@@ -155,6 +160,7 @@ mod nac {
     mod delete_p2p_replicator;
     mod disable_nac;
     mod disconnect_p2p_peer;
+    mod explain_sources;
     mod get_collection_by_id;
     mod get_collection_by_name;
     mod get_collection_by_version;
@@ -186,6 +192,7 @@ mod nac {
         mod add_p2p_replicator;
         mod add_view;
         mod connect_p2p_peer;
+        mod dac_bypass_paths;
         mod dac_bypass_with_nac_off;
         mod delete_dac_relationship;
         mod delete_document;

@@ -66,6 +66,7 @@ impl MockIndexOperations {
 
 #[async_trait]
 impl IndexOperations for MockIndexOperations {
+    #[allow(clippy::too_many_arguments)]
     async fn create_index(
         &self,
         collection: &str,
@@ -73,8 +74,9 @@ impl IndexOperations for MockIndexOperations {
         name: Option<&str>,
         unique: bool,
         vector: Option<schema::VectorIndexDescription>,
+        fulltext: Option<schema::FullTextIndexDescription>,
         _build_in_background: bool,
-    ) -> Result<IndexInfo, String> {
+    ) -> crate::Result<IndexInfo> {
         let index_name = match name {
             Some(n) => n.to_string(),
             None => {
@@ -84,7 +86,9 @@ impl IndexOperations for MockIndexOperations {
         };
 
         let index = IndexInfo {
-            kind: vector.map(schema::IndexKind::Vector),
+            kind: fulltext
+                .map(schema::IndexKind::FullText)
+                .or_else(|| vector.map(schema::IndexKind::Vector)),
             id: 0,
             name: index_name,
             collection: collection.to_string(),
@@ -104,7 +108,7 @@ impl IndexOperations for MockIndexOperations {
         Ok(index)
     }
 
-    async fn list_indexes(&self, collection: Option<&str>) -> Result<Vec<IndexInfo>, String> {
+    async fn list_indexes(&self, collection: Option<&str>) -> crate::Result<Vec<IndexInfo>> {
         Ok(self.indexes.peek(|indexes| match collection {
             Some(col) => indexes
                 .iter()
@@ -115,7 +119,7 @@ impl IndexOperations for MockIndexOperations {
         }))
     }
 
-    async fn delete_index(&self, collection: &str, name: &str) -> Result<(), String> {
+    async fn delete_index(&self, collection: &str, name: &str) -> crate::Result<()> {
         let removed = update_vec(&self.indexes, |indexes| {
             let initial_len = indexes.len();
             indexes.retain(|i| !(i.collection == collection && i.name == name));
@@ -124,10 +128,10 @@ impl IndexOperations for MockIndexOperations {
         if removed {
             Ok(())
         } else {
-            Err(format!(
+            Err(crate::HttpError::NotFound(format!(
                 "index '{}' not found in collection '{}'",
                 name, collection
-            ))
+            )))
         }
     }
 }
@@ -149,6 +153,7 @@ impl FailingMockIndexOperations {
 
 #[async_trait]
 impl IndexOperations for FailingMockIndexOperations {
+    #[allow(clippy::too_many_arguments)]
     async fn create_index(
         &self,
         _collection: &str,
@@ -156,16 +161,17 @@ impl IndexOperations for FailingMockIndexOperations {
         _name: Option<&str>,
         _unique: bool,
         _vector: Option<schema::VectorIndexDescription>,
+        _fulltext: Option<schema::FullTextIndexDescription>,
         _build_in_background: bool,
-    ) -> Result<IndexInfo, String> {
-        Err(self.error.clone())
+    ) -> crate::Result<IndexInfo> {
+        Err(crate::HttpError::Operation(self.error.clone()))
     }
 
-    async fn list_indexes(&self, _collection: Option<&str>) -> Result<Vec<IndexInfo>, String> {
-        Err(self.error.clone())
+    async fn list_indexes(&self, _collection: Option<&str>) -> crate::Result<Vec<IndexInfo>> {
+        Err(crate::HttpError::Operation(self.error.clone()))
     }
 
-    async fn delete_index(&self, _collection: &str, _name: &str) -> Result<(), String> {
-        Err(self.error.clone())
+    async fn delete_index(&self, _collection: &str, _name: &str) -> crate::Result<()> {
+        Err(crate::HttpError::Operation(self.error.clone()))
     }
 }

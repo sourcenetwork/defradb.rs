@@ -207,7 +207,7 @@ fn extract_conditions_recursive(
 /// - `_all` with `_eq` - CAN use index (but may need post-filtering)
 /// - `_none` - CANNOT use index efficiently (requires full scan)
 pub fn can_use_index(filter: &Filter, index: &IndexDescription) -> bool {
-    if index.is_vector() || filter.is_empty() || index.fields.is_empty() {
+    if !index.is_ordered() || filter.is_empty() || index.fields.is_empty() {
         return false;
     }
 
@@ -286,7 +286,8 @@ pub fn can_use_index(filter: &Filter, index: &IndexDescription) -> bool {
 ///
 /// This matches Go DefraDB's `CanBeOrderedByIndex` behavior.
 pub fn can_be_ordered_by_index(order_by: &OrderBy, index: &IndexDescription) -> (bool, bool) {
-    if order_by.is_empty() || order_by.conditions.len() > index.fields.len() {
+    if !index.is_ordered() || order_by.is_empty() || order_by.conditions.len() > index.fields.len()
+    {
         return (false, false);
     }
 

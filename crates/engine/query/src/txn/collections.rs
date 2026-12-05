@@ -10,7 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use defra_core::RequestContext;
-use schema::CollectionVersion;
+use schema::{CollectionVersion, PolicyDescription};
 use storage::corekv::MaybeSend;
 
 use crate::collection_provider::CollectionProvider;
@@ -51,9 +51,7 @@ where
     async fn lookup<T, L>(&self, lookup: L) -> Result<T>
     where
         T: MaybeSend + 'static,
-        L: FnOnce(Arc<dyn CollectionProvider>) -> MaybeBoxFuture<'static, Result<T>>
-            + Send
-            + 'static,
+        L: LookupCallback<T> + Send + 'static,
     {
         let fallback = Arc::clone(&self.fallback);
         let job = txn_job(move |turn| {
@@ -100,4 +98,30 @@ where
         })
         .await
     }
+
+    async fn effective_policy_for_version(
+        &self,
+        version: &CollectionVersion,
+    ) -> Result<Option<PolicyDescription>> {
+        let version = version.clone();
+        self.lookup(move |provider| {
+            Box::pin(async move { provider.effective_policy_for_version(&version).await })
+        })
+        .await
+    }
+}
+
+trait LookupCallback<T>:
+    FnOnce(Arc<dyn CollectionProvider>) -> MaybeBoxFuture<'static, Result<T>>
+where
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T> LookupCallback<T> for CallbackImplementation
+where
+    T: MaybeSend + 'static,
+    CallbackImplementation:
+        FnOnce(Arc<dyn CollectionProvider>) -> MaybeBoxFuture<'static, Result<T>> + ?Sized,
+{
 }

@@ -9,18 +9,19 @@ use thiserror::Error;
 
 use crate::{
     chunk_collection_name, CType, ChunkedField, CollectionVersion, FieldKind, CHUNK_HASH_FIELD,
-    CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
+    CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
 };
 
 /// Smaller chunks carry too little text to embed or rank well.
 pub const MIN_CHUNK_MAX_CHARS: u32 = 64;
 
 /// The fields a chunk collection's parent writes into every chunk.
-const GENERATED_CHUNK_FIELDS: [&str; 4] = [
+const GENERATED_CHUNK_FIELDS: [&str; 5] = [
     CHUNK_SOURCE_FIELD,
     CHUNK_SOURCE_ID_FIELD,
     CHUNK_TEXT_FIELD,
     CHUNK_HASH_FIELD,
+    CHUNK_SOURCE_CID_FIELD,
 ];
 
 /// A `@chunk` setting no schema could have declared, or one a later version changed.
@@ -35,8 +36,8 @@ pub enum ChunkSettingsError {
     #[error("@chunk is set twice. Field: {field}")]
     DuplicateField { field: String },
 
-    #[error("@chunk is only allowed on a last-writer-wins String field. Field: {field}")]
-    NotLwwString { field: String },
+    #[error("@chunk is only allowed on a String field with the LWW or Text CRDT. Field: {field}")]
+    NotChunkable { field: String },
 
     #[error("@chunk is not allowed in a view. Field: {field}")]
     InView { field: String },
@@ -98,7 +99,11 @@ impl fmt::Display for ChunkSettingsChange {
 }
 
 /// Refuses a `maxChars` below [`MIN_CHUNK_MAX_CHARS`]. `field` is written `Type.field`.
-pub fn ensure_chunk_max_chars(field: &str, max_chars: u32) -> Result<(), ChunkSettingsError> {
+pub fn ensure_chunk_max_chars(field: &str, max_chars: u32) -> crate::Result<()> {
+    validate_chunk_max_chars(field, max_chars).map_err(Into::into)
+}
+
+fn validate_chunk_max_chars(field: &str, max_chars: u32) -> Result<(), ChunkSettingsError> {
     if max_chars < MIN_CHUNK_MAX_CHARS {
         return Err(ChunkSettingsError::MaxCharsTooSmall {
             field: field.to_string(),
@@ -157,13 +162,14 @@ fn sorted_by_name(fields: &[ChunkedField]) -> Vec<&ChunkedField> {
 pub fn ensure_chunk_settings_kept(
     previous: &CollectionVersion,
     next: &CollectionVersion,
-) -> Result<(), ChunkSettingsError> {
+) -> crate::Result<()> {
     match chunk_settings_change(previous, next) {
         Some(changed) => Err(ChunkSettingsError::Changed {
             collection: next.name.clone(),
             version_id: next.version_id.clone(),
             changed,
-        }),
+        }
+        .into()),
         None => Ok(()),
     }
 }
@@ -176,7 +182,7 @@ pub fn chunk_settings_errors(version: &CollectionVersion) -> Vec<ChunkSettingsEr
     let mut seen = RapidHashSet::with_capacity(version.chunked_fields.len());
     for chunked in &version.chunked_fields {
         let field = format!("{}.{}", version.name, chunked.field_name);
-        if let Err(error) = ensure_chunk_max_chars(&field, chunked.max_chars) {
+        if let Err(error) = validate_chunk_max_chars(&field, chunked.max_chars) {
             errors.push(error);
         }
         if !seen.insert(chunked.field_name.as_str()) {
@@ -184,14 +190,17 @@ pub fn chunk_settings_errors(version: &CollectionVersion) -> Vec<ChunkSettingsEr
                 field: field.clone(),
             });
         }
-        let is_lww_string = version
+        let is_chunkable = version
             .field_by_name(&chunked.field_name)
             .is_some_and(|text| {
                 text.kind == FieldKind::string()
-                    && matches!(text.crdt_type, CType::None | CType::LwwRegister)
+                    && matches!(
+                        text.crdt_type,
+                        CType::None | CType::LwwRegister | CType::Text
+                    )
             });
-        if !is_lww_string {
-            errors.push(ChunkSettingsError::NotLwwString {
+        if !is_chunkable {
+            errors.push(ChunkSettingsError::NotChunkable {
                 field: field.clone(),
             });
         }
@@ -231,7 +240,7 @@ pub fn chunk_settings_errors(version: &CollectionVersion) -> Vec<ChunkSettingsEr
 pub fn ensure_chunk_parent(
     parent: &CollectionVersion,
     chunks: &CollectionVersion,
-) -> Result<(), ChunkSettingsError> {
+) -> crate::Result<()> {
     let Some(named) = &chunks.chunk_of else {
         return Ok(());
     };
@@ -242,5 +251,6 @@ pub fn ensure_chunk_parent(
         collection: chunks.name.clone(),
         parent: named.collection.clone(),
         parent_field: named.field_name.clone(),
-    })
+    }
+    .into())
 }

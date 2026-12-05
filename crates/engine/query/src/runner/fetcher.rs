@@ -254,8 +254,45 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
+    async fn get_by_index_prefix_with_values(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        prefix_values: &[document::NormalValue],
+    ) -> Result<Option<Vec<crate::fetcher::IndexScanEntry>>> {
+        self.get_fetcher()
+            .get_by_index_prefix_with_values(collection_name, index_name, prefix_values)
+            .await
+    }
+
     fn supports_index_queries(&self) -> bool {
         self.indexes && self.get_fetcher().supports_index_queries()
+    }
+
+    async fn estimate_index_scan(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+        cap: u64,
+    ) -> Result<Option<u64>> {
+        self.get_fetcher()
+            .estimate_index_scan(collection_name, params, cap)
+            .await
+    }
+
+    async fn estimate_document_scan(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        cap: u64,
+    ) -> Result<Option<u64>> {
+        self.get_fetcher()
+            .estimate_document_scan(collection_name, show_deleted, cap)
+            .await
+    }
+
+    async fn is_collection_cid(&self, cid: &str) -> Result<Option<bool>> {
+        self.get_fetcher().is_collection_cid(cid).await
     }
 
     async fn index_prefix_entries(
@@ -266,6 +303,18 @@ impl DocFetcher for FetcherWrapper {
     ) -> Result<Option<Vec<Vec<crate::fetcher::IndexEntryValues>>>> {
         self.get_fetcher()
             .index_prefix_entries(collection_name, index_name, prefixes)
+            .await
+    }
+
+    async fn index_entries_outside(
+        &self,
+        collection_name: &str,
+        index_name: &str,
+        known: &rapidhash::RapidHashSet<u64>,
+        limit: usize,
+    ) -> Result<Option<Vec<crate::fetcher::IndexEntryValues>>> {
+        self.get_fetcher()
+            .index_entries_outside(collection_name, index_name, known, limit)
             .await
     }
 
@@ -333,11 +382,12 @@ impl DocFetcher for FetcherWrapper {
         self.get_fetcher()
             .search_fulltext_scored(collection_name, field_name, query)
             .await
-            .map_err(|e| {
-                QueryError::execution(format!(
+            .map_err(|error| match error {
+                QueryError::FullTextIndexNotReady { .. } => error,
+                other => QueryError::execution(format!(
                     "fetcher error during fulltext search for collection '{}' field '{}': {}",
-                    collection_name, field_name, e
-                ))
+                    collection_name, field_name, other
+                )),
             })
     }
 

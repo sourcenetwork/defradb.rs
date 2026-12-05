@@ -7,9 +7,8 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use defra_http::{Server, ServerConfig};
-use query::error::{Result, TransactionError};
 use query::executor::{QueryExecutor, QueryRequest, QueryResponse};
-use query::TransactionHandle;
+use query::{Result, TransactionHandle};
 use regolith::sync::Event;
 use tower::ServiceExt;
 
@@ -55,10 +54,7 @@ impl QueryExecutor for HeldCommit {
         self.execute(request).await
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> Result<TransactionHandle> {
         if self.hold_begin {
             self.started.set();
             self.release.wait().await;
@@ -67,20 +63,14 @@ impl QueryExecutor for HeldCommit {
         Ok(TransactionHandle::new("42".to_owned()))
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> Result<()> {
         self.started.set();
         self.release.wait().await;
         self.completed.set();
         Ok(())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> Result<()> {
         Ok(())
     }
 
@@ -117,7 +107,7 @@ fn a_commit_past_its_bound_answers_unknown_and_keeps_running() {
                 .await
                 .unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(value["outcome"], "unknown");
+            assert_eq!(value["outcome"], "indeterminate");
 
             commit.release.set();
             nuclei::time::timeout(Duration::from_secs(5), commit.completed.wait())

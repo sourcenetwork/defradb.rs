@@ -2,8 +2,6 @@
 //! node) calls: `P2POperations`, its inputs and errors, and the management
 //! channel's requester.
 
-use thiserror::Error;
-
 /// The `bind_request` an operations trait provides: the handle that serves
 /// one request (see `crate::request_scope`).
 macro_rules! bind_request {
@@ -82,47 +80,7 @@ pub struct ExplicitReplayCapabilityInput {
     pub capability: String,
 }
 
-/// P2P error categories every edge maps to its own status or code.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum P2PError {
-    #[error("invalid request: {0}")]
-    InvalidInput(String),
-
-    #[error("not found: {0}")]
-    NotFound(String),
-
-    #[error("unauthorized: {0}")]
-    Unauthorized(String),
-
-    #[error("unsupported operation: {0}")]
-    Unsupported(String),
-
-    #[error("transport error: {0}")]
-    Transport(String),
-
-    #[error("internal error: {0}")]
-    Internal(String),
-}
-
-pub type P2PResult<T> = Result<T, P2PError>;
-
-impl From<String> for P2PError {
-    fn from(message: String) -> Self {
-        Self::Internal(message)
-    }
-}
-
-impl From<&str> for P2PError {
-    fn from(message: &str) -> Self {
-        Self::Internal(message.to_string())
-    }
-}
-
-impl P2PError {
-    pub fn unsupported(message: impl Into<String>) -> Self {
-        Self::Unsupported(message.into())
-    }
-}
+pub use crate::error::{P2PError, P2PResult};
 
 /// Raw transport-specific peer identifier.
 ///
@@ -175,8 +133,7 @@ impl std::fmt::Display for TransportPeerId {
 ///
 /// Abstracts P2P host functionality to decouple HTTP handlers from the
 /// actual P2P implementation, enabling both dependency injection and testing.
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[async_trait::async_trait]
 pub trait P2POperations: defra_core::thread_bounds::MaybeSendSync {
     bind_request!(P2POperations);
 
@@ -244,6 +201,15 @@ pub trait P2POperations: defra_core::thread_bounds::MaybeSendSync {
     /// Connect to a peer at the given address.
     async fn connect_peer(&self, addr: &str) -> P2PResult<()>;
 
+    /// Connect to a bootstrap peer the node's own configuration names
+    /// (`net.peers`, `PincConfig::bootstrap_peers`): the node dials as
+    /// itself, so node access control, which checks the caller of
+    /// [`connect_peer`](Self::connect_peer), does not refuse it. A transport
+    /// whose `connect_peer` checks no caller keeps this default.
+    async fn connect_bootstrap_peer(&self, addr: &str) -> P2PResult<()> {
+        self.connect_peer(addr).await
+    }
+
     /// Disconnect the live connection to the peer at the given address.
     async fn disconnect_peer(&self, addr: &str) -> P2PResult<()>;
 
@@ -294,7 +260,7 @@ pub trait P2POperations: defra_core::thread_bounds::MaybeSendSync {
 
     /// Notify the transport that local network conditions may have changed.
     ///
-    /// Some transports, such as iroh, use this to refresh relay/direct
+    /// pinc uses this to refresh relay/direct
     /// connectivity after interface changes. Transports that do not require
     /// explicit handling may treat this as a no-op.
     async fn notify_network_change(&self) -> P2PResult<()> {
@@ -552,21 +518,20 @@ pub const MANAGE_UNAUTHORIZED: &str = "unauthorized";
 /// port. To manage B, a caller hits this node's (A's) HTTP API; this node then
 /// sends a signed P2P management request to B, relaying the caller-minted actor
 /// token (a JWT with `aud` = B's peer-id).
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[async_trait::async_trait]
 pub trait ManageRequester: defra_core::thread_bounds::MaybeSendSync {
     /// Relay a mutating management request to the peer at `target_addr`.
     ///
     /// `target_addr` is the peer's shareable address (this node dials it).
     /// `auth_token` is the caller-minted JWT (`aud` = the target peer-id).
-    /// Returns `Ok(())` on success, or an error string (`"unauthorized"` when
-    /// the remote NAC denies the operation).
+    /// Returns `Ok(())` on success, or an error whose message is `"unauthorized"` when
+    /// the remote NAC denies the operation.
     async fn manage(
         &self,
         target_addr: &str,
         auth_token: Vec<u8>,
         op: RemoteManageOp,
-    ) -> Result<(), String>;
+    ) -> crate::Result<()>;
 
     /// Relay a read-only management query to the peer at `target_addr`.
     async fn manage_query(
@@ -574,7 +539,7 @@ pub trait ManageRequester: defra_core::thread_bounds::MaybeSendSync {
         target_addr: &str,
         auth_token: Vec<u8>,
         op: RemoteManageQueryOp,
-    ) -> Result<RemoteManageQueryResult, String>;
+    ) -> crate::Result<RemoteManageQueryResult>;
 }
 
 #[cfg(test)]

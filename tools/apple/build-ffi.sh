@@ -9,7 +9,7 @@ HEADER_PATH="$OUT_DIR/include/defra.h"
 MODULEMAP_PATH="$OUT_DIR/include/module.modulemap"
 FRAMEWORK_NAME="${FRAMEWORK_NAME:-DefraFFI}"
 LIB_NAME="${LIB_NAME:-ffi}"
-FEATURES="${FEATURES:-iroh,native}"
+FEATURES="${FEATURES:-p2p,native}"
 NO_DEFAULT_FEATURES="${NO_DEFAULT_FEATURES:-1}"
 DEVICE_TARGET="${DEVICE_TARGET:-aarch64-apple-ios}"
 SIM_TARGETS="${SIM_TARGETS:-aarch64-apple-ios-sim x86_64-apple-ios}"
@@ -38,7 +38,7 @@ require_tool xcrun
 require_sdk iphoneos
 require_sdk iphonesimulator
 
-rm -rf "$OUT_DIR/include" "$OUT_DIR/lib" "$OUT_DIR/xcframework" "$SWIFT_PACKAGE_DIR"
+rm -rf -- "${OUT_DIR:?}/include" "${OUT_DIR:?}/lib" "${OUT_DIR:?}/xcframework" "${SWIFT_PACKAGE_DIR:?}"
 mkdir -p "$OUT_DIR/include" "$OUT_DIR/lib" "$OUT_DIR/xcframework" "$SWIFT_PACKAGE_DIR"
 
 feature_args=()

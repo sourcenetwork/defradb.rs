@@ -113,7 +113,7 @@ pub(super) async fn arrivals(node: &Node, reader: Option<Did>) -> Vec<String> {
         .collect()
 }
 
-async fn signed_bytes(node: &Node, cid: &cid::Cid, reader: Option<Did>) -> Result<(), String> {
+async fn signed_bytes(node: &Node, cid: &cid::Cid, reader: Option<Did>) -> db::Result<()> {
     db::block::verify::authorized_signed_block_bytes_as(
         &RequestContext::default(),
         &node.db,
@@ -130,13 +130,19 @@ fn a_chunk_block_is_served_signed_only_to_a_reader_of_its_parent() {
     workers::block_on(async {
         let author = node().await;
         let peer = node().await;
-        let parent = add_article(&peer).await;
+        // The signed chunk arrives first; the peer's own create of the same
+        // article then keeps it instead of writing an unsigned copy.
+        let parent = add_article(&author).await;
         let (_, cid) = merge_chunk(&author, &peer, &parent, BODY, Some(&signing())).await;
+        assert_eq!(add_article(&peer).await, parent);
 
         signed_bytes(&peer, &cid, Some(owner())).await.unwrap();
         for reader in readers() {
             let denied = signed_bytes(&peer, &cid, reader).await.unwrap_err();
-            assert!(denied.contains("missing permission"), "{denied}");
+            assert!(
+                denied.to_string().contains("missing permission"),
+                "{denied}"
+            );
         }
 
         // Blocks are history, so a deleted parent's reader still gets them.
@@ -155,7 +161,10 @@ fn a_chunk_block_whose_parent_has_not_arrived_is_not_served() {
         let (_, cid) = merge_chunk(&author, &peer, &missing, BODY, Some(&signing())).await;
 
         let denied = signed_bytes(&peer, &cid, Some(owner())).await.unwrap_err();
-        assert!(denied.contains("parent is not known here"), "{denied}");
+        assert!(
+            denied.to_string().contains("parent is not known here"),
+            "{denied}"
+        );
     })
     .unwrap()
 }
@@ -246,7 +255,7 @@ impl ReadValidator for RefuseChunks {
         collection.name == CHUNKS
     }
 
-    async fn may_read(&self, _request: &ReadRequest<'_>) -> Result<bool, String> {
+    async fn may_read(&self, _request: &ReadRequest<'_>) -> query::Result<bool> {
         Ok(false)
     }
 }

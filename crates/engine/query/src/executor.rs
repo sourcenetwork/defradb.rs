@@ -12,7 +12,7 @@ use serde_json::Value as JsonValue;
 use storage::corekv::MaybeSendSync;
 
 use crate::error::{Result, TransactionError};
-use crate::txn::TransactionHandle;
+use crate::txn::{TransactionHandle, WriteOutcome};
 
 /// Where an asynchronous request's response goes: called once, on the
 /// thread that finished the request (see [`QueryExecutor::execute_then`]).
@@ -339,10 +339,14 @@ pub struct GqlWarning {
 pub const WARNING_CODE_VECTOR_INDEX_UNUSED: &str = "VECTOR_INDEX_UNUSED";
 
 /// GraphQL error extensions exposed to clients.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueryResponseErrorExtensions {
     /// Stable machine-readable error code.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub code: String,
+    /// Whether a write was aborted, committed, or left indeterminate.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub outcome: Option<WriteOutcome>,
     /// The document ACP provider's time, in Unix seconds, for
     /// [`DELEGATION_OUTSIDE_WINDOW_ERROR_CODE`].
     #[serde(
@@ -409,8 +413,18 @@ impl QueryResponseError {
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.extensions = Some(QueryResponseErrorExtensions {
             code: code.into(),
+            outcome: None,
             provider_time: None,
         });
+        self
+    }
+
+    /// Record whether a write was applied. Only `aborted` is safe for a
+    /// client to resend unchanged.
+    pub fn with_outcome(mut self, outcome: WriteOutcome) -> Self {
+        self.extensions
+            .get_or_insert_with(QueryResponseErrorExtensions::default)
+            .outcome = Some(outcome);
         self
     }
 
@@ -447,6 +461,7 @@ impl QueryResponseError {
         self.extensions
             .as_ref()
             .map(|extensions| extensions.code.as_str())
+            .filter(|code| !code.is_empty())
     }
 
     /// Convert a query error while retaining machine-readable failure metadata.
@@ -487,6 +502,7 @@ impl QueryResponseError {
             _ => None,
         };
         let invalid_request = error.is_invalid_request();
+        let commit_outcome = error.commit_outcome();
         let document_code = error.code();
         let response_error = Self::new(error.to_string());
         let mut response_error = if let Some(code) = document_code {
@@ -523,6 +539,10 @@ impl QueryResponseError {
         };
         response_error.retry_input = retry_input;
         response_error.invalid_request = invalid_request;
+        response_error = match commit_outcome.and_then(WriteOutcome::of_commit) {
+            Some(outcome) => response_error.with_outcome(outcome),
+            None => response_error,
+        };
         response_error
     }
 
@@ -553,7 +573,10 @@ mod prepared_retry_tests {
     }
 }
 
-impl<S: Into<String>> From<S> for QueryResponseError {
+impl<S> From<S> for QueryResponseError
+where
+    S: Into<String>,
+{
     fn from(msg: S) -> Self {
         Self::new(msg)
     }
@@ -584,17 +607,21 @@ pub struct ErrorLocation {
 /// ```ignore
 /// use query::{QueryExecutor, QueryRequest, QueryResponse};
 ///
-/// async fn handle_graphql<E: QueryExecutor>(
+/// async fn handle_graphql<E>(
 ///     executor: &E,
 ///     request: QueryRequest,
-/// ) -> QueryResponse {
+/// ) -> QueryResponse
+/// where E: QueryExecutor,
+/// {
 ///     executor.execute(request).await
 /// }
 ///
-/// async fn handle_transaction<E: QueryExecutor>(
+/// async fn handle_transaction<E>(
 ///     executor: &E,
 ///     queries: Vec<QueryRequest>,
-/// ) -> Result<Vec<QueryResponse>, TransactionError> {
+/// ) -> query::Result<Vec<QueryResponse>>
+/// where E: QueryExecutor,
+/// {
 ///     let context = RequestContext::default();
 ///     let handle = executor.begin_txn_as(&context, false).await?;
 ///     let mut responses = Vec::new();
@@ -603,7 +630,7 @@ pub struct ErrorLocation {
 ///         let resp = executor.execute_in_txn(query, &handle).await;
 ///         if resp.has_errors() {
 ///             executor.discard_txn_as(&context, &handle).await.ok();
-///             return Err(TransactionError::execution("query failed"));
+///             return Err(TransactionError::execution("query failed").into());
 ///         }
 ///         responses.push(resp);
 ///     }
@@ -688,8 +715,9 @@ pub trait QueryExecutor: MaybeSendSync {
 
     /// Privileged authorization observations in the transaction's snapshot.
     /// The caller authenticates the actor and restricts this API to trusted
-    /// native code. Decisions distinguish denial from absence and must not be
-    /// disclosed to untrusted requesters. No document metadata is returned.
+    /// native code. Definitive absence requires the local write-authority
+    /// scope. Negative results that disclose existence require the actor's
+    /// active node DAC bypass permission. No document metadata is returned.
     /// Local ACP and row reads are transaction-bound; application hooks may
     /// consult external state and are not fenced by this transaction.
     async fn observe_document_access_in_txn(
@@ -717,10 +745,7 @@ pub trait QueryExecutor: MaybeSendSync {
     ///
     /// Cancellation must not leave an entry behind: register the transaction
     /// only when returning its handle, with no intervening await.
-    async fn begin_txn(
-        &self,
-        readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError>;
+    async fn begin_txn(&self, readonly: bool) -> crate::Result<TransactionHandle>;
 
     /// [`Self::begin_txn`] for the request `context` serves: the transaction
     /// belongs to its identity. The default runs `begin_txn` inside
@@ -729,7 +754,7 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    ) -> crate::Result<TransactionHandle> {
         context.mirror(self.begin_txn(readonly)).await
     }
 
@@ -737,10 +762,7 @@ pub trait QueryExecutor: MaybeSendSync {
     ///
     /// All operations performed within the transaction become permanent.
     /// After commit, the transaction handle is no longer valid.
-    async fn commit_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError>;
+    async fn commit_txn(&self, handle: &TransactionHandle) -> crate::Result<()>;
 
     /// [`Self::commit_txn`] for the request `context` serves. The default runs
     /// `commit_txn` inside [`RequestContext::mirror`].
@@ -748,7 +770,7 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         context.mirror(self.commit_txn(handle)).await
     }
 
@@ -756,10 +778,7 @@ pub trait QueryExecutor: MaybeSendSync {
     ///
     /// All operations performed within the transaction are discarded.
     /// After discard, the transaction handle is no longer valid.
-    async fn discard_txn(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError>;
+    async fn discard_txn(&self, handle: &TransactionHandle) -> crate::Result<()>;
 
     /// [`Self::discard_txn`] for the request `context` serves. The default
     /// runs `discard_txn` inside [`RequestContext::mirror`].
@@ -767,7 +786,7 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         context.mirror(self.discard_txn(handle)).await
     }
 
@@ -778,11 +797,12 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<crate::txn::TransactionOutcome, TransactionError> {
+    ) -> crate::Result<crate::txn::TransactionOutcome> {
         let _ = (context, handle);
         Err(TransactionError::not_supported(
             "transaction outcomes are not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::add_collection_as`](crate::txn::TransactionRegistry::add_collection_as).
@@ -790,11 +810,13 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         sdl: &str,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        let _ = (context, sdl);
+        if_exists: schema::IfExists,
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
+        let _ = (context, sdl, if_exists);
         Err(TransactionError::not_supported(
             "transaction-scoped schema changes are not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::get_collections_as`](crate::txn::TransactionRegistry::get_collections_as).
@@ -802,11 +824,12 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         selector: &schema::CollectionSelector,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
         let _ = (context, selector);
         Err(TransactionError::not_supported(
             "this collection operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::patch_collection_as`](crate::txn::TransactionRegistry::patch_collection_as).
@@ -815,11 +838,12 @@ pub trait QueryExecutor: MaybeSendSync {
         context: &RequestContext,
         patch: &str,
         migration: Option<lens::LensConfig>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, patch, migration);
         Err(TransactionError::not_supported(
             "this collection operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::create_index_in_txn_as`](crate::txn::TransactionRegistry::create_index_in_txn_as).
@@ -830,11 +854,12 @@ pub trait QueryExecutor: MaybeSendSync {
         name: Option<&str>,
         fields: Vec<schema::IndexedFieldDescription>,
         kind: schema::IndexKind,
-    ) -> std::result::Result<schema::IndexDescription, TransactionError> {
+    ) -> crate::Result<schema::IndexDescription> {
         let _ = (context, collection, name, fields, kind);
         Err(TransactionError::not_supported(
             "this index operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::drop_index_in_txn_as`](crate::txn::TransactionRegistry::drop_index_in_txn_as).
@@ -843,11 +868,12 @@ pub trait QueryExecutor: MaybeSendSync {
         context: &RequestContext,
         collection: &str,
         name: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, collection, name);
         Err(TransactionError::not_supported(
             "this index operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::indexes_in_txn_as`](crate::txn::TransactionRegistry::indexes_in_txn_as).
@@ -855,17 +881,15 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         collection: &str,
-    ) -> std::result::Result<
-        (
-            schema::CollectionVersion,
-            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
-        ),
-        TransactionError,
-    > {
+    ) -> crate::Result<(
+        schema::CollectionVersion,
+        rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+    )> {
         let _ = (context, collection);
         Err(TransactionError::not_supported(
             "this index operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::set_active_collection_version_as`](crate::txn::TransactionRegistry::set_active_collection_version_as).
@@ -873,11 +897,12 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         version_id: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, version_id);
         Err(TransactionError::not_supported(
             "this collection operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::truncate_collection_as`](crate::txn::TransactionRegistry::truncate_collection_as).
@@ -886,11 +911,12 @@ pub trait QueryExecutor: MaybeSendSync {
         context: &RequestContext,
         name: &str,
         filter: Option<&crate::documents::Filter>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, name, filter);
         Err(TransactionError::not_supported(
             "this collection operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::purge_by_doc_ids_as`](crate::txn::TransactionRegistry::purge_by_doc_ids_as).
@@ -899,11 +925,12 @@ pub trait QueryExecutor: MaybeSendSync {
         context: &RequestContext,
         name: &str,
         doc_ids: &[document::DocID],
-    ) -> std::result::Result<usize, TransactionError> {
+    ) -> crate::Result<usize> {
         let _ = (context, name, doc_ids);
-        Err(TransactionError::not_supported(
-            "document purge is not supported by this executor",
-        ))
+        Err(
+            TransactionError::not_supported("document purge is not supported by this executor")
+                .into(),
+        )
     }
 
     /// [`TransactionRegistry::add_dac_policy_as`](crate::txn::TransactionRegistry::add_dac_policy_as).
@@ -912,22 +939,24 @@ pub trait QueryExecutor: MaybeSendSync {
         context: &RequestContext,
         policy: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         let _ = (context, policy, nonce);
-        Err(TransactionError::not_supported(
-            "DAC policies are not supported by this executor",
-        ))
+        Err(
+            TransactionError::not_supported("DAC policies are not supported by this executor")
+                .into(),
+        )
     }
 
     /// [`TransactionRegistry::list_dac_policies_as`](crate::txn::TransactionRegistry::list_dac_policies_as).
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<Vec<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Vec<acp::Policy>> {
         let _ = context;
-        Err(TransactionError::not_supported(
-            "DAC policies are not supported by this executor",
-        ))
+        Err(
+            TransactionError::not_supported("DAC policies are not supported by this executor")
+                .into(),
+        )
     }
 
     /// [`TransactionRegistry::get_dac_policy_as`](crate::txn::TransactionRegistry::get_dac_policy_as).
@@ -935,33 +964,33 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> std::result::Result<Option<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Option<acp::Policy>> {
         let _ = (context, policy_id);
-        Err(TransactionError::not_supported(
-            "DAC policies are not supported by this executor",
-        ))
+        Err(
+            TransactionError::not_supported("DAC policies are not supported by this executor")
+                .into(),
+        )
     }
 
     /// [`TransactionRegistry::acp_light_client_status_as`](crate::txn::TransactionRegistry::acp_light_client_status_as).
     async fn acp_light_client_status_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<acp::LightClientStatus, TransactionError> {
+    ) -> crate::Result<acp::LightClientStatus> {
         let _ = context;
-        Err(TransactionError::not_supported(
-            "DAC policies are not supported by this executor",
-        ))
+        Err(
+            TransactionError::not_supported("DAC policies are not supported by this executor")
+                .into(),
+        )
     }
 
     /// [`TransactionRegistry::nac_status_as`](crate::txn::TransactionRegistry::nac_status_as).
-    async fn nac_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<acp::nac::NacStatus, TransactionError> {
+    async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         let _ = context;
         Err(TransactionError::not_supported(
             "node access control is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::explain_nac_subject_as`](crate::txn::TransactionRegistry::explain_nac_subject_as).
@@ -969,33 +998,30 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         subject: &str,
-    ) -> std::result::Result<Vec<acp::nac::PermissionProvenance>, TransactionError> {
+    ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
         let _ = (context, subject);
         Err(TransactionError::not_supported(
             "node access control is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::disable_nac_as`](crate::txn::TransactionRegistry::disable_nac_as).
-    async fn disable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn disable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         let _ = context;
         Err(TransactionError::not_supported(
             "node access control is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::re_enable_nac_as`](crate::txn::TransactionRegistry::re_enable_nac_as).
-    async fn re_enable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn re_enable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         let _ = context;
         Err(TransactionError::not_supported(
             "node access control is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::add_nac_actor_relationship_as`](crate::txn::TransactionRegistry::add_nac_actor_relationship_as).
@@ -1004,11 +1030,12 @@ pub trait QueryExecutor: MaybeSendSync {
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         let _ = (context, relation, target_actor);
         Err(TransactionError::not_supported(
             "node access control is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// Stage a source-specific node permission in the caller's transaction.
@@ -1016,11 +1043,12 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         edge: &crate::txn::SourcePermission,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         let _ = (context, edge);
         Err(TransactionError::not_supported(
             "transactional node source permissions are unavailable",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::delete_nac_actor_relationship_as`](crate::txn::TransactionRegistry::delete_nac_actor_relationship_as).
@@ -1029,11 +1057,12 @@ pub trait QueryExecutor: MaybeSendSync {
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         let _ = (context, relation, target_actor);
         Err(TransactionError::not_supported(
             "node access control is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// [`TransactionRegistry::set_migration_as`](crate::txn::TransactionRegistry::set_migration_as).
@@ -1041,11 +1070,12 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         config: &str,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         let _ = (context, config);
         Err(TransactionError::not_supported(
             "transaction-scoped migrations are not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// Register the standalone lens `config` in the transaction `context` carries; the transform ID.
@@ -1053,22 +1083,21 @@ pub trait QueryExecutor: MaybeSendSync {
         &self,
         context: &RequestContext,
         config: lens::LensConfig,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         let _ = (context, config);
         Err(TransactionError::not_supported(
             "this transaction operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// The lenses the transaction `context` carries sees, as the JSON map from transform ID to module.
-    async fn list_lenses_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<String, TransactionError> {
+    async fn list_lenses_as(&self, context: &RequestContext) -> crate::Result<String> {
         let _ = context;
         Err(TransactionError::not_supported(
             "this transaction operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// Delete the collections `targets` names in the transaction `context` carries.
@@ -1077,11 +1106,12 @@ pub trait QueryExecutor: MaybeSendSync {
         context: &RequestContext,
         targets: Vec<String>,
         active_only: bool,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, targets, active_only);
         Err(TransactionError::not_supported(
             "this transaction operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// Set whether collection version `version_id` is active, in the transaction `context` carries.
@@ -1090,11 +1120,12 @@ pub trait QueryExecutor: MaybeSendSync {
         context: &RequestContext,
         version_id: &str,
         is_active: bool,
-    ) -> std::result::Result<schema::CollectionVersion, TransactionError> {
+    ) -> crate::Result<schema::CollectionVersion> {
         let _ = (context, version_id, is_active);
         Err(TransactionError::not_supported(
             "this transaction operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// Verify the signature of block `cid` against `public_key` in the transaction `context` carries. `key_type` is `ed25519`, `secp256k1` or `secp256r1`.
@@ -1106,11 +1137,12 @@ pub trait QueryExecutor: MaybeSendSync {
         public_key: &str,
         key_type: &str,
         caller: &acp::Identity,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, document_acp, cid, public_key, key_type, caller);
         Err(TransactionError::not_supported(
             "this transaction operation is not supported by this executor",
-        ))
+        )
+        .into())
     }
 
     /// Remove an abandoned transaction without committing or spawning cleanup.

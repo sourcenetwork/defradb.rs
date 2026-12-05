@@ -38,7 +38,7 @@ where
         }
         for collection in collections {
             let bound = schema::check_policy_bindings(collection, &known)
-                .map_err(|e| AddCollectionError::Validation(e.to_string()))?;
+                .map_err(AddCollectionError::PolicyBinding)?;
             let (Some(policies), Some(policy)) = (self.dac_policies(), collection.policy.as_ref())
             else {
                 continue;

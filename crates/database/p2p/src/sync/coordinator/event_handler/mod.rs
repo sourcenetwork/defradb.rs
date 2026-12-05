@@ -19,7 +19,11 @@ use crate::signing::sign_with_transport;
 use crate::sync::rate_limiter::RateLimitDecision;
 use crate::transport::{P2PTransport, PeerId, TransportEvent};
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     async fn handle_peer_connected(&self, peer_id: PeerId) {
         tracing::debug!(peer_id = %peer_id, "Peer connected");
         self.access.peer_state.peer_connected(peer_id.as_str());
@@ -57,10 +61,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         #[cfg(feature = "kms")]
         if let Some(transport) = self.kms_transport.get() {
             transport.peer_subscribed(&topic);
-        }
-        #[cfg(feature = "libp2p-transport")]
-        if let Some(services) = self.pubsub_services.as_ref() {
-            services.peer_subscribed(&topic);
         }
         self.access
             .peer_state
@@ -131,7 +131,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         delay: Duration,
     ) -> Error {
         let reply = PushLogReply::error(&request.message_id, reply_message)
-            .with_retry_after(request.accepts_retry_after(), delay);
+            .with_retry_after(request.supports_retry_after, delay);
         // Best-effort: if the nack cannot be sent, the pusher times out and
         // lands in the same retry path; no state was discarded.
         if let Err(send_err) = self
@@ -155,20 +155,18 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         delay: Duration,
     ) -> Error {
         let mut reply = PushLogReply::error(&request.message_id, reply_message)
-            .with_retry_after(request.accepts_retry_after(), delay);
+            .with_retry_after(request.supports_retry_after, delay);
         // Best-effort: send_two_stream_reply logs its own failures; an unsent
         // nack degrades to a pusher-side timeout on the same retry path.
         if let Err(sign_err) = sign_with_transport(&self.runtime.transport, &mut reply) {
             tracing::debug!(error = %sign_err, "Failed to sign two-stream backpressure nack");
         }
-        self.send_two_stream_reply(peer_id, reply, token, request.supports_same_stream_reply)
-            .await;
+        self.send_two_stream_reply(peer_id, reply, token).await;
         error
     }
 
     async fn reject_doc_sync(
         &self,
-        peer_id: &PeerId,
         message_id: &str,
         token: Option<T::ResponseToken>,
         reply_message: &str,
@@ -178,16 +176,14 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         if let Err(sign_err) = sign_with_transport(&self.runtime.transport, &mut reply) {
             tracing::debug!(error = %sign_err, "Failed to sign DocSync backpressure nack");
         }
-        let send_result = if let Some(token) = token {
-            self.runtime
-                .transport
-                .send_doc_sync_response_token(token, reply)
-                .await
-        } else {
-            self.runtime
-                .transport
-                .send_doc_sync_response(peer_id, reply)
-                .await
+        let send_result = match token {
+            Some(token) => {
+                self.runtime
+                    .transport
+                    .send_doc_sync_response_token(token, reply)
+                    .await
+            }
+            None => Err(crate::transport::no_reply_stream("doc sync")),
         };
         if let Err(send_err) = send_result {
             tracing::debug!(error = %send_err, "Failed to send DocSync backpressure nack");
@@ -197,7 +193,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
 
     async fn reject_branchable_sync(
         &self,
-        peer_id: &PeerId,
         message_id: &str,
         collection_id: &str,
         token: Option<T::ResponseToken>,
@@ -208,16 +203,14 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         if let Err(sign_err) = sign_with_transport(&self.runtime.transport, &mut reply) {
             tracing::debug!(error = %sign_err, "Failed to sign BranchableSync backpressure nack");
         }
-        let send_result = if let Some(token) = token {
-            self.runtime
-                .transport
-                .send_branchable_sync_response_token(token, reply)
-                .await
-        } else {
-            self.runtime
-                .transport
-                .send_branchable_sync_response(peer_id, reply)
-                .await
+        let send_result = match token {
+            Some(token) => {
+                self.runtime
+                    .transport
+                    .send_branchable_sync_response_token(token, reply)
+                    .await
+            }
+            None => Err(crate::transport::no_reply_stream("branchable sync")),
         };
         if let Err(send_err) = send_result {
             tracing::debug!(error = %send_err, "Failed to send BranchableSync backpressure nack");
@@ -227,7 +220,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
 
     async fn reject_car_fetch(
         &self,
-        peer_id: &PeerId,
         root_cid: &cid::Cid,
         token: Option<T::ResponseToken>,
         error: Error,
@@ -235,16 +227,14 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         // Busy, not empty: the requester rotates now instead of charging this
         // provider a stalled window. Zero bytes is the legacy fallback.
         let reply = crate::sync::car::encode_car_busy(root_cid).unwrap_or_default();
-        let send_result = if let Some(token) = token {
-            self.runtime
-                .transport
-                .send_car_response_token(token, reply)
-                .await
-        } else {
-            self.runtime
-                .transport
-                .send_car_response(peer_id, reply)
-                .await
+        let send_result = match token {
+            Some(token) => {
+                self.runtime
+                    .transport
+                    .send_car_response_token(token, reply)
+                    .await
+            }
+            None => Err(crate::transport::no_reply_stream("CAR")),
         };
         if let Err(send_err) = send_result {
             tracing::debug!(error = %send_err, "Failed to send CAR backpressure rejection");
@@ -308,13 +298,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             } => {
                 let error = Self::saturated_error(&peer_id);
                 Err(self
-                    .reject_doc_sync(
-                        &peer_id,
-                        &request.message_id,
-                        token,
-                        AT_CAPACITY_MESSAGE,
-                        error,
-                    )
+                    .reject_doc_sync(&request.message_id, token, AT_CAPACITY_MESSAGE, error)
                     .await)
             }
             TransportEvent::BranchableSyncRequest {
@@ -325,7 +309,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 let error = Self::saturated_error(&peer_id);
                 Err(self
                     .reject_branchable_sync(
-                        &peer_id,
                         &request.message_id,
                         &request.collection_id,
                         token,
@@ -340,9 +323,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 token,
             } => {
                 let error = Self::saturated_error(&peer_id);
-                Err(self
-                    .reject_car_fetch(&peer_id, &request.root_cid, token, error)
-                    .await)
+                Err(self.reject_car_fetch(&request.root_cid, token, error).await)
             }
             // A head hint has no reply and is never re-announced: keep it
             // durably rather than drop it with the workers saturated (#2489).
@@ -424,9 +405,9 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 Err(error)
             }
             TransportEvent::SEArtifactsReceived { peer_id, .. } => {
-                // The Iroh form is fire-and-forget and the legacy libp2p ack is
-                // owned by the runtime adapter. Dropping this bounded request
-                // closes that attempt; the sender's durable marker retries it.
+                // pinc has already ended the sender's stream for this push, so
+                // the sender counts it delivered and records no retry: these
+                // artifacts are dropped.
                 Err(Self::saturated_error(&peer_id))
             }
             other => self.handle_transport_event(other).await,
@@ -582,13 +563,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     "DocSyncRequest",
                 ) {
                     return Err(self
-                        .reject_doc_sync(
-                            &peer_id,
-                            &request.message_id,
-                            token,
-                            RATE_LIMITED_MESSAGE,
-                            error,
-                        )
+                        .reject_doc_sync(&request.message_id, token, RATE_LIMITED_MESSAGE, error)
                         .await);
                 }
                 self.handle_doc_sync_request(peer_id, request, token)
@@ -609,7 +584,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                 ) {
                     return Err(self
                         .reject_branchable_sync(
-                            &peer_id,
                             &request.message_id,
                             &request.collection_id,
                             token,
@@ -634,9 +608,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     &peer_id,
                     "CarFetchRequest",
                 ) {
-                    return Err(self
-                        .reject_car_fetch(&peer_id, &request.root_cid, token, error)
-                        .await);
+                    return Err(self.reject_car_fetch(&request.root_cid, token, error).await);
                 }
                 self.handle_car_fetch_request(peer_id, request, token)
                     .await?;
@@ -656,11 +628,6 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                         peer_id = %peer_id,
                         "Provider shed the CAR request as busy"
                     );
-                    self.manager.rooted_car_completion_tracker().complete_with(
-                        root_cid,
-                        &peer_id,
-                        crate::sync::manager::FetchCompletion::ProviderBusy,
-                    );
                     return Ok(());
                 }
                 let has_blocks =
@@ -671,31 +638,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
                     .handle_car_fetch_response(peer_id.clone(), root_cid, car_data)
                     .await;
                 let disposition = result.as_ref().ok().copied();
-                match disposition {
-                    Some(car::CarIngestDisposition::Completed) => {
-                        self.manager
-                            .rooted_car_completion_tracker()
-                            .complete(root_cid, &peer_id, has_blocks);
-                    }
-                    Some(car::CarIngestDisposition::StorageContended) => {
-                        self.manager
-                            .rooted_car_completion_tracker()
-                            .defer(root_cid, &peer_id);
-                    }
-                    Some(car::CarIngestDisposition::SizeLimit(cid)) => {
-                        self.manager.rooted_car_completion_tracker().complete_with(
-                            root_cid,
-                            &peer_id,
-                            crate::sync::manager::FetchCompletion::SizeLimit(cid),
-                        );
-                    }
-                    None => {
-                        self.manager
-                            .rooted_car_completion_tracker()
-                            .complete(root_cid, &peer_id, false);
-                    }
-                }
-                // Iroh block-sync success is query-correlated with the CAR
+                // Block-sync success is query-correlated with the CAR
                 // response and becomes observable only after response storage.
                 // Header-only responses retain the transport's aggregate
                 // failure completion after all providers have answered.
@@ -817,10 +760,6 @@ mod tests {
             Ok(())
         }
 
-        async fn listen(&self, _addr: PeerAddr) -> P2PResult<()> {
-            Ok(())
-        }
-
         async fn connected_peers(&self) -> P2PResult<Vec<PeerId>> {
             Ok(self.connected.clone())
         }
@@ -886,29 +825,20 @@ mod tests {
             Ok(PushLogReply::success("noop"))
         }
 
-        async fn send_two_stream_response(
-            &self,
-            _peer_id: &PeerId,
-            _reply: PushLogReply,
-        ) -> P2PResult<()> {
-            Ok(())
-        }
-
         async fn send_doc_sync_request(
             &self,
             peer_id: &PeerId,
             req: DocSyncRequest,
         ) -> P2PResult<()> {
-            self.pulls
-                .push(format!("doc:{peer_id}:{}", req.doc_ids.join(",")));
-            Ok(())
-        }
-
-        async fn send_doc_sync_response(
-            &self,
-            _peer_id: &PeerId,
-            _reply: DocSyncReply,
-        ) -> P2PResult<()> {
+            let pull = match req.start_after {
+                Some(start_after) => format!(
+                    "doc:{peer_id}:{}:{start_after}:{}",
+                    req.doc_ids.join(","),
+                    req.signature.is_some()
+                ),
+                None => format!("doc:{peer_id}:{}", req.doc_ids.join(",")),
+            };
+            self.pulls.push(pull);
             Ok(())
         }
 
@@ -919,22 +849,6 @@ mod tests {
         ) -> P2PResult<()> {
             self.pulls
                 .push(format!("collection:{peer_id}:{}", req.collection_id));
-            Ok(())
-        }
-
-        async fn send_branchable_sync_response(
-            &self,
-            _peer_id: &PeerId,
-            _reply: BranchableSyncReply,
-        ) -> P2PResult<()> {
-            Ok(())
-        }
-
-        async fn send_car_request(&self, _peer_id: &PeerId, _root_cid: Cid) -> P2PResult<()> {
-            Ok(())
-        }
-
-        async fn send_car_response(&self, _peer_id: &PeerId, _car_data: Vec<u8>) -> P2PResult<()> {
             Ok(())
         }
 
@@ -1108,7 +1022,7 @@ mod tests {
         assert!(pending_store.load_all().await.unwrap().is_empty());
     }
 
-    /// iroh-gossip keeps its own overlay and can deliver a hint straight from
+    /// pinc carries topics through hubs and can deliver a hint straight from
     /// its signed origin even though the transport never dialed that peer. The
     /// propagation hop then *is* the origin, but it is not a peer the fetcher
     /// can use: `transport.connected_peers()` does not list it, so a durable
@@ -1656,50 +1570,6 @@ mod tests {
         assert!(events.try_recv().is_err());
     }
 
-    /// A sync-branchable request a neighbour relayed is answered on its
-    /// publisher's `_response` topic (`source`), never the relay's
-    /// (`propagation_source`): the relay asked nothing and drops it (#2773).
-    #[cfg(feature = "libp2p-transport")]
-    #[test]
-    fn relayed_pubsub_rpc_request_is_answered_on_its_publishers_topic() {
-        workers::block_on(async {
-            let local = PeerId::new(libp2p::PeerId::random().to_string());
-            let asker = PeerId::new(libp2p::PeerId::random().to_string());
-            let relay = PeerId::new(libp2p::PeerId::random().to_string());
-            let transport = TestTransport::with_peer_id(local);
-            let published = Arc::clone(&transport.published_raw);
-            let store = Arc::new(RegolithStore::in_memory().unwrap());
-            let blockstore = Arc::new(DefraBlockstore::new(store, true));
-            let (coordinator, _events) = SyncCoordinator::new(
-                transport,
-                blockstore,
-                crate::network::test_network(),
-                SyncConfig::default(),
-            )
-            .await
-            .expect("coordinator");
-
-            let request = crate::message::pubsub::BranchableSyncRequest::new("c1".to_string());
-            coordinator
-                .handle_transport_event(TransportEvent::GossipRawMessage {
-                    propagation_source: relay,
-                    source: asker.clone(),
-                    message_id: MessageId::new("m".to_string()),
-                    topic: "sync-branchable".to_string(),
-                    data: defra_core::cbor::to_vec(&request).unwrap(),
-                })
-                .await
-                .expect("handled");
-
-            assert_eq!(
-                published.pop(),
-                Some(format!("sync-branchable/{asker}/_response"))
-            );
-            assert_eq!(published.pop(), None);
-        })
-        .unwrap();
-    }
-
     /// A KMS request a neighbour relayed is authorized and answered as its
     /// publisher (`source`), never as the relay (`propagation_source`), #2773.
     #[cfg(feature = "kms")]
@@ -1782,6 +1652,183 @@ mod tests {
 
         let seen_by = seen.load().map(|peer| (*peer).clone());
         assert_eq!(seen_by.as_deref(), Some("asker-peer"));
+    }
+
+    #[test]
+    fn doc_sync_continuation_is_signed_and_sent_to_the_reply_peer() {
+        workers::block_on(async {
+            let transport = TestTransport::new();
+            let pulls = Arc::clone(&transport.pulls);
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                transport,
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+            let peer = PeerId::new("source-peer".to_string());
+            let mut request = DocSyncRequest::new(vec!["parent".to_string()]);
+            request.message_id = "doc-sync".to_string();
+            request.paging = true;
+            request.followers_only = true;
+            request.start_after = Some("parent:chunk-7".to_string());
+            request.page = 1;
+            request.snapshot = Some("sha256:first".to_string());
+            coordinator.track_doc_sync_request(&peer, &request);
+            let mut reply = DocSyncReply::success("doc-sync", Vec::new());
+            reply.next_after = Some("parent:chunk-8".to_string());
+            reply.next_doc_ids = vec!["parent".to_string()];
+            reply.current_after = Some("parent:chunk-7".to_string());
+            reply.page = 1;
+            reply.snapshot = Some("sha256:first".to_string());
+
+            coordinator
+                .handle_transport_event(TransportEvent::DocSyncReply {
+                    peer_id: peer,
+                    reply,
+                })
+                .await
+                .expect("continuation handled");
+
+            assert_eq!(
+                pulls.pop(),
+                Some("doc:source-peer:parent:parent:chunk-8:true".to_string())
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn doc_sync_continuation_must_advance_its_cursor() {
+        workers::block_on(async {
+            let transport = TestTransport::new();
+            let pulls = Arc::clone(&transport.pulls);
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                transport,
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+            let peer = PeerId::new("source-peer".to_string());
+            let mut request = DocSyncRequest::new(vec!["parent".to_string()]);
+            request.message_id = "doc-sync".to_string();
+            request.paging = true;
+            request.followers_only = true;
+            request.start_after = Some("parent:chunk-8".to_string());
+            request.page = 2;
+            request.snapshot = Some("sha256:first".to_string());
+            coordinator.track_doc_sync_request(&peer, &request);
+            let mut reply = DocSyncReply::success("doc-sync", Vec::new());
+            reply.next_after = Some("parent:chunk-8".to_string());
+            reply.current_after = Some("parent:chunk-8".to_string());
+            reply.next_doc_ids = vec!["parent".to_string()];
+            reply.page = 2;
+            reply.snapshot = Some("sha256:first".to_string());
+
+            coordinator
+                .handle_transport_event(TransportEvent::DocSyncReply {
+                    peer_id: peer,
+                    reply,
+                })
+                .await
+                .expect("non-advancing continuation is dropped");
+
+            assert_eq!(pulls.pop(), None);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn doc_sync_continuation_stops_at_the_page_bound() {
+        workers::block_on(async {
+            let transport = TestTransport::new();
+            let pulls = Arc::clone(&transport.pulls);
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                transport,
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+            let peer = PeerId::new("source-peer".to_string());
+            let mut request = DocSyncRequest::new(vec!["parent".to_string()]);
+            request.message_id = "doc-sync".to_string();
+            request.paging = true;
+            request.followers_only = true;
+            request.start_after = Some("parent:chunk-8".to_string());
+            request.page = crate::sync::doc_sync_continuation::MAX_DOC_SYNC_CONTINUATION_PAGES;
+            request.snapshot = Some("sha256:first".to_string());
+            coordinator.track_doc_sync_request(&peer, &request);
+            let mut reply = DocSyncReply::success("doc-sync", Vec::new());
+            reply.next_after = Some("parent:chunk-9".to_string());
+            reply.current_after = Some("parent:chunk-8".to_string());
+            reply.next_doc_ids = vec!["parent".to_string()];
+            reply.page = crate::sync::doc_sync_continuation::MAX_DOC_SYNC_CONTINUATION_PAGES;
+            reply.snapshot = Some("sha256:first".to_string());
+
+            coordinator
+                .handle_transport_event(TransportEvent::DocSyncReply {
+                    peer_id: peer,
+                    reply,
+                })
+                .await
+                .expect("bounded continuation is dropped");
+
+            assert_eq!(pulls.pop(), None);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn doc_sync_request_eviction_is_counted() {
+        workers::block_on(async {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                TestTransport::new(),
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+            let peer = PeerId::new("source-peer".to_string());
+            let track = |index: usize| {
+                let mut request = DocSyncRequest::new(vec!["parent".to_string()]);
+                request.message_id = format!("doc-sync-{index}");
+                coordinator.track_doc_sync_request(&peer, &request);
+            };
+            let bound = crate::sync::doc_sync_continuation::MAX_TRACKED_DOC_SYNC_REQUESTS;
+
+            (0..bound).for_each(track);
+            assert_eq!(
+                coordinator
+                    .sync_status()
+                    .await
+                    .doc_sync_requests_evicted_total,
+                0
+            );
+
+            track(bound);
+            assert_eq!(
+                coordinator
+                    .sync_status()
+                    .await
+                    .doc_sync_requests_evicted_total,
+                1
+            );
+        })
+        .unwrap();
     }
 }
 

@@ -52,14 +52,7 @@ fn is_peer_level_failure(error: &str) -> bool {
     error.starts_with(p2p::error::TRANSPORT_UNAVAILABLE_PREFIX)
 }
 
-/// The running failure recorder: background work of the worker pool, or in
-/// a browser a task of the page's event loop.
-#[cfg(not(target_arch = "wasm32"))]
-pub type FailureRecorder = workers::Background;
-/// The running failure recorder: background work of the worker pool, or in
-/// a browser a task of the page's event loop.
-#[cfg(target_arch = "wasm32")]
-pub type FailureRecorder = n0_future::task::JoinHandle<()>;
+pub use crate::retry_tasks::FailureRecorder;
 
 /// Record head announcements and compare-delete only the exact durable marker
 /// generation returned to the sender before its PushLog attempt. Every write
@@ -72,12 +65,14 @@ pub type FailureRecorder = n0_future::task::JoinHandle<()>;
 /// run beside each other; different peers' transactions commit together and
 /// share their device syncs (#3471, `RetryRecorderLanes.tla`). `stats` counts
 /// what the lanes hold and do.
-pub fn spawn_failure_recorder<S: storage::corekv::Store + 'static>(
+pub fn spawn_failure_recorder<S>(
     peerstore: storage::stores::Peerstore<S>,
     mut failures: p2p::sync::PushFailureReceiver,
     stats: Arc<p2p::sync::FailureRecorderStats>,
-) -> FailureRecorder {
-    #[cfg(not(target_arch = "wasm32"))]
+) -> FailureRecorder
+where
+    S: storage::corekv::Store + 'static,
+{
     let pool = peerstore.pool().cloned();
     let record = async move {
         let (lanes, inboxes): (Vec<_>, Vec<_>) = (0..FAILURE_RECORDER_LANES)
@@ -111,12 +106,7 @@ pub fn spawn_failure_recorder<S: storage::corekv::Store + 'static>(
         );
         futures::future::join(dispatch, run).await;
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    return workers::spawn_background(pool.as_ref(), "push failure recorder", move || record);
-    // The page's thread is a browser's only one, and its event loop the
-    // only runtime.
-    #[cfg(target_arch = "wasm32")]
-    n0_future::task::spawn(record)
+    workers::spawn_background(pool.as_ref(), "push failure recorder", move || record).into()
 }
 
 /// The lane `peer_id`'s records go to: the same one for every record of the
@@ -249,11 +239,13 @@ async fn record_run<S>(
 
 /// Records one push failure on the peerstore: its marker, the generation its
 /// sender waits for, and the replicator's status.
-async fn record_failure<S: storage::corekv::Store>(
+async fn record_failure<S>(
     peerstore: &storage::stores::Peerstore<S>,
     stats: &p2p::sync::FailureRecorderStats,
     mut failure: p2p::sync::PushFailure,
-) {
+) where
+    S: storage::corekv::Store,
+{
     let durable_tx = failure.durable_tx.take();
 
     if failure.admission_only {
@@ -802,20 +794,26 @@ impl PassReport {
 }
 
 /// The peers with a durable retry schedule.
-async fn retry_peers<S: storage::corekv::Store + 'static>(
+async fn retry_peers<S>(
     peerstore: &storage::stores::Peerstore<S>,
-) -> storage::corekv::Result<Vec<(String, bytes::Bytes)>> {
+) -> storage::corekv::Result<Vec<(String, bytes::Bytes)>>
+where
+    S: storage::corekv::Store + 'static,
+{
     peerstore
         .run(|peerstore| async move { peerstore.get_replicator_retry_peers().await })
         .await
 }
 
 /// Up to `limit` of `peer`'s retry markers, in dispatch order.
-async fn retry_page<S: storage::corekv::Store + 'static>(
+async fn retry_page<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer: &str,
     limit: usize,
-) -> storage::corekv::Result<Vec<storage::stores::PushRetryMarker>> {
+) -> storage::corekv::Result<Vec<storage::stores::PushRetryMarker>>
+where
+    S: storage::corekv::Store + 'static,
+{
     let peer = peer.to_owned();
     peerstore
         .run(move |peerstore| async move { peerstore.get_retry_page(&peer, limit).await })
@@ -823,10 +821,13 @@ async fn retry_page<S: storage::corekv::Store + 'static>(
 }
 
 /// `peer`'s retry schedule.
-async fn retry_info<S: storage::corekv::Store + 'static>(
+async fn retry_info<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer: &str,
-) -> storage::corekv::Result<Option<bytes::Bytes>> {
+) -> storage::corekv::Result<Option<bytes::Bytes>>
+where
+    S: storage::corekv::Store + 'static,
+{
     let peer = peer.to_owned();
     peerstore
         .run(move |peerstore| async move { peerstore.get_retry_info(&peer).await })
@@ -835,13 +836,16 @@ async fn retry_info<S: storage::corekv::Store + 'static>(
 
 /// Moves `peer`'s schedule on one rung, or to `delay`, and its cursor past
 /// `resume_after`.
-async fn reschedule<S: storage::corekv::Store + 'static>(
+async fn reschedule<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer: &str,
     incarnation: u64,
     delay: Option<Duration>,
     resume_after: Option<&storage::stores::PushRetryMarker>,
-) -> storage::corekv::Result<bool> {
+) -> storage::corekv::Result<bool>
+where
+    S: storage::corekv::Store + 'static,
+{
     let peer = peer.to_owned();
     let resume_after = resume_after.cloned();
     peerstore
@@ -860,12 +864,14 @@ async fn reschedule<S: storage::corekv::Store + 'static>(
 
 /// Ends `peer`'s pass: clears its schedule when it is complete, and records
 /// its status.
-async fn finish_peer<S: storage::corekv::Store + 'static>(
+async fn finish_peer<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &str,
     incarnation: u64,
     complete: bool,
-) {
+) where
+    S: storage::corekv::Store + 'static,
+{
     let peer = peer_id.to_owned();
     let _ = peerstore
         .run(move |peerstore| async move {
@@ -875,12 +881,14 @@ async fn finish_peer<S: storage::corekv::Store + 'static>(
         .await;
 }
 
-async fn record_peer_finished<S: storage::corekv::Store>(
+async fn record_peer_finished<S>(
     peerstore: &storage::stores::Peerstore<S>,
     peer_id: &str,
     incarnation: u64,
     complete: bool,
-) {
+) where
+    S: storage::corekv::Store,
+{
     let status = if complete {
         let _ = peerstore
             .clear_retry_peer_for_incarnation(peer_id, incarnation)
@@ -908,7 +916,7 @@ pub fn spawn_retry_loop<S, T>(
     doc_pusher: Arc<dyn TransportDocPusher>,
     se_repusher: Option<Arc<dyn db::merge::SeArtifactRepusher>>,
     edge: &edge::Edge,
-) -> edge::Task<()>
+) -> crate::RetryTask
 where
     S: storage::corekv::Store + 'static,
     T: P2PTransport,
@@ -942,18 +950,18 @@ where
     };
     // A stopping edge ends its sleeps early: the sweeps stop with it.
     let closing = edge.closing();
-    edge.spawn(futures_lite::future::or(sweeps, closing))
+    edge.spawn(futures_lite::future::or(sweeps, closing)).into()
 }
 
 #[cfg(test)]
 #[path = "retry_sweep_tests.rs"]
 mod sweep_tests;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[path = "retry_sweep_reads_tests.rs"]
 mod sweep_reads_tests;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[path = "retry_pool_tests.rs"]
 mod pool_tests;
 
@@ -961,7 +969,7 @@ mod pool_tests;
 #[path = "../tests/unit/retry_hints.rs"]
 mod hint_tests;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[path = "../tests/unit/selected_push_cancel.rs"]
 mod selected_push_cancel_tests;
 
@@ -1079,10 +1087,6 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        async fn listen(&self, _addr: PeerAddr) -> P2PResult<()> {
-            Ok(())
-        }
-
         async fn connected_peers(&self) -> P2PResult<Vec<PeerId>> {
             if let Some((started, gate)) = &self.connected_gate {
                 started.notify_one();
@@ -1154,26 +1158,10 @@ pub(crate) mod tests {
                 .unwrap_or_else(|| PushLogReply::success("noop")))
         }
 
-        async fn send_two_stream_response(
-            &self,
-            _peer_id: &PeerId,
-            _reply: PushLogReply,
-        ) -> P2PResult<()> {
-            Ok(())
-        }
-
         async fn send_doc_sync_request(
             &self,
             _peer_id: &PeerId,
             _req: DocSyncRequest,
-        ) -> P2PResult<()> {
-            Ok(())
-        }
-
-        async fn send_doc_sync_response(
-            &self,
-            _peer_id: &PeerId,
-            _reply: DocSyncReply,
         ) -> P2PResult<()> {
             Ok(())
         }
@@ -1183,22 +1171,6 @@ pub(crate) mod tests {
             _peer_id: &PeerId,
             _req: BranchableSyncRequest,
         ) -> P2PResult<()> {
-            Ok(())
-        }
-
-        async fn send_branchable_sync_response(
-            &self,
-            _peer_id: &PeerId,
-            _reply: BranchableSyncReply,
-        ) -> P2PResult<()> {
-            Ok(())
-        }
-
-        async fn send_car_request(&self, _peer_id: &PeerId, _root_cid: Cid) -> P2PResult<()> {
-            Ok(())
-        }
-
-        async fn send_car_response(&self, _peer_id: &PeerId, _car_data: Vec<u8>) -> P2PResult<()> {
             Ok(())
         }
 
@@ -1444,82 +1416,112 @@ pub(crate) mod tests {
         assert!(probes.is_empty());
     }
 
-    #[cfg(feature = "iroh")]
-    mod iroh_probe {
-        use std::net::{IpAddr, Ipv4Addr};
+    #[cfg(feature = "pinc")]
+    mod pinc_probe {
+        use std::future::Future;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-        use p2p::iroh::{
-            load_or_generate_secret_key, spawn_endpoint, IrohDiscoveryConfig, IrohEndpointConfig,
-            IrohRelayModeConfig, IrohTransport,
-        };
+        use defra_pinc::{generate_seed, spawn_endpoint, PincEndpointConfig, PincTransport};
 
         use super::*;
 
-        #[nuclei::test]
-        async fn a_stopped_iroh_endpoint_reads_as_observation_failure() {
-            let peerstore = in_memory_peerstore();
-            for index in 0..4 {
-                seed_retry_peer(&peerstore, &format!("peer-{index}"), "addr").await;
-            }
-            let key = load_or_generate_secret_key(None).await.expect("key");
-            let (command_tx, command_rx) = nuclei::sync::mpsc::channel(4);
-            let (running, stopped) = nuclei::sync::oneshot::channel::<()>();
-            // A dropped receiver is what a stopped endpoint task looks like
-            // from the transport: every command fails.
-            drop((command_rx, running));
-            let transport =
-                IrohTransport::new((command_tx, futures::FutureExt::shared(stopped)), key);
-
-            let mut probes = RapidHashMap::new();
-            run_reconnect_pass(&peerstore, &transport, &mut probes).await;
-
-            assert!(
-                probes.is_empty(),
-                "a stopped iroh endpoint is not a disconnected fleet"
-            );
+        /// Run `body` on the test edge and wait for it here.
+        fn run<F>(body: F)
+        where
+            F: Future<Output = ()> + Send + 'static,
+        {
+            let edge = edge::testing::edge();
+            workers::block_on(edge.spawn(body))
+                .expect("the test thread waits")
+                .expect("the test body runs to its end");
         }
 
-        #[nuclei::test]
-        async fn an_unreachable_iroh_peer_is_probed_off_the_replay_ladder() {
-            let peerstore = in_memory_peerstore();
-            let key = load_or_generate_secret_key(None).await.expect("local key");
-            let remote = load_or_generate_secret_key(None).await.expect("remote key");
-            let remote_id = remote.public().to_string();
-            // Port 1 on loopback: parses as an iroh dial address, answers
-            // nothing.
-            seed_retry_peer(&peerstore, &remote_id, &format!("{remote_id}@127.0.0.1:1")).await;
-            let before = next_retry_unix(&peerstore, &remote_id).await;
-
-            let (command_tx, _events, _replicators, _task) = spawn_endpoint(
-                IrohEndpointConfig {
-                    secret_key: key.clone(),
-                    node_identity: None,
-                    relay_mode: IrohRelayModeConfig::Disabled,
-                    discovery: IrohDiscoveryConfig::Disabled,
-                    bind_port: None,
-                    bind_addr: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                    max_concurrent_multipath_paths: None,
-                    allowlist: Default::default(),
-                },
-                edge::testing::edge(),
-            )
-            .await
-            .expect("endpoint");
-            let transport = IrohTransport::new(command_tx, key);
-
-            let mut probes = RapidHashMap::new();
-            run_reconnect_pass(&peerstore, &transport, &mut probes).await;
-
-            assert_eq!(
-                probes[remote_id.as_str()].backoff,
-                RECONNECT_BACKOFF_MIN * 2,
-                "the probe fired and charged its own backoff"
+        /// A pinc endpoint on loopback and its task.
+        async fn endpoint() -> (PincTransport, edge::Task<()>) {
+            let config = PincEndpointConfig::new(
+                generate_seed().unwrap(),
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
             );
-            assert_eq!(
-                next_retry_unix(&peerstore, &remote_id).await,
-                before,
-                "the iroh probe must not rewrite the configured replay deadline"
-            );
+            let (transport, _events, _replicators, task) =
+                spawn_endpoint(config, edge::testing::edge()).await.unwrap();
+            (transport, task)
+        }
+
+        #[test]
+        fn a_stopped_pinc_endpoint_reads_as_observation_failure() {
+            run(async {
+                let peerstore = in_memory_peerstore();
+                for index in 0..4 {
+                    seed_retry_peer(&peerstore, &format!("peer-{index}"), "addr").await;
+                }
+                let (transport, task) = endpoint().await;
+                transport.shutdown().await.unwrap();
+                task.await.unwrap();
+
+                let mut probes = RapidHashMap::new();
+                run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+
+                assert!(
+                    probes.is_empty(),
+                    "a stopped pinc endpoint is not a disconnected fleet"
+                );
+            });
+        }
+
+        #[test]
+        fn an_unreachable_pinc_peer_is_probed_off_the_replay_ladder() {
+            run(async {
+                let peerstore = in_memory_peerstore();
+                // A peer that stopped: its id and address are real, and
+                // what listens there now is a plain socket that never
+                // answers, so it sees whether pinc dialled the address.
+                let (remote, remote_task) = endpoint().await;
+                let remote_id = remote.local_peer_id().to_string();
+                let remote_addr = remote.listen_addresses().await.unwrap()[0].clone();
+                remote.shutdown().await.unwrap();
+                remote_task.await.unwrap();
+                let stand_in =
+                    std::net::UdpSocket::bind(remote_addr.as_str().parse::<SocketAddr>().unwrap())
+                        .unwrap();
+                stand_in.set_nonblocking(true).unwrap();
+                seed_retry_peer(
+                    &peerstore,
+                    &remote_id,
+                    &format!("{remote_id}@{}", remote_addr.as_str()),
+                )
+                .await;
+                let before = next_retry_unix(&peerstore, &remote_id).await;
+                let (transport, task) = endpoint().await;
+                let local_addr = transport.listen_addresses().await.unwrap()[0].clone();
+
+                let mut probes = RapidHashMap::new();
+                run_reconnect_pass(&peerstore, &transport, &mut probes).await;
+
+                // The pass returns only after its dial failed or timed out,
+                // so the dial's first packet is already in the socket.
+                let mut packet = [0u8; 2048];
+                let (_, from) = stand_in
+                    .recv_from(&mut packet)
+                    .expect("redial_replicator dialled the replicator's address through pinc");
+                assert_eq!(
+                    from.to_string(),
+                    local_addr.as_str(),
+                    "the dial came from the probing endpoint"
+                );
+
+                assert_eq!(
+                    probes[remote_id.as_str()].backoff,
+                    RECONNECT_BACKOFF_MIN * 2,
+                    "the probe fired and charged its own backoff"
+                );
+                assert_eq!(
+                    next_retry_unix(&peerstore, &remote_id).await,
+                    before,
+                    "the pinc probe must not rewrite the configured replay deadline"
+                );
+                transport.shutdown().await.unwrap();
+                task.await.unwrap();
+            });
         }
     }
 
@@ -1838,7 +1840,7 @@ pub(crate) mod tests {
         assert!(snapshot.dispatcher_waits_total >= 1, "{snapshot:?}");
         assert!(snapshot.lane_depth_high_water >= FAILURE_RECORDER_LANE_CAPACITY as u64);
         assert!(snapshot.lane_depth.iter().all(|depth| *depth == 0));
-        assert!(snapshot.largest_run <= FAILURE_RECORDER_LANE_CAPACITY as u64);
+        assert!((2..=FAILURE_RECORDER_LANE_CAPACITY as u64).contains(&snapshot.largest_run));
         assert_eq!(snapshot.failed_runs_total, 0);
     }
 

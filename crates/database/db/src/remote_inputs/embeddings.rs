@@ -6,7 +6,8 @@
 //! A wave's texts for one (provider, URL, model) share one request where the
 //! API takes an array (OpenAI-compatible), up to the batch cap; where it does
 //! not (Ollama's `prompt` form) they go one request each, concurrently. A
-//! wave takes one round trip of time, whatever its size.
+//! service call (`get_many`) has its own deadline, shared by the batches it
+//! sends.
 //!
 //! A model replaced under the same name keeps serving the old vectors from
 //! the cache until their time to live ends.
@@ -98,19 +99,45 @@ pub(crate) struct Endpoint {
 }
 
 /// The embedding source, with the client its requests go out on, or why
-/// there is none.
+/// there is none. The client is built by the first request, on the network
+/// runtime its round trip runs on: building one reads the system's root
+/// certificates, which blocks, so a write that only asks for the service
+/// never builds it on a database worker.
 pub(crate) struct Embeddings {
-    client: Result<Client, EmbeddingCallError>,
+    edge: Option<edge::Edge>,
+    client: regolith::sync::OnceCell<Result<Client, EmbeddingCallError>>,
 }
 
 impl Embeddings {
     /// Requests on `edge`'s connections.
     pub(crate) fn on(edge: &edge::Edge) -> Self {
         Self {
-            client: Ok(inputs::embeddings::client(edge)),
+            edge: Some(edge.clone()),
+            client: regolith::sync::OnceCell::new(),
         }
     }
+
+    /// Requests on the process's on-demand network runtime.
+    fn on_demand() -> Self {
+        Self {
+            edge: None,
+            client: regolith::sync::OnceCell::new(),
+        }
+    }
+
+    fn client(&self) -> Result<&Client, EmbeddingCallError> {
+        self.client
+            .get_or_init_racy(|| match &self.edge {
+                Some(edge) => Ok(inputs::embeddings::client(edge)),
+                None => inputs::embeddings::shared_client().map_err(embedding_error),
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
 }
+
+pub(crate) const MAX_BATCH: usize = 256;
+pub(crate) const FLIGHTS_PER_GROUP: usize = 4;
 
 pub(super) fn config() -> inputs::Config {
     inputs::Config {
@@ -121,8 +148,8 @@ pub(super) fn config() -> inputs::Config {
         max_backoff: Duration::from_secs(5),
         // OpenAI takes up to 2048 inputs per request; a smaller batch keeps
         // one request's answer to a few megabytes.
-        max_batch: 256,
-        flights_per_group: 4,
+        max_batch: MAX_BATCH,
+        flights_per_group: FLIGHTS_PER_GROUP,
         max_in_flight: 32,
         cache_bytes: 16 << 20,
         ttl: Some(Duration::from_secs(600)),
@@ -149,7 +176,7 @@ impl inputs::Source for Embeddings {
         keys: &'a [Embedding],
     ) -> MaybeBoxFuture<'a, inputs::Answers<Arc<[f64]>, EmbeddingCallError>> {
         Box::pin(async move {
-            let client = self.client.as_ref().map_err(Clone::clone)?;
+            let client = self.client()?;
             let texts: Vec<&str> = keys.iter().map(|key| key.input.text.as_str()).collect();
             let vectors = call_embeddings(
                 client,
@@ -160,10 +187,11 @@ impl inputs::Source for Embeddings {
                 &texts,
                 EMBEDDING_TIMEOUT,
             )
-            .await?;
+            .await
+            .map_err(embedding_error)?;
             Ok(vectors
                 .into_iter()
-                .map(|vector| vector.map(Arc::from))
+                .map(|vector| vector.map(Arc::from).map_err(embedding_error))
                 .collect())
         })
     }
@@ -205,10 +233,24 @@ pub(crate) fn shared() -> inputs::Service<Embeddings> {
 }
 
 fn on_demand() -> inputs::Service<Embeddings> {
-    let embeddings = Embeddings {
-        client: inputs::embeddings::shared_client(),
-    };
-    inputs::Service::new(embeddings, config(), inputs::Runtime::on_demand())
+    inputs::Service::new(
+        Embeddings::on_demand(),
+        config(),
+        inputs::Runtime::on_demand(),
+    )
+}
+
+/// A service like the shared one whose callers wait at most `deadline`.
+#[cfg(test)]
+pub(crate) fn with_deadline(deadline: Duration) -> inputs::Service<Embeddings> {
+    inputs::Service::new(
+        Embeddings::on_demand(),
+        inputs::Config {
+            deadline,
+            ..config()
+        },
+        inputs::Runtime::on_demand(),
+    )
 }
 
 /// Why a service could not embed a text, as the embedding call reports it.

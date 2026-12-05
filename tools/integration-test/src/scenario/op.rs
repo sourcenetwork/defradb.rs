@@ -14,56 +14,7 @@ pub enum FailureKind {
     Unsupported,
 }
 
-/// An op that did not return a result.
-#[derive(Clone, Debug)]
-pub struct Failure {
-    pub kind: FailureKind,
-    pub message: String,
-    /// The stable code the client reported with the error, when it reports one.
-    pub code: Option<String>,
-}
-
-impl Failure {
-    pub fn unsupported<S>(what: S) -> Self
-    where
-        S: Into<String>,
-    {
-        Self {
-            kind: FailureKind::Unsupported,
-            message: what.into(),
-            code: None,
-        }
-    }
-
-    pub fn operation(message: String) -> Self {
-        let kind = match message.contains("transaction conflict") {
-            true => FailureKind::TransactionConflict,
-            false => FailureKind::Operation,
-        };
-        Self {
-            kind,
-            message,
-            code: None,
-        }
-    }
-
-    /// This failure, carrying the stable `code` its error had.
-    pub fn with_code<S>(mut self, code: Option<S>) -> Self
-    where
-        S: Into<String>,
-    {
-        self.code = code.map(Into::into);
-        self
-    }
-
-    /// An operation failure with the stable code its client reported.
-    pub fn coded(message: String, code: Option<&str>) -> Self {
-        Self {
-            code: code.map(str::to_owned),
-            ..Self::operation(message)
-        }
-    }
-}
+pub use crate::Error as Failure;
 
 /// One op of the scenario protocol: its own fields, its expectation and its
 /// shared options, and how it runs. An op the client cannot do yet keeps the
@@ -97,6 +48,12 @@ pub trait Op:
         None
     }
 
+    /// The whole `extensions` object the error matching `expected_error`
+    /// must carry.
+    fn expected_error_extensions(&self) -> &Value {
+        &Value::Null
+    }
+
     /// The response's `extensions` when the action checks them.
     fn expected_extensions(&self) -> &Value {
         &Value::Null
@@ -107,13 +64,23 @@ pub trait Op:
         self
     }
 
-    fn run(&self, _state: &State) -> Result<Value, Failure> {
+    /// The commit outcome the failure must carry (`aborted`, `indeterminate`).
+    fn expected_commit_outcome(&self) -> Option<&str> {
+        None
+    }
+
+    /// The CLI exit status the failure must have; checked only under the CLI.
+    fn expected_exit_code(&self) -> Option<i32> {
+        None
+    }
+
+    fn run(&self, _state: &State) -> crate::Result<Value> {
         Err(Failure::unsupported(Self::name()))
     }
 
     /// Runs an op that changes the state itself (starts or stops a node);
     /// every other op only reads it.
-    fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
+    fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
         self.run(state)
     }
 }

@@ -110,14 +110,13 @@ impl Fixture {
         transport: &ConnectedPeerTransport,
         config: ReplayPushConfig,
         stop: &SelectedPushStop,
-    ) -> Result<(), String> {
+    ) -> db::Result<()> {
         push_existing_docs_by_id(
             transport,
             &self.db,
             None,
             &self.peer,
             &self.selected,
-            &p2p::ReplicationFilters::new(),
             Default::default(),
             config,
             &p2p::EqOnlyFilterMatcher,
@@ -272,10 +271,15 @@ fn a_silent_peer_costs_one_deadline_per_send_slot() {
             .unwrap_err();
         let elapsed = started.elapsed();
         assert!(
-            error.contains("stopped: replay PushLog timed out"),
+            error
+                .to_string()
+                .contains("stopped: replay PushLog timed out"),
             "{error}"
         );
-        assert!(error.contains("(0 of 200 acknowledged)"), "{error}");
+        assert!(
+            error.to_string().contains("(0 of 200 acknowledged)"),
+            "{error}"
+        );
         let attempted = transport.arrivals().len();
         assert!(
             (1..=DEFAULT_MAX_CONCURRENT_REPLAY_SENDS).contains(&attempted),
@@ -311,8 +315,11 @@ fn a_lost_connection_stops_and_the_next_call_sends_every_selected_head_again() {
             .push(&dropping, Default::default(), &SelectedPushStop::new())
             .await
             .unwrap_err();
-        assert!(error.contains("stopped: "), "{error}");
-        assert!(error.contains("(30 of 120 acknowledged)"), "{error}");
+        assert!(error.to_string().contains("stopped: "), "{error}");
+        assert!(
+            error.to_string().contains("(30 of 120 acknowledged)"),
+            "{error}"
+        );
         let attempted = dropping.arrivals().len();
         assert!(
             attempted <= reachable + DEFAULT_MAX_CONCURRENT_REPLAY_SENDS,
@@ -362,7 +369,7 @@ pub(super) async fn exercise_pause_budget_case(stops: bool, ok: bool) {
         .await;
     assert_eq!(result.is_ok(), ok);
     let error = result.unwrap_err();
-    assert_eq!(error.contains("stopped:"), stops, "{error}");
+    assert_eq!(error.to_string().contains("stopped:"), stops, "{error}");
     assert!(
         started.elapsed() >= budget,
         "a pause must be retried within its allowance"
@@ -382,8 +389,11 @@ pub(super) async fn exercise_pause_budget_case(stops: bool, ok: bool) {
         "a deferred head must leave the rest of the selection to be tried"
     );
     assert!(attempts.len() > 16);
-    assert!(error.contains("(0 of 16 acknowledged)"), "{error}");
-    assert!(error.contains("deferred"), "{error}");
+    assert!(
+        error.to_string().contains("(0 of 16 acknowledged)"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("deferred"), "{error}");
     assert_eq!(fixture.acknowledged().await, 0);
     fixture.assert_subscription_untouched().await;
 }
@@ -434,7 +444,10 @@ fn a_raised_stop_ends_scheduling_and_keeps_what_was_acknowledged() {
             .push(&transport, Default::default(), &stop)
             .await
             .unwrap_err();
-        assert!(error.contains("stopped: the test gave up"), "{error}");
+        assert!(
+            error.to_string().contains("stopped: the test gave up"),
+            "{error}"
+        );
         let attempted = transport.arrivals().len();
         // The raising send and the seven others that already held a send slot.
         assert!(
@@ -452,7 +465,9 @@ fn a_raised_stop_ends_scheduling_and_keeps_what_was_acknowledged() {
             "{prepared} of 200 documents prepared after the stop at {raised_at}"
         );
         assert!(
-            error.contains(&format!("({attempted} of 200 acknowledged)")),
+            error
+                .to_string()
+                .contains(&format!("({attempted} of 200 acknowledged)")),
             "{error}"
         );
     })
@@ -483,7 +498,10 @@ fn a_stop_reaches_started_tasks_still_waiting_on_the_pacer() {
             )
             .await
             .unwrap_err();
-        assert!(error.contains("stopped: the test gave up"), "{error}");
+        assert!(
+            error.to_string().contains("stopped: the test gave up"),
+            "{error}"
+        );
         assert_eq!(transport.arrivals().len(), 1, "{error}");
         assert_eq!(fixture.assert_only_selected_sent(&received).len(), 1);
         assert_eq!(fixture.acknowledged().await, 1);
@@ -546,7 +564,7 @@ pub(super) async fn exercise_stop_case(outcome: &str, stops: bool, sends: usize,
     let stopped = result
         .as_ref()
         .err()
-        .is_some_and(|error| error.contains("stopped: "));
+        .is_some_and(|error| error.to_string().contains("stopped: "));
     assert_eq!(stopped, stops, "{outcome}: {result:?}");
     if outcome == "hinted" {
         assert_eq!(fixture.selected_attempts(&received).len(), sends);
@@ -555,8 +573,11 @@ pub(super) async fn exercise_stop_case(outcome: &str, stops: bool, sends: usize,
         fixture.assert_only_selected_sent(&received);
         assert_eq!(fixture.acknowledged().await, 2);
         let error = result.unwrap_err();
-        assert!(error.contains("(2 of 3 acknowledged)"), "{error}");
-        assert!(error.contains("deferred"), "{error}");
+        assert!(
+            error.to_string().contains("(2 of 3 acknowledged)"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("deferred"), "{error}");
     } else {
         fixture.assert_only_selected_sent(&received);
     }
@@ -711,7 +732,10 @@ fn cancellation_wakes_a_shared_receiver_pause() {
         let started = Instant::now();
         let result = fixture.push(&transport, Default::default(), &stop).await;
         cancellation.await.unwrap();
-        assert!(result.unwrap_err().contains("cancel during receiver pause"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("cancel during receiver pause"));
         assert!(started.elapsed() < Duration::from_secs(1));
     })
     .unwrap();

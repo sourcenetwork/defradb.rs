@@ -33,7 +33,7 @@ impl Rt {
     /// One thread runs everything, so blocking work runs as a task.
     pub(crate) fn blocking<F, T>(&self, work: F) -> JoinHandle<T>
     where
-        F: FnOnce() -> T + 'static,
+        F: BlockingCallback<T> + 'static,
         T: 'static,
     {
         JoinHandle(n0_future::task::spawn(async move { work() }))
@@ -62,7 +62,7 @@ impl<T> JoinHandle<T> {
 }
 
 impl<T> Future for JoinHandle<T> {
-    type Output = Result<T, EdgeError>;
+    type Output = crate::Result<T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.0).poll(cx).map(|joined| {
@@ -89,7 +89,7 @@ impl Owner {
     pub(crate) fn start(
         config: &EdgeConfig,
         gate: &Arc<Gate>,
-    ) -> Result<(Arc<Shared>, Self), EdgeError> {
+    ) -> crate::Result<(Arc<Shared>, Self)> {
         let shared = Shared::new(Rt, config.deadline);
         Ok((
             Arc::clone(&shared),
@@ -105,8 +105,21 @@ impl Owner {
         self.gate.close();
     }
 
-    pub(crate) async fn finish(&mut self) -> Result<Drained, EdgeError> {
+    pub(crate) async fn finish(&mut self) -> crate::Result<Drained> {
         self.request_stop();
         Ok(drain_gate(&self.gate, &self.shared, self.drain).await)
     }
+}
+
+pub(crate) trait BlockingCallback<T>: FnOnce() -> T
+where
+    T: 'static,
+{
+}
+
+impl<CallbackImplementation, T> BlockingCallback<T> for CallbackImplementation
+where
+    T: 'static,
+    CallbackImplementation: FnOnce() -> T + ?Sized,
+{
 }

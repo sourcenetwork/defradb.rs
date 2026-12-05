@@ -3,7 +3,7 @@
 \* placeholder supplies it only if its edge names that head; a real version
 \* already held is left untouched. Storage success is assumed.
 \* Rust: crates/database/db/src/merge/merge_handler/definition.rs
-\* process_collection_definition_delta (transform_for_head and held gate).
+\* process_collection_definition_delta_merge (transform_for_head and held gate).
 EXTENDS Naturals
 CONSTANTS KeepTransform, CheckHead
 VARIABLES held, placeholderHead, placeholderTransform, incomingHead, resultHead, resultTransform, done
