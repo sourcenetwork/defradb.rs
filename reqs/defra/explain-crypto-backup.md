@@ -407,14 +407,14 @@ An in-process (embedded) write whose request carries the acting client identity'
 
 - **Parents:** ["defra.signature"]
 
-A client that keeps its own Ed25519 key creates, updates or deletes one document over the `/api/v0/graphql/client-sign` WebSocket: it sends the mutation, the server asks it to sign the blocks the mutation writes, and the server commits them with the client's signatures. The server, not only the client, holds the session to the blocks it asked for.
+A client that keeps its own Ed25519 key creates one or more documents, or updates or deletes one document, over the `/api/v0/graphql/client-sign` WebSocket: it sends the mutation, the server asks it to sign the blocks the mutation writes, and the server commits them with the client's signatures. The server, not only the client, holds the session to the blocks it asked for.
 
 # `defra.signature.client_session.waves`: Each signing wave is numbered and answered once
 
 - **Parents:** ["defra.signature.client_session"]
 - **Scenarios:** ["signature::client_session::a_client_that_signs_each_wave_once_creates_the_document"]
 
-The server asks for signatures in waves, `{"wave": <n>, "blocks": [<hex>, …]}`, numbered from 1 within the session; a create asks for its field blocks, then its `_C` block. The client answers each wave once with `{"wave": <n>, "signatures": [<hex>, …]}`, one signature per block in the wave's order. A client that answers every wave this way gets the mutation's response, and the document it created reads back. The server never asks twice for a block the client already signed in the session: a wave that would, or that names one block twice, fails the mutation with `block <i> of signing wave <n> was already signed in this session`.
+The server asks for signatures in waves, `{"wave": <n>, "blocks": [<hex>, …]}`, numbered from 1 within each mutation; a create asks for its field blocks before the corresponding `_C` blocks. The client answers each wave once with `{"wave": <n>, "signatures": [<hex>, …]}`, one signature per block in the wave's order. A client that answers every wave this way gets the mutation's response, and the document it created reads back. The server never asks twice for a block the client already signed in the mutation: a wave that would, or that names one block twice, fails the mutation with `block <i> of signing wave <n> was already signed in this session`.
 
 # `defra.signature.client_session.resigned`: A wave answered twice is refused
 
@@ -429,6 +429,20 @@ An answer naming a wave the client already answered fails the session with `sign
 - **Scenarios:** ["signature::client_session::a_client_that_answers_an_unrequested_wave_is_refused", "signature::client_session::a_client_that_signs_a_block_outside_the_graph_is_refused"]
 
 An answer naming a wave the server never asked for fails the session with `signing wave <n> is outside the approved graph`. A signature that does not verify over the block the server asked for in that position fails it with `signature <i> of signing wave <n> does not sign a block of the approved graph`; an answer with a different number of signatures than the wave has blocks fails it with `signing wave <n> has <k> blocks but the answer has <m> signatures`, and one that is not `{"wave", "signatures"}` with `signing answer is malformed: <reason>`. Once refused, the session signs nothing more, so the mutation's response carries the error and nothing is written. An answer that arrives after the last wave was signed is refused the same way but cannot change a block that is already signed.
+
+# `defra.signature.client_session.batch`: Array creates share one signing conversation
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::array_create_returns_precomputed_ids_in_input_order", "signature::client_session::array_create_accepts_chunked_waves"]
+
+A single unencrypted create accepts a nonempty input array and runs through the normal mutation transaction or statement savepoint. Documents that share a field block share its signature. Large sets of blocks may be split into successive waves. The client refuses any wave that repeats a block, includes an unapproved block, or asks for a composite before its field blocks are signed, with `server requested a block outside the approved graph`.
+
+# `defra.signature.client_session.reuse`: A successful response allows another mutation on the same socket
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::the_same_socket_accepts_sequential_creates", "signature::client_session::a_refused_socket_cannot_start_another_create"]
+
+After a successful response, the client may send another Start frame on the same WebSocket. Every Start requires an unexpired bearer, node permission and an Ed25519 key matching the authenticated DID. A fresh signer and wave ledger start at wave 1 for each mutation, even when mutations share block bytes. A refused mutation ends the socket. The session slot, frame and message bounds, and overall deadline still apply to the connection.
 
 # `go.signature.verify.acp`: Verification gated by access control
 

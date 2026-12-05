@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role, Message};
 use async_tungstenite::WebSocketStream;
@@ -112,6 +112,7 @@ pub(crate) async fn upgrade(
     let _task = edge
         .try_spawn(async move {
             let _permit = permit;
+            let started = Instant::now();
             if let Ok(Ok(stream)) = nuclei::time::timeout(lifetime, upgraded).await {
                 let mut config =
                     async_tungstenite::tungstenite::protocol::WebSocketConfig::default();
@@ -124,9 +125,11 @@ pub(crate) async fn upgrade(
                 )
                 .await;
                 if let Some(remaining) = current_lifetime(expiration) {
-                    let _ =
-                        nuclei::time::timeout(remaining, run(socket, state, identity, expiration))
-                            .await;
+                    let _ = nuclei::time::timeout(
+                        remaining.min(lifetime.saturating_sub(started.elapsed())),
+                        run(socket, state, identity, expiration),
+                    )
+                    .await;
                 }
             }
         })
@@ -187,7 +190,7 @@ fn accepted_mutation(start: &Start, limits: query::QueryLimits) -> bool {
     mutations.len() == 1
         && mutations[0].encryption().is_none()
         && match mutations[0].mutation_type {
-            query::MutationType::Add => mutations[0].create_input.len() == 1,
+            query::MutationType::Add => !mutations[0].create_input.is_empty(),
             query::MutationType::Update => {
                 crate::client_signed_update::single_document_target(&mutations[0]).is_some()
                     && !mutations[0].update_input.is_empty()
@@ -200,28 +203,38 @@ fn accepted_mutation(start: &Start, limits: query::QueryLimits) -> bool {
 }
 
 async fn run(mut socket: Socket, state: AppState, identity: ExtractIdentity, expiration: u64) {
-    let Some(start) = next_json::<Start>(&mut socket).await else {
-        return;
-    };
-    if current_lifetime(expiration).is_none() || !accepted_mutation(&start, state.query_limits) {
-        return;
+    while let Some(start) = next_json::<Start>(&mut socket).await {
+        if run_operation(&mut socket, &state, &identity, expiration, start)
+            .await
+            .is_none()
+        {
+            break;
+        }
     }
-    let Ok(public) =
-        crypto::public_key_from_string(crypto::KeyType::Ed25519, &start.public_key_hex)
-    else {
-        return;
-    };
+}
+
+async fn run_operation(
+    socket: &mut Socket,
+    state: &AppState,
+    identity: &ExtractIdentity,
+    expiration: u64,
+    start: Start,
+) -> Option<()> {
+    if current_lifetime(expiration).is_none() || !accepted_mutation(&start, state.query_limits) {
+        return None;
+    }
+    let public =
+        crypto::public_key_from_string(crypto::KeyType::Ed25519, &start.public_key_hex).ok()?;
     let public: Arc<dyn crypto::PublicKey> = Arc::from(public);
     if public.did().ok().as_deref() != identity.did().map(|did| did.as_str()) {
-        return;
+        return None;
     }
-    let txn = match start.txn_id.as_deref().map(str::parse).transpose() {
-        Ok(txn) => txn,
-        Err(_) => return,
-    };
-    let Ok((signer, mut waves)) = SessionSigner::new(&start.public_key_hex) else {
-        return;
-    };
+    require_permission(state, identity, NodePermission::DocumentUpdate)
+        .await
+        .ok()?;
+    current_lifetime(expiration)?;
+    let txn = start.txn_id.as_deref().map(str::parse).transpose().ok()?;
+    let (signer, mut waves) = SessionSigner::new(&start.public_key_hex).ok()?;
     let signing = SigningConfig {
         key_type: SigningKeyType::Ed25519,
         private_key_bytes: Vec::new(),
@@ -236,7 +249,7 @@ async fn run(mut socket: Socket, state: AppState, identity: ExtractIdentity, exp
     request.identity = identity.did().cloned();
     let mut ledger = SigningWaves::new(public);
     let execution = crate::query_context::execute_with_client_signer(
-        &state, &identity, request, signing, txn, expiration,
+        state, identity, request, signing, txn, expiration,
     )
     .fuse();
     futures::pin_mut!(execution);
@@ -246,9 +259,7 @@ async fn run(mut socket: Socket, state: AppState, identity: ExtractIdentity, exp
         Incoming(Option<Message>),
     }
     loop {
-        if current_lifetime(expiration).is_none() {
-            return;
-        }
+        current_lifetime(expiration)?;
         let event = {
             let wave = waves.recv().fuse();
             let incoming = socket.next().fuse();
@@ -261,13 +272,12 @@ async fn run(mut socket: Socket, state: AppState, identity: ExtractIdentity, exp
         };
         match event {
             Event::Done(result) => {
-                let _ = send_session(&mut socket, &json!({"response": result})).await;
-                return;
+                let reusable = !result.has_errors() && !ledger.is_refused();
+                return (send_session(socket, &json!({"response": result})).await && reusable)
+                    .then_some(());
             }
             Event::Wave(Some(wave)) => {
-                if current_lifetime(expiration).is_none() {
-                    return;
-                }
+                current_lifetime(expiration)?;
                 let number = match ledger.open(&wave.payloads) {
                     Ok(number) => number,
                     Err(refused) => {
@@ -276,27 +286,28 @@ async fn run(mut socket: Socket, state: AppState, identity: ExtractIdentity, exp
                     }
                 };
                 let payloads = wave.payloads.iter().map(hex::encode).collect::<Vec<_>>();
-                if !send_session(&mut socket, &json!({"wave": number, "blocks": payloads})).await {
-                    return;
+                if !send_session(socket, &json!({"wave": number, "blocks": payloads})).await {
+                    return None;
                 }
-                let Ok(answer) = crate::client_signing_wire::receive(&mut socket).await else {
-                    return;
-                };
+                let answer = crate::client_signing_wire::receive(socket).await.ok()?;
                 if current_lifetime(expiration).is_none()
                     || wave.answer.send(ledger.answer(answer)).is_err()
                 {
-                    return;
+                    return None;
                 }
             }
             Event::Incoming(Some(Message::Text(text))) => {
                 let answer = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+                if answer.get("query").is_some() {
+                    return None;
+                }
                 let _ = ledger.answer(answer);
             }
             Event::Incoming(Some(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
             Event::Incoming(Some(Message::Binary(_))) => {
                 let _ = ledger.answer(serde_json::Value::Null);
             }
-            Event::Wave(None) | Event::Incoming(Some(Message::Close(_)) | None) => return,
+            Event::Wave(None) | Event::Incoming(Some(Message::Close(_)) | None) => return None,
         }
     }
 }

@@ -94,3 +94,130 @@ fn a_client_that_signs_a_block_outside_the_graph_is_refused() {
         Err("signature 0 of signing wave 1 does not sign a block of the approved graph"),
     );
 }
+
+fn approved_batches(id: &'static str, batches: Vec<Vec<serde_json::Value>>) {
+    let expected = batches
+        .iter()
+        .map(|inputs| {
+            let waves = if inputs.len() > 1024 { 4 } else { 2 };
+            json!({"documents": inputs.len(), "waves": waves})
+        })
+        .collect::<Vec<_>>();
+    TestCase {
+        id,
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String age: Int }".into(),
+                ..Default::default()
+            }
+            .into(),
+            ClientSigningSession {
+                approved_batches: batches,
+                expected_data: json!({"batches": expected}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(&[ClientType::RustHttp]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test(
+    "defra.document.id.client_signed_batch",
+    "defra.signature.client_session.batch"
+)]
+fn array_create_returns_precomputed_ids_in_input_order() {
+    approved_batches(
+        integration_test::scenario_id!(),
+        vec![vec![
+            json!({"name": "shared", "age": 2}),
+            json!({"name": "shared", "age": 1}),
+        ]],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.batch")]
+fn array_create_accepts_chunked_waves() {
+    approved_batches(
+        integration_test::scenario_id!(),
+        vec![(0..1025)
+            .map(|age| json!({"name": "shared", "age": age}))
+            .collect()],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.reuse")]
+fn the_same_socket_accepts_sequential_creates() {
+    approved_batches(
+        integration_test::scenario_id!(),
+        vec![
+            vec![json!({"name": "shared", "age": 1})],
+            vec![json!({"name": "shared", "age": 2})],
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.reuse")]
+fn a_refused_socket_cannot_start_another_create() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            ClientSigningSession {
+                request: CREATE.into(),
+                misstep: Some(SigningMisstep::ForeignBlock),
+                expected_error: Some(
+                    "signature 0 of signing wave 1 does not sign a block of the approved graph"
+                        .into(),
+                ),
+                check_closed_after_refusal: true,
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Users { name } }".into(),
+                expected_data: json!({"Users": []}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(&[ClientType::RustHttp]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.document.id.client_signed_batch")]
+fn array_create_refuses_reordered_returned_ids() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            ClientSigningSession {
+                approved_batches: vec![vec![json!({"name": "first"}), json!({"name": "second"})]],
+                reverse_batch_response: true,
+                expected_error: Some("server returned a different document ID".into()),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(&[ClientType::RustHttp]),
+        ..Default::default()
+    }
+    .execute();
+}
