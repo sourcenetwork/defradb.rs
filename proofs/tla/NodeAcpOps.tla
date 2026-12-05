@@ -89,6 +89,16 @@
 \*     NodeACP::authorize_change            the authority check, inside the change
 \*   crates/database/db/src/nac/mod.rs
 \*     NacManager::initialize               the restart
+\* NodeACP::transact in crates/engine/acp/src/nac/node_acp/transaction.rs owns only
+\* the outer ACP error and forwards the caller's typed value or refusal. The
+\* same callback, future and payload boxes move from crates/database/db/src/nac/write.rs
+\* NacManager::in_write to that facade, once each. ZanzibarStore::transact keeps
+\* its dyn-compatible caller-owned boxes. Downcasts happen without a new await.
+\* A bad committed value becomes ScopeValueType: the DB's armed RefreshGuard
+\* still withdraws the edge snapshot. A bad refusal becomes ScopeRefusalType:
+\* the DB disarms the guard as before, since nothing committed. Other errors,
+\* conflicts, no-scope outcomes, reload, publication and refresh are unchanged.
+\* No retry, store call, callback, transaction or authority decision moves.
 EXTENDS Naturals, Sequences, FiniteSets   \* indexing, counting and set sizes
 
 CONSTANTS

@@ -51,26 +51,17 @@ impl crate::QueryExecutor for MockExecutor {
         crate::QueryResponse::success(serde_json::json!({"in_txn": true}))
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> crate::Result<TransactionHandle> {
         let id = self.txn_counter.fetch_add(1, Ordering::SeqCst);
         Ok(TransactionHandle::new(format!("mock-txn-{}", id)))
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> crate::Result<()> {
         self.committed.store(true, Ordering::SeqCst);
         Ok(())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> crate::Result<()> {
         self.rolled_back.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -110,25 +101,16 @@ impl crate::QueryExecutor for FailingCommitExecutor {
         crate::QueryResponse::success(serde_json::json!({"in_txn": true}))
     }
 
-    async fn begin_txn(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin_txn(&self, _readonly: bool) -> crate::Result<TransactionHandle> {
         let id = self.txn_counter.fetch_add(1, Ordering::SeqCst);
         Ok(TransactionHandle::new(format!("failing-txn-{}", id)))
     }
 
-    async fn commit_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::execution("simulated storage failure"))
+    async fn commit_txn(&self, _handle: &TransactionHandle) -> crate::Result<()> {
+        Err(TransactionError::execution("simulated storage failure").into())
     }
 
-    async fn discard_txn(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard_txn(&self, _handle: &TransactionHandle) -> crate::Result<()> {
         Ok(())
     }
 
@@ -269,7 +251,7 @@ fn test_guard_commit_failure_is_retryable() {
 
         let err = result.unwrap_err();
         assert!(
-            err.is_retryable(),
+            matches!(err, crate::QueryError::Transaction(error) if error.is_retryable()),
             "Storage execution errors should be retryable with a new transaction"
         );
     })
@@ -294,9 +276,19 @@ fn test_noop_registry_runs_nothing() {
         let ran = registry
             .run(&handle, None, txn_job(|_| Box::pin(async {})))
             .await;
-        assert!(matches!(ran, Err(TransactionError::NotSupported(_))));
+        assert!(matches!(
+            ran,
+            Err(crate::QueryError::Transaction(
+                TransactionError::NotSupported(_)
+            ))
+        ));
         let read = registry.read(None, txn_job(|_| Box::pin(async {}))).await;
-        assert!(matches!(read, Err(TransactionError::NotSupported(_))));
+        assert!(matches!(
+            read,
+            Err(crate::QueryError::Transaction(
+                TransactionError::NotSupported(_)
+            ))
+        ));
     })
     .unwrap()
 }

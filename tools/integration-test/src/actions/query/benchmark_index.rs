@@ -43,7 +43,7 @@ impl Op for Benchmark {
     /// warm-up each, and their medians are compared: a burst of load from the
     /// tests running alongside lands on both cases, and one slow repetition
     /// cannot decide the result.
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let (repetitions, factor) = self.settings()?;
         self.query_once(state, &self.base_query)?;
         self.query_once(state, &self.optimized_query)?;
@@ -70,7 +70,7 @@ fn median(mut times: Vec<Duration>) -> Duration {
 impl Benchmark {
     /// The repetitions and factor, which the corpus writes only in the
     /// expected result.
-    fn settings(&self) -> Result<(u64, f64), Failure> {
+    fn settings(&self) -> crate::Result<(u64, f64)> {
         let settings = self.expected_settings();
         match (
             settings["repetitions"].as_u64(),
@@ -93,7 +93,7 @@ impl Benchmark {
 
     /// How long one run of `query` takes; an error response fails the
     /// benchmark.
-    fn timed(&self, state: &State, query: &str) -> Result<Duration, Failure> {
+    fn timed(&self, state: &State, query: &str) -> crate::Result<Duration> {
         let started = Instant::now();
         self.query_once(state, query)?;
         Ok(started.elapsed())
@@ -101,7 +101,7 @@ impl Benchmark {
 
     /// Run `query` once through the test's client, as the action's client
     /// identity on every client, as Go's `benchmarkAction` runs its `Request`.
-    fn query_once(&self, state: &State, query: &str) -> Result<(), Failure> {
+    fn query_once(&self, state: &State, query: &str) -> crate::Result<()> {
         let node = self.common.node();
         let identity = self.common.client_identity(Self::name())?;
         let errors = match state.client_type() {
@@ -117,7 +117,7 @@ impl Benchmark {
                 let query = query.to_owned();
                 let response = state
                     .http_as(node, identity, |client| async move {
-                        client.graphql(&query, None, None).await
+                        client.graphql(&query, None, None, None).await
                     })?
                     .map_err(|e| Failure::operation(e.to_string()))?;
                 let messages: Vec<String> =

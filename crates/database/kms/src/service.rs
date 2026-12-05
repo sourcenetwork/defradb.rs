@@ -128,7 +128,11 @@ pub trait KmsService: MaybeSendSync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn assert_object_safe<T: ?Sized + Send + Sync>() {}
+    fn assert_object_safe<T>()
+    where
+        T: ?Sized + Send + Sync,
+    {
+    }
 
     #[test]
     fn kms_service_is_object_safe() {

@@ -32,7 +32,7 @@ pub struct DenyStreamPeer {
     pub common: Common,
 }
 
-fn admit(state: &State, node: &str, target: &str, allow: bool, op: &str) -> Result<Value, Failure> {
+fn admit(state: &State, node: &str, target: &str, allow: bool, op: &str) -> crate::Result<Value> {
     let node = in_process(state, node, op)?;
     let target = in_process(state, target, op)?;
     let peer = peer_id(state, &target)?;
@@ -59,7 +59,7 @@ macro_rules! admission_op {
                 self.expected_error.as_deref()
             }
 
-            fn run(&self, state: &State) -> Result<Value, Failure> {
+            fn run(&self, state: &State) -> crate::Result<Value> {
                 self.common.plain(Self::name())?;
                 admit(
                     state,

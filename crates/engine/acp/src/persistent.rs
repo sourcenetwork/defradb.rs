@@ -50,11 +50,17 @@ use crate::store::AcpStore;
 ///
 /// let store = PersistentAcpStore::open("/data/local_document_acp")?;
 /// ```
-pub struct PersistentAcpStore<S: Store> {
+pub struct PersistentAcpStore<S>
+where
+    S: Store,
+{
     store: NamespacedStore<S>,
 }
 
-impl<S: Store> PersistentAcpStore<S> {
+impl<S> PersistentAcpStore<S>
+where
+    S: Store,
+{
     /// Create from an existing Store with ACP namespace isolation.
     ///
     /// This is the recommended way to create a PersistentAcpStore when
@@ -88,7 +94,10 @@ impl PersistentAcpStore<RegolithStore> {
     /// - The directory cannot be created (permission denied, disk full, etc.)
     /// - The path exists but is not a directory
     /// - The database file cannot be opened (corruption, permission denied, etc.)
-    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+    pub fn open<P>(path: P) -> Result<Self>
+    where
+        P: AsRef<Path>,
+    {
         let dir_path = path.as_ref();
 
         if dir_path.exists() && !dir_path.is_dir() {
@@ -155,7 +164,10 @@ impl PersistentAcpStore<RegolithStore> {
 }
 
 #[async_trait]
-impl<S: Store + Send + Sync> AcpStore for PersistentAcpStore<S> {
+impl<S> AcpStore for PersistentAcpStore<S>
+where
+    S: Store + Send + Sync,
+{
     async fn put_tuple(&self, tuple: &RelationTuple) -> Result<()> {
         let mut txn = self
             .store

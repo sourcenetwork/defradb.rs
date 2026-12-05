@@ -78,8 +78,8 @@ impl Response {
 
     /// This response, or [`Error::Status`] when its status is a client or
     /// server error.
-    pub fn error_for_status(self) -> Result<Self, Error> {
-        self.status_error().map_or(Ok(self), Err)
+    pub fn error_for_status(self) -> crate::Result<Self> {
+        Ok(self.status_error().map_or(Ok(self), Err)?)
     }
 
     fn status_error(&self) -> Option<Error> {
@@ -89,16 +89,16 @@ impl Response {
         })
     }
 
-    pub async fn bytes(self) -> Result<Bytes, Error> {
+    pub async fn bytes(self) -> crate::Result<Bytes> {
         let url = self.url;
         let collected = within(self.deadline, &url, self.body.collect()).await?;
-        collected
+        Ok(collected
             .map(|body| body.to_bytes())
-            .map_err(|error| body_error(&url, error))
+            .map_err(|error| body_error(&url, error))?)
     }
 
     /// The body as text; bytes that are not UTF-8 become U+FFFD.
-    pub async fn text(self) -> Result<String, Error> {
+    pub async fn text(self) -> crate::Result<String> {
         let bytes = self.bytes().await?;
         Ok(match String::from_utf8(bytes.into()) {
             Ok(text) => text,
@@ -106,25 +106,27 @@ impl Response {
         })
     }
 
-    pub async fn json<T>(self) -> Result<T, Error>
+    pub async fn json<T>(self) -> crate::Result<T>
     where
         T: DeserializeOwned,
     {
         let url = self.url.clone();
         let bytes = self.bytes().await?;
-        serde_json::from_slice(&bytes).map_err(|source| Error::Decode {
-            url: url.to_string(),
-            source,
-        })
+        Ok(
+            serde_json::from_slice(&bytes).map_err(|source| Error::Decode {
+                url: url.to_string(),
+                source,
+            })?,
+        )
     }
 
     /// The body's next piece, or `None` at its end.
-    pub async fn chunk(&mut self) -> Result<Option<Bytes>, Error> {
+    pub async fn chunk(&mut self) -> crate::Result<Option<Bytes>> {
         let deadline = self.deadline;
         let url = self.url.clone();
-        within(deadline, &url, next_data(&mut self.body))
+        Ok(within(deadline, &url, next_data(&mut self.body))
             .await?
-            .map_err(|error| body_error(&url, error))
+            .map_err(|error| body_error(&url, error))?)
     }
 
     /// The body as a stream of pieces, each read within the request's time
@@ -152,7 +154,7 @@ pub struct BytesStream {
 }
 
 impl Stream for BytesStream {
-    type Item = Result<Bytes, Error>;
+    type Item = crate::Result<Bytes>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
@@ -166,7 +168,8 @@ impl Stream for BytesStream {
             return Poll::Ready(Some(Err(Error::Timeout {
                 url: this.url.to_string(),
                 connecting: false,
-            })));
+            }
+            .into())));
         }
         let Some(body) = &mut this.body else {
             return Poll::Ready(None);
@@ -179,7 +182,7 @@ impl Stream for BytesStream {
                     }
                 }
                 Poll::Ready(Some(Err(error))) => {
-                    return Poll::Ready(Some(Err(body_error(&this.url, error))))
+                    return Poll::Ready(Some(Err(body_error(&this.url, error).into())))
                 }
                 Poll::Ready(None) => return Poll::Ready(None),
                 Poll::Pending => return Poll::Pending,
@@ -200,7 +203,7 @@ async fn next_data(body: &mut Incoming) -> Result<Option<Bytes>, hyper::Error> {
 fn body_error(url: &Url, error: hyper::Error) -> Error {
     Error::Body {
         url: url.to_string(),
-        source: Box::new(error),
+        source: error,
     }
 }
 

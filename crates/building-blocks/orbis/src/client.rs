@@ -46,21 +46,19 @@ impl OrbisClient {
         public_key_bytes: Vec<u8>,
         service_identity: Arc<identity::RawIdentity>,
         edge: Edge,
-    ) -> Result<Self, OrbisClientError> {
+    ) -> crate::Result<Self> {
         if derivation_id.len() != 64
             || !derivation_id
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
-            return Err(error(
-                "derivation ID must be 64 lowercase hexadecimal characters",
-            ));
+            return Err(error("derivation ID must be 64 lowercase hexadecimal characters").into());
         }
         if service_identity.pub_key().key_type() != crypto::KeyType::Ed25519 {
-            return Err(error("service identity must use Ed25519"));
+            return Err(error("service identity must use Ed25519").into());
         }
         if public_key_bytes.len() != 48 {
-            return Err(error("BLS public key must contain 48 bytes"));
+            return Err(error("BLS public key must contain 48 bytes").into());
         }
         let public_key = crypto::BlsPublicKey::from_bytes(&public_key_bytes).map_err(error)?;
         let signer_did = public_key.did().map_err(error)?;
@@ -186,14 +184,16 @@ impl RemoteSigner for OrbisClient {
         &self,
         data: &[u8],
         authorization: Option<&SigningAuthorization>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> defra_core::Result<Vec<u8>> {
         if authorization.is_some() {
-            return Err(PER_REQUEST_AUTHORIZATION.into());
+            return Err(defra_core::Error::RemoteSigning(
+                PER_REQUEST_AUTHORIZATION.into(),
+            ));
         }
         self.edge
             .block_on(self.derivation().sign_async(data))
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())
+            .map_err(|error| defra_core::Error::RemoteSigning(error.to_string()))?
+            .map_err(|error| defra_core::Error::RemoteSigning(error.to_string()))
     }
 
     /// Every payload of the wave signs at once, each a call on the network
@@ -202,11 +202,11 @@ impl RemoteSigner for OrbisClient {
         &self,
         payloads: Vec<Arc<[u8]>>,
         authorization: Option<SigningAuthorization>,
-    ) -> MaybeBoxFuture<'static, Vec<Result<Vec<u8>, SignFailure>>> {
+    ) -> MaybeBoxFuture<'static, Vec<defra_core::Result<Vec<u8>>>> {
         if authorization.is_some() {
             let refused = payloads
                 .iter()
-                .map(|_| Err(SignFailure::refused(PER_REQUEST_AUTHORIZATION)))
+                .map(|_| Err(SignFailure::refused(PER_REQUEST_AUTHORIZATION).into()))
                 .collect();
             return Box::pin(std::future::ready(refused));
         }
@@ -227,8 +227,9 @@ impl RemoteSigner for OrbisClient {
                     Ok(Err(error)) => Err(SignFailure {
                         transient: error.transient,
                         message: error.to_string(),
-                    }),
-                    Err(error) => Err(SignFailure::transient(error.to_string())),
+                    }
+                    .into()),
+                    Err(error) => Err(SignFailure::transient(error.to_string()).into()),
                 });
             }
             signatures

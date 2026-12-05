@@ -86,7 +86,8 @@ impl WaitKey {
         Ok(Self::ImmutableField {
             collection: collection.to_string(),
             field: field.to_string(),
-            value: crate::block::builder::encode_value_as_cbor(value)?,
+            value: crate::block::builder::encode_value_as_cbor(value)
+                .map_err(|error| error.to_string())?,
         })
     }
 }

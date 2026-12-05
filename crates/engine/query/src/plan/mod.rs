@@ -10,6 +10,7 @@ mod chunk_parent;
 mod chunk_read;
 pub(crate) mod chunk_similarity;
 mod cursor;
+mod general_join;
 pub mod groupby;
 pub(crate) mod grouped_similarity;
 mod index_scan;
@@ -43,6 +44,8 @@ pub(crate) use chunk_parent::{chunk_fields, parent_fields, ChunkCutCache, ChunkF
 pub(crate) use chunk_read::ChunkReadCheck;
 pub use chunk_similarity::{ChunkPassageScanNode, ChunkSimilarityNode, ChunkSimilarityScanNode};
 pub use cursor::{CursorDirection, CursorNode, CursorPageInfo};
+pub(crate) use general_join::node::GeneralJoinFields;
+pub use general_join::GeneralJoinNode;
 pub use groupby::{ChildSelectMeta, DocumentGroup, GroupAlias, GroupByNode, InnerAggregateDef};
 pub use index_scan::IndexScanNode;
 pub use lens_node::LensNode;

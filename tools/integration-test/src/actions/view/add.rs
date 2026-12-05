@@ -37,7 +37,7 @@ impl Op for AddView {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let (node, scope) = (
             state.node_on(self.common.node())?,
@@ -66,7 +66,7 @@ impl Action for AddView {
 
 impl AddView {
     /// Fails on the Rust-only directives a Go node does not know.
-    fn check_go(&self, state: &State) -> Result<(), Failure> {
+    fn check_go(&self, state: &State) -> crate::Result<()> {
         let go = state.node(self.common.node())?.is_go();
         match go && self.sdl.as_str().contains("@chunk") {
             true => Err(Failure::unsupported(format!(
@@ -120,7 +120,7 @@ impl CliRun for AddView {
                 args.extend(["--lens-cid", cid.as_str()]);
             }
             state
-                .defra_client_as(action.common.node(), action.txn, identity, &args)
+                .defra_client_as_harness(action.common.node(), action.txn, identity, &args)
                 .map(|_| json!({}))
                 .map_err(Failure::operation)
         });

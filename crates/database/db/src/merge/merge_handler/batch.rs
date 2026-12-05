@@ -21,15 +21,21 @@ pub(crate) struct PendingFieldBlockFinalization {
     pub cids: Vec<Cid>,
 }
 
-struct BatchMergeRetryAttempt<S: Store, B: blockstore::Blockstore> {
+struct BatchMergeRetryAttempt<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     handler: DbMergeHandler<S, B>,
     blocks: Vec<MergeBlock>,
     retry_deks: Vec<RetryDecryptionKeys>,
     prefetch_requested: Vec<Arc<std::sync::atomic::AtomicBool>>,
 }
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> storage::corekv::RetryAttemptFn
-    for BatchMergeRetryAttempt<S, B>
+impl<S, B> storage::corekv::RetryAttemptFn for BatchMergeRetryAttempt<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
 {
     fn run<'a>(
         &'a mut self,
@@ -44,7 +50,11 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> storage::corekv::R
     }
 }
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> BatchMergeRetryAttempt<S, B> {
+impl<S, B> BatchMergeRetryAttempt<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
+{
     async fn run_attempt(
         &mut self,
         retry: &mut dyn storage::corekv::RetryTxn,
@@ -183,9 +193,7 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> BatchMergeRetryAtt
             }
         }
 
-        let (io, callbacks) = txn
-            .into_retry_attempt()
-            .map_err(crate::error::Error::Storage)?;
+        let (io, callbacks) = txn.into_retry_attempt().map_err(MergeError::Database)?;
         retry
             .finish_attempt_io(io, callbacks)
             .map_err(|error| MergeError::Database(crate::error::Error::Storage(error)))?;
@@ -204,7 +212,11 @@ fn batch_block_metadata(block: &MergeBlock) -> BlockMetadata<'_> {
     .with_explicit_replay_authorization(block.explicit_replay_authorization.clone())
 }
 
-impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store + 'static,
+    B: blockstore::Blockstore + 'static,
+{
     /// Process blocks individually, each with its own transaction.
     pub(crate) async fn merge_blocks_individually(
         &self,
@@ -260,7 +272,7 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
                 return Vec::new();
             }
 
-            match self.try_batch_merge(blocks).await {
+            match self.try_batch_merge_merge(blocks).await {
                 Ok(results) => results,
                 Err(e) => {
                     if blocks.len() == 1 {
@@ -286,6 +298,21 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
     /// If any block fails, the entire transaction is rolled back and the caller
     /// should fall back to per-block processing.
     pub async fn try_batch_merge(
+        &self,
+        blocks: &[MergeBlock],
+    ) -> crate::Result<Vec<crate::Result<MergeOutcome>>> {
+        self.try_batch_merge_merge(blocks)
+            .await
+            .map(|results| {
+                results
+                    .into_iter()
+                    .map(|result| result.map_err(crate::Error::from))
+                    .collect()
+            })
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn try_batch_merge_merge(
         &self,
         blocks: &[MergeBlock],
     ) -> Result<Vec<Result<MergeOutcome, MergeError>>, MergeError> {
@@ -467,7 +494,9 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
         // set verified_creator from the cryptographic verification result.
         let mut metadata = metadata.clone();
         if !metadata.is_recovery {
-            let verified = self.verify_block_signature(cid, &block, block_data).await?;
+            let verified = self
+                .verify_block_signature_merge(cid, &block, block_data)
+                .await?;
             metadata.verified_creator = verified;
         }
 
@@ -513,7 +542,11 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
         let effective_block = match block.delta.field() {
             Some(delta) if block.encryption.is_some() => {
                 match self
-                    .decrypt_block_data(delta.data, block.encryption.as_ref(), Some(&metadata))
+                    .decrypt_block_data_merge(
+                        delta.data,
+                        block.encryption.as_ref(),
+                        Some(&metadata),
+                    )
                     .await
                 {
                     Ok(decrypted_data) => {
@@ -586,7 +619,7 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
                 };
                 let mut ds = datastore.clone();
                 let result = self
-                    .merge_field_in_txn(
+                    .merge_field_in_txn_merge(
                         &mut ds,
                         headstore,
                         cid,
@@ -615,7 +648,7 @@ impl<S: Store + 'static, B: blockstore::Blockstore + 'static> DbMergeHandler<S, 
             )),
             CrdtDelta::CollectionDefinition(payload) => {
                 // CollectionDefinition uses its own txn (rare, not worth batching)
-                self.process_collection_definition_delta(cid, &block, payload, &metadata)
+                self.process_collection_definition_delta_merge(cid, &block, payload, &metadata)
                     .await
             }
             CrdtDelta::Immutable(_) => Ok(MergeOutcome::terminal_skip(

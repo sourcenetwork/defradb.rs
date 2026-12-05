@@ -32,7 +32,7 @@ impl IndexManager {
             self.asks.as_ref(),
         )
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
     }
 
     /// Asks, once the write commits, for a drain of each deferred vector
@@ -61,8 +61,7 @@ impl IndexManager {
             crate::owed::ask(datastore, target, asks, move || {
                 backlog.add(owed.load(Ordering::Relaxed));
             })
-            .await
-            .map_err(Error::Storage)?;
+            .await?;
         }
         Ok(())
     }
@@ -114,7 +113,7 @@ impl IndexManager {
     ) -> Result<()> {
         let keys = Self::entry_keys(index, doc_short_id, value_sets)?;
         for key in &keys {
-            datastore.set(key, &[]).await.map_err(Error::Storage)?;
+            datastore.set(key, &[]).await?;
         }
         let id = index.description().id;
         datastore
@@ -123,7 +122,7 @@ impl IndexManager {
                 &encode_record(&Frame::new(prefix, doc_short_id), &keys)?,
             )
             .await
-            .map_err(Error::Storage)
+            .map_err(Error::from)
     }
 
     /// A rebuild's write of one document after the clear. A drain may have
@@ -148,18 +147,14 @@ impl IndexManager {
         );
         let old = Self::recorded(
             &Frame::new(&prefix, doc_short_id),
-            datastore
-                .get_parts(&record, &[])
-                .await
-                .map_err(Error::Storage)?
-                .as_deref(),
+            datastore.get_parts(&record, &[]).await?.as_deref(),
         )?;
         let new = Self::entry_keys(index, doc_short_id, value_sets)?;
         for key in old
             .iter()
             .filter(|key| key.starts_with(&prefix) && !new.contains(key))
         {
-            datastore.delete(key).await.map_err(Error::Storage)?;
+            datastore.delete(key).await?;
         }
         self.place_with_prefix(datastore, index, doc_short_id, value_sets, &prefix)
             .await
@@ -180,12 +175,7 @@ impl IndexManager {
             index.description().id,
             doc_short_id,
         );
-        if datastore
-            .get(&record)
-            .await
-            .map_err(Error::Storage)?
-            .is_some()
-        {
+        if datastore.get(&record).await?.is_some() {
             return Ok(());
         }
         self.place(datastore, index, doc_short_id, value_sets).await

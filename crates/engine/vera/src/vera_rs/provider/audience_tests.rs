@@ -38,7 +38,9 @@ async fn a_provider_checks_the_genesis_identity_it_reports() {
     assert_eq!(unknown.genesis_id, None);
     assert!(matches!(
         RequestBinding::for_command(&unknown, &register(), [5; 24]),
-        Err(crate::vera_rs::BearerError::NoGenesisIdentity)
+        Err(vera_delegation::Error::Bearer(
+            crate::vera_rs::BearerError::NoGenesisIdentity
+        ))
     ));
     let elsewhere = RequestBinding {
         genesis_id: [7; 32],

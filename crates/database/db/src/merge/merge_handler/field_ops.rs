@@ -185,7 +185,10 @@ where
         }
         let applied_key =
             storage::keys::HeadstorePriorityKey::new(doc_short_id, delta.priority, *cid).bytes();
-        let applied = !headstore.has(&applied_key).await.map_err(storage)?;
+        let applied = !headstore
+            .has(&applied_key)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?;
 
         let value = if translate_counter {
             let translated = if applied {
@@ -235,13 +238,16 @@ where
                         )
                         .await
                         .map_err(storage)?;
-                        datastore.merge(&doc_key, &operand).await.map_err(storage)?;
+                        datastore
+                            .merge(&doc_key, &operand)
+                            .await
+                            .map_err(|error| MergeError::Storage(error.to_string()))?;
                     }
                     // The read is never validated: no decision rests on it.
                     datastore
                         .get_parts(&doc_key, &[])
                         .await
-                        .map_err(storage)?
+                        .map_err(|error| MergeError::Storage(error.to_string()))?
                         .as_deref()
                         .and_then(StoredDocument::decode)
                         .and_then(|stored| stored.fields.get(&part)?.materialize(self.db.crdts()))
@@ -270,7 +276,7 @@ where
             headstore
                 .set(&applied_key, crate::block::heads::document::APPLIED)
                 .await
-                .map_err(storage)?;
+                .map_err(|error| MergeError::Storage(error.to_string()))?;
         }
         Ok(FieldMergeResult {
             applied,

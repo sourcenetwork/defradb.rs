@@ -58,7 +58,11 @@ where
     haves
 }
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// The have list for a fetch of `doc_id`; empty when this node holds none
     /// of the document, or the fetch is not for one document.
     pub(crate) async fn document_haves(&self, doc_id: &str) -> Vec<Cid> {

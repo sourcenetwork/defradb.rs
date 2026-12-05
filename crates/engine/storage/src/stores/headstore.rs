@@ -4,11 +4,17 @@ use async_trait::async_trait;
 use std::sync::Arc;
 
 /// Headstore provides storage for merkle tree heads and schema definitions
-pub struct Headstore<S: Store> {
+pub struct Headstore<S>
+where
+    S: Store,
+{
     store: NamespacedStore<S>,
 }
 
-impl<S: Store> Headstore<S> {
+impl<S> Headstore<S>
+where
+    S: Store,
+{
     /// Create a new Headstore
     pub fn new(store: Arc<S>) -> Self {
         Self {
@@ -17,11 +23,14 @@ impl<S: Store> Headstore<S> {
     }
 }
 
-impl<S: Store> crate::corekv::private::Sealed for Headstore<S> {}
+impl<S> crate::corekv::private::Sealed for Headstore<S> where S: Store {}
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store> Store for Headstore<S> {
+impl<S> Store for Headstore<S>
+where
+    S: Store,
+{
     fn crdts(&self) -> &crdt::Crdts {
         self.store.crdts()
     }

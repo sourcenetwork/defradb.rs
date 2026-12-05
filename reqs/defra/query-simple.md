@@ -268,6 +268,13 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 
 With a document whose `Age` is `9223372036854775807`, `MAX(Users: {field: Age})` returns exactly `9223372036854775807` with no float precision loss.
 
+# `defra.query.simple.aggregate.min-max-exact-int`: `MIN` and `MAX` of an Int beyond 2^53
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::simple::with_min_max_large_int::query_simple_with_min_and_max_of_large_scalar_int_succeeds", "query::simple::with_min_max_large_int::query_simple_with_top_level_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_simple_with_filtered_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_simple_with_group_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_inline_int_array_with_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_one_to_many_with_min_and_max_of_large_int_succeeds"]
+
+`MIN` and `MAX` over Int values return the smallest or largest value exactly, as it was stored, however large it is. With documents whose `Age` is `9007199254740993` and `9007199254740995`, `MIN(Users: {field: Age})` returns `9007199254740993` and `MAX(...)` returns `9007199254740995`, never a value rounded to the nearest float such as `9007199254740992` or `9007199254740996`. This holds for a document's own scalar field (`Users { MIN(Age: {}) }`), a top-level aggregate with or without a filter, `GROUP`, an inline `[Int]` array, and a one-to-many relation.
+
 # `go.query.simple.aggregate.non-nillable`: Aggregates over non-nullable fields
 
 - **Parents:** ["go.query.simple.aggregate"]

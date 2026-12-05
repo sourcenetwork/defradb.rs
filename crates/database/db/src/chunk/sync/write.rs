@@ -149,7 +149,7 @@ where
         // again, so one stored without its vector would stay without one.
         for embedding in embeddings {
             if let Err(missing) =
-                crate::search::embedding::resolve_embedding_config(embedding, &config)
+                crate::search::embedding::resolve_embedding_config_checked(embedding, &config)
             {
                 let missing = match missing {
                     crate::search::embedding::MissingEmbeddingConfig::Url => "URL",
@@ -244,7 +244,15 @@ where
         .map_err(failed)?;
         insert_computed_blocks(&blockstore, &headstore, &built, None)
             .await
-            .map_err(|error| failed(BuildError::Message(error)))?;
+            .map_err(|error| {
+                crate::error::storage_query_error(
+                    error,
+                    &format!(
+                        "failed to write chunk blocks on collection {}",
+                        collection.name()
+                    ),
+                )
+            })?;
         let block = built.block_result;
         let doc_id = register_created_doc(
             None,

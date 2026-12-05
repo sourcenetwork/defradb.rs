@@ -46,6 +46,8 @@ pub mod access;
 pub mod backup;
 pub mod block;
 pub mod chunk;
+pub mod client;
+pub use client::{Client, DbClient};
 pub mod collection;
 pub use collection::stream::BackfillSource;
 pub mod database;
@@ -81,7 +83,7 @@ pub use crate::search::{
     DenseHybridSearchRequest, DenseHybridSearchResponse,
 };
 pub use access::dac::{
-    settle_owed_changes, DacPolicies, DacPolicyError, DocAcpError, DocRelationship,
+    settle_owed_changes, DacPolicies, DacPolicyCause, DacPolicyError, DocAcpError, DocRelationship,
     DocumentRelationships, RelationshipChange, OWED_SETTLE_DEADLINE,
 };
 pub use access::kms::{
@@ -108,7 +110,7 @@ pub use collection::EncryptedIndexError;
 pub use collection::{collection_short_id, Collection, DbCollectionTruncator};
 pub use collection::{Cached, CollectionMap};
 pub use database::action::{ActionStartGate, ActionStartWait};
-pub use database::{DbOptions, EmbeddingClientConfig, DB, DEFAULT_MAX_TXN_RETRIES};
+pub use database::{Background, DbOptions, EmbeddingClientConfig, DB, DEFAULT_MAX_TXN_RETRIES};
 pub use definition::loader::{
     get_collection_by_version_id, get_collection_version_ids, get_collections_by_collection_id,
     load_active_collections,

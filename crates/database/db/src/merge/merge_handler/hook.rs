@@ -3,12 +3,10 @@ use defra_core::merge::{BlockMetadata, MergeOutcome};
 use defra_core::thread_bounds::{MaybeSend, MaybeSendSync};
 use schema::CollectionVersion;
 
-use super::MergeError;
-
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait CompositePostCommitAction: MaybeSend {
-    async fn run(self: Box<Self>) -> Result<(), MergeError>;
+    async fn run(self: Box<Self>) -> crate::Result<()>;
 }
 
 /// One composite frame as judged on its own, independent of the block that
@@ -48,7 +46,7 @@ pub trait CompositeMergeHook: MaybeSendSync {
         _doc_id: &str,
         _collection: &CollectionVersion,
         _frame: CompositeFrame<'_>,
-    ) -> Result<Option<MergeOutcome>, MergeError> {
+    ) -> crate::Result<Option<MergeOutcome>> {
         Ok(None)
     }
 
@@ -78,7 +76,7 @@ pub trait CompositeMergeHook: MaybeSendSync {
         _collection: &CollectionVersion,
         _is_genesis: bool,
         _signer: Option<&str>,
-    ) -> Result<crate::merge::replica::ReplicaStep, MergeError> {
+    ) -> crate::Result<crate::merge::replica::ReplicaStep> {
         Ok(crate::merge::replica::ReplicaStep::Gate)
     }
 
@@ -87,7 +85,7 @@ pub trait CompositeMergeHook: MaybeSendSync {
         _doc_id: &str,
         _collection: &CollectionVersion,
         _metadata: &BlockMetadata<'_>,
-    ) -> Result<Option<MergeOutcome>, MergeError> {
+    ) -> crate::Result<Option<MergeOutcome>> {
         Ok(None)
     }
 
@@ -96,7 +94,7 @@ pub trait CompositeMergeHook: MaybeSendSync {
         _doc_id: &str,
         _collection: &CollectionVersion,
         _metadata: &BlockMetadata<'_>,
-    ) -> Result<Option<MergeOutcome>, MergeError> {
+    ) -> crate::Result<Option<MergeOutcome>> {
         Ok(None)
     }
 

@@ -38,7 +38,7 @@ impl Blocking {
         queue: usize,
         name: &str,
         placer: Arc<Placer>,
-    ) -> Result<Arc<Blocking>, Error> {
+    ) -> crate::Result<Arc<Blocking>> {
         let queue = queue.min(Semaphore::MAX_PERMITS);
         let blocking = Arc::new(Blocking {
             jobs: ArrayQueue::new(queue),
@@ -77,9 +77,9 @@ impl Blocking {
     }
 
     /// Queues `f` for a blocking thread, waiting while the queue is full.
-    pub(crate) async fn spawn<F, T>(&self, f: F) -> Result<Completion<T>, Error>
+    pub(crate) async fn spawn<F, T>(&self, f: F) -> crate::Result<Completion<T>>
     where
-        F: FnOnce() -> T + Send + 'static,
+        F: crate::ValueFactory<T> + Send + 'static,
         T: Send + 'static,
     {
         if self.closing.load(Ordering::Acquire) {

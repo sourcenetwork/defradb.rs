@@ -1,25 +1,20 @@
-use std::fmt;
-
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PgCompatError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Schema(String),
+    #[error("SQL parse error: {0}")]
     SqlParse(String),
+    #[error("unsupported SQL: {0}")]
     UnsupportedSql(String),
+    #[error("query execution error: {0}")]
     QueryExecution(String),
+    #[error("table not found: {0}")]
     CollectionNotFound(String),
+    #[error("transaction error: {0}")]
     Transaction(String),
 }
 
-impl fmt::Display for PgCompatError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::SqlParse(msg) => write!(f, "SQL parse error: {}", msg),
-            Self::UnsupportedSql(msg) => write!(f, "unsupported SQL: {}", msg),
-            Self::QueryExecution(msg) => write!(f, "query execution error: {}", msg),
-            Self::CollectionNotFound(name) => write!(f, "table not found: {}", name),
-            Self::Transaction(msg) => write!(f, "transaction error: {}", msg),
-        }
-    }
-}
-
-impl std::error::Error for PgCompatError {}
+pub type Result<T> = std::result::Result<T, PgCompatError>;

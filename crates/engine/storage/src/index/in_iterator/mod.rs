@@ -39,12 +39,15 @@ pub struct InIterator {
 
 impl InIterator {
     /// Create a new IN iterator for a simple (non-unique) index.
-    pub async fn new_simple<R: Reader + MaybeSend + ?Sized>(
+    pub async fn new_simple<R>(
         txn: &R,
         collection_short_id: u32,
         desc: &IndexDescription,
         values: &[NormalValue],
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        R: Reader + MaybeSend + ?Sized,
+    {
         let mut iter = Self {
             values: values.to_vec(),
             desc: desc.clone(),
@@ -61,12 +64,15 @@ impl InIterator {
     }
 
     /// Create a new IN iterator for a unique index.
-    pub async fn new_unique<R: Reader + MaybeSend + ?Sized>(
+    pub async fn new_unique<R>(
         txn: &R,
         collection_short_id: u32,
         desc: &IndexDescription,
         values: &[NormalValue],
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        R: Reader + MaybeSend + ?Sized,
+    {
         let mut iter = Self {
             values: values.to_vec(),
             desc: desc.clone(),
@@ -83,11 +89,10 @@ impl InIterator {
     }
 
     /// Pre-fetch all results into the cache.
-    async fn prefetch_all<R: Reader + MaybeSend + ?Sized>(
-        &mut self,
-        txn: &R,
-        collection_short_id: u32,
-    ) -> Result<()> {
+    async fn prefetch_all<R>(&mut self, txn: &R, collection_short_id: u32) -> Result<()>
+    where
+        R: Reader + MaybeSend + ?Sized,
+    {
         for value in &self.values {
             let mut iter = if self.is_unique {
                 ExactMatchIterator::new_unique(

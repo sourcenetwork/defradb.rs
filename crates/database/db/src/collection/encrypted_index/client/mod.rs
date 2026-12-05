@@ -10,9 +10,7 @@ pub use error::EncryptedIndexError;
 use defra_core::RequestContext;
 use storage::corekv::Store;
 
-use crate::DbTransactionRegistry;
-
-type Result<T> = std::result::Result<T, EncryptedIndexError>;
+use crate::{DbTransactionRegistry, Result};
 
 impl<S> DbTransactionRegistry<S>
 where
@@ -26,15 +24,15 @@ where
         collection: &str,
         field: &str,
     ) -> Result<()> {
-        if let Some(txn) = context.txn() {
-            return Ok(self
-                .add_encrypted_index_in_txn(context, &txn.to_string(), collection, field)
-                .await?);
-        }
-        Ok(self
-            .db()
-            .add_encrypted_index_as(context, collection, field)
-            .await?)
+        let result = if let Some(txn) = context.txn() {
+            self.add_encrypted_index_in_txn(context, &txn.to_string(), collection, field)
+                .await
+        } else {
+            self.db()
+                .add_encrypted_index_as(context, collection, field)
+                .await
+        };
+        result.map_err(|error| EncryptedIndexError::from(error).into())
     }
 
     /// Go's `DeleteEncryptedIndex`: drop the encrypted index on `field` of
@@ -45,15 +43,15 @@ where
         collection: &str,
         field: &str,
     ) -> Result<()> {
-        if let Some(txn) = context.txn() {
-            return Ok(self
-                .delete_encrypted_index_in_txn(context, &txn.to_string(), collection, field)
-                .await?);
-        }
-        Ok(self
-            .db()
-            .delete_encrypted_index_as(context, collection, field)
-            .await?)
+        let result = if let Some(txn) = context.txn() {
+            self.delete_encrypted_index_in_txn(context, &txn.to_string(), collection, field)
+                .await
+        } else {
+            self.db()
+                .delete_encrypted_index_as(context, collection, field)
+                .await
+        };
+        result.map_err(|error| EncryptedIndexError::from(error).into())
     }
 
     /// Go's `ListEncryptedIndexes`: the fields of `collection` that carry an
@@ -63,12 +61,13 @@ where
         context: &RequestContext,
         collection: &str,
     ) -> Result<Vec<String>> {
-        if let Some(txn) = context.txn() {
-            return Ok(self
-                .encrypted_indexes_in_txn(context, &txn.to_string(), collection)
-                .await?);
-        }
-        Ok(self.db().encrypted_indexes_as(context, collection).await?)
+        let result = if let Some(txn) = context.txn() {
+            self.encrypted_indexes_in_txn(context, &txn.to_string(), collection)
+                .await
+        } else {
+            self.db().encrypted_indexes_as(context, collection).await
+        };
+        result.map_err(|error| EncryptedIndexError::from(error).into())
     }
 
     /// Go's `ListAllEncryptedIndexes`: every collection's encrypted index
@@ -79,11 +78,12 @@ where
         &self,
         context: &RequestContext,
     ) -> Result<Vec<(String, Vec<String>)>> {
-        if let Some(txn) = context.txn() {
-            return Ok(self
-                .all_encrypted_indexes_in_txn(context, &txn.to_string())
-                .await?);
-        }
-        Ok(self.db().all_encrypted_indexes_as(context).await?)
+        let result = if let Some(txn) = context.txn() {
+            self.all_encrypted_indexes_in_txn(context, &txn.to_string())
+                .await
+        } else {
+            self.db().all_encrypted_indexes_as(context).await
+        };
+        result.map_err(|error| EncryptedIndexError::from(error).into())
     }
 }

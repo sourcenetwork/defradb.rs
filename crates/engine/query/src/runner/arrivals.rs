@@ -6,7 +6,11 @@ use crate::txn::TransactionRegistry;
 use identity::Did;
 use serde_json::{json, Map, Value};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     pub(crate) async fn execute_arrivals_query(
         &self,
         select: &Select,

@@ -19,7 +19,10 @@ pub(crate) struct PendingDagEstimates {
     pub(crate) peer_occupancy: Vec<PendingPeerOccupancy>,
 }
 
-impl<B: Blockstore + 'static> SyncManager<B> {
+impl<B> SyncManager<B>
+where
+    B: Blockstore + 'static,
+{
     /// Counts the pass when the tie-break would reorder `due`, which is in
     /// dispatch order, and samples per-source occupancy once per tick.
     pub(super) fn observe_dispatch_pass(

@@ -28,7 +28,7 @@ impl Timer {
     }
 
     /// Ready once `limit` passed, as the deadline error it counts, or once
-    /// the runtime is stopping, as [`EdgeError::Closed`].
+    /// the runtime is stopping, as [`EdgeError::Closed`](crate::EdgeError::Closed).
     pub(crate) fn poll_limit(&mut self, cx: &mut Context<'_>, limit: Duration) -> Poll<EdgeError> {
         self.poll(cx).map(|elapsed| {
             if elapsed {

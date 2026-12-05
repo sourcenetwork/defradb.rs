@@ -51,6 +51,8 @@
 \* disposes" - saturating keeps the state space finite while the
 \* never-disposes behavior still shows up as an infinite sweep loop under
 \* fairness (LIVE_PoisonQuiesces never closes).
+\* Public merge and replay boundaries own DB errors. Their original bodies
+\* live in private _merge helpers; this protocol's actions and guards do not move.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

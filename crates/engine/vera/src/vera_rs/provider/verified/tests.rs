@@ -15,7 +15,27 @@ const LATE_ANSWERS: usize = 4;
 /// evidence deadline.
 const NODE_DEADLINE: Duration = Duration::from_secs(2);
 
-type Failure = Box<dyn Error + Send + Sync>;
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error("{0}")]
+    Message(&'static str),
+    #[error(transparent)]
+    Transport(TransportError),
+    #[error("deserializing the proof")]
+    Context(#[source] TransportError),
+    #[error(transparent)]
+    Provider(crate::ProviderError),
+}
+
+impl AsRef<dyn Error + Send + Sync> for Failure {
+    fn as_ref(&self) -> &(dyn Error + Send + Sync + 'static) {
+        match self {
+            Self::Transport(error) => error,
+            Self::Provider(error) => error,
+            _ => self,
+        }
+    }
+}
 
 const REFUSAL: &str = "ACP state changed during verification; retry the request";
 const DECISION_REFUSAL: &str = "ACP state changed during decision verification; retry the request";
@@ -91,22 +111,18 @@ impl Pace for TestPace {
 
 const STALE: &str = "verified revision is stale; wait for a fresh finalized revision";
 
-fn refused(message: &str) -> Failure {
-    message.into()
+fn refused(message: &'static str) -> Failure {
+    Failure::Message(message)
 }
 
 /// The node's answer that the evidence a read asks for is not ready yet,
 /// as the light client reports it: wrapped in the context of its read.
 fn late() -> Failure {
-    #[derive(Debug, thiserror::Error)]
-    #[error("deserializing the proof")]
-    struct Context(#[source] TransportError);
-
-    Box::new(Context(TransportError::Rpc {
+    Failure::Context(TransportError::Rpc {
         method: "vera_getCurrentRecordProof",
         code: -32002,
         message: "current record evidence deadline exceeded".into(),
-    }))
+    })
 }
 
 fn answered(outcome: Result<usize, Failure>) -> Option<usize> {
@@ -200,11 +216,11 @@ async fn another_node_error_is_returned_at_the_first_ask() {
     let outcome: Result<(), _> = verified(&heads, || {
         asked.set(asked.get() + 1);
         async {
-            Err(Box::new(TransportError::Rpc {
+            Err(Failure::Transport(TransportError::Rpc {
                 method: "vera_getCurrentRecordProof",
                 code: -32602,
                 message: "invalid params".into(),
-            }) as Failure)
+            }))
         }
     })
     .await;
@@ -396,28 +412,28 @@ async fn a_read_at_a_stale_revision_fails_once_the_patience_is_spent() {
 
 #[test]
 fn a_late_read_is_told_from_a_wrong_one() {
-    let busy: Failure = Box::new(TransportError::Rpc {
+    let busy = Failure::Transport(TransportError::Rpc {
         method: "vera_getCurrentRecordProof",
         code: BUSY,
         message: "current record evidence deadline exceeded".into(),
     });
     assert!(super::late(&busy));
-    let overtaken: Failure = REFUSAL.into();
+    let overtaken = refused(REFUSAL);
     assert!(super::late(&overtaken));
-    let stale: Failure = "verified revision is stale; wait for a fresh finalized revision".into();
+    let stale = refused(STALE);
     assert!(super::late(&stale));
-    let answered: Failure = Box::new(TransportError::Rpc {
+    let answered = Failure::Transport(TransportError::Rpc {
         method: "vera_getCurrentRecordProof",
         code: -32000,
         message: "no such policy".into(),
     });
     assert!(!super::late(&answered));
-    let unverified: Failure = "proof does not verify".into();
+    let unverified = refused("proof does not verify");
     assert!(!super::late(&unverified));
 
     // A server-controlled JSON-RPC error containing the overtaken phrase must
     // NOT be classified as overtaken or late.
-    let spoofed_rpc: Failure = Box::new(TransportError::Rpc {
+    let spoofed_rpc = Failure::Transport(TransportError::Rpc {
         method: "vera_getCurrentRecordProof",
         code: -32000,
         message: REFUSAL.to_owned(),
@@ -428,15 +444,15 @@ fn a_late_read_is_told_from_a_wrong_one() {
     // Wrapping `ProviderError::Query` around the text does not start with
     // OVERTAKEN and must not trigger overtaken either (only explicit
     // `ProofsOvertaken` or unwrapped light-client errors do).
-    let query_wrapped: Failure = Box::new(crate::ProviderError::Query(REFUSAL.to_owned()));
+    let query_wrapped = Failure::Provider(crate::ProviderError::Query(REFUSAL.to_owned()));
     assert!(!super::overtaken(&query_wrapped));
 
-    // `BoxedCause` preserves `-32002` busy `TransportError::Rpc` for `busy()`.
-    let boxed_busy: Failure = Box::new(super::BoxedCause(Box::new(TransportError::Rpc {
+    let boxed_busy = Failure::Transport(TransportError::Rpc {
         method: "vera_getCurrentPolicyPrefixProof",
         code: BUSY,
         message: "busy".into(),
-    }) as Failure));
+    });
+    let boxed_busy = super::ProofReadError::report(boxed_busy);
     assert!(super::busy(boxed_busy.as_ref()));
     assert!(super::late(&boxed_busy));
 }

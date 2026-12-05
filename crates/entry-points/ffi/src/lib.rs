@@ -28,6 +28,7 @@ pub mod document;
 pub mod dump;
 mod duration;
 pub mod encrypted_index;
+mod error;
 pub mod helpers;
 pub mod identities;
 pub mod index;
@@ -54,6 +55,7 @@ pub mod types;
 pub mod version;
 pub mod view;
 
+pub use error::{Error, Result};
 pub use helpers::{get_node_database, get_node_runner, get_rt, require_c_str};
 pub use types::FfiPanicResult;
 
@@ -96,13 +98,13 @@ macro_rules! ffi_entry {
     };
 }
 
-/// Early-return on `Result<T, DefraResult>::Err`.
+/// Convert a Rust error to the call's C result and return it.
 #[macro_export]
 macro_rules! try_ffi {
     ($expr:expr) => {
         match $expr {
             Ok(val) => val,
-            Err(e) => return e,
+            Err(e) => return e.into(),
         }
     };
 }
@@ -124,7 +126,7 @@ macro_rules! ffi_async {
         $crate::ffi_async!(@into String, $crate::call::on_node($node, move || async move $body))
     };
     (@into $value:ty, $result:expr) => {{
-        let result: Result<$value, String> = $result;
+        let result: std::result::Result<$value, String> = $result;
         $crate::types::DefraResult::from(result)
     }};
 }

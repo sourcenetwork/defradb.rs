@@ -115,7 +115,7 @@ impl Delegation<'_> {
 /// refused, e.g. permission denied / not owner / not manager / not
 /// registered) or `Internal` (everything else — storage, JSON, cycle
 /// detected, invalid policy, etc. — which are NOT policy denials).
-fn classify_acp_error(e: acp::Error) -> Error {
+pub(crate) fn classify_acp_error(e: acp::Error) -> Error {
     use acp::Error as A;
     match e {
         A::PermissionDenied(_)
@@ -123,8 +123,9 @@ fn classify_acp_error(e: acp::Error) -> Error {
         | A::NotOwner { .. }
         | A::NotManager { .. } => Error::AccessDenied {
             reason: e.to_string(),
+            source: Some(std::sync::Arc::new(e)),
         },
-        other => Error::Internal(format!("acp backend: {other}")),
+        other => Error::AcpBackend(std::sync::Arc::new(other)),
     }
 }
 
@@ -185,10 +186,7 @@ impl AccessPolicy for NacDacPolicy {
             //  `node_acp.get()` early-return above.)
             return Ok(PolicyDecision::Deny);
         };
-        let allowed = nac
-            .check_node_permission(did, "read-document")
-            .await
-            .map_err(classify_acp_error)?;
+        let allowed = nac.check_node_permission(did, "read-document").await?;
         Ok(if allowed {
             PolicyDecision::Allow
         } else {

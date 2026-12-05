@@ -227,10 +227,7 @@ impl TransactionRegistry for MockTxnRegistry {
         self.transactions.remove(handle.as_str());
     }
 
-    async fn begin(
-        &self,
-        readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    async fn begin(&self, readonly: bool) -> crate::Result<TransactionHandle> {
         let id = self.counter.fetch_add(1, Ordering::SeqCst);
         let txn_id = format!("txn-{}", id);
 
@@ -251,7 +248,7 @@ impl TransactionRegistry for MockTxnRegistry {
         handle: &TransactionHandle,
         _timeout: Option<std::time::Duration>,
         job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    ) -> crate::Result<T>
     where
         T: MaybeSend + 'static,
     {
@@ -265,7 +262,7 @@ impl TransactionRegistry for MockTxnRegistry {
         &self,
         _timeout: Option<std::time::Duration>,
         job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    ) -> crate::Result<T>
     where
         T: MaybeSend + 'static,
     {
@@ -278,29 +275,21 @@ impl TransactionRegistry for MockTxnRegistry {
         Ok(job(&mut SharedTurn(ctx)).await)
     }
 
-    async fn commit(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn commit(&self, handle: &TransactionHandle) -> crate::Result<()> {
         match self.transactions.remove(handle.as_str()) {
             Some(_) => Ok(()),
-            None => Err(TransactionError::not_found(format!(
-                "transaction '{}' not found",
-                handle
-            ))),
+            None => Err(
+                TransactionError::not_found(format!("transaction '{}' not found", handle)).into(),
+            ),
         }
     }
 
-    async fn discard(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn discard(&self, handle: &TransactionHandle) -> crate::Result<()> {
         match self.transactions.remove(handle.as_str()) {
             Some(_) => Ok(()),
-            None => Err(TransactionError::not_found(format!(
-                "transaction '{}' not found",
-                handle
-            ))),
+            None => Err(
+                TransactionError::not_found(format!("transaction '{}' not found", handle)).into(),
+            ),
         }
     }
 }

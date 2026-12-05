@@ -76,7 +76,7 @@ where
                 other => AddCollectionError::Parse(other.to_string()),
             })?;
         schema::definition_validation::validate_new_collections(&collections)
-            .map_err(|e| AddCollectionError::Validation(format!("schema error: {e}")))?;
+            .map_err(AddCollectionError::Validation)?;
         self.check_policies(&collections).await?;
         self.check_policy_bindings(&collections).await?;
         Ok(collections)
@@ -127,6 +127,16 @@ where
         &self,
         context: &RequestContext,
         sdl: &str,
+    ) -> crate::Result<Vec<CollectionVersion>> {
+        self.add_collection_checked(context, sdl)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn add_collection_checked(
+        &self,
+        context: &RequestContext,
+        sdl: &str,
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
         self.check_collection_patch(context).await?;
         let creator = Self::creator_of(context)?;
@@ -146,12 +156,12 @@ where
         context: &RequestContext,
         sdl: &str,
         if_exists: schema::IfExists,
-    ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
+    ) -> crate::Result<Vec<CollectionVersion>> {
         if if_exists == schema::IfExists::Refuse {
             return self.add_collection(context, sdl).await;
         }
         self.check_collection_patch(context).await?;
         let creator = Self::creator_of(context)?;
-        self.add_missing_collections(context, sdl, creator).await
+        Ok(self.add_missing_collections(context, sdl, creator).await?)
     }
 }

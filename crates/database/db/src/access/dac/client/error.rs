@@ -3,6 +3,9 @@
 /// refusal Go's DefraDB has carries Go's text.
 #[derive(Debug, thiserror::Error)]
 pub enum DocAcpError {
+    /// The node was started without document ACP.
+    #[error("document ACP is not enabled")]
+    NotEnabled,
     /// The node refused the caller, or its storage failed.
     #[error(transparent)]
     Db(#[from] crate::Error),

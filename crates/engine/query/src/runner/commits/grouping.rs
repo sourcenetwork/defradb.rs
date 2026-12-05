@@ -4,7 +4,11 @@ use crate::txn::TransactionRegistry;
 
 use super::super::{DocFetcher, QueryRunner};
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     /// Generate a group key from commit field values.
     /// Format matches Go DefraDB: `{index}_{value}_` for each field.
     pub(super) fn generate_commit_group_key(

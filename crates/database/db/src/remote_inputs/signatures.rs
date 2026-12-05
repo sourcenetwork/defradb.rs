@@ -68,7 +68,7 @@ impl inputs::Source for RemoteSignatures {
     type Key = Signature;
     type Group = Signer;
     type Value = Arc<[u8]>;
-    type Error = SignFailure;
+    type Error = Arc<defra_core::Error>;
 
     fn name(&self) -> &'static str {
         "signatures"
@@ -82,7 +82,7 @@ impl inputs::Source for RemoteSignatures {
         &'a self,
         signer: &'a Signer,
         keys: &'a [Signature],
-    ) -> MaybeBoxFuture<'a, inputs::Answers<Arc<[u8]>, SignFailure>> {
+    ) -> MaybeBoxFuture<'a, inputs::Answers<Arc<[u8]>, Arc<defra_core::Error>>> {
         let payloads = keys.iter().map(|key| Arc::clone(&key.data)).collect();
         let wave = signer
             .remote
@@ -92,21 +92,32 @@ impl inputs::Source for RemoteSignatures {
             // Nothing reached the signer: the wave as a whole may go again.
             if let Some(failure) = signatures
                 .iter()
-                .map(|signature| signature.as_ref().err().filter(|failure| failure.transient))
+                .map(|signature| {
+                    signature.as_ref().err().and_then(|error| match error {
+                        defra_core::Error::SignFailure(failure) if failure.transient => {
+                            Some(failure)
+                        }
+                        _ => None,
+                    })
+                })
                 .collect::<Option<Vec<_>>>()
-                .and_then(|failures| failures.first().map(|failure| (*failure).clone()))
+                .and_then(|failures| {
+                    failures.first().map(|failure| {
+                        Arc::new(defra_core::Error::from(SignFailure::clone(*failure)))
+                    })
+                })
             {
                 return Err(failure);
             }
             Ok(signatures
                 .into_iter()
-                .map(|signature| signature.map(Arc::from))
+                .map(|signature| signature.map(Arc::from).map_err(Arc::new))
                 .collect())
         })
     }
 
-    fn retryable(&self, error: &SignFailure) -> bool {
-        error.transient
+    fn retryable(&self, error: &Arc<defra_core::Error>) -> bool {
+        matches!(error.as_ref(), defra_core::Error::SignFailure(failure) if failure.transient)
     }
 
     fn cache_bytes(&self, _key: &Signature, _value: &Arc<[u8]>) -> Option<usize> {

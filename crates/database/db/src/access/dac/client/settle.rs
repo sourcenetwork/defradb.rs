@@ -42,7 +42,7 @@ where
         ))),
         Err(error) => tracing::warn!(
             doc_id,
-            error,
+            %error,
             "failed to publish document update after DAC grant"
         ),
     }

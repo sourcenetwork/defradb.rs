@@ -89,4 +89,20 @@ theorem pruning_an_or_branch_loses_a_match : -- Why the whole operator is droppe
   refine ⟨true, ?_, ?_⟩ <;> -- The document `true` is the witness.
     simp [acceptsAny, orBranches, scanFilter, keepOther, accepts] -- Evaluate both sides.
 
+-- A nested selection may narrow candidates by safe scan predicates and still
+-- keeps exactly the rows matching after relation resolution.
+theorem nested_selection_after_lookup {D : Type} (keep : Cond D → Bool)
+    (conds : List (Cond D)) (resolve : D → D) (row : D) -- Resolve the optional ID on the row.
+    (stable : ∀ c ∈ scanFilter keep conds, c row = c (resolve row)) : -- Kept checks ignore the ID.
+    (accepts (scanFilter keep conds) row && accepts conds (resolve row)) =
+      accepts conds (resolve row) := by -- The scan preserves every final match.
+  cases h : accepts conds (resolve row) -- Consider rejection and acceptance separately.
+  · simp [h] -- A rejected row cannot be kept.
+  · have resolved := scan_never_drops_a_match keep conds (resolve row) h -- The resolved row passes the scan checks.
+    simp only [accepts, List.all_eq_true] at resolved -- Each kept check passes individually.
+    have original : accepts (scanFilter keep conds) row = true := by -- Those checks also pass before lookup.
+      simp only [accepts, List.all_eq_true] -- Check every kept condition.
+      exact fun c hc => (stable c hc).trans (resolved c hc) -- Use stability through lookup.
+    simp [original, h] -- Both stages accept the row.
+
 end NestedRelationIdFilter -- End the model namespace.

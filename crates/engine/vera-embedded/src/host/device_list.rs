@@ -52,13 +52,13 @@ impl HostedNode {
     /// included ([`DeviceSet::entries`]). Fails with
     /// [`HostError::DeviceList`] while the node has not read it, as after a
     /// read that failed; the node reads it again after its next block.
-    pub async fn devices(&self) -> Result<DeviceSet, HostError> {
+    pub async fn devices(&self) -> crate::Result<DeviceSet> {
         let slot = self.held.read().await;
         slot.node
             .as_ref()
             .ok_or(HostError::NotRunning)?
             .devices()
-            .map_err(HostError::DeviceList)
+            .map_err(|error| HostError::DeviceList(error).into())
     }
 
     /// The administrative request that makes `change`, for the account key
@@ -73,7 +73,7 @@ impl HostedNode {
         &self,
         change: DeviceChange,
         expires_at: u64,
-    ) -> Result<AdministrativeRequest, HostError> {
+    ) -> crate::Result<AdministrativeRequest> {
         let command = change.command()?;
         let rpc = self.rpc().await?;
         let sequence = self.administrative_sequence(&rpc).await?;
