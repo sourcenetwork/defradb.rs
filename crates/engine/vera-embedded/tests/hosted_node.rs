@@ -477,15 +477,28 @@ async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
     drop(document_acp);
     drop(provider);
 
-    let request = approved(vera_embedded::AdministrativeRequest {
-        genesis_id: node.genesis_id(),
-        sequence: 0,
-        expires_at: now() + 300,
-        command: vera_embedded::AdministrativeCommand::EnrollHybridCommandKey(change.encode()),
-    });
-    node.administer(&request)
+    let mut rotation = change.clone();
+    rotation.expected_generation = 1;
+    assert!(node
+        .hybrid_enrollment_request(rotation, now() + 300)
+        .await
+        .is_err());
+    let expires_at = now() + 300;
+    let request = node
+        .hybrid_enrollment_request(change.clone(), expires_at)
+        .await
+        .expect("enrollment request");
+    assert_eq!(request.genesis_id, node.genesis_id());
+    assert_eq!(request.expires_at, expires_at);
+    let sequence = request.sequence;
+    node.administer(&approved(request))
         .await
         .expect("operator enrollment");
+    let refreshed = node
+        .hybrid_enrollment_request(change, expires_at)
+        .await
+        .expect("next administrative sequence");
+    assert_eq!(refreshed.sequence, sequence + 1);
 
     let provider = connect(open_worker())
         .await

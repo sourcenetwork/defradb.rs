@@ -23,6 +23,7 @@ use vera_modules::vera::abi::IVera;
 use vera_modules::vera::administration::{
     AdministrativeCommand, AdministrativeRequest, SignedAdministrativeRequest,
 };
+use vera_modules::vera::command_keys::CommandKeyChange;
 
 use super::{Bounded, HostError, HostedNode};
 
@@ -34,6 +35,41 @@ const RECEIPT_POLL: Duration = Duration::from_millis(100);
 const SEQUENCE_MISMATCH: &str = "deployment, sequence or expiration mismatch";
 
 impl HostedNode {
+    /// Prepare the first enrollment of a staged command key for operator
+    /// approval. The request expires at the supplied Unix timestamp.
+    pub async fn hybrid_enrollment_request(
+        &self,
+        change: CommandKeyChange,
+        expires_at: u64,
+    ) -> crate::Result<AdministrativeRequest> {
+        if change.expected_generation != 0 {
+            return Err(HostError::Administration(
+                "command key enrollment requires the first generation".into(),
+            )
+            .into());
+        }
+        self.administrative_request(
+            AdministrativeCommand::EnrollHybridCommandKey(change.encode()),
+            expires_at,
+        )
+        .await
+    }
+
+    pub(super) async fn administrative_request(
+        &self,
+        command: AdministrativeCommand,
+        expires_at: u64,
+    ) -> crate::Result<AdministrativeRequest> {
+        let rpc = self.rpc().await?;
+        let sequence = self.administrative_sequence(&rpc).await?;
+        Ok(AdministrativeRequest {
+            genesis_id: self.genesis_id,
+            sequence,
+            expires_at,
+            command,
+        })
+    }
+
     /// Send `signed` to the node and return once a finalized block applied
     /// it, its receipt verified against the deployment's consensus key.
     ///

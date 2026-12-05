@@ -74,15 +74,8 @@ impl HostedNode {
         change: DeviceChange,
         expires_at: u64,
     ) -> crate::Result<AdministrativeRequest> {
-        let command = change.command()?;
-        let rpc = self.rpc().await?;
-        let sequence = self.administrative_sequence(&rpc).await?;
-        Ok(AdministrativeRequest {
-            genesis_id: self.genesis_id,
-            sequence,
-            expires_at,
-            command,
-        })
+        self.administrative_request(change.command()?, expires_at)
+            .await
     }
 
     /// The method table of the node in the slot, which outlives the slot's

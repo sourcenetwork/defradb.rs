@@ -47,8 +47,7 @@ pub use vera_domain::{
     TERM_DEVICE_APPROVALS,
 };
 pub use vera_jsonrpc::LocalRpc;
-/// The administrative requests that change the device list, which the
-/// account key approves, and the list as the deployment's state holds it.
+/// Administrative requests and their operator approvals.
 #[cfg(feature = "node")]
 pub use vera_modules::vera::administration::{
     AdministrativeCommand, AdministrativeRequest, OperatorApproval, SignedAdministrativeRequest,
