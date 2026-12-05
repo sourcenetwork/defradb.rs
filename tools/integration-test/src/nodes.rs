@@ -55,6 +55,8 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
+    /// The collection the node's host opts into genesis read access.
+    pub genesis_read_access: Option<crate::actions::GenesisReadAccessSpec>,
     pub accept_truncate: Option<bool>,
     pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
@@ -151,6 +153,7 @@ impl NodeSpec {
             || self.max_join_rows.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
+            || self.genesis_read_access.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
@@ -509,6 +512,10 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
             hooks = hooks.with_write_validator(validator);
         }
         builder = builder.with_access_hooks(hooks);
+    }
+    if let Some(access) = &spec.genesis_read_access {
+        builder = builder
+            .with_document_projector(Arc::new(crate::genesis_read_access::OptIn::new(access)));
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);

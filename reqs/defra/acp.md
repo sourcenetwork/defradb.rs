@@ -64,6 +64,14 @@ When the deployment refuses the transfer, the commit stands and the document sta
 
 On a node's own document ACP, `ActingFor::transfer_dac_object_owner` replaces the document's owner tuple with one naming `new_owner` in the transaction, and the change commits or rolls back with the transaction's rows. Once it commits, the new owner holds every permission an owner holds and manages the document's relationships; the previous owner holds none by ownership, and its relationship changes are refused as any non-manager's are and its transfers with `UNAUTHORIZED: not document owner, cannot transfer the document's ownership`. Anyone but the owner is refused with `UNAUTHORIZED: not document owner, cannot transfer the document's ownership`. A rolled-back transfer leaves the owner as it was.
 
+# `defra.acp.local_incoming_genesis`: A Local ACP receiver registers a replicated genesis only for an opted-in collection
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::dac::p2p::incoming_genesis::a_replica_of_a_collection_not_opted_in_is_public_on_the_receiver", "acp::dac::p2p::incoming_genesis::an_addressed_replica_is_read_only_by_its_owner_and_the_addressed_node", "acp::dac::p2p::incoming_genesis::a_public_replica_is_read_by_everyone", "acp::dac::p2p::incoming_genesis::a_public_replica_without_an_immutable_field_is_read_by_everyone"]
+- **Scope:** "the addressed and public cases run on the in-process client only: only it signs the owner's write with the owner's own key; the case of a collection not opted in runs on the in-process, rust-http and cli clients (Go has no `@immutable`)"
+
+On Local ACP, a signed document genesis received from a peer registers its signer as the document's owner on the receiving node only when the host opted the document's collection into genesis read access (`DocumentMutationProjector::genesis_read_access`), and the reader the opt-in names is granted with that first registration: the receiving node itself when the genesis's immutable addressed field names that node's DID, or everyone for a public opt-in, whether or not the genesis sets an immutable field. On the receiver the owner and that reader then read the replica: under an addressed opt-in any other identity and an anonymous request read nothing, and under a public opt-in every identity and an anonymous request read it. A replica of a collection the host did not opt in is not registered on the receiving node: its ownership stays with the node that created it, and the replica is public there, as in Go. A create on the receiving node still registers its creator in the create transaction.
+
 # `defra.acp.vera_uncovered_takeover_recovery`: An uncovered takeover recovers without a new worker
 
 - **Parents:** ["defra.acp"]
@@ -84,7 +92,7 @@ Deleting a document in a collection with a policy keeps its access-control objec
 - **Parents:** ["defra.acp.deleted_history"]
 - **Scenarios:** ["acp::dac::deleted_history::a_deleted_documents_history_stays_hidden_from_an_actor_without_access", "acp::dac::deleted_history::a_delete_committed_in_a_transaction_keeps_the_history_hidden", "acp::dac::deleted_history::a_delete_committed_in_a_transaction_keeps_the_commits_hidden_for_every_client", "acp::dac::deleted_history::a_deleted_documents_history_stays_hidden_after_peer_replication"]
 
-After the owner deletes a document, alone or in a transaction that commits, an actor with no relationship to it still gets an empty `_commits` for it, and verifying one of its blocks' signatures still fails with `missing permission`, also after the node restarts. The owner still reads its commits, the delete's included, and its blocks.
+After the owner deletes a document, alone or in a transaction that commits, an actor with no relationship to it still gets an empty `_commits` for it, and verifying one of its blocks' signatures still fails with `missing permission`, also after the node restarts. The owner still reads its commits, the delete's included, and its blocks. On a Local ACP peer that replicated the document this holds when the peer's host opted the collection into genesis read access, so the peer registered the owner; a replica of a collection that is not opted in is public on the peer, its history included (`defra.acp.local_incoming_genesis`).
 
 # `defra.acp.deleted_history.grants`: Grants on a deleted document stay, and revoking one takes effect
 

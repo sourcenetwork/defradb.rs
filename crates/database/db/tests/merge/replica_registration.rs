@@ -377,21 +377,98 @@ fn a_receiver_that_sees_the_genesis_after_another_registered_it_waits_for_the_ow
     .unwrap()
 }
 
-/// With a local provider a listed collection behaves as before: the
-/// replicated genesis registers its signer inside the merge.
+/// The host's genesis read access opt-in for `Users`: a receiver on a local
+/// provider registers the genesis signer. The source's genesis sets no
+/// immutable field, so an addressed opt-in names no reader.
+struct OptIn(db::GenesisReadAccess);
+
+#[async_trait::async_trait]
+impl db::DocumentMutationProjector for OptIn {
+    fn genesis_read_access(
+        &self,
+        collection: &str,
+        _policy: &str,
+        _resource: &str,
+    ) -> Option<db::GenesisReadAccess> {
+        (collection == "Users").then_some(match self.0 {
+            db::GenesisReadAccess::AddressedBy(field) => db::GenesisReadAccess::AddressedBy(field),
+            db::GenesisReadAccess::Public => db::GenesisReadAccess::Public,
+        })
+    }
+
+    async fn reconcile(&self, _: &db::DocumentMutationContext<'_>) -> db::Result<()> {
+        Ok(())
+    }
+
+    async fn project(
+        &self,
+        _: &db::DocumentMutationContext<'_>,
+        _: &str,
+        _: &str,
+    ) -> db::Result<()> {
+        Ok(())
+    }
+}
+
+async fn local_receiver(access: Option<db::GenesisReadAccess>) -> Receiver {
+    let receiver = Receiver::open_with(
+        |store| {
+            Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+                acp::PersistentZanzibarStore::from_store(store),
+            )))
+        },
+        Some(embedder(vec![], vec![])),
+        false,
+    )
+    .await;
+    if let Some(access) = access {
+        receiver
+            .db
+            .set_document_projector(
+                Arc::new(OptIn(access)),
+                receiver.acp(),
+                receiver.identity.clone(),
+            )
+            .unwrap();
+    }
+    receiver
+}
+
+/// With a local provider a replicated genesis of a collection the host did
+/// not opt into genesis read access is not registered on the receiver: its
+/// ownership stays with the creating node, and the replica is public here.
 #[test]
-fn a_local_provider_registers_the_genesis_signer_as_before() {
+fn a_local_provider_leaves_a_replica_it_was_not_opted_into_unregistered() {
     workers::block_on(async {
-        let receiver = Receiver::open_with(
-            |store| {
-                Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
-                    acp::PersistentZanzibarStore::from_store(store),
-                )))
-            },
-            Some(embedder(vec![], vec![])),
-            false,
-        )
-        .await;
+        let receiver = local_receiver(None).await;
+        let source = Source::open().await;
+        let creator = key();
+
+        let (doc, genesis) = source.create(&creator, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(receiver.owed(&doc).await, acp::ReplicaOwed::default());
+    })
+    .unwrap()
+}
+
+/// With a local provider a collection the host opted into genesis read
+/// access behaves as before: the replicated genesis registers its signer
+/// inside the merge.
+#[test]
+fn a_local_provider_registers_an_opted_in_genesis_signer() {
+    workers::block_on(async {
+        let receiver = local_receiver(Some(db::GenesisReadAccess::AddressedBy("addressee"))).await;
         let source = Source::open().await;
         let creator = key();
 
@@ -409,6 +486,52 @@ fn a_local_provider_registers_the_genesis_signer_as_before() {
             Some(creator.did)
         );
         assert_eq!(receiver.owed(&doc).await, acp::ReplicaOwed::default());
+        assert!(
+            !reads(&receiver, &doc, acp::Identity::Anonymous).await,
+            "an addressed opt-in whose genesis names nobody grants no reader"
+        );
+    })
+    .unwrap()
+}
+
+async fn reads(receiver: &Receiver, doc: &str, identity: acp::Identity) -> bool {
+    receiver
+        .acp()
+        .check_doc_access(
+            &identity,
+            acp::DocumentPermission::Read,
+            POLICY,
+            RESOURCE,
+            doc,
+        )
+        .await
+        .unwrap()
+}
+
+/// A public opt-in grants everyone read access with the registration even
+/// when the genesis carries no Immutable block, as the source's does not.
+#[test]
+fn a_local_provider_grants_a_public_opt_in_to_everyone_without_an_immutable_block() {
+    workers::block_on(async {
+        let receiver = local_receiver(Some(db::GenesisReadAccess::Public)).await;
+        let source = Source::open().await;
+        let creator = key();
+
+        let (doc, genesis) = source.create(&creator, "Alice").await;
+        assert_eq!(
+            receiver.receive(&source, &doc, &genesis).await,
+            MergeOutcome::Merged
+        );
+        assert_eq!(
+            receiver
+                .acp()
+                .get_doc_owner(POLICY, RESOURCE, &doc)
+                .await
+                .unwrap(),
+            Some(creator.did)
+        );
+        assert!(reads(&receiver, &doc, acp::Identity::Authenticated(key().did)).await);
+        assert!(reads(&receiver, &doc, acp::Identity::Anonymous).await);
     })
     .unwrap()
 }

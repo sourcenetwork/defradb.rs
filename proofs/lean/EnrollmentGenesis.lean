@@ -8,8 +8,13 @@ reader is, and proves that nobody else becomes one: not a node the genesis did
 not name, not anyone when the host did not opt in, and nobody when the genesis
 arrives again after the document was registered.
 
+Only a collection the host opted in is registered on a receiver whose
+provider is its own; any other replica stays unregistered there.
+
 The code: `genesis_reader` and `register_signed_genesis` in
-`crates/database/db/src/merge/merge_handler/genesis_access.rs`. -/
+`crates/database/db/src/merge/merge_handler/genesis_access.rs`, and the opt-in
+check in `persist_merged_document` in
+`crates/database/db/src/merge/merge_handler/composite_persist.rs`. -/
 namespace EnrollmentGenesis
 open Lean
 
@@ -88,6 +93,33 @@ theorem unsigned_grants_nothing (first : Bool) (reader : Option String) :
     initialReader first false reader = none := by
   -- `_ && false` is `false`, so the guard fails.
   simp [initialReader]
+
+/-- Whether a receiver on a provider of its own registers a replicated
+genesis's signer as owner: only a verified genesis of a collection the host
+opted in. Any other replica stays unregistered there, so its ownership stays
+with the node that created it. -/
+def registersReplica (access : Access) (verified : Bool) : Bool :=
+  -- Signed, and the host asked for read access of some kind.
+  verified && access != .off
+
+/-- A collection the host did not opt in is never registered on a receiver. -/
+theorem off_never_registers (verified : Bool) :
+    registersReplica .off verified = false := by
+  -- `access != .off` is `false` for `.off`.
+  cases verified <;> rfl
+
+/-- A verified genesis of an opted-in collection always registers its signer,
+which its reader rule and its hidden history rest on. -/
+theorem opted_in_registers (access : Access) (h : access ≠ .off) :
+    registersReplica access true = true := by
+  -- Every access but `.off` passes the opt-in check.
+  cases access <;> simp_all [registersReplica]
+
+/-- An unsigned genesis is never registered. -/
+theorem unsigned_never_registers (access : Access) :
+    registersReplica access false = false := by
+  -- `false && _` is `false`.
+  simp [registersReplica]
 
 -- A lowercase hexadecimal digit, as a provider actor's digest is written.
 def isLowerHex (c : Char) : Bool := c.isDigit || ('a' ≤ c && c ≤ 'f')

@@ -14,6 +14,18 @@ use testo::prelude::*;
 /// first batch, so the corpus sizes its collections against this batch.
 const GO_BACKFILL_BATCH_DOCS: usize = 100;
 
+/// The host's genesis read access opt-in for one collection: the reader its
+/// genesis grants is the node an immutable field names, or everyone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenesisReadAccessSpec {
+    pub collection: String,
+    /// The immutable field naming the reader; `None` opts the collection
+    /// in as public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addressed_by: Option<String>,
+}
+
 /// A Rust receiver's admission limits: its pending-DAG map and its per-peer
 /// rate bucket (tokens, and tokens refilled per second).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -126,6 +138,9 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// A Rust node whose host opts one collection into genesis read access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genesis_read_access: Option<Box<GenesisReadAccessSpec>>,
     /// Install an in-process validator that accepts (`true`) or refuses (`false`)
     /// truncate requests. `None` leaves truncate without a validator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +232,7 @@ impl Op for NewNode {
         probe.admission = None;
         probe.replay_pacing = None;
         probe.refuse_reads = None;
+        probe.genesis_read_access = None;
         probe.accept_truncate = None;
         probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
@@ -363,6 +379,7 @@ impl Op for NewNode {
             admission: self.admission.clone(),
             replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
+            genesis_read_access: self.genesis_read_access.as_deref().cloned(),
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
