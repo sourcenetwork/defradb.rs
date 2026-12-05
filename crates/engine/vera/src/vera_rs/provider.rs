@@ -598,6 +598,13 @@ impl VeraProvider for VeraRsProvider {
         Self::submit_sealed_bulletin(self, command).await
     }
 
+    async fn publish_sealed_bulletin_post(
+        &self,
+        post: &super::SealedPost,
+    ) -> Result<String, SealedBulletinError> {
+        Self::publish_sealed_bulletin_post(self, post).await
+    }
+
     async fn prepare_sealed_bulletin_post(
         &self,
         namespace: &str,

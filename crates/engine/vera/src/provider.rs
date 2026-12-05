@@ -236,6 +236,14 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn publish_sealed_bulletin_post(
+        &self,
+        _post: &crate::vera_rs::SealedPost,
+    ) -> Result<String, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin publication".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     async fn prepare_sealed_bulletin_post(
         &self,
         _namespace: &str,

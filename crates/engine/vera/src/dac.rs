@@ -100,6 +100,15 @@ impl VeraDocumentACP {
         self.provider.submit_sealed_bulletin(command).await
     }
 
+    /// Publish the prepared ciphertext or recover its already certified post ID.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn publish_sealed_bulletin_post(
+        &self,
+        post: &crate::vera_rs::SealedPost,
+    ) -> Result<String, crate::vera_rs::SealedBulletinError> {
+        self.provider.publish_sealed_bulletin_post(post).await
+    }
+
     /// Encrypt a native bulletin publication for currently certified keys.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn prepare_sealed_bulletin_post(

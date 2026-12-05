@@ -8,12 +8,12 @@ use vera_client::bulletin::sealed::{
     RegisteredKey, SealedPost, SealedPostError,
 };
 use vera_client::BULLETIN_ADDRESS;
-use vera_domain::ExecutionReceipt;
+use vera_domain::{ExecutionReceipt, RefusalKind, RefusingModule};
 use vera_modules::bulletin::{abi::IBulletin, keys, sealed::MAX_RECIPIENTS, types::Post};
 use vera_modules::vera::devices::{device_key, DeviceRecord};
 use zeroize::Zeroizing;
 
-use super::{access_request, VeraRsProvider};
+use super::{access_request, submission, VeraRsProvider};
 use crate::ProviderError;
 
 const CONCURRENT_PROOFS: usize = 4;
@@ -69,7 +69,7 @@ impl VeraRsProvider {
         &self,
         command: SealedBulletinCommand<'_>,
     ) -> Result<ExecutionReceipt, SealedBulletinError> {
-        let genesis = self.sealed_bulletin_genesis()?;
+        self.sealed_bulletin_genesis()?;
         let data = match command {
             SealedBulletinCommand::RegisterNamespace(namespace) => {
                 IBulletin::registerNamespaceCall {
@@ -86,12 +86,7 @@ impl VeraRsProvider {
                 public_key,
             } => encode_set_reader(&namespace_id(namespace)?, device, public_key),
             SealedBulletinCommand::Publish(post) => {
-                if post.header.genesis_id != genesis
-                    || post.header.deployment_id != self.deployment
-                    || post.header.publisher != self.worker_did
-                {
-                    return Err(SealedBulletinError::PublicationContext);
-                }
+                self.check_worker_publication(post)?;
                 encode_publish(post).map_err(SealedPostError::from)?
             }
         };
@@ -99,6 +94,66 @@ impl VeraRsProvider {
             .confirm_module_tx(BULLETIN_ADDRESS, data.into())
             .await?
             .receipt)
+    }
+
+    /// Publish these exact ciphertext bytes. An earlier publication that is
+    /// still certified can be recovered by ID after the worker has advanced.
+    pub async fn publish_sealed_bulletin_post(
+        &self,
+        post: &SealedPost,
+    ) -> Result<String, SealedBulletinError> {
+        self.check_worker_publication(post)?;
+        let payload = post.encode().map_err(SealedPostError::from)?;
+        let namespace = &post.header.namespace;
+        let id = keys::generate_post_id(namespace, &payload);
+        if self.publication_present(namespace, &id, &payload).await? {
+            return Ok(id);
+        }
+
+        let command = encode_publish(post).map_err(SealedPostError::from)?;
+        let confirmed = self
+            .confirm_module_tx(BULLETIN_ADDRESS, command.into())
+            .await?;
+        if confirmed.receipt.success() {
+            return Ok(id);
+        }
+        // Another call may have submitted these bytes after the absence proof.
+        if confirmed.receipt.refusal.as_ref().is_some_and(|refusal| {
+            refusal.module == RefusingModule::Bulletin && refusal.kind == RefusalKind::AlreadyExists
+        }) && self.publication_present(namespace, &id, &payload).await?
+        {
+            return Ok(id);
+        }
+        Err(submission::rejected(&confirmed).into())
+    }
+
+    fn check_worker_publication(&self, post: &SealedPost) -> Result<(), SealedBulletinError> {
+        if post.header.genesis_id != self.sealed_bulletin_genesis()?
+            || post.header.deployment_id != self.deployment
+            || post.header.publisher != self.worker_did
+            || namespace_id(&post.header.namespace)? != post.header.namespace
+        {
+            return Err(SealedBulletinError::PublicationContext);
+        }
+        Ok(())
+    }
+
+    async fn publication_present(
+        &self,
+        namespace: &str,
+        id: &str,
+        payload: &[u8],
+    ) -> Result<bool, SealedBulletinError> {
+        let epoch = self.admitted().await?;
+        let (root, committed) = self.certified_sealed_post(namespace, id).await?;
+        self.check_sealed_bulletin_revision(root, epoch)?;
+        match committed {
+            None => Ok(false),
+            Some(post) if post.payload == payload && post.creator_did == self.worker_did => {
+                Ok(true)
+            }
+            Some(_) => Err(SealedBulletinError::InvalidPublication),
+        }
     }
 
     /// Encrypt a body to registered device keys observed at one active state root.
@@ -198,47 +253,57 @@ impl VeraRsProvider {
         {
             return Err(SealedBulletinError::InvalidSelection);
         }
+        let (root, committed) = self.certified_sealed_post(&namespace, post_id).await?;
+        let plaintext = if let Some(committed) = committed {
+            let post = SealedPost::decode(&committed.payload).map_err(SealedPostError::from)?;
+            let recipient = post
+                .header
+                .recipients
+                .iter()
+                .find(|binding| &binding.device == device)
+                .ok_or(SealedBulletinError::InvalidRecipients)?;
+            Some(Zeroizing::new(key.open(
+                &post,
+                recipient,
+                self.deployment,
+                &genesis_id,
+                &namespace,
+                &committed.creator_did,
+            )?))
+        } else {
+            None
+        };
+        self.check_sealed_bulletin_revision(root, epoch)?;
+        Ok(plaintext.map(|mut body| std::mem::take(&mut *body)))
+    }
+
+    async fn certified_sealed_post(
+        &self,
+        namespace: &str,
+        id: &str,
+    ) -> Result<(B256, Option<Post>), SealedBulletinError> {
         let selection = [
-            (ModuleId::Bulletin, keys::post_key(&namespace, post_id)),
-            (
-                ModuleId::Bulletin,
-                keys::sealed_post_key(&namespace, post_id),
-            ),
+            (ModuleId::Bulletin, keys::post_key(namespace, id)),
+            (ModuleId::Bulletin, keys::sealed_post_key(namespace, id)),
         ];
         let (root, records) = self.sealed_bulletin_records(&selection).await?;
         let wire = records[0].record.value.as_deref();
         let marker = records[1].record.value.as_ref().map(AsRef::as_ref);
-        let plaintext = match (wire, marker) {
-            (None, None) => None,
+        match (wire, marker) {
+            (None, None) => Ok((root, None)),
             (Some(wire), Some([1])) => {
-                let committed = Post::try_from_slice(wire)
+                let post = Post::try_from_slice(wire)
                     .map_err(|_| SealedBulletinError::InvalidPublication)?;
-                if committed.namespace != namespace
-                    || committed.id != post_id
-                    || keys::generate_post_id(&namespace, &committed.payload) != post_id
+                if post.namespace != namespace
+                    || post.id != id
+                    || keys::generate_post_id(namespace, &post.payload) != id
                 {
                     return Err(SealedBulletinError::InvalidPublication);
                 }
-                let post = SealedPost::decode(&committed.payload).map_err(SealedPostError::from)?;
-                let recipient = post
-                    .header
-                    .recipients
-                    .iter()
-                    .find(|binding| &binding.device == device)
-                    .ok_or(SealedBulletinError::InvalidRecipients)?;
-                Some(Zeroizing::new(key.open(
-                    &post,
-                    recipient,
-                    self.deployment,
-                    &genesis_id,
-                    &namespace,
-                    &committed.creator_did,
-                )?))
+                Ok((root, Some(post)))
             }
-            _ => return Err(SealedBulletinError::InvalidPublication),
-        };
-        self.check_sealed_bulletin_revision(root, epoch)?;
-        Ok(plaintext.map(|mut body| std::mem::take(&mut *body)))
+            _ => Err(SealedBulletinError::InvalidPublication),
+        }
     }
 
     fn sealed_bulletin_genesis(&self) -> Result<[u8; 32], SealedBulletinError> {

@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 
@@ -21,6 +21,7 @@ use super::{approved, config, now, DEPLOYMENT};
 #[derive(Default)]
 struct LostReply {
     armed: AtomicBool,
+    submissions: AtomicUsize,
     accepted: Mutex<Option<B256>>,
 }
 
@@ -37,6 +38,9 @@ impl RpcTransport for LoseSubmissionReply {
         max_bytes: usize,
     ) -> MaybeBoxFuture<'a, vera::Result<Value>> {
         Box::pin(async move {
+            if method == "vera_sendNativeTx" {
+                self.fault.submissions.fetch_add(1, Ordering::Relaxed);
+            }
             let response = self.transport.call(method, params, max_bytes).await?;
             if method == "vera_sendNativeTx" && self.fault.armed.swap(false, Ordering::Relaxed) {
                 let accepted = serde_json::from_value(response).expect("submission identifier");
@@ -71,28 +75,30 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     let namespace = "hosted-readers";
     let keyring = keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
         .expect("keyring");
-    let worker =
-        NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT).expect("worker");
-    let publisher = worker.did().to_owned();
+    let worker_dir = directory.path().join("worker");
     let lost_reply = Arc::new(LostReply::default());
-    let submission = Arc::new(LoseSubmissionReply {
-        transport: transport.clone(),
-        fault: lost_reply.clone(),
-    });
-    let provider = VeraRsProvider::with_transport(
-        submission,
-        transport.clone(),
-        node.consensus_key(),
-        GenesisSource::Hosted(node.genesis_id()),
-        &[42; 32],
-        worker,
-        &tuning,
-        None,
-        &edge,
-    )
-    .await
-    .expect("provider");
-    let provider = vera::VeraDocumentACP::new(Arc::new(provider));
+    let open_provider = async || {
+        let worker = NativeWorker::open(&worker_dir, &keyring, DEPLOYMENT).expect("worker");
+        let publisher = worker.did().to_owned();
+        let provider = VeraRsProvider::with_transport(
+            Arc::new(LoseSubmissionReply {
+                transport: transport.clone(),
+                fault: lost_reply.clone(),
+            }),
+            transport.clone(),
+            node.consensus_key(),
+            GenesisSource::Hosted(node.genesis_id()),
+            &[42; 32],
+            worker,
+            &tuning,
+            None,
+            &edge,
+        )
+        .await
+        .expect("provider");
+        (vera::VeraDocumentACP::new(Arc::new(provider)), publisher)
+    };
+    let (provider, publisher) = open_provider().await;
     let public_key = key.public_key();
     for command in [
         SealedBulletinCommand::RegisterNamespace(namespace),
@@ -141,6 +147,20 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .expect("recover original publication");
     assert_eq!(receipt.tx_hash, accepted);
     assert!(receipt.success(), "{receipt:?}");
+    let submissions = lost_reply.submissions.load(Ordering::Relaxed);
+    drop(provider);
+    let (provider, reopened_publisher) = open_provider().await;
+    assert_eq!(reopened_publisher, publisher);
+    let envelope = vera::vera_rs::SealedPost::decode(&post.encode().unwrap()).unwrap();
+    assert_eq!(
+        provider
+            .publish_sealed_bulletin_post(&envelope)
+            .await
+            .expect("recover acknowledged publication"),
+        id
+    );
+    assert_eq!(lost_reply.submissions.load(Ordering::Relaxed), submissions);
+
     assert_eq!(
         provider
             .open_sealed_bulletin_post(namespace, &id, &device, &key)
@@ -185,6 +205,14 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     let refusal = receipt.refusal.expect("certified bulletin refusal");
     assert_eq!(refusal.module, RefusingModule::Bulletin);
     assert_eq!(refusal.kind, RefusalKind::Unauthorized);
+    assert_eq!(
+        provider
+            .publish_sealed_bulletin_post(&envelope)
+            .await
+            .unwrap(),
+        id
+    );
+
     let queued_id =
         keys::generate_post_id(&keys::namespace_id(namespace), &queued.encode().unwrap());
     assert_eq!(
