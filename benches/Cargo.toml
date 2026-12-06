@@ -275,5 +275,9 @@ harness = false
 name = "update_filter"
 harness = false
 
+[[bench]]
+name = "subscription_fanout"
+harness = false
+
 [lints]
 workspace = true

@@ -94,6 +94,40 @@ In a collection with a `@policy`, `_documentArrivals` hands a reader only the ro
 
 `_documentArrivals` of a `@chunk` collection hands a reader only the rows of chunks its parent's current text uses, and only when the reader may read that parent; `head` and `next` move past the others. Under a policy, Alice's five-paragraph article shows Alice cursors "1" to "5", and with `limit: 2` cursors "1" and "2" with `next` "2"; Bob and a request with no identity get no entries, with `head` "5" and `next` "2" or "5". Without a policy, an article of two paragraphs shows cursors "1" and "2" to every reader; after its body is replaced by two other paragraphs only cursors "3" and "4" are shown (`head` "4"), and a page of the first two cursors has no entries with `next` "2"; once the article is deleted no reader is shown any entry, with `head` and `next` "4".
 
+# `defra.events.collection`: A subscription reads one collection
+
+- **Parents:** ["defra.events"]
+
+A GraphQL subscription whose root field is a plain collection selection reads that one collection, resolved to its stable collection ID when the stream opens, and skips another collection's updates before any query. Its leaves say which updates are delivered and which shapes are filtered.
+
+# `defra.events.collection.own`: A subscription delivers its own collection's updates
+
+- **Parents:** ["defra.events.collection"]
+- **Scenarios:** ["subscription::with_collection::a_root_collections_update_is_delivered", "subscription::with_collection::a_merged_update_of_the_subscribed_collection_is_delivered"]
+
+An update of the subscribed collection is delivered as before, a merge included. A merge replicated from a peer running a patched version carries that version's ID in the update's `collection_id` and the stable ID only in its `observation_collection_id`, which is what the filter compares; comparing `collection_id` would drop it.
+
+# `defra.events.collection.root`: A relation or `_join` selection reads its root collection
+
+- **Parents:** ["defra.events.collection"]
+- **Scenarios:** ["subscription::with_collection::a_relations_collection_update_is_not_delivered", "subscription::with_collection::a_joined_collections_update_is_not_delivered"]
+
+A selection that reaches other collections through relations or a `_join` still reads its root collection alone: the query each update runs is scoped to the changed document of that collection, so it can return rows only for that collection's documents. A write of the related or joined collection is delivered as nothing, with or without the filter.
+
+# `defra.events.collection.unfiltered`: A selection naming no collection keeps every update
+
+- **Parents:** ["defra.events.collection"]
+- **Scenarios:** ["subscription::with_collection::a_commits_subscription_stays_unfiltered", "subscription::with_collection::a_live_views_subscription_skips_no_source_update"]
+
+Every subscription shape that names no collection keeps every update, as before the filter: `_commits`, a root aggregate (`COUNT`, `AVG`, `SUM`, `MIN`, `MAX`), `_documentUpdates`/`_documentArrivals`/`_jsonConflicts`, and a `_cursor` wrapper. A view is not filtered either: its rows come from its source query, and a write of a source collection carries the source's collection ID, so a subscription on a live view skips no update (Go filters a view by its own ID; this keeps what a view's subscription received before the filter). A stream whose collection cannot be resolved when it opens keeps every update for its life rather than going silent.
+
+# `defra.events.collection.skip-other`: A subscription skips another collection's update
+
+- **Parents:** ["defra.events.collection"]
+- **Scenarios:** ["subscription::with_collection::a_subscription_receives_no_result_for_another_collections_update", "subscription::with_collection::another_collections_update_is_skipped_before_its_query"]
+
+A GraphQL subscription whose root field is a plain collection selection receives no result for an update another collection published, and runs no query for it. The filters run in order, origin first: an update that reaches the collection filter and comes from another collection is skipped before the query is built, counted (`query::subscription::skipped_updates`) and traced; one the origin filter (`defra.events.origin.skip-own`) already skipped is neither counted nor traced as a collection skip. The collection filter never skips an update of its own collection, a chunk rebuild and a merge included. Go filters a subscription by collection the same way for a plain `Select` (`#4909`); it filters `_commits` not at all, and neither does this.
+
 # `defra.events.origin`: A client's own writes, tagged by origin
 
 - **Parents:** ["defra.events"]
