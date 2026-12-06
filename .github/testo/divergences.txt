@@ -215,3 +215,6 @@ testo query::general_join::pages_each_parents_matches_once
 testo query::general_join::a_null_join_field_matches_nothing
 testo query::general_join::refuses_joins_it_cannot_render
 testo query::general_join::refuses_a_join_in_a_mutation_selection
+
+# Go hides a collection deleted and recreated in one transaction. Rust lists the recreated version after commit.
+testo collection_version::updates::transaction_branch_ids::a_collection_recreated_in_the_same_transaction_stays_visible
