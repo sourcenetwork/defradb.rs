@@ -42,6 +42,7 @@ pub struct AppStateFields {
     pub event_bus: Option<Arc<dyn events::Bus>>,
     pub node_options: Option<Arc<Map<String, serde_json::Value>>>,
     pub node_identity_did: Option<String>,
+    pub signing_fallback_did: Option<String>,
     pub signing_enabled: bool,
     pub dev_mode: bool,
     pub query_limits: QueryLimits,
@@ -84,6 +85,7 @@ impl std::fmt::Debug for AppStateFields {
                 &self.node_options.as_ref().map(|_| "<NodeOptions>"),
             )
             .field("node_identity_did", &self.node_identity_did)
+            .field("signing_fallback_did", &self.signing_fallback_did)
             .field("dev_mode", &self.dev_mode)
             .field("query_limits", &self.query_limits)
             .finish()
@@ -213,6 +215,7 @@ pub struct AppStateBuilder {
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
+    signing_fallback_did: Option<String>,
     signing_enabled: bool,
     dev_mode: bool,
     query_limits: QueryLimits,
@@ -238,6 +241,7 @@ impl AppStateBuilder {
             event_bus: None,
             node_options: None,
             node_identity_did: None,
+            signing_fallback_did: None,
             signing_enabled: false,
             dev_mode: false,
             query_limits: QueryLimits::default(),
@@ -318,9 +322,17 @@ impl AppStateBuilder {
         self
     }
 
-    /// Set the node identity DID for signing config fallback.
+    /// Set the node identity DID and use it for anonymous request signing.
     pub fn with_node_identity_did(mut self, did: String) -> Self {
-        self.node_identity_did = Some(did);
+        self.node_identity_did = Some(did.clone());
+        self.signing_fallback_did = Some(did);
+        self
+    }
+
+    /// Set the identity anonymous requests sign with when it differs from the
+    /// node identity.
+    pub fn with_signing_fallback_did(mut self, did: String) -> Self {
+        self.signing_fallback_did = Some(did);
         self
     }
 
@@ -365,6 +377,7 @@ impl AppStateBuilder {
             event_bus: self.event_bus,
             node_options: self.node_options,
             node_identity_did: self.node_identity_did,
+            signing_fallback_did: self.signing_fallback_did,
             signing_enabled: self.signing_enabled,
             dev_mode: self.dev_mode,
             query_limits: self.query_limits,

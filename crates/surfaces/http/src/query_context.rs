@@ -133,7 +133,7 @@ async fn request_context(
     let signing_override = request.context.signing_override();
     let signing_config = defra_core::signing::resolve_signing_config_with_flag(
         identity.did().map(|d| d.as_str()),
-        state.node_identity_did.as_deref(),
+        state.signing_fallback_did.as_deref(),
         signing_override.unwrap_or(state.signing_enabled),
     );
     with_signing_and_bypass(
@@ -166,7 +166,7 @@ pub(crate) fn resolve_signing_config(
 ) -> Option<SigningConfig> {
     defra_core::signing::resolve_signing_config_with_flag(
         identity.did().map(|d| d.as_str()),
-        state.node_identity_did.as_deref(),
+        state.signing_fallback_did.as_deref(),
         state.signing_enabled,
     )
 }

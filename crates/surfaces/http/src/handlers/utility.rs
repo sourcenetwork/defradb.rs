@@ -21,11 +21,11 @@ use crate::router::{AppState, NodePermission};
 /// Response for node identity endpoint (Go-compatible).
 #[derive(Debug, Clone, Serialize)]
 pub struct NodeIdentityResponse {
-    /// The node's peer ID (if P2P is enabled).
-    #[serde(rename = "PeerID", skip_serializing_if = "Option::is_none")]
-    pub peer_id: Option<String>,
+    /// The node identity's public key, hex encoded.
+    #[serde(rename = "PublicKey")]
+    pub public_key: Option<String>,
     /// DID used by the node to sign database mutations, when configured.
-    #[serde(rename = "DID", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "DID")]
     pub did: Option<String>,
 }
 
@@ -44,7 +44,7 @@ pub async fn get_node_options(
 
 /// GET /api/v0/node/identity
 ///
-/// Returns the node's identity information including peer ID.
+/// Returns the node's DID and public key.
 ///
 /// Requires `P2pPeerConnect` permission when NAC is enabled.
 pub async fn get_node_identity(
@@ -53,16 +53,19 @@ pub async fn get_node_identity(
 ) -> crate::Result<Json<NodeIdentityResponse>> {
     require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
 
-    let peer_id = if let Some(ref p2p) = state.p2p {
-        p2p.local_peer_id().await.ok()
-    } else {
-        None
-    };
+    let did = state.node_identity_did.clone();
+    let public_key = did
+        .as_deref()
+        .map(|did| {
+            let (key_type, bytes) = crypto::parse_did_key(did)
+                .map_err(|error| HttpError::Internal(error.to_string()))?;
+            let public_key = crypto::public_key_from_bytes(key_type, &bytes)
+                .map_err(|error| HttpError::Internal(error.to_string()))?;
+            Ok::<String, HttpError>(hex::encode(public_key.raw()))
+        })
+        .transpose()?;
 
-    Ok(Json(NodeIdentityResponse {
-        peer_id,
-        did: state.node_identity_did.clone(),
-    }))
+    Ok(Json(NodeIdentityResponse { public_key, did }))
 }
 
 /// GET /api/v0/debug/dump
@@ -121,6 +124,7 @@ mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
+    use crypto::PrivateKey;
     use serde_json::json;
     use tower::ServiceExt;
 
@@ -130,28 +134,52 @@ mod tests {
     #[test]
     fn test_node_identity_response_serialize() {
         let response = NodeIdentityResponse {
-            peer_id: Some(
+            public_key: Some(
                 "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".to_string(),
             ),
             did: Some("did:key:zNodeSigner".to_string()),
         };
         let json = serde_json::to_string(&response).unwrap();
-        assert!(json.contains("\"PeerID\""));
+        assert!(json.contains("\"PublicKey\""));
         assert!(json.contains("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"));
         assert!(json.contains("\"DID\""));
         assert!(json.contains("did:key:zNodeSigner"));
+        assert!(!json.contains("PeerID"));
     }
 
     #[test]
     fn test_node_identity_response_empty() {
         let response = NodeIdentityResponse {
-            peer_id: None,
+            public_key: None,
             did: None,
         };
-        let json = serde_json::to_string(&response).unwrap();
-        // PeerID should be omitted when None
-        assert!(!json.contains("PeerID"));
-        assert!(!json.contains("DID"));
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json, json!({ "PublicKey": null, "DID": null }));
+    }
+
+    #[nuclei::test]
+    async fn node_identity_derives_the_public_key_from_the_node_did() {
+        let key = crypto::generate_ed25519().unwrap();
+        let did = crypto::create_did_key(crypto::KeyType::Ed25519, key.public_key().raw()).unwrap();
+        let expected = hex::encode(key.public_key().raw());
+        let response = Server::new(MockQueryExecutor::new(), edge::testing::edge())
+            .with_node_identity_did(did.clone())
+            .router()
+            .unwrap()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v0/node/identity")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body, json!({ "PublicKey": expected, "DID": did }));
     }
 
     #[nuclei::test]

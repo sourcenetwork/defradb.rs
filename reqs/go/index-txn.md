@@ -420,4 +420,4 @@ Properties of a running node outside the data model.
 - **Parents:** ["go.node"]
 - **Go-Tests:** ["node/identity_test.go::TestNodeIdentity_NodeIdentity_Succeed"]
 
-`GetNodeIdentity` on each node returns the identity the node was configured with.
+`GetNodeIdentity` on each node returns the identity the node was configured with: its `DID` and the identity key's hex-encoded `PublicKey`. The response has no `PeerID` field.

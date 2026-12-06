@@ -113,20 +113,23 @@ impl Node {
         let signing_did = remote_signer_did
             .clone()
             .or_else(|| user_did.map(ToString::to_string))
-            .or(node_identity_did);
+            .or_else(|| node_identity_did.clone());
         server = server.with_node_options(sanitized_node_options(
             config,
             user_identity_present,
             node_identity_present,
             signing_did.is_some() && !config.datastore.no_signing,
         ));
+        if let Some(did) = node_identity_did {
+            server = server.with_node_identity_did(did);
+        }
         if let Some(did) = signing_did {
             info!(
                 signing_did = %did,
                 remote_signer_fallback = remote_signer_did.is_some(),
                 "Configured HTTP signing fallback identity"
             );
-            server = server.with_node_identity_did(did);
+            server = server.with_signing_fallback_did(did);
         }
 
         if let Some(adapter) = &p2p_adapter {

@@ -159,6 +159,7 @@ pub struct Server {
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
+    signing_fallback_did: Option<String>,
     dev_mode: bool,
     extra_routes: Option<Router>,
     authenticated_routes: Option<Router>,
@@ -222,6 +223,7 @@ impl Server {
             event_bus: None,
             node_options: None,
             node_identity_did: None,
+            signing_fallback_did: None,
             dev_mode: false,
             extra_routes: None,
             authenticated_routes: None,
@@ -389,9 +391,17 @@ impl Server {
         self
     }
 
-    /// Set the node identity DID for signing config fallback.
+    /// Set the node identity DID and use it for anonymous request signing.
     pub fn with_node_identity_did(mut self, did: String) -> Self {
-        self.node_identity_did = Some(did);
+        self.node_identity_did = Some(did.clone());
+        self.signing_fallback_did = Some(did);
+        self
+    }
+
+    /// Set the identity anonymous requests sign with when it differs from the
+    /// node identity.
+    pub fn with_signing_fallback_did(mut self, did: String) -> Self {
+        self.signing_fallback_did = Some(did);
         self
     }
 
@@ -451,6 +461,9 @@ impl Server {
         }
         if let Some(ref did) = self.node_identity_did {
             builder = builder.with_node_identity_did(did.clone());
+        }
+        if let Some(ref did) = self.signing_fallback_did {
+            builder = builder.with_signing_fallback_did(did.clone());
             builder = builder.with_signing_enabled(self.signing_enabled());
         }
         builder = builder.with_dev_mode(self.dev_mode);
@@ -756,7 +769,7 @@ impl Server {
     /// ACP purposes and gates only the signature
     /// (`cli/start.go:194`, `internal/db/db.go:164`).
     fn signing_enabled(&self) -> bool {
-        self.node_identity_did.is_some() && !self.config.no_signing
+        self.signing_fallback_did.is_some() && !self.config.no_signing
     }
 
     /// Resolve a per-route body cap, clamped so it can never raise the
