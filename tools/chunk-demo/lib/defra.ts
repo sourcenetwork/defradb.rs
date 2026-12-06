@@ -33,6 +33,16 @@ export const PLACE_SDL = `type Place {
   updatedAt: DateTime
 }`;
 
+/** One row per device per local day: a day is only ever added to by the device that read it. */
+export const READING_DAY_SDL = `type ReadingDay {
+  device: String @index
+  day: String @index
+  seconds: Int
+  pages: Int
+  books: String
+  updatedAt: DateTime
+}`;
+
 export const HIGHLIGHT_SDL = `type Highlight {
   bookID: String @index
   start: Int

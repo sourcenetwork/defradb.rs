@@ -2,6 +2,7 @@
 import { busy, esc } from "../js/core.js";
 import { bookPath, call, calm, deviceName, FONTS, getFont, getNode, getSize, getTheme, minutesFor, setFontPref, setSizePref, setThemePref, syncTheme, timeLabel } from "./store.js";
 import { TextSource, layoutPage } from "./layout.js";
+import { beat, counter, localDay, markSent, pending, STEP_SECONDS, STEP_MS, touch, turnPage } from "./activity.js";
 
 const COLORS = ["yellow", "green", "blue", "pink"];
 // More book text than the widest page this app can draw holds, so one read fills a page.
@@ -81,6 +82,8 @@ export async function renderReader(host, params = {}) {
   let liveTimer = null; // the poll's interval, which runs only while the tab is visible
   let liveRun = null; // the round in flight, so a resume waits for it rather than overlapping
   let liveBusy = false; // a round runs while saving, turning or repainting, which it would otherwise undo
+  // Reading time and pages, counted here and sent with the saves rather than on a request of their own.
+  const activity = counter();
   let lastRemoteAt = ""; // the other device's move shown lately, so one move shows one bar
   let drawnHighlights = ""; // the marks on screen, so a poll repaints only a real change
   let castTimer = null;
@@ -254,6 +257,8 @@ export async function renderReader(host, params = {}) {
       requestAnimationFrame(() => requestAnimationFrame(() => !dead && flashAt(want)));
     }
     if (!opts.quiet) scheduleSave();
+    // A page turn is one of the two things that count as reading; the first spread is just opening the book.
+    if (opts.step) turnPage(activity);
   }
 
   /** The bar and the scrubber, after every move. */
@@ -351,6 +356,7 @@ export async function renderReader(host, params = {}) {
     liveBusy = true; // the poll waits: a round that read before this write would compare against our own old row
     try {
       await call(bookPath(id, "/progress"), { method: "PUT", body: { offset } });
+      await report(false);
     } catch {
       // the next save carries the position anyway
     } finally {
@@ -364,6 +370,32 @@ export async function renderReader(host, params = {}) {
       void save();
     }
   }
+
+  /** The reading not yet reported, in one write; `leaving` skips the 30 s step because the book is closing. */
+  async function report(leaving) {
+    const add = pending(activity);
+    if (!add.seconds && !add.pages) return;
+    if (!leaving && !add.pages && Date.now() - activity.sentAt < STEP_MS) return;
+    markSent(activity);
+    await call("/activity", {
+      method: "PUT",
+      body: { device: getNode(), day: localDay(), seconds: add.seconds, pages: add.pages, book: id },
+    }).catch(() => unsend(activity, add));
+  }
+
+  // A report that failed goes out with the next save, so a minute the reader spent is never dropped.
+  function unsend(c, add) {
+    c.sentSteps -= add.seconds / STEP_SECONDS;
+    c.sentPages -= add.pages;
+  }
+
+  // A step every half minute while the reader is on the page; only the clock makes it count, never a rattle of scrolls.
+  const beatTimer = setInterval(() => {
+    if (dead || !beat(activity, Date.now(), document.visibilityState === "visible")) return;
+    scheduleSave();
+  }, STEP_MS);
+  // Scrolling is the other thing that shows a reader is on the page, so it keeps the steps coming.
+  const onScroll = () => touch(activity);
 
   /* ---------- highlights ---------- */
 
@@ -1105,6 +1137,8 @@ export async function renderReader(host, params = {}) {
   scrub.addEventListener("input", onScrubInput);
   scrub.addEventListener("change", onScrubChange);
   window.addEventListener("resize", relayout);
+  window.addEventListener("scroll", onScroll, { passive: true });
+  stage.addEventListener("scroll", onScroll, { passive: true });
   document.fonts?.addEventListener?.("loadingdone", onFonts);
   document.addEventListener("visibilitychange", onVisible);
   host.querySelector("#btn-toc").addEventListener("click", () => (drawers.size ? closeDrawers() : openContents()));
@@ -1143,6 +1177,9 @@ export async function renderReader(host, params = {}) {
 
   return () => {
     flushSave();
+    // Leaving the reader is the last chance to report the minutes it counted; nothing waits for the answer.
+    void report(true);
+    clearInterval(beatTimer);
     dead = true;
     clearTimeout(hideTimer);
     clearTimeout(resizeTimer);
@@ -1159,6 +1196,8 @@ export async function renderReader(host, params = {}) {
     stage.removeEventListener("touchstart", onTouchStart);
     stage.removeEventListener("touchend", onTouchEnd);
     window.removeEventListener("resize", relayout);
+    window.removeEventListener("scroll", onScroll);
+    stage.removeEventListener("scroll", onScroll);
     document.fonts?.removeEventListener?.("loadingdone", onFonts);
     document.removeEventListener("visibilitychange", onVisible);
     closePopups();

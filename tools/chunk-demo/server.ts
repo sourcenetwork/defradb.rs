@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, PLACE_SDL, READING_SDL, SHELF_ENTRY_SDL, SHELF_SDL, bookSdl, ensureAddedAt, gql, gqlData, isRetiredID, q, rest } from "./lib/defra.ts";
+import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, PLACE_SDL, READING_DAY_SDL, READING_SDL, SHELF_ENTRY_SDL, SHELF_SDL, bookSdl, ensureAddedAt, gql, gqlData, isRetiredID, q, rest } from "./lib/defra.ts";
 import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
 import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
 import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
@@ -25,6 +25,7 @@ import {
   readingList,
   saveProgress,
 } from "./lib/reader.ts";
+import { activitySummaryOf, dayOf, isDay, readToday, recordActivity } from "./lib/activity.ts";
 import { addToShelf, createShelf, deleteShelf, forgetShelfEntries, listShelves, removeFromShelf } from "./lib/shelves.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
@@ -32,7 +33,7 @@ const UI = join(import.meta.dirname, "ui");
 const MAX_NODES = 4;
 const MAX_UPLOAD = 64 * 1024 * 1024;
 // A position replicates per device, so two devices never write the same document.
-const REPLICATED = ["Article", "Book", "Reading", "Place", "Highlight", "Cover", "Shelf", "ShelfEntry"];
+const REPLICATED = ["Article", "Book", "Reading", "Place", "Highlight", "Cover", "Shelf", "ShelfEntry", "ReadingDay"];
 
 const nodes = new NodeManager();
 let embedding: EmbedStatus = { ok: false, model: "", dimensions: 0, reason: "not checked yet" };
@@ -285,19 +286,49 @@ route("PUT", "/api/:n/books/:id/progress", async ([n, id], req) => {
   return saveProgress(nodes.get(n).url, id, Number(b.offset ?? 0) || 0, n);
 });
 route("GET", "/api/:n/reading", async ([n]) => readingList(nodes.get(n).url));
-route("GET", "/api/:n/stats", async ([n]) => {
-  const url = nodes.get(n).url;
+/** The shelf's small strip: per-day reading summed over every device, and the per-device split behind it. */
+route("GET", "/api/:n/activity", async ([n], _req, url) => {
+  const days = Math.min(366, Math.max(1, Math.round(Number(url.searchParams.get("days") ?? 30)) || 30));
+  // The day is the reader's local one, so a browser that is not on the server's clock says which day it is.
+  const asked = url.searchParams.get("today") ?? "";
+  const summary = await activitySummaryOf(nodes.get(n).url, isDay(asked) ? asked : dayOf(), days);
+  const device = url.searchParams.get("device") ?? "";
+  return device ? { ...summary, deviceSeconds: await readToday(nodes.get(n).url, device, summary.today) } : summary;
+});
+/** The node the call came in on is the device that owns the row, so two devices never write one. */
+route("PUT", "/api/:n/activity", async ([n], req) => {
+  const b = await body(req);
+  const day = String(b.day ?? "");
+  if (!isDay(day)) throw new HttpError(400, "send the day as YYYY-MM-DD");
+  if (!(Number(b.seconds) > 0) && !(Number(b.pages) > 0)) throw new HttpError(400, "send seconds or pages");
+  // A row's device is the node the call came in on, so a body naming another device is refused rather than torn.
+  const device = String(b.device ?? n);
+  if (device !== n) throw new HttpError(400, `this node is ${n}; write its own day`);
+  return recordActivity(nodes.get(n).url, {
+    device,
+    day,
+    seconds: Number(b.seconds ?? 0) || 0,
+    pages: Number(b.pages ?? 0) || 0,
+    book: String(b.book ?? ""),
+  });
+});
+route("GET", "/api/:n/stats", async ([n], _req, url) => {
+  const node = nodes.get(n).url;
+  // The card's "today" is the reader's day, so a browser in another zone says which one it is.
+  const asked = url.searchParams.get("today") ?? "";
+  const day = isDay(asked) ? asked : dayOf();
   // The devices page refreshes every device, so one request carries all three counts and the open book.
-  const books = await listBooks(url, embedding.ok);
+  const books = await listBooks(node, embedding.ok);
   // The sizes the shelf already has stand in for the bodies, so the reading list reads none.
   const sizes = new Map(books.map((b: any) => [b.docID as string, b.size as number]));
-  const [reading, highlights] = await Promise.all([readingList(url, sizes), allHighlights(url)]);
+  const [reading, highlights] = await Promise.all([readingList(node, sizes), allHighlights(node)]);
   const top = reading[0];
   return {
     books: books.length,
     passages: books.reduce((sum: number, b: any) => sum + (b.chunks ?? 0), 0),
     highlights: highlights.length,
     reading: top ? { title: top.title, percent: top.percent } : null,
+    todaySeconds: await readToday(node, n, day),
   };
 });
 
@@ -413,7 +444,7 @@ const server = createServer(async (req, res) => {
 async function boot() {
   embedding = await checkOllama();
   bookSchema = bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model);
-  schemas = `${ARTICLE_SDL}\n\n${READING_SDL}\n\n${PLACE_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}\n\n${SHELF_SDL}\n\n${SHELF_ENTRY_SDL}`;
+  schemas = `${ARTICLE_SDL}\n\n${READING_SDL}\n\n${PLACE_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}\n\n${SHELF_SDL}\n\n${SHELF_ENTRY_SDL}\n\n${READING_DAY_SDL}`;
   const db0 = await addNode(true);
   articleID = (await articleOn(db0)).docID ?? (await createArticle(db0));
   await new Promise<void>((ok) => server.listen(PORT, "127.0.0.1", ok));

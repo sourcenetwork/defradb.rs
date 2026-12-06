@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toMarkdownish } from "../lib/gutenberg.ts";
+import { dayOf } from "../lib/activity.ts";
 
 const PORT = 7790 + Math.floor(Math.random() * 100);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -85,6 +86,9 @@ test("one node starts with the schema and the article", async () => {
   assert.match(s.schemas, /type Highlight/);
   assert.match(s.schemas, /type Shelf/);
   assert.match(s.schemas, /type ShelfEntry/);
+  // A day's reading replicates too, or each device would count only its own time.
+  assert.match(s.schemas, /type ReadingDay/);
+  assert.ok(s.replicated.includes("ReadingDay"));
   // A shelf's membership replicates, or two devices would keep separate shelves.
   assert.ok(s.replicated.includes("Shelf") && s.replicated.includes("ShelfEntry"));
   assert.ok(s.articleID.startsWith("bae-"));
@@ -150,6 +154,51 @@ test("progress saves, reads back and reaches the shelf", async () => {
   assert.ok(row.percent > 0);
   const reading = await call("/api/db0/reading");
   assert.ok(reading.some((r: any) => r.docID === added.docID));
+});
+
+test("reading time adds up over a day, across books, and a second device is a second row", async () => {
+  const today = dayOf();
+  const one = await call("/api/db0/books", { title: "Minutes", author: "test", text: BOOK });
+  const first = await callWith("PUT", "/api/db0/activity", { day: today, seconds: 60, pages: 2, book: one.docID });
+  assert.equal(first.created, true);
+  assert.equal(first.device, "db0");
+  assert.equal(first.seconds, 60);
+  // The same device and day adds to the one row it already has.
+  const second = await callWith("PUT", "/api/db0/activity", { day: today, seconds: 30, pages: 1, book: one.docID });
+  assert.equal(second.created, false);
+  assert.equal(second._docID, first._docID);
+  assert.equal(second.seconds, 90);
+  assert.equal(second.pages, 3);
+  // One book read twice in a day is named once.
+  assert.equal(second.books, one.docID);
+  const summary = await call(`/api/db0/activity?days=7&today=${today}`);
+  assert.equal(summary.today, today);
+  assert.equal(summary.todaySeconds, 90);
+  assert.equal(summary.todayPages, 3);
+  assert.equal(summary.streak, 1);
+  assert.equal(summary.days.length, 7);
+  assert.equal(summary.days[6].day, today);
+  assert.deepEqual(summary.days[6].devices, [{ device: "db0", seconds: 90, pages: 3 }]);
+  // A device's own line is its own row, not the total.
+  const mine = await call(`/api/db0/activity?days=7&today=${today}&device=db0`);
+  assert.equal(mine.deviceSeconds, 90);
+  const stats = await call(`/api/db0/stats?today=${today}`);
+  assert.equal(stats.todaySeconds, 90);
+  // A day that cannot name a day is refused rather than written as garbage.
+  const bad = await fetch(`${BASE}/api/db0/activity`, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ day: "today", seconds: 60 }),
+  });
+  assert.equal(bad.status, 400);
+  const empty = await fetch(`${BASE}/api/db0/activity`, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ day: today, seconds: 0, pages: 0 }),
+  });
+  assert.equal(empty.status, 400);
+  // A device cannot write another device's row, so a day is never added to by two writers.
+  const wrong = await fetch(`${BASE}/api/db0/activity`, {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ device: "phone", day: today, seconds: 60 }),
+  });
+  assert.equal(wrong.status, 400);
 });
 
 test("a highlight is added, edited, listed and deleted", async () => {

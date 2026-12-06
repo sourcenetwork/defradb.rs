@@ -1,6 +1,7 @@
 // The devices page: what each DefraDB node holds, patched in place so a sync can be watched.
 import { esc, fmt, toast } from "../js/core.js";
-import { app, calm, deviceName, getNode, getState, setNode } from "./store.js";
+import { app, calm, deviceName, getNode, getState, setNode, timeLabel } from "./store.js";
+import { localDay, minutesLabel } from "./activity.js";
 
 const POLL_MS = 2000;
 const MAX_DEVICES = 4;
@@ -67,6 +68,7 @@ export async function renderDevices(host) {
         <div class="bar dev-bar"><i data-sync-bar style="width:0%"></i></div>
       </div>
       <div class="dev-reading" data-reading></div>
+      <div class="dev-today" data-today hidden></div>
       <div class="dev-actions">
         <button type="button" class="pill dev-act" data-act="read">Read on this device</button>
         <button type="button" class="pill dev-act" data-act="net">Go offline</button>
@@ -78,7 +80,7 @@ export async function renderDevices(host) {
       el, node, stats: null, error: "", painted: false,
       state: q("[data-state]"), books: q("[data-books]"), passages: q("[data-passages]"),
       highlights: q("[data-highlights]"), sync: q("[data-sync]"), syncText: q("[data-sync-text]"),
-      syncBar: q("[data-sync-bar]"), reading: q("[data-reading]"), cur: q("[data-cur]"),
+      syncBar: q("[data-sync-bar]"), reading: q("[data-reading]"), cur: q("[data-cur]"), today: q("[data-today]"),
       net: q('[data-act="net"]'), remove: q('[data-act="remove"]'), read: q('[data-act="read"]'),
     };
 
@@ -123,6 +125,11 @@ export async function renderDevices(host) {
     else if (!s) card.reading.textContent = "Reading the shelf…";
     else if (!s.reading) card.reading.textContent = "No book open";
     else card.reading.textContent = `Reading: ${s.reading.title || "Untitled"} at ${Math.round(s.reading.percent ?? 0)}%`;
+
+    // The card's own minutes today, which only this device's row holds, so the grid shows who has read.
+    const today = s ? Math.max(0, Number(s.todaySeconds ?? 0) || 0) : 0;
+    card.today.hidden = today === 0;
+    card.today.textContent = today > 0 ? `Read today: ${minutesLabel(today, timeLabel)}` : "";
 
     // A stopped or offline device holds what it holds; only a live one can still be catching up.
     const behind = Boolean(s) && !card.error && peak > s.passages && card.node.connected && !card.node.exited;
@@ -171,7 +178,7 @@ export async function renderDevices(host) {
     const mine = list.map((node) => {
       if (gone.has(node.name)) return Promise.resolve();
       const card = cardFor(node);
-      return app(`/api/${encodeURIComponent(node.name)}/stats`)
+      return app(`/api/${encodeURIComponent(node.name)}/stats?today=${localDay()}`)
         .then((s) => {
           card.stats = s && typeof s === "object" ? s : null;
           card.error = "";

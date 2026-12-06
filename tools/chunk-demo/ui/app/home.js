@@ -5,6 +5,7 @@ import { cover } from "./covers.js";
 import { recentOrder } from "./order.js";
 import { addDialog, initUpload, openAddDialog } from "./upload.js";
 import { confirmDelete } from "./confirm.js";
+import { activityLine, localDay, minutesLabel, weekBars } from "./activity.js";
 
 const logo = `<svg class="mark" viewBox="0 0 34 34" aria-hidden="true">
   <rect x="2" y="4" width="9" height="26" rx="2" fill="var(--accent)"/>
@@ -96,6 +97,12 @@ export async function renderHome(host) {
       </div>
     </section>
 
+    <section class="act-strip" id="act-strip" aria-label="Reading activity" hidden>
+      <h2 class="strip-title">Reading time</h2>
+      <p class="act-line" id="act-line"></p>
+      <div class="act-bars" id="act-bars" aria-hidden="true"></div>
+    </section>
+
     <section class="hero">
       <form class="askbar" id="askform">
         <label class="sr" for="ask">Ask your library</label>
@@ -142,6 +149,9 @@ export async function renderHome(host) {
   const filter = host.querySelector("#shelf-filter");
   const sortSel = host.querySelector("#shelf-sort");
   const strip = host.querySelector("#read-strip");
+  const actStrip = host.querySelector("#act-strip");
+  const actLine = host.querySelector("#act-line");
+  const actBars = host.querySelector("#act-bars");
 
   let timer = null;
   let stopped = false;
@@ -374,7 +384,12 @@ export async function renderHome(host) {
   /* the shelf and the reading row */
   async function refresh() {
     clearTimeout(timer);
-    const [got, reading, shelved] = await Promise.allSettled([call("/books"), call("/reading"), call("/shelves")]);
+    const [got, reading, shelved, activity] = await Promise.allSettled([
+      call("/books"),
+      call("/reading"),
+      call("/shelves"),
+      call(`/activity?days=30&today=${localDay()}`),
+    ]);
     if (stopped) return;
     books = got.status === "fulfilled" && Array.isArray(got.value) ? got.value : [];
     failure = got.status === "rejected" ? got.reason : null;
@@ -385,6 +400,7 @@ export async function renderHome(host) {
     paintShelf();
     paintReading(recent);
     paintStats(recent);
+    paintActivity(activity.status === "fulfilled" ? activity.value : null);
     if (books.some((b) => (b.unembedded ?? 0) > 0)) timer = setTimeout(refresh, POLL_MS);
   }
 
@@ -397,6 +413,17 @@ export async function renderHome(host) {
     // Ten lines of 180 characters is a page, and each row rounds on its own so one long book cannot round away another.
     const pages = list.reduce((sum, r) => sum + Math.round((r.offset ?? 0) / 1800), 0);
     host.querySelector("#stat-pages").textContent = fmt(pages);
+  }
+
+  function paintActivity(summary) {
+    // A library with no reading time yet says nothing, since an empty strip is not news.
+    actStrip.hidden = !(summary?.seconds > 0);
+    if (actStrip.hidden) return;
+    actLine.textContent = activityLine(summary, timeLabel);
+    const bars = weekBars(summary?.days, summary?.today, 7);
+    actBars.innerHTML = bars
+      .map((b) => `<div class="act-bar${b.today ? " is-today" : ""}" title="${esc(b.day)}: ${esc(minutesLabel(b.seconds, timeLabel))}"><i style="height:${b.height}%"></i></div>`)
+      .join("");
   }
 
   function paintReading(list) {
