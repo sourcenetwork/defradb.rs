@@ -1,4 +1,3 @@
-use crate::clients::HttpRun;
 use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
@@ -60,11 +59,5 @@ impl Action for Await {
 
     fn execute(&self, state: &mut State) {
         crate::scenario::execute(self, state);
-    }
-}
-
-impl HttpRun for Await {
-    fn execute_http(&self, state: &mut State) {
-        crate::scenario::execute_with(self, state, |action, state| action.run(state));
     }
 }
