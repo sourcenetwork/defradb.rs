@@ -338,10 +338,13 @@ where
                                     .await
                                 {
                                     Ok(changed) => changed,
-                                    Err(
+                                    Err(query::QueryError::Acp(error)) => match *error {
                                         acp::Error::PermissionDenied(_)
-                                        | acp::Error::UnsupportedAdministrativeRelationship,
-                                    ) => return Err(wrap(original.into())),
+                                        | acp::Error::UnsupportedAdministrativeRelationship => {
+                                            return Err(wrap(original.into()));
+                                        }
+                                        error => return Err(wrap(error.into())),
+                                    },
                                     Err(error) => return Err(wrap(error.into())),
                                 }
                             }
@@ -400,7 +403,13 @@ where
                         .get_or_insert_with(PreparedInputMemo::default)
                         .insert_relationship_authority(input, Arc::new(authority));
                 }
-                Ok(Err(error)) => return Err(error.into()),
+                Ok(Err(error @ acp::Error::ProviderUnavailable(_))) => return Err(error.into()),
+                // The provider decided the change: its refusal names the
+                // change, as a refusal inside the turn does.
+                Ok(Err(error)) => {
+                    let wrap = change.wrap();
+                    return Err(wrap(error.into()));
+                }
                 Err(workers::Error::TimedOut) => {
                     return Err(acp::Error::ProviderUnavailable(
                         "ACP relationship provider lookup timed out".into(),

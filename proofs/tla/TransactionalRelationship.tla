@@ -9,8 +9,8 @@
 \* helpers containing their original bodies. Routes unwrap only that legacy
 \* relay before the existing status mapping. No transaction, authority, index
 \* work, permission order or publication step moves.
-\* Remote turns model DbAcpOps::relationship_in_txn in
-\* crates/entry-points/defra-node/src/acp_ops/transactional.rs.
+\* Remote turns model DocumentRelationships::in_txn in
+\* crates/database/db/src/access/dac/client/in_txn.rs.
 EXTENDS Naturals
 
 CONSTANT Bug                        \* Each RED config removes one guard.
