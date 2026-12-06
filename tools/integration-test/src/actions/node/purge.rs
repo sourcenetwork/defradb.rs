@@ -87,8 +87,7 @@ impl Purge {
             }
             ClientType::Cli => state
                 .defra_client_as(name, None, None, &["purge", "--force"])
-                .map(drop)
-                .map_err(Failure::operation),
+                .map(drop),
             _ => state
                 .http_as(name, None, |client| async move { client.purge().await })?
                 .map(drop)
