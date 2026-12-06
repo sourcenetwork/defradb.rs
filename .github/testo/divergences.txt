@@ -215,3 +215,5 @@ testo query::general_join::pages_each_parents_matches_once
 testo query::general_join::a_null_join_field_matches_nothing
 testo query::general_join::refuses_joins_it_cannot_render
 testo query::general_join::refuses_a_join_in_a_mutation_selection
+# Rust decides a query's node access with `get-collection`; Go's node policy has no `get-collection` relation and refuses the grant the scenario needs.
+testo acp::nac::core_decision::a_document_the_caller_may_not_read_is_left_out_without_an_error
