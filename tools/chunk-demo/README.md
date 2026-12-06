@@ -1,0 +1,77 @@
+# Chunk Library
+
+A demo app for DefraDB's `@chunk` feature, on live nodes. A small local server
+starts `defradb` processes, proxies the UI's calls to them, fetches books from
+Project Gutenberg and embeds search queries with Ollama. It is a demo, not
+product code, and not a workspace member.
+
+## What it shows
+
+- **Library**: the books on the selected node, with size, words, chapters,
+  commits, the number of documents in `Book__body_chunk` and how many have their
+  vector already. Add a book from a
+  Gutenberg list or paste your own text.
+- **Book**: the text by chapter, colored by chunk. Click text to light its
+  chunk, or a chunk to find its text. The inspector shows the real chunk
+  document and its vector. Edit a paragraph: the app reads the chunk collection
+  before and after the update and shows what was kept, deleted and created.
+  The history draws the book's `_commits`.
+- **Collections**: the `Book` and `Book__body_chunk` tables, paged, with the
+  GraphQL each one sends.
+- **Search**: rank books by their best chunk, or list the top passages, with the
+  query, the real `@explain(type: execute)` output and a pipeline drawn from its
+  numbers.
+- **Nodes**: up to four nodes side by side editing one `Article`, replicating
+  over pinc. Save, disconnect and connect, add a node, or edit on two nodes at
+  once, and watch them converge on the same text, head and chunk IDs.
+- **Storage**: what db0 holds on disk. A snapshot copies db0's files and reads
+  the copy offline with `defradb storage stats --versions`, so the node keeps
+  running. It shows the four stores by size, each collection's bytes (documents,
+  versions, indexes, blocks) with a per-field table, and what one chunk costs and
+  how much of that is the embedding. It needs db0 on disk, not
+  `CHUNK_DEMO_MEMORY=1`.
+
+The database stores no chunk order or position. The app places each chunk by
+matching its `text` in the body, and reads chapters from the `# ` headings.
+
+## Run it
+
+Prerequisites:
+
+- Node 24 or newer (it runs the TypeScript directly), or bun.
+- A `defradb` binary: `cargo build -p cli --profile release-fast`. The server
+  looks for `target/release-fast/defradb` in this repository; set `DEFRADB_BIN`
+  to use another.
+- Ollama with an embedding model, for search: `ollama serve` and
+  `ollama pull nomic-embed-text`. Without it the app still runs, the schema has
+  no `@embedding`, and the Search tab says why.
+
+```bash
+DEFRADB_BIN=/path/to/defradb node tools/chunk-demo/server.ts
+```
+
+Then open http://127.0.0.1:7700. Stop it with Ctrl-C; that stops every node it
+started. db0 keeps its data in `.cache/data/db0`, so books survive a restart; nodes added later live in memory. To start fresh, move `.cache/data` away. A changed `CHUNK_DEMO_MAX_CHARS` or model needs a fresh start, since db0 keeps the schema it was made with.
+
+Settings, all optional:
+
+| Variable | Default | |
+|---|---|---|
+| `DEFRADB_BIN` | `target/release-fast/defradb` | the node binary |
+| `CHUNK_DEMO_PORT` | `7700` | the demo server's port |
+| `CHUNK_DEMO_MAX_CHARS` | `1200` | `@chunk(maxChars)` for `Book` |
+| `OLLAMA_URL` | `http://localhost:11434` | |
+| `CHUNK_DEMO_MODEL` | `nomic-embed-text` | the embedding model |
+| `CHUNK_DEMO_DATA` | `.cache/data` | where db0 keeps its data |
+| `CHUNK_DEMO_MEMORY` | unset | `1` keeps db0 in memory too |
+
+Gutenberg downloads are cached in `tools/chunk-demo/.cache/`.
+
+## Sanity tests
+
+```bash
+cd tools/chunk-demo && node --test test/*.test.ts
+```
+
+They start the server with one node, add a small book, check its chunk count,
+edit it, and search for it when Ollama is up.
