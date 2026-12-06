@@ -20,12 +20,13 @@ where
     ends: std::marker::PhantomData<fn() -> E>,
 }
 
-struct DbAttemptWithTxn<S, F>
+struct DbAttemptWithTxn<S, F, E>
 where
     S: Store,
 {
     db: Arc<crate::database::DB<S>>,
     run: F,
+    ends: std::marker::PhantomData<fn() -> E>,
 }
 
 impl<S, F, T, E> RetryAttemptFn for DbAttempt<S, F, E>
@@ -57,7 +58,7 @@ where
     }
 }
 
-impl<S, F, T, E> RetryAttemptFn for DbAttemptWithTxn<S, F>
+impl<S, F, T, E> RetryAttemptFn for DbAttemptWithTxn<S, F, E>
 where
     S: Store + 'static,
     F: MaybeSend + DbAttemptCallback<LentTxn<S>, E, Value = T>,
@@ -146,6 +147,7 @@ where
         let attempt = DbAttemptWithTxn {
             db: Arc::clone(self),
             run,
+            ends: std::marker::PhantomData,
         };
         let value = self
             .store()
