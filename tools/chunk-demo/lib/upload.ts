@@ -32,6 +32,8 @@ const HEADING = (level: number) => `\u0001${level}\u0001`;
 export function htmlToText(html: string): string {
   let text = html
     .replace(/<!--[\s\S]*?-->/g, "")
+    // A head's `<title>` names the document; a Gutenberg footer puts the licence's own name there and it must not read as book text.
+    .replace(/<head\b[\s\S]*?<\/head\s*>/gi, "")
     .replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi, (_w, lvl: string, inner: string) =>
       `${BLOCK_BREAK}${HEADING(Number(lvl))}${inner}${BLOCK_BREAK}`)
@@ -154,6 +156,12 @@ function coverOf(files: Map<string, Buffer>, folder: string, items: ManifestItem
   }
 }
 
+/** A spine document whose only text is its cover image's title or alt: the cover, never the book. */
+function isCoverPage(item: ManifestItem, html: string, text: string, cover: ManifestItem | undefined): boolean {
+  if (text.length >= 40) return false;
+  return /cover/i.test(`${item.id} ${item.href}`) || (!!cover && html.includes(posix.basename(cover.href)));
+}
+
 function epub(bytes: Buffer, name: string): Upload {
   const files = unzipMap(bytes);
   const opfPath = containerPath(files);
@@ -161,19 +169,23 @@ function epub(bytes: Buffer, name: string): Upload {
   if (!opf) throw new Error(`this epub names ${opfPath} as its OPF but the archive has no such file`);
   const folder = opfPath.slice(0, opfPath.lastIndexOf("/") + 1);
   const items = manifestItems(opf);
-  const manifest = new Map(items.map((item) => [item.id, item.href]));
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const cover = coverItem(items, opf);
   const spine = [...opf.matchAll(/<itemref\b[^>]*>/gi)].map((m) => attr(m[0], "idref"));
-  const parts = spine
-    .map((id) => {
-      const href = manifest.get(id);
-      if (!href) return "";
-      return htmlToText(files.get(resolveHref(folder, href))?.toString("utf8") ?? "");
-    })
-    .filter(Boolean);
+  const parts = spine.flatMap((id) => {
+    const item = byId.get(id);
+    if (!item) return [];
+    const html = files.get(resolveHref(folder, item.href))?.toString("utf8") ?? "";
+    const text = htmlToText(html);
+    return text && !isCoverPage(item, html, text, cover) ? [text] : [];
+  });
+  const joined = parts.join("\n\n").trim();
+  // A Gutenberg epub brackets the book the same way its text files do, so the licence header and footer go.
+  const body = /\*\*\* ?START OF/i.test(joined) ? gutenbergCore(joined).trim() : joined;
   return {
     title: tagText(opf, "dc:title") || plainTitle("", name) || "Untitled",
     author: tagText(opf, "dc:creator") || "unknown",
-    body: parts.join("\n\n").trim(),
+    body,
     cover: coverOf(files, folder, items, opf),
   };
 }

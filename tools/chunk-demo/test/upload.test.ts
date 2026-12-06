@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
 import { parseUpload, decodeEntities, htmlToText, COVER_MAX_BYTES, UNSUPPORTED } from "../lib/upload.ts";
 import { unzip } from "../lib/zip.ts";
@@ -448,4 +449,88 @@ test("a missing cover file is not an error: the book still uploads", () => {
   );
   assertBook(upload);
   assert.equal(upload.cover, undefined);
+});
+
+/** The Gutenberg epubs carry the same licence header and footer as their text files, in spine documents of their own. */
+const gutenbergEpub = () =>
+  makeZip([
+    { name: "mimetype", text: EPUB.mimetype },
+    { name: "META-INF/container.xml", text: EPUB.container, deflate: true },
+    {
+      name: "OEBPS/content.opf",
+      text: `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>The Long Way</dc:title>
+    <dc:creator>Ada Lovelace</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="img" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="cover-page" href="text/cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="hdr" href="text/header.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1" href="text/one.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ftr" href="text/footer.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="cover-page"/>
+    <itemref idref="hdr"/>
+    <itemref idref="c1"/>
+    <itemref idref="ftr"/>
+  </spine>
+</package>`,
+      deflate: true,
+    },
+    { name: "OEBPS/images/cover.png", bytes: PNG, deflate: true },
+    {
+      name: "OEBPS/text/cover.xhtml",
+      // A cover page carries a word or two of its own, and that word is not the first line of the book.
+      text: `<html><head><title>"Cover"</title></head><body><div class="cover"><img src="../images/cover.png" alt="Cover"/></div><p>Cover</p></body></html>`,
+      deflate: true,
+    },
+    {
+      name: "OEBPS/text/header.xhtml",
+      text: chapter(
+        "The Project Gutenberg eBook of The Long Way",
+        "This eBook is for the use of anyone anywhere at no cost.",
+        "*** START OF THE PROJECT GUTENBERG EBOOK THE LONG WAY ***",
+      ),
+      deflate: true,
+    },
+    {
+      name: "OEBPS/text/footer.xhtml",
+      // The marker opens the footer, as Gutenberg prints it: the licence text after it is what the cut removes.
+      text: `<html><head><title>The full Project Gutenberg License</title></head><body>
+<p>*** END OF THE PROJECT GUTENBERG EBOOK THE LONG WAY ***</p>
+<h1>The full Project Gutenberg License</h1>
+<p>Creating the works from print editions not protected by U.S. copyright law.</p></body></html>`,
+      deflate: true,
+    },
+    { name: "OEBPS/text/one.xhtml", text: EPUB.one, deflate: true },
+  ]);
+
+test("a Gutenberg epub drops its cover page and the licence around the markers", () => {
+  const upload = parseUpload("The Long Way.epub", gutenbergEpub());
+  assert.equal(upload.title, "The Long Way");
+  assert.equal(upload.author, "Ada Lovelace");
+  assert.ok(!upload.body.includes("\"Cover\""), "the cover page's title text is not the book");
+  assert.ok(!/^Cover\b/m.test(upload.body), "the cover page's own word is not the book either");
+  assert.ok(!upload.body.includes("Project Gutenberg License"), "the licence footer is gone");
+  assert.ok(!upload.body.includes("This eBook is for the use"), "the licence header is gone");
+  assert.ok(!upload.body.includes("***"), "the marker lines are gone");
+  assert.ok(upload.body.includes("# Second"), "chapter headings survive the cut");
+  assert.ok(upload.body.includes("Rivers & rain feed the sea."));
+});
+
+/** The real thing: an EPUB 3 from Gutenberg with a cover image and a spine pair of licence pages. */
+const FRANK = process.env.FRANK_EPUB ?? "/private/tmp/claude-501/s/370796205046/scratchpad/epubs/frank.epub";
+
+test("Frankenstein's epub opens on the book, not on its cover or licence", { skip: !existsSync(FRANK) && "no frank.epub here" }, () => {
+  const upload = parseUpload("frank.epub", readFileSync(FRANK));
+  assert.equal(upload.title, "Frankenstein; or, The modern Prometheus");
+  assert.equal(upload.author, "Mary Wollstonecraft Shelley");
+  const head = upload.body.slice(0, 300);
+  assert.match(head, /Letter 1|Frankenstein/);
+  assert.ok(!/Project Gutenberg eBook of/i.test(head), "the licence header is not the opening");
+  assert.ok(!upload.body.includes("Project Gutenberg License"));
+  assert.ok(!upload.body.includes("\"Cover\""), "the cover image's alt text is not book text");
 });
