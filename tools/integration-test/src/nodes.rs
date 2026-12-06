@@ -175,12 +175,26 @@ pub struct Started {
 
 impl Started {
     /// How many times the node has said it serves HTTP.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "the purge action reports the message as its failure"
+        )
+    )]
     pub fn ready_count(&self) -> Result<usize, String> {
         self.node.ready_count().map_err(|error| error.to_string())
     }
 
     /// Wait for the node to serve again after `seen` ready lines, and answer
     /// the URL it serves at.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "the purge action reports the message as its failure"
+        )
+    )]
     pub fn wait_restarted(&self, seen: usize) -> Result<String, String> {
         self.node
             .wait_restarted(seen)

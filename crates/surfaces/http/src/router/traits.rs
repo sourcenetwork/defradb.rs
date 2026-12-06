@@ -214,6 +214,13 @@ pub trait CollectionManagementOperations: CollectionLookup {
 pub trait PurgeOperations: defra_core::thread_bounds::MaybeSendSync {
     /// Asks for one purge. A repeat while one is pending is accepted and
     /// changes nothing.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "a refusal the purge route turns into its response"
+        )
+    )]
     fn request_purge(&self) -> Result<(), PurgeRefusal>;
 
     /// Whether the node runs in development mode, which a purge needs

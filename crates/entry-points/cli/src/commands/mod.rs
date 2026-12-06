@@ -69,7 +69,7 @@ fn opened_backend(config: &Config) -> Result<OpenedBackend> {
 #[cfg(any(target_os = "linux", test))]
 fn linux_system_backend(
     dbus_session: bool,
-    systemd_creds_available: impl FnOnce() -> bool,
+    systemd_creds_available: impl SystemdCredsProbe,
 ) -> Result<OpenedBackend> {
     if dbus_session {
         Ok(OpenedBackend::System)
@@ -82,6 +82,16 @@ fn linux_system_backend(
                 .to_string(),
         ))
     }
+}
+
+/// Whether systemd-creds is installed, asked only without a D-Bus session.
+#[cfg(any(target_os = "linux", test))]
+trait SystemdCredsProbe: FnOnce() -> bool {}
+
+#[cfg(any(target_os = "linux", test))]
+impl<CallbackImplementation> SystemdCredsProbe for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> bool
+{
 }
 
 /// Where the keyring [`open_keyring`] opens keeps its keys on disk: the
