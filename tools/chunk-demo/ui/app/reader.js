@@ -1,6 +1,6 @@
 // The reader: spreads measured in this browser, placed by character offset, with highlights and text settings.
 import { busy, esc } from "../js/core.js";
-import { bookPath, call, calm, deviceName, getNode, getSize, getTheme, setSizePref, setThemePref, syncTheme } from "./store.js";
+import { bookPath, call, calm, deviceName, FONTS, getFont, getNode, getSize, getTheme, minutesFor, setFontPref, setSizePref, setThemePref, syncTheme, timeLabel } from "./store.js";
 import { TextSource, layoutPage } from "./layout.js";
 
 const COLORS = ["yellow", "green", "blue", "pink"];
@@ -20,7 +20,7 @@ export async function renderReader(host, params = {}) {
 
   document.body.classList.add("reading");
   host.innerHTML = `
-  <div class="rd" id="rd" data-size="${getSize()}">
+  <div class="rd" id="rd" data-size="${getSize()}" data-font="${getFont()}">
     <div class="rd-bar" id="rd-bar" data-hidden="false">
       <a class="back" href="#/" aria-label="Back to your shelf">←</a>
       <span class="rd-dev" id="rd-dev" hidden></span>
@@ -30,12 +30,13 @@ export async function renderReader(host, params = {}) {
         <button type="button" id="btn-find" aria-label="Search this book" aria-haspopup="dialog">⌕ <span class="lbl">Search</span></button>
         <button type="button" id="btn-aa" aria-label="Text size and theme" aria-haspopup="dialog">Aa</button>
         <button type="button" id="btn-hl" aria-label="Highlights" aria-haspopup="dialog">✎ <span class="lbl">Highlights</span></button>
+        <button type="button" id="btn-help" aria-label="Reading keys" aria-haspopup="dialog" title="Reading keys (?)">?</button>
       </div>
     </div>
     <div class="rd-stage" id="rd-stage"><div class="spread" id="rd-spread"></div></div>
     <div class="rd-scrub">
       <input type="range" id="rd-scrub" min="0" max="1000" value="0" step="1" aria-label="Position in the book">
-      <div class="rd-count"><span id="rd-pg">Page 1</span><span id="rd-chap"></span></div>
+      <div class="rd-count"><span id="rd-pg">Page 1</span><span class="rd-pos"><span class="rd-chap" id="rd-chap"></span><span class="rd-left" id="rd-left"></span></span></div>
     </div>
   </div>`;
 
@@ -55,17 +56,20 @@ export async function renderReader(host, params = {}) {
   const scrub = host.querySelector("#rd-scrub");
   const pgEl = host.querySelector("#rd-pg");
   const chapEl = host.querySelector("#rd-chap");
+  const leftEl = host.querySelector("#rd-left");
 
   // The app server cuts the book into its own pages; this source holds that text and hands it over as blocks.
   const source = new TextSource((path) => call(path), bookPath(id));
 
   let sizePref = getSize();
+  let fontPref = getFont();
   let offset = 0; // the left page's first character: the position, and the only thing progress stores
   let onScreen = []; // the pages drawn now, as their [start, end) ranges
   let chapters = [];
   let metaLength = 0;
   let shownPage = 0;
-  let perPage = 1400; // characters a page held lately, only used to say roughly how far in the reader is
+  let perPage = Number(localStorage.getItem(scaleKey())) || 1400; // characters a page held lately, only used to say roughly how far in the reader is
+  let pageTotalAt = 0; // the book's page count, estimated once where the reader landed so it does not wobble per turn
   let highlights = [];
   let dead = false;
   let turnToken = 0;
@@ -101,13 +105,26 @@ export async function renderReader(host, params = {}) {
   const calmMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const percent = () => (total() ? Math.min(1, offset / total()) : 0);
   const pageNumber = (at) => Math.max(1, Math.floor(at / Math.max(400, perPage)) + 1);
-  const pageTotal = (n) => Math.max(n, Math.round(total() / Math.max(400, perPage)) || 1);
+  const pageTotal = (n) => Math.max(n, pageTotalAt || 1);
 
   const chapterAt = (at) => {
     let found = "";
     for (const c of chapters) if (Number(c.offset) <= at) found = c.title;
     return found;
   };
+
+  /** The reading time left in this chapter and in the book, from `at`. */
+  function timeLeft(at) {
+    const chars = total();
+    if (!chars) return "";
+    const nextChapter = chapters.map((c) => Number(c.offset)).find((o) => o > at) ?? chars;
+    return `${timeLabel(minutesFor(nextChapter - at))} left in chapter · ${timeLabel(minutesFor(chars - at))} left in book`;
+  }
+
+  // Page size depends on the box and the type, so each layout keeps its own measure between visits.
+  function scaleKey() {
+    return `folio.pageScale.${getSize()}.${getFont()}.${Math.round(innerWidth / 100)}`;
+  }
 
   function fail(e) {
     if (dead) return;
@@ -211,8 +228,11 @@ export async function renderReader(host, params = {}) {
 
     onScreen = drawn;
     offset = at;
-    // One estimate per spread, so the feet and the bar agree.
-    shownPage = pageNumber(drawn[0].start);
+    // Turns count from where the reader landed, so pages go 30, 31, 32 and back; only a jump estimates afresh.
+    if (at === 0) shownPage = 1;
+    else if (opts.step && shownPage) shownPage = Math.max(1, shownPage + opts.step * arts.length);
+    else if (opts.step !== 0 || !shownPage) shownPage = pageNumber(at);
+    if (opts.step === undefined || !pageTotalAt) pageTotalAt = Math.max(shownPage, Math.round(total() / Math.max(400, perPage)));
     for (let i = 0; i < arts.length; i++) {
       const n = shownPage + i;
       arts[i].setAttribute("aria-label", `Page ${n}`);
@@ -223,6 +243,7 @@ export async function renderReader(host, params = {}) {
       const chars = drawn[i].end - drawn[i].start;
       if (chars > 0) perPage = Math.round(perPage * 0.7 + chars * 0.3);
     }
+    localStorage.setItem(scaleKey(), String(perPage));
     // Whatever was drawn is what is on screen, so the poll compares against this spread and not an older one.
     drawnHighlights = highlightSig(highlights);
     showWhere();
@@ -240,6 +261,7 @@ export async function renderReader(host, params = {}) {
     const n = shownPage || pageNumber(offset);
     pgEl.textContent = `Page ${n} of about ${pageTotal(n)}`;
     chapEl.textContent = chapterAt(offset);
+    leftEl.textContent = timeLeft(offset);
     chapterEl.textContent = chapterAt(offset);
     scrub.value = String(Math.round(percent() * 1000));
   }
@@ -295,13 +317,13 @@ export async function renderReader(host, params = {}) {
   const next = () => {
     if (total() && onScreen.length && onScreen[onScreen.length - 1].end >= total()) return;
     backStack.push(offset);
-    return goTo(onScreen.length ? onScreen[onScreen.length - 1].end : offset + 1);
+    return goTo(onScreen.length ? onScreen[onScreen.length - 1].end : offset + 1, { step: 1 });
   };
   const prev = async () => {
-    if (backStack.length) return goTo(backStack.pop());
+    if (backStack.length) return goTo(backStack.pop(), { step: -1 });
     let at = offset;
     for (let i = 0; i < spreadCount() && at > 0; i++) at = await pageBefore(at);
-    return goTo(at);
+    return goTo(at, { step: -1 });
   };
 
   /** Moves to the page holding `target` and pulses the words there. */
@@ -416,7 +438,7 @@ export async function renderReader(host, params = {}) {
 
   /** Redraws the spread the reader is on, for a change in the marks it shows. */
   async function repaint() {
-    await goTo(offset, { quiet: true });
+    await goTo(offset, { quiet: true, step: 0 });
     renderHighlightDrawer();
   }
 
@@ -830,17 +852,34 @@ export async function renderReader(host, params = {}) {
 
   /* ---------- the Aa popover ---------- */
 
+  /** Stores the new type and measures the spread again at the same words, so the place is kept. */
+  async function retype(keep) {
+    // a poll's repaint would measure the spread being rebuilt, and a mark can land after it
+    stopLive();
+    try {
+      // the type sets how much text a page holds, so the spread is measured again at the same place
+      backStack.length = 0;
+      await goTo(keep, { quiet: true });
+      await save();
+    } finally {
+      startLive();
+    }
+  }
+
   function openSettings(anchor) {
     const pop = popup(
       anchor,
       `
       <label>Text size</label>
       <div class="size-row">${["s", "m", "l"].map((s) => `<button type="button" data-size="${s}" aria-pressed="${sizePref === s}" aria-label="${s === "s" ? "Small" : s === "m" ? "Medium" : "Large"} text">${s.toUpperCase()}</button>`).join("")}</div>
+      <label>Font</label>
+      <div class="font-row">${FONTS.map(([f, l]) => `<button type="button" data-font="${f}" aria-pressed="${fontPref === f}">${l}</button>`).join("")}</div>
       <label>Theme</label>
       <div class="theme-row">${[["light", "Light"], ["sepia", "Sepia"], ["dark", "Dark"]].map(([t, l]) => `<button type="button" data-theme="${t}" aria-pressed="${(getTheme() || "") === t}">${l}</button>`).join("")}</div>`,
     );
     pop.addEventListener("click", async (e) => {
       const s = e.target.closest("[data-size]");
+      const f = e.target.closest("[data-font]");
       const t = e.target.closest("[data-theme]");
       if (s) {
         const want = s.dataset.size;
@@ -851,10 +890,22 @@ export async function renderReader(host, params = {}) {
         setSizePref(sizePref);
         rd.dataset.size = sizePref;
         try {
-          // the type sets how much text a page holds, so the spread is measured again at the same place
-          backStack.length = 0;
-          await goTo(keep, { quiet: true });
-          await save();
+          await retype(keep);
+        } catch (err) {
+          toastLine(calm(err));
+        }
+        return;
+      }
+      if (f) {
+        const want = f.dataset.font;
+        if (want === fontPref) return closePopups();
+        const keep = offset;
+        closePopups();
+        fontPref = want;
+        setFontPref(fontPref);
+        rd.dataset.font = fontPref;
+        try {
+          await retype(keep);
         } catch (err) {
           toastLine(calm(err));
         }
@@ -871,6 +922,61 @@ export async function renderReader(host, params = {}) {
     });
   }
 
+  /* ---------- the keys overlay ---------- */
+
+  // Written from the keyboard handler below, so the sheet cannot promise a key the reader does not answer.
+  const KEY_LIST = [
+    ["→ · PageDown · Space", "Next page"],
+    ["← · PageUp", "Previous page"],
+    ["Home", "Start of the book"],
+    ["End", "End of the book"],
+    ["Escape", "Close a panel or this list"],
+    ["?", "This list"],
+  ];
+
+  let helpEl = null;
+
+  /** The keys sheet; a press outside it or Escape puts it away, and the reader stays where it was. */
+  function openHelp() {
+    if (helpEl) return closeHelp();
+    closePopups();
+    // The sheet sits above a drawer and answers the keys, so a drawer under it would be open and out of reach.
+    closeDrawers();
+    const el = document.createElement("div");
+    el.className = "keys-veil";
+    el.innerHTML = `<div class="keys" role="dialog" aria-modal="true" aria-labelledby="keys-h">
+      <div class="keys-head"><h3 id="keys-h">Reading keys</h3>
+        <button type="button" class="ghost" data-close aria-label="Close">✕</button></div>
+      <dl class="keys-list">${KEY_LIST.map(([k, what]) => `<div><dt>${esc(k)}</dt><dd>${esc(what)}</dd></div>`).join("")}</dl></div>`;
+    document.body.append(el);
+    helpEl = el;
+    el.querySelector("[data-close]").addEventListener("click", () => closeHelp());
+    // The veil is the part outside the sheet, so a press that lands on it is the click that closes.
+    el.addEventListener("pointerdown", (e) => {
+      if (!el.querySelector(".keys").contains(e.target)) closeHelp();
+    });
+    // The press is kept here so the document handler cannot reopen the sheet this closes.
+    el.addEventListener("keydown", (e) => {
+      // aria-modal is only true if the focus stays in the sheet, and the close button is the only thing to hold it.
+      if (e.key === "Tab") {
+        e.preventDefault();
+        return el.querySelector("[data-close]").focus({ preventScroll: true });
+      }
+      if (e.key !== "Escape" && e.key !== "?") return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeHelp();
+    });
+    el.querySelector("[data-close]").focus({ preventScroll: true });
+  }
+
+  function closeHelp() {
+    if (!helpEl) return;
+    helpEl.remove();
+    helpEl = null;
+    showBar();
+  }
+
   /* ---------- the top bar's auto-hide ---------- */
 
   function showBar() {
@@ -879,7 +985,7 @@ export async function renderReader(host, params = {}) {
     hideTimer = setTimeout(maybeHide, 3000);
   }
   function maybeHide() {
-    if (drawers.size || popups.size) return showBar();
+    if (drawers.size || popups.size || helpEl) return showBar();
     if (bar.contains(document.activeElement)) return showBar();
     bar.dataset.hidden = "true";
   }
@@ -892,6 +998,8 @@ export async function renderReader(host, params = {}) {
     // typing and focused controls keep their keys
     if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(e.target?.tagName ?? "") || e.target?.isContentEditable) return;
     const k = e.key;
+    // The keys sheet is a dialog, so the two keys that put it away are the only ones it lets through.
+    if (helpEl && k !== "Escape" && k !== "?") return;
     if (k === "ArrowRight" || k === "PageDown" || k === " ") {
       e.preventDefault();
       showBar();
@@ -909,8 +1017,12 @@ export async function renderReader(host, params = {}) {
       backStack.length = 0;
       void pageBefore(total()).then((at) => goTo(at));
     } else if (k === "Escape") {
+      closeHelp();
       closePopups();
       closeDrawers();
+    } else if (k === "?") {
+      e.preventDefault();
+      openHelp();
     }
   };
 
@@ -920,6 +1032,7 @@ export async function renderReader(host, params = {}) {
     const n = pageNumber(at);
     pgEl.textContent = `Page ${n} of about ${pageTotal(n)}`;
     chapEl.textContent = chapterAt(at);
+    leftEl.textContent = timeLeft(at);
   };
   const onScrubChange = () => ((backStack.length = 0), void goTo(Math.round((Number(scrub.value) / 1000) * total())));
 
@@ -1002,6 +1115,7 @@ export async function renderReader(host, params = {}) {
   });
   host.querySelector("#btn-aa").addEventListener("click", (e) => openSettings(e.currentTarget));
   host.querySelector("#btn-find").addEventListener("click", () => (drawers.size ? closeDrawers() : openFind()));
+  host.querySelector("#btn-help").addEventListener("click", () => openHelp());
 
   /* ---------- open ---------- */
 
@@ -1047,6 +1161,7 @@ export async function renderReader(host, params = {}) {
     document.removeEventListener("visibilitychange", onVisible);
     closePopups();
     closeDrawers();
+    closeHelp();
     document.body.classList.remove("reading");
     syncTheme();
   };

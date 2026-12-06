@@ -10,6 +10,7 @@ export function bookSdl(dimensions: number, model: string): string {
   title: String
   author: String
   body: String @chunk(maxChars: ${BOOK_MAX_CHARS})${embedding}
+  addedAt: DateTime
 }`;
 }
 
@@ -125,11 +126,11 @@ export const q = (s: string) => JSON.stringify(s);
 export function addedAtPatch(collections: { Name?: string; Fields?: { Name?: string }[] }[]): unknown[] | null {
   const book = collections.find((c) => c.Name === "Book");
   if (!book || (book.Fields ?? []).some((f) => f.Name === "addedAt")) return null;
-  // Kind 10 is a nillable DateTime, what `addedAt: DateTime` in the SDL makes.
+  // Kind 10 is a nillable DateTime, which is what `addedAt: DateTime` makes once patched.
   return [{ op: "add", path: "/Book/Fields/-", value: { Name: "addedAt", Kind: 10 } }];
 }
 
-/** Every node adds `addedAt` by the same patch: a collection's identity is its first definition, so creating it with the field would stop sync with older nodes. */
+/** Every schema call here is if-missing, so a node that already has Book keeps it and ensureAddedAt patches the field in. */
 export async function ensureAddedAt(url: string): Promise<void> {
   try {
     const patch = addedAtPatch(await rest(url, "GET", "/collections?name=Book"));

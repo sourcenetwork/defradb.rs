@@ -93,7 +93,7 @@ async function addNode(persist = false): Promise<DemoNode> {
   try {
     await rest(node.url, "POST", "/collections?if-missing=true", bookSchema, true);
   } catch (e) {
-    // A Book already patched past its first definition is the one we want.
+    // A Book patched past its first definition is the one we want; ensureAddedAt brings it up to the SDL.
     if (!/different definition/.test((e as Error).message)) throw e;
   }
   await rest(node.url, "POST", "/collections?if-missing=true", schemas, true);

@@ -4,6 +4,7 @@ import { api as core } from "../js/core.js";
 const NODE_KEY = "folio-node";
 const SIZE_KEY = "folio-size";
 const THEME_KEY = "folio-theme";
+const FONT_KEY = "folio-font";
 
 const read = (k, d) => {
   try {
@@ -41,12 +42,38 @@ export const getSize = () => {
 };
 export const setSizePref = (s) => write(SIZE_KEY, s);
 
+// The reading faces a reader can pick, with the label the Aa panel shows for each.
+export const FONTS = [["serif", "Serif"], ["sans", "Sans"], ["readable", "Readable"]];
+
+export const getFont = () => {
+  const f = read(FONT_KEY, "serif");
+  return FONTS.some(([name]) => name === f) ? f : "serif";
+};
+export const setFontPref = (f) => write(FONT_KEY, f);
+
 export const getTheme = () => read(THEME_KEY, "");
 export const setThemePref = (t) => write(THEME_KEY, t);
 export function syncTheme() {
   const t = getTheme();
   if (t) document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
+}
+
+// A word is about 5.7 characters and a reader takes 250 a minute, which is enough to say how long is left.
+const CHARS_PER_WORD = 5.7;
+const WORDS_PER_MINUTE = 250;
+
+/** Minutes a run of characters takes to read at that pace. */
+export const minutesFor = (chars) => Math.max(0, Number(chars) || 0) / CHARS_PER_WORD / WORDS_PER_MINUTE;
+
+/** A length of reading time in words: "less than a minute", "12 min", "3 h 40 min". */
+export function timeLabel(minutes) {
+  if (!(minutes >= 1)) return "less than a minute";
+  const m = Math.round(minutes);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return rest ? `${h} h ${rest} min` : `${h} h`;
 }
 
 /** Node-scoped request; every route goes through here so the node select applies to all of them. */

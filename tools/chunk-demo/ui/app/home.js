@@ -1,6 +1,6 @@
 // The home page: search field, continue-reading row, and the shelf of generated covers.
 import { esc, fmt, toast } from "../js/core.js";
-import { call, calm, getState, getNode, setNode, deviceName } from "./store.js";
+import { call, calm, getState, getNode, minutesFor, setNode, deviceName, timeLabel } from "./store.js";
 import { cover } from "./covers.js";
 import { recentOrder } from "./order.js";
 import { addDialog, initUpload, openAddDialog } from "./upload.js";
@@ -53,6 +53,10 @@ const keepShelf = (s) => {
 /** One label for the shelf's status line; 99% is how the reader rounds a finished book. */
 const progressLabel = (percent) =>
   percent >= 99 ? `<span class="done">Finished</span>` : percent > 0 ? `${Math.round(percent)}% read` : "Not started";
+
+/** How much reading a book has left, from an offset the card already knows; a finished book says nothing. */
+const leftLabel = (b) =>
+  b.length > 0 && (b.percent ?? 0) < 99 ? `${timeLabel(minutesFor(b.length - (b.offset ?? 0)))} left` : "";
 
 function ago(at) {
   const t = new Date(at ?? 0).getTime();
@@ -406,8 +410,10 @@ export async function renderHome(host) {
       const c = cover({ ...b, hasCover: books.find((x) => x.docID === b.docID)?.hasCover }, "sm");
       const meta = document.createElement("div");
       meta.className = "cont-meta";
+      // The card already knows the book's length and the reader's place, so the time left needs no request.
+      const left = leftLabel(b);
       meta.innerHTML = `<div class="cont-title">${esc(b.title || "Untitled")}</div>
-        <div class="cont-sub">${Math.round(b.percent ?? 0)}%${ago(b.updatedAt) ? ` · ${esc(ago(b.updatedAt))}` : ""}${b.device && b.device !== getNode() ? ` · on ${esc(deviceName(b.device))}` : ""}</div>
+        <div class="cont-sub">${Math.round(b.percent ?? 0)}%${left ? ` · ${left}` : ""}${ago(b.updatedAt) ? ` · ${esc(ago(b.updatedAt))}` : ""}${b.device && b.device !== getNode() ? ` · on ${esc(deviceName(b.device))}` : ""}</div>
         <div class="bar"><i style="width:${Math.max(2, Math.min(100, Math.round(b.percent ?? 0)))}%"></i></div>`;
       card.append(c, meta);
       row.append(card);

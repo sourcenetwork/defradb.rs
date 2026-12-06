@@ -245,6 +245,10 @@ body.reading{background:var(--paper);color:var(--paper-ink);overflow:hidden}
 .rd{height:100vh;height:100dvh;display:flex;flex-direction:column;background:var(--paper);color:var(--paper-ink);--read-size:19px}
 .rd[data-size="s"]{--read-size:17px}
 .rd[data-size="l"]{--read-size:21px}
+/* The reading face sits on the reader itself, so a page is measured in the type it is drawn in. */
+.rd[data-font="sans"]{--f-read:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif}
+/* Readable keeps the serif face and only opens the type up, which is what its three settings are. */
+.rd[data-font="readable"]{--read-track:.02em;--read-word:.08em;--read-lead:.1}
 .rd-bar{position:fixed;inset:0 0 auto;z-index:25;display:flex;align-items:center;gap:10px;padding:9px max(12px,env(safe-area-inset-left));
   background:color-mix(in srgb,var(--paper) 88%,transparent);backdrop-filter:blur(10px);
   border-bottom:1px solid color-mix(in srgb,var(--paper-ink) 12%,transparent);transition:opacity .25s,transform .25s}
@@ -267,8 +271,10 @@ body.reading{background:var(--paper);color:var(--paper-ink);overflow:hidden}
 .rd-body{flex:1;min-height:0;overflow:hidden;position:relative;padding-top:10px} /* the same air above the text as .rd-foot has below it */
 .rd-body.fade{animation:pagefade .15s ease}
 @keyframes pagefade{from{opacity:0}to{opacity:1}}
-.rd-p{font:400 var(--read-size)/1.7 var(--f-read);margin:0 0 1.05em;max-width:34em;text-align:justify;hyphens:auto;
-  -webkit-hyphens:auto;overflow-wrap:break-word}
+.rd-p{font:400 var(--read-size) var(--f-read);margin:0 0 1.05em;max-width:34em;text-align:justify;hyphens:auto;
+  -webkit-hyphens:auto;overflow-wrap:break-word;letter-spacing:var(--read-track,normal);word-spacing:var(--read-word,normal)}
+/* Readable opens the lines up, so its line-height is its own rule rather than a value inside the font shorthand. */
+.rd-p{line-height:calc(1.7 + var(--read-lead,0))}
 .rd-h{font:650 calc(var(--read-size) * 1.22)/1.28 var(--f-display);margin:.3em 0 1em;max-width:34em;text-align:left;letter-spacing:-.01em}
 .rd-p.flash,.rd-h.flash{background:color-mix(in srgb,var(--accent) 22%,transparent);border-radius:4px;animation:pulse 2.5s ease forwards}
 @keyframes pulse{0%{background:color-mix(in srgb,var(--accent) 26%,transparent)}60%{background:color-mix(in srgb,var(--accent) 20%,transparent)}
@@ -285,7 +291,11 @@ body.reading{background:var(--paper);color:var(--paper-ink);overflow:hidden}
   border:2px solid var(--paper);margin-top:-5.5px;box-shadow:var(--shadow)}
 .rd-scrub input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:var(--accent);border:2px solid var(--paper)}
 .rd-scrub input[type=range]:focus-visible{outline-offset:6px}
-.rd-count{display:flex;justify-content:space-between;gap:12px;font:500 12px var(--f-ui);opacity:.7}
+.rd-count{display:flex;justify-content:space-between;gap:4px 12px;font:500 12px var(--f-ui);opacity:.7;flex-wrap:wrap}
+/* The chapter and the time left ride together at the right of the bottom bar. */
+.rd-pos{display:flex;gap:8px;min-width:0;flex:1 1 auto;align-items:baseline;justify-content:flex-end}
+.rd-chap{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.rd-left{white-space:nowrap;font-variant-numeric:tabular-nums;flex:none}
 /* another device's place in the book: above the scrubber, narrow, and gone on its own */
 .cast{position:fixed;z-index:24;left:50%;transform:translateX(-50%);bottom:calc(60px + env(safe-area-inset-bottom));
   display:flex;align-items:center;gap:10px;max-width:min(440px,calc(100vw - 24px));padding:7px 8px 7px 14px;
@@ -325,8 +335,23 @@ body.reading{background:var(--paper);color:var(--paper-ink);overflow:hidden}
   font:14px/1.45 var(--f-read);background:var(--paper);color:var(--paper-ink);resize:vertical}
 .pop button{font-size:12.5px;padding:6px 10px}
 .pop .size-row{display:flex;gap:6px}
-.pop .size-row button[aria-pressed="true"],.pop .theme-row button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--panel)}
+.pop .size-row button[aria-pressed="true"],.pop .theme-row button[aria-pressed="true"],.pop .font-row button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--panel)}
 .pop .theme-row{display:flex;gap:6px}
+.pop .font-row{display:flex;gap:6px}
+.pop .font-row button{flex:1;padding:6px 4px;font-size:12px}
+
+/* the keys sheet: its own veil, so a press outside the card and Escape both put it away */
+.keys-veil{position:fixed;inset:0;z-index:60;display:grid;place-items:center;padding:20px;
+  background:rgb(12 17 23/.42);backdrop-filter:blur(2px);animation:keysin .16s ease}
+.keys{width:min(420px,100%);max-height:calc(100vh - 40px);overflow:auto;background:var(--panel);color:var(--ink);
+  border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow-lift);padding:16px 18px}
+.keys-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.keys-list{display:grid;gap:6px;margin:0}
+.keys-list>div{display:flex;align-items:baseline;justify-content:space-between;gap:14px}
+.keys-list dt{font:600 12px var(--f-ui);background:var(--panel-2);border:1px solid var(--line);border-radius:6px;padding:2px 7px;
+  white-space:nowrap;font-variant-numeric:tabular-nums}
+.keys-list dd{margin:0;font-size:13px;color:var(--mute);text-align:right}
+@keyframes keysin{from{opacity:0}to{opacity:1}}
 
 /* the underscores of a Gutenberg italic stay in the DOM so text offsets match the body, but never on screen */
 .rd .mk{display:none}
@@ -474,6 +499,8 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
   .rd-stage{padding-top:52px;padding-bottom:70px}
   .rd-page{padding:0 18px}
   .rd-tools button{padding:6px 10px;font-size:12px}
+  /* A phone line cannot hold the chapter and the time together, so the time keeps the room it needs. */
+  .rd-chap{max-width:38vw}
   .cast{max-width:calc(100vw - 20px);font-size:12px}
 }
 @media (max-width:400px){

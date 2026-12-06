@@ -14,8 +14,8 @@ test("recent puts read books first, then unread by newest upload, then books wit
   assert.deepEqual([...books].sort(recentOrder).map((b) => b.id), ["read", "new", "mid", "old", "none"]);
 });
 
-test("the Book schema keeps its first form, so every node gets addedAt by the same patch", () => {
-  assert.doesNotMatch(bookSdl(0, "m"), /addedAt/);
+test("the Book schema carries addedAt, so the same file uploaded twice gets two IDs", () => {
+  assert.match(bookSdl(0, "m"), /addedAt: DateTime/);
 });
 
 test("the patch adds addedAt once, and only to a Book collection", () => {
