@@ -5,7 +5,7 @@ use std::time::Duration;
 use alloy_primitives::{Bytes, B256};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use serde::de::DeserializeOwned;
-use vera_domain::{ConsensusPublicKey, NativeRequest, ReceiptResponse, RECEIPT_RESPONSE_BYTES};
+use vera_domain::{FinalityTrust, NativeRequest, ReceiptResponse, RECEIPT_RESPONSE_BYTES};
 
 use super::transport::RpcTransport;
 
@@ -155,7 +155,7 @@ impl VeraRsClient {
     pub async fn receipt(
         &self,
         hash: B256,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> crate::Result<Option<ReceiptResponse>> {
         let response: Option<ReceiptResponse> = self
             .rpc(
@@ -165,7 +165,9 @@ impl VeraRsClient {
             )
             .await?;
         if let Some(response) = &response {
-            response.verify(hash, trusted).map_err(ClientError::from)?;
+            response
+                .verify_with_finality(hash, trusted)
+                .map_err(ClientError::from)?;
         }
         Ok(response)
     }

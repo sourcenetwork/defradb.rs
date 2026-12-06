@@ -8,7 +8,7 @@ use acp_light_client::AcpLightClient;
 use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use vera_domain::{
-    ConsensusPublicKey, ModuleId, NativeRequest, ReceiptResponse, RefusalKind, RefusingModule,
+    FinalityTrust, ModuleId, NativeRequest, ReceiptResponse, RefusalKind, RefusingModule,
 };
 
 use vera_modules::vera::command_keys::{command_key_record_key, CommandKeyRecord};
@@ -21,7 +21,6 @@ use crate::vera_rs::receipt_wait::{until_receipt, Fallback, Start};
 pub(crate) struct ProviderChain {
     pub client: Arc<VeraRsClient>,
     pub light_client: Arc<AcpLightClient>,
-    pub trusted: ConsensusPublicKey,
     /// How long one replay waits for its receipt.
     pub timeout: Duration,
     /// Longest wait between two asks for a receipt with no new header.
@@ -37,7 +36,10 @@ impl ProviderChain {
     /// admits: a block above that term's cut of an earlier term was finalized
     /// by a device the term replaced.
     pub(crate) fn admitted(&self, response: &ReceiptResponse) -> crate::Result<bool> {
-        let block = vera_domain::verify_finalized_block(&response.revision, &self.trusted)
+        let block = self
+            .light_client
+            .proof_client()
+            .finalized_block(&response.revision)
             .map_err(unavailable)?;
         Ok(self
             .light_client
@@ -48,7 +50,7 @@ impl ProviderChain {
 
     async fn receipt(&self, submission: B256) -> crate::Result<Option<ReceiptResponse>> {
         self.client
-            .receipt(submission, &self.trusted)
+            .receipt(submission, self.light_client.proof_client())
             .await
             .map_err(unavailable)
     }
@@ -126,7 +128,7 @@ impl ProviderChain {
         )
         .await?;
         let receipt = response
-            .verify(submission, &self.trusted)
+            .verify_with_finality(submission, self.light_client.proof_client())
             .map_err(unavailable)?;
         Ok(Replayed {
             executed: receipt.success(),

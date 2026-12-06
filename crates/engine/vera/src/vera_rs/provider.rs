@@ -1,4 +1,6 @@
 use std::future::Future;
+use std::num::NonZeroU64;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +16,11 @@ use alloy_sol_types::SolCall;
 use async_trait::async_trait;
 use commonware_codec::DecodeExt as _;
 use events::{AcpCacheInvalidatedData, AcpHeightAdvancedData, Bus, Message};
-use vera_domain::{ConsensusPublicKey, ModuleId};
+use vera_client::administration::{
+    Mldsa65EvidenceStore, Mldsa65LiveFinality, Mldsa65ScheduleAnchor,
+};
+use vera_client::VeraClient;
+use vera_domain::{BlockId, ConsensusPublicKey, Mldsa65TransitionTrust, ModuleId};
 use vera_modules::acp::types::PolicyRecord;
 use vera_modules::vera::command_keys::{command_key_record_key, CommandKeyRecord};
 
@@ -74,7 +80,6 @@ pub struct VeraRsProvider {
     /// The deployment's genesis identity: configured, given by the hosted
     /// node, or once the light client has proven the first block.
     genesis_id: Arc<regolith::sync::OnceCell<[u8; 32]>>,
-    trusted: ConsensusPublicKey,
     signer: Arc<dyn DelegationSigner>,
     sync_timeout: Duration,
     /// Longest wait between two asks for a receipt with no new header.
@@ -95,6 +100,27 @@ fn trusted_key(encoded: &str) -> crate::Result<ConsensusPublicKey> {
         .map_err(|e| ProviderError::Config(format!("invalid trusted consensus key: {e}")))?;
     ConsensusPublicKey::decode(encoded)
         .map_err(|e| ProviderError::Config(format!("invalid trusted consensus key: {e}")))
+}
+
+/// Operator-provisioned finality pins and the local evidence journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mldsa65FinalityConfig {
+    /// Checkpoint commitment obtained with the deployment configuration.
+    pub activation_commitment: [u8; 32],
+    /// First epoch certified by ML-DSA.
+    pub activation_epoch: NonZeroU64,
+    /// Epoch length from authenticated genesis settings.
+    pub epoch_length: NonZeroU64,
+    /// Minimum committee epoch required to start serving access decisions.
+    pub required_through: NonZeroU64,
+    /// Directory in which verified certificate evidence survives restarts.
+    pub evidence_dir: PathBuf,
+}
+
+enum FinalitySource<'a> {
+    Legacy(&'a str),
+    Transition(Mldsa65TransitionTrust),
+    Live(Arc<Mldsa65LiveFinality>),
 }
 
 /// Who a provider acts as: a secp256k1 key it is given, or a signer for a key
@@ -179,6 +205,75 @@ impl VeraRsProvider {
         .await
     }
 
+    /// Restore a pinned, mixed-era finality schedule before serving ACP.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn new_with_transition(
+        rpc_url: String,
+        historical_key: &str,
+        genesis: [u8; 32],
+        config: &Mldsa65FinalityConfig,
+        signer: Arc<dyn DelegationSigner>,
+        worker: NativeWorker,
+        tuning: &AcpTuning,
+        event_bus: Option<Arc<dyn Bus>>,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
+        if config.required_through < config.activation_epoch {
+            return Err(ProviderError::Config(
+                "required ML-DSA epoch precedes activation".into(),
+            ));
+        }
+        if config
+            .required_through
+            .get()
+            .checked_mul(config.epoch_length.get())
+            .is_none()
+        {
+            return Err(ProviderError::Config(
+                "required ML-DSA epoch exceeds the block height range".into(),
+            ));
+        }
+        let anchor = Mldsa65ScheduleAnchor {
+            genesis: BlockId(genesis.into()),
+            epoch_length: config.epoch_length,
+            historical_key: trusted_key(historical_key)?,
+            activation_commitment: config.activation_commitment.into(),
+        };
+        let evidence = Mldsa65EvidenceStore::new(config.evidence_dir.clone());
+        let archive = Arc::new(VeraClient::new(&rpc_url));
+        let recovery = edge::compat(async {
+            archive
+                .restore_mldsa65_from_archive(
+                    &evidence,
+                    &anchor,
+                    config.activation_epoch.get(),
+                    config.required_through.get(),
+                )
+                .await
+        });
+        let trust = nuclei::time::timeout(tuning.receipt_timeout, recovery)
+            .await
+            .map_err(|_| {
+                ProviderError::Config("ML-DSA finality evidence recovery timed out".into())
+            })?
+            .map_err(|error| ProviderError::Config(format!("ML-DSA finality evidence: {error}")))?;
+        let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+            .map_err(|error| ProviderError::Config(format!("light client: {error}")))?;
+        let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
+        Self::connect(
+            Arc::new(rpc),
+            Arc::new(acp),
+            FinalitySource::Live(Arc::new(Mldsa65LiveFinality::new(trust, archive, evidence))),
+            GenesisSource::Configured(genesis),
+            Actor::Signer(signer),
+            worker,
+            tuning,
+            event_bus,
+            edge,
+        )
+        .await
+    }
+
     /// A provider that reaches the node through the transports it is given:
     /// `rpc` carries submissions and receipt reads, `acp` the light client's
     /// proof reads and finalized headers. Neither is trusted: every receipt,
@@ -198,7 +293,7 @@ impl VeraRsProvider {
         Self::connect(
             rpc,
             acp,
-            trusted_consensus_key,
+            FinalitySource::Legacy(trusted_consensus_key),
             genesis,
             Actor::Key(private_key),
             worker,
@@ -227,7 +322,36 @@ impl VeraRsProvider {
         Self::connect(
             rpc,
             acp,
-            trusted_consensus_key,
+            FinalitySource::Legacy(trusted_consensus_key),
+            genesis,
+            Actor::Signer(signer),
+            worker,
+            tuning,
+            event_bus,
+            edge,
+        )
+        .await
+    }
+
+    /// Open a provider with the deployment's verified mixed-era finality schedule.
+    ///
+    /// Its pinned genesis and finality policy apply to headers, state proofs and receipts.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn with_transition(
+        rpc: Arc<dyn RpcTransport>,
+        acp: Arc<dyn AcpTransport>,
+        trust: Mldsa65TransitionTrust,
+        signer: Arc<dyn DelegationSigner>,
+        worker: NativeWorker,
+        tuning: &AcpTuning,
+        event_bus: Option<Arc<dyn Bus>>,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
+        let genesis = GenesisSource::Configured(trust.genesis().0 .0);
+        Self::connect(
+            rpc,
+            acp,
+            FinalitySource::Transition(trust),
             genesis,
             Actor::Signer(signer),
             worker,
@@ -242,7 +366,7 @@ impl VeraRsProvider {
     async fn connect(
         rpc: Arc<dyn RpcTransport>,
         acp: Arc<dyn AcpTransport>,
-        trusted_consensus_key: &str,
+        finality: FinalitySource<'_>,
         genesis: GenesisSource,
         actor: Actor<'_>,
         worker: NativeWorker,
@@ -250,7 +374,6 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
-        let trusted = trusted_key(trusted_consensus_key)?;
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
         let light_client = edge::compat(async {
             let named = match genesis {
@@ -263,25 +386,41 @@ impl VeraRsProvider {
                     None
                 }
             };
-            let light_client = match named {
-                Some(id) => {
-                    let _ = genesis_id.set(id);
-                    AcpLightClient::for_deployment(
+            if let Some(id) = named {
+                let _ = genesis_id.set(id);
+            }
+            let light_client = match finality {
+                FinalitySource::Legacy(key) => match named {
+                    Some(id) => AcpLightClient::for_deployment(
                         acp,
-                        trusted_consensus_key,
+                        key,
                         B256::from(id),
                         ROOT_BOUND_CACHE_STALENESS,
                         FreshnessPolicy::default(),
-                    )
+                    ),
+                    None => AcpLightClient::with_transport(
+                        acp,
+                        key,
+                        ROOT_BOUND_CACHE_STALENESS,
+                        FreshnessPolicy::default(),
+                    ),
                 }
-                None => AcpLightClient::with_transport(
+                .map_err(|error| ProviderError::Config(format!("light client: {error}")))?,
+                FinalitySource::Transition(trust) => AcpLightClient::with_transition(
                     acp,
-                    trusted_consensus_key,
+                    trust,
                     ROOT_BOUND_CACHE_STALENESS,
                     FreshnessPolicy::default(),
-                ),
-            }
-            .map_err(|e| ProviderError::Config(format!("light client: {}", e)))?;
+                )
+                .map_err(|error| ProviderError::Config(format!("light client: {error}")))?,
+                FinalitySource::Live(trust) => AcpLightClient::with_live_finality(
+                    acp,
+                    trust,
+                    ROOT_BOUND_CACHE_STALENESS,
+                    FreshnessPolicy::default(),
+                )
+                .map_err(|error| ProviderError::Config(format!("light client: {error}")))?,
+            };
             let light_client = Arc::new(light_client);
             light_client
                 .wait_for_height(1, tuning.receipt_timeout)
@@ -292,7 +431,7 @@ impl VeraRsProvider {
             let served = match genesis {
                 GenesisSource::Hosted(_) => return Ok(light_client),
                 GenesisSource::Configured(_) | GenesisSource::Unnamed => {
-                    genesis::read(light_client.proof_client(), &trusted).await
+                    genesis::read(light_client.proof_client()).await
                 }
             };
             match served {
@@ -357,7 +496,6 @@ impl VeraRsProvider {
             chain: ProviderChain {
                 client: client.clone(),
                 light_client: light_client.clone(),
-                trusted,
                 timeout: tuning.receipt_timeout,
                 fallback: receipt_fallback.clone(),
             },
@@ -374,10 +512,7 @@ impl VeraRsProvider {
             light_client.clone(),
             light_client_observability.clone(),
             event_bus,
-            Genesis {
-                trusted,
-                id: genesis_id.clone(),
-            },
+            genesis_id.clone(),
         )));
 
         let provider = Self {
@@ -389,7 +524,6 @@ impl VeraRsProvider {
             actor_did,
             deployment,
             genesis_id,
-            trusted,
             signer,
             sync_timeout: tuning.receipt_timeout,
             receipt_fallback,
@@ -483,24 +617,16 @@ fn format_root(root: alloy_primitives::B256) -> String {
     format!("0x{}", hex::encode(root))
 }
 
-/// Where the provider keeps the deployment's genesis identity, and the key
-/// that proves it.
-struct Genesis {
-    trusted: ConsensusPublicKey,
-    id: Arc<regolith::sync::OnceCell<[u8; 32]>>,
-}
-
 /// Reads the deployment's genesis identity into `known` unless it is there.
 /// A read that fails leaves it unknown: request-bound delegations are then
 /// checked without it, as by a provider that has none, and the light client
 /// observer asks again at each new height.
 async fn learn_genesis(
     light_client: &AcpLightClient,
-    trusted: &ConsensusPublicKey,
     known: &regolith::sync::OnceCell<[u8; 32]>,
 ) -> crate::Result<()> {
     if known.get().is_none() {
-        let _ = known.set(genesis::read(light_client.proof_client(), trusted).await?);
+        let _ = known.set(genesis::read(light_client.proof_client()).await?);
     }
     Ok(())
 }
@@ -526,7 +652,7 @@ async fn run_light_client_observer(
     light_client: Arc<AcpLightClient>,
     last_invalidation_height: Arc<AtomicU64>,
     event_bus: Option<Arc<dyn Bus>>,
-    genesis: Genesis,
+    genesis: Arc<regolith::sync::OnceCell<[u8; 32]>>,
 ) {
     let mut next_height = 1u64;
     let mut previous_root = None;
@@ -544,7 +670,7 @@ async fn run_light_client_observer(
             }
         };
 
-        if let Err(error) = learn_genesis(&light_client, &genesis.trusted, &genesis.id).await {
+        if let Err(error) = learn_genesis(&light_client, &genesis).await {
             tracing::debug!(error = %error, "vera.rs genesis identity not yet proven");
         }
         let module_state_root = format_root(sync.module_state_root);
@@ -1329,7 +1455,7 @@ impl acp::RecoveryVerifier for VeraRsProvider {
             other => {
                 return Ok(acp::Observed::Unobservable(format!(
                     "a recovery pass cannot read the subject {other:?}"
-                )))
+                )));
             }
         };
         // The deployment shows a relationship to the object's owner and to

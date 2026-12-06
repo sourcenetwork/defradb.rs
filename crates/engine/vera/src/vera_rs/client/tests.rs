@@ -3,7 +3,7 @@ use alloy_primitives::Address;
 use nuclei::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use nuclei::net::TcpListener;
 use serde_json::{json, Value};
-use vera_domain::NativeTx;
+use vera_domain::{ConsensusPublicKey, NativeTx};
 
 async fn server(response: String) -> (VeraRsClient, nuclei::Task<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

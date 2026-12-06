@@ -8,7 +8,7 @@
 //! alone is never taken.
 
 use acp_light_client::ProofClient;
-use vera_domain::{ConsensusPublicKey, LightBlock};
+use vera_domain::{FinalityTrust, LightBlock};
 
 use crate::provider::ProviderError;
 
@@ -35,22 +35,19 @@ pub enum GenesisSource {
 
 /// The genesis identity of the deployment `trusted` is the consensus key of,
 /// read through `proofs`. Runs inside `edge::compat`.
-pub(super) async fn read(
-    proofs: &ProofClient,
-    trusted: &ConsensusPublicKey,
-) -> Result<[u8; 32], ProviderError> {
+pub(super) async fn read(proofs: &ProofClient) -> Result<[u8; 32], ProviderError> {
     let first = proofs
         .get_light_block(1)
         .await
         .map_err(|e| ProviderError::Query(format!("first block: {e}")))?;
-    genesis_of(&first, trusted)
+    genesis_of(&first, proofs)
 }
 
 /// The parent of `first`, once `first` is shown to be the deployment's
 /// finalized first block under `trusted`.
 pub(super) fn genesis_of(
     first: &LightBlock,
-    trusted: &ConsensusPublicKey,
+    trusted: &impl FinalityTrust,
 ) -> Result<[u8; 32], ProviderError> {
     if first.height != 1 {
         return Err(ProviderError::Query(format!(
@@ -58,7 +55,8 @@ pub(super) fn genesis_of(
             first.height
         )));
     }
-    let block = vera_domain::verify_finalized_block(first, trusted)
+    let block = trusted
+        .finalized_block(first)
         .map_err(|e| ProviderError::Query(format!("first block: {e}")))?;
     let genesis = block.parent.0 .0;
     if genesis == [0; 32] {
