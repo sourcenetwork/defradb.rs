@@ -71,6 +71,8 @@ export class NodeManager {
       "--no-keyring", "--store", onDisk ? "regolith" : "memory", "--no-telemetry",
       "--no-encryption", "--no-searchable-encryption", "--no-signing",
       "--embedding-url", `${OLLAMA_URL}/api`,
+      // The defaults pace each peer to 50 pushes a second, so a new device took a minute to get a few books.
+      "--p2p-rate-limit-rate", "5000", "--p2p-rate-limit-burst", "50000", "--p2p-push-queue-capacity", "50000",
     ];
     const proc = spawn(BINARY, args, { stdio: ["ignore", "pipe", "pipe"] });
     const node: DemoNode = {
