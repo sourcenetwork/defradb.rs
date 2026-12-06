@@ -463,3 +463,10 @@ Two nodes that each list the other as a replicator for a collection continue to 
 - **Scenarios:** ["mutation::add::simple::a_create_mutation_answers_under_its_own_name"]
 
 `create_Users(input: {name: "John"}) { name }` returns `{"create_Users": [{"name": "John"}]}`, while the same mutation written `add_Users` answers under `add_Users`, and an alias answers under the alias.
+
+# `defra.mutation.field_kinds.float32_stored_narrow`: A generated embedding is stored as float32
+
+- **Parents:** ["go.mutation.field_kinds.numeric"]
+- **Scenarios:** ["collection_version::vector_embedding::a_generated_embedding_is_stored_as_float32"]
+
+A vector the node's embedder returns for a `[Float32!]` field is narrowed to float32 before it is stored, as a client-written `Float32` value is, so the field's commit holds float32 values and its CID is the one those float32 values give. Reads return the float32 values.
