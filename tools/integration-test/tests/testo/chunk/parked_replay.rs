@@ -25,6 +25,18 @@ fn a_parked_first_block_replays_its_vector_as_a_live_merge_takes_it() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
+fn a_parked_vector_under_a_later_composite_cannot_change() {
+    run(
+        integration_test::scenario_id!(),
+        [
+            ParkedChunkReplay::VectorUnderHeads,
+            ParkedChunkReplay::VectorUnderHeads,
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
 fn an_encrypted_partial_chunk_replays_when_checked_fields_agree() {
     run(
         integration_test::scenario_id!(),

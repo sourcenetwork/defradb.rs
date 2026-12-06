@@ -31,6 +31,7 @@ pub(super) struct Place<'a> {
     pub(super) collection_id: Option<&'a str>,
     pub(super) priority: u64,
     pub(super) encrypted: bool,
+    pub(super) first_block: bool,
 }
 
 /// A parked block read and decrypted outside the transaction that merges it.
@@ -54,6 +55,8 @@ struct Parked {
     priority: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     encrypted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    first_block: bool,
     /// Why the block could not merge, on a failed record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -91,6 +94,7 @@ where
             collection_id: place.collection_id.map(str::to_owned),
             priority: place.priority,
             encrypted: place.encrypted,
+            first_block: place.first_block,
             error: None,
         };
         let value = serde_json::to_vec(&record)
@@ -514,9 +518,9 @@ where
                         before.as_ref().and_then(Option::as_ref),
                         &doc,
                         *encrypted,
-                        // `parents` are the parked block's heads; a block with none is
-                        // a first block, which the direct merge lets name the vector.
-                        parents.is_empty(),
+                        // Only a block the admitting composite merged as a first block
+                        // may name the vector, as the direct merge allows.
+                        record.first_block,
                     )
                     .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
                 }
@@ -532,6 +536,18 @@ where
                     )
                     .await
                     .map_err(MergeError::Database)?;
+                // A replayed block lands as an update of the document it changed.
+                if result.applied {
+                    crate::event::updates::record(
+                        &systemstore,
+                        collection.resolved_root_id(),
+                        &record.doc_id,
+                        record.doc_short_id,
+                        &cid.to_string(),
+                    )
+                    .await
+                    .map_err(MergeError::Database)?;
+                }
                 IndexManager::from_collection(
                     collection.resolved_root_id(),
                     collection.schema(),

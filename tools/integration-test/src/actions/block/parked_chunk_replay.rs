@@ -16,6 +16,7 @@ use testo::prelude::*;
 use crate::test_case::State;
 
 mod peer;
+mod under_heads;
 mod vector;
 
 const SDL: &str = r#"type Article {
@@ -32,12 +33,13 @@ pub enum ParkedChunkReplay {
     PeerChanged,
     PeerComposite,
     PeerLinked,
+    VectorUnderHeads,
 }
 
 impl ParkedChunkReplay {
     fn field(self) -> &'static str {
         match self {
-            Self::Vector => "body_v",
+            Self::Vector | Self::VectorUnderHeads => "body_v",
             Self::PeerChanged => schema::CHUNK_SOURCE_CID_FIELD,
             Self::PeerComposite | Self::PeerLinked => "probeValue",
         }
@@ -52,7 +54,10 @@ impl Action for ParkedChunkReplay {
     type TState = State;
 
     fn execute(&self, state: &mut State) {
-        state.block_on(replay(*self));
+        match self {
+            Self::VectorUnderHeads => state.block_on(under_heads::replay()),
+            fixture => state.block_on(replay(*fixture)),
+        }
     }
 }
 

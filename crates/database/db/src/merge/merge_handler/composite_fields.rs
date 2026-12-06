@@ -342,6 +342,11 @@ where
                             collection_id: context.metadata.collection_id,
                             priority: delta.priority,
                             encrypted: state.is_encrypted(context.block),
+                            first_block: context
+                                .block
+                                .heads
+                                .as_deref()
+                                .is_none_or(<[Cid]>::is_empty),
                         },
                     )
                     .await?;

@@ -122,7 +122,6 @@ impl Config {
     /// Validate the complete configuration
     pub fn validate(&self) -> Result<()> {
         self.api.validate()?;
-        self.datastore.validate()?;
         self.net.validate()?;
         self.acp.validate()?;
         self.retry_schedule()?;
