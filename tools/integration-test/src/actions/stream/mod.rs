@@ -1,10 +1,11 @@
-//! Embedder stream protocols (`defra.stream_protocols`): pinc nodes that serve
-//! test protocols, and the actions that open them.
+//! Embedder stream protocols (`defra.stream_protocols`): pinc nodes that
+//! serve test protocols, and the actions that open them. Such a node can also
+//! embed a merge validator (`crate::merge_validator::RejectValue`).
 //!
-//! Stream protocols are a Rust embedder API with no HTTP, CLI or Go surface,
-//! so every action here runs under the in-process client only. Under any
-//! other client they stop with `unsupported op`, which the testo report counts
-//! as unsupported rather than failed.
+//! Stream protocols and merge validators are a Rust embedder API with no
+//! HTTP, CLI or Go surface, so every action here runs under the in-process
+//! client only. Under any other client they stop with `unsupported op`, which
+//! the testo report counts as unsupported rather than failed.
 
 mod admit;
 mod new_stream_node;
@@ -24,7 +25,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use defra_node::{Node, NodeBuilder, PincConfig};
+use defra_node::{AccessHooks, Node, NodeBuilder, PincConfig};
 use defra_pinc::{
     InboundStream, Priority, ProtocolRecvStream, ProtocolSendStream, StreamHandler, StreamProtocol,
 };
@@ -32,6 +33,7 @@ use rapidhash::fast::RandomState;
 use regolith::sync::{HopscotchMap, OnceCell, SegQueue};
 use serde::{Deserialize, Serialize};
 
+use crate::merge_validator::RejectValue;
 use crate::scenario::Failure;
 use crate::test_case::State;
 
@@ -162,6 +164,12 @@ pub struct StreamNodeSpec {
     /// Build the node with no P2P at all, still registering the protocols.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub without_network: bool,
+    /// Collections this node's merge validator claims by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claimed_collections: Vec<String>,
+    /// Embed this merge validator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_validator: Option<RejectValue>,
 }
 
 /// Build an in-process node as `spec` says, its handlers bound to it.
@@ -184,6 +192,13 @@ pub fn build(spec: &StreamNodeSpec) -> crate::Result<Arc<Node>> {
             },
             ..Default::default()
         });
+    }
+    if !spec.claimed_collections.is_empty() || spec.merge_validator.is_some() {
+        let mut hooks = AccessHooks::new(spec.claimed_collections.clone());
+        if let Some(validator) = &spec.merge_validator {
+            hooks = hooks.with_merge_validator(Arc::new(validator.clone()));
+        }
+        builder = builder.with_access_hooks(hooks);
     }
     for protocol in &spec.protocols {
         let handler = Arc::new(TestHandler {
