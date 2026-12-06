@@ -423,6 +423,8 @@ jobs:
             }
             core.setOutput('accept', labels.includes('c-api:break') ? 'true' : 'false');
       - name: Check the C API against the base
+        # A scheduled or manual run has no base to compare against.
+        if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           C_API_ACCEPT_BREAK: ${{ steps.accept.outputs.accept }}
