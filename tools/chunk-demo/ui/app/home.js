@@ -245,7 +245,7 @@ export async function renderHome(host) {
       const meta = document.createElement("div");
       meta.className = "cont-meta";
       meta.innerHTML = `<div class="cont-title">${esc(b.title || "Untitled")}</div>
-        <div class="cont-sub">${Math.round(b.percent ?? 0)}%${ago(b.updatedAt) ? ` · ${esc(ago(b.updatedAt))}` : ""}</div>
+        <div class="cont-sub">${Math.round(b.percent ?? 0)}%${ago(b.updatedAt) ? ` · ${esc(ago(b.updatedAt))}` : ""}${b.device && b.device !== getNode() ? ` · on ${esc(deviceName(b.device))}` : ""}</div>
         <div class="bar"><i style="width:${Math.max(2, Math.min(100, Math.round(b.percent ?? 0)))}%"></i></div>`;
       card.append(c, meta);
       row.append(card);

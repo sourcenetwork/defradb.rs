@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, READING_SDL, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
+import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, PLACE_SDL, READING_SDL, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
 import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
 import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
 import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
@@ -30,7 +30,8 @@ const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
 const UI = join(import.meta.dirname, "ui");
 const MAX_NODES = 4;
 const MAX_UPLOAD = 64 * 1024 * 1024;
-const REPLICATED = ["Article", "Book", "Reading", "Highlight", "Cover"];
+// A position replicates per device, so two devices never write the same document.
+const REPLICATED = ["Article", "Book", "Reading", "Place", "Highlight", "Cover"];
 
 const nodes = new NodeManager();
 let embedding: EmbedStatus = { ok: false, model: "", dimensions: 0, reason: "not checked yet" };
@@ -218,7 +219,7 @@ route("GET", "/api/:n/chunks/:id/vector", async ([n, id]) => ({ vector: await ch
 route("DELETE", "/api/:n/books/:id", async ([n, id]) => {
   const url = nodes.get(n).url;
   const out = await gqlData(url, `mutation { delete_Book(docID: ${q(id)}) { _docID } }`);
-  // A stale Reading row would keep the deleted book on "Continue reading" as an untitled entry.
+  // A stale Reading or Place row would keep the deleted book on "Continue reading" as an untitled entry.
   const forgotten = await forgetBook(url, id);
   // The cover holds the book's image, so it goes with it or the bytes are never read again.
   const covers = await forgetCover(url, id);
@@ -266,13 +267,17 @@ route("GET", "/api/:n/books/:id/locate", async ([n, id], _req, url) =>
 route("GET", "/api/:n/books/:id/progress", async ([n, id]) => progressOf(nodes.get(n).url, id));
 route("PUT", "/api/:n/books/:id/progress", async ([n, id], req) => {
   const b = await body(req);
-  return saveProgress(nodes.get(n).url, id, Number(b.offset ?? 0) || 0);
+  // The node the call came in on is the device that owns the row, so two devices never share one.
+  return saveProgress(nodes.get(n).url, id, Number(b.offset ?? 0) || 0, n);
 });
 route("GET", "/api/:n/reading", async ([n]) => readingList(nodes.get(n).url));
 route("GET", "/api/:n/stats", async ([n]) => {
   const url = nodes.get(n).url;
   // The devices page refreshes every device, so one request carries all three counts and the open book.
-  const [books, reading, highlights] = await Promise.all([listBooks(url, embedding.ok), readingList(url), allHighlights(url)]);
+  const books = await listBooks(url, embedding.ok);
+  // The sizes the shelf already has stand in for the bodies, so the reading list reads none.
+  const sizes = new Map(books.map((b: any) => [b.docID as string, b.size as number]));
+  const [reading, highlights] = await Promise.all([readingList(url, sizes), allHighlights(url)]);
   const top = reading[0];
   return {
     books: books.length,
@@ -387,7 +392,7 @@ const server = createServer(async (req, res) => {
 
 async function boot() {
   embedding = await checkOllama();
-  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}\n\n${READING_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}`;
+  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}\n\n${READING_SDL}\n\n${PLACE_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}`;
   const db0 = await addNode(true);
   articleID = (await articleOn(db0)).docID ?? (await createArticle(db0));
   await new Promise<void>((ok) => server.listen(PORT, "127.0.0.1", ok));

@@ -124,6 +124,8 @@ test("progress saves, reads back and reaches the shelf", async () => {
   const saved = await callWith("PUT", `/api/db0/books/${added.docID}/progress`, { offset: 20 });
   assert.equal(saved.offset, 20);
   assert.equal(saved.page, 0);
+  // The row belongs to the device the call came in on.
+  assert.equal(saved.device, "db0");
   const again = await callWith("PUT", `/api/db0/books/${added.docID}/progress`, { offset: 40 });
   assert.equal(again.offset, 40);
   const read = await call(`/api/db0/books/${added.docID}/progress`);
@@ -163,7 +165,9 @@ test("deleting a book takes its progress and highlights with it", async () => {
   assert.ok((await call("/api/db0/reading")).some((r: any) => r.docID === added.docID));
   assert.ok((await call("/api/db0/highlights")).some((h: any) => h._docID === made._docID));
   const deleted = await callWith("DELETE", `/api/db0/books/${added.docID}`);
-  assert.equal(deleted.readings, 1);
+  // A save writes this device's Place row, so the cascade reports that row and no Reading row.
+  assert.equal(deleted.places, 1);
+  assert.equal(deleted.readings, 0);
   assert.equal(deleted.highlights, 1);
   assert.ok(!(await call("/api/db0/reading")).some((r: any) => r.docID === added.docID));
   assert.ok(!(await call("/api/db0/highlights")).some((h: any) => h.bookID === added.docID));

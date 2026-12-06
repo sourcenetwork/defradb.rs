@@ -24,6 +24,14 @@ export const READING_SDL = `type Reading {
   updatedAt: DateTime
 }`;
 
+/** One row per device per book, so two devices never write the same document. */
+export const PLACE_SDL = `type Place {
+  bookID: String @index
+  device: String
+  offset: Int
+  updatedAt: DateTime
+}`;
+
 export const HIGHLIGHT_SDL = `type Highlight {
   bookID: String @index
   start: Int
