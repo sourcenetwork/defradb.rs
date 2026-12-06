@@ -34,12 +34,14 @@ pub enum ParkedChunkReplay {
     PeerComposite,
     PeerLinked,
     VectorUnderHeads,
+    /// A later composite links the same parked vector block again.
+    VectorRelinked,
 }
 
 impl ParkedChunkReplay {
     fn field(self) -> &'static str {
         match self {
-            Self::Vector | Self::VectorUnderHeads => "body_v",
+            Self::Vector | Self::VectorUnderHeads | Self::VectorRelinked => "body_v",
             Self::PeerChanged => schema::CHUNK_SOURCE_CID_FIELD,
             Self::PeerComposite | Self::PeerLinked => "probeValue",
         }
@@ -56,6 +58,7 @@ impl Action for ParkedChunkReplay {
     fn execute(&self, state: &mut State) {
         match self {
             Self::VectorUnderHeads => state.block_on(under_heads::replay()),
+            Self::VectorRelinked => state.block_on(under_heads::relinked()),
             fixture => state.block_on(replay(*fixture)),
         }
     }

@@ -55,6 +55,17 @@ impl Node {
 
     /// Merges a composite over `heads` whose vector block has no heads of its own.
     async fn write(&self, number: f64, heads: Vec<Cid>, doc_id: Option<&str>) -> Cid {
+        let priority = if heads.is_empty() { 1 } else { 2 };
+        self.write_field(number, priority, heads, doc_id).await
+    }
+
+    async fn write_field(
+        &self,
+        number: f64,
+        field_priority: u64,
+        heads: Vec<Cid>,
+        doc_id: Option<&str>,
+    ) -> Cid {
         let collection = self
             .database
             .get_collection(super::CHUNKS)
@@ -66,7 +77,7 @@ impl Node {
             CrdtDelta::Custom(CustomDeltaPayload {
                 crdt: "probe".into(),
                 field_name: "body_v".into(),
-                priority: if heads.is_empty() { 1 } else { 2 },
+                priority: field_priority,
                 nonce: None,
                 collection_version_id: collection.version_id().into(),
                 data: crdt::FieldCrdt::encode(&vector::Vector, &vector::value(number)).unwrap(),
@@ -146,5 +157,30 @@ pub(super) async fn replay() {
         record["error"].as_str().unwrap().contains(reason),
         "{record}"
     );
+    let stored = |number| {
+        let bytes = crdt::FieldCrdt::encode(&vector::Vector, &vector::value(number)).unwrap();
+        let entries = super::snapshot(&node.database);
+        async move {
+            entries.await[0]
+                .iter()
+                .any(|(_, value)| value.windows(bytes.len()).any(|w| w == bytes.as_slice()))
+        }
+    };
+    assert!(stored(1.0).await, "the first vector stays");
+    assert!(!stored(2.0).await, "the refused vector is not stored");
+    node.close().await;
+}
+
+/// A later composite that links the same parked block keeps its first-block mark.
+pub(super) async fn relinked() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(dir.path(), false, true).await;
+    let first = node.write(1.0, vec![], None).await;
+    let doc_id = db::block::builder::derive_doc_id(&first);
+    node.write_field(1.0, 1, vec![first], Some(&doc_id)).await;
+    let parked = records(&node.database, ParkedCrdtBlockKey::PREFIX.as_bytes()).await;
+    assert_eq!(parked.len(), 1, "one block, one record");
+    let record: serde_json::Value = serde_json::from_slice(&parked[0].1).unwrap();
+    assert_eq!(record["first_block"], true, "{record}");
     node.close().await;
 }

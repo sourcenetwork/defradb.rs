@@ -78,8 +78,7 @@ where
     B: blockstore::Blockstore,
 {
     /// Record the field block `cid`, of the type `crdt` this node lacks, for
-    /// a later build that has the type. A blind put under a key of its own:
-    /// parking never conflicts.
+    /// a later build that has the type, under a key of its own.
     pub(super) async fn park(
         &self,
         datastore: &NamespaceView,
@@ -87,7 +86,7 @@ where
         cid: &Cid,
         place: Place<'_>,
     ) -> std::result::Result<(), MergeError> {
-        let record = Parked {
+        let mut record = Parked {
             cid: cid.to_string(),
             doc_id: place.doc_id.to_owned(),
             doc_short_id: place.doc_short_id,
@@ -97,8 +96,6 @@ where
             first_block: place.first_block,
             error: None,
         };
-        let value = serde_json::to_vec(&record)
-            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
         let key = ParkedCrdtBlockKey::new(
             crdt.as_str(),
             place.collection,
@@ -108,8 +105,21 @@ where
             record.cid.clone(),
         )
         .bytes();
-        datastore
-            .sibling(Namespace::Systemstore)
+        let systemstore = datastore.sibling(Namespace::Systemstore);
+        // Two composites can park the same block; a first-block admission must not be lost.
+        if !record.first_block {
+            if let Some(stored) = systemstore
+                .get(&key)
+                .await
+                .map_err(|error| MergeError::Storage(error.to_string()))?
+            {
+                record.first_block = serde_json::from_slice::<Parked>(&stored)
+                    .is_ok_and(|stored| stored.first_block);
+            }
+        }
+        let value = serde_json::to_vec(&record)
+            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+        systemstore
             .set(&key, &value)
             .await
             .map_err(|error| MergeError::Storage(error.to_string()))?;
