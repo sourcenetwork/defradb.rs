@@ -500,7 +500,7 @@ impl StartArgs {
     /// Build an identity from a hex private key, choosing the key type by
     /// length: 64 bytes is ed25519 (seed + public key), 32 is secp256k1.
     fn identity_from_hex(hex_key: &str) -> Result<identity::RawIdentity> {
-        if let Some(seed) = hex_key.strip_prefix("mldsa65:") {
+        if let Some(seed) = hex_key.strip_prefix(keyring::ML_DSA_SEED_PREFIX) {
             let bytes = zeroize::Zeroizing::new(hex::decode(seed).map_err(|e| {
                 Error::InvalidIdentity(format!("invalid hex in identity key: {e}"))
             })?);

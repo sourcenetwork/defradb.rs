@@ -8,6 +8,8 @@ mod commit;
 mod doc_id_determinism;
 mod fallback_signer;
 mod ml_dsa;
+mod ml_dsa_cli_key;
+mod ml_dsa_remote_signer;
 mod peer;
 mod per_op_signing;
 mod query;

@@ -1,0 +1,33 @@
+use super::{Axis::*, Property, Tier::*};
+
+pub(super) const CRATES: &str = "cli, ffi, keyring";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "ML-DSA key surfaces",
+        name: "KeyFits, SyncFits, AsyncFits — the host can register and sign",
+        axis: Tla,
+        anchor: "crates/entry-points/ffi/src/remote_signer/register.rs::register_bytes crates/entry-points/ffi/src/remote_signer/mod.rs::sign_now crates/entry-points/ffi/src/remote_signer/pending.rs::defra_remote_sign_complete",
+        model_ref: "MC_MlDsaRemoteBounds_{Green,Red_Key,Red_Sync,Red_Async}.cfg",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/signature/ml_dsa_remote_signer.rs ml_dsa_remote_signers_accept_full_length_keys_and_signatures",
+    },
+    Property {
+        family: "ML-DSA key surfaces",
+        name: "The key type marker preserves the seed through storage and reuse",
+        axis: Lean,
+        anchor: "crates/entry-points/cli/src/commands/identity.rs::IdentityNewArgs::execute keyring_bytes crates/foundation/keyring/src/signer.rs::get_key_bytes",
+        model_ref: "MlDsaKeySurfaces.mlDsaMarkerRoundTrip / MlDsaKeySurfaces.mlDsaStoredLength",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/signature/ml_dsa_cli_key.rs printed_ml_dsa_keys_keep_their_did named_ml_dsa_keys_return_the_raw_seed",
+    },
+    Property {
+        family: "ML-DSA key surfaces",
+        name: "The remote signer limits fit ML-DSA-65 values",
+        axis: Lean,
+        anchor: "crates/entry-points/ffi/src/remote_signer/callback.rs::max_remote_signature_len crates/entry-points/ffi/src/remote_signer/register.rs::register_bytes",
+        model_ref: "MlDsaKeySurfaces.mlDsaRemoteBounds / MlDsaKeySurfaces.mlDsaRemoteOversized",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/signature/ml_dsa_remote_signer.rs ml_dsa_remote_signers_accept_full_length_keys_and_signatures",
+    },
+];

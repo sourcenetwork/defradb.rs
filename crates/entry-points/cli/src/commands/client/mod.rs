@@ -237,8 +237,8 @@ fn load_identity_bytes_from_keyring(config: &Config, name: &str) -> Result<Vec<u
 }
 
 fn decode_identity_hex(identity_hex: &str) -> Result<Vec<u8>> {
-    let (prefix, hex) = match identity_hex.strip_prefix("mldsa65:") {
-        Some(seed) => (super::identity::ML_DSA_SEED_PREFIX, seed),
+    let (prefix, hex) = match identity_hex.strip_prefix(keyring::ML_DSA_SEED_PREFIX) {
+        Some(seed) => (keyring::ML_DSA_SEED_PREFIX.as_bytes(), seed),
         None => (&[][..], identity_hex),
     };
     let decoded = zeroize::Zeroizing::new(

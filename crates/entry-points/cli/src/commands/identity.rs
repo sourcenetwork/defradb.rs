@@ -164,17 +164,20 @@ impl IdentityNewArgs {
                 }
             }
         } else {
-            let private_key_hex = hex::encode(&raw_bytes);
+            let mut private_key = hex::encode(&raw_bytes);
+            if identity.key_type() == crypto::KeyType::MlDsa65 {
+                private_key.insert_str(0, keyring::ML_DSA_SEED_PREFIX);
+            }
             let public_key_hex = hex::encode(identity.public_key_bytes());
             let key_type_str = identity.identity_key_type().to_string();
             match self.output.to_lowercase().as_str() {
                 "text" => {
-                    println!("Private key: {}", private_key_hex);
+                    println!("Private key: {}", private_key);
                     println!("DID: {}", did);
                 }
                 _ => {
                     let output = serde_json::json!({
-                        "PrivateKey": private_key_hex,
+                        "PrivateKey": private_key,
                         "PublicKey": public_key_hex,
                         "DID": did.to_string(),
                         "KeyType": key_type_str,
@@ -281,11 +284,9 @@ impl IdentityDeleteArgs {
 
 // --- JWK helpers ---
 
-pub(super) const ML_DSA_SEED_PREFIX: &[u8] = b"mldsa65:";
-
 pub(super) fn ml_dsa_seed_from_keyring(bytes: &[u8]) -> Option<&[u8]> {
     bytes
-        .strip_prefix(ML_DSA_SEED_PREFIX)
+        .strip_prefix(keyring::ML_DSA_SEED_PREFIX.as_bytes())
         .filter(|seed| seed.len() == 32)
 }
 
@@ -295,7 +296,7 @@ fn keyring_bytes(
 ) -> zeroize::Zeroizing<Vec<u8>> {
     let mut encoded = zeroize::Zeroizing::new(Vec::new());
     if identity.key_type() == crypto::KeyType::MlDsa65 {
-        encoded.extend_from_slice(ML_DSA_SEED_PREFIX);
+        encoded.extend_from_slice(keyring::ML_DSA_SEED_PREFIX.as_bytes());
     }
     encoded.extend_from_slice(raw_bytes);
     encoded

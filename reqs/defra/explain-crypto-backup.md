@@ -530,3 +530,17 @@ With node ACP enabled, a backup export is checked for the `read-document` node p
 - **Scenarios:** ["signature::ml_dsa::ml_dsa_signed_genesis_verifies_over_http"]
 
 With Rust-only signing enabled, the same ML-DSA-65 signing seed, schema and document content produce the same signed genesis and document ID. The 7258-byte DAG-CBOR signature block carries `ML-DSA-65`, the hex public key and a 3309-byte signature. HTTP signature verification accepts that public key as `mldsa65`.
+
+# `defra.signature.ml_dsa_remote_signer`: ML-DSA-65 remote signer
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa_remote_signer::ml_dsa_remote_signers_accept_full_length_keys_and_signatures"]
+
+The FFI accepts a 1952-byte ML-DSA-65 public key as raw bytes or hex. A synchronous callback receives room for a 3309-byte signature and an asynchronous callback can complete with a signature of the same size. The existing size limits still apply to other key types. A raw ML-DSA-65 key above the limit reports `public_key_len <length> exceeds maximum 1952`. A callback reporting more than 3309 bytes fails with `remote signer callback reported <length> bytes, exceeding the 3309 byte limit`.
+
+# `defra.signature.ml_dsa_cli_key_roundtrip`: Reusable ML-DSA-65 CLI private keys
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa_cli_key::printed_ml_dsa_keys_keep_their_did", "signature::ml_dsa_cli_key::named_ml_dsa_keys_return_the_raw_seed"]
+
+Without a key name, `identity new --type mldsa65` prints the private key as `mldsa65:<64 hex digits>` in both JSON and text. Passing that value to `--identity` preserves the printed DID. For named keys, a verified ML-DSA-65 keyring handle accepts the stored `mldsa65:` marker followed by the 32 seed bytes and returns the raw seed. It also accepts a raw 32-byte seed. A seed of the wrong size reports `invalid key length for MlDsa65: expected 32 bytes, got <length>`, where the length excludes a recognized marker.

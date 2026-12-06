@@ -43,6 +43,9 @@ pub struct KeyHandle {
     key_type: KeyType,
 }
 
+/// Marker for an ML-DSA-65 seed stored with its key type.
+pub const ML_DSA_SEED_PREFIX: &str = "mldsa65:";
+
 /// Key type for determining how to interpret key bytes
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -109,7 +112,7 @@ impl KeyHandle {
     /// Returns an error if the key doesn't exist or has incorrect length
     /// for the specified key type.
     pub fn verify_key(&self) -> Result<()> {
-        let key_bytes = self.keyring.get(self.key_name.as_str())?;
+        let key_bytes = self.get_key_bytes()?;
         let expected_len = self.key_type.expected_length();
         if key_bytes.len() != expected_len {
             return Err(Error::Decryption(format!(
@@ -132,13 +135,20 @@ impl KeyHandle {
         self.key_type
     }
 
-    /// Get the raw key bytes from the keyring.
+    /// Get the raw key bytes from the keyring, removing a stored ML-DSA-65 marker.
     ///
     /// Returns an error if the key doesn't exist or can't be decrypted.
     /// The key is fetched fresh from the keyring on each call, wrapped in Zeroizing
     /// to ensure the key material is securely cleared on drop.
     pub fn get_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
-        self.keyring.get(self.key_name.as_str())
+        let key_bytes = self.keyring.get(self.key_name.as_str())?;
+        // A raw seed can itself begin with the marker bytes.
+        if self.key_type == KeyType::MlDsa65 && key_bytes.len() != self.key_type.expected_length() {
+            if let Some(seed) = key_bytes.strip_prefix(ML_DSA_SEED_PREFIX.as_bytes()) {
+                return Ok(Zeroizing::new(seed.to_vec()));
+            }
+        }
+        Ok(key_bytes)
     }
 }
 
