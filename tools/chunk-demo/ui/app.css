@@ -362,6 +362,13 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
 .quote-go:hover{text-decoration:underline}
 .quote-del{font-size:12px;padding:4px 9px;color:var(--mute)}
 .quote-del.armed{color:var(--gone);border-color:var(--gone);background:var(--gone-soft)}
+.hl-export{border-color:var(--accent);color:var(--accent)}
+/* A page with nothing kept shows a reason instead of a dead button. */
+.hl-export[disabled]{opacity:.45;cursor:not-allowed;border-color:var(--line);color:var(--mute)}
+#hl-export-note{max-width:16em;line-height:1.35}
+.group-export{flex:none;background:none;border:0;padding:0;font:500 12px var(--f-ui);color:var(--accent);cursor:pointer}
+.group-export:hover{text-decoration:underline}
+.group-export[disabled]{opacity:.5;cursor:progress;text-decoration:none}
 
 /* ---------- search this book ---------- */
 .findbar{display:flex;gap:8px;padding:2px 2px 10px}

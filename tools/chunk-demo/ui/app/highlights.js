@@ -1,6 +1,6 @@
 // Every kept highlight, grouped by book, with notes that save as you leave them.
 import { busy, esc } from "../js/core.js";
-import { call, calm } from "./store.js";
+import { bookPath, call, calm } from "./store.js";
 import { cover } from "./covers.js";
 
 const EMPTY = "Select text while reading to keep a highlight here.";
@@ -14,6 +14,8 @@ export async function renderHighlights(host) {
         <span><h1 class="brand-name">Folio</h1><div class="brand-tag">your highlights</div></span>
       </a>
       <div class="head-actions">
+        <button type="button" class="pill hl-export" id="hl-export" disabled>Export</button>
+        <span class="small muted" id="hl-export-note" hidden>Nothing kept yet to export.</span>
         <a class="pill" href="#/">Your shelf</a>
         <a class="pill" href="/explorer.html">Under the hood</a>
       </div>
@@ -22,6 +24,12 @@ export async function renderHighlights(host) {
   </div>`;
 
   const box = host.querySelector("#hl-all");
+  const exportBtn = host.querySelector("#hl-export");
+  const exportNote = host.querySelector("#hl-export-note");
+  // The note as typed, since an export click lands before the blur that saves it.
+  const noteFields = new Map();
+  // A book's chapters, read once per visit rather than per highlight.
+  const chapterSets = new Map();
   let dead = false;
   box.innerHTML = busy("Gathering your highlights…");
 
@@ -39,6 +47,9 @@ export async function renderHighlights(host) {
 
   function paint() {
     box.innerHTML = "";
+    noteFields.clear();
+    exportBtn.disabled = !rows.length;
+    exportNote.hidden = rows.length > 0;
     if (!rows.length) {
       box.innerHTML = `<div class="empty">
         <h2>Nothing kept yet</h2>
@@ -60,11 +71,25 @@ export async function renderHighlights(host) {
     meta.className = "group-meta";
     meta.innerHTML = `<div class="group-title">${esc(first.title || "Untitled")}</div>
       <div class="group-author">${esc(first.author || "")}</div>`;
+    const only = document.createElement("button");
+    only.type = "button";
+    only.className = "group-export";
+    only.textContent = "Export this book";
+    only.addEventListener("click", async () => {
+      only.disabled = true;
+      try {
+        download(`${slugOf(first.title || "book")}-highlights.md`, await toMarkdown(list));
+      } catch (e) {
+        say(calm(e));
+      } finally {
+        only.disabled = false;
+      }
+    });
     const open = document.createElement("a");
     open.className = "pill";
     open.href = `#/read/${encodeURIComponent(bookID)}`;
     open.textContent = "Read";
-    head.append(cover({ title: first.title, author: first.author }, "sm"), meta, open);
+    head.append(cover({ title: first.title, author: first.author }, "sm"), meta, only, open);
     sec.append(head);
     for (const h of list) sec.append(card(h));
     return sec;
@@ -88,6 +113,7 @@ export async function renderHighlights(host) {
       </div>`;
 
     const note = el.querySelector("textarea");
+    noteFields.set(h._docID, note);
     let saved = String(h.note ?? "");
     note.addEventListener("blur", async () => {
       const want = note.value.trim();
@@ -132,6 +158,53 @@ export async function renderHighlights(host) {
       });
   }
 
+  /* ---------- export ---------- */
+
+  exportBtn.addEventListener("click", () => void exportAll());
+
+  async function exportAll() {
+    if (!rows.length) return;
+    exportBtn.disabled = true;
+    try {
+      download("folio-highlights.md", await toMarkdown(rows));
+    } catch (e) {
+      say(calm(e));
+    } finally {
+      exportBtn.disabled = !rows.length;
+    }
+  }
+
+  const noteOf = (h) => String(noteFields.get(h._docID)?.value ?? h.note ?? "").trim();
+
+  async function chaptersOf(bookID) {
+    if (!chapterSets.has(bookID)) {
+      const meta = await call(bookPath(bookID, "/pages?from=0&count=1&size=8000")).catch(() => null);
+      chapterSets.set(bookID, Array.isArray(meta?.chapters) ? meta.chapters : []);
+    }
+    return chapterSets.get(bookID);
+  }
+
+  /** The whole document, or just the one book handed in, as the Markdown a reader can keep. */
+  async function toMarkdown(list) {
+    const out = ["# Highlights", ""];
+    for (const [bookID, group] of groupByBook(list)) {
+      const first = group[0];
+      out.push(`## ${flat(first.title || "Untitled")}`);
+      if (first.author) out.push(`*${flat(first.author)}*`);
+      out.push("");
+      const chapters = await chaptersOf(bookID);
+      const reading = [...group].sort((a, b) => Number(a.start ?? 0) - Number(b.start ?? 0));
+      for (const h of reading) {
+        out.push(quoteBlock(String(h.text ?? "")), "");
+        const note = noteOf(h);
+        if (note) out.push(note, "");
+        const where = [chapterAt(chapters, Number(h.start) || 0), whenOf(h.createdAt)].filter(Boolean).join(", ");
+        if (where) out.push(`— ${where}`, "");
+      }
+    }
+    return out.join("\n");
+  }
+
   return () => {
     dead = true;
   };
@@ -142,6 +215,52 @@ const whenOf = (at) => {
   if (!t) return "";
   return new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 };
+
+/** One line, so a newline in a title cannot break the Markdown heading that holds it. */
+const flat = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+
+/** The last chapter heading at or before an offset, named the way the reader names it. */
+const chapterAt = (chapters, at) => {
+  let found = "";
+  for (const c of chapters) if (Number(c.offset) <= at) found = String(c.title ?? "");
+  return found;
+};
+
+/** Every line keeps the quote marker and its leading marker character stays text. */
+function quoteBlock(text) {
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      const bare = line.replace(/\s+$/, "");
+      // A leading #, > or - would open a heading, a quote or a list inside the quote.
+      const safe = bare.replace(/^(\s*)([#>])/, "$1\\$2").replace(/^(\s*)-/, "$1\\-");
+      return safe ? `> ${safe}` : ">";
+    })
+    .join("\n");
+}
+
+/** A file-safe name from a book title, since the download is named after it. */
+const slugOf = (title) =>
+  flat(title)
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || "book";
+
+/** A blob and a temporary anchor, so the export needs no server route. */
+function download(name, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.hidden = true;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  // The browser reads the blob after the click, so the URL has to outlive it.
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
 
 /** Book order follows the newest highlight, since the server sends them newest first. */
 function groupByBook(rows) {
