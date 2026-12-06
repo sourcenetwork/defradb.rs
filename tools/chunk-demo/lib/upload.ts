@@ -6,6 +6,7 @@ export interface Upload {
   title: string;
   author: string;
   body: string;
+  cover?: { mime: string; bytes: Buffer };
 }
 
 export const UNSUPPORTED = (ext: string) => `unsupported file type: ${ext} (use .txt, .md, .html or .epub)`;
@@ -97,14 +98,70 @@ function resolveHref(folder: string, href: string): string {
   return posix.normalize(clean.startsWith("/") ? clean.slice(1) : folder + clean);
 }
 
+interface ManifestItem {
+  id: string;
+  href: string;
+  mediaType: string;
+  properties: string;
+}
+
+function manifestItems(opf: string): ManifestItem[] {
+  return (opf.match(/<item\b[^>]*>/gi) ?? []).map((tag) => ({
+    id: attr(tag, "id"),
+    href: attr(tag, "href"),
+    mediaType: attr(tag, "media-type").toLowerCase(),
+    properties: attr(tag, "properties").toLowerCase(),
+  }));
+}
+
+/** The four image types a browser draws without a plugin; anything else is left out. */
+const IMAGE_MIMES: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+
+/** Covers are worth a cache entry, not a 30 MiB upload add-on: a big one is dropped rather than truncated. */
+export const COVER_MAX_BYTES = 600 * 1024;
+
+/** EPUB 3 marks the cover with `properties`, EPUB 2 names it in a meta tag; a name is the last resort. */
+function coverItem(items: ManifestItem[], opf: string): ManifestItem | undefined {
+  const marked = items.find((item) => item.properties.split(/\s+/).includes("cover-image"));
+  if (marked) return marked;
+  const named = (opf.match(/<meta\b[^>]*>/gi) ?? [])
+    .filter((tag) => attr(tag, "name").toLowerCase() === "cover")
+    .map((tag) => attr(tag, "content"))[0];
+  const byMeta = named ? items.find((item) => item.id === named) : undefined;
+  if (byMeta) return byMeta;
+  return items.find((item) => item.mediaType.startsWith("image/") && /cover/i.test(`${item.id} ${item.href}`));
+}
+
+/** The cover bytes under an allowed type, or nothing: a missing or broken cover must not fail the upload. */
+function coverOf(files: Map<string, Buffer>, folder: string, items: ManifestItem[], opf: string): Upload["cover"] {
+  try {
+    const item = coverItem(items, opf);
+    if (!item) return undefined;
+    const byExt = IMAGE_MIMES[extname(item.href).slice(1).toLowerCase()];
+    const mime = Object.values(IMAGE_MIMES).includes(item.mediaType) ? item.mediaType : byExt;
+    if (!mime) return undefined;
+    const bytes = files.get(resolveHref(folder, item.href));
+    if (!bytes || !bytes.length || bytes.length > COVER_MAX_BYTES) return undefined;
+    return { mime, bytes };
+  } catch {
+    return undefined;
+  }
+}
+
 function epub(bytes: Buffer, name: string): Upload {
   const files = unzipMap(bytes);
   const opfPath = containerPath(files);
   const opf = files.get(opfPath)?.toString("utf8");
   if (!opf) throw new Error(`this epub names ${opfPath} as its OPF but the archive has no such file`);
   const folder = opfPath.slice(0, opfPath.lastIndexOf("/") + 1);
-  const manifest = new Map<string, string>();
-  for (const tag of opf.match(/<item\b[^>]*>/gi) ?? []) manifest.set(attr(tag, "id"), attr(tag, "href"));
+  const items = manifestItems(opf);
+  const manifest = new Map(items.map((item) => [item.id, item.href]));
   const spine = [...opf.matchAll(/<itemref\b[^>]*>/gi)].map((m) => attr(m[0], "idref"));
   const parts = spine
     .map((id) => {
@@ -117,6 +174,7 @@ function epub(bytes: Buffer, name: string): Upload {
     title: tagText(opf, "dc:title") || plainTitle("", name) || "Untitled",
     author: tagText(opf, "dc:creator") || "unknown",
     body: parts.join("\n\n").trim(),
+    cover: coverOf(files, folder, items, opf),
   };
 }
 

@@ -1,14 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, HIGHLIGHT_SDL, READING_SDL, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
+import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, READING_SDL, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
 import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
 import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
 import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
 import { addBook, chunkVector, editDoc, getBook, listBooks, search } from "./lib/books.ts";
 import { snapshot } from "./lib/storage.ts";
 import { ARTICLE_TEXT, articleOn, createArticle, saveArticle } from "./lib/article.ts";
-import { parseUpload } from "./lib/upload.ts";
+import { parseUpload, type Upload } from "./lib/upload.ts";
 import { cacheForget, pageSize } from "./lib/pages.ts";
 import {
   addHighlight,
@@ -30,7 +30,7 @@ const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
 const UI = join(import.meta.dirname, "ui");
 const MAX_NODES = 4;
 const MAX_UPLOAD = 64 * 1024 * 1024;
-const REPLICATED = ["Article", "Book", "Reading", "Highlight"];
+const REPLICATED = ["Article", "Book", "Reading", "Highlight", "Cover"];
 
 const nodes = new NodeManager();
 let embedding: EmbedStatus = { ok: false, model: "", dimensions: 0, reason: "not checked yet" };
@@ -43,6 +43,45 @@ class HttpError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/** A reply of bytes; images cannot travel through `send`, which encodes JSON. */
+class Raw {
+  body: Buffer;
+  type: string;
+  headers: Record<string, string>;
+  constructor(body: Buffer, type: string, headers: Record<string, string> = {}) {
+    this.body = body;
+    this.type = type;
+    this.headers = headers;
+  }
+}
+
+/** The books that have a cover, in one query; the shelf asks per book otherwise. */
+async function coveredBooks(url: string): Promise<Set<string>> {
+  const d = await gqlData(url, `query { Cover { bookID } }`);
+  return new Set((d.Cover ?? []).map((c: any) => c.bookID as string));
+}
+
+/** A cover is stored beside its book and follows it to other nodes; a cover write that fails leaves the book usable. */
+async function saveCover(url: string, bookID: string, cover: Upload["cover"]): Promise<boolean> {
+  if (!cover) return false;
+  const written = await gqlData(
+    url,
+    `mutation ($bookID: String, $mime: String, $data: String) {
+  add_Cover(input: {bookID: $bookID, mime: $mime, data: $data}) { _docID }
+}`,
+    { bookID, mime: cover.mime, data: cover.bytes.toString("base64") },
+  ).catch(() => null);
+  return Boolean(written?.add_Cover?.length);
+}
+
+/** A deleted book's covers, cleared the same way its reading rows and highlights are. */
+async function forgetCover(url: string, bookID: string) {
+  const d = await gqlData(url, `query ($id: String) { Cover(filter: {bookID: {_eq: $id}}) { _docID } }`, { id: bookID });
+  const ids = (d.Cover ?? []).map((c: any) => c._docID as string);
+  if (ids.length) await gqlData(url, `mutation ($ids: [ID!]) { delete_Cover(docID: $ids) { _docID } }`, { ids });
+  return { covers: ids.length };
 }
 
 async function addNode(persist = false): Promise<DemoNode> {
@@ -150,7 +189,13 @@ route("GET", "/api/:n/books", async ([n]) => {
   const books = await listBooks(url, embedding.ok);
   // The shelf already knows every body's length, so progress needs no second read.
   const progress = await progressByBook(url, new Map(books.map((b: any) => [b.docID, b.size as number])));
-  return books.map((b: any) => ({ ...b, percent: progress.get(b.docID)?.percent ?? 0, updatedAt: progress.get(b.docID)?.updatedAt ?? null }));
+  const covered = await coveredBooks(url);
+  return books.map((b: any) => ({
+    ...b,
+    percent: progress.get(b.docID)?.percent ?? 0,
+    updatedAt: progress.get(b.docID)?.updatedAt ?? null,
+    hasCover: covered.has(b.docID),
+  }));
 });
 route("POST", "/api/:n/books", async ([n], req) => {
   const b = await body(req);
@@ -171,11 +216,22 @@ route("POST", "/api/:n/books/:id/edit", async ([n, id], req) => {
 });
 route("GET", "/api/:n/chunks/:id/vector", async ([n, id]) => ({ vector: await chunkVector(nodes.get(n).url, id) }));
 route("DELETE", "/api/:n/books/:id", async ([n, id]) => {
-  const out = await gqlData(nodes.get(n).url, `mutation { delete_Book(docID: ${q(id)}) { _docID } }`);
+  const url = nodes.get(n).url;
+  const out = await gqlData(url, `mutation { delete_Book(docID: ${q(id)}) { _docID } }`);
   // A stale Reading row would keep the deleted book on "Continue reading" as an untitled entry.
-  const forgotten = await forgetBook(nodes.get(n).url, id);
-  cacheForget(nodes.get(n).url, id);
-  return { ...out, ...forgotten };
+  const forgotten = await forgetBook(url, id);
+  // The cover holds the book's image, so it goes with it or the bytes are never read again.
+  const covers = await forgetCover(url, id);
+  cacheForget(url, id);
+  return { ...out, ...forgotten, ...covers };
+});
+
+/** The book's own cover image, cached for a day since a book's cover never changes. */
+route("GET", "/api/:n/books/:id/cover", async ([n, id]) => {
+  const d = await gqlData(nodes.get(n).url, `query ($id: String) { Cover(filter: {bookID: {_eq: $id}}) { mime data } }`, { id });
+  const cover = d.Cover?.[0];
+  if (!cover?.data) throw new HttpError(404, "this book has no cover");
+  return new Raw(Buffer.from(cover.data, "base64"), cover.mime || "application/octet-stream", { "cache-control": "max-age=86400" });
 });
 
 route("POST", "/api/:n/upload", async ([n], req) => {
@@ -188,7 +244,7 @@ route("POST", "/api/:n/upload", async ([n], req) => {
     throw new HttpError(400, "x-filename is not URI-encoded");
   }
   const bytes = await rawBody(req);
-  let file: { title: string; author: string; body: string };
+  let file: Upload;
   try {
     file = parseUpload(name, bytes);
   } catch (e) {
@@ -196,7 +252,8 @@ route("POST", "/api/:n/upload", async ([n], req) => {
   }
   if (!file.body.trim()) throw new HttpError(400, "the file has no text");
   const added = await addBook(nodes.get(n).url, file.title, file.author, file.body);
-  return { ...added, title: file.title, author: file.author, size: file.body.length };
+  const hasCover = await saveCover(nodes.get(n).url, added.docID, file.cover);
+  return { ...added, title: file.title, author: file.author, size: file.body.length, hasCover };
 });
 
 route("GET", "/api/:n/books/:id/pages", async ([n, id], _req, url) => {
@@ -314,7 +371,12 @@ const server = createServer(async (req, res) => {
     const m = url.pathname.match(re);
     if (!m || method !== req.method) continue;
     try {
-      return send(res, 200, await h(m.slice(1).map(decodeURIComponent), req, url));
+      const out = await h(m.slice(1).map(decodeURIComponent), req, url);
+      if (out instanceof Raw) {
+        res.writeHead(200, { "content-type": out.type, "content-length": String(out.body.length), ...out.headers });
+        return res.end(out.body);
+      }
+      return send(res, 200, out);
     } catch (e) {
       const err = e as HttpError;
       return send(res, err.status ?? 500, { error: err.message });
@@ -325,7 +387,7 @@ const server = createServer(async (req, res) => {
 
 async function boot() {
   embedding = await checkOllama();
-  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}\n\n${READING_SDL}\n\n${HIGHLIGHT_SDL}`;
+  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}\n\n${READING_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}`;
   const db0 = await addNode(true);
   articleID = (await articleOn(db0)).docID ?? (await createArticle(db0));
   await new Promise<void>((ok) => server.listen(PORT, "127.0.0.1", ok));

@@ -1,13 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
-import { parseUpload, decodeEntities, htmlToText, UNSUPPORTED } from "../lib/upload.ts";
+import { parseUpload, decodeEntities, htmlToText, COVER_MAX_BYTES, UNSUPPORTED } from "../lib/upload.ts";
 import { unzip } from "../lib/zip.ts";
 import { gutenbergCore, titlePage } from "../lib/gutenberg.ts";
 
 interface ZipFile {
   name: string;
-  text: string;
+  text?: string;
+  bytes?: Buffer;
   deflate?: boolean;
 }
 
@@ -34,7 +35,7 @@ function makeZip(files: ZipFile[]): Buffer {
   let at = 0;
   for (const f of files) {
     const name = Buffer.from(f.name, "utf8");
-    const data = Buffer.from(f.text, "utf8");
+    const data = f.bytes ?? Buffer.from(f.text ?? "", "utf8");
     const packed = f.deflate ? deflateRawSync(data) : data;
     const method = f.deflate ? 8 : 0;
     const crc = crc32(data);
@@ -328,4 +329,123 @@ test("an unsupported extension names the file type and the ones we read", () => 
     return true;
   });
   assert.equal(UNSUPPORTED(".rtf"), "unsupported file type: .rtf (use .txt, .md, .html or .epub)");
+});
+
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+
+const epubWith = (manifest: string, extra: ZipFile[] = [], metadata = "") =>
+  makeZip([
+    { name: "mimetype", text: EPUB.mimetype },
+    { name: "META-INF/container.xml", text: EPUB.container, deflate: true },
+    {
+      name: "OEBPS/content.opf",
+      text: `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>The Long Way</dc:title>
+    <dc:creator>Ada Lovelace</dc:creator>${metadata}
+  </metadata>
+  <manifest>
+    <item id="c1" href="text/one.xhtml" media-type="application/xhtml+xml"/>
+    ${manifest}
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>`,
+      deflate: true,
+    },
+    { name: "OEBPS/text/one.xhtml", text: EPUB.one, deflate: true },
+    ...extra,
+  ]);
+
+const coverFile = (name = "OEBPS/images/cover.png"): ZipFile => ({ name, bytes: PNG, deflate: true });
+
+/** Every cover test also asserts the book reads the same book, so a cover never costs the text. */
+const assertBook = (upload: ReturnType<typeof parseUpload>) => {
+  assert.equal(upload.title, "The Long Way");
+  assert.ok(upload.body.includes("Rivers & rain feed the sea."));
+};
+
+test("an EPUB 3 cover-image property names the cover", () => {
+  const upload = parseUpload(
+    "c.epub",
+    epubWith('<item id="img" href="images/cover.png" media-type="image/png" properties="cover-image"/>', [coverFile()]),
+  );
+  assertBook(upload);
+  assert.equal(upload.cover?.mime, "image/png");
+  assert.deepEqual(upload.cover?.bytes, PNG);
+});
+
+test("an EPUB 2 meta cover names the manifest id", () => {
+  const upload = parseUpload(
+    "c.epub",
+    epubWith(
+      '<item id="art" href="images/art.png" media-type="image/png"/>',
+      [coverFile("OEBPS/images/art.png")],
+      '\n    <meta name="cover" content="art"/>',
+    ),
+  );
+  assertBook(upload);
+  assert.equal(upload.cover?.mime, "image/png");
+  assert.deepEqual(upload.cover?.bytes, PNG);
+});
+
+test("with no marker the file name decides: a cover in the id or href is the cover", () => {
+  const upload = parseUpload(
+    "c.epub",
+    epubWith('<item id="cover-img" href="images/front.jpg" media-type="image/jpeg"/>', [coverFile("OEBPS/images/front.jpg")]),
+  );
+  assert.equal(upload.cover?.mime, "image/jpeg");
+  const byHref = parseUpload(
+    "c.epub",
+    epubWith('<item id="img7" href="images/the-cover.png" media-type="image/png"/>', [coverFile("OEBPS/images/the-cover.png")]),
+  );
+  assert.equal(byHref.cover?.mime, "image/png");
+});
+
+test("a cover named item that is not an image is ignored", () => {
+  const upload = parseUpload(
+    "c.epub",
+    epubWith('<item id="cover" href="text/cover.xhtml" media-type="application/xhtml+xml"/>'),
+  );
+  assertBook(upload);
+  assert.equal(upload.cover, undefined);
+});
+
+test("a cover image over the size limit is skipped, not truncated", () => {
+  const big = Buffer.concat([PNG, Buffer.alloc(COVER_MAX_BYTES, 7)]);
+  const upload = parseUpload(
+    "c.epub",
+    epubWith('<item id="img" href="images/cover.png" media-type="image/png" properties="cover-image"/>', [
+      { name: "OEBPS/images/cover.png", bytes: big, deflate: true },
+    ]),
+  );
+  assertBook(upload);
+  assert.equal(upload.cover, undefined);
+  const atLimit = parseUpload(
+    "c.epub",
+    epubWith('<item id="img" href="images/cover.png" media-type="image/png" properties="cover-image"/>', [
+      { name: "OEBPS/images/cover.png", bytes: Buffer.alloc(COVER_MAX_BYTES, 7), deflate: true },
+    ]),
+  );
+  assert.equal(atLimit.cover?.bytes.length, COVER_MAX_BYTES);
+});
+
+test("a cover type no browser draws is left out", () => {
+  const upload = parseUpload(
+    "c.epub",
+    epubWith('<item id="img" href="images/cover.svg" media-type="image/svg+xml" properties="cover-image"/>', [
+      { name: "OEBPS/images/cover.svg", text: "<svg xmlns='http://www.w3.org/2000/svg'/>", deflate: true },
+    ]),
+  );
+  assertBook(upload);
+  assert.equal(upload.cover, undefined);
+});
+
+test("a missing cover file is not an error: the book still uploads", () => {
+  const upload = parseUpload(
+    "c.epub",
+    epubWith('<item id="img" href="images/cover.png" media-type="image/png" properties="cover-image"/>'),
+  );
+  assertBook(upload);
+  assert.equal(upload.cover, undefined);
 });

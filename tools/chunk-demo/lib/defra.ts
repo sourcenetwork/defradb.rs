@@ -34,6 +34,13 @@ export const HIGHLIGHT_SDL = `type Highlight {
   createdAt: DateTime
 }`;
 
+/** A book's cover image, base64 in `data`, so it replicates with the book rather than the file system. */
+export const COVER_SDL = `type Cover {
+  bookID: String @index
+  mime: String
+  data: String
+}`;
+
 export interface GqlResult {
   data?: any;
   errors?: { message: string }[];

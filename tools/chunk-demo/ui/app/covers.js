@@ -1,5 +1,6 @@
-// Generated covers: a stable hue per title, darkened until white text reaches 4.5:1.
+// Book covers: a book's own image when it has one, else a generated one with a stable hue per title, darkened until white text reaches 4.5:1.
 import { hueOf } from "../js/core.js";
+import { getNode } from "./store.js";
 
 function rgb(h, s, l) {
   const a = s / 100;
@@ -29,6 +30,12 @@ function baseLightness(h, s) {
   return 0;
 }
 
+/** The book's own cover on the selected node; the node select applies here as it does to every route. */
+const coverUrl = (book) => `/api/${encodeURIComponent(getNode())}/books/${encodeURIComponent(book.docID)}/cover`;
+
+// The image is stretched over the whole cover, which already clips to the rounded corners.
+const ART = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit";
+
 /** `size` is "sm" for rows and thumbnails, "md" for the shelf, "lg" for a hero. */
 export function cover(book, size = "md") {
   const title = book?.title || "Untitled";
@@ -42,12 +49,31 @@ export function cover(book, size = "md") {
   el.className = `cover${size === "sm" ? " sm" : size === "lg" ? " lg" : ""}`;
   el.style.background = `linear-gradient(155deg, hsl(${h} ${s}% ${l + 7}%) 0%, hsl(${h2} ${s}% ${l}%) 100%)`;
   el.setAttribute("aria-hidden", "true"); // the title and author are repeated as text next to the cover
-  const t = document.createElement("div");
-  t.className = "ct";
-  t.textContent = title;
-  const a = document.createElement("div");
-  a.className = "ca";
-  a.textContent = author;
-  el.append(t, a);
+
+  const generated = () => {
+    const t = document.createElement("div");
+    t.className = "ct";
+    t.textContent = title;
+    const a = document.createElement("div");
+    a.className = "ca";
+    a.textContent = author;
+    el.append(t, a);
+  };
+
+  if (book?.hasCover && book.docID) {
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = title;
+    img.src = coverUrl(book);
+    // A cover that will not load must leave a readable book on the shelf, not a blank rectangle.
+    img.addEventListener("error", () => {
+      img.remove();
+      generated();
+    });
+    img.style.cssText = ART;
+    el.append(img);
+  } else {
+    generated();
+  }
   return el;
 }
