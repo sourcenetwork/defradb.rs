@@ -37,7 +37,15 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-fn allocated_by<T>(f: impl FnOnce() -> T) -> (T, usize) {
+/// The work [`allocated_by`] measures.
+trait Measured<T>: FnOnce() -> T {}
+
+impl<CallbackImplementation, T> Measured<T> for CallbackImplementation where
+    CallbackImplementation: FnOnce() -> T
+{
+}
+
+fn allocated_by<T>(f: impl Measured<T>) -> (T, usize) {
     BYTES.with(|bytes| bytes.set(0));
     COUNTING.with(|on| on.set(true));
     let value = f();
