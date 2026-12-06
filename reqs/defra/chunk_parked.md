@@ -1,7 +1,7 @@
 # `defra.chunk.replicate.parked_guard`: Parked chunk fields get a live merge's checks
 
 - **Parents:** ["defra.chunk.replicate"]
-- **Scenarios:** ["chunk::parked_replay::a_parked_custom_chunk_cannot_change_after_registration", "chunk::parked_replay::a_parked_vector_replays_as_a_peer_vector_merges", "chunk::parked_replay::a_parked_vector_replaces_the_vector_of_an_existing_chunk", "chunk::parked_replay::an_encrypted_partial_chunk_replays_when_checked_fields_agree"]
+- **Scenarios:** ["chunk::parked_replay::a_parked_custom_chunk_cannot_change_after_registration", "chunk::parked_replay::a_parked_vector_replays_as_a_peer_vector_merges", "chunk::parked_replay::a_parked_vector_replaces_the_vector_of_an_existing_chunk", "chunk::parked_replay::a_parked_vector_that_skips_the_merge_check_is_refused_at_replay", "chunk::parked_replay::an_encrypted_partial_chunk_replays_when_checked_fields_agree"]
 
 A chunk field block parked because its custom CRDT type is missing receives
 the same chunk validation as a live merge after the type is registered.
