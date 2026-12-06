@@ -4,6 +4,7 @@ import { call, calm, getState, getNode, minutesFor, setNode, deviceName, timeLab
 import { cover } from "./covers.js";
 import { recentOrder } from "./order.js";
 import { addDialog, initUpload, openAddDialog } from "./upload.js";
+import { confirmDelete } from "./confirm.js";
 
 const logo = `<svg class="mark" viewBox="0 0 34 34" aria-hidden="true">
   <rect x="2" y="4" width="9" height="26" rx="2" fill="var(--accent)"/>
@@ -493,13 +494,13 @@ export async function renderHome(host) {
     open.setAttribute("aria-label", `Read ${b.title || "Untitled"}`);
     open.append(cover(b, "md"));
 
+    // The cover opens the reader; the title is its own link, since a link cannot sit inside the cover's.
     const meta = document.createElement("div");
     meta.className = "book-meta";
-    meta.innerHTML = `<div class="book-title">${esc(b.title || "Untitled")}</div>
+    meta.innerHTML = `<a class="book-title" href="#/book/${encodeURIComponent(b.docID)}">${esc(b.title || "Untitled")}</a>
       <div class="book-author">${esc(b.author || "")}</div>
       <div class="book-status">${statusOf(b)}</div>
       ${shelfOf(b.docID).length ? `<div class="book-shelves">${shelfOf(b.docID).map((n) => `<span class="chip">${esc(n)}</span>`).join("")}</div>` : ""}`;
-    open.append(meta);
 
     const menuBtn = document.createElement("button");
     menuBtn.type = "button";
@@ -512,6 +513,7 @@ export async function renderHome(host) {
       e.stopPropagation();
       openMenu(menuBtn, wrap, [
         { label: "Read", href: `#/read/${encodeURIComponent(b.docID)}` },
+        { label: "About this book", href: `#/book/${encodeURIComponent(b.docID)}` },
         { label: "On a shelf", heading: true },
         // A checkbox per shelf toggles the membership at once, so one gesture is one write.
         ...shelves.map((s) => ({
@@ -540,7 +542,7 @@ export async function renderHome(host) {
       ]);
     });
 
-    wrap.append(open, menuBtn);
+    wrap.append(open, meta, menuBtn);
     return wrap;
   }
 
@@ -583,30 +585,6 @@ function emptyState(note) {
       <button class="ghost" type="button" id="empty-classics">Browse classics</button>
     </div>
   </div>`;
-}
-
-function confirmDelete(title) {
-  return new Promise((resolve) => {
-    const dlg = document.createElement("dialog");
-    dlg.setAttribute("aria-labelledby", "del-h");
-    dlg.innerHTML = `<div class="dlg-head"><h3 id="del-h">Delete this book?</h3></div>
-      <div class="dlg-body"><p class="note">"${esc(title)}" and every passage cut from it will leave this node. This cannot be undone.</p></div>
-      <div class="dlg-foot"><button type="button" data-no>Keep it</button>
-        <button type="button" class="primary" data-yes>Delete</button></div>`;
-    let answer = false;
-    dlg.addEventListener("close", () => {
-      dlg.remove();
-      resolve(answer);
-    });
-    dlg.querySelector("[data-yes]").addEventListener("click", () => {
-      answer = true;
-      dlg.close();
-    });
-    dlg.querySelector("[data-no]").addEventListener("click", () => dlg.close());
-    document.body.append(dlg);
-    dlg.showModal();
-    dlg.querySelector("[data-no]").focus();
-  });
 }
 
 /* ---------- the ⋯ menu, one at a time ---------- */

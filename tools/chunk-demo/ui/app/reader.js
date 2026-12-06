@@ -24,7 +24,7 @@ export async function renderReader(host, params = {}) {
     <div class="rd-bar" id="rd-bar" data-hidden="false">
       <a class="back" href="#/" aria-label="Back to your shelf">←</a>
       <span class="rd-dev" id="rd-dev" hidden></span>
-      <div class="rd-where"><div class="rd-title" id="rd-title">Loading…</div><div class="rd-chapter" id="rd-chapter"></div></div>
+      <div class="rd-where"><a class="rd-title" id="rd-title" href="#/">Loading…</a><div class="rd-chapter" id="rd-chapter"></div></div>
       <div class="rd-tools">
         <button type="button" id="btn-toc" aria-label="Contents" aria-haspopup="dialog">☰ <span class="lbl">Contents</span></button>
         <button type="button" id="btn-find" aria-label="Search this book" aria-haspopup="dialog">⌕ <span class="lbl">Search</span></button>
@@ -1125,6 +1125,8 @@ export async function renderReader(host, params = {}) {
     // The contents and the title come with any page range, so one read of the opening lists them all.
     const meta = await call(bookPath(id, "/pages?from=0&count=1&size=8000")).catch(() => null);
     if (meta?.title) titleEl.textContent = meta.title;
+    // The title is the way back to the book's own page, where its contents, notes and shelves live.
+    titleEl.href = `#/book/${encodeURIComponent(id)}`;
     chapters = Array.isArray(meta?.chapters) ? meta.chapters : [];
     if (Number.isFinite(Number(meta?.length))) metaLength = Number(meta.length);
     const progress = await call(bookPath(id, "/progress")).catch(() => null);

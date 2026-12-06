@@ -471,6 +471,62 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
 .dev-remove{margin-left:auto;color:var(--mute)}
 .dev-remove.armed{color:var(--gone);border-color:var(--gone);background:var(--gone-soft)}
 
+/* The card title and the reader's title are links now, so they drop the link color and underline. */
+a.book-title{display:-webkit-box;text-decoration:none}
+a.book-title:hover{color:var(--accent)}
+a.book-title:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+a.rd-title{display:block;color:inherit;text-decoration:none;min-width:0}
+a.rd-title:hover{text-decoration:underline}
+
+/* ---------- one book's page ---------- */
+.bk-hero{display:grid;grid-template-columns:170px minmax(0,1fr);gap:26px;align-items:start;padding:6px 0 4px}
+.bk-art .cover{max-width:none}
+.bk-info{display:grid;gap:9px;min-width:0;padding-top:2px}
+.bk-title{font:650 30px/1.14 var(--f-display);letter-spacing:-.02em;text-wrap:balance}
+.bk-author{font-size:14.5px;color:var(--mute)}
+.bk-facts{font-size:12.5px;color:var(--mute);font-variant-numeric:tabular-nums}
+.bk-now{display:grid;gap:6px;margin-top:6px;max-width:420px}
+.bk-now-line{font-size:12.5px;color:var(--mute);font-variant-numeric:tabular-nums}
+.bk-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:4px}
+.bk-del{color:var(--gone)}
+.bk-del:hover{border-color:var(--gone)}
+.bk-shelf{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+.bk-shelf-lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute)}
+.bk-chips{display:flex;gap:6px;flex-wrap:wrap}
+.bk-chip{border:1px dashed var(--line);background:transparent;border-radius:999px;padding:4px 11px;font-size:12.5px;
+  color:var(--mute);cursor:pointer;transition:border-color .15s,background .15s,color .15s}
+.bk-chip:hover{border-color:var(--accent);color:var(--ink)}
+.bk-chip[aria-pressed="true"]{border-style:solid;border-color:var(--accent);background:var(--accent-soft);
+  color:var(--accent);font-weight:600}
+.bk-band{border-top:1px solid var(--line);margin-top:30px;padding-top:22px}
+.bk-band .band-head{margin-bottom:14px}
+.bk-band h2{font-size:19px}
+.bk-toc{list-style:none;margin:0;padding:0;display:grid;gap:1px;counter-reset:none}
+.bk-toc li{min-width:0}
+.bk-ch-link{display:grid;grid-template-columns:2.4em minmax(0,1fr) auto;gap:12px;align-items:baseline;
+  padding:9px 12px;border-radius:9px;text-decoration:none;color:var(--ink)}
+.bk-ch-link:hover{background:var(--panel)}
+.bk-ch-link:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.bk-ch-n{font:500 12px var(--f-ui);color:var(--mute);font-variant-numeric:tabular-nums;text-align:right}
+.bk-ch-t{font:500 14.5px/1.35 var(--f-display);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bk-ch-min{font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* The chapter holding the reader's place, so a page about a book shows where you left it. */
+.bk-ch-link[aria-current]{background:var(--accent-soft)}
+.bk-ch-link[aria-current] .bk-ch-n,.bk-ch-link[aria-current] .bk-ch-t{color:var(--accent)}
+.bk-hl{display:grid;gap:10px}
+.bk-empty{text-align:center;padding:22px 18px;border:1px dashed var(--line);border-radius:var(--r);
+  background:var(--panel-2);display:grid;gap:8px;justify-items:center}
+.bk-empty h3{font-size:15px}
+/* A note here is read, not edited: editing belongs on the highlights page. */
+.quote-note-ro{font-size:13.5px;line-height:1.5;color:var(--mute);border-left:2px solid var(--line);padding-left:10px}
+
+@media (max-width:720px){
+  .bk-hero{grid-template-columns:1fr;gap:18px}
+  .bk-art{max-width:150px}
+  .bk-title{font-size:24px}
+  .bk-ch-link{grid-template-columns:2em minmax(0,1fr) auto;gap:9px;padding:9px 8px}
+}
+
 /* calm failure */
 .fail{max-width:520px;margin:14vh auto;text-align:center;display:grid;gap:16px;justify-items:center;padding:0 20px}
 .fail h2{font-size:24px}

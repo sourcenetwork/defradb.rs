@@ -4,6 +4,7 @@ import { renderReader } from "./reader.js";
 import { renderAsk } from "./ask.js";
 import { renderHighlights } from "./highlights.js";
 import { renderDevices } from "./devices.js";
+import { renderBook } from "./book.js";
 import { syncTheme } from "./store.js";
 
 const host = document.getElementById("app");
@@ -84,6 +85,7 @@ function notFound() {
 
 registerRoute("home", async (el) => renderHome(el));
 registerRoute("read", async (el, ctx) => renderReader(el, { id: ctx.id, at: ctx.param("at") }));
+registerRoute("book", async (el, ctx) => renderBook(el, { id: ctx.id }));
 registerRoute("ask", async (el, ctx) => renderAsk(el, { q: ctx.param("q") }));
 registerRoute("highlights", async (el) => renderHighlights(el));
 registerRoute("devices", async (el) => renderDevices(el));

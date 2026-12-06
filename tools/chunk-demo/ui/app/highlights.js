@@ -184,26 +184,7 @@ export async function renderHighlights(host) {
     return chapterSets.get(bookID);
   }
 
-  /** The whole document, or just the one book handed in, as the Markdown a reader can keep. */
-  async function toMarkdown(list) {
-    const out = ["# Highlights", ""];
-    for (const [bookID, group] of groupByBook(list)) {
-      const first = group[0];
-      out.push(`## ${flat(first.title || "Untitled")}`);
-      if (first.author) out.push(`*${flat(first.author)}*`);
-      out.push("");
-      const chapters = await chaptersOf(bookID);
-      const reading = [...group].sort((a, b) => Number(a.start ?? 0) - Number(b.start ?? 0));
-      for (const h of reading) {
-        out.push(quoteBlock(String(h.text ?? "")), "");
-        const note = noteOf(h);
-        if (note) out.push(note, "");
-        const where = [chapterAt(chapters, Number(h.start) || 0), whenOf(h.createdAt)].filter(Boolean).join(", ");
-        if (where) out.push(`— ${where}`, "");
-      }
-    }
-    return out.join("\n");
-  }
+  const toMarkdown = (list) => highlightsMarkdown(list, chaptersOf, noteOf);
 
   return () => {
     dead = true;
@@ -240,7 +221,7 @@ function quoteBlock(text) {
 }
 
 /** A file-safe name from a book title, since the download is named after it. */
-const slugOf = (title) =>
+export const slugOf = (title) =>
   flat(title)
     .toLowerCase()
     .normalize("NFKD")
@@ -249,7 +230,7 @@ const slugOf = (title) =>
     .replace(/^-+|-+$/g, "") || "book";
 
 /** A blob and a temporary anchor, so the export needs no server route. */
-function download(name, text) {
+export function download(name, text) {
   const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
   const a = document.createElement("a");
   a.href = url;
@@ -280,4 +261,28 @@ function say(text) {
   d.textContent = text;
   document.body.append(d);
   setTimeout(() => d.remove(), 4200);
+}
+
+/**
+ * The Markdown a reader keeps, for the lists handed in.
+ * `chaptersFor(bookID)` and `noteOf(h)` are passed in so a page that holds unsaved notes can export them.
+ */
+export async function highlightsMarkdown(list, chaptersFor, noteOf) {
+  const out = ["# Highlights", ""];
+  for (const [bookID, group] of groupByBook(list)) {
+    const first = group[0];
+    out.push(`## ${flat(first.title || "Untitled")}`);
+    if (first.author) out.push(`*${flat(first.author)}*`);
+    out.push("");
+    const chapters = await chaptersFor(bookID);
+    const reading = [...group].sort((a, b) => Number(a.start ?? 0) - Number(b.start ?? 0));
+    for (const h of reading) {
+      out.push(quoteBlock(String(h.text ?? "")), "");
+      const note = noteOf(h);
+      if (note) out.push(note, "");
+      const where = [chapterAt(chapters, Number(h.start) || 0), whenOf(h.createdAt)].filter(Boolean).join(", ");
+      if (where) out.push(`— ${where}`, "");
+    }
+  }
+  return out.join("\n");
 }
