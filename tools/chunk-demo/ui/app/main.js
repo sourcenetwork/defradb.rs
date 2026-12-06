@@ -86,7 +86,7 @@ function notFound() {
 registerRoute("home", async (el) => renderHome(el));
 registerRoute("read", async (el, ctx) => renderReader(el, { id: ctx.id, at: ctx.param("at") }));
 registerRoute("book", async (el, ctx) => renderBook(el, { id: ctx.id }));
-registerRoute("ask", async (el, ctx) => renderAsk(el, { q: ctx.param("q") }));
+registerRoute("ask", async (el, ctx) => renderAsk(el, { q: ctx.param("q"), books: ctx.param("books"), passages: ctx.param("passages") }));
 registerRoute("highlights", async (el) => renderHighlights(el));
 registerRoute("devices", async (el) => renderDevices(el));
 

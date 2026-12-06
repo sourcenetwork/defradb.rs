@@ -26,6 +26,7 @@ import {
   saveProgress,
 } from "./lib/reader.ts";
 import { activitySummaryOf, dayOf, isDay, readToday, recordActivity } from "./lib/activity.ts";
+import { askCounts } from "./lib/grouped.ts";
 import { addToShelf, createShelf, deleteShelf, forgetShelfEntries, listShelves, removeFromShelf } from "./lib/shelves.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
@@ -369,8 +370,7 @@ route("POST", "/api/:n/ask", async ([n], req) => {
   const b = await body(req);
   const text = String(b.text ?? "").trim();
   if (!text) throw new HttpError(400, "send a question in text");
-  const limit = Math.min(20, Math.max(1, Math.round(Number(b.limit ?? 5)) || 5));
-  return ask(nodes.get(n).url, text, limit, String(b.bookID ?? ""));
+  return ask(nodes.get(n).url, text, askCounts(b.books, b.passages), String(b.bookID ?? ""));
 });
 
 route("GET", "/api/:n/collections", async ([n], _req, url) => {

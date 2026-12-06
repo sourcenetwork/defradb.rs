@@ -5,6 +5,8 @@ const NODE_KEY = "folio-node";
 const SIZE_KEY = "folio-size";
 const THEME_KEY = "folio-theme";
 const FONT_KEY = "folio-font";
+const BOOKS_KEY = "folio-books";
+const PASSAGES_KEY = "folio-passages";
 
 const read = (k, d) => {
   try {
@@ -50,6 +52,26 @@ export const getFont = () => {
   return FONTS.some(([name]) => name === f) ? f : "serif";
 };
 export const setFontPref = (f) => write(FONT_KEY, f);
+
+// How much an ask returns: books on the page, and passages shown from each.
+export const BOOKS_MAX = 20;
+export const PASSAGES_MAX = 10;
+const ASK_DEFAULTS = { books: 5, passages: 3 };
+
+const askCount = (raw, fallback, max) => {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const n = Math.round(Number(raw));
+  return Number.isFinite(n) ? Math.min(max, Math.max(1, n)) : fallback;
+};
+
+export const getAskCounts = () => ({
+  books: askCount(read(BOOKS_KEY, ""), ASK_DEFAULTS.books, BOOKS_MAX),
+  passages: askCount(read(PASSAGES_KEY, ""), ASK_DEFAULTS.passages, PASSAGES_MAX),
+});
+export function setAskCounts(counts) {
+  write(BOOKS_KEY, String(askCount(counts?.books, ASK_DEFAULTS.books, BOOKS_MAX)));
+  write(PASSAGES_KEY, String(askCount(counts?.passages, ASK_DEFAULTS.passages, PASSAGES_MAX)));
+}
 
 export const getTheme = () => read(THEME_KEY, "");
 export const setThemePref = (t) => write(THEME_KEY, t);

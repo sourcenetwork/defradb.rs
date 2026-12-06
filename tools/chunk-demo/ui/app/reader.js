@@ -1211,7 +1211,7 @@ export async function renderReader(host, params = {}) {
       out.innerHTML = busy("Searching this book…");
       let res;
       try {
-        res = await call("/ask", { body: { text, limit: 10, bookID: id } });
+        res = await call("/ask", { body: { text, books: 1, passages: 10, bookID: id } });
       } catch (err) {
         if (run === mine && !dead) out.innerHTML = `<p class="err">${esc(searchFailure(err))}</p>`;
         return;

@@ -1,6 +1,20 @@
-import { gqlData } from "./defra.ts";
+import { gql, gqlData } from "./defra.ts";
 import { embed } from "./ollama.ts";
 import { MAX_PAGE, cacheGet, cacheSet, locate, paginate, type PageSize } from "./pages.ts";
+import {
+  ASK_DEFAULTS,
+  askCounts,
+  groupedPassages,
+  groupedQuery,
+  groupedRefused,
+  passageQuery,
+  passageRows,
+  trimPerBook,
+  vecLiteral,
+  vecShort,
+  type AskCounts,
+  type Passage,
+} from "./grouped.ts";
 
 export class ReaderError extends Error {
   status: number;
@@ -358,56 +372,66 @@ export async function allHighlights(url: string) {
     .map((h: HighlightRow) => ({ ...h, title: books.get(h.bookID)?.title ?? "", author: books.get(h.bookID)?.author ?? "" }));
 }
 
-const vecLiteral = (v: number[]) => `[${v.map((x) => x.toFixed(6)).join(", ")}]`;
-
 export interface AskResult {
   chunkID: string;
   bookID: string;
   title: string;
   author: string;
-  sim: number;
+  sim: number | null;
   text: string;
   chapter: string;
   offset: number;
   page: number;
 }
 
+/** A node that refuses the grouped plan is asked once more the old way, and not asked to group again. */
+const ungrouped = new Set<string>();
+
 /** Passage search that answers a reader's question with where in the book to read. */
-export async function ask(url: string, text: string, limit: number, bookID: string) {
+export async function ask(url: string, text: string, counts: AskCounts = ASK_DEFAULTS, bookID = "") {
+  const howMany = askCounts(counts.books, counts.passages);
   const t0 = performance.now();
   const v = await embed(text);
   const embedMs = Math.round(performance.now() - t0);
-  const filter = bookID ? `, filter: {_sourceID: {_eq: $id}}` : "";
   const t1 = performance.now();
-  const d = await gqlData(
-    url,
-    `query${bookID ? " ($id: String)" : ""} {
-  Book__body_chunk(order: {_alias: {sim: DESC}}, limit: ${limit}${filter}) {
-    _docID text _sourceID
-    sim: SIMILARITY(body_v: {vector: ${vecLiteral(v)}})
-    source { _docID title author }
+  // The old path is read wide enough that a book with many near passages cannot fill every slot itself.
+  const wide = Math.min(200, howMany.books * howMany.passages * 4);
+  let rows: Passage[] = [];
+  let sent = groupedQuery(vecShort(v), howMany);
+  // A single-book read would group to one book, so it goes straight to the per-passage path.
+  let fellBack = Boolean(bookID) || ungrouped.has(url);
+  if (!fellBack) {
+    const res = await gql(url, groupedQuery(vecLiteral(v), howMany));
+    if (!groupedRefused(res)) rows = groupedPassages(res.data);
+    else {
+      ungrouped.add(url);
+      fellBack = true;
+    }
   }
-}`,
-    bookID ? { id: bookID } : undefined,
-  );
+  if (fellBack) {
+    const query = passageQuery(vecLiteral(v), wide, bookID);
+    const d = await gqlData(url, query, bookID ? { id: bookID } : undefined);
+    rows = trimPerBook(passageRows(d), bookID ? { books: 1, passages: howMany.passages } : howMany);
+    sent = passageQuery(vecShort(v), wide, bookID);
+  }
   const ms = Math.round(performance.now() - t1);
-  const rows: any[] = d.Book__body_chunk ?? [];
+
   const books = new Map<string, { body: string; title: string; author: string; pages: ReturnType<typeof paginate>["pages"] }>();
-  for (const id of new Set(rows.map((r) => r._sourceID as string))) {
+  for (const id of new Set(rows.map((r) => r.bookID))) {
     const book = await paginatedBook(url, id, "m").catch(() => null);
     if (!book) continue;
     books.set(id, { body: book.body, title: book.meta.title, author: book.meta.author, pages: book.paginated.pages });
   }
   const results: AskResult[] = rows.map((r) => {
-    const book = books.get(r._sourceID);
+    const book = books.get(r.bookID);
     const at = book ? book.body.indexOf(r.text) : -1;
     const offset = at < 0 ? 0 : at;
     const page = book?.pages.length ? book.pages[locate(book.pages, offset)] : null;
     return {
-      chunkID: r._docID,
-      bookID: r._sourceID,
-      title: r.source?.title ?? book?.title ?? "",
-      author: r.source?.author ?? book?.author ?? "",
+      chunkID: r.chunkID,
+      bookID: r.bookID,
+      title: r.title || book?.title || "",
+      author: r.author || book?.author || "",
       sim: r.sim,
       text: r.text,
       chapter: page?.chapter ?? "Opening",
@@ -415,5 +439,5 @@ export async function ask(url: string, text: string, limit: number, bookID: stri
       page: page?.index ?? 0,
     };
   });
-  return { embedMs, ms, results };
+  return { embedMs, ms, results, books: howMany.books, passages: howMany.passages, sent, grouped: !fellBack };
 }
