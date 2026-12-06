@@ -18,6 +18,22 @@ export const ARTICLE_SDL = `type Article {
   body: String @chunk(maxChars: ${ARTICLE_MAX_CHARS})
 }`;
 
+export const READING_SDL = `type Reading {
+  bookID: String @index(unique: true)
+  offset: Int
+  updatedAt: DateTime
+}`;
+
+export const HIGHLIGHT_SDL = `type Highlight {
+  bookID: String @index
+  start: Int
+  end: Int
+  text: String
+  note: String
+  color: String
+  createdAt: DateTime
+}`;
+
 export interface GqlResult {
   data?: any;
   errors?: { message: string }[];

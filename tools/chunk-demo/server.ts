@@ -1,17 +1,34 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
+import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, HIGHLIGHT_SDL, READING_SDL, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
 import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
 import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
 import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
 import { addBook, chunkVector, editDoc, getBook, listBooks, search } from "./lib/books.ts";
 import { snapshot } from "./lib/storage.ts";
 import { ARTICLE_TEXT, articleOn, createArticle, saveArticle } from "./lib/article.ts";
+import { parseUpload } from "./lib/upload.ts";
+import { cacheForget, pageSize } from "./lib/pages.ts";
+import {
+  addHighlight,
+  allHighlights,
+  ask,
+  deleteHighlight,
+  editHighlight,
+  highlightsOf,
+  locateOffset,
+  pagesOf,
+  progressByBook,
+  progressOf,
+  readingList,
+  saveProgress,
+} from "./lib/reader.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
 const UI = join(import.meta.dirname, "ui");
 const MAX_NODES = 4;
+const MAX_UPLOAD = 64 * 1024 * 1024;
 const REPLICATED = ["Article"];
 
 const nodes = new NodeManager();
@@ -72,6 +89,20 @@ function send(res: ServerResponse, status: number, data: unknown) {
   res.end(JSON.stringify(data));
 }
 
+/** The upload route takes raw bytes, so it may not share `body`, which parses JSON. */
+async function rawBody(req: IncomingMessage): Promise<Buffer> {
+  const declared = Number(req.headers["content-length"] ?? 0);
+  if (declared > MAX_UPLOAD) throw new HttpError(413, "the file is larger than 64 MiB");
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_UPLOAD) throw new HttpError(413, "the file is larger than 64 MiB");
+    parts.push(chunk as Buffer);
+  }
+  return Buffer.concat(parts);
+}
+
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
 };
@@ -113,7 +144,13 @@ route("POST", "/api/:n/gql", async ([n], req) => {
   return gql(nodes.get(n).url, b.query, b.variables);
 });
 
-route("GET", "/api/:n/books", async ([n]) => listBooks(nodes.get(n).url, embedding.ok));
+route("GET", "/api/:n/books", async ([n]) => {
+  const url = nodes.get(n).url;
+  const books = await listBooks(url, embedding.ok);
+  // The shelf already knows every body's length, so progress needs no second read.
+  const progress = await progressByBook(url, new Map(books.map((b: any) => [b.docID, b.size as number])));
+  return books.map((b: any) => ({ ...b, percent: progress.get(b.docID)?.percent ?? 0, updatedAt: progress.get(b.docID)?.updatedAt ?? null }));
+});
 route("POST", "/api/:n/books", async ([n], req) => {
   const b = await body(req);
   const book = b.gutenberg
@@ -127,11 +164,86 @@ route("POST", "/api/:n/books", async ([n], req) => {
 route("GET", "/api/:n/books/:id", async ([n, id]) => getBook(nodes.get(n).url, id));
 route("POST", "/api/:n/books/:id/edit", async ([n, id], req) => {
   const b = await body(req);
-  return editDoc(nodes.get(n).url, "Book", id, String(b.body));
+  const out = await editDoc(nodes.get(n).url, "Book", id, String(b.body));
+  cacheForget(nodes.get(n).url, id);
+  return out;
 });
 route("GET", "/api/:n/chunks/:id/vector", async ([n, id]) => ({ vector: await chunkVector(nodes.get(n).url, id) }));
-route("DELETE", "/api/:n/books/:id", async ([n, id]) =>
-  gqlData(nodes.get(n).url, `mutation { delete_Book(docID: ${q(id)}) { _docID } }`));
+route("DELETE", "/api/:n/books/:id", async ([n, id]) => {
+  const out = await gqlData(nodes.get(n).url, `mutation { delete_Book(docID: ${q(id)}) { _docID } }`);
+  cacheForget(nodes.get(n).url, id);
+  return out;
+});
+
+route("POST", "/api/:n/upload", async ([n], req) => {
+  const header = String(req.headers["x-filename"] ?? "");
+  let name = header;
+  try {
+    name = decodeURIComponent(header);
+  } catch {
+    // A header that is not valid percent-encoding is the client's mistake, not a crash.
+    throw new HttpError(400, "x-filename is not URI-encoded");
+  }
+  const bytes = await rawBody(req);
+  let file: { title: string; author: string; body: string };
+  try {
+    file = parseUpload(name, bytes);
+  } catch (e) {
+    throw new HttpError(400, (e as Error).message);
+  }
+  if (!file.body.trim()) throw new HttpError(400, "the file has no text");
+  const added = await addBook(nodes.get(n).url, file.title, file.author, file.body);
+  return { ...added, title: file.title, author: file.author, size: file.body.length };
+});
+
+route("GET", "/api/:n/books/:id/pages", async ([n, id], _req, url) => {
+  const from = Number(url.searchParams.get("from") ?? 0) || 0;
+  const count = Math.min(6, Math.max(1, Math.round(Number(url.searchParams.get("count") ?? 2)) || 2));
+  return pagesOf(nodes.get(n).url, id, from, count, pageSize(url.searchParams.get("size")));
+});
+route("GET", "/api/:n/books/:id/locate", async ([n, id], _req, url) =>
+  locateOffset(nodes.get(n).url, id, Number(url.searchParams.get("offset") ?? 0) || 0, pageSize(url.searchParams.get("size"))));
+route("GET", "/api/:n/books/:id/progress", async ([n, id]) => progressOf(nodes.get(n).url, id));
+route("PUT", "/api/:n/books/:id/progress", async ([n, id], req) => {
+  const b = await body(req);
+  return saveProgress(nodes.get(n).url, id, Number(b.offset ?? 0) || 0);
+});
+route("GET", "/api/:n/reading", async ([n]) => readingList(nodes.get(n).url));
+
+route("GET", "/api/:n/books/:id/highlights", async ([n, id]) => highlightsOf(nodes.get(n).url, id));
+route("POST", "/api/:n/books/:id/highlights", async ([n, id], req) => {
+  const b = await body(req);
+  const start = Math.max(0, Math.round(Number(b.start ?? 0)) || 0);
+  const end = Math.max(start, Math.round(Number(b.end ?? start)) || start);
+  if (typeof b.text !== "string" || !b.text) throw new HttpError(400, "send the highlighted text");
+  return addHighlight(nodes.get(n).url, id, {
+    start,
+    end,
+    text: b.text,
+    note: typeof b.note === "string" ? b.note : undefined,
+    color: typeof b.color === "string" ? b.color : undefined,
+  });
+});
+route("PATCH", "/api/:n/highlights/:hid", async ([n, hid], req) => {
+  const b = await body(req);
+  return editHighlight(
+    nodes.get(n).url,
+    hid,
+    typeof b.note === "string" ? b.note : undefined,
+    typeof b.color === "string" ? b.color : undefined,
+  );
+});
+route("DELETE", "/api/:n/highlights/:hid", async ([n, hid]) => deleteHighlight(nodes.get(n).url, hid));
+route("GET", "/api/:n/highlights", async ([n]) => allHighlights(nodes.get(n).url));
+
+route("POST", "/api/:n/ask", async ([n], req) => {
+  if (!embedding.ok) throw new HttpError(503, `search needs Ollama: ${embedding.reason}`);
+  const b = await body(req);
+  const text = String(b.text ?? "").trim();
+  if (!text) throw new HttpError(400, "send a question in text");
+  const limit = Math.min(20, Math.max(1, Math.round(Number(b.limit ?? 5)) || 5));
+  return ask(nodes.get(n).url, text, limit, String(b.bookID ?? ""));
+});
 
 route("GET", "/api/:n/collections", async ([n], _req, url) => {
   const u = nodes.get(n).url;
@@ -198,7 +310,7 @@ const server = createServer(async (req, res) => {
 
 async function boot() {
   embedding = await checkOllama();
-  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}`;
+  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}\n\n${READING_SDL}\n\n${HIGHLIGHT_SDL}`;
   const db0 = await addNode(true);
   articleID = (await articleOn(db0)).docID ?? (await createArticle(db0));
   await new Promise<void>((ok) => server.listen(PORT, "127.0.0.1", ok));

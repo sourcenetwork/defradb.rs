@@ -28,6 +28,25 @@ async function call(path: string, body?: unknown) {
   return data;
 }
 
+async function callWith(method: string, path: string, body?: unknown) {
+  const res = await fetch(BASE + path, {
+    method, headers: body === undefined ? {} : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json();
+  assert.ok(res.ok, `${method} ${path}: ${data.error}`);
+  return data;
+}
+
+/** The upload route reads raw bytes and names the file in a header. */
+async function upload(path: string, name: string, text: string) {
+  const res = await fetch(BASE + path, {
+    method: "POST", headers: { "content-type": "application/octet-stream", "x-filename": encodeURIComponent(name) }, body: text,
+  });
+  const data = await res.json();
+  assert.ok(res.ok, `upload ${name}: ${data.error}`);
+  return data;
+}
+
 before(async () => {
   server = spawn(process.execPath, [join(import.meta.dirname, "..", "server.ts")], {
     // Its own data dir, so a demo already running on .cache/data doesn't hold the lock.
@@ -62,6 +81,8 @@ test("one node starts with the schema and the article", async () => {
   const s = await call("/api/state");
   assert.equal(s.nodes.length, 1);
   assert.match(s.schemas, /@chunk/);
+  assert.match(s.schemas, /type Reading/);
+  assert.match(s.schemas, /type Highlight/);
   assert.ok(s.articleID.startsWith("bae-"));
 });
 
@@ -82,6 +103,57 @@ test("a small book gets its chunks, an edit swaps one, and search finds it", asy
   }
   const r = await call("/api/db0/search", { q: "how a delta forms", mode: "passages", k: 1 });
   assert.equal(r.rows[0]._sourceID, added.docID);
+});
+
+test("an uploaded markdown file lands as a book with pages", async () => {
+  const up = await upload("/api/db0/upload", "rivers.md", "# Rivers\n\nRivers start as threads of rain.\n\nA spring feeds the first channel.\n");
+  assert.equal(up.title, "Rivers");
+  assert.equal(up.author, "unknown");
+  assert.ok(up.size > 0);
+  assert.ok(up.chunks >= 1);
+  const paged = await call(`/api/db0/books/${up.docID}/pages?size=s&count=1`);
+  assert.equal(paged.total >= 1, true);
+  assert.equal(paged.pages[0].index, 0);
+  assert.equal(paged.pages[0].chapter, "Rivers");
+  const at = await call(`/api/db0/books/${up.docID}/locate?offset=${paged.pages[0].start}&size=s`);
+  assert.equal(at.page, 0);
+});
+
+test("progress saves, reads back and reaches the shelf", async () => {
+  const added = await call("/api/db0/books", { title: "Progress", author: "test", text: BOOK });
+  const saved = await callWith("PUT", `/api/db0/books/${added.docID}/progress`, { offset: 20 });
+  assert.equal(saved.offset, 20);
+  assert.equal(saved.page, 0);
+  const again = await callWith("PUT", `/api/db0/books/${added.docID}/progress`, { offset: 40 });
+  assert.equal(again.offset, 40);
+  const read = await call(`/api/db0/books/${added.docID}/progress`);
+  assert.equal(read.offset, 40);
+  assert.ok(read.total >= 1);
+  const shelf = await call("/api/db0/books");
+  const row = shelf.find((b: any) => b.docID === added.docID);
+  assert.ok(row.percent > 0);
+  const reading = await call("/api/db0/reading");
+  assert.ok(reading.some((r: any) => r.docID === added.docID));
+});
+
+test("a highlight is added, edited, listed and deleted", async () => {
+  const added = await call("/api/db0/books", { title: "Marks", author: "test", text: BOOK });
+  const made = await call(`/api/db0/books/${added.docID}/highlights`, { start: 0, end: 8, text: "# Rivers" });
+  assert.equal(made.start, 0);
+  assert.equal(made.note, "");
+  assert.equal(made.color, "yellow");
+  const edited = await callWith("PATCH", `/api/db0/highlights/${made._docID}`, { note: "a start" });
+  assert.equal(edited.note, "a start");
+  assert.equal(edited.color, "yellow");
+  const inBook = await call(`/api/db0/books/${added.docID}/highlights`);
+  assert.equal(inBook.length, 1);
+  assert.equal(inBook[0]._docID, made._docID);
+  const every = await call("/api/db0/highlights");
+  const row = every.find((h: any) => h._docID === made._docID);
+  assert.equal(row.title, "Marks");
+  assert.equal(row.author, "test");
+  await callWith("DELETE", `/api/db0/highlights/${made._docID}`);
+  assert.deepEqual(await call(`/api/db0/books/${added.docID}/highlights`), []);
 });
 
 test("a storage snapshot reads db0's chunk collections from a copy", async () => {

@@ -1,0 +1,207 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { deflateRawSync } from "node:zlib";
+import { parseUpload, decodeEntities, htmlToText, UNSUPPORTED } from "../lib/upload.ts";
+import { unzip } from "../lib/zip.ts";
+
+interface ZipFile {
+  name: string;
+  text: string;
+  deflate?: boolean;
+}
+
+const crcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Buffer): number {
+  let c = 0xffffffff;
+  for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** A ZIP with no extra fields and no comment, which is all the reader has to understand. */
+function makeZip(files: ZipFile[]): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let at = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name, "utf8");
+    const data = Buffer.from(f.text, "utf8");
+    const packed = f.deflate ? deflateRawSync(data) : data;
+    const method = f.deflate ? 8 : 0;
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(packed.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(packed.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(at, 42);
+    locals.push(local, name, packed);
+    centrals.push(central, name);
+    at += local.length + name.length + packed.length;
+  }
+  const dir = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(dir.length, 12);
+  end.writeUInt32LE(at, 16);
+  return Buffer.concat([...locals, dir, end]);
+}
+
+const chapter = (title: string, ...paras: string[]) =>
+  `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>${title}</title><style>p { margin: 0 }</style></head>
+<body><h1>${title}</h1>${paras.map((p) => `<p>${p}</p>`).join("")}</body></html>`;
+
+const EPUB = {
+  mimetype: "application/epub+zip",
+  container: `<?xml version="1.0" encoding="utf-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`,
+  // The manifest lists three, the spine reads two and one of them second.
+  opf: `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>The Long Way</dc:title>
+    <dc:creator>Ada Lovelace</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="c1" href="text/one.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="text/two.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c3" href="text/never.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="c2"/>
+    <itemref idref="c1"/>
+  </spine>
+</package>`,
+  one: chapter("Second", "Rivers &amp; rain feed the sea.", "The delta grows."),
+  two: chapter("First", "A spring starts it all."),
+};
+
+const epubBytes = () =>
+  makeZip([
+    { name: "mimetype", text: EPUB.mimetype },
+    { name: "META-INF/container.xml", text: EPUB.container, deflate: true },
+    { name: "OEBPS/content.opf", text: EPUB.opf, deflate: true },
+    { name: "OEBPS/text/one.xhtml", text: EPUB.one, deflate: true },
+    { name: "OEBPS/text/two.xhtml", text: EPUB.two, deflate: true },
+  ]);
+
+test("the zip reader walks stored and deflated entries", () => {
+  const names = unzip(epubBytes()).map((e) => e.name);
+  assert.deepEqual(names, ["mimetype", "META-INF/container.xml", "OEBPS/content.opf", "OEBPS/text/one.xhtml", "OEBPS/text/two.xhtml"]);
+  const [mime, container] = unzip(epubBytes());
+  assert.equal(mime.data.toString(), "application/epub+zip");
+  assert.match(container.data.toString(), /full-path="OEBPS\/content.opf"/);
+});
+
+test("an epub reads its title, author and spine order, not the manifest's", () => {
+  const book = parseUpload("The Long Way.epub", epubBytes());
+  assert.equal(book.title, "The Long Way");
+  assert.equal(book.author, "Ada Lovelace");
+  const headings = book.body.split("\n\n").filter((b) => b.startsWith("# "));
+  assert.deepEqual(headings, ["# First", "# Second"]);
+  assert.ok(book.body.indexOf("# First") < book.body.indexOf("# Second"));
+  assert.ok(book.body.includes("Rivers & rain feed the sea."));
+  assert.ok(!book.body.includes("never"), "the manifest's unused item is not in the body");
+});
+
+test("html turns headings into # lines and decodes the common entities", () => {
+  const html = `<html><body><script>var x = "<p>no</p>";</script>
+    <style>.a { color: red }</style>
+    <h2>A &amp; B</h2>
+    <h3>Tiny &lt;note&gt;</h3>
+    <p>One
+       line &quot;here&quot; &#39;quoted&#39;.</p>
+    <p>na&nbsp;nbsp &#8212; dash &#x2014; done</p>
+    <div>a div</div><ul><li>an item</li></ul></body></html>`;
+  assert.equal(
+    htmlToText(html),
+    "# A & B\n\n# Tiny <note>\n\nOne line \"here\" 'quoted'.\n\nna nbsp — dash — done\n\na div\n\nan item",
+  );
+});
+
+test("entities decode by name and by code", () => {
+  assert.equal(decodeEntities("&amp;&lt;&gt;&quot;&#39;"), "&<>\"'");
+  assert.equal(decodeEntities("&#8212;&#x2014;&nbsp;"), "—— ");
+  assert.equal(decodeEntities("&unknown; &amp"), "&unknown; &amp");
+});
+
+test("a plain text upload takes its title from its first heading", () => {
+  const bytes = Buffer.from("\uFEFF# Rivers\n\nRivers start as threads of rain.\n\nA spring feeds the first channel.\n");
+  const book = parseUpload("Rivers.md", bytes);
+  assert.equal(book.title, "Rivers");
+  assert.equal(book.author, "unknown");
+  assert.equal(book.body, "# Rivers\n\nRivers start as threads of rain.\n\nA spring feeds the first channel.");
+});
+
+test("a text file with no heading takes the file name", () => {
+  const book = parseUpload("the-sea.md", Buffer.from("Where a river meets the sea it slows.\n"));
+  assert.equal(book.title, "the-sea");
+  assert.equal(book.body, "Where a river meets the sea it slows.");
+});
+
+test("an html upload with no heading takes the file name and reports an unknown author", () => {
+  const book = parseUpload("notes.html", Buffer.from("<p>just a paragraph</p>"));
+  assert.equal(book.title, "notes");
+  assert.equal(book.author, "unknown");
+  assert.equal(book.body, "just a paragraph");
+});
+
+test("a Gutenberg text file is cleaned by the Gutenberg reader", () => {
+  const raw = `The Project Gutenberg eBook of Rivers
+Title: Rivers
+Author: Nobody
+
+*** START OF THE PROJECT GUTENBERG EBOOK RIVERS ***
+
+CHAPTER I.
+
+It was a river.
+
+*** END OF THE PROJECT GUTENBERG EBOOK RIVERS ***
+`;
+  const book = parseUpload("rivers.txt", Buffer.from(raw));
+  assert.equal(book.title, "Rivers");
+  assert.equal(book.author, "Nobody");
+  assert.equal(book.body, "# CHAPTER I.\n\nIt was a river.");
+});
+
+test("an unsupported extension names the file type and the ones we read", () => {
+  assert.throws(() => parseUpload("scan.pdf", Buffer.from("%PDF-1.4")), (e: Error) => {
+    assert.equal(e.message, "unsupported file type: .pdf (use .txt, .md, .html or .epub)");
+    return true;
+  });
+  assert.equal(UNSUPPORTED(".rtf"), "unsupported file type: .rtf (use .txt, .md, .html or .epub)");
+});
