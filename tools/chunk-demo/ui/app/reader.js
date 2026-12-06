@@ -14,6 +14,16 @@ const BACK = 4000;
 const LIVE_MS = 5000;
 // Long enough to notice the bar, short enough that it stops covering the last line of the page.
 const REMOTE_MS = 20000;
+// A remembered speed outside these is no speed at all, so it falls back to normal.
+const RATES = [0.8, 1, 1.25, 1.5];
+const RATE_KEY = "folio-rate";
+const VOICE_KEY = "folio-voice";
+// One utterance carries a sentence or two: browsers cut a long one short, and its end is what turns the page.
+const SAY_CHUNK = 160;
+// No voice says this many letters this fast, so an end this quick is a voice that never spoke.
+const SAY_SHORT_MS = 250;
+// Longer than any page takes to lay out, so a spread that never arrives ends the reading instead of hanging it.
+const SAY_TURN_MS = 6000;
 
 export async function renderReader(host, params = {}) {
   const id = params.id;
@@ -32,6 +42,10 @@ export async function renderReader(host, params = {}) {
         <button type="button" id="btn-find" aria-label="Search this book" aria-haspopup="dialog">⌕ <span class="lbl">Search</span></button>
         <button type="button" id="btn-aa" aria-label="Text size and theme" aria-haspopup="dialog">Aa</button>
         <button type="button" id="btn-hl" aria-label="Highlights" aria-haspopup="dialog">✎ <span class="lbl">Highlights</span></button>
+        <button type="button" id="btn-say" aria-label="Read this page aloud" title="Read aloud (r)"><span class="ico">▶</span> <span class="lbl">Read</span></button>
+        <button type="button" id="btn-say-stop" aria-label="Stop reading aloud" title="Stop reading aloud (r)" hidden>■ <span class="lbl">Stop</span></button>
+        <button type="button" id="say-voice-btn" aria-label="Read aloud voice" aria-haspopup="dialog">🗣 <span class="lbl say-name">Voice</span></button>
+        <button type="button" id="say-rate-btn" aria-label="Read aloud speed" aria-haspopup="dialog">1×</button>
         <button type="button" id="btn-help" aria-label="Reading keys" aria-haspopup="dialog" title="Reading keys (?)">?</button>
       </div>
     </div>
@@ -162,6 +176,335 @@ export async function renderReader(host, params = {}) {
     setTimeout(() => d.remove(), 4200);
   }
 
+  /* ---------- reading aloud ---------- */
+
+  const speech = window.speechSynthesis;
+  const sayable = !!window.SpeechSynthesisUtterance && !!speech;
+  const sayBtn = host.querySelector("#btn-say");
+  const stopBtn = host.querySelector("#btn-say-stop");
+  const voiceBtn = host.querySelector("#say-voice-btn");
+  const rateBtn = host.querySelector("#say-rate-btn");
+  if (!sayable) for (const b of [sayBtn, stopBtn, voiceBtn, rateBtn]) b.hidden = true;
+
+  const readPref = (key, fallback) => {
+    try {
+      return localStorage.getItem(key) || fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const writePref = (key, value) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {}
+  };
+
+  const chosenRate = Number(readPref(RATE_KEY, "1"));
+  let ratePref = RATES.includes(chosenRate) ? chosenRate : 1;
+  let saying = false; // a spread is being read, even through the pause between its paragraphs
+  let muted = false; // the reader paused: the words stay marked, the sound is off
+  let hold = null; // the paragraph the voice reached and how far into it, so a pause keeps the place
+  let wantMore = false; // the reading asked for the next spread and is waiting for it
+  let readTurnAt = -1; // the spread the reading last asked to leave, so a page that does not move ends it
+  let sayRun = 0; // the reading in progress, so a voice left over from another spread can say nothing
+  let turnTimer = 0; // a page the reading asked for and never got, so a spread that will not draw ends it
+
+  const voices = () => [...(speech?.getVoices?.() ?? [])];
+
+  /** The remembered voice, or the browser's own pick for the page's language. */
+  function pickVoice() {
+    const uri = readPref(VOICE_KEY, "");
+    return voices().find((v) => v.voiceURI === uri) ?? null;
+  }
+
+  /** The play button says what it starts, and the voice and speed buttons name what they set. */
+  function syncSayTools() {
+    rd.dataset.say = saying ? (muted ? "paused" : "reading") : "off";
+    if (!sayable) return;
+    const voice = pickVoice();
+    voiceBtn.querySelector(".say-name").textContent = voice ? voice.name : "Voice";
+    voiceBtn.setAttribute("aria-label", `Read aloud voice: ${voice ? voice.name : "the browser's choice"}`);
+    rateBtn.textContent = `${ratePref}×`;
+    // The bar button says what it does next: start the voice, hold it, or take it up again where it stopped.
+    const live = saying && !muted;
+    sayBtn.querySelector(".ico").textContent = live ? "⏸" : "▶";
+    sayBtn.querySelector(".lbl").textContent = !saying ? "Read" : muted ? "Resume" : "Pause";
+    sayBtn.setAttribute("aria-label", !saying ? "Read this page aloud" : muted ? "Resume reading aloud" : "Pause reading aloud");
+    stopBtn.hidden = !saying;
+  }
+
+  const flat = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
+
+  /** A paragraph as the words to say, without the italic markers the page keeps hidden. */
+  function sayableText(el) {
+    const copy = el.cloneNode(true);
+    for (const m of copy.querySelectorAll(".mk")) m.remove();
+    return flat(copy.textContent);
+  }
+
+  /** The paragraphs of the spread on screen, as the words the reader sees there. */
+  async function parcel() {
+    const first = onScreen[0]?.start ?? offset;
+    const end = onScreen[onScreen.length - 1]?.end ?? total();
+    const got = await blocksAt(first);
+    if (dead) return [];
+    const out = [];
+    for (const b of got.blocks) {
+      if (!b.text || b.start < first || b.start >= end) continue;
+      const el = spreadEl.querySelector(`[data-start="${b.start}"]`);
+      // Words past the page edge are not on screen yet; the spread that draws them says them.
+      if (!el) continue;
+      const text = sayableText(el);
+      if (text) out.push({ start: b.start, text });
+    }
+    return out.sort((a, b) => a.start - b.start);
+  }
+
+  /** The paragraphs of the spread on screen and the one `at` starts, or null when that spread is not drawn. */
+  async function cueFor(at) {
+    if (!onScreen.length || at >= onScreen[onScreen.length - 1].end) return null;
+    const here = await parcel();
+    const found = here.findIndex((p) => p.start >= at);
+    // `at` inside the last paragraph of a spread cut by the page edge still belongs to that paragraph.
+    return { here, i: found < 0 ? here.length - 1 : found };
+  }
+
+  /** The paragraph being read: one at a time, so the page does not fill with light. */
+  function paintSaid(start) {
+    for (const el of spreadEl.querySelectorAll(".said")) el.classList.remove("said");
+    if (start == null) return;
+    spreadEl.querySelector(`[data-start="${start}"]`)?.classList.add("said");
+  }
+
+  /** Where the word holding `chars` begins, so a resumed reading starts on a word and not inside one. */
+  function wordStart(text, chars) {
+    if (!(chars > 0)) return 0;
+    let at = 0;
+    for (const m of String(text).matchAll(/\S+\s*/g)) {
+      if (m.index + m[0].length > chars) return m.index;
+      at = m.index;
+    }
+    return at;
+  }
+
+  /** How much of a paragraph one utterance carries: sentences when it has them, whole words otherwise. */
+  function chunkEnd(text) {
+    if (text.length <= SAY_CHUNK) return text.length;
+    const head = text.slice(0, SAY_CHUNK);
+    const stop = Math.max(head.lastIndexOf(". "), head.lastIndexOf("! "), head.lastIndexOf("? "), head.lastIndexOf("; "));
+    if (stop > SAY_CHUNK / 3) return stop + 1;
+    const space = head.lastIndexOf(" ");
+    return space > 0 ? space + 1 : SAY_CHUNK;
+  }
+
+  /** Says one paragraph and marks it; the voice reaching the end is what moves the spread along. */
+  function sayPiece(here, i, skip, run) {
+    if (!saying || muted || dead || run !== sayRun) return;
+    const piece = here[i];
+    if (!piece) return turnForRead();
+    const from = Math.max(0, Math.min(skip, piece.text.length - 1));
+    const step = chunkEnd(piece.text.slice(from));
+    const rest = piece.text.slice(from, from + step);
+    if (!rest.trim()) return sayPiece(here, i + 1, 0, run);
+    paintSaid(piece.start);
+    hold = { start: piece.start, chars: from };
+    const voice = new SpeechSynthesisUtterance(rest);
+    voice.rate = ratePref;
+    const pick = pickVoice();
+    if (pick) voice.voice = pick;
+    voice.lang = pick?.lang || document.documentElement.lang || navigator.language || "en";
+    // Only the reading still in progress may speak next, so a cancelled or replaced voice says nothing.
+    const live = () => !dead && !muted && saying && run === sayRun;
+    let spokeAt = 0;
+    voice.onboundary = (e) => {
+      // Word timings are the only sign of how far a paragraph got, and they put a pause back in place.
+      if (live()) hold.chars = Math.max(hold.chars, from + (e.charIndex || 0));
+    };
+    voice.onend = () => {
+      if (!live()) return;
+      // A voice that ends a whole sentence at once would turn every page at once, so the reading ends there.
+      if (Date.now() - spokeAt < SAY_SHORT_MS && rest.length > 40) return stopReading();
+      if (from + step < piece.text.length) return sayPiece(here, i, from + step, run);
+      sayPiece(here, i + 1, 0, run);
+    };
+    voice.onerror = (e) => {
+      if (!live() || e?.error === "canceled" || e?.error === "interrupted") return;
+      // A machine with no voice for this text ends the reading rather than reading on in silence.
+      stopReading();
+    };
+    spokeAt = Date.now();
+    speech.speak(voice);
+  }
+
+  /** The voice reads on from `at`, a place on the spread already drawn. */
+  async function sayFrom(at, held = null) {
+    if (!saying || muted || dead) return;
+    const run = ++sayRun;
+    const cue = await cueFor(at);
+    if (!cue) return turnForRead();
+    // The reading moved on while the words were gathered, or a spread was not drawn yet.
+    if (!saying || muted || dead || run !== sayRun) return;
+    const piece = cue.here[cue.i];
+    if (!piece) return turnForRead();
+    const from = held && held.start === piece.start ? wordStart(piece.text, held.chars) : 0;
+    // A voice still saying the spread before this one is the reason this paragraph is said now.
+    try {
+      speech.cancel();
+    } catch {}
+    sayPiece(cue.here, cue.i, from, run);
+  }
+
+  /** Turns the page for the voice once a spread is said, or ends the reading on the last one. */
+  function turnForRead() {
+    if (!saying || muted || dead) return;
+    // A spread that turns to nothing new would turn for ever, so the reading ends where it stops moving.
+    if (onScreen.length && offset === readTurnAt) return stopReading();
+    readTurnAt = offset;
+    wantMore = true;
+    // A spread that fails to draw leaves nothing to say, so waiting forever would read as a frozen voice.
+    clearTimeout(turnTimer);
+    turnTimer = setTimeout(() => wantMore && stopReading(), SAY_TURN_MS);
+    // Before the first spread is drawn there is nothing to turn from, and the draw on its way reads on instead.
+    if (!onScreen.length) return;
+    const turning = next();
+    // A last spread has nothing after it, so the reading ends there rather than waiting for a page.
+    if (!turning) return stopReading();
+    void turning.catch(() => {
+      wantMore = false;
+      stopReading();
+    });
+  }
+
+  /** Reading on into the spread just drawn, or off a place the reader went to. */
+  function cueSpread(at, opts = {}) {
+    if (wantMore) {
+      wantMore = false;
+      readTurnAt = -1;
+      clearTimeout(turnTimer);
+      if (saying && !muted) void sayFrom(at);
+      return;
+    }
+    if (!saying) return;
+    // Marks redrawn on the same spread leave the words and the paragraph where they were.
+    if (opts.repaint) return paintSaid(hold?.start ?? null);
+    // A jump is the reader's own place: the voice goes with it, or stops rather than reading the old page.
+    stopReading();
+  }
+
+  function startReading(at) {
+    if (!sayable || dead) return;
+    saying = true;
+    muted = false;
+    hold = null;
+    syncSayTools();
+    showBar();
+    void sayFrom(at);
+  }
+
+  /** A pause keeps the words and the place in them, and stops the sound. */
+  function pauseReading() {
+    if (!saying || muted) return;
+    const held = hold;
+    muted = true;
+    try {
+      speech.cancel();
+    } catch {}
+    hold = held;
+    syncSayTools();
+  }
+
+  function resumeReading() {
+    if (!saying || !muted) return;
+    muted = false;
+    syncSayTools();
+    void sayFrom(hold?.start ?? offset, hold);
+  }
+
+  function stopReading() {
+    saying = false;
+    muted = false;
+    wantMore = false;
+    readTurnAt = -1;
+    clearTimeout(turnTimer);
+    hold = null;
+    sayRun++;
+    paintSaid(null);
+    try {
+      speech?.cancel();
+    } catch {}
+    syncSayTools();
+  }
+
+  function toggleReading() {
+    if (!sayable) return;
+    if (!saying) return startReading(offset);
+    if (muted) return resumeReading();
+    pauseReading();
+  }
+
+  function openRatePanel(anchor) {
+    const pop = popup(
+      anchor,
+      `<label>Speed</label>
+      <div class="rate-row">${RATES.map((r) => `<button type="button" data-rate="${r}" aria-pressed="${r === ratePref}">${r}×</button>`).join("")}</div>`,
+    );
+    pop.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-rate]");
+      if (!b) return;
+      const want = Number(b.dataset.rate);
+      if (!RATES.includes(want)) return;
+      ratePref = want;
+      writePref(RATE_KEY, String(want));
+      closePopups();
+      syncSayTools();
+      // A new speed takes the paragraph being read again from its start, so the voice and the words agree.
+      if (saying && !muted) {
+        const at = hold?.start ?? offset;
+        stopReading();
+        startReading(at);
+      }
+    });
+  }
+
+  function openVoicePanel(anchor) {
+    const pop = popup(
+      anchor,
+      `<label for="say-voice">Voice</label>
+      <select id="say-voice"></select>
+      <p class="small muted">These voices come from this browser and this computer.</p>`,
+    );
+    const sel = pop.querySelector("#say-voice");
+    const fill = () => {
+      const list = voices();
+      if (!list.length) {
+        sel.innerHTML = `<option value="">Loading this browser's voices…</option>`;
+        return false;
+      }
+      const chosen = readPref(VOICE_KEY, "");
+      sel.innerHTML =
+        `<option value="">The browser's choice</option>` +
+        list
+          .map(
+            (v) =>
+              `<option value="${esc(v.voiceURI)}"${v.voiceURI === chosen ? " selected" : ""}>${esc(`${v.name} (${v.lang})`)}</option>`,
+          )
+          .join("");
+      return true;
+    };
+    // Chrome hands its voices over after the first call, so an empty list is filled when they arrive.
+    if (!fill()) {
+      const later = () => {
+        if (pop.isConnected && !fill()) return;
+        speech.removeEventListener?.("voiceschanged", later);
+      };
+      speech.addEventListener?.("voiceschanged", later);
+    }
+    sel.addEventListener("change", () => {
+      writePref(VOICE_KEY, sel.value);
+      syncSayTools();
+    });
+  }
+
   /* ---------- laying out the spread ---------- */
 
   /** An empty page: the box the text is measured in, and the line under it saying where the reader is. */
@@ -217,7 +560,8 @@ export async function renderReader(host, params = {}) {
       drawsActive--;
       liveBusy = drawsActive > 0;
     }
-    if (!drawsActive && !dead && mapped() && !drawnWithMap) await goTo(offset, { quiet: true, step: 0 });
+    if (!drawsActive && !dead && mapped() && !drawnWithMap) await goTo(offset, { quiet: true, step: 0, cue: false });
+    if (opts.cue !== false && !drawsActive && !dead) cueSpread(offset, opts);
   }
 
   /** Draws the spread that begins at `target`, measuring every page in the box it will be read in. */
@@ -595,7 +939,7 @@ export async function renderReader(host, params = {}) {
 
   /** Redraws the spread the reader is on, for a change in the marks it shows. */
   async function repaint() {
-    await goTo(offset, { quiet: true, step: 0 });
+    await goTo(offset, { quiet: true, step: 0, repaint: true });
     renderHighlightDrawer();
   }
 
@@ -612,6 +956,8 @@ export async function renderReader(host, params = {}) {
       // A page that now ends elsewhere means the box changed, so the whole spread is measured again.
       if (Math.abs(placed.end - onScreen[i].end) > 1) return repaint();
     }
+    // The rebuilt blocks are new elements, so the paragraph being said wears its mark again.
+    if (saying) paintSaid(hold?.start ?? null);
   }
 
   /* ---------- live sync ---------- */
@@ -1087,6 +1433,7 @@ export async function renderReader(host, params = {}) {
     ["← · PageUp", "Previous page"],
     ["Home", "Start of the book"],
     ["End", "End of the book"],
+    ["r", "Read aloud, or pause it"],
     ["Escape", "Close a panel or this list"],
     ["?", "This list"],
   ];
@@ -1174,6 +1521,10 @@ export async function renderReader(host, params = {}) {
       backStack.length = 0;
       if (mapped()) void goTo(total());
       else void pageBefore(total()).then((at) => goTo(at));
+    } else if (k === "r" || k === "R") {
+      e.preventDefault();
+      showBar();
+      toggleReading();
     } else if (k === "Escape") {
       closeHelp();
       closePopups();
@@ -1283,6 +1634,16 @@ export async function renderReader(host, params = {}) {
   host.querySelector("#btn-aa").addEventListener("click", (e) => openSettings(e.currentTarget));
   host.querySelector("#btn-find").addEventListener("click", () => (drawers.size ? closeDrawers() : openFind()));
   host.querySelector("#btn-help").addEventListener("click", () => openHelp());
+  if (sayable) {
+    sayBtn.addEventListener("click", toggleReading);
+    stopBtn.addEventListener("click", () => stopReading());
+    voiceBtn.addEventListener("click", (e) => (popups.size ? closePopups() : openVoicePanel(e.currentTarget)));
+    rateBtn.addEventListener("click", (e) => (popups.size ? closePopups() : openRatePanel(e.currentTarget)));
+    // A voice still speaking from the shelf belongs to no page here, so the book opens with the sound off.
+    speech.cancel();
+    speech.addEventListener?.("voiceschanged", syncSayTools);
+    syncSayTools();
+  }
 
   /* ---------- open ---------- */
 
@@ -1322,6 +1683,10 @@ export async function renderReader(host, params = {}) {
     stopLive();
     hideCast();
     castBar.remove();
+    // Leaving the reader ends the sound; the voice and the speed are kept for the next book.
+    stopReading();
+    speech?.removeEventListener?.("voiceschanged", syncSayTools);
+    speech?.cancel();
     stage.removeEventListener("click", onStageClick);
     spreadEl.removeEventListener("click", onMarkClick);
     document.removeEventListener("click", onUp);

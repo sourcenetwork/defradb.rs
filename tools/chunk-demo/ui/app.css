@@ -664,3 +664,26 @@ a.quote-text:focus-visible{outline:2px solid var(--accent);outline-offset:3px;bo
 @media (max-width:720px){
   .tray.up-tray{left:max(14px,env(safe-area-inset-left));right:max(14px,env(safe-area-inset-right));width:auto;max-height:56vh}
 }
+
+/* ---------- reading aloud ---------- */
+/* The paragraph being said wears a tint wide enough to read as a band, and keeps it while paused. */
+.rd .rd-p.said,.rd .rd-h.said{background:color-mix(in srgb,var(--accent) 15%,transparent);border-radius:5px;
+  box-shadow:0 0 0 7px color-mix(in srgb,var(--accent) 15%,transparent)}
+.rd[data-say="paused"] .rd-p.said,.rd[data-say="paused"] .rd-h.said{background:color-mix(in srgb,var(--accent) 7%,transparent);
+  box-shadow:0 0 0 7px color-mix(in srgb,var(--accent) 7%,transparent)}
+/* ■ ends the reading where ▶ only holds it, so the button that ends it wears the accent. */
+.rd-tools #btn-say-stop{border-color:color-mix(in srgb,var(--accent) 55%,transparent);color:var(--accent)}
+.rd[data-say="reading"] #btn-say,.rd[data-say="paused"] #btn-say{border-color:color-mix(in srgb,var(--accent) 55%,transparent);
+  color:var(--accent)}
+/* The icon swaps between ▶ and ⏸, so it keeps its width and the words beside it do not move. */
+.rd-tools #btn-say .ico{display:inline-block;min-width:1em;text-align:center}
+.rd-tools .say-name{display:inline-block;max-width:9.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:-2px}
+.rd-tools #say-rate-btn{font-variant-numeric:tabular-nums;min-width:4.1em}
+.rd-tools #btn-say{min-width:7.4em;text-align:center}
+/* On a phone the words go and the icons stay, so the button shrinks to its icon. */
+@media (max-width:400px){.rd-tools #btn-say{min-width:0}}
+.pop .rate-row{display:flex;gap:6px}
+.pop .rate-row button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--panel)}
+.pop select{border:1px solid var(--line);border-radius:9px;padding:7px 9px;font-size:13px;background:var(--paper);
+  color:var(--paper-ink);max-width:100%}
+.pop select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
