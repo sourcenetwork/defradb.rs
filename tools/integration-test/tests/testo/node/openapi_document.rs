@@ -26,11 +26,45 @@ fn served_document() -> Value {
         "document": m::all(json!([
             m::object(json!({
                 "openapi": "3.0.3",
+                "components": m::object(json!({
+                    "schemas": m::object(json!({
+                        "rust_error": m::object(json!({
+                            "type": "object",
+                            "required": ["error"],
+                            "properties": m::object(json!({
+                                "error": m::object(json!({ "type": "string" })),
+                                "code": m::object(json!({ "type": "string" })),
+                                "outcome": m::object(json!({
+                                    "type": "string",
+                                    "enum": ["aborted", "indeterminate"],
+                                })),
+                            })),
+                        })),
+                    })),
+                    "responses": m::object(json!({
+                        "rust_error": m::object(json!({
+                            "description": m::substring("HttpError"),
+                            "content": {
+                                "application/json": {
+                                    "schema": m::json_reference("#/components/schemas/rust_error"),
+                                },
+                            },
+                        })),
+                    })),
+                })),
                 "paths": m::object(json!({
                     "/graphql": m::object(json!({
                         "post": m::object(json!({
                             "operationId": "post_graphql",
                             "tags": ["graphql"],
+                        })),
+                    })),
+                    "/graphql/ws": m::object(json!({
+                        "get": m::object(json!({
+                            "responses": {
+                                "501": { "description": "Not Implemented: subscriptions over a WebSocket are not served yet." },
+                                "default": m::json_reference("#/components/responses/rust_error"),
+                            },
                         })),
                     })),
                     "/storage/stats": m::object(json!({
@@ -41,6 +75,9 @@ fn served_document() -> Value {
                                 "in": "query",
                                 "schema": {"type": "boolean", "default": false},
                             }))],
+                            "responses": m::object(json!({
+                                "default": m::json_reference("#/components/responses/rust_error"),
+                            })),
                         })),
                     })),
                     "/health-check": exempt_root_route(),

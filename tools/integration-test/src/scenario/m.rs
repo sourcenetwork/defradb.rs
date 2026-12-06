@@ -83,6 +83,10 @@ pub fn substring(text: &str) -> Value {
     json!({"$match": "substring", "value": text})
 }
 
+pub fn json_reference(value: &str) -> Value {
+    json!({"$match": "jsonReference", "value": value})
+}
+
 pub fn sorted_strings(field: &str) -> Value {
     json!({"$match": "sortedStrings", "field": field})
 }
