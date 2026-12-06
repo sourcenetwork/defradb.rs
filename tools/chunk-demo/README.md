@@ -1,11 +1,28 @@
-# Chunk Library
+# Folio and the Chunk Library
 
-A demo app for DefraDB's `@chunk` feature, on live nodes. A small local server
-starts `defradb` processes, proxies the UI's calls to them, fetches books from
-Project Gutenberg and embeds search queries with Ollama. It is a demo, not
-product code, and not a workspace member.
+A reading app on live DefraDB nodes, and an explorer of the `@chunk` feature
+under it. A small local server starts `defradb` processes, proxies the UI's
+calls to them, parses uploaded books and embeds questions with Ollama. It is a
+demo, not product code, and not a workspace member.
 
-## What it shows
+## Folio (http://127.0.0.1:7700/)
+
+- **Shelf**: your books with generated covers, reading progress and how many
+  passages still wait for their vector. Add books by dropping `.txt`, `.md`,
+  `.html` or `.epub` files, or pick a classic from Project Gutenberg.
+- **Reader**: one page or a two-page spread, turned with the arrow keys, a
+  click on the page edge or a swipe. Contents, page size and theme (light,
+  sepia, dark). The app server cuts the book into pages from its `body`; the
+  position is a character offset, saved in the `Reading` collection.
+- **Highlights**: select text to keep a highlight with a colour and a note, in
+  the `Highlight` collection. "Find similar" asks the library about it.
+- **Ask**: a question in plain words returns the passages closest to it across
+  the library (a `SIMILARITY` search over `Book__body_chunk`), and opens the
+  book at the passage.
+- **Devices**: every node the app starts replicates `Book`, `Reading` and
+  `Highlight` with the others, so progress and highlights follow the reader.
+
+## The explorer (http://127.0.0.1:7700/explorer.html)
 
 - **Library**: the books on the selected node, with size, words, chapters,
   commits, the number of documents in `Book__body_chunk` and how many have their
