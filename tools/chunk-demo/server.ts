@@ -30,7 +30,7 @@ const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
 const UI = join(import.meta.dirname, "ui");
 const MAX_NODES = 4;
 const MAX_UPLOAD = 64 * 1024 * 1024;
-const REPLICATED = ["Article"];
+const REPLICATED = ["Article", "Book", "Reading", "Highlight"];
 
 const nodes = new NodeManager();
 let embedding: EmbedStatus = { ok: false, model: "", dimensions: 0, reason: "not checked yet" };
