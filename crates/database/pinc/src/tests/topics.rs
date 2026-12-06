@@ -1,9 +1,11 @@
-//! Topic pubsub through a pinc hub: JOINED and LEFT, head hints, raw topics,
-//! the message size limit, and a node on no mesh.
+//! Topic pubsub over pinc hubs or direct sessions: JOINED and LEFT, head
+//! hints, raw topics, the message size limit, and a node on no mesh.
 
 use bytes::Bytes;
 
 use super::{connect, hub_with, loopback, run, seed, TestNode, IO_TIMEOUT};
+use crate::services;
+use crate::topics::DirectTopicMessage;
 use crate::PincEndpointConfig;
 use p2p::message::PushLogBroadcast;
 use p2p::topics::DefraTopic;
@@ -21,6 +23,12 @@ async fn node_as(hub: &str, identity: zeroize::Zeroizing<[u8; 32]>) -> TestNode 
     let mut config = PincEndpointConfig::new(identity, loopback());
     config.max_connections = 8;
     config.hubs = vec![hub.to_owned()];
+    TestNode::with_config(config).await
+}
+
+async fn hubless_node(identity: zeroize::Zeroizing<[u8; 32]>) -> TestNode {
+    let mut config = PincEndpointConfig::new(identity, loopback());
+    config.max_connections = 8;
     TestNode::with_config(config).await
 }
 
@@ -69,6 +77,17 @@ fn broadcast(block: Vec<u8>) -> PushLogBroadcast {
 }
 
 #[test]
+fn a_full_topic_payload_and_topic_fit_the_direct_envelope() {
+    let topic = "t".repeat(services::MAX_TOPIC_NAME);
+    let body = crate::wire::encode(&DirectTopicMessage {
+        topic,
+        payload: vec![7; crate::hub::MAX_TOPIC_MESSAGE],
+    })
+    .unwrap();
+    assert!(body.len() <= services::MAX_DIRECT_TOPIC_MESSAGE);
+}
+
+#[test]
 fn connected_subscribers_see_each_other_join_and_leave() {
     run(async {
         let hub = hub().await;
@@ -92,6 +111,197 @@ fn connected_subscribers_see_each_other_join_and_leave() {
             })
             .await;
         assert_eq!(left, b.id);
+        a.shutdown().await;
+        b.shutdown().await;
+    });
+}
+
+#[test]
+fn a_direct_connection_carries_a_head_hint_without_a_hub() {
+    run(async {
+        let a = hubless_node(seed()).await;
+        let mut b = hubless_node(seed()).await;
+        let topic = DefraTopic::document("doc-1");
+        a.transport.subscribe(topic.clone()).await.unwrap();
+        b.transport.subscribe(topic.clone()).await.unwrap();
+        connect(&a.transport, &b.transport).await;
+        assert_eq!(
+            a.transport.topic_peers(topic.clone()).await.unwrap(),
+            vec![b.id.clone()]
+        );
+
+        a.transport
+            .publish(topic.clone(), broadcast(vec![7]))
+            .await
+            .unwrap();
+
+        let (source, on, message) = head_hint(&mut b).await;
+        assert_eq!(source, a.id);
+        assert_eq!(on, topic.to_string());
+        assert_eq!(message.block.as_ref(), &[7]);
+        a.shutdown().await;
+        b.shutdown().await;
+    });
+}
+
+#[test]
+fn a_direct_connection_carries_raw_kms_messages_without_a_hub() {
+    run(async {
+        let mut a = hubless_node(seed()).await;
+        let mut b = hubless_node(seed()).await;
+        let answers = format!("encryption/{}/_response", a.id);
+        b.transport.subscribe(DefraTopic::Encryption).await.unwrap();
+        b.transport
+            .register_pubsub_rpc_topic("encryption".to_owned())
+            .await
+            .unwrap();
+        a.transport.subscribe_raw(answers.clone()).await.unwrap();
+        connect(&a.transport, &b.transport).await;
+
+        a.transport
+            .publish_raw("encryption".to_owned(), b"doc-1?".to_vec())
+            .await
+            .unwrap();
+        let request = b
+            .next(|event| match event {
+                TransportEvent::GossipRawMessage { topic, data, .. } if topic == "encryption" => {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(request, b"doc-1?");
+
+        b.transport
+            .publish_raw(answers.clone(), b"key".to_vec())
+            .await
+            .unwrap();
+        let response = a
+            .next(|event| match event {
+                TransportEvent::GossipRawMessage { topic, data, .. } if topic == answers => {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(response, b"key");
+        a.shutdown().await;
+        b.shutdown().await;
+    });
+}
+
+/// A direct publish to no peer is a successful publish to no one, not a failed
+/// delivery logged after its caller was answered.
+#[test]
+fn a_hubless_publish_with_no_peer_is_not_a_failure() {
+    run(async {
+        let a = hubless_node(seed()).await;
+        a.transport
+            .subscribe(DefraTopic::document("doc-1"))
+            .await
+            .unwrap();
+        a.transport
+            .publish(DefraTopic::document("doc-1"), broadcast(vec![7]))
+            .await
+            .unwrap();
+        p2p::rt::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(a.transport.publish_stats(), crate::PublishStats::default());
+        a.shutdown().await;
+    });
+}
+
+/// The receiver's subscription filter is what keeps a connected peer from
+/// taking a topic it never subscribed to, even though direct fanout reaches
+/// every connected peer.
+#[test]
+fn a_direct_connection_ignores_a_topic_its_peer_did_not_subscribe_to() {
+    run(async {
+        let a = hubless_node(seed()).await;
+        let mut b = hubless_node(seed()).await;
+        let skipped = DefraTopic::document("skipped");
+        let subscribed = DefraTopic::document("subscribed");
+        b.transport.subscribe(subscribed.clone()).await.unwrap();
+        connect(&a.transport, &b.transport).await;
+
+        a.transport
+            .publish(skipped.clone(), broadcast(vec![1]))
+            .await
+            .unwrap();
+        let leaked = p2p::rt::time::timeout(std::time::Duration::from_millis(100), async {
+            while let Some(event) = b.events.recv().await {
+                if matches!(
+                    event,
+                    TransportEvent::GossipMessage { ref topic, .. } if topic == &skipped.to_string()
+                ) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(!leaked, "a peer took a topic it did not subscribe to");
+
+        a.transport
+            .publish(subscribed.clone(), broadcast(vec![2]))
+            .await
+            .unwrap();
+        let (_, topic, message) = head_hint(&mut b).await;
+        assert_eq!(topic, subscribed.to_string());
+        assert_eq!(message.block.as_ref(), &[2]);
+        a.shutdown().await;
+        b.shutdown().await;
+    });
+}
+
+/// A connected peer that knows a raw topic but did not subscribe to it takes
+/// neither its requests nor its replies.
+#[test]
+fn a_direct_connection_ignores_a_raw_topic_its_peer_did_not_subscribe_to() {
+    run(async {
+        let a = hubless_node(seed()).await;
+        let mut b = hubless_node(seed()).await;
+        let skipped = "encryption".to_owned();
+        let subscribed = format!("encryption/{}/_response", a.id);
+        b.transport
+            .register_pubsub_rpc_topic(skipped.clone())
+            .await
+            .unwrap();
+        b.transport.subscribe_raw(subscribed.clone()).await.unwrap();
+        connect(&a.transport, &b.transport).await;
+
+        a.transport
+            .publish_raw(skipped.clone(), b"not subscribed".to_vec())
+            .await
+            .unwrap();
+        let leaked = p2p::rt::time::timeout(std::time::Duration::from_millis(100), async {
+            while let Some(event) = b.events.recv().await {
+                if matches!(
+                    event,
+                    TransportEvent::GossipRawMessage { ref topic, .. } if topic == &skipped
+                ) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(!leaked, "a peer took a raw topic it did not subscribe to");
+
+        a.transport
+            .publish_raw(subscribed.clone(), b"subscribed".to_vec())
+            .await
+            .unwrap();
+        let data = b
+            .next(|event| match event {
+                TransportEvent::GossipRawMessage { topic, data, .. } if topic == subscribed => {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(data, b"subscribed");
         a.shutdown().await;
         b.shutdown().await;
     });
@@ -301,6 +511,39 @@ fn a_relayed_raw_publish_from_a_revoked_origin_is_not_delivered() {
         a.shutdown().await;
         b.shutdown().await;
         relay.shutdown().await;
+    });
+}
+
+/// The direct envelope's topic and CBOR headers fit beside a payload of the
+/// full topic-message limit.
+#[test]
+fn a_raw_publish_of_one_whole_topic_message_is_delivered_without_a_hub() {
+    run(async {
+        let a = hubless_node(seed()).await;
+        let mut b = hubless_node(seed()).await;
+        b.transport.subscribe(DefraTopic::Encryption).await.unwrap();
+        b.transport
+            .register_pubsub_rpc_topic("encryption".to_owned())
+            .await
+            .unwrap();
+        connect(&a.transport, &b.transport).await;
+        let limit = crate::hub::MAX_TOPIC_MESSAGE;
+        a.transport
+            .publish_raw("encryption".to_owned(), vec![7; limit])
+            .await
+            .unwrap();
+        let data = b
+            .next(|event| match event {
+                TransportEvent::GossipRawMessage { topic, data, .. } if topic == "encryption" => {
+                    Some(data)
+                }
+                _ => None,
+            })
+            .await;
+        assert_eq!(data.len(), limit);
+        assert_eq!(a.transport.publish_stats(), crate::PublishStats::default());
+        a.shutdown().await;
+        b.shutdown().await;
     });
 }
 

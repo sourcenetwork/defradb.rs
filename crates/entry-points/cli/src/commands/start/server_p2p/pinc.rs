@@ -2,8 +2,9 @@
 //! unless set, as Go) and `net.pinc_bind_port`, the extra addresses
 //! `net.pinc_public_addrs` lists, inbound admission from
 //! `net.pinc_allowed_peers`, topics through the hubs `net.pinc_hubs` names,
-//! at most `net.pinc_max_connections` sessions with peers, and a dial of
-//! each of `net.peers` at start.
+//! direct topic delivery when it names none, at most
+//! `net.pinc_max_connections` sessions with peers, and a dial of each of
+//! `net.peers` at start.
 
 use std::sync::Arc;
 
@@ -48,13 +49,6 @@ impl Node {
         };
         endpoint.hubs = config.net.pinc_hubs.clone();
         endpoint.max_connections = config.net.pinc_max_connections;
-        // Without a hub topics reach no peer, which matters only to a node
-        // configured to have some: a peerless node starts quietly.
-        match (endpoint.hubs.is_empty(), config.net.peers.is_empty()) {
-            (true, false) => warn!("net.pinc_hubs names no hub: topic broadcasts and the KMS key exchange reach no peer"),
-            (true, true) => info!("net.pinc_hubs names no hub: topic broadcasts and the KMS key exchange reach no peer"),
-            (false, _) => {}
-        }
         let mut peer_config =
             defra_p2p_adapter::PincPeerConfig::new(endpoint, document_acp, edge.clone());
         peer_config.sync = Self::sync_config(config);

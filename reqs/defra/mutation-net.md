@@ -240,6 +240,13 @@ A refused connection that was never announced does not emit a peer-disconnected 
 
 Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials the other again through peer exchange: when a third node hands A a peer list naming B, or B a list naming A, the two stay disconnected. A dial decided before the disconnect that lands after it does not reconnect them either. Each node keeps at most 4096 peers it disconnected and 4096 peers that disconnected it; past that the oldest leaves its set, is dialed and admitted again, and the node's sync status counts it.
 
+# `defra.net.pinc.hubless`: Directly connected pinc peers exchange topic messages
+
+- **Parents:** ["defra.net"]
+- **Scenarios:** ["net::hubless::a_collection_subscription_delivers_a_peer_write_without_a_hub", "net::hubless::a_direct_peer_gets_an_encrypted_documents_key_without_a_hub", "net::hubless::an_unsubscribed_collection_is_not_delivered_without_a_hub"]
+
+Two pinc nodes that name no hub and hold a direct session carry their topic messages over that session. A publish goes to every connected peer and the receiver applies its subscription filter. A collection subscription receives the other node's writes, and the KMS request and response deliver the key for an encrypted document. A connected peer that did not subscribe to the topic receives neither the topic's head hints nor its raw messages.
+
 # `defra.net.peers.sticky_disconnect.pinc_inbound_refused`: Over pinc, the disconnected peer cannot connect back
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]

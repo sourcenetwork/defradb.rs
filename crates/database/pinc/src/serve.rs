@@ -22,6 +22,7 @@ use super::protocol_stream::{bridge, HANDLER_SEND_AHEAD};
 use super::services::{self, Service};
 use super::stream_protocols::{InboundStream, ProtocolRequest, Registered};
 use super::token::PincResponseToken;
+use super::topics::DirectTopicMessage;
 use super::wire;
 
 /// Stream reset codes.
@@ -262,6 +263,20 @@ where
                     )
                     .await;
                 }
+            }
+            services::STREAM_GOSSIP => {
+                let message: DirectTopicMessage = wire::decode(payload)?;
+                let event = self
+                    .subscribed
+                    .borrow()
+                    .contains(message.topic.as_str())
+                    .then(|| self.delivery(message.topic, *peer, peer, message.payload))
+                    .flatten();
+                match event {
+                    Some(event) => self.emit(event, lease).await,
+                    None => drop(lease),
+                }
+                let _ = send.finish().await;
             }
             services::STREAM_TWOSTREAM => {
                 let request = wire::decode(payload)?;

@@ -63,10 +63,9 @@ pub struct PincEndpointConfig {
     /// a slow peer that keeps taking bytes renews it.
     pub request_write_timeout: Duration,
     /// The hubs topic broadcast runs through, as `<peer id>@<udp address>`,
-    /// at most four. pinc topics travel through a hub: with none, a node's
-    /// subscriptions and publishes reach no one. A hub that runs the relay
-    /// role also carries this node's sessions to peers it cannot reach
-    /// directly.
+    /// at most four. With none, a node publishes topic messages directly to
+    /// its connected peers. A hub that runs the relay role also carries this
+    /// node's sessions to peers it cannot reach directly.
     pub hubs: Vec<String>,
     /// The embedder's stream protocols, each with its handler.
     pub stream_protocols: Vec<StreamRegistration>,

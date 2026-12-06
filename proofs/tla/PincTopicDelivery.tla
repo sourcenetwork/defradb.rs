@@ -10,6 +10,12 @@
 \* endpoint hands the engine a message only while it holds a peer session:
 \* a node with no peer is on no mesh, and takes nothing.
 \*
+\* A node with no hub publishes each message directly to every peer it holds
+\* a session with, starting every send before waiting for any one to finish.
+\* With no such peer the publish succeeds to no one. The receiver still hands
+\* it to the engine only when it subscribed to the topic, and a raw topic
+\* stays raw.
+\*
 \* A topic can be raw (the KMS key exchange): its messages are opaque bytes
 \* and must never be decoded as a PushLog head hint. The endpoint marks a raw
 \* topic before it joins it, so no message can arrive in between.
@@ -63,6 +69,7 @@
 \*   |                    | of the map, ep.leave unless subscribed                   |
 \*   | Link, Unlink       | Node::connected / Node::disconnected in crates/database/pinc/src/endpoint.rs     |
 \*   | Publish            | ep.publish, and pinc's hub pushing to the members        |
+\*   | Direct             | Node::publish_directly when the endpoint names no hub    |
 \*   | inflight           | what the hub pushed and pinc queued as events            |
 \*   | Deliver            | Node::topic_events and Node::delivery: the subscribed    |
 \*   |                    | filter, the peer-session gate, then raw or decoded       |
@@ -94,14 +101,14 @@
 EXTENDS Naturals, FiniteSets
 \* Naturals gives the range 2..3; FiniteSets gives Cardinality.
 
-CONSTANTS Nodes, RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter
+CONSTANTS Nodes, RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter, Direct
 \* Nodes: the nodes. RawTopic: whether the topic is raw. The six other
 \* switches are guards in the code: TRUE as written, and each RED turns one
 \* off.
 
 ASSUME /\ Cardinality(Nodes) \in 2..3
        \* two or three nodes;
-       /\ \A b \in {RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter} : b \in BOOLEAN
+       /\ \A b \in {RawTopic, Gate, RawFirst, SessionFilter, OwnerCheck, HoldEnds, EngineFilter, Direct} : b \in BOOLEAN
        \* and every switch is on or off.
 
 VARIABLES joined, engine, held, raw, links, inflight, delivered, reported
@@ -134,6 +141,12 @@ OnMesh(n) == \E p \in Nodes \ {n} : Linked(n, p)
 Hears(n) == n \in engine \/ n \in held
 \* Whether n's engine may hear who joins the topic: it subscribed, or a
 \* publish holds the topic.
+
+PushedTo(n) == IF Direct
+              THEN {m \in Nodes \ {n} : Linked(n, m)}
+              ELSE joined \ {n}
+\* With no hub, a publish goes to every directly linked peer; through a hub,
+\* it goes to every member of the topic.
 
 TypeOK ==
   \* Every variable holds a value of its kind.
@@ -248,11 +261,14 @@ Unlink(n, p) ==
   \* The rest stays.
 
 Publish(n) ==
-  \* n publishes once, and the hub pushes it to every other node on the topic.
+  \* n publishes once. A hub pushes it to every other member; with no hub, n
+  \* starts a send directly to each linked peer. With no linked peer, it
+  \* successfully sends to no one.
   /\ ~\E m \in inflight : m[2] = n
   \* one message per publisher in flight, to keep the states small;
-  /\ inflight' = inflight \cup {<<m, n>> : m \in joined \ {n}}
-  \* the hub pushes to every member but the publisher, linked or not;
+  /\ inflight' = inflight \cup {<<m, n>> : m \in PushedTo(n)}
+  \* the hub pushes to every member but the publisher, linked or not, or a
+  \* hubless publisher sends to every linked peer;
   /\ UNCHANGED <<joined, engine, held, raw, links, delivered, reported>>
   \* The rest stays.
 

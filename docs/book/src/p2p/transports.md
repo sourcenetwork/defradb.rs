@@ -15,13 +15,18 @@ multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
 - **Topics through hubs**: gossip head hints and the KMS key exchange are published on
   topics that hubs carry to every node that joined them
   ([`crates/database/pinc/src/topics.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/topics.rs)).
-  A node names its hubs (`net.pinc_hubs`); `defradb hub` runs one. Topics go only
-  through hubs, never peer to peer: a node that names none syncs only over direct
-  requests, and a node takes a hub's message only while it holds a session with some
-  peer. A topic message is at most 64 KiB: an update
+  A node names its hubs (`net.pinc_hubs`); `defradb hub` runs one. A node that names
+  none publishes topic messages directly to every connected peer, whose subscription
+  filter decides whether the topic reaches its engine. Publishing to connected
+  non-subscribers is accepted for this version; hubless topic peer listings report
+  connected peers rather than subscribers, so `wait_for_subscriber` can wake before a
+  subscriber joins and delivery recovers on the next publish. Mixed hubless and
+  hub-backed pairs are unsupported and replies can flow only one way. A node takes a
+  hub's message only while it holds a session with some peer. A topic message is at
+  most 64 KiB: an update
   announcement over that goes to every connected peer as a direct PushLog request
   instead, a larger raw publish fails with `GossipTooLarge` before anything is sent, and
-  the KMS splits its key requests so that each request and its reply fit (459 keys a
+  the KMS splits its key requests so that each request and its reply fit (470 keys a
   request).
 - **Relay through a hub**: `defradb hub --relay` (off by default) also relays sessions
   between its members, so two nodes behind NATs reach each other by peer id alone,

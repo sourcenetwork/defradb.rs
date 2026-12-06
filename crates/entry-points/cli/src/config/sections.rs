@@ -479,9 +479,8 @@ pub struct NetConfig {
     #[serde(default)]
     pub pinc_allowed_peers: Vec<String>,
     /// The pinc hubs topics run through, as `<peer id>@<udp address>`, at
-    /// most four. Topic broadcasts and the KMS key exchange reach peers only
-    /// through a hub, so a node that names none syncs only over direct
-    /// requests.
+    /// most four. With none, topic broadcasts and the KMS key exchange go
+    /// directly to connected peers.
     #[serde(default)]
     pub pinc_hubs: Vec<String>,
     /// The most established sessions with peers the node holds, 1 to 65,536
