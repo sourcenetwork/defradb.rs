@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, PLACE_SDL, READING_SDL, SHELF_ENTRY_SDL, SHELF_SDL, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
+import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, PLACE_SDL, READING_SDL, SHELF_ENTRY_SDL, SHELF_SDL, bookSdl, ensureAddedAt, gql, gqlData, isRetiredID, q, rest } from "./lib/defra.ts";
 import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
 import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
 import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
@@ -38,6 +38,7 @@ const nodes = new NodeManager();
 let embedding: EmbedStatus = { ok: false, model: "", dimensions: 0, reason: "not checked yet" };
 let articleID = "";
 let schemas = "";
+let bookSchema = "";
 
 class HttpError extends Error {
   status: number;
@@ -89,7 +90,14 @@ async function forgetCover(url: string, bookID: string) {
 async function addNode(persist = false): Promise<DemoNode> {
   if (nodes.nodes.length >= MAX_NODES) throw new HttpError(400, `this demo runs at most ${MAX_NODES} nodes`);
   const node = await nodes.start(persist);
+  try {
+    await rest(node.url, "POST", "/collections?if-missing=true", bookSchema, true);
+  } catch (e) {
+    // A Book already patched past its first definition is the one we want.
+    if (!/different definition/.test((e as Error).message)) throw e;
+  }
   await rest(node.url, "POST", "/collections?if-missing=true", schemas, true);
+  await ensureAddedAt(node.url);
   // Peers from an earlier run are gone; pushing to them would only retry forever.
   for (const r of await nodes.replicators(node)) await rest(node.url, "DELETE", "/p2p/replicators", { ID: r.ID });
   for (const other of nodes.nodes) {
@@ -255,7 +263,10 @@ route("POST", "/api/:n/upload", async ([n], req) => {
     throw new HttpError(400, (e as Error).message);
   }
   if (!file.body.trim()) throw new HttpError(400, "the file has no text");
-  const added = await addBook(nodes.get(n).url, file.title, file.author, file.body);
+  const added = await addBook(nodes.get(n).url, file.title, file.author, file.body).catch((e) => {
+    if (isRetiredID(e)) throw new HttpError(409, "This book was deleted before and its ID is retired; try again");
+    throw e;
+  });
   const hasCover = await saveCover(nodes.get(n).url, added.docID, file.cover);
   return { ...added, title: file.title, author: file.author, size: file.body.length, hasCover };
 });
@@ -401,7 +412,8 @@ const server = createServer(async (req, res) => {
 
 async function boot() {
   embedding = await checkOllama();
-  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}\n\n${READING_SDL}\n\n${PLACE_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}\n\n${SHELF_SDL}\n\n${SHELF_ENTRY_SDL}`;
+  bookSchema = bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model);
+  schemas = `${ARTICLE_SDL}\n\n${READING_SDL}\n\n${PLACE_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}\n\n${SHELF_SDL}\n\n${SHELF_ENTRY_SDL}`;
   const db0 = await addNode(true);
   articleID = (await articleOn(db0)).docID ?? (await createArticle(db0));
   await new Promise<void>((ok) => server.listen(PORT, "127.0.0.1", ok));

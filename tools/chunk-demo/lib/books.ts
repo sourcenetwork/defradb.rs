@@ -62,7 +62,7 @@ const countBySource = (chunks: { _sourceID: string }[]) => {
 
 export async function listBooks(url: string, embeds: boolean) {
   const waiting = embeds ? "waiting: Book__body_chunk(filter: {body_v: {_eq: null}}) { _sourceID }" : "";
-  const d = await gqlData(url, `query { Book { _docID title author body } Book__body_chunk { _sourceID } ${waiting} }`);
+  const d = await gqlData(url, `query { Book { _docID title author body addedAt } Book__body_chunk { _sourceID } ${waiting} }`);
   const counts = countBySource(d.Book__body_chunk ?? []);
   const unembedded = countBySource(d.waiting ?? []);
   const books = d.Book ?? [];
@@ -73,6 +73,7 @@ export async function listBooks(url: string, embeds: boolean) {
       docID: b._docID,
       title: b.title,
       author: b.author,
+      addedAt: b.addedAt ?? null,
       size: body.length,
       words: body ? body.split(/\s+/).length : 0,
       chapters: (body.match(/^# /gm) ?? []).length,
@@ -110,10 +111,10 @@ export async function addBook(url: string, title: string, author: string, body: 
   const t0 = performance.now();
   const d = await gqlData(
     url,
-    `mutation ($title: String, $author: String, $body: String) {
-  add_Book(input: {title: $title, author: $author, body: $body}) { _docID }
+    `mutation ($title: String, $author: String, $body: String, $addedAt: DateTime) {
+  add_Book(input: {title: $title, author: $author, body: $body, addedAt: $addedAt}) { _docID }
 }`,
-    { title, author, body },
+    { title, author, body, addedAt: new Date().toISOString() },
   );
   const docID = d.add_Book[0]._docID as string;
   const chunks = await chunksOf(url, "Book", docID);

@@ -120,3 +120,24 @@ export async function rest(url: string, method: string, path: string, body?: unk
 }
 
 export const q = (s: string) => JSON.stringify(s);
+
+/** The patch that adds `addedAt` to a Book collection that lacks it, or null when there is nothing to add. */
+export function addedAtPatch(collections: { Name?: string; Fields?: { Name?: string }[] }[]): unknown[] | null {
+  const book = collections.find((c) => c.Name === "Book");
+  if (!book || (book.Fields ?? []).some((f) => f.Name === "addedAt")) return null;
+  // Kind 10 is a nillable DateTime, what `addedAt: DateTime` in the SDL makes.
+  return [{ op: "add", path: "/Book/Fields/-", value: { Name: "addedAt", Kind: 10 } }];
+}
+
+/** Every node adds `addedAt` by the same patch: a collection's identity is its first definition, so creating it with the field would stop sync with older nodes. */
+export async function ensureAddedAt(url: string): Promise<void> {
+  try {
+    const patch = addedAtPatch(await rest(url, "GET", "/collections?name=Book"));
+    if (patch) await rest(url, "PATCH", "/collections", { Patch: patch });
+  } catch (e) {
+    console.error(`could not add Book.addedAt on ${url}: ${(e as Error).message}`);
+  }
+}
+
+/** A deleted document's ID is retired for good, and the same bytes always make the same ID. */
+export const isRetiredID = (e: unknown) => /has been deleted/.test((e as Error)?.message ?? "");

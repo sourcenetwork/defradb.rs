@@ -2,6 +2,7 @@
 import { esc, fmt, toast } from "../js/core.js";
 import { call, calm, getState, getNode, setNode, deviceName } from "./store.js";
 import { cover } from "./covers.js";
+import { recentOrder } from "./order.js";
 import { addDialog, initUpload, openAddDialog } from "./upload.js";
 
 const logo = `<svg class="mark" viewBox="0 0 34 34" aria-hidden="true">
@@ -435,8 +436,7 @@ export async function renderHome(host) {
     if (sortKey === "title") out.sort((a, b) => by(a.title, b.title));
     else if (sortKey === "author") out.sort((a, b) => by(a.author, b.author) || by(a.title, b.title));
     else if (sortKey === "progress") out.sort((a, b) => (b.percent ?? 0) - (a.percent ?? 0) || by(a.title, b.title));
-    // No upload date is stored, so unread books keep the server's order, which is what the shelf had before.
-    else out.sort((a, b) => new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime());
+    else out.sort(recentOrder);
     return out;
   }
 

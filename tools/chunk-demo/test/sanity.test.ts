@@ -109,6 +109,16 @@ test("a small book gets its chunks, an edit swaps one, and search finds it", asy
   assert.equal(r.rows[0]._sourceID, added.docID);
 });
 
+test("the same file uploaded again after a delete is a new book", async () => {
+  const text = "# Again\n\nA small file that is read, deleted and uploaded a second time.\n";
+  const first = await upload("/api/db0/upload", "again.md", text);
+  await callWith("DELETE", `/api/db0/books/${first.docID}`);
+  const second = await upload("/api/db0/upload", "again.md", text);
+  assert.notEqual(second.docID, first.docID);
+  const listed = (await call("/api/db0/books")).find((b: any) => b.docID === second.docID);
+  assert.ok(listed.addedAt);
+});
+
 test("an uploaded markdown file lands as a book with pages", async () => {
   const up = await upload("/api/db0/upload", "rivers.md", "# Rivers\n\nRivers start as threads of rain.\n\nA spring feeds the first channel.\n");
   assert.equal(up.title, "Rivers");
