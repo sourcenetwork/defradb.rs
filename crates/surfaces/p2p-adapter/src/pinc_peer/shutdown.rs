@@ -18,7 +18,7 @@ pub struct PincPeerShutdown {
     parts: Arc<SegQueue<Parts>>,
     /// The sweeps over the peer's database, each stopped and awaited at
     /// shutdown: one still in a transaction would hold the store's close.
-    sweeps: Arc<SegQueue<workers::Background>>,
+    sweeps: Arc<SegQueue<db::Background>>,
 }
 
 struct Parts {
@@ -73,7 +73,7 @@ impl PincPeerShutdown {
 
     /// Holds a sweep started beside the peer, so [`shutdown`](Self::shutdown)
     /// stops it with the peer's own.
-    pub fn hold_sweep(&self, sweep: workers::Background) {
+    pub fn hold_sweep(&self, sweep: db::Background) {
         self.sweeps.push(sweep);
     }
 
@@ -98,7 +98,7 @@ impl PincPeerShutdown {
 
         stop_task(&edge, retry_loop_task, crate::RetryTask::abort).await;
         while let Some(sweep) = self.sweeps.pop() {
-            stop_task(&edge, sweep, workers::Background::abort).await;
+            stop_task(&edge, sweep, db::Background::abort).await;
         }
         merges.stop();
         coordinator.shutdown().await;

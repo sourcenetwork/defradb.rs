@@ -44,7 +44,7 @@ impl MergeValidator for DeferOnNothing {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> std::result::Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         self.judged.set();
         Ok(MergeVerdict::defer("held back", std::iter::empty::<Cid>()))
     }
@@ -101,7 +101,7 @@ impl MergeValidator for Hold {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> std::result::Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let path = match workers::CommitFence::current().fences() {
             true => &self.replication,
             false => &self.sweep,
