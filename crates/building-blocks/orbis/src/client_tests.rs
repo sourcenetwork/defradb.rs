@@ -136,10 +136,12 @@ async fn current_protocol_signs_with_distinct_message_bound_tokens() {
     assert!(client
         .sign_sync(b"message", Some(&authorization))
         .unwrap_err()
+        .to_string()
         .contains("overrides"));
     assert!(client
         .sign_sync(&vec![0; 1024 * 1024 + 1], None)
         .unwrap_err()
+        .to_string()
         .contains("1 MiB"));
     assert_eq!(tokens.len(), 2);
     drop(client);

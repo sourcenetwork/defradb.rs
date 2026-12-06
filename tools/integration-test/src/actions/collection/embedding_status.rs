@@ -84,7 +84,7 @@ impl CliRun for EmbeddingStatus {
             ];
             state
                 .defra_client_as(action.common.node(), None, identity, &args)
-                .map_err(Failure::operation)
+                .map_err(|e| Failure::operation(e.to_string()))
         });
     }
 }

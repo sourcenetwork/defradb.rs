@@ -54,7 +54,7 @@ impl DocumentChanges {
 impl DocumentChanges {
     /// The next batch of changes, or `null` once the client has closed.
     #[wasm_bindgen(js_name = next)]
-    pub async fn next_batch(&mut self) -> std::result::Result<JsValue, JsValue> {
+    pub async fn next_batch(&mut self) -> crate::Result<JsValue> {
         let Some(batch) = self.subscription.recv().await else {
             return Ok(JsValue::NULL);
         };
@@ -71,6 +71,6 @@ impl DocumentChanges {
             resync_required: batch.resync_required,
             updates: batch.updates,
         };
-        to_js(&view).map_err(Into::into)
+        to_js(&view)
     }
 }

@@ -32,17 +32,14 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
     ///
     /// Returns a handle that names it to [`run`](Self::run),
     /// [`commit`](Self::commit) and [`rollback`](Self::discard).
-    async fn begin(
-        &self,
-        readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError>;
+    async fn begin(&self, readonly: bool) -> crate::Result<TransactionHandle>;
 
     /// [`Self::begin`] for the request `context` serves.
     async fn begin_as(
         &self,
         context: &RequestContext,
         readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
+    ) -> crate::Result<TransactionHandle> {
         context.mirror(self.begin(readonly)).await
     }
 
@@ -56,14 +53,15 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         handle: &TransactionHandle,
         timeout: Option<Duration>,
         job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    ) -> crate::Result<T>
     where
         T: MaybeSend + 'static,
     {
         let _ = (handle, timeout, job);
-        Err(TransactionError::not_supported(
-            "transactions are not supported in this configuration",
-        ))
+        Err(
+            TransactionError::not_supported("transactions are not supported in this configuration")
+                .into(),
+        )
     }
 
     /// [`Self::run`] for the request `context` serves.
@@ -73,7 +71,7 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         handle: &TransactionHandle,
         timeout: Option<Duration>,
         job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    ) -> crate::Result<T>
     where
         T: MaybeSend + 'static,
     {
@@ -83,18 +81,15 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
     /// Runs `job` against a read-only snapshot of its own, which no other
     /// request sees and nothing registers: a standalone query's implicit
     /// read. `timeout` stops it as [`run`](Self::run) does.
-    async fn read<T>(
-        &self,
-        timeout: Option<Duration>,
-        job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    async fn read<T>(&self, timeout: Option<Duration>, job: TxnJob<T>) -> crate::Result<T>
     where
         T: MaybeSend + 'static,
     {
         let _ = (timeout, job);
-        Err(TransactionError::not_supported(
-            "transactions are not supported in this configuration",
-        ))
+        Err(
+            TransactionError::not_supported("transactions are not supported in this configuration")
+                .into(),
+        )
     }
 
     /// [`Self::read`] for the request `context` serves.
@@ -103,7 +98,7 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         timeout: Option<Duration>,
         job: TxnJob<T>,
-    ) -> std::result::Result<T, TransactionError>
+    ) -> crate::Result<T>
     where
         T: MaybeSend + 'static,
     {
@@ -113,15 +108,14 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
     /// Commit a transaction, after every request for it that arrived earlier.
     ///
     /// After commit, the handle names nothing.
-    async fn commit(&self, handle: &TransactionHandle)
-        -> std::result::Result<(), TransactionError>;
+    async fn commit(&self, handle: &TransactionHandle) -> crate::Result<()>;
 
     /// [`Self::commit`] for the request `context` serves.
     async fn commit_as(
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         context.mirror(self.commit(handle)).await
     }
 
@@ -134,7 +128,7 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         self.commit_as(context, handle).await
     }
 
@@ -148,7 +142,7 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<Vec<crate::prepared::PreparedInputRequest>, TransactionError> {
+    ) -> crate::Result<Vec<crate::prepared::PreparedInputRequest>> {
         self.commit_as(context, handle).await.map(|()| Vec::new())
     }
 
@@ -162,28 +156,26 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         handle: &TransactionHandle,
         confirmations: Vec<super::OwnerAnswer>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, handle, confirmations);
         Err(TransactionError::not_supported(
             "confirming document owners at commit is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Rollback a transaction, after every request for it that arrived
     /// earlier.
     ///
     /// After rollback, the handle names nothing.
-    async fn discard(
-        &self,
-        handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError>;
+    async fn discard(&self, handle: &TransactionHandle) -> crate::Result<()>;
 
     /// [`Self::discard`] for the request `context` serves.
     async fn discard_as(
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         context.mirror(self.discard(handle)).await
     }
 
@@ -196,11 +188,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         handle: &TransactionHandle,
-    ) -> std::result::Result<TransactionOutcome, TransactionError> {
+    ) -> crate::Result<TransactionOutcome> {
         let _ = (context, handle);
         Err(TransactionError::not_supported(
             "transaction outcomes are not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Create the collections `sdl` defines in the transaction `context`
@@ -210,11 +203,13 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         sdl: &str,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
-        let _ = (context, sdl);
+        if_exists: schema::IfExists,
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
+        let _ = (context, sdl, if_exists);
         Err(TransactionError::not_supported(
             "transaction-scoped schema changes are not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// The collection versions `selector` picks for the caller `context`
@@ -224,11 +219,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         selector: &schema::CollectionSelector,
-    ) -> std::result::Result<Vec<schema::CollectionVersion>, TransactionError> {
+    ) -> crate::Result<Vec<schema::CollectionVersion>> {
         let _ = (context, selector);
         Err(TransactionError::not_supported(
             "collection reads are not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Apply the Go collection patch `patch`, with `migration` as the
@@ -238,11 +234,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         patch: &str,
         migration: Option<lens::LensConfig>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, patch, migration);
         Err(TransactionError::not_supported(
             "collection patches are not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Define index `name` (generated when `None`) of `kind` over `fields` of
@@ -255,11 +252,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         name: Option<&str>,
         fields: Vec<schema::IndexedFieldDescription>,
         kind: schema::IndexKind,
-    ) -> std::result::Result<schema::IndexDescription, TransactionError> {
+    ) -> crate::Result<schema::IndexDescription> {
         let _ = (context, collection, name, fields, kind);
         Err(TransactionError::not_supported(
             "index changes inside a transaction are not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Drop index `name` of collection `collection` in the transaction
@@ -269,11 +267,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         collection: &str,
         name: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, collection, name);
         Err(TransactionError::not_supported(
             "index changes inside a transaction are not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Collection `collection` and its index actions by index ID, as the
@@ -282,17 +281,15 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         collection: &str,
-    ) -> std::result::Result<
-        (
-            schema::CollectionVersion,
-            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
-        ),
-        TransactionError,
-    > {
+    ) -> crate::Result<(
+        schema::CollectionVersion,
+        rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+    )> {
         let _ = (context, collection);
         Err(TransactionError::not_supported(
             "index reads inside a transaction are not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Make collection version `version_id` its collection's active one, for
@@ -301,11 +298,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         version_id: &str,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, version_id);
         Err(TransactionError::not_supported(
             "collection activation is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Remove the documents of collection `name` that `filter` matches, or
@@ -316,11 +314,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         name: &str,
         filter: Option<&crate::documents::Filter>,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, name, filter);
         Err(TransactionError::not_supported(
             "collection truncate is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Hard-delete the documents of collection `name` named by `doc_ids`, in
@@ -332,11 +331,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         name: &str,
         doc_ids: &[document::DocID],
-    ) -> std::result::Result<usize, TransactionError> {
+    ) -> crate::Result<usize> {
         let _ = (context, name, doc_ids);
         Err(TransactionError::not_supported(
             "document purge is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Add the YAML DAC `policy` with the identity acting in `context` as its
@@ -346,22 +346,24 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         policy: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         let _ = (context, policy, nonce);
-        Err(TransactionError::not_supported(
-            "DAC policies are not supported in this configuration",
-        ))
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
     }
 
     /// Every DAC policy the node holds, for the caller `context` names.
     async fn list_dac_policies_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<Vec<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Vec<acp::Policy>> {
         let _ = context;
-        Err(TransactionError::not_supported(
-            "DAC policies are not supported in this configuration",
-        ))
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
     }
 
     /// The DAC policy `policy_id`, for the caller `context` names; `None`
@@ -370,34 +372,34 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         policy_id: &str,
-    ) -> std::result::Result<Option<acp::Policy>, TransactionError> {
+    ) -> crate::Result<Option<acp::Policy>> {
         let _ = (context, policy_id);
-        Err(TransactionError::not_supported(
-            "DAC policies are not supported in this configuration",
-        ))
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
     }
 
     /// The remote ACP's light client status, for the caller `context` names.
     async fn acp_light_client_status_as(
         &self,
         context: &RequestContext,
-    ) -> std::result::Result<acp::LightClientStatus, TransactionError> {
+    ) -> crate::Result<acp::LightClientStatus> {
         let _ = context;
-        Err(TransactionError::not_supported(
-            "DAC policies are not supported in this configuration",
-        ))
+        Err(
+            TransactionError::not_supported("DAC policies are not supported in this configuration")
+                .into(),
+        )
     }
 
     /// The node's NAC status, for the caller `context` names. Go's
     /// `GetNACStatus`.
-    async fn nac_status_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<acp::nac::NacStatus, TransactionError> {
+    async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         let _ = context;
         Err(TransactionError::not_supported(
             "node access control is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Every way `subject` holds each node permission, for a caller who is
@@ -406,33 +408,30 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         subject: &str,
-    ) -> std::result::Result<Vec<acp::nac::PermissionProvenance>, TransactionError> {
+    ) -> crate::Result<Vec<acp::nac::PermissionProvenance>> {
         let _ = (context, subject);
         Err(TransactionError::not_supported(
             "node access control is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Turn NAC off for the caller `context` names. Go's `DisableNAC`.
-    async fn disable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn disable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         let _ = context;
         Err(TransactionError::not_supported(
             "node access control is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Turn NAC back on for the caller `context` names. Go's `ReEnableNAC`.
-    async fn re_enable_nac_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<(), TransactionError> {
+    async fn re_enable_nac_as(&self, context: &RequestContext) -> crate::Result<()> {
         let _ = context;
         Err(TransactionError::not_supported(
             "node access control is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Give `target_actor` `relation` on the node, the caller `context`
@@ -443,11 +442,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         let _ = (context, relation, target_actor);
         Err(TransactionError::not_supported(
             "node access control is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Stage a source-specific node permission in the explicit transaction.
@@ -455,11 +455,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         edge: &crate::txn::SourcePermission,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         let _ = (context, edge);
         Err(TransactionError::not_supported(
             "transactional node source permissions are unavailable",
-        ))
+        )
+        .into())
     }
 
     /// Take `relation` on the node from `target_actor`, the caller `context`
@@ -470,11 +471,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         relation: &str,
         target_actor: &str,
-    ) -> std::result::Result<bool, TransactionError> {
+    ) -> crate::Result<bool> {
         let _ = (context, relation, target_actor);
         Err(TransactionError::not_supported(
             "node access control is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Register the lens migration `config` (JSON) in the transaction
@@ -483,11 +485,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         config: &str,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         let _ = (context, config);
         Err(TransactionError::not_supported(
             "transaction-scoped migrations are not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Register the standalone lens `config` in the transaction `context` carries, if any; the transform ID.
@@ -495,22 +498,21 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         &self,
         context: &RequestContext,
         config: lens::LensConfig,
-    ) -> std::result::Result<String, TransactionError> {
+    ) -> crate::Result<String> {
         let _ = (context, config);
         Err(TransactionError::not_supported(
             "this transaction operation is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// The lenses the transaction `context` carries sees, as the JSON map from transform ID to module.
-    async fn list_lenses_as(
-        &self,
-        context: &RequestContext,
-    ) -> std::result::Result<String, TransactionError> {
+    async fn list_lenses_as(&self, context: &RequestContext) -> crate::Result<String> {
         let _ = context;
         Err(TransactionError::not_supported(
             "this transaction operation is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Delete the collections `targets` names in the transaction `context` carries.
@@ -519,11 +521,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         targets: Vec<String>,
         active_only: bool,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, targets, active_only);
         Err(TransactionError::not_supported(
             "this transaction operation is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Set whether collection version `version_id` is active, in the transaction `context` carries.
@@ -532,11 +535,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         context: &RequestContext,
         version_id: &str,
         is_active: bool,
-    ) -> std::result::Result<schema::CollectionVersion, TransactionError> {
+    ) -> crate::Result<schema::CollectionVersion> {
         let _ = (context, version_id, is_active);
         Err(TransactionError::not_supported(
             "this transaction operation is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Verify the signature of block `cid` against `public_key` in the transaction `context` carries. `key_type` is `ed25519`, `secp256k1` or `secp256r1`.
@@ -548,11 +552,12 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         public_key: &str,
         key_type: &str,
         caller: &acp::Identity,
-    ) -> std::result::Result<(), TransactionError> {
+    ) -> crate::Result<()> {
         let _ = (context, document_acp, cid, public_key, key_type, caller);
         Err(TransactionError::not_supported(
             "this transaction operation is not supported in this configuration",
-        ))
+        )
+        .into())
     }
 
     /// Let go of a transaction without committing its writes, at once and
@@ -650,40 +655,24 @@ pub struct NoOpTransactionRegistry;
 impl TransactionRegistry for NoOpTransactionRegistry {
     fn abandon(&self, _handle: &TransactionHandle) {}
 
-    async fn begin(
-        &self,
-        _readonly: bool,
-    ) -> std::result::Result<TransactionHandle, TransactionError> {
-        Err(TransactionError::not_supported(
-            "transactions are not supported in this configuration",
-        ))
+    async fn begin(&self, _readonly: bool) -> crate::Result<TransactionHandle> {
+        Err(
+            TransactionError::not_supported("transactions are not supported in this configuration")
+                .into(),
+        )
     }
 
-    async fn commit(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::not_supported(
-            "transactions are not supported in this configuration",
-        ))
+    async fn commit(&self, _handle: &TransactionHandle) -> crate::Result<()> {
+        Err(
+            TransactionError::not_supported("transactions are not supported in this configuration")
+                .into(),
+        )
     }
 
-    async fn commit_detached_as(
-        &self,
-        _context: &RequestContext,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::not_supported(
-            "transactions are not supported in this configuration",
-        ))
-    }
-
-    async fn discard(
-        &self,
-        _handle: &TransactionHandle,
-    ) -> std::result::Result<(), TransactionError> {
-        Err(TransactionError::not_supported(
-            "transactions are not supported in this configuration",
-        ))
+    async fn discard(&self, _handle: &TransactionHandle) -> crate::Result<()> {
+        Err(
+            TransactionError::not_supported("transactions are not supported in this configuration")
+                .into(),
+        )
     }
 }

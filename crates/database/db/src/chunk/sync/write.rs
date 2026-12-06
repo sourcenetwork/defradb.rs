@@ -223,7 +223,15 @@ where
         .map_err(failed)?;
         insert_computed_blocks(&blockstore, &headstore, &built, None)
             .await
-            .map_err(|error| failed(BuildError::Message(error)))?;
+            .map_err(|error| {
+                crate::error::storage_query_error(
+                    error,
+                    &format!(
+                        "failed to write chunk blocks on collection {}",
+                        collection.name()
+                    ),
+                )
+            })?;
         let mut block = built.block_result;
         // A peer can't read an encrypted chunk's fields, so its ID stays its first block's.
         if !encrypt {

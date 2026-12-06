@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 
 use vera_node::{EmbeddedConfig, SoloDeployment, Switching};
 
-use super::{genesis, HostConfig, HostError};
+use super::{active, genesis, HostConfig, HostError};
 
 /// Which device of the account a hosted node is, and where its deployment's
 /// key material lives.
@@ -23,8 +23,21 @@ pub enum HostDevice {
     /// the identity is the record's.
     Active {
         deployment: Box<SoloDeployment>,
-        /// The account's devices, so the active role can move between them.
-        /// `None` keeps this device active for good.
+        /// This device's transport key and the account's other devices, so
+        /// the active role can move between them and the host can admit a
+        /// device later ([`HostedNode::set_devices`](super::HostedNode::set_devices)).
+        ///
+        /// A device of a deployment the account shares between devices
+        /// passes `Some`, even with no other device listed yet: the node
+        /// starts with switching, stays active until a device is listed and
+        /// a switch moves the role, and takes devices while it runs. Vera
+        /// sizes the peer channels of such a node for the devices it may
+        /// admit, whether or not any is listed.
+        ///
+        /// `None` is a lone validator whose key material the host holds: it
+        /// never switches and runs as a node with no peers. It refuses
+        /// devices at runtime ([`HostError::Devices`](super::HostError::Devices)),
+        /// and a start with `Some` is needed to take any.
         switching: Option<Switching>,
     },
     /// A backup of the device that validates the deployment. It holds the
@@ -114,7 +127,10 @@ fn same_switching(ours: Option<&Switching>, theirs: Option<&Switching>) -> bool 
 /// The settings of the node `config` describes, before the host places its
 /// threads.
 pub(super) fn settings(config: &HostConfig) -> Result<EmbeddedConfig, HostError> {
-    let mut settings = match &config.device {
+    // A backup dials the address its active device moved to, as the host's
+    // record keeps it.
+    let device = active::applied(&config.device, active::recorded(config)?);
+    let mut settings = match &device {
         HostDevice::Alone => EmbeddedConfig::new(
             config.data_dir.clone(),
             genesis(config.deployment.clone())?,
@@ -149,6 +165,7 @@ pub(super) fn settings(config: &HostConfig) -> Result<EmbeddedConfig, HostError>
             settings
         }
     };
+    settings.p2p_dialable = config.dialable;
     if let Some(pacing) = settings.pacing.as_mut() {
         pacing.batch = std::time::Duration::ZERO;
     }

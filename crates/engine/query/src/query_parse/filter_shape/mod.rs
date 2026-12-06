@@ -201,6 +201,11 @@ impl Walk {
                 Requestable::Select(sub) if sub.collection_name == "_version" => {
                     self.commit_links(collections, sub);
                 }
+                Requestable::Select(sub) if sub.general_join.is_some() => {
+                    if let Some(related) = collections.named(&sub.collection_name) {
+                        self.select(collections, related, sub);
+                    }
+                }
                 Requestable::Select(sub) => {
                     let related = collection
                         .field_by_name(&sub.collection_name)

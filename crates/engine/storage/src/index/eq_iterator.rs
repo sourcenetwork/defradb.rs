@@ -40,12 +40,15 @@ impl ExactMatchIterator {
     /// Create a new exact match iterator for a simple (non-unique) index.
     ///
     /// Scans all index entries with the given field values.
-    pub async fn new_simple<R: Reader + MaybeSend + ?Sized>(
+    pub async fn new_simple<R>(
         txn: &R,
         collection_short_id: u32,
         desc: &IndexDescription,
         values: &[NormalValue],
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        R: Reader + MaybeSend + ?Sized,
+    {
         let fields = build_indexed_fields(values, desc);
         let key_prefix =
             IndexDataStoreKey::new(collection_short_id, desc.id, fields).try_bytes()?;
@@ -67,12 +70,15 @@ impl ExactMatchIterator {
     ///
     /// For non-NULL values: performs direct key lookup (single result).
     /// For NULL values: performs prefix scan (multiple results allowed).
-    pub async fn new_unique<R: Reader + MaybeSend + ?Sized>(
+    pub async fn new_unique<R>(
         txn: &R,
         collection_short_id: u32,
         desc: &IndexDescription,
         values: &[NormalValue],
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        R: Reader + MaybeSend + ?Sized,
+    {
         let fields = build_indexed_fields(values, desc);
         let key_prefix =
             IndexDataStoreKey::new(collection_short_id, desc.id, fields).try_bytes()?;

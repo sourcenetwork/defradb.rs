@@ -9,8 +9,15 @@
 //! Stopping is modeled by proofs/tla/EmbeddedVeraStop.tla, and switching
 //! the active device beside a stop by proofs/tla/EmbeddedVeraSwitch.tla.
 
+mod active;
+mod administer;
+mod approval;
 mod device;
+mod device_list;
+mod devices;
 mod held;
+#[cfg(test)]
+mod pruned_tests;
 mod release;
 mod restart;
 mod switch;
@@ -27,10 +34,12 @@ use std::time::Duration;
 use commonware_codec::Encode as _;
 use edge::Edge;
 use futures::future::{select, Either};
-use regolith::sync::Event;
+use regolith::sync::{Atom, Event};
+use vera_domain::{ConsensusPublicKey, PublicKey};
 use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis, ThreadSetup};
 
 pub use device::HostDevice;
+pub use device_list::DeviceChange;
 pub use vera_node::ThreadBudget;
 
 use crate::link::Link;
@@ -46,10 +55,24 @@ pub struct Deployment {
     /// Chain identifier, fixed when the directory is first used.
     pub chain_id: u64,
     /// How many distinct operator approvals an administrative change needs.
+    /// A home's deployment is administered by its account key alone: one.
     pub threshold: u16,
-    /// Operator keys in ascending string order: lowercase hexadecimal
-    /// compressed secp256k1 keys, and `did:key` for Ed25519 and P-256 keys.
+    /// The administrator: operator keys in ascending string order, lowercase
+    /// hexadecimal compressed secp256k1 keys and `did:key` for Ed25519 and
+    /// P-256 keys. A home lists its account key, a passkey's P-256 key, and
+    /// no device key: the operators approve every change of the device list
+    /// and may approve a term change; a device's key approves neither.
     pub operator_keys: Vec<String>,
+    /// The transport keys ([`DeviceKey`](vera_node::DeviceKey)) of the
+    /// account's first devices, which the deployment's device list starts
+    /// with: normally the key of the device that deals the deployment. Vera
+    /// adds no key, so a host lists its own. Two listed devices approve a
+    /// term change ([`HostedNode::approve_term`]); later devices are listed
+    /// by the account key ([`HostedNode::device_request`]). Part of the
+    /// deployment's identity: a directory is reopened only with the same
+    /// keys in the same order. A lone validator ([`HostDevice::Alone`]),
+    /// which never switches, may list none.
+    pub devices: Vec<PublicKey>,
     /// The time the deployment is created, in Unix seconds. Read on first
     /// start only.
     pub created: u64,
@@ -64,9 +87,9 @@ impl Deployment {
     /// in its keystore and starts its devices with [`HostDevice::Active`]
     /// and [`HostDevice::Backup`]. Nothing is written. `listen` is the
     /// consensus listener of the device that first runs it.
-    pub fn deal(&self, listen: SocketAddr) -> Result<vera_node::SoloDeployment, HostError> {
+    pub fn deal(&self, listen: SocketAddr) -> crate::Result<vera_node::SoloDeployment> {
         vera_node::SoloDeployment::create(&genesis(self.clone())?, listen)
-            .map_err(HostError::Device)
+            .map_err(|source| HostError::Device(source).into())
     }
 }
 
@@ -92,8 +115,9 @@ impl SeededPolicy {
     ///
     /// # Errors
     /// The definition does not compile.
-    pub fn id(&self) -> Result<String, vera::ProviderError> {
+    pub fn id(&self) -> crate::Result<String> {
         vera::vera_rs::predict_policy_id(&self.definition, self.nonce, &self.creator)
+            .map_err(crate::Error::from)
     }
 }
 
@@ -108,8 +132,17 @@ pub struct HostConfig {
     /// Which of the account's devices this node is.
     pub device: HostDevice,
     /// Consensus listener. A lone validator dials no peer but still binds
-    /// it; `127.0.0.1:0` keeps it on loopback with a port the system picks.
+    /// it; `127.0.0.1:0` keeps it on loopback with a port the system picks,
+    /// which [`HostedNode::consensus_addr`] reports.
     pub listen: SocketAddr,
+    /// The address the account's other devices reach the consensus listener
+    /// at, when it is not the listener's own, as through a forwarder or
+    /// address translation. The node announces it to the devices it
+    /// connects to, and they dial it again after a connection ends, so it
+    /// must reach this device from every one of them. `None` announces the
+    /// listener's bound address. A changed address takes a restart of this
+    /// device and of every device that dials it.
+    pub dialable: Option<SocketAddr>,
     /// How long [`HostedNode::start`] waits for the node to serve requests.
     /// A directory another node still holds is waited for until then.
     pub start_deadline: Duration,
@@ -167,6 +200,25 @@ pub enum HostError {
         }
     )]
     SwitchElapsed { deadline: Duration, running: bool },
+    #[error("the embedded Vera node refused the devices: {0}")]
+    Devices(#[source] vera_node::DeviceRefusal),
+    #[error(
+        "the embedded Vera node did not take the devices within {0:?}; it runs on, and asking \
+         again sets them"
+    )]
+    DevicesElapsed(Duration),
+    #[error("the embedded Vera node did not approve the term change: {0}")]
+    Approve(#[source] vera_node::EmbedError),
+    #[error("the embedded Vera node holds no device list: {0}")]
+    DeviceList(#[source] vera_node::EmbedError),
+    #[error("the administrative request was not applied: {0}")]
+    Administration(String),
+    #[error("the administrative request was refused: {0}")]
+    AdministrationRefused(String),
+    #[error("the address the active device moved to was not recorded: {0}")]
+    ActiveRecord(#[source] std::io::Error),
+    #[error("the host's record of the address the active device moved to cannot be read: {0}")]
+    ActiveRecordUnreadable(#[source] std::io::Error),
     #[error("the embedded Vera node is stopped")]
     NotRunning,
     #[error("the embedded Vera node is running; only a stopped node is started again")]
@@ -195,6 +247,12 @@ impl HostError {
         matches!(self, Self::Start(vera_node::EmbedError::RpcBind { .. }))
     }
 
+    /// Whether the node did not start because its consensus listener's
+    /// address could not be bound: it is in use, or not this machine's.
+    pub const fn is_p2p_bind(&self) -> bool {
+        matches!(self, Self::Start(vera_node::EmbedError::P2pBind { .. }))
+    }
+
     /// Why the node's stored term refused a start or a switch, for a host
     /// that asks again (a backup not yet at its cut) or asks the user.
     /// Whether a refusal before the switch's certificate was accepted
@@ -203,6 +261,7 @@ impl HostError {
     pub const fn term_refusal(&self) -> Option<&vera_node::TermRefusal> {
         match self {
             Self::Start(vera_node::EmbedError::Term(refusal))
+            | Self::Approve(vera_node::EmbedError::Term(refusal))
             | Self::Switch {
                 source: vera_node::EmbedError::Term(refusal),
                 ..
@@ -220,7 +279,15 @@ impl HostError {
     pub const fn node_runs(&self) -> bool {
         match self {
             Self::Switch { running, .. } | Self::SwitchElapsed { running, .. } => *running,
-            Self::Export(_) | Self::Running => true,
+            Self::Export(_)
+            | Self::Running
+            | Self::DevicesElapsed(_)
+            | Self::DeviceList(_)
+            | Self::Administration(_)
+            | Self::AdministrationRefused(_)
+            | Self::ActiveRecord(_) => true,
+            Self::Approve(error) => !matches!(error, vera_node::EmbedError::Interrupted),
+            Self::Devices(refusal) => !matches!(refusal, vera_node::DeviceRefusal::Stopped),
             _ => false,
         }
     }
@@ -247,13 +314,34 @@ pub struct HostedNode {
     config: HostConfig,
     link: Link,
     consensus_key: String,
+    /// The same key, which receipts and blocks the host reads are verified
+    /// against.
+    trusted: ConsensusPublicKey,
+    /// The deployment's genesis block identifier, from the node's genesis
+    /// record: the same on every device, and kept after pruning.
+    genesis_id: [u8; 32],
     chain_id: u64,
     edge: Edge,
     threads: ThreadBudget,
     rpc_addr: Option<SocketAddr>,
+    /// Where the first node bound its consensus listener, which a restart
+    /// binds again.
+    first_bound: SocketAddr,
+    /// Where the node in the slot bound it, recorded each time a start, a
+    /// switch or a restart leaves a node there.
+    bound: Atom<SocketAddr>,
+    /// The address a backup's active device moved to, as the host's record
+    /// in the node's directory holds it.
+    moved: Atom<Option<active::Moved>>,
     start_deadline: Duration,
     stop_deadline: Duration,
 }
+
+#[cfg(test)]
+trait ConfigureTestNode: FnOnce(&mut EmbeddedConfig) {}
+
+#[cfg(test)]
+impl<Callback> ConfigureTestNode for Callback where Callback: FnOnce(&mut EmbeddedConfig) {}
 
 impl HostedNode {
     /// Creates or reopens the deployment and returns once the node serves
@@ -264,7 +352,7 @@ impl HostedNode {
     /// The wait ends at the start deadline. A node that has not started by
     /// then, for one because a node stopped past its own deadline still
     /// holds the directory, is told to stop and left to finish alone.
-    pub async fn start(config: HostConfig, edge: &Edge) -> Result<Self, HostError> {
+    pub async fn start(config: HostConfig, edge: &Edge) -> crate::Result<Self> {
         Self::start_serving(config, None, edge).await
     }
 
@@ -275,8 +363,32 @@ impl HostedNode {
         config: HostConfig,
         rpc_listen: Option<SocketAddr>,
         edge: &Edge,
-    ) -> Result<Self, HostError> {
+    ) -> crate::Result<Self> {
         let (settings, threads) = placed(&config, rpc_listen, edge)?;
+        Self::start_placed(config, settings, threads, edge)
+            .await
+            .map_err(crate::Error::Host)
+    }
+
+    /// [`start`](Self::start) with the node's settings changed by `tune`,
+    /// for a test that needs what no host configures.
+    #[cfg(test)]
+    async fn start_tuned<T>(config: HostConfig, edge: &Edge, tune: T) -> Result<Self, HostError>
+    where
+        T: ConfigureTestNode,
+    {
+        let (mut settings, threads) = placed(&config, None, edge)?;
+        tune(&mut settings);
+        Self::start_placed(config, settings, threads, edge).await
+    }
+
+    async fn start_placed(
+        config: HostConfig,
+        settings: EmbeddedConfig,
+        threads: ThreadBudget,
+        edge: &Edge,
+    ) -> Result<Self, HostError> {
+        let moved = active::recorded(&config)?;
         let node = match edge
             .timeout(config.start_deadline, start_held(settings, edge))
             .await
@@ -286,15 +398,20 @@ impl HostedNode {
                 return Err(HostError::StartElapsed {
                     directory: config.data_dir.clone(),
                     deadline: config.start_deadline,
-                })
+                });
             }
             Err(error) => return Err(HostError::Runtime(error)),
         };
         Ok(Self {
             link: Link::new(node.rpc().clone()),
             consensus_key: hex::encode(node.consensus_key().encode()),
+            trusted: *node.consensus_key(),
+            genesis_id: node.genesis_id().0,
             chain_id: node.genesis().chain_id,
             rpc_addr: node.rpc_addr(),
+            first_bound: node.p2p_addr(),
+            bound: Atom::new(node.p2p_addr()),
+            moved: Atom::new(moved),
             held: Arc::new(Held::new(node, config.device.clone())),
             stopping: Event::new(),
             edge: edge.clone(),
@@ -336,6 +453,15 @@ impl HostedNode {
         &self.consensus_key
     }
 
+    /// The identifier of the deployment's genesis block, which term changes,
+    /// administrative requests and request-bound delegations name. Vera
+    /// reads it from the node's genesis record (`EmbeddedNode::genesis_id`),
+    /// so it is known from the start, on a backup too, and after history
+    /// retention pruned the deployment's first block.
+    pub fn genesis_id(&self) -> [u8; 32] {
+        self.genesis_id
+    }
+
     /// The deployment's chain identifier.
     pub fn chain_id(&self) -> u64 {
         self.chain_id
@@ -345,6 +471,17 @@ impl HostedNode {
     /// switch keeps it.
     pub fn rpc_addr(&self) -> Option<SocketAddr> {
         self.rpc_addr
+    }
+
+    /// The address the node's consensus listener is bound to, with the port
+    /// the system chose when [`HostConfig::listen`] asked for port 0: the
+    /// address the account's other devices dial, unless
+    /// [`HostConfig::dialable`] announces another. It is the address of the
+    /// node a start, a switch or a restart last left in the slot: a switch
+    /// and a restart bind the first node's address again, so it does not
+    /// change while the host runs.
+    pub fn consensus_addr(&self) -> SocketAddr {
+        self.bound.load_clone()
     }
 
     /// The threads this node runs.
@@ -369,7 +506,7 @@ impl HostedNode {
     /// `Node::shutdown` does, leaves that same task, so a node the stop had
     /// not reached is still told to stop. Stopping again waits only for a
     /// thread still running there.
-    pub async fn stop(&self) -> Result<(), HostError> {
+    pub async fn stop(&self) -> crate::Result<()> {
         self.stopping.set();
         self.link.close();
         let reaper = Reaper(Some(self));
@@ -387,10 +524,12 @@ impl HostedNode {
         match self.edge.timeout(self.stop_deadline, stopped).await {
             Ok(stopped) => {
                 reaper.disarm();
-                stopped
+                stopped.map_err(Into::into)
             }
-            Err(edge::EdgeError::Deadline(_)) => Err(HostError::StopElapsed(self.stop_deadline)),
-            Err(error) => Err(HostError::Runtime(error)),
+            Err(edge::EdgeError::Deadline(_)) => {
+                Err(HostError::StopElapsed(self.stop_deadline).into())
+            }
+            Err(error) => Err(HostError::Runtime(error).into()),
         }
     }
 }
@@ -509,6 +648,7 @@ fn genesis(deployment: Deployment) -> Result<SoloGenesis, HostError> {
         }))
         .map_err(HostError::Operators)?,
         timestamp: deployment.created,
+        devices: deployment.devices,
         policies: deployment
             .policies
             .into_iter()

@@ -17,6 +17,7 @@ use super::health::{Arm, Health};
 use super::pass::{pass, Passed, Scope};
 use super::{Drive, Owed, Target, Timer};
 use crate::database::DB;
+use crate::definition::migration::ReindexBackoff;
 
 /// Why the drain task woke.
 pub(crate) enum Wake {
@@ -37,6 +38,7 @@ pub(crate) struct Drain<T> {
     health: Health,
     retries: Retries,
     jitter: Jitter,
+    reindexes: ReindexBackoff,
 }
 
 impl<T> Drain<T>
@@ -51,6 +53,7 @@ where
             health: Health::default(),
             retries: Retries::new(),
             jitter: Jitter::random(),
+            reindexes: ReindexBackoff::default(),
         }
     }
 
@@ -60,6 +63,7 @@ where
         S: Store + 'static,
     {
         let targets = self.run(db, kinds, Scope::Sweep).await;
+        self.settle_reindexes(db, kinds, true).await;
         if targets > 0 {
             tracing::info!(targets, "owed work waited at open; doing it");
         }
@@ -95,10 +99,12 @@ where
         match wake {
             Wake::Sweep => {
                 self.run(db, kinds, Scope::Sweep).await;
+                self.settle_reindexes(db, kinds, true).await;
                 true
             }
             Wake::Request => {
                 self.run(db, kinds, Scope::Requests).await;
+                self.settle_reindexes(db, kinds, false).await;
                 false
             }
             Wake::Retry(target, generation) => {
@@ -107,6 +113,19 @@ where
                 }
                 false
             }
+        }
+    }
+
+    /// Settles the owed reindexes this wake is due, draining what each one
+    /// leaves owed.
+    async fn settle_reindexes<S>(&mut self, db: &DB<S>, kinds: &[Box<dyn Drive<S>>], sweep: bool)
+    where
+        S: Store + 'static,
+    {
+        for collection_id in db.take_reindex_turns(&mut self.reindexes, sweep).await {
+            db.settle_requested_reindex(&mut self.reindexes, collection_id)
+                .await;
+            self.run(db, kinds, Scope::Requests).await;
         }
     }
 

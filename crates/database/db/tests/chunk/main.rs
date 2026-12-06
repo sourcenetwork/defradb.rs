@@ -19,6 +19,7 @@ mod owner;
 mod parent_collection;
 mod race;
 mod rank;
+mod rank_unindexed;
 mod read;
 mod schema;
 mod signed;

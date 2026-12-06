@@ -19,9 +19,6 @@ env:
   CARGO_PROFILE_SUPER_DEV_DEBUG: '0'
   # A called workflow does not inherit its caller's env, so the sccache settings
   # are repeated from ci.yml. Only the RunsOn (Linux) jobs can reach the bucket.
-  SCCACHE_BUCKET: defradb.rs.sscache-575155546886-us-east-2-an
-  SCCACHE_REGION: us-east-2
-  SCCACHE_S3_KEY_PREFIX: ci/
   SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
   SCCACHE_IDLE_TIMEOUT: '0'
   # Repeated from ci.yml for the same reason: a per-second build time would
@@ -87,14 +84,58 @@ jobs:
       - if: inputs.os == 'linux'
         uses: runs-on/action@v2
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - if: inputs.os == 'linux'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned macOS Rust toolchain
+        if: runner.os == 'macOS'
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile default --target wasm32-unknown-unknown
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: .github/scripts/install-linux-ci-deps.sh
       - if: inputs.os == 'linux'
         uses: mozilla-actions/sccache-action@v0.0.11
       - if: inputs.os == 'linux'
-        run: sccache --start-server && echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV" || true
+        env:
+          SCCACHE_BUCKET: defradb.rs.sscache-575155546886-us-east-2-an
+          SCCACHE_REGION: us-east-2
+          SCCACHE_S3_KEY_PREFIX: ci/
+        run: |
+          if sccache --start-server; then
+            {
+              echo "RUSTC_WRAPPER=sccache"
+              echo "SCCACHE_BUCKET=$SCCACHE_BUCKET"
+              echo "SCCACHE_REGION=$SCCACHE_REGION"
+              echo "SCCACHE_S3_KEY_PREFIX=$SCCACHE_S3_KEY_PREFIX"
+            } >> "$GITHUB_ENV"
+          fi
+      - name: Start the Tart compiler cache
+        if: inputs.os == 'macos-fred'
+        run: |
+          # The runner provisions sccache and supplies a writable host mount or persistent VM path.
+          if [ -z "${DEFRA_TART_SCCACHE_DIR:-}" ]; then
+            echo "::notice::Tart runner has no configured compiler cache"
+            exit 0
+          fi
+          if [[ ! -d "$DEFRA_TART_SCCACHE_DIR" || ! -w "$DEFRA_TART_SCCACHE_DIR" ]]; then
+            echo "::error::Tart compiler cache directory is missing or unwritable"
+            exit 1
+          fi
+          export SCCACHE_DIR="$DEFRA_TART_SCCACHE_DIR"
+          export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-40G}"
+          sccache --version
+          rustc -vV
+          printf 'Cargo home: %s\nCheckout: %s\nTarget: %s\n' \
+            "${CARGO_HOME:-$HOME/.cargo}" "$GITHUB_WORKSPACE" "${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}"
+          sccache --start-server
+          sccache --zero-stats
+          {
+            echo "SCCACHE_DIR=$SCCACHE_DIR"
+            echo "SCCACHE_CACHE_SIZE=$SCCACHE_CACHE_SIZE"
+            echo "RUSTC_WRAPPER=sccache"
+          } >> "$GITHUB_ENV"
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
         run: brew install protobuf
@@ -105,7 +146,10 @@ jobs:
         with:
           shared-key: unit
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.group == 'surfaces' || matrix.group == 'all') }}
-      - run: cargo nextest run --cargo-profile super-dev $PACKAGES $FEATURES -E "$FILTER"
+      - run: |
+          read -r -a package_args <<< "$PACKAGES"
+          read -r -a feature_args <<< "$FEATURES"
+          cargo nextest run --cargo-profile super-dev "${package_args[@]}" "${feature_args[@]}" -E "$FILTER"
       - if: matrix.group == 'surfaces'
         run: cargo nextest run --cargo-profile super-dev -p integration-test --features generator --bin gen_scenarios
       # The proofs registry anchors and family matrix are static checks the merge
@@ -113,4 +157,10 @@ jobs:
       - if: matrix.group == 'network'
         run: cargo nextest run --cargo-profile super-dev -p conformance --lib
       # nextest does not run doctests.
-      - run: cargo test --doc --profile super-dev $PACKAGES $FEATURES
+      - run: |
+          read -r -a package_args <<< "$PACKAGES"
+          read -r -a feature_args <<< "$FEATURES"
+          cargo test --doc --profile super-dev "${package_args[@]}" "${feature_args[@]}"
+      - name: Report Tart compiler cache statistics
+        if: ${{ always() && inputs.os == 'macos-fred' && env.RUSTC_WRAPPER == 'sccache' }}
+        run: sccache --show-stats

@@ -304,12 +304,13 @@ fn a_dot_product_metric_is_refused() {
     assert!(err.to_string().contains("squared distance"), "got: {err}");
 }
 
-/// Counts graph-record reads: one per node a walk expands, and how many of
-/// them found a record.
+/// Counts graph-record reads (one per node a walk expands, and how many of
+/// them found a record) and code-reload visits.
 pub struct Counting {
     pub inner: MemoryNodeStore,
     pub record_reads: std::sync::atomic::AtomicUsize,
     pub record_hits: std::sync::atomic::AtomicUsize,
+    code_visits: std::sync::atomic::AtomicUsize,
 }
 
 impl Counting {
@@ -318,7 +319,12 @@ impl Counting {
             inner,
             record_reads: Default::default(),
             record_hits: Default::default(),
+            code_visits: Default::default(),
         }
+    }
+
+    pub(super) fn code_visits(&self) -> usize {
+        self.code_visits.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -347,7 +353,7 @@ impl VectorNodeStore for Counting {
     }
     async fn iterate_nodes<F>(&self, visit: F) -> db::index::error::Result<()>
     where
-        F: FnMut(db::index::vector::store::Node) -> db::index::error::Result<()> + Send,
+        F: db::index::vector::store::IterateNodesCallback + Send,
     {
         self.inner.iterate_nodes(visit).await
     }
@@ -384,8 +390,7 @@ impl VectorNodeStore for Counting {
         encode: F,
     ) -> db::index::error::Result<u64>
     where
-        F: FnMut(db::index::vector::store::Node) -> db::index::error::Result<(Vec<u8>, Vec<u8>)>
-            + Send,
+        F: db::index::vector::store::WriteAuxFromNodesCallback + Send,
     {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
@@ -406,7 +411,7 @@ impl VectorNodeStore for Counting {
     }
     async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
     where
-        F: FnMut(u64, &[u8]) -> db::index::error::Result<std::ops::ControlFlow<()>> + Send,
+        F: db::index::vector::store::IteratePendingLogCallback + Send,
     {
         self.inner.iterate_pending_log(visit).await
     }
@@ -427,9 +432,26 @@ impl VectorNodeStore for Counting {
         visit: F,
     ) -> db::index::error::Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> db::index::error::Result<()> + Send,
+        F: db::index::vector::store::IterateAuxCallback + Send,
     {
         self.inner.iterate_aux(kind, key_prefix, visit).await
+    }
+    async fn iterate_aux_while<F>(
+        &self,
+        kind: u8,
+        key_prefix: &[u8],
+        mut visit: F,
+    ) -> db::index::error::Result<()>
+    where
+        F: db::index::vector::store::IterateAuxWhileCallback + Send,
+    {
+        self.inner
+            .iterate_aux_while(kind, key_prefix, |key: &[u8], value: &[u8]| {
+                self.code_visits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                visit(key, value)
+            })
+            .await
     }
 }
 

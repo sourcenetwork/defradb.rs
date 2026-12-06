@@ -39,7 +39,7 @@ fn run<M, Fut, T, E>(
     operation: M,
 ) -> Result<T, DefraResult>
 where
-    M: FnOnce(Arc<dyn P2POperations>) -> Fut,
+    M: RunCallback<Fut, T, E>,
     Fut: Future<Output = Result<T, E>>,
     E: std::fmt::Display,
 {
@@ -75,7 +75,7 @@ fn drive<M, Fut, T, E>(
     operation: M,
 ) -> Result<T, DefraResult>
 where
-    M: FnOnce(Arc<dyn P2POperations>) -> Fut,
+    M: RunCallback<Fut, T, E>,
     Fut: Future<Output = Result<T, E>>,
     E: std::fmt::Display,
 {
@@ -144,6 +144,21 @@ pub use replicator::{
     defra_p2p_replicator_add, defra_p2p_replicator_add_with_filter, defra_p2p_replicator_delete,
     defra_p2p_replicator_list, defra_p2p_replicator_retry,
 };
+
+trait RunCallback<Fut, T, E>: FnOnce(Arc<dyn P2POperations>) -> Fut
+where
+    Fut: Future<Output = Result<T, E>>,
+    E: std::fmt::Display,
+{
+}
+
+impl<CallbackImplementation, Fut, T, E> RunCallback<Fut, T, E> for CallbackImplementation
+where
+    Fut: Future<Output = Result<T, E>>,
+    E: std::fmt::Display,
+    CallbackImplementation: FnOnce(Arc<dyn P2POperations>) -> Fut + ?Sized,
+{
+}
 
 #[cfg(test)]
 mod tests;

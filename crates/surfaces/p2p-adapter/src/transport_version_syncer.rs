@@ -24,15 +24,23 @@ pub trait TransportVersionSyncer: defra_core::thread_bounds::MaybeSendSync {
 /// A sync is storage work (block reads, merges, lens registrations): it runs
 /// on the database's worker pool, its requests to peers and its waits on the
 /// node's network edge (`db::DB::network`).
-pub struct DbTransportVersionSyncer<S: storage::corekv::Store, B: Blockstore, T: P2PTransport> {
+pub struct DbTransportVersionSyncer<S, B, T>
+where
+    S: storage::corekv::Store,
+    B: Blockstore,
+    T: P2PTransport,
+{
     blockstore: Arc<B>,
     merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
     db: Arc<db::DB<S>>,
     transport: T,
 }
 
-impl<S: storage::corekv::Store, B: Blockstore, T: P2PTransport> Clone
-    for DbTransportVersionSyncer<S, B, T>
+impl<S, B, T> Clone for DbTransportVersionSyncer<S, B, T>
+where
+    S: storage::corekv::Store,
+    B: Blockstore,
+    T: P2PTransport,
 {
     fn clone(&self) -> Self {
         Self {
@@ -45,12 +53,15 @@ impl<S: storage::corekv::Store, B: Blockstore, T: P2PTransport> Clone
 }
 
 /// Asks `peers` for `cid` through `transport`, on the network edge.
-async fn request_block<T: P2PTransport>(
+async fn request_block<T>(
     network: &p2p::network::Network,
     transport: &T,
     cid: cid::Cid,
     peers: &[PeerId],
-) -> p2p::Result<p2p::QueryId> {
+) -> p2p::Result<p2p::QueryId>
+where
+    T: P2PTransport,
+{
     let (transport, peers) = (transport.clone(), peers.to_vec());
     network
         .hand_off(move || async move { transport.sync_blocks(cid, peers, vec![cid]).await })
@@ -58,8 +69,11 @@ async fn request_block<T: P2PTransport>(
         .unwrap_or_else(|| Err(p2p::Error::Transport("the network is shutting down".into())))
 }
 
-impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTransport>
-    DbTransportVersionSyncer<S, B, T>
+impl<S, B, T> DbTransportVersionSyncer<S, B, T>
+where
+    S: storage::corekv::Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
 {
     pub fn new(
         blockstore: Arc<B>,
@@ -85,14 +99,18 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
     }
 }
 
-async fn fetch_block<B: Blockstore, T: P2PTransport>(
+async fn fetch_block<B, T>(
     target_cid: cid::Cid,
     blockstore: &Arc<B>,
     network: &p2p::network::Network,
     transport: &T,
     peers: &[PeerId],
     timeout_secs: u64,
-) -> P2PResult<bytes::Bytes> {
+) -> P2PResult<bytes::Bytes>
+where
+    B: Blockstore,
+    T: P2PTransport,
+{
     if let Ok(Some(data)) = blockstore.get(&target_cid).await {
         return Ok(data);
     }
@@ -115,13 +133,18 @@ async fn fetch_block<B: Blockstore, T: P2PTransport>(
     )))
 }
 
-async fn sync_lens<S: storage::corekv::Store + 'static, B: Blockstore, T: P2PTransport>(
+async fn sync_lens<S, B, T>(
     transform_cid: &cid::Cid,
     blockstore: &Arc<B>,
     transport: &T,
     db: &Arc<db::DB<S>>,
     connected_peers: &[PeerId],
-) -> P2PResult<()> {
+) -> P2PResult<()>
+where
+    S: storage::corekv::Store + 'static,
+    B: Blockstore,
+    T: P2PTransport,
+{
     use defra_core::{LensConfigBlock, LensModuleBlock, LensWasmBlock};
 
     let network = db
@@ -228,8 +251,11 @@ async fn sync_lens<S: storage::corekv::Store + 'static, B: Blockstore, T: P2PTra
 }
 
 #[async_trait]
-impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTransport>
-    TransportVersionSyncer for DbTransportVersionSyncer<S, B, T>
+impl<S, B, T> TransportVersionSyncer for DbTransportVersionSyncer<S, B, T>
+where
+    S: storage::corekv::Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
 {
     async fn sync_versions(
         &self,
@@ -246,8 +272,11 @@ impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTranspo
     }
 }
 
-impl<S: storage::corekv::Store + 'static, B: Blockstore + 'static, T: P2PTransport>
-    DbTransportVersionSyncer<S, B, T>
+impl<S, B, T> DbTransportVersionSyncer<S, B, T>
+where
+    S: storage::corekv::Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
 {
     async fn sync(&self, version_ids: Vec<String>, connected_peers: Vec<PeerId>) -> P2PResult<()> {
         let network = self

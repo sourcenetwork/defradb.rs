@@ -54,7 +54,12 @@ struct BroadcastCapture<'a> {
     follows: Option<FollowedParent>,
 }
 
-pub(crate) struct BroadcastBatchMutator<S: Store, B: Blockstore, T: P2PTransport> {
+pub(crate) struct BroadcastBatchMutator<S, B, T>
+where
+    S: Store,
+    B: Blockstore,
+    T: P2PTransport,
+{
     inner: Arc<dyn DocMutator>,
     sync: Arc<SyncCoordinator<B, T>>,
     db: Arc<DB<S>>,
@@ -63,8 +68,11 @@ pub(crate) struct BroadcastBatchMutator<S: Store, B: Blockstore, T: P2PTransport
     se_options: super::BroadcastSeOptions,
 }
 
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport + 'static>
-    BroadcastBatchMutator<S, B, T>
+impl<S, B, T> BroadcastBatchMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport + 'static,
 {
     pub(crate) fn new(
         inner: Arc<dyn DocMutator>,
@@ -375,8 +383,11 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport + 'static>
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> DocMutator
-    for BroadcastBatchMutator<S, B, T>
+impl<S, B, T> DocMutator for BroadcastBatchMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
 {
     fn crdts(&self) -> crdt::Crdts {
         self.db.crdts().clone()
@@ -694,8 +705,11 @@ impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> DocMutator
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport> MutationBatchController
-    for BroadcastBatchMutator<S, B, T>
+impl<S, B, T> MutationBatchController for BroadcastBatchMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
 {
     async fn run(
         &self,

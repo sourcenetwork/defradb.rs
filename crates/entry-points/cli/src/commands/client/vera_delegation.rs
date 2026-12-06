@@ -46,7 +46,7 @@ pub(super) async fn for_node(
 /// The signer of a secp256k1 key (32 bytes) or an Ed25519 key (its seed and
 /// public key, 64 bytes), as DefraDB keeps identities.
 fn signer(name: &str, key_bytes: &[u8]) -> Result<Box<dyn DelegationSigner>> {
-    let invalid = |e: vera_delegation::SignerError| {
+    let invalid = |e: vera_delegation::Error| {
         Error::InvalidIdentity(format!("invalid key for '{name}': {e}"))
     };
     match key_type_from_identity_bytes(name, key_bytes)? {

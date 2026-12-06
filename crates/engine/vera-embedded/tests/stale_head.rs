@@ -14,8 +14,8 @@ use futures::future::BoxFuture;
 use futures::StreamExt as _;
 use serde_json::Value;
 use vera::vera_rs::{
-    AcpTransport, ClientError, GenesisSource, HeaderStream, NativeWorker, RpcTransport,
-    TransportError, VeraRsProvider,
+    AcpTransport, GenesisSource, HeaderStream, NativeWorker, RpcTransport, TransportError,
+    VeraRsProvider,
 };
 use vera::{AcpTuning, VeraProvider};
 use vera_embedded::{Deployment, EmbeddedTransport, HostConfig, HostedNode};
@@ -44,12 +44,12 @@ struct Starving {
 }
 
 impl RpcTransport for Starving {
-    fn call<'a>(
-        &'a self,
-        method: &'a str,
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
         params: Value,
         max_bytes: usize,
-    ) -> MaybeBoxFuture<'a, Result<Value, ClientError>> {
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
         RpcTransport::call(&self.inner, method, params, max_bytes)
     }
 }
@@ -97,9 +97,11 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
                 operator_keys: vec![ACCOUNT_KEY.to_string()],
                 created: now(),
                 policies: Vec::new(),
+                devices: Vec::new(),
             },
             device: vera_embedded::HostDevice::Alone,
             listen: "127.0.0.1:0".parse().unwrap(),
+            dialable: None,
             start_deadline: Duration::from_secs(60),
             stop_deadline: Duration::from_secs(30),
         },
@@ -121,7 +123,7 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
         transport.clone(),
         transport,
         node.consensus_key(),
-        GenesisSource::Hosted,
+        GenesisSource::Hosted(node.genesis_id()),
         &[42; 32],
         worker,
         &tuning,

@@ -8,7 +8,7 @@ use crate::handlers::graphql::TX_HEADER_NAME;
 /// Extract the Go-compatible transaction header.
 ///
 /// This is how Go carries a transaction on every route.
-pub(crate) fn txn_id_from_headers(headers: &HeaderMap) -> Result<Option<&str>, HttpError> {
+pub(crate) fn txn_id_from_headers(headers: &HeaderMap) -> crate::Result<Option<&str>> {
     let Some(txn_id) = headers.get(TX_HEADER_NAME) else {
         return Ok(None);
     };
@@ -30,7 +30,7 @@ pub(crate) fn txn_id_from_headers(headers: &HeaderMap) -> Result<Option<&str>, H
 pub(crate) fn txn_context(
     identity: &crate::identity_extractor::ExtractIdentity,
     headers: &HeaderMap,
-) -> Result<Option<defra_core::RequestContext>, HttpError> {
+) -> crate::Result<Option<defra_core::RequestContext>> {
     let Some(id) = txn_id_from_headers(headers)? else {
         return Ok(None);
     };
@@ -45,7 +45,7 @@ pub(crate) fn txn_context(
 pub(crate) fn call_context(
     identity: &crate::identity_extractor::ExtractIdentity,
     headers: &HeaderMap,
-) -> Result<defra_core::RequestContext, HttpError> {
+) -> crate::Result<defra_core::RequestContext> {
     Ok(txn_context(identity, headers)?.unwrap_or_else(|| identity.context()))
 }
 
@@ -55,7 +55,7 @@ pub(crate) fn rest_for_request(
     state: &crate::router::AppState,
     identity: &crate::identity_extractor::ExtractIdentity,
     headers: &HeaderMap,
-) -> Result<std::sync::Arc<dyn query::rest::RestOperations>, HttpError> {
+) -> crate::Result<std::sync::Arc<dyn query::rest::RestOperations>> {
     let rest = crate::request_scope::bound(
         state
             .rest

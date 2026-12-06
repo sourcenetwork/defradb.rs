@@ -2,7 +2,10 @@ use super::*;
 use rapidhash::HashSetExt;
 use storage::corekv::OnCommit;
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Delete a collection within an existing transaction.
     ///
     /// This removes:
@@ -64,26 +67,23 @@ impl<S: Store> crate::database::DB<S> {
         systemstore
             .delete(&collection_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // 2. Delete the name mapping from /collection/name/{name}
         let name_key = CollectionNameKey::new(name);
         systemstore
             .delete(&name_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
-        txn.datastore()?
-            .project_document(name, "")
-            .await
-            .map_err(Error::Storage)?;
+        crate::document_projection::project_document(&(txn.datastore()?), name, "").await?;
 
         // 3. Delete the version index entry from /collection/version/{collection_id}/{version_id}
         let version_index_key = CollectionVersionKey::new(&collection_id, &version_id);
         systemstore
             .delete(&version_index_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         if collection.schema().is_generated() {
             crate::chunk::embed::gone::ask_on_commit(txn, &self.remote_owed.requests)?;

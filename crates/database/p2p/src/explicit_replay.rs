@@ -307,13 +307,16 @@ fn validate_claims(
     Ok(())
 }
 
-pub fn generate_capability<I: FullIdentity>(
+pub fn generate_capability<I>(
     authorizer: &I,
     source_peer_id: &str,
     target_peer_id: &str,
     collection_id: &str,
     lifetime: Duration,
-) -> Result<String> {
+) -> Result<String>
+where
+    I: FullIdentity,
+{
     if lifetime > MAX_CAPABILITY_TTL {
         return Err(Error::ExplicitReplayCapability(format!(
             "lifetime exceeds max ttl of {} seconds",
@@ -338,10 +341,13 @@ pub fn generate_capability<I: FullIdentity>(
     generate_capability_from_claims(authorizer, claims)
 }
 
-pub fn generate_capability_from_claims<I: FullIdentity>(
+pub fn generate_capability_from_claims<I>(
     authorizer: &I,
     claims: ExplicitReplayCapabilityClaims,
-) -> Result<String> {
+) -> Result<String>
+where
+    I: FullIdentity,
+{
     validate_expiration_cap(claims.expires_at)?;
 
     let claims_bytes = encode_claims(&claims)?;
@@ -478,10 +484,13 @@ mod tests {
         RawIdentity::from_private_key(generate_ed25519().unwrap()).unwrap()
     }
 
-    fn generate_capability_from_claims_unchecked<I: FullIdentity>(
+    fn generate_capability_from_claims_unchecked<I>(
         authorizer: &I,
         claims: ExplicitReplayCapabilityClaims,
-    ) -> String {
+    ) -> String
+    where
+        I: FullIdentity,
+    {
         let claims_bytes = encode_claims(&claims).unwrap();
         let signature = authorizer.sign(&claims_bytes).unwrap();
         let envelope = ExplicitReplayCapabilityEnvelope { claims, signature };

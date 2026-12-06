@@ -36,6 +36,14 @@ fn test_api_config_defaults() {
         config.query_max_fragment_nesting,
         query::DEFAULT_MAX_FRAGMENT_NESTING
     );
+    assert_eq!(config.query_max_join_rows, query::DEFAULT_MAX_JOIN_ROWS);
+}
+
+#[test]
+fn test_api_config_reads_query_max_join_rows_from_yaml() {
+    let config: ApiConfig =
+        serde_yaml::from_str("query_max_join_rows: 5000\n").expect("api config loads");
+    assert_eq!(config.query_max_join_rows, 5000);
 }
 
 #[test]

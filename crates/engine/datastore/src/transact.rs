@@ -16,65 +16,112 @@
 //! ```
 
 use std::any::Any;
+use std::future::Future;
+use std::marker::PhantomData;
+use std::pin::Pin;
 
 use storage::corekv::{
     MaybeSend, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture, RetryOptions, RetryTxn, Store,
 };
 
-use crate::BasicTxn;
+use crate::{BasicTxn, Error};
 
-/// Runs `body` in one engine transaction of `store`, re-running it after a
-/// conflict under `options`, and returns the value of the run that committed.
-/// The body's value is boxed as a `RetryAttemptValue` of type `T`.
-pub async fn transact<S, T, F>(
+/// One attempt's typed value or datastore failure, borrowing its transaction.
+#[cfg(not(target_arch = "wasm32"))]
+pub type TransactFuture<'transaction, T, Abort> =
+    Pin<Box<dyn Future<Output = crate::Result<T, Abort>> + Send + 'transaction>>;
+#[cfg(target_arch = "wasm32")]
+pub type TransactFuture<'transaction, T, Abort> =
+    Pin<Box<dyn Future<Output = crate::Result<T, Abort>> + 'transaction>>;
+
+/// Run `body` in an engine-owned attempt and return the value that committed.
+/// Caller refusals stay typed; default datastore failures can use [`Error::widen`].
+/// A raw storage call using `?` retains the contextual [`Error::Storage`]
+/// conversion. Use `.map_err(Error::Engine)` to relay a bare engine failure.
+pub async fn transact<S, T, Abort, F>(
     store: &S,
     options: RetryOptions,
     body: F,
-) -> Result<T, RetryAttemptError>
+) -> crate::Result<T, Abort>
 where
     S: Store + ?Sized,
-    T: Any,
-    F: for<'t> FnMut(&'t mut BasicTxn) -> RetryAttemptFuture<'t> + MaybeSend + 'static,
+    T: Any + MaybeSend,
+    Abort: Any + MaybeSend,
+    F: TransactCallback<T, Abort> + MaybeSend + 'static,
 {
-    let crdts = store.crdts().clone();
     storage::corekv::transact(
         store,
         options,
         None,
-        Box::new(FacadeAttempt { body, crdts }),
+        Box::new(FacadeAttempt::<F, T, Abort> {
+            body,
+            crdts: store.crdts().clone(),
+            output: PhantomData,
+        }),
     )
     .await
+    .map_err(|error| match error {
+        RetryAttemptError::Storage(source) => Error::Engine(source),
+        RetryAttemptError::Exhausted(conflict) => Error::Exhausted(conflict),
+        RetryAttemptError::Abort(value) => *value
+            .downcast::<Error<Abort>>()
+            .unwrap_or_else(|_| unreachable!("the datastore attempt boxes its own typed error")),
+    })
 }
 
-/// One attempt: the body over a facade of the attempt's transaction, whose
-/// writes and callbacks go back to the store for its commit.
-struct FacadeAttempt<F> {
+struct FacadeAttempt<F, T, Abort> {
     body: F,
     crdts: storage::Crdts,
+    output: PhantomData<fn() -> (T, Abort)>,
 }
 
-impl<F> RetryAttemptFn for FacadeAttempt<F>
+impl<F, T, Abort> RetryAttemptFn for FacadeAttempt<F, T, Abort>
 where
-    F: for<'t> FnMut(&'t mut BasicTxn) -> RetryAttemptFuture<'t> + MaybeSend,
+    F: TransactCallback<T, Abort> + MaybeSend,
+    T: Any + MaybeSend,
+    Abort: Any + MaybeSend,
 {
-    fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+    fn run<'transaction>(
+        &'transaction mut self,
+        retry: &'transaction mut dyn RetryTxn,
+    ) -> RetryAttemptFuture<'transaction> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
             let mut txn = BasicTxn::from_retry_attempt_io(io, 0, self.crdts.clone());
-            let value = (self.body)(&mut txn).await?;
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let value = (self.body)(&mut txn).await.map_err(|error| match error {
+                Error::Engine(source) => RetryAttemptError::Storage(source),
+                other => RetryAttemptError::Abort(Box::new(other)),
+            })?;
+            let (io, callbacks) = txn.into_retry_attempt_engine()?;
             retry.finish_attempt_io(io, callbacks)?;
-            Ok(value)
+            Ok(Box::new(value) as storage::corekv::RetryAttemptValue)
         })
     }
+}
+
+pub trait TransactCallback<T, Abort>:
+    for<'transaction> FnMut(&'transaction mut BasicTxn) -> TransactFuture<'transaction, T, Abort>
+{
+}
+
+impl<Callback, T, Abort> TransactCallback<T, Abort> for Callback where
+    Callback: for<'transaction> FnMut(
+            &'transaction mut BasicTxn,
+        ) -> TransactFuture<'transaction, T, Abort>
+        + ?Sized
+{
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use storage::corekv::{engine_retry_options, RetryAttemptValue};
+    use storage::corekv::engine_retry_options;
     use storage::RegolithStore;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("refused")]
+    struct Refusal;
 
     /// A savepoint of an attempt takes back the writes and callbacks made
     /// since it, and nothing else, and the attempt goes on.
@@ -85,24 +132,28 @@ mod tests {
             let ran = Arc::new(regolith::sync::SegQueue::new());
             let seen = Arc::clone(&ran);
             let options = engine_retry_options(3);
-            transact::<_, (), _>(&store, options, move |txn| {
+            transact::<_, (), Refusal, _>(&store, options, move |txn| {
                 let ran = Arc::clone(&seen);
                 Box::pin(async move {
                     for (key, keeps) in [(b"a", true), (b"b", false), (b"c", true)] {
-                        txn.set_savepoint().map_err(storage_error)?;
-                        txn.systemstore().set(key, b"v").await?;
+                        txn.set_savepoint().map_err(Error::widen)?;
+                        txn.systemstore()
+                            .set(key, b"v")
+                            .await
+                            .map_err(Error::widen)?;
                         let ran = Arc::clone(&ran);
                         txn.systemstore()
                             .on_commit(storage::corekv::OnCommit::Sync(Box::new(move || {
                                 ran.push(key[0])
                             })))
-                            .await?;
+                            .await
+                            .map_err(Error::widen)?;
                         match keeps {
-                            true => txn.release_savepoint().map_err(storage_error)?,
-                            false => txn.rollback_to_savepoint().map_err(storage_error)?,
+                            true => txn.release_savepoint().map_err(Error::widen)?,
+                            false => txn.rollback_to_savepoint().map_err(Error::widen)?,
                         }
                     }
-                    Ok(Box::new(()) as RetryAttemptValue)
+                    Ok(())
                 })
             })
             .await
@@ -122,11 +173,7 @@ mod tests {
         .unwrap();
     }
 
-    fn storage_error(error: crate::Error) -> RetryAttemptError {
-        RetryAttemptError::Abort(Box::new(error.to_string()))
-    }
-
-    async fn count_marks(txn: &mut BasicTxn, keys: Vec<Vec<u8>>) -> RetryAttemptResult {
+    async fn count_marks(txn: &mut BasicTxn, keys: Vec<Vec<u8>>) -> crate::Result<usize> {
         let systemstore = txn.systemstore();
         let mut marked = 0usize;
         for key in &keys {
@@ -135,10 +182,8 @@ mod tests {
                 marked += 1;
             }
         }
-        Ok(Box::new(marked) as RetryAttemptValue)
+        Ok(marked)
     }
-
-    type RetryAttemptResult = Result<RetryAttemptValue, RetryAttemptError>;
 
     #[test]
     fn the_body_commits_through_the_facade_and_returns_its_value() {
@@ -168,15 +213,18 @@ mod tests {
     fn an_error_from_the_body_ends_the_transaction_with_nothing_written() {
         workers::block_on(async {
             let store = Arc::new(RegolithStore::in_memory().unwrap());
-            let error = transact::<_, usize, _>(&*store, engine_retry_options(1), |txn| {
+            let error = transact::<_, usize, Refusal, _>(&*store, engine_retry_options(1), |txn| {
                 Box::pin(async move {
-                    txn.systemstore().set(b"a", b"never").await?;
-                    Err(RetryAttemptError::Abort(Box::new("refused")))
+                    txn.systemstore()
+                        .set(b"a", b"never")
+                        .await
+                        .map_err(Error::widen)?;
+                    Err(Error::Abort(Refusal))
                 })
             })
             .await
             .unwrap_err();
-            assert!(matches!(error, RetryAttemptError::Abort(_)));
+            assert!(matches!(error, Error::Abort(Refusal)));
 
             let marked: usize = transact(&*store, engine_retry_options(1), |txn| {
                 Box::pin(count_marks(txn, vec![b"a".to_vec()]))
@@ -186,5 +234,78 @@ mod tests {
             assert_eq!(marked, 1, "the refused body wrote nothing");
         })
         .unwrap()
+    }
+
+    #[test]
+    fn default_error_remains_shareable_while_abort_values_need_not_be_sync() {
+        fn shared_error<Value>()
+        where
+            Value: std::error::Error + Send + Sync,
+        {
+        }
+        shared_error::<Error>();
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("typed refusal")]
+    struct TypedRefusal(std::cell::RefCell<u32>);
+
+    #[test]
+    fn typed_non_sync_refusal_keeps_its_allocation_and_discards_its_writes() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let refusal = Box::new(TypedRefusal(std::cell::RefCell::new(42)));
+            let original = refusal.as_ref() as *const TypedRefusal as usize;
+            let mut refusal = Some(refusal);
+            let error = transact::<_, usize, Box<TypedRefusal>, _>(
+                &store,
+                engine_retry_options(2),
+                move |txn| {
+                    let refusal = refusal.take().expect("an aborted body is not retried");
+                    Box::pin(async move {
+                        txn.systemstore()
+                            .set(b"typed", b"never")
+                            .await
+                            .map_err(Error::widen)?;
+                        Err(Error::Abort(refusal))
+                    })
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(format!("{error:?}"), "Abort(<typed domain error>)");
+            let refusal = error.into_abort().unwrap();
+            assert_eq!(refusal.as_ref() as *const TypedRefusal as usize, original);
+            assert_eq!(*refusal.0.borrow(), 42);
+            let marked = transact(&store, engine_retry_options(1), |txn| {
+                Box::pin(count_marks(txn, vec![b"typed".to_vec()]))
+            })
+            .await
+            .unwrap();
+            assert_eq!(marked, 1, "the aborted attempt committed nothing");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn raw_storage_failures_keep_their_context_through_a_typed_attempt() {
+        workers::block_on(async {
+            let store = RegolithStore::in_memory().unwrap();
+            let error = transact::<_, (), Refusal, _>(&store, engine_retry_options(1), |_txn| {
+                Box::pin(async move {
+                    let raw: storage::Result<()> = Err(storage::Error::NotFound);
+                    raw?;
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(error.to_string(), "storage error: key not found");
+            let error = error.into_abort().unwrap_err();
+            assert!(matches!(error, Error::Storage(storage::Error::NotFound)));
+            let source = std::error::Error::source(&error).unwrap();
+            assert!(source.downcast_ref::<storage::Error>().is_some());
+        })
+        .unwrap();
     }
 }

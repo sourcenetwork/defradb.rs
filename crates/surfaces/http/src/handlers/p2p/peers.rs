@@ -8,7 +8,6 @@ use serde::Serialize;
 
 use super::{map_p2p_bad_request, map_p2p_internal};
 use crate::error::peer_refused;
-use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
@@ -35,7 +34,7 @@ pub struct ShareableAddressResponse {
 pub async fn get_info(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<P2pInfoResponse>, HttpError> {
+) -> crate::Result<Json<P2pInfoResponse>> {
     require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
     let Some(p2p) = &state.p2p else {
         return Ok(Json(Vec::new()));
@@ -56,7 +55,7 @@ pub async fn get_info(
 pub async fn sync_status(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<serde_json::Value>, HttpError> {
+) -> crate::Result<Json<serde_json::Value>> {
     require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
 
     let p2p = bound(state.require_p2p()?, &identity.context());
@@ -76,7 +75,7 @@ pub async fn peer_details(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Path(peer_id): Path<String>,
-) -> Result<Json<serde_json::Value>, HttpError> {
+) -> crate::Result<Json<serde_json::Value>> {
     require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
 
     let peer_id = crate::router::TransportPeerId::new(peer_id).map_err(map_p2p_bad_request)?;
@@ -93,7 +92,7 @@ pub async fn peer_details(
 pub async fn get_shareable_address(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<ShareableAddressResponse>, HttpError> {
+) -> crate::Result<Json<ShareableAddressResponse>> {
     require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
 
     let p2p = bound(state.require_p2p()?, &identity.context());
@@ -112,7 +111,7 @@ pub async fn get_shareable_address(
 pub async fn active_peers(
     State(state): State<AppState>,
     identity: ExtractIdentity,
-) -> Result<Json<Vec<String>>, HttpError> {
+) -> crate::Result<Json<Vec<String>>> {
     require_permission(&state, &identity, NodePermission::P2pPeerActive).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     Ok(Json(peer::active_peers(&*p2p).await.map_err(peer_refused)?))
@@ -123,7 +122,7 @@ pub async fn connect(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(addresses): Json<Vec<String>>,
-) -> Result<(), HttpError> {
+) -> crate::Result<()> {
     require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::connect(&*p2p, &addresses).await.map_err(peer_refused)
@@ -134,7 +133,7 @@ pub async fn disconnect(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(addresses): Json<Vec<String>>,
-) -> Result<(), HttpError> {
+) -> crate::Result<()> {
     require_permission(&state, &identity, NodePermission::P2pPeerDisconnect).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::disconnect(&*p2p, &addresses)

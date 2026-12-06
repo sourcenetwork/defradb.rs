@@ -95,11 +95,17 @@ impl WritePreparation {
 
     /// Attach a backend-specific immutable payload prepared for this logical
     /// write. The document crate keeps it opaque to avoid depending on DB.
-    pub fn set_payload<T: Any + Send + Sync>(&mut self, payload: Arc<T>) {
+    pub fn set_payload<T>(&mut self, payload: Arc<T>)
+    where
+        T: Any + Send + Sync,
+    {
         self.payload = Some(payload);
     }
 
-    pub fn payload<T: Any + Send + Sync>(&self) -> Option<&T> {
+    pub fn payload<T>(&self) -> Option<&T>
+    where
+        T: Any + Send + Sync,
+    {
         self.payload.as_ref()?.downcast_ref::<T>()
     }
 }

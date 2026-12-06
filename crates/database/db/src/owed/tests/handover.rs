@@ -1,8 +1,10 @@
 //! A target with work is always in the requests or on the board, and a status
 //! read never misses it between the two (`proofs/tla/OwedStatus.tla`).
 
+use rapidhash::RapidHashSet;
+
 use super::super::status::View;
-use super::super::Owed;
+use super::super::{Owed, Target};
 use super::target;
 
 const KIND: &str = "handed";
@@ -24,7 +26,7 @@ fn a_taken_request_waits_at_every_step_of_the_take() {
     let owed = Owed::default();
     owed.requests.request(target(KIND, 1));
 
-    let taken = owed.requests.take(|targets| {
+    let taken = owed.requests.take(|targets: &RapidHashSet<Target>| {
         assert!(targets.contains(&target(KIND, 1)));
         assert_eq!(waiting(&owed), 1, "before the board shows it");
         owed.board.publish(shows_target());
@@ -45,7 +47,8 @@ fn a_read_that_met_a_take_starts_again() {
     let (view, asked) = owed.board.with(|| {
         reads += 1;
         if reads == 1 {
-            owed.requests.take(|_| owed.board.publish(shows_target()));
+            owed.requests
+                .take(|_: &RapidHashSet<Target>| owed.board.publish(shows_target()));
         }
         owed.requests.asked()
     });

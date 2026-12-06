@@ -75,7 +75,7 @@ pub(crate) struct Host {
     /// The keys and signatures the write-back uses, fetched before it.
     pub(crate) memo: PreparedInputMemo,
     pub(crate) kms: Option<Arc<dyn kms::KmsService>>,
-    pub(crate) projector: Option<Arc<dyn datastore::DocumentMutationProjector>>,
+    pub(crate) projector: Option<Arc<crate::document_projection::BoundProjection>>,
     pub(crate) bus: Option<Arc<dyn events::Bus>>,
     pub(crate) broadcaster: Option<Arc<dyn TxnBroadcaster>>,
     pub(crate) release: Option<Arc<dyn LocalCommitRelease>>,

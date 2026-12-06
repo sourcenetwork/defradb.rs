@@ -9,7 +9,7 @@
 
 use vera_embedded::{SoloKeys, TermCertificate};
 
-use crate::{Error, Node, Result};
+use crate::{Node, Result};
 
 impl Node {
     /// Take the deployment over with `keys` in the term `certificate`
@@ -48,8 +48,8 @@ impl Node {
         Ok(())
     }
 
-    fn hosted_vera(&self) -> Result<&vera_embedded::HostedNode> {
+    pub(crate) fn hosted_vera(&self) -> Result<&vera_embedded::HostedNode> {
         self.embedded_vera()
-            .ok_or(Error::EmbeddedVera(vera_embedded::HostError::NotRunning))
+            .ok_or_else(|| vera_embedded::Error::from(vera_embedded::HostError::NotRunning).into())
     }
 }

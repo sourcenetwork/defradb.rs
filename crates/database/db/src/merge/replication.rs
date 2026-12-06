@@ -21,11 +21,12 @@ use crate::merge::merge_handler::DbMergeHandler;
 use crate::merge::redriven_sink::SyncRedrivenSink;
 use crate::merge::txn_broadcaster::SyncTxnBroadcaster;
 
-pub struct ReplicationStack<
+pub struct ReplicationStack<S, B, T>
+where
     S: Store,
     B: Blockstore + defra_core::thread_bounds::MaybeSendSync,
     T: P2PTransport,
-> {
+{
     pub merge_handler_inner: Arc<DbMergeHandler<S, B>>,
     pub merge_handler: Arc<AcpMergeHandler<S, B>>,
     pub broadcast_mutator: Arc<BroadcastMutator<S, B, T>>,
@@ -54,55 +55,65 @@ where
     }
 }
 
-pub fn create_head_provider<S: Store>(db: Arc<DB<S>>) -> DbHeadProvider<S> {
+pub fn create_head_provider<S>(db: Arc<DB<S>>) -> DbHeadProvider<S>
+where
+    S: Store,
+{
     DbHeadProvider::new(db)
 }
 
-pub fn create_merge_handler<S: Store, B: Blockstore + defra_core::thread_bounds::MaybeSendSync>(
-    db: Arc<DB<S>>,
-    blockstore: Arc<B>,
-) -> DbMergeHandler<S, B> {
+pub fn create_merge_handler<S, B>(db: Arc<DB<S>>, blockstore: Arc<B>) -> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: Blockstore + defra_core::thread_bounds::MaybeSendSync,
+{
     create_merge_handler_with_max_merge_depth(db, blockstore, crate::merge::DEFAULT_MAX_MERGE_DEPTH)
 }
 
 /// A replication delivery hands partial history back to the continuation scheduler.
-pub fn create_merge_handler_with_max_merge_depth<
-    S: Store,
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync,
->(
+pub fn create_merge_handler_with_max_merge_depth<S, B>(
     db: Arc<DB<S>>,
     blockstore: Arc<B>,
     max_merge_depth: usize,
-) -> DbMergeHandler<S, B> {
+) -> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: Blockstore + defra_core::thread_bounds::MaybeSendSync,
+{
     DbMergeHandler::new_with_max_merge_depth(db, blockstore, max_merge_depth)
         .with_single_history_turn()
 }
 
-pub fn create_acp_merge_handler<
+pub fn create_acp_merge_handler<S, B>(inner: Arc<DbMergeHandler<S, B>>) -> AcpMergeHandler<S, B>
+where
     S: Store,
     B: Blockstore + defra_core::thread_bounds::MaybeSendSync,
->(
-    inner: Arc<DbMergeHandler<S, B>>,
-) -> AcpMergeHandler<S, B> {
+{
     AcpMergeHandler::new(inner)
 }
 
-pub fn create_broadcast_mutator<S: Store + 'static, B: Blockstore + 'static, T: P2PTransport>(
+pub fn create_broadcast_mutator<S, B, T>(
     db: Arc<DB<S>>,
     sync: Arc<SyncCoordinator<B, T>>,
-) -> BroadcastMutator<S, B, T> {
+) -> BroadcastMutator<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     BroadcastMutator::new(db, sync)
 }
 
-pub fn create_replication_stack<
-    S: Store + 'static,
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-    T: P2PTransport + 'static,
->(
+pub fn create_replication_stack<S, B, T>(
     db: Arc<DB<S>>,
     blockstore: Arc<B>,
     sync: Arc<SyncCoordinator<B, T>>,
-) -> ReplicationStack<S, B, T> {
+) -> ReplicationStack<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
+    T: P2PTransport + 'static,
+{
     create_replication_stack_with_max_merge_depth(
         db,
         blockstore,
@@ -111,16 +122,17 @@ pub fn create_replication_stack<
     )
 }
 
-pub fn create_replication_stack_with_max_merge_depth<
-    S: Store + 'static,
-    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
-    T: P2PTransport + 'static,
->(
+pub fn create_replication_stack_with_max_merge_depth<S, B, T>(
     db: Arc<DB<S>>,
     blockstore: Arc<B>,
     sync: Arc<SyncCoordinator<B, T>>,
     max_merge_depth: usize,
-) -> ReplicationStack<S, B, T> {
+) -> ReplicationStack<S, B, T>
+where
+    S: Store + 'static,
+    B: Blockstore + defra_core::thread_bounds::MaybeSendSync + 'static,
+    T: P2PTransport + 'static,
+{
     let merge_handler_inner = Arc::new(create_merge_handler_with_max_merge_depth(
         db.clone(),
         blockstore,
@@ -142,26 +154,37 @@ pub fn create_replication_stack_with_max_merge_depth<
     }
 }
 
-pub fn attach_failure_channel<B: Blockstore + 'static, T: P2PTransport>(
+pub fn attach_failure_channel<B, T>(
     coordinator: &mut SyncCoordinator<B, T>,
     capacity: usize,
-) -> PushFailureReceiver {
+) -> PushFailureReceiver
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     coordinator.attach_failure_channel(capacity)
 }
 
-pub async fn load_persisted_collections<B: Blockstore + 'static, T: P2PTransport>(
+pub async fn load_persisted_collections<B, T>(
     coordinator: &Arc<SyncCoordinator<B, T>>,
-) -> Result<usize, String> {
-    coordinator
+) -> crate::Result<usize>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
+    Ok(coordinator
         .load_p2p_collections()
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?)
 }
 
-pub async fn load_document_head_blocks<S: Store + 'static>(
+pub async fn load_document_head_blocks<S>(
     db: &Arc<DB<S>>,
     doc_id: &str,
-) -> Result<Vec<(Cid, Bytes)>, String> {
+) -> crate::Result<Vec<(Cid, Bytes)>>
+where
+    S: Store + 'static,
+{
     let provider = create_head_provider(db.clone());
     let heads = <DbHeadProvider<S> as DocumentHeadProvider>::get_document_heads(&provider, doc_id)
         .await

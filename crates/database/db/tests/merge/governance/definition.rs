@@ -146,7 +146,7 @@ impl MergeValidator for AcceptEverything {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         Ok(MergeVerdict::Accept)
     }
 }

@@ -9,14 +9,14 @@
 use std::time::Duration;
 
 use defra_node::vera_embedded::{
-    HostConfig, HostError, HostedNode, SoloDeployment, TermCertificate,
+    Error, HostConfig, HostError, HostedNode, SoloDeployment, TermCertificate,
 };
 use defra_node::{EmbeddedVeraDevice, Node};
 use serde_json::Value;
 use vera::vera_rs::RpcTransport as _;
 
 use super::switching::{
-    certify, device, free_address, identity, pair, until_settled, vera, Paired, PATIENCE,
+    certify, device, free_address, identity, listing, pair, until_settled, vera, Paired, PATIENCE,
 };
 
 /// The phone, a backup of the laptop, once the laptop stopped, with the
@@ -32,7 +32,9 @@ struct Stranded {
 async fn stranded() -> Stranded {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let [laptop_device, phone_device] = pair();
-    let deployment = identity().deal(laptop_device.listen).expect("deployment");
+    let deployment = listing(&[&laptop_device.key, &phone_device.key])
+        .deal(laptop_device.listen)
+        .expect("deployment");
     let laptop = device(
         directories[0].path(),
         42,
@@ -91,19 +93,22 @@ fn a_stop_during_a_switch_starts_no_node() {
         let (switched, stopped) = futures::join!(switching, stopping);
         stopped.expect("phone shutdown");
         match switched {
-            Ok(()) | Err(HostError::NotRunning) => {}
+            Ok(()) | Err(Error::Host(HostError::NotRunning)) => {}
             Err(error) => panic!("the switch ended otherwise: {error}"),
         }
         let hosted = vera(&stranded.phone);
-        assert!(matches!(hosted.term().await, Err(HostError::NotRunning)));
+        assert!(matches!(
+            hosted.term().await,
+            Err(Error::Host(HostError::NotRunning))
+        ));
         assert!(!hosted.is_active().await);
         assert!(matches!(
             hosted.complete_switch().await,
-            Err(HostError::NotRunning)
+            Err(Error::Host(HostError::NotRunning))
         ));
         assert!(matches!(
             hosted.restart(active(&stranded)).await,
-            Err(HostError::NotRunning)
+            Err(Error::Host(HostError::NotRunning))
         ));
 
         // No node the switch started outlived the stop: its directory is
@@ -114,12 +119,13 @@ fn a_stop_during_a_switch_starts_no_node() {
             deployment: identity(),
             device,
             listen: stranded.paired.listen,
+            dialable: None,
             start_deadline: Duration::from_secs(30),
             stop_deadline: Duration::from_secs(30),
         };
         let next = match HostedNode::start(start(active(&stranded)), &edge).await {
             Ok(node) => node,
-            Err(error) if error.term_refusal().is_some() => HostedNode::start(
+            Err(Error::Host(error)) if error.term_refusal().is_some() => HostedNode::start(
                 start(EmbeddedVeraDevice::Backup {
                     record: stranded.deployment.record().to_vec(),
                     active: free_address(),
@@ -159,6 +165,7 @@ fn a_stop_during_a_switch_waits_for_the_node() {
                 deployment: identity(),
                 device: active(&stranded),
                 listen: stranded.paired.listen,
+                dialable: None,
                 start_deadline: Duration::from_secs(30),
                 stop_deadline: Duration::from_secs(30),
             });
@@ -191,8 +198,8 @@ fn a_failed_take_over_is_completed_in_place() {
             .take_over(other.keys().clone(), stranded.certificate.clone())
             .await
             .expect_err("a start with another deployment's keys fails");
-        assert!(!failed.node_runs(), "{failed}");
-        assert!(matches!(hosted.term().await, Err(HostError::NotRunning)));
+        assert!(matches!(&failed, Error::Host(error) if !error.node_runs()), "{failed}");
+        assert!(matches!(hosted.term().await, Err(Error::Host(HostError::NotRunning))));
         assert!(!hosted.is_active().await);
 
         // A follow of the laptop finds no node to switch and leaves the
@@ -207,7 +214,7 @@ fn a_failed_take_over_is_completed_in_place() {
         to_laptop.holder = laptop.into();
         assert!(matches!(
             hosted.follow(certify(to_laptop)).await,
-            Err(HostError::NotRunning)
+            Err(Error::Host(HostError::NotRunning))
         ));
 
         // Completing the switch asks again with the same keys, and fails the
@@ -216,9 +223,9 @@ fn a_failed_take_over_is_completed_in_place() {
             .complete_switch()
             .await
             .expect_err("the same keys fail again");
-        assert!(!again.node_runs(), "{again}");
+        assert!(matches!(&again, Error::Host(error) if !error.node_runs()), "{again}");
         assert!(
-            matches!(again, HostError::Start(_)),
+            matches!(again, Error::Host(HostError::Start(_))),
             "the take-over's keys are asked again: {again}"
         );
 
@@ -236,7 +243,7 @@ fn a_failed_take_over_is_completed_in_place() {
         );
         assert!(matches!(
             hosted.restart(active(&stranded)).await,
-            Err(HostError::Running)
+            Err(Error::Host(HostError::Running))
         ));
         let owner = stranded.phone.vera_acp().unwrap().self_did().unwrap();
         stranded
@@ -253,8 +260,10 @@ fn a_failed_take_over_is_completed_in_place() {
             .follow(stranded.certificate.clone())
             .await
             .expect_err("a device does not follow itself");
-        assert!(refused.term_refusal().is_some(), "{refused}");
-        assert!(refused.node_runs(), "{refused}");
+        assert!(
+            matches!(&refused, Error::Host(error) if error.term_refusal().is_some() && error.node_runs()),
+            "{refused}"
+        );
         assert!(hosted.is_active().await);
 
         stranded.phone.shutdown().await.expect("phone shutdown");
@@ -307,7 +316,7 @@ fn a_dropped_switch_leaves_a_recoverable_slot() {
         }
 
         match hosted.term().await {
-            Err(HostError::NotRunning) => hosted
+            Err(Error::Host(HostError::NotRunning)) => hosted
                 .complete_switch()
                 .await
                 .expect("the dropped take-over is completed"),
@@ -340,7 +349,9 @@ fn a_failed_follow_report_leaves_the_started_backup_running() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let [laptop_device, phone_device] = pair();
-        let deployment = identity().deal(laptop_device.listen).expect("deployment");
+        let deployment = listing(&[&laptop_device.key, &phone_device.key])
+            .deal(laptop_device.listen)
+            .expect("deployment");
         let laptop = device(
             directories[0].path(),
             42,
@@ -378,7 +389,10 @@ fn a_failed_follow_report_leaves_the_started_backup_running() {
             .follow(certificate.clone())
             .await
             .expect_err("the discarded report is malformed");
-        assert!(failed.node_runs(), "{failed}");
+        assert!(
+            matches!(&failed, Error::Host(error) if error.node_runs()),
+            "{failed}"
+        );
         assert!(!vera(&laptop).is_active().await);
         assert_eq!(
             vera(&laptop).term().await.expect("the backup runs"),

@@ -11,9 +11,13 @@ use n0_future::time::timeout as with_deadline;
 #[cfg(not(target_arch = "wasm32"))]
 use net::http as http_client;
 #[cfg(not(target_arch = "wasm32"))]
+use net::Error as HttpError;
+#[cfg(not(target_arch = "wasm32"))]
 use nuclei::time::timeout as with_deadline;
 #[cfg(target_arch = "wasm32")]
 use reqwest as http_client;
+#[cfg(target_arch = "wasm32")]
+use reqwest::Error as HttpError;
 
 /// How long one embedding request may take unless the config sets another.
 pub const EMBEDDING_TIMEOUT: Duration = Duration::from_secs(30);
@@ -107,7 +111,7 @@ pub fn client(edge: &edge::Edge) -> Client {
 /// The client on the process's on-demand network runtime (the browser's
 /// fetch on wasm32), for embeddings asked with no edge; why there is none
 /// when that runtime did not start.
-pub fn shared_client() -> Result<Client, EmbeddingCallError> {
+pub fn shared_client() -> crate::Result<Client> {
     static CLIENT: regolith::sync::OnceCell<Client> = regolith::sync::OnceCell::new();
     if let Some(client) = CLIENT.get() {
         return Ok(client.clone());
@@ -139,14 +143,15 @@ pub async fn call_embedding(
     api_key: &str,
     text: &str,
     timeout: Duration,
-) -> Result<Vec<f64>, EmbeddingCallError> {
+) -> crate::Result<Vec<f64>> {
     call_embeddings(client, provider, url, model, api_key, &[text], timeout)
         .await?
         .pop()
         .unwrap_or_else(|| {
-            Err(EmbeddingCallError::no_vector(
-                "embedding response missing /data/0/embedding",
-            ))
+            Err(
+                EmbeddingCallError::no_vector("embedding response missing /data/0/embedding")
+                    .into(),
+            )
         })
 }
 
@@ -164,7 +169,7 @@ pub async fn call_embeddings(
     api_key: &str,
     texts: &[&str],
     timeout: Duration,
-) -> Result<Vec<Result<Vec<f64>, EmbeddingCallError>>, EmbeddingCallError> {
+) -> crate::Result<Vec<crate::Result<Vec<f64>>>> {
     let endpoint = format!("{}/embeddings", normalized_embedding_url(url));
     match provider {
         "openai" => {
@@ -186,14 +191,17 @@ pub async fn call_embeddings(
                             .iter()
                             .map(|text| ollama_embedding(client, &endpoint, model, text, timeout)),
                     )
-                    .await,
+                    .await
+                    .into_iter()
+                    .map(|answer| answer.map_err(crate::Error::from)),
                 );
             }
             Ok(vectors)
         }
         _ => Err(EmbeddingCallError::final_error(format!(
             "unsupported embedding provider: {provider}"
-        ))),
+        ))
+        .into()),
     }
 }
 
@@ -225,7 +233,7 @@ async fn post_embedding_request(
     if let Some(api_key) = bearer {
         request = request.bearer_auth(api_key);
     }
-    let transport = |error: http_client::Error| EmbeddingCallError {
+    let transport = |error: HttpError| EmbeddingCallError {
         message: error.to_string(),
         retryable: true,
         kind: EmbeddingFailure::Unreachable,
@@ -259,10 +267,7 @@ async fn post_embedding_request(
 
 /// The vectors of an OpenAI-compatible answer for `count` inputs, placed by
 /// each entry's `index` (by position where an entry has none).
-fn openai_vectors(
-    result: &serde_json::Value,
-    count: usize,
-) -> Vec<Result<Vec<f64>, EmbeddingCallError>> {
+fn openai_vectors(result: &serde_json::Value, count: usize) -> Vec<crate::Result<Vec<f64>>> {
     let mut vectors: Vec<Option<Result<Vec<f64>, EmbeddingCallError>>> =
         (0..count).map(|_| None).collect();
     let entries = result
@@ -284,11 +289,13 @@ fn openai_vectors(
         .into_iter()
         .enumerate()
         .map(|(index, vector)| {
-            vector.unwrap_or_else(|| {
-                Err(EmbeddingCallError::no_vector(format!(
-                    "embedding response missing /data/{index}/embedding"
-                )))
-            })
+            vector
+                .unwrap_or_else(|| {
+                    Err(EmbeddingCallError::no_vector(format!(
+                        "embedding response missing /data/{index}/embedding"
+                    )))
+                })
+                .map_err(crate::Error::from)
         })
         .collect()
 }
@@ -301,7 +308,7 @@ fn vector_at(answer: &serde_json::Value, pointer: &str) -> Result<Vec<f64>, Embe
         .ok_or_else(|| {
             EmbeddingCallError::no_vector(format!("embedding response missing {pointer}"))
         })?;
-    parse_embedding_vector(values).map_err(EmbeddingCallError::no_vector)
+    parse_embedding_vector_inner(values).map_err(EmbeddingCallError::no_vector)
 }
 
 fn normalize_embedding(embedding: &mut [f64]) -> Result<(), EmbeddingCallError> {
@@ -324,7 +331,12 @@ fn normalize_embedding(embedding: &mut [f64]) -> Result<(), EmbeddingCallError> 
 }
 
 /// The numbers of an answer's embedding array, or which entry is not one.
-pub fn parse_embedding_vector(embedding: &[serde_json::Value]) -> Result<Vec<f64>, String> {
+pub fn parse_embedding_vector(embedding: &[serde_json::Value]) -> crate::Result<Vec<f64>> {
+    parse_embedding_vector_inner(embedding)
+        .map_err(|message| EmbeddingCallError::final_error(message).into())
+}
+
+fn parse_embedding_vector_inner(embedding: &[serde_json::Value]) -> Result<Vec<f64>, String> {
     embedding
         .iter()
         .enumerate()
@@ -339,6 +351,37 @@ pub fn parse_embedding_vector(embedding: &[serde_json::Value]) -> Result<Vec<f64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn unsupported_provider_keeps_its_owned_cause_and_retry_classification() {
+        let client = client(edge::on_demand().expect("embedding test edge"));
+        let single = futures_lite::future::block_on(call_embedding(
+            &client,
+            "unsupported",
+            "",
+            "",
+            "",
+            "text",
+            EMBEDDING_TIMEOUT,
+        ));
+        let batch = futures_lite::future::block_on(call_embeddings(
+            &client,
+            "unsupported",
+            "",
+            "",
+            "",
+            &["one", "two"],
+            EMBEDDING_TIMEOUT,
+        ));
+        for error in [single.unwrap_err(), batch.unwrap_err()] {
+            let crate::Error::Source(cause) = error else {
+                panic!("embedding refusal lost its typed cause: {error:?}");
+            };
+            assert!(!cause.retryable);
+            assert_eq!(cause.message, "unsupported embedding provider: unsupported");
+        }
+    }
 
     #[test]
     fn only_an_answer_about_the_text_refuses_it() {
@@ -387,7 +430,11 @@ mod tests {
         let vectors = openai_vectors(&answer, 3);
         assert_eq!(vectors[0].as_ref().unwrap(), &vec![1.0]);
         assert_eq!(vectors[1].as_ref().unwrap(), &vec![2.0]);
-        let missing = vectors[2].as_ref().unwrap_err();
+        let missing = vectors[2]
+            .as_ref()
+            .unwrap_err()
+            .source_error()
+            .expect("embedding cause");
         assert!(!missing.retryable);
         assert!(missing.message.contains("/data/2/embedding"), "{missing}");
     }
@@ -406,6 +453,13 @@ mod tests {
 
         let err = parse_embedding_vector(&values).unwrap_err();
 
-        assert_eq!(err, "embedding value at index 1 is not numeric");
+        assert_eq!(err.to_string(), "embedding value at index 1 is not numeric");
+        assert!(matches!(
+            err,
+            crate::Error::Source(EmbeddingCallError {
+                retryable: false,
+                ..
+            })
+        ));
     }
 }

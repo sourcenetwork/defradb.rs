@@ -29,7 +29,7 @@ use crate::retry::Jitter;
 use crate::source::Source;
 use crate::stats::Stats;
 
-type ResultOf<S> = Result<<S as Source>::Value, Error<<S as Source>::Error>>;
+type ResultOf<S> = crate::Result<<S as Source>::Value, <S as Source>::Error>;
 type FlightOf<S> = Arc<Flight<<S as Source>::Value, <S as Source>::Error>>;
 type LaneOf<S> = Arc<Lane<<S as Source>::Key>>;
 /// What one round trip came back with: an answer per key, or why none came.
@@ -106,7 +106,7 @@ where
     }
 
     /// `key`'s answer.
-    pub async fn get(&self, key: S::Key) -> ResultOf<S> {
+    pub async fn get(&self, key: S::Key) -> crate::Result<S::Value, S::Error> {
         self.get_many(vec![key])
             .await
             .into_iter()
@@ -119,7 +119,7 @@ where
 
     /// The answers for `keys`, in their order. Keys not cached or in flight
     /// go out together, in as few round trips as the batch cap allows.
-    pub async fn get_many(&self, keys: Vec<S::Key>) -> Vec<ResultOf<S>> {
+    pub async fn get_many(&self, keys: Vec<S::Key>) -> Vec<crate::Result<S::Value, S::Error>> {
         let inner = &self.inner;
         if inner.runtime.network.is_none() {
             return inner.inline(keys).await;
@@ -180,7 +180,7 @@ where
     /// fetched in the meantime from being cached. Returns how many.
     pub fn invalidate<F>(&self, matches: F) -> usize
     where
-        F: Fn(&S::Key) -> bool,
+        F: InvalidateCallback<S>,
     {
         self.inner.cache.invalidate(matches)
     }
@@ -688,4 +688,17 @@ where
                 .remove_if(&key, |current| Arc::ptr_eq(current, &flight));
         }
     }
+}
+
+pub trait InvalidateCallback<S>: Fn(&S::Key) -> bool
+where
+    S: Source,
+{
+}
+
+impl<CallbackImplementation, S> InvalidateCallback<S> for CallbackImplementation
+where
+    S: Source,
+    CallbackImplementation: Fn(&S::Key) -> bool + ?Sized,
+{
 }

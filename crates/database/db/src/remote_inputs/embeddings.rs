@@ -130,7 +130,7 @@ impl Embeddings {
         self.client
             .get_or_init_racy(|| match &self.edge {
                 Some(edge) => Ok(inputs::embeddings::client(edge)),
-                None => inputs::embeddings::shared_client(),
+                None => inputs::embeddings::shared_client().map_err(embedding_error),
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -188,10 +188,11 @@ impl inputs::Source for Embeddings {
                 &texts,
                 EMBEDDING_TIMEOUT,
             )
-            .await?;
+            .await
+            .map_err(embedding_error)?;
             Ok(vectors
                 .into_iter()
-                .map(|vector| vector.map(Arc::from))
+                .map(|vector| vector.map(Arc::from).map_err(embedding_error))
                 .collect())
         })
     }

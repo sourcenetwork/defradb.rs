@@ -61,9 +61,11 @@ impl Home {
                     operator_keys: vec![ACCOUNT_KEY.to_string()],
                     created: now(),
                     policies: Vec::new(),
+                    devices: Vec::new(),
                 },
                 device: defra_node::EmbeddedVeraDevice::Alone,
                 listen: "127.0.0.1:0".parse().expect("address"),
+                dialable: None,
                 start_deadline: Duration::from_secs(60),
                 stop_deadline: Duration::from_secs(30),
                 actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
@@ -199,10 +201,14 @@ impl Home {
     }
 }
 
+trait SettlingCheck<Fut>: FnMut() -> Fut {}
+
+impl<F, Fut> SettlingCheck<Fut> for F where F: FnMut() -> Fut {}
+
 /// Wait up to a minute for `holds`.
 async fn settles<F, Fut>(what: &str, mut holds: F)
 where
-    F: FnMut() -> Fut,
+    F: SettlingCheck<Fut>,
     Fut: std::future::Future<Output = bool>,
 {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);

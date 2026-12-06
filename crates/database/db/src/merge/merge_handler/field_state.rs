@@ -37,18 +37,17 @@ impl Register {
         datastore: &NamespaceView,
         start: StoredField,
     ) -> std::result::Result<StoredField, MergeError> {
-        let storage = |error: storage::corekv::Error| MergeError::Storage(error.to_string());
         let priority = datastore
             .get(&self.priority_key)
             .await
-            .map_err(storage)?
+            .map_err(|error| MergeError::Storage(error.to_string()))?
             .map_or(0, |bytes| {
                 crate::block::builder::decode_priority_varint(&bytes)
             });
         let value = datastore
             .get(&self.value_key)
             .await
-            .map_err(storage)?
+            .map_err(|error| MergeError::Storage(error.to_string()))?
             .map(|bytes| bytes.to_vec())
             .unwrap_or_default();
         Ok(StoredField {
@@ -64,14 +63,16 @@ impl Register {
         datastore: &NamespaceView,
         state: &StoredField,
     ) -> std::result::Result<(), MergeError> {
-        let storage = |error: storage::corekv::Error| MergeError::Storage(error.to_string());
         if state.value.is_empty() {
-            datastore.delete(&self.value_key).await.map_err(storage)?;
+            datastore
+                .delete(&self.value_key)
+                .await
+                .map_err(|error| MergeError::Storage(error.to_string()))?;
         } else {
             datastore
                 .set(&self.value_key, &state.value)
                 .await
-                .map_err(storage)?;
+                .map_err(|error| MergeError::Storage(error.to_string()))?;
         }
         datastore
             .set(
@@ -79,7 +80,7 @@ impl Register {
                 &crate::block::builder::encode_priority_varint(state.priority),
             )
             .await
-            .map_err(storage)
+            .map_err(|error| MergeError::Storage(error.to_string()))
     }
 }
 

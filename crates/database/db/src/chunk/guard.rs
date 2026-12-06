@@ -85,7 +85,7 @@ pub fn check_chunk_merge(
     old: Option<&Document>,
     merged: &Document,
     encrypted: bool,
-) -> Result<(), ChunkMergeError> {
+) -> crate::Result<()> {
     if let Some(old) = old {
         let is_vector = |field: &str| {
             merged
@@ -108,18 +108,18 @@ pub fn check_chunk_merge(
             .filter(|field| !is_vector(field))
             .find(|field| old.get(field) != merged.get(field))
         {
-            return Err(ChunkMergeError::Changed(field.to_string()));
+            return Err(ChunkMergeError::Changed(field.to_string()).into());
         }
     }
     match (merged.get(CHUNK_TEXT_FIELD), merged.get(CHUNK_HASH_FIELD)) {
         (Some(NormalValue::String(text)), Some(NormalValue::String(hash))) => {
             if text_hash(text) != *hash {
-                return Err(ChunkMergeError::HashMismatch);
+                return Err(ChunkMergeError::HashMismatch.into());
             }
             Ok(())
         }
         // The read path checks the hash once this node can read the text.
         (None, None) if encrypted => Ok(()),
-        _ => Err(ChunkMergeError::NotText),
+        _ => Err(ChunkMergeError::NotText.into()),
     }
 }

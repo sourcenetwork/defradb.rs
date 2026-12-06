@@ -6,6 +6,7 @@ mod index_spec;
 mod key_type;
 mod lens;
 mod node_client;
+mod replication_filter;
 mod topic;
 mod write_validator;
 
@@ -17,5 +18,6 @@ pub use index_spec::{IndexField, IndexSpec};
 pub use key_type::KeyType;
 pub use lens::{Lens, LensModule};
 pub use node_client::NodeClient;
+pub use replication_filter::RefuseReplication;
 pub use topic::Topic;
 pub use write_validator::RefuseWrites;

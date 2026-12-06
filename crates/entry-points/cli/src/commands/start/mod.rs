@@ -1,9 +1,10 @@
 //! Start command implementation
 
+pub(crate) mod at_rest_key;
 mod fd_limit;
 mod node;
-mod node_identity;
-mod p2p;
+pub(crate) mod node_identity;
+pub(crate) mod p2p;
 mod pool_args;
 mod run;
 mod server;
@@ -79,6 +80,11 @@ pub struct StartArgs {
     #[arg(long)]
     pub valuelogfilesize: Option<u64>,
 
+    /// Bytes vector indexes may keep in memory between searches, across every
+    /// index on the node (default: 268435456, 256 MiB)
+    #[arg(long)]
+    pub vector_memory_budget: Option<u64>,
+
     /// Disable the peer-to-peer network synchronization system
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
     pub no_p2p: Option<bool>,
@@ -123,6 +129,13 @@ pub struct StartArgs {
     /// - 32 bytes (64 hex chars) -> secp256k1
     #[arg(short = 'i', long)]
     pub identity: Option<String>,
+
+    /// Enable node access control owned by this DID, with no private key on
+    /// the node. The owner is set only the first time node access control is
+    /// set up on the store: a later start naming another keeps the first
+    /// and logs a warning. Takes precedence over `--identity` as the owner.
+    #[arg(long)]
+    pub node_acp_owner: Option<String>,
 
     /// Retry intervals for the replicator (comma-separated seconds)
     #[arg(long, value_delimiter = ',')]
@@ -198,7 +211,8 @@ pub struct StartArgs {
     #[arg(long)]
     pub max_merge_depth: Option<usize>,
 
-    /// Query execution timeout in seconds (0 = no timeout, default: 30)
+    /// Bound on each step of a GraphQL request, mutations included: preparing it, and each
+    /// attempt at running it. In seconds (0 = no timeout, default: 30)
     #[arg(long)]
     pub query_timeout: Option<u64>,
 
@@ -225,6 +239,10 @@ pub struct StartArgs {
     /// Max fragments one spread chain nests, from 1 to what a query thread's stack holds (default: 32)
     #[arg(long, env = "DEFRA_QUERY_MAX_FRAGMENT_NESTING")]
     pub query_max_fragment_nesting: Option<usize>,
+
+    /// Max target documents one general join (`_join`) indexes before its query is refused (0 = unlimited, default: 1000000)
+    #[arg(long, env = "DEFRA_QUERY_MAX_JOIN_ROWS")]
+    pub query_max_join_rows: Option<usize>,
 
     /// Per-peer rate limit burst capacity (max tokens). Default: 500.
     #[arg(long, env = "DEFRA_P2P_RATE_LIMIT_BURST")]
@@ -509,6 +527,9 @@ impl StartArgs {
         if let Some(ref peers) = self.peers {
             config.net.peers = peers.clone();
         }
+        if let Some(owner) = &self.node_acp_owner {
+            config.acp.node_owner = Some(owner.clone());
+        }
         if let Some(addr) = self.pinc_bind_addr {
             config.net.pinc_bind_addr = Some(addr);
         }
@@ -532,6 +553,9 @@ impl StartArgs {
         }
         if let Some(size) = self.valuelogfilesize {
             config.datastore.valuelogfilesize = Some(size);
+        }
+        if let Some(bytes) = self.vector_memory_budget {
+            config.datastore.vector_memory_budget = bytes;
         }
         if let Some(no_p2p) = self.no_p2p {
             config.net.p2p_disabled = no_p2p;
@@ -646,6 +670,9 @@ impl StartArgs {
         }
         if let Some(nesting) = self.query_max_fragment_nesting {
             config.api.query_max_fragment_nesting = nesting;
+        }
+        if let Some(rows) = self.query_max_join_rows {
+            config.api.query_max_join_rows = rows;
         }
         #[cfg(feature = "postgres")]
         if let Some(ref addr) = self.pg_address {

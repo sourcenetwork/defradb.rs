@@ -24,10 +24,9 @@ use serde_json::Map;
 
 use crate::error::Result;
 use crate::router::{
-    create_router_with_state_and_body_limits, AppState, AppStateBuilder, BackupOperations,
-    BlockOperations, BodyLimits, CollectionLookup, CollectionManagementOperations,
-    CollectionOperations, DocumentAcpOperations, DumpOperations, EncryptedIndexOperations,
-    IndexOperations, ManageRequester, NodeAcpOperations, P2POperations, ViewOperations,
+    create_router_with_state_and_body_limits, AppState, AppStateBuilder, BodyLimits,
+    CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
+    NodeAcpOperations, P2POperations,
 };
 
 /// Default cap on an inline backup import body (100 MiB).
@@ -152,17 +151,11 @@ pub struct Server {
     p2p: Option<Arc<dyn P2POperations>>,
     manage: Option<Arc<dyn ManageRequester>>,
     index: Option<Arc<dyn IndexOperations>>,
-    encrypted_index: Option<Arc<dyn EncryptedIndexOperations>>,
-    backup: Option<Arc<dyn BackupOperations>>,
+    client: Option<Arc<dyn db::Client>>,
     storage_stats: Option<Arc<crate::handlers::storage_stats::StorageStatsScans>>,
-    block: Option<Arc<dyn BlockOperations>>,
-    schema: Option<Arc<dyn CollectionOperations>>,
     nac: Option<Arc<dyn NodeAcpOperations>>,
     collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
-    doc_acp: Option<Arc<dyn DocumentAcpOperations>>,
-    view: Option<Arc<dyn ViewOperations>>,
-    dump: Option<Arc<dyn DumpOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
@@ -178,8 +171,8 @@ pub async fn serve_router(
     listener: std::net::TcpListener,
     router: Router,
     edge: Edge,
-) -> std::io::Result<()> {
-    net::server::serve(TcpListener::new(listener)?, None, router, edge).await
+) -> crate::Result<()> {
+    Ok(net::server::serve(TcpListener::new(listener)?, None, router, edge).await?)
 }
 
 impl Server {
@@ -221,17 +214,11 @@ impl Server {
             p2p: None,
             manage: None,
             index: None,
-            encrypted_index: None,
-            backup: None,
+            client: None,
             storage_stats: None,
-            block: None,
-            schema: None,
             nac: None,
             collection_mgmt: None,
             collection_lookup: None,
-            doc_acp: None,
-            view: None,
-            dump: None,
             event_bus: None,
             node_options: None,
             node_identity_did: None,
@@ -278,7 +265,10 @@ impl Server {
     /// - `GET /api/v1/collections/{name}/document/{docID}` - Get document
     /// - `PATCH /api/v1/collections/{name}/document/{docID}` - Update document
     /// - `DELETE /api/v1/collections/{name}/document/{docID}` - Delete document
-    pub fn with_rest<R: RestOperations + 'static>(mut self, rest: R) -> Self {
+    pub fn with_rest<R>(mut self, rest: R) -> Self
+    where
+        R: RestOperations + 'static,
+    {
         self.rest = Some(Arc::new(rest));
         self
     }
@@ -297,7 +287,10 @@ impl Server {
     /// - `GET /api/v0/p2p/active-peers` - List connected peers
     /// - `POST /api/v0/p2p/connect` - Connect to peers
     /// - And other P2P management endpoints
-    pub fn with_p2p<P: P2POperations + 'static>(mut self, p2p: P) -> Self {
+    pub fn with_p2p<P>(mut self, p2p: P) -> Self
+    where
+        P: P2POperations + 'static,
+    {
         self.p2p = Some(Arc::new(p2p));
         self
     }
@@ -323,12 +316,10 @@ impl Server {
         self
     }
 
-    /// Set encrypted index operations from an Arc.
-    pub fn with_encrypted_index_arc(
-        mut self,
-        encrypted_index: Arc<dyn EncryptedIndexOperations>,
-    ) -> Self {
-        self.encrypted_index = Some(encrypted_index);
+    /// Serve the core's client API: collections, views, backups, dumps,
+    /// encrypted indexes, blocks and document ACP.
+    pub fn with_client_arc(mut self, client: Arc<dyn db::Client>) -> Self {
+        self.client = Some(client);
         self
     }
 
@@ -343,42 +334,9 @@ impl Server {
         self
     }
 
-    /// Set backup operations from an Arc.
-    pub fn with_backup_arc(mut self, backup: Arc<dyn BackupOperations>) -> Self {
-        self.backup = Some(backup);
-        self
-    }
-
-    /// Set block operations from an Arc.
-    pub fn with_block_arc(mut self, block: Arc<dyn BlockOperations>) -> Self {
-        self.block = Some(block);
-        self
-    }
-
-    /// Set schema operations for schema management endpoints.
-    ///
-    /// When schema operations are configured, the server enables:
-    /// - `POST /api/v0/collections` - Add schema from SDL
-    pub fn with_schema<S: CollectionOperations + 'static>(mut self, schema: S) -> Self {
-        self.schema = Some(Arc::new(schema));
-        self
-    }
-
-    /// Set schema operations from an Arc.
-    pub fn with_schema_arc(mut self, schema: Arc<dyn CollectionOperations>) -> Self {
-        self.schema = Some(schema);
-        self
-    }
-
     /// Set NAC (Node Access Control) operations from an Arc.
     pub fn with_nac_arc(mut self, nac: Arc<dyn NodeAcpOperations>) -> Self {
         self.nac = Some(nac);
-        self
-    }
-
-    /// Set document ACP operations from an Arc.
-    pub fn with_doc_acp_arc(mut self, doc_acp: Arc<dyn DocumentAcpOperations>) -> Self {
-        self.doc_acp = Some(doc_acp);
         self
     }
 
@@ -397,18 +355,6 @@ impl Server {
         collection_lookup: Arc<dyn CollectionLookup>,
     ) -> Self {
         self.collection_lookup = Some(collection_lookup);
-        self
-    }
-
-    /// Set view operations from an Arc.
-    pub fn with_view_arc(mut self, view: Arc<dyn ViewOperations>) -> Self {
-        self.view = Some(view);
-        self
-    }
-
-    /// Set dump operations from an Arc.
-    pub fn with_dump_arc(mut self, dump: Arc<dyn DumpOperations>) -> Self {
-        self.dump = Some(dump);
         self
     }
 
@@ -482,20 +428,11 @@ impl Server {
         if let Some(ref index) = self.index {
             builder = builder.with_index(Arc::clone(index));
         }
-        if let Some(ref encrypted_index) = self.encrypted_index {
-            builder = builder.with_encrypted_index(Arc::clone(encrypted_index));
+        if let Some(client) = &self.client {
+            builder = builder.with_client(Arc::clone(client));
         }
         if let Some(ref source) = self.storage_stats {
             builder = builder.with_storage_stats(Arc::clone(source));
-        }
-        if let Some(ref backup) = self.backup {
-            builder = builder.with_backup(Arc::clone(backup));
-        }
-        if let Some(ref block) = self.block {
-            builder = builder.with_block(Arc::clone(block));
-        }
-        if let Some(ref schema) = self.schema {
-            builder = builder.with_schema(Arc::clone(schema));
         }
         if let Some(ref nac) = self.nac {
             builder = builder.with_nac(Arc::clone(nac));
@@ -505,15 +442,6 @@ impl Server {
         }
         if let Some(ref collection_lookup) = self.collection_lookup {
             builder = builder.with_collection_lookup(Arc::clone(collection_lookup));
-        }
-        if let Some(ref doc_acp) = self.doc_acp {
-            builder = builder.with_doc_acp(Arc::clone(doc_acp));
-        }
-        if let Some(ref view) = self.view {
-            builder = builder.with_view(Arc::clone(view));
-        }
-        if let Some(ref dump) = self.dump {
-            builder = builder.with_dump(Arc::clone(dump));
         }
         if let Some(ref event_bus) = self.event_bus {
             builder = builder.with_event_bus(Arc::clone(event_bus));

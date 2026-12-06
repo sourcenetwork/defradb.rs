@@ -22,7 +22,10 @@ impl<T> Deref for TrainedCache<T> {
     }
 }
 
-impl<T: Clone> Clone for TrainedCache<T> {
+impl<T> Clone for TrainedCache<T>
+where
+    T: Clone,
+{
     fn clone(&self) -> Self {
         let cell = OnceCell::new();
         if let Some(value) = self.0.get() {

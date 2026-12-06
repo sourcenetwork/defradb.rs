@@ -29,6 +29,13 @@ macro_rules! transactional_ops {
             /// as Go's in-process client does.
             fn add_collection(sdl: &str) -> crate::Result<Vec<schema::CollectionVersion>>;
 
+            /// [`add_collection`](Self::add_collection), for an app that adds
+            /// its schema on every start: a collection that exists with the
+            /// same definition is kept and returned as if added, and one that
+            /// exists with another definition fails with
+            /// `collection already exists with a different definition`.
+            fn add_collection_if_missing(sdl: &str) -> crate::Result<Vec<schema::CollectionVersion>>;
+
             /// Create the views `target_sdl` defines over `source_query`
             /// (`"SourceType { field1 field2 ... }"`), their documents run
             /// through the stored lens `transform` when it names one; the

@@ -28,7 +28,7 @@ pub enum ViewError {
     TransformMissing(String),
     /// A `@policy` names a resource its policy cannot guard a collection with.
     #[error("schema policy validation error: {0}")]
-    Policy(String),
+    Policy(#[source] acp::Error),
     /// A `@policy` could not be checked.
     #[error(transparent)]
     DacPolicy(crate::DacPolicyError),
@@ -56,10 +56,13 @@ impl ViewError {
     }
 
     /// A refused `@policy`.
-    pub(super) fn policy(error: crate::DacPolicyError) -> Self {
+    pub(super) fn policy(error: crate::Error) -> Self {
         match error {
-            crate::DacPolicyError::ResourceInterface(message) => Self::Policy(message),
-            error => Self::DacPolicy(error),
+            crate::Error::DacPolicy(error) => match *error {
+                crate::DacPolicyError::ResourceInterface(source) => Self::Policy(source),
+                error => Self::DacPolicy(error),
+            },
+            error => Self::Db(error),
         }
     }
 }

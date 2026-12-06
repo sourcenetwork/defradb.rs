@@ -12,10 +12,12 @@
 //! leaves that device as it is.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 
 use commonware_codec::Encode as _;
 use futures::FutureExt as _;
+use regolith::sync::Atom;
 use vera_domain::{PublicKey, TermCertificate, TermChange};
 use vera_node::{Contest, DiscardedSubmission, EmbedError, EmbeddedNode, SoloDeployment, SoloKeys};
 
@@ -27,19 +29,25 @@ use super::{device, Bounded, HostConfig, HostDevice, HostError, HostedNode};
 /// A switch made on the node: a future that borrows it to replace it.
 type Switch<'node, T> = Pin<Box<dyn Future<Output = Result<T, EmbedError>> + Send + 'node>>;
 
+trait DeviceHeading: FnOnce(&HostDevice) -> HostDevice {}
+
+impl<F> DeviceHeading for F where F: FnOnce(&HostDevice) -> HostDevice {}
+
+type SwitchNode<State, T> = for<'node> fn(State, &'node mut EmbeddedNode) -> Switch<'node, T>;
+
 impl HostedNode {
     /// The deployment's genesis record and key material, as
     /// [`HostDevice::Active`](super::HostDevice::Active) takes them on
     /// another device. Whoever holds the result can finalize blocks for the
     /// deployment. A backup holds no key material and fails.
-    pub async fn export(&self) -> Result<SoloDeployment, HostError> {
+    pub async fn export(&self) -> crate::Result<SoloDeployment> {
         let slot = self.held.read().await;
-        running(&slot)?.export().map_err(HostError::Export)
+        Ok(running(&slot)?.export().map_err(HostError::Export)?)
     }
 
     /// The key the account's other devices know this node by: the
     /// validator key on the active device, the transport key on a backup.
-    pub async fn identity(&self) -> Result<PublicKey, HostError> {
+    pub async fn identity(&self) -> crate::Result<PublicKey> {
         Ok(running(&*self.held.read().await)?.identity().clone())
     }
 
@@ -52,48 +60,52 @@ impl HostedNode {
 
     /// The term this device holds. A deployment whose active device never
     /// changed is in term 0.
-    pub async fn term(&self) -> Result<u64, HostError> {
+    pub async fn term(&self) -> crate::Result<u64> {
         Ok(running(&*self.held.read().await)?.term())
     }
 
     /// The certificate of the newest term this device holds, verified
     /// against the operator policy in its own state. `None` in term 0.
-    pub async fn term_certificate(&self) -> Result<Option<TermCertificate>, HostError> {
+    pub async fn term_certificate(&self) -> crate::Result<Option<TermCertificate>> {
         Ok(running(&*self.held.read().await)?.term_certificate())
     }
 
-    /// Announce that `successor`, one of the configured devices, takes the
-    /// deployment over, and return the term change for the operators to
-    /// approve. The node proposes nothing more until it follows the
-    /// successor or [`resume`](Self::resume) undoes the announcement. A
+    /// Announce that `successor`, one of the configured devices that the
+    /// deployment's device list holds, takes the deployment over, and return
+    /// the term change to certify: this device and the successor approve it
+    /// ([`approve_term`](Self::approve_term)), or the account key does. A
+    /// successor the list does not hold is refused with
+    /// [`TermRefusal::UnknownDevice`](vera_node::TermRefusal::UnknownDevice).
+    /// The node proposes nothing more until it follows the successor or
+    /// [`resume`](Self::resume) undoes the announcement. A
     /// successor that is not connected or not current fails the call and
     /// the device stays active.
-    pub async fn hand_over(&self, successor: &PublicKey) -> Result<TermChange, HostError> {
+    pub async fn hand_over(&self, successor: &PublicKey) -> crate::Result<TermChange> {
         let slot = self.held.read().await;
-        running(&slot)?
+        Ok(running(&slot)?
             .hand_over(successor)
             .await
-            .map_err(HostError::refused)
+            .map_err(HostError::refused)?)
     }
 
     /// Undo [`hand_over`](Self::hand_over), for a handover whose certificate
     /// was never issued. Resuming after the successor received one forks the
     /// deployment.
-    pub async fn resume(&self) -> Result<(), HostError> {
+    pub async fn resume(&self) -> crate::Result<()> {
         let slot = self.held.read().await;
-        running(&slot)?.resume().await.map_err(HostError::refused)
+        Ok(running(&slot)?.resume().await.map_err(HostError::refused)?)
     }
 
     /// The term change a certificate must approve for this backup to take
     /// the deployment over without a handover. Blocks the active device
     /// finalized and this device never received are lost to the switch, so
     /// the host asks the user first.
-    pub async fn takeover_change(&self) -> Result<TermChange, HostError> {
+    pub async fn takeover_change(&self) -> crate::Result<TermChange> {
         let slot = self.held.read().await;
-        running(&slot)?
+        Ok(running(&slot)?
             .takeover_change()
             .await
-            .map_err(HostError::refused)
+            .map_err(HostError::refused)?)
     }
 
     /// Become the deployment's validator, with `keys`, in the term
@@ -114,14 +126,18 @@ impl HostedNode {
         &self,
         keys: SoloKeys,
         certificate: TermCertificate,
-    ) -> Result<(), HostError> {
+    ) -> crate::Result<()> {
         let kept = keys.clone();
         let heading = move |device: &HostDevice| activated(device, &kept);
         let change = certificate.change;
-        self.switch(heading, change, move |node| {
-            Box::pin(node.take_over(keys, certificate))
-        })
-        .await
+        Ok(self
+            .switch(
+                heading,
+                change,
+                (keys, certificate),
+                |(keys, certificate), node| Box::pin(node.take_over(keys, certificate)),
+            )
+            .await?)
     }
 
     /// Follow the device that holds the term `certificate` starts. The node
@@ -145,31 +161,32 @@ impl HostedNode {
     pub async fn follow(
         &self,
         certificate: TermCertificate,
-    ) -> Result<Vec<DiscardedSubmission>, HostError> {
+    ) -> crate::Result<Vec<DiscardedSubmission>> {
         let change = certificate.change;
         let heading = move |device: &HostDevice| following(device, change.holder.as_slice());
-        self.switch(heading, change, move |node| {
-            Box::pin(async move {
-                node.follow(certificate).await?;
-                node.discarded()
+        Ok(self
+            .switch(heading, change, certificate, |certificate, node| {
+                Box::pin(async move {
+                    node.follow(certificate).await?;
+                    node.discarded()
+                })
             })
-        })
-        .await
+            .await?)
     }
 
     /// The finalized submissions that switches voided on this device and the
     /// host has not acknowledged, in the order they had executed.
-    pub async fn discarded(&self) -> Result<Vec<DiscardedSubmission>, HostError> {
-        running(&*self.held.read().await)?
+    pub async fn discarded(&self) -> crate::Result<Vec<DiscardedSubmission>> {
+        Ok(running(&*self.held.read().await)?
             .discarded()
-            .map_err(HostError::refused)
+            .map_err(HostError::refused)?)
     }
 
     /// Forget the report [`discarded`](Self::discarded) returns.
-    pub async fn acknowledge_discarded(&self) -> Result<(), HostError> {
-        running(&*self.held.read().await)?
+    pub async fn acknowledge_discarded(&self) -> crate::Result<()> {
+        Ok(running(&*self.held.read().await)?
             .acknowledge_discarded()
-            .map_err(HostError::refused)
+            .map_err(HostError::refused)?)
     }
 
     /// Resolves when the active device learns that another device holds a
@@ -177,7 +194,7 @@ impl HostedNode {
     /// [`follow`](Self::follow). It watches whichever node runs, across
     /// switches, and resolves to `None` once the node is stopped.
     pub async fn demoted(&self) -> Option<TermCertificate> {
-        self.held.watch(|node| Box::pin(node.demoted())).await
+        self.held.watch(|node, _| Box::pin(node.demoted())).await
     }
 
     /// Resolves when another device answers this active device as the
@@ -185,33 +202,34 @@ impl HostedNode {
     /// the term. Like [`demoted`](Self::demoted), it watches across switches
     /// and resolves to `None` once the node is stopped.
     pub async fn contested(&self) -> Option<Contest> {
-        self.held.watch(|node| Box::pin(node.contested())).await
+        self.held.watch(|node, _| Box::pin(node.contested())).await
     }
 
     /// Undo a handover the node in `config`'s directory announced before it
     /// stopped, for a handover whose certificate was never issued, so the
     /// device can start as the active device again. No node may run there.
-    pub fn resume_stopped(config: &HostConfig) -> Result<(), HostError> {
+    pub fn resume_stopped(config: &HostConfig) -> crate::Result<()> {
         EmbeddedNode::resume_stopped(&device::settings(config)?).map_err(|source| {
             HostError::Switch {
                 source,
                 running: false,
             }
+            .into()
         })
     }
 
     /// Replace the node with the one `switch` starts in its place, and point
     /// the host's transports at it. `heading` names the device the switch
     /// makes of the slot's, and `committed` the term change it accepts.
-    async fn switch<T, H, S>(
+    async fn switch<T, H, State>(
         &self,
         heading: H,
         committed: TermChange,
-        switch: S,
+        state: State,
+        switch: SwitchNode<State, T>,
     ) -> Result<T, HostError>
     where
-        H: FnOnce(&HostDevice) -> HostDevice,
-        S: for<'node> FnOnce(&'node mut EmbeddedNode) -> Switch<'node, T>,
+        H: DeviceHeading,
     {
         if self.stopping.is_set() {
             return Err(HostError::NotRunning);
@@ -223,13 +241,13 @@ impl HostedNode {
             return Err(HostError::NotRunning);
         }
         let target = heading(&replaced.device);
-        let mut held = Settling::new(replaced, target, committed, &self.link);
+        let mut held = Settling::new(replaced, target, committed, &self.link, &self.bound);
         let node = held.node.as_mut().ok_or(HostError::NotRunning)?;
         // A stop that began, also before the slot was free, drops the switch
         // where it stands, as Vera recovers an interruption: the stop, or
         // the reaper it leaves at its deadline, takes whatever is left once
         // this call lets go.
-        let ended = self.unless_stopped(switch(node)).await;
+        let ended = self.unless_stopped(switch(state, node)).await;
         held.switched = matches!(ended, Bounded::Done(Ok(_)));
         let running = held.settle();
         match ended {
@@ -251,6 +269,7 @@ struct Settling<'held> {
     target: HostDevice,
     committed: TermChange,
     link: &'held Link,
+    bound: &'held Atom<SocketAddr>,
     switched: bool,
     settled: bool,
 }
@@ -261,12 +280,14 @@ impl<'held> Settling<'held> {
         target: HostDevice,
         committed: TermChange,
         link: &'held Link,
+        bound: &'held Atom<SocketAddr>,
     ) -> Self {
         Self {
             slot,
             target,
             committed,
             link,
+            bound,
             switched: false,
             settled: false,
         }
@@ -286,6 +307,7 @@ impl<'held> Settling<'held> {
         }
         let running = settle(&mut self.slot, self.target.clone(), self.switched);
         if let Some(node) = self.slot.node.as_ref() {
+            self.bound.store(node.p2p_addr());
             self.link.open(node.rpc());
         }
         running
@@ -363,21 +385,28 @@ pub(super) fn settle(slot: &mut Slot, target: HostDevice, switched: bool) -> boo
     running
 }
 
-/// The device a take-over with `keys` makes of `device`.
+/// The device a take-over with `keys` makes of `device`. A backup without
+/// switching is refused the take-over before the node stops, so it stays as
+/// it is.
 fn activated(device: &HostDevice, keys: &SoloKeys) -> HostDevice {
     let (record, switching) = match device {
         HostDevice::Alone => return HostDevice::Alone,
         HostDevice::Active {
             deployment,
             switching,
-        } => (deployment.record().to_vec(), switching),
+        } => (deployment.record().to_vec(), switching.clone()),
         HostDevice::Backup {
-            record, switching, ..
-        } => (record.clone(), switching),
+            record,
+            switching: Some(switching),
+            ..
+        } => (record.clone(), Some(switching.clone())),
+        HostDevice::Backup {
+            switching: None, ..
+        } => return device.clone(),
     };
     HostDevice::Active {
         deployment: Box::new(SoloDeployment::new(record, keys.clone())),
-        switching: switching.clone(),
+        switching,
     }
 }
 
@@ -391,12 +420,12 @@ fn following(device: &HostDevice, holder: &[u8]) -> HostDevice {
         HostDevice::Active {
             deployment,
             switching,
-        } => (deployment.record().to_vec(), switching),
+        } => (deployment.record().to_vec(), switching.as_ref()),
         HostDevice::Backup {
             record, switching, ..
-        } => (record.clone(), switching),
+        } => (record.clone(), switching.as_ref()),
     };
-    let Some(active) = switching.as_ref().and_then(|switching| {
+    let Some(active) = switching.and_then(|switching| {
         switching
             .devices
             .iter()
@@ -408,7 +437,7 @@ fn following(device: &HostDevice, holder: &[u8]) -> HostDevice {
     HostDevice::Backup {
         record,
         active,
-        switching: switching.clone(),
+        switching: switching.cloned(),
     }
 }
 

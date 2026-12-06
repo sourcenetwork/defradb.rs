@@ -149,6 +149,7 @@ pub(super) async fn build(
     .await
     .map_err(|error| match error {
         BuildError::NeedsInput(request) => Unbuilt::Needs(request),
+        BuildError::Core(error) => Unbuilt::Chunk(error.to_string()),
         BuildError::Message(message) => Unbuilt::Chunk(message),
     })?;
     Ok(Built::Update(Box::new(Update {
@@ -182,9 +183,7 @@ impl Update {
                 Some((&self.changed, &self.heads, Run::First)),
             )
             .await?;
-        insert_computed_blocks(&txn.blockstore(), &txn.headstore(), &self.blocks, None)
-            .await
-            .map_err(Unbuilt::Chunk)?;
+        insert_computed_blocks(&txn.blockstore(), &txn.headstore(), &self.blocks, None).await?;
         let block = self.blocks.block_result;
         register_block_doc_id_mappings(&systemstore, &block, &block.doc_id).await?;
         crate::event::updates::record(

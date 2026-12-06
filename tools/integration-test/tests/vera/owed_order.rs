@@ -9,7 +9,7 @@ use acp::{DocumentACP as _, DocumentPermission, Identity, OwedScope, OwedSettlem
 use defra_core::thread_bounds::MaybeBoxFuture;
 use defra_node::{DocumentAcpProvider, Node, QueryRequest, RelationshipChange};
 use regolith::sync::{Event, SegQueue};
-use vera::vera_rs::{ClientError, RpcTransport};
+use vera::vera_rs::RpcTransport;
 use vera::{AcpTuning, VeraDocumentACP, VeraProvider};
 
 use super::embedded::{self, Embedded};
@@ -49,12 +49,12 @@ struct Stalling {
 }
 
 impl RpcTransport for Stalling {
-    fn call<'a>(
-        &'a self,
-        method: &'a str,
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
         params: serde_json::Value,
         max_bytes: usize,
-    ) -> MaybeBoxFuture<'a, Result<serde_json::Value, ClientError>> {
+    ) -> MaybeBoxFuture<'request, vera::Result<serde_json::Value>> {
         Box::pin(async move {
             if method == SEND {
                 if self.stall.swap(false, Ordering::SeqCst) {

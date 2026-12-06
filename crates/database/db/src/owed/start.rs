@@ -1,10 +1,6 @@
 //! Starting the one task that does every kind of owed work.
 
-#[cfg(target_arch = "wasm32")]
-use std::future::Future;
 use std::sync::Arc;
-#[cfg(target_arch = "wasm32")]
-use std::time::Duration;
 
 use storage::corekv::Store;
 
@@ -46,10 +42,9 @@ where
     /// is not `Send` there. Holding it only while working lets it close.
     /// `sleep` is the page's timer, which the sweep and retries wait on.
     #[cfg(target_arch = "wasm32")]
-    pub async fn run_owed_work<T, F>(db: std::sync::Weak<Self>, sleep: T)
+    pub async fn run_owed_work<T>(db: std::sync::Weak<Self>, sleep: T)
     where
-        T: FnMut(Duration) -> F + Clone + 'static,
-        F: Future<Output = ()> + 'static,
+        T: super::PageSleep,
     {
         Self::run_lanes(move || db.upgrade(), || super::PageTimer(sleep.clone())).await;
     }
@@ -57,7 +52,7 @@ where
     /// Starts owed work on the database's pool: everything owed at open
     /// first, then each request and due retry, and a sweep on a fixed deadline.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn start_owed_work(self: Arc<Self>) -> workers::Background {
+    pub fn start_owed_work(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
         workers::spawn_background(pool.as_ref(), "db::owed_work", move || async move {
             Self::run_lanes(move || Some(Arc::clone(&self)), || super::PoolTimer).await;
@@ -66,6 +61,7 @@ where
                 "owed work stopped off a worker; it settles at the next open"
             );
         })
+        .into()
     }
 }
 

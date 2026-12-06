@@ -49,8 +49,7 @@ mod benchmark_stats;
 pub mod benchmark_support;
 pub mod coding_search;
 pub mod config;
-#[cfg(test)]
-mod dac_api_tests;
+
 mod db_impls;
 pub mod dense_search;
 mod embedded_signer;
@@ -58,6 +57,8 @@ mod embedded_signer;
 mod embedded_vera;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_config;
+#[cfg(feature = "embedded-vera")]
+mod embedded_vera_devices;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
 mod error;
@@ -68,10 +69,7 @@ mod node_acp;
 mod node_builder;
 mod node_core;
 mod node_identity;
-#[cfg(test)]
-mod node_query_identity_tests;
-#[cfg(test)]
-mod on_pool_tests;
+
 mod ops;
 #[cfg(feature = "vera")]
 mod owed_drainer;
@@ -135,7 +133,7 @@ pub use db::index::build_gate::{GateWait, IndexBuildGate};
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 /// The hook [`NodeBuilder::with_action_start_gate`] takes.
 pub use db::{ActionStartGate, ActionStartWait};
-pub use db::{CommitGate, CommitWait};
+pub use db::{CommitGate, CommitWait, TxnOwnership};
 #[cfg(feature = "managed-p2p")]
 pub use defra_p2p_adapter::{
     ReplicationFilter, ReplicationFilters, ReplicatorPushOptions, ReplicatorPushOptionsState,
@@ -186,56 +184,6 @@ pub use vera_embedded;
 pub use zeroize::Zeroizing;
 
 use network::NodeEdge;
-
-#[cfg(feature = "http")]
-struct HttpSchemaOps {
-    schema_ops: db_impls::DbSchemaOps,
-    /// The request these operations serve, for ones bound to it.
-    context: Option<RequestContext>,
-}
-
-#[cfg(feature = "http")]
-#[async_trait::async_trait]
-impl defra_http::router::CollectionOperations for HttpSchemaOps {
-    fn bind_request(
-        &self,
-        context: &RequestContext,
-    ) -> Option<Arc<dyn defra_http::router::CollectionOperations>> {
-        Some(Arc::new(Self {
-            schema_ops: self.schema_ops.clone(),
-            context: Some(context.clone()),
-        }))
-    }
-
-    async fn add_collection(
-        &self,
-        sdl: &str,
-    ) -> Result<Vec<CollectionVersion>, defra_http::router::CollectionRefusal> {
-        self.schema_ops
-            .add_collection(
-                &RequestContext::bound_or_ambient(self.context.as_ref()),
-                sdl,
-            )
-            .await
-            .map_err(|error| match error {
-                Error::AddCollection(refused) => refused.into(),
-                other => other.to_string().into(),
-            })
-    }
-
-    async fn embedding_status(
-        &self,
-        name: &str,
-    ) -> Result<db::chunk::embed::EmbeddingStatus, String> {
-        self.schema_ops
-            .embedding_status(
-                &RequestContext::bound_or_ambient(self.context.as_ref()),
-                name,
-            )
-            .await
-            .map_err(|e| e.to_string())
-    }
-}
 
 /// An embedded DefraDB node with query execution and event subscription.
 pub struct Node {
@@ -489,7 +437,7 @@ impl Node {
     /// call acts in travels inside it.
     async fn on_pool<F, Fut, T>(&self, make: F) -> Result<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: OnPoolCallback<Fut, T> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -502,7 +450,7 @@ impl Node {
     /// store, where it is made when the ACP is a remote provider.
     async fn on_acp<F, Fut, T>(&self, make: F) -> Result<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: OnPoolCallback<Fut, T> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -622,14 +570,14 @@ impl Node {
         &self,
         context: RequestContext,
         readonly: bool,
-    ) -> Result<transaction::OwnedTransaction, query::TransactionError> {
+    ) -> query::Result<transaction::OwnedTransaction> {
         let runner = Arc::clone(&self.runner);
         self.as_request(async move {
             let handle = runner.begin_txn_as(&context, readonly).await?;
             Ok(transaction::OwnedTransaction::new(runner, handle))
         })
         .await
-        .unwrap_or_else(|error| Err(refused_transaction(error, "begun")))
+        .unwrap_or_else(|error| Err(refused_transaction(error, "begun").into()))
     }
 
     /// Access the raw query executor for advanced use.
@@ -746,6 +694,19 @@ impl Node {
     #[cfg(feature = "embedded-vera")]
     pub fn embedded_vera_rpc_addr(&self) -> Option<std::net::SocketAddr> {
         self.embedded_vera_rpc_addr
+    }
+
+    /// The address the hosted Vera node's consensus listener is bound to,
+    /// with the port the system chose for port 0
+    /// ([`EmbeddedVeraNode::consensus_addr`]): where the account's other
+    /// devices reach it, unless [`EmbeddedVeraConfig::dialable`] announces
+    /// another address. A switch keeps it. `None` when this node runs no
+    /// Vera node.
+    #[cfg(feature = "embedded-vera")]
+    pub fn embedded_vera_consensus_addr(&self) -> Option<std::net::SocketAddr> {
+        self.embedded_vera
+            .as_ref()
+            .map(vera_embedded::HostedNode::consensus_addr)
     }
 
     /// The limits queries on this node run under.
@@ -1105,10 +1066,6 @@ async fn execute_prepared_request_resolving_inputs(
     }
 }
 
-#[cfg(test)]
-#[path = "request_preparation_tests.rs"]
-mod request_preparation_tests;
-
 fn timeout_secs(timeout: Duration) -> u64 {
     if timeout.is_zero() {
         0
@@ -1123,6 +1080,45 @@ fn timeout_secs(timeout: Duration) -> u64 {
 fn timeout_millis(timeout: Duration) -> u64 {
     timeout.as_millis().try_into().unwrap_or(u64::MAX)
 }
+
+trait OnPoolCallback<Fut, T>: FnOnce() -> Fut
+where
+    Fut: std::future::Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, Fut, T> OnPoolCallback<Fut, T> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce() -> Fut + ?Sized,
+{
+}
+
+#[cfg(test)]
+mod dac_api_tests;
+
+#[cfg(test)]
+mod node_query_identity_tests;
+
+#[cfg(test)]
+mod on_pool_tests;
+
+#[cfg(test)]
+#[path = "request_preparation_tests.rs"]
+mod request_preparation_tests;
+
+#[cfg(test)]
+mod owner_observation_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/delegated_nac.rs"]
+mod delegated_nac_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/source_nac.rs"]
+mod source_nac_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1359,7 +1355,7 @@ mod tests {
             &self,
             _data: &[u8],
             _authorization: Option<&defra_core::signing::SigningAuthorization>,
-        ) -> Result<Vec<u8>, String> {
+        ) -> defra_core::Result<Vec<u8>> {
             Ok(vec![1, 2, 3])
         }
     }
@@ -1373,16 +1369,6 @@ mod p2p_tests;
 
 #[cfg(all(test, feature = "p2p"))]
 mod p2p_line_tests;
-
-#[cfg(test)]
-mod owner_observation_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/delegated_nac.rs"]
-mod delegated_nac_tests;
-#[cfg(test)]
-#[path = "../tests/unit/source_nac.rs"]
-mod source_nac_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/unit/document_projector.rs"]

@@ -20,7 +20,7 @@ use crate::owed::Worked;
 /// holding back the others.
 pub(super) async fn apply(txn: &mut BasicTxn, plan: &Plan) -> Result<Worked<Error>> {
     if let Some(projector) = &plan.host.projector {
-        txn.set_document_projector(projector.clone());
+        txn.set_owner_context(projector.clone());
     }
     let log = chunk_embed_log(plan.short_id);
     // Read inside the transaction, so deleting the collection commits first

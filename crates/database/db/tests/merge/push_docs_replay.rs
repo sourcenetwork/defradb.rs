@@ -140,7 +140,8 @@ fn replay_hint_defers_following_sends_without_polling_transport() {
         let result = gate
             .send_pushlog(&peer, async { panic!("must defer to durable owner") })
             .await;
-        let Err(ReplayPushSendError::Backpressure { retry_after }) = result else {
+        let Err(db::Error::ReplayPush(ReplayPushSendError::Backpressure { retry_after })) = result
+        else {
             panic!("expected backpressure, got {result:?}");
         };
         assert!(retry_after > Duration::from_secs(44));
@@ -292,7 +293,9 @@ fn durable_hint_arriving_while_waiting_for_send_permit_prevents_dispatch() {
         first.await.unwrap();
         assert!(matches!(
             waiting.await.unwrap(),
-            Err(ReplayPushSendError::Backpressure { .. })
+            Err(db::Error::ReplayPush(
+                ReplayPushSendError::Backpressure { .. }
+            ))
         ));
     })
     .unwrap()
@@ -916,7 +919,7 @@ fn a_replay_outlived_by_a_collection_removal_registers_nothing_for_it() {
             Some(install_incarnation)
         );
         let error = result.expect_err("a replay outlived by its install must report it");
-        assert!(error.contains("reconfigured"), "{error}");
+        assert!(error.to_string().contains("reconfigured"), "{error}");
         assert_eq!(removed_docs.len(), 3);
         while let Some(request) = received.try_recv() {
             assert!(
@@ -1095,8 +1098,7 @@ pub(super) struct ConnectedPeerTransport {
     replies: Option<(bool, regolith::sync::BoundedSender<p2p::PushLogRequest>)>,
     remove_on_reply: Option<Arc<storage::stores::Peerstore<storage::RegolithStore>>>,
     require_selected_authority: Option<Arc<storage::stores::Peerstore<storage::RegolithStore>>>,
-    before_reply:
-        Option<Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>>,
+    before_reply: Option<Arc<dyn BeforeReplyCallback + Send + Sync>>,
     retry_after_ms: Option<u64>,
     replicators: Option<Vec<p2p::ReplicatorInfo>>,
     script: Option<ReplyScript>,
@@ -1185,7 +1187,7 @@ impl ConnectedPeerTransport {
 
     pub(super) fn with_reply_hook(
         mut self,
-        hook: Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>,
+        hook: Arc<dyn BeforeReplyCallback + Send + Sync>,
     ) -> Self {
         self.before_reply = Some(hook);
         self
@@ -1450,7 +1452,9 @@ fn replay_without_a_replicator_row_is_an_error_not_a_completion() {
         .unwrap_err();
 
         assert!(
-            error.contains("removed before existing-document replay"),
+            error
+                .to_string()
+                .contains("removed before existing-document replay"),
             "unexpected error: {error}"
         );
     })
@@ -1581,4 +1585,14 @@ fn a_same_incarnation_rewrite_does_not_skip_the_inactive_flip() {
         );
     })
     .unwrap()
+}
+
+pub(super) trait BeforeReplyCallback:
+    Fn(String) -> futures::future::BoxFuture<'static, ()>
+{
+}
+
+impl<CallbackImplementation> BeforeReplyCallback for CallbackImplementation where
+    CallbackImplementation: Fn(String) -> futures::future::BoxFuture<'static, ()> + ?Sized
+{
 }

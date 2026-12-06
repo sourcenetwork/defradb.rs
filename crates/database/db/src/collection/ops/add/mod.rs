@@ -2,6 +2,8 @@
 
 mod bindings;
 mod error;
+pub(crate) mod existing;
+mod if_missing;
 
 pub use error::AddCollectionError;
 
@@ -9,6 +11,8 @@ use super::*;
 use defra_core::RequestContext;
 use identity::Did;
 use rapidhash::RapidHashMap;
+use schema::KeptCollections;
+use std::sync::Arc;
 
 impl<S> crate::database::DB<S>
 where
@@ -33,24 +37,46 @@ where
         })
     }
 
+    /// [`Self::known_collections`] with those a transaction sees: a name is the
+    /// collection its active version names, then the cached one, then any other.
+    pub(crate) fn known_beside(
+        &self,
+        stored: &[CollectionVersion],
+    ) -> RapidHashMap<String, String> {
+        let named = |active: bool| {
+            stored
+                .iter()
+                .filter(move |version| version.is_active == active)
+                .map(|version| (version.name.clone(), version.collection_id.clone()))
+        };
+        let mut known: RapidHashMap<String, String> = named(false).collect();
+        known.extend(self.known_collections());
+        known.extend(named(true));
+        known
+    }
+
     /// Parse `sdl` against `known_collections`, validate it and check each
-    /// `@policy` directive, producing the collections to create.
+    /// `@policy` directive, producing the collections to create. Relations to
+    /// one of `kept` commit to the ID it has.
     pub(crate) async fn prepare_new_collections(
         &self,
         sdl: &str,
         known_collections: RapidHashMap<String, String>,
+        kept: KeptCollections,
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
-        let collections = query::parse_sdl_with_known_collections(sdl, known_collections).map_err(
-            |e| match e {
+        let collections = query::sdl_parse::SdlParser::new(sdl)
+            .with_known_collections(known_collections)
+            .with_kept_collections(kept)
+            .parse()
+            .map_err(|e| match e {
                 query::QueryError::Parse(message) => AddCollectionError::Parse(message),
                 query::QueryError::UnsupportedFieldType(refusals) => {
                     AddCollectionError::UnsupportedFieldType(refusals)
                 }
                 other => AddCollectionError::Parse(other.to_string()),
-            },
-        )?;
+            })?;
         schema::definition_validation::validate_new_collections(&collections)
-            .map_err(|e| AddCollectionError::Validation(format!("schema error: {e}")))?;
+            .map_err(AddCollectionError::Validation)?;
         self.check_policies(&collections).await?;
         self.check_policy_bindings(&collections).await?;
         Ok(collections)
@@ -101,15 +127,41 @@ where
         &self,
         context: &RequestContext,
         sdl: &str,
+    ) -> crate::Result<Vec<CollectionVersion>> {
+        self.add_collection_checked(context, sdl)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn add_collection_checked(
+        &self,
+        context: &RequestContext,
+        sdl: &str,
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
         self.check_collection_patch(context).await?;
         let creator = Self::creator_of(context)?;
         let collections = self
-            .prepare_new_collections(sdl, self.known_collections())
+            .prepare_new_collections(sdl, self.known_collections(), KeptCollections::default())
             .await?;
 
         self.create_collections_atomic(context, collections, self.document_acp().cloned(), creator)
             .await
             .map_err(|e| AddCollectionError::Create(e.to_string()))
+    }
+
+    /// [`Self::add_collection`], with `if_exists` deciding what a collection
+    /// that already exists does.
+    pub async fn add_collection_with(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        sdl: &str,
+        if_exists: schema::IfExists,
+    ) -> crate::Result<Vec<CollectionVersion>> {
+        if if_exists == schema::IfExists::Refuse {
+            return self.add_collection(context, sdl).await;
+        }
+        self.check_collection_patch(context).await?;
+        let creator = Self::creator_of(context)?;
+        Ok(self.add_missing_collections(context, sdl, creator).await?)
     }
 }

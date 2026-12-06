@@ -9,7 +9,6 @@ use db::chunk::embed::EmbeddingStatus;
 use crate::error::{http_error_from_backend_message, HttpError};
 use crate::identity_extractor::ExtractIdentity;
 use crate::nac_guard::require_permission;
-use crate::request_scope::bound;
 use crate::router::{AppState, NodePermission};
 
 /// How many chunks of a collection still wait for their vectors.
@@ -21,9 +20,10 @@ pub async fn embedding_status(
     Path(name): Path<String>,
 ) -> Result<Json<EmbeddingStatus>, HttpError> {
     require_permission(&state, &identity, NodePermission::CollectionGet).await?;
-    bound(state.require_schema()?, &identity.context())
-        .embedding_status(&name)
+    state
+        .require_schema()?
+        .embedding_status(&identity.context(), &name)
         .await
         .map(Json)
-        .map_err(http_error_from_backend_message)
+        .map_err(|error| http_error_from_backend_message(error.to_string()))
 }

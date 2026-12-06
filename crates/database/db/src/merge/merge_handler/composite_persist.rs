@@ -10,7 +10,11 @@ fn build_deleted_key(collection_id: &str, doc_short_id: u64) -> Vec<u8> {
     storage::keys::deleted_doc_key(collection_id, doc_short_id)
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Record, in the genesis merge's transaction, what the node owes or
     /// waits for on a replicated document it was planned to register or
     /// adopt ([`ReplicaStep`]). A remote provider only: a local one has just
@@ -251,14 +255,14 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         let doc_is_tombstoned = datastore
             .has(&deleted_marker_key)
             .await
-            .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+            .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
         if old_doc.is_none() && !doc_is_tombstoned {
             if context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
                 if let (Some(provider), Some(policy), Some(signer)) = (
                     self.db.document_acp(),
                     collection.schema().policy.as_ref(),
-                    self.verify_block_signature(context.cid, context.block, &[])
+                    self.verify_block_signature_merge(context.cid, context.block, &[])
                         .await?,
                 ) {
                     if let Some(scoped) = provider.bind_transaction(
@@ -275,7 +279,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                             state.genesis_reader.as_ref(),
                         )
                         .await
-                        .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                        .map_err(MergeError::SignedGenesisRegistration)?;
                     }
                 }
                 self.record_replica(systemstore, context, collection.schema())
@@ -453,10 +457,13 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             );
         }
 
-        datastore
-            .project_document(collection.name(), context.doc_id_str)
-            .await
-            .map_err(|error| MergeError::Database(crate::error::Error::Storage(error)))?;
+        crate::document_projection::project_document(
+            datastore,
+            collection.name(),
+            context.doc_id_str,
+        )
+        .await
+        .map_err(MergeError::Database)?;
         Ok(None)
     }
 
@@ -558,12 +565,15 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
         datastore
             .set(&deleted_key, &[DELETED_MARKER])
             .await
-            .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+            .map_err(|e| MergeError::Database(crate::error::Error::from(e)))?;
 
-        datastore
-            .project_document(collection.name(), context.doc_id_str)
-            .await
-            .map_err(|e| MergeError::Database(crate::error::Error::Storage(e)))?;
+        crate::document_projection::project_document(
+            datastore,
+            collection.name(),
+            context.doc_id_str,
+        )
+        .await
+        .map_err(MergeError::Database)?;
 
         if context.mode.is_standalone() {
             tracing::info!(

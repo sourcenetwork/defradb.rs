@@ -9,7 +9,11 @@ use storage::corekv::Store;
 
 use super::DbMergeHandler;
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// The relationships `fields`, the values a composite of a document in
     /// `schema` merged, bind: none when the collection binds no field, when
     /// the composite merged no bound value (only a genesis carries the
