@@ -127,6 +127,11 @@ where
                     acp::nac::NodePermission::CollectionPatch,
                 )
                 .await?;
+                // The deletes below stage systemstore, blockstore and
+                // acpstore writes; a failure part way rolls back to here so
+                // none of them stay in the caller's transaction.
+                owned.begin_operation_statement()?;
+                let txn = owned.alone()?;
                 let systemstore = txn.systemstore()?;
                 let key = storage::keys::systemstore::CollectionKey::new(version_id);
                 let data = systemstore
@@ -202,7 +207,10 @@ where
                     caches.invalidate();
                 }
 
-                Ok(target)
+                // Kept on success so the deactivation persists, as the delete
+                // path keeps the batch it stages; a failure part way has
+                // already rolled back when its `?` returned.
+                finish_statement(owned, Ok(target))
             })
         })
         .await
@@ -235,6 +243,12 @@ where
         let request = context.clone();
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {
+                // The check and the deletes below both read and stage the
+                // caller's transaction; a failure, or a refusal, rolls back
+                // to here so none of it stays. The savepoint is taken before
+                // any store view exists, because a retained view keeps the
+                // engine's transaction borrowed.
+                owned.begin_operation_statement()?;
                 let txn = owned.alone()?;
                 db.check_node_access_in_txn(
                     &request,
@@ -243,15 +257,26 @@ where
                 )
                 .await?;
                 let systemstore = txn.systemstore()?;
+                // This scan decides which collections lose their last version,
+                // so it is validated: a version a concurrent P2P definition
+                // merge commits into the prefix after this read makes the
+                // delete conflict instead of clearing the relations of a
+                // collection whose new version survives. Any write under the
+                // prefix can abort the delete, which its caller may retry.
                 let mut iter = systemstore
                     .iterator(
                         IterOptions::new()
+                            .with_validation(true)
                             .with_prefix(storage::keys::systemstore::CollectionKey::collection_prefix()),
                     )
                     .await
                     .map_err(Error::from)?;
                 let pairs = iter.collect_all().await.map_err(Error::Storage)?;
+                // Released before the statement savepoint is released at the
+                // end of this closure, which needs the engine's transaction
+                // back to itself.
                 iter.close().await.map_err(Error::Storage)?;
+                drop(iter);
 
                 let mut versions = Vec::new();
                 for pair in pairs {
@@ -462,21 +487,29 @@ where
                     }
                 }
 
+                // Every relation on a collection that loses its last version
+                // goes with it, in this transaction, once for the batch.
+                if !removed_collection_ids.is_empty() {
+                    let ids: Vec<String> = removed_collection_ids.iter().cloned().collect();
+                    db.clear_collection_relations_in_txn(txn.acpstore()?, &ids)
+                        .await?;
+                }
+
                 let db = db.clone();
                 txn.on_commit(OnCommit::Ordered(Box::new(move || {
-                    db.collections.rcu(|old| {
-                        let mut cache = old.clone();
-                        for name in &removed_names {
-                            cache.remove(name);
+                        db.collections.rcu(|old| {
+                            let mut cache = old.clone();
+                            for name in &removed_names {
+                                cache.remove(name);
+                            }
+                            cache
+                        });
+                        for collection_id in &removed_collection_ids {
+                            db.forbid_collection_id(collection_id);
                         }
-                        cache
-                    });
-                    for collection_id in &removed_collection_ids {
-                        db.forbid_collection_id(collection_id);
-                    }
-                })))?;
+                    })))?;
 
-                Ok(())
+                finish_statement(owned, Ok(()))
             })
         })
         .await

@@ -152,6 +152,7 @@ mod nac {
     mod add_p2p_document;
     mod add_p2p_replicator;
     mod add_view;
+    mod collection_scope;
     mod connect_p2p_peer;
     mod core_decision;
     mod create_collection_grant;
