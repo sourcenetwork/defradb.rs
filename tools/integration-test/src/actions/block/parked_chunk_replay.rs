@@ -15,6 +15,7 @@ use testo::prelude::*;
 
 use crate::test_case::State;
 
+mod existing;
 mod peer;
 mod vector;
 
@@ -36,12 +37,14 @@ pub enum ParkedChunkReplay {
     PeerChanged,
     PeerComposite,
     PeerLinked,
+    /// A second parked vector replays onto the chunk the first one created.
+    VectorOnExisting,
 }
 
 impl ParkedChunkReplay {
     fn field(self) -> &'static str {
         match self {
-            Self::Vector | Self::NoVector | Self::OpsNoVector => "body_v",
+            Self::Vector | Self::NoVector | Self::OpsNoVector | Self::VectorOnExisting => "body_v",
             Self::PeerChanged => schema::CHUNK_SOURCE_CID_FIELD,
             Self::PeerComposite | Self::PeerLinked => "probeValue",
         }
@@ -77,7 +80,10 @@ impl Action for ParkedChunkReplay {
     type TState = State;
 
     fn execute(&self, state: &mut State) {
-        state.block_on(replay(*self));
+        match self {
+            Self::VectorOnExisting => state.block_on(existing::replay()),
+            fixture => state.block_on(replay(*fixture)),
+        }
     }
 }
 
