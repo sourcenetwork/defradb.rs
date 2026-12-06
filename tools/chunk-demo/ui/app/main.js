@@ -1,6 +1,8 @@
 // The router: hash routes, one view mounted at a time, and a registry so #/ask and #/highlights can plug in.
 import { renderHome } from "./home.js";
 import { renderReader } from "./reader.js";
+import { renderAsk } from "./ask.js";
+import { renderHighlights } from "./highlights.js";
 import { syncTheme } from "./store.js";
 
 const host = document.getElementById("app");
@@ -81,24 +83,8 @@ function notFound() {
 
 registerRoute("home", async (el) => renderHome(el));
 registerRoute("read", async (el, ctx) => renderReader(el, { id: ctx.id, at: ctx.param("at") }));
-registerRoute("ask", async (el, ctx) => comingNext(el, "Ask your library", ctx.param("q")));
-registerRoute("highlights", async (el) => comingNext(el, "Your highlights"));
-
-async function comingNext(el, title, q) {
-  el.innerHTML = `<div class="wrap">
-    <header class="home-head">
-      <a class="brand" href="#/" aria-label="Folio, home"><span class="brand-name">Folio</span></a>
-      <div class="head-actions"><a class="pill" href="/explorer.html">Under the hood</a></div>
-    </header>
-    <div class="empty">
-      <h2>${escapeText(title)}</h2>
-      ${q ? `<p class="note">You asked: “${escapeText(q)}”</p>` : ""}
-      <p class="note">Coming next.</p>
-      <a class="pill acc" href="#/">Back to your shelf</a>
-    </div>
-  </div>`;
-  document.body.classList.add("home"); // route() only sets .home for the empty path, and the drop veil keys off it
-}
+registerRoute("ask", async (el, ctx) => renderAsk(el, { q: ctx.param("q") }));
+registerRoute("highlights", async (el) => renderHighlights(el));
 
 addEventListener("hashchange", () => void route());
 syncTheme();

@@ -1,9 +1,14 @@
 // The reader: paged spreads, position by character offset, highlights, contents and text settings.
-import { esc } from "../js/core.js";
+import { busy, esc } from "../js/core.js";
 import { call, calm, getSize, setSizePref, getTheme, setThemePref, syncTheme } from "./store.js";
 
 const COLORS = ["yellow", "green", "blue", "pink"];
+// The Aa sizes are the fallback for a box we cannot measure, as when the page is not laid out yet.
 const SIZE_CHARS = { s: 1400, m: 2200, l: 3200 };
+// Words of near-average English length, so the probe's characters per line match a real page's.
+const SAMPLE =
+  "When the afternoon came round again the room kept its quiet, and the letters on the table lay where they had been left, " +
+  "the ink gone a little brown about the edges of the paper.";
 
 export async function renderReader(host, params = {}) {
   const id = params.id;
@@ -17,6 +22,7 @@ export async function renderReader(host, params = {}) {
       <div class="rd-where"><div class="rd-title" id="rd-title">Loading…</div><div class="rd-chapter" id="rd-chapter"></div></div>
       <div class="rd-tools">
         <button type="button" id="btn-toc" aria-label="Contents" aria-haspopup="dialog">☰ <span class="lbl">Contents</span></button>
+        <button type="button" id="btn-find" aria-label="Search this book" aria-haspopup="dialog">⌕ <span class="lbl">Search</span></button>
         <button type="button" id="btn-aa" aria-label="Text size and theme" aria-haspopup="dialog">Aa</button>
         <button type="button" id="btn-hl" aria-label="Highlights" aria-haspopup="dialog">✎ <span class="lbl">Highlights</span></button>
       </div>
@@ -38,7 +44,8 @@ export async function renderReader(host, params = {}) {
   const pgEl = host.querySelector("#rd-pg");
   const chapEl = host.querySelector("#rd-chap");
 
-  let size = getSize();
+  let sizePref = getSize(); // the Aa choice, which only changes the type
+  let fit = SIZE_CHARS[sizePref]; // characters per page for this screen and this type
   let total = 0;
   let length = 0;
   let chapters = [];
@@ -84,7 +91,7 @@ export async function renderReader(host, params = {}) {
     const want = [];
     for (let i = from; i < from + count; i++) want.push(cache.get(i));
     if (want.every(Boolean)) return want;
-    const r = await call(`/books/${encodeURIComponent(id)}/pages?from=${from}&count=${count}&size=${size}`);
+    const r = await call(`/books/${encodeURIComponent(id)}/pages?from=${from}&count=${count}&size=${fit}`);
     if (typeof r.total === "number") total = r.total;
     if (typeof r.length === "number") length = r.length;
     if (Array.isArray(r.chapters)) chapters = r.chapters;
@@ -97,6 +104,72 @@ export async function renderReader(host, params = {}) {
     }
     return out;
   }
+
+  /* ---------- fitting the page box ---------- */
+
+  /** The width and height the CSS gives a page box; the real pages step aside for one frame's layout, never a paint.
+   * Too wide an estimate clips text, and the retry below can only shrink once. */
+  function pageBox() {
+    const real = [...spreadEl.children];
+    for (const el of real) el.style.display = "none";
+    const ghosts = [];
+    for (let i = 0; i < spread; i++) {
+      const g = document.createElement("div");
+      g.className = "rd-page";
+      spreadEl.append(g);
+      ghosts.push(g);
+    }
+    const box = ghosts[0].getBoundingClientRect();
+    for (const g of ghosts) g.remove();
+    for (const el of real) el.style.display = "";
+    return box;
+  }
+
+  /** How many characters of the current type this screen's page box holds, at 92% of the measured room. */
+  function measure() {
+    const box = pageBox();
+    const w = box.width;
+    const h = box.height;
+    if (!(w > 60 && h > 60)) return SIZE_CHARS[sizePref]; // not laid out yet
+    const probe = document.createElement("div");
+    probe.className = "rd-page probe";
+    probe.style.width = `${w}px`;
+    probe.style.height = `${h}px`;
+    probe.innerHTML = `<div class="rd-body"><p class="rd-p">${SAMPLE.repeat(60)}</p></div>
+      <div class="rd-foot">Page 1 of 1</div>`;
+    rd.append(probe);
+    const body = probe.querySelector(".rd-body");
+    const para = probe.querySelector(".rd-p");
+    const line = parseFloat(getComputedStyle(para).lineHeight) || 0;
+    const charW = charWidth(probe, para);
+    // .rd-foot is in the probe so the body measures the same height a real page gives it
+    const lines = Math.floor(body.clientHeight / Math.max(1, line));
+    const perLine = Math.floor(para.clientWidth / Math.max(0.1, charW));
+    probe.remove();
+    const chars = Math.floor(lines * perLine * 0.92);
+    return Math.max(400, Math.min(8000, chars || SIZE_CHARS[sizePref]));
+  }
+
+  /** One unwrapped line in the paragraph's own type: a wrapped span's box is only its widest line. */
+  function charWidth(probe, para) {
+    const ruler = document.createElement("span");
+    ruler.textContent = SAMPLE;
+    const ps = getComputedStyle(para);
+    ruler.style.cssText =
+      "position:absolute;left:-10000px;top:0;visibility:hidden;white-space:nowrap;hyphens:none;" +
+      `font-family:${ps.fontFamily};font-size:${ps.fontSize};font-weight:${ps.fontWeight};letter-spacing:${ps.letterSpacing}`;
+    probe.append(ruler);
+    const wide = ruler.getBoundingClientRect().width / ruler.textContent.length;
+    ruler.remove();
+    return wide;
+  }
+
+  /** The body clips what it cannot show, and its last paragraph's bottom margin is not text. */
+  const overflows = () =>
+    [...spreadEl.querySelectorAll(".rd-body")].some((b) => {
+      const last = b.lastElementChild;
+      return last ? last.offsetTop + last.offsetHeight > b.clientHeight + 1 : b.scrollHeight > b.clientHeight + 1;
+    });
 
   /** Paragraph text with the highlights that cover it, as ranges inside this paragraph. */
   function markedText(text, start) {
@@ -181,7 +254,8 @@ export async function renderReader(host, params = {}) {
 
   async function go(index, opts = {}) {
     if (dead) return;
-    const target = Math.max(0, Math.min((total || 1) - 1, index));
+    // Before the first load the page count is unknown, so only the server can clamp.
+    const target = Math.max(0, total ? Math.min(total - 1, index) : index);
     let list;
     try {
       list = await load(target, pageCount());
@@ -193,12 +267,51 @@ export async function renderReader(host, params = {}) {
     if (list[0].index !== target) list = [list[0]]; // the end of the book can return fewer pages
     page = list[0].index;
     paint(list);
+    if (!opts.refit && overflows()) {
+      // one refetch at 85%, found by offset so the reader keeps their place in the words
+      const was = fit;
+      const keep = list[0].start ?? 0;
+      fit = Math.max(400, Math.round(fit * 0.85));
+      cache = new Map(); // a smaller page is a different page, so nothing cached under this size still holds
+      const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${keep}&size=${fit}`).catch(() => null);
+      await go(loc && Number.isFinite(loc.page) ? loc.page : target, { ...opts, refit: true });
+      if (overflows()) {
+        // the estimate was wrong for this one page; the old size keeps every other page right
+        fit = was;
+        cache = new Map();
+        const back = await call(`/books/${encodeURIComponent(id)}/locate?offset=${keep}&size=${fit}`).catch(() => null);
+        await go(back && Number.isFinite(back.page) ? back.page : target, { ...opts, refit: true });
+      }
+      return;
+    }
     void load(page + pageCount(), pageCount()).catch(() => {}); // prefetch the next spread
     if (!opts.quiet) scheduleSave();
   }
 
   const next = () => go(page + pageCount());
   const prev = () => go(page - pageCount());
+
+  /** Lands on the page holding `offset` and pulses the paragraph there, as `?at=` does. */
+  async function jump(offset) {
+    try {
+      const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${offset}&size=${fit}`);
+      flashOffset = offset;
+      await go(loc.page ?? 0);
+    } catch (e) {
+      toastLine(calm(e));
+    }
+  }
+
+  /** Re-measures the page box for a new Aa size or screen, then returns to the same words. */
+  async function refit(want, keep, opts = {}) {
+    sizePref = want;
+    setSizePref(sizePref);
+    rd.dataset.size = sizePref;
+    cache = new Map();
+    fit = measure();
+    const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${keep}&size=${fit}`).catch(() => null);
+    await go(loc && Number.isFinite(loc.page) ? loc.page : 0, opts);
+  }
 
   /* ---------- progress ---------- */
 
@@ -376,16 +489,9 @@ export async function renderReader(host, params = {}) {
       b.className = "hl-item";
       b.innerHTML = `<div class="qt"><span class="swatch dot c-${esc(h.color || "yellow")}"></span>${esc(String(h.text || "").slice(0, 220))}</div>
         ${h.note ? `<div class="nt">${esc(h.note)}</div>` : ""}`;
-      b.addEventListener("click", async () => {
+      b.addEventListener("click", () => {
         closeDrawers();
-        try {
-          const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${Number(h.start)}&size=${size}`);
-          flashOffset = Number(h.start);
-          await go(loc.page ?? 0);
-          flashAt(Number(h.start));
-        } catch (e) {
-          toastLine(calm(e));
-        }
+        void jump(Number(h.start));
       });
       wrap.append(b);
     }
@@ -399,6 +505,62 @@ export async function renderReader(host, params = {}) {
     body.innerHTML = "";
     body.append(highlightNode());
   }
+
+  /* ---------- search this book ---------- */
+
+  function openFind() {
+    const box = document.createElement("div");
+    box.innerHTML = `<form class="findbar">
+        <label class="sr" for="find-q">Search this book</label>
+        <input id="find-q" type="search" placeholder="Search this book…" autocomplete="off" enterkeyhint="search">
+        <button class="primary" type="submit">Find</button>
+      </form>
+      <div class="find-out" id="find-out"><p class="small muted" style="padding:10px">Search for a scene, a line, an idea. The passages come back by meaning.</p></div>`;
+    const d = drawer("right", "Search this book", box);
+    d.dataset.kind = "find";
+    const form = box.querySelector(".findbar");
+    const field = box.querySelector("#find-q");
+    const out = box.querySelector("#find-out");
+    let mine = 0;
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = field.value.trim();
+      if (!text) return field.focus();
+      const run = ++mine;
+      out.innerHTML = busy("Searching this book…");
+      let res;
+      try {
+        res = await call("/ask", { body: { text, limit: 10, bookID: id } });
+      } catch (err) {
+        if (run === mine && !dead) out.innerHTML = `<p class="err">${esc(searchFailure(err))}</p>`;
+        return;
+      }
+      if (run !== mine || dead) return;
+      const rows = Array.isArray(res?.results) ? res.results : [];
+      if (!rows.length) {
+        out.innerHTML = `<p class="small muted" style="padding:10px">Nothing in this book is close to that.</p>`;
+        return;
+      }
+      out.innerHTML = "";
+      for (const r of rows) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "find-item";
+        b.innerHTML = `<div class="find-where">${esc(r.chapter || "Opening")} · page ${Number(r.page) + 1}</div>
+          <div class="find-text">${esc(String(r.text ?? "").slice(0, 240))}</div>`;
+        b.addEventListener("click", () => {
+          closeDrawers();
+          void jump(Number(r.offset) || 0);
+        });
+        out.append(b);
+      }
+    });
+    setTimeout(() => field.focus({ preventScroll: true }), 60);
+  }
+
+  const searchFailure = (e) =>
+    /search needs ollama/i.test(calm(e)) ? "Search needs the embedding model. Start Ollama and restart the app." : calm(e);
 
   /* ---------- selection toolbar ---------- */
 
@@ -515,7 +677,7 @@ export async function renderReader(host, params = {}) {
   function openSettings(anchor) {
     const pop = popup(anchor, `
       <label>Text size</label>
-      <div class="size-row">${["s", "m", "l"].map((s) => `<button type="button" data-size="${s}" aria-pressed="${size === s}" aria-label="${s === "s" ? "Small" : s === "m" ? "Medium" : "Large"} text">${s.toUpperCase()}</button>`).join("")}</div>
+      <div class="size-row">${["s", "m", "l"].map((s) => `<button type="button" data-size="${s}" aria-pressed="${sizePref === s}" aria-label="${s === "s" ? "Small" : s === "m" ? "Medium" : "Large"} text">${s.toUpperCase()}</button>`).join("")}</div>
       <label>Theme</label>
       <div class="theme-row">${[["light", "Light"], ["sepia", "Sepia"], ["dark", "Dark"]].map(([t, l]) => `<button type="button" data-theme="${t}" aria-pressed="${(getTheme() || "") === t}">${l}</button>`).join("")}</div>`);
     pop.addEventListener("click", async (e) => {
@@ -523,16 +685,11 @@ export async function renderReader(host, params = {}) {
       const t = e.target.closest("[data-theme]");
       if (s) {
         const want = s.dataset.size;
-        if (want === size) return closePopups();
+        if (want === sizePref) return closePopups();
         const keep = pages[0]?.start ?? 0;
-        size = want;
-        setSizePref(size);
-        rd.dataset.size = size;
-        cache = new Map();
         closePopups();
         try {
-          const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${keep}&size=${size}`);
-          await go(loc.page ?? 0, { quiet: true });
+          await refit(want, keep, { quiet: true });
           await save();
         } catch (err) {
           toastLine(calm(err));
@@ -660,16 +817,23 @@ export async function renderReader(host, params = {}) {
     d.dataset.kind = "hl";
   });
   host.querySelector("#btn-aa").addEventListener("click", (e) => openSettings(e.currentTarget));
+  host.querySelector("#btn-find").addEventListener("click", () => (drawers.size ? closeDrawers() : openFind()));
   const onResize = () => {
     clearTimeout(resized);
-    resized = setTimeout(async () => {
+    resized = setTimeout(() => {
       const want = window.matchMedia("(min-width: 1100px)").matches ? 2 : 1;
-      if (want === spread) return;
-      spread = want;
-      await go(page, { quiet: true });
-    }, 220);
+      const spreadMoved = want !== spread;
+      spread = want; // measure() lays out this many page boxes, so the count has to be settled first
+      const nextFit = measure();
+      const keep = pages[0]?.start ?? 0;
+      // a narrow screen hides the second page, so a new fit only matters when the box actually changed
+      if (!spreadMoved && Math.abs(nextFit - fit) <= Math.max(60, fit * 0.04)) return;
+      void refit(sizePref, keep, { quiet: true });
+    }, 300);
   };
+  const onFonts = () => void refit(sizePref, pages[0]?.start ?? 0, { quiet: true });
   window.addEventListener("resize", onResize);
+  document.fonts?.addEventListener?.("loadingdone", onFonts); // the reading face lands after first paint
 
   /* ---------- open ---------- */
 
@@ -677,10 +841,11 @@ export async function renderReader(host, params = {}) {
   syncTheme();
   try {
     let start = 0;
+    fit = measure(); // the saved offset means nothing until the box is measured for this screen
     const prog = await call(`/books/${encodeURIComponent(id)}/progress`).catch(() => null);
     const target = Number.isFinite(flashOffset) && flashOffset != null ? flashOffset : Number(prog?.offset ?? 0);
     if (target > 0) {
-      const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${target}&size=${size}`).catch(() => null);
+      const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${target}&size=${fit}`).catch(() => null);
       if (loc && Number.isFinite(loc.page)) start = loc.page;
     }
     await loadHighlights();
@@ -705,6 +870,7 @@ export async function renderReader(host, params = {}) {
     stage.removeEventListener("touchstart", onTouchStart);
     stage.removeEventListener("touchend", onTouchEnd);
     window.removeEventListener("resize", onResize);
+    document.fonts?.removeEventListener?.("loadingdone", onFonts);
     closePopups();
     closeDrawers();
     document.body.classList.remove("reading");

@@ -34,6 +34,7 @@ export async function renderHome(host) {
       </a>
       <div class="head-actions">
         <button class="primary" id="add-books" type="button">Add books</button>
+        <a class="pill" href="#/highlights">Highlights</a>
         <span class="node-pick"><label class="sr" for="node-sel">Node</label><select id="node-sel" aria-label="Node"></select></span>
         <a class="pill" href="/explorer.html">Under the hood</a>
       </div>
@@ -84,6 +85,15 @@ export async function renderHome(host) {
     if (!q) return host.querySelector("#ask").focus();
     location.hash = `#/ask?q=${encodeURIComponent(q)}`;
   });
+
+  const onKey = (e) => {
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(t?.tagName ?? "") || t?.isContentEditable) return;
+    e.preventDefault();
+    host.querySelector("#ask").focus();
+  };
+  document.addEventListener("keydown", onKey);
 
   host.querySelector("#add-books").addEventListener("click", () => {
     dialog ??= mountDialog();
@@ -220,6 +230,7 @@ export async function renderHome(host) {
   return () => {
     stopped = true;
     clearTimeout(timer);
+    document.removeEventListener("keydown", onKey);
   };
 }
 
