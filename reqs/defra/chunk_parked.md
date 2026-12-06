@@ -14,7 +14,8 @@ one of the declared length fills in or replaces the chunk's vector, and any
 other is refused with that requirement's reason, such as
 `a chunk's vector must be a list of numbers. Field: body_v`. Replay cannot
 fill in a missing `sourceCID`; the failure reason contains
-`a chunk cannot change after it is created. Field: sourceCID`.
+`a chunk cannot change after it is created. Field: sourceCID`. A replayed block that changes its document records an update in
+`_documentUpdates`, named by the field block's CID.
 The stored document, field heads and indexes stay unchanged; the block moves
 to a failed record with that reason rather than being retried forever.
 

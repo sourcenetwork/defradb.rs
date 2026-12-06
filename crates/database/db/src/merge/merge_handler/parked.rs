@@ -533,6 +533,18 @@ where
                     )
                     .await
                     .map_err(MergeError::Database)?;
+                // A replayed block lands as an update of the document it changed.
+                if result.applied {
+                    crate::event::updates::record(
+                        &systemstore,
+                        collection.resolved_root_id(),
+                        &record.doc_id,
+                        record.doc_short_id,
+                        &cid.to_string(),
+                    )
+                    .await
+                    .map_err(MergeError::Database)?;
+                }
                 IndexManager::from_collection(
                     collection.resolved_root_id(),
                     collection.schema(),

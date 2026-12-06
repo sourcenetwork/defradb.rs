@@ -694,6 +694,8 @@ impl StartArgs {
             config.embedding.api_key_env = api_key_env.clone();
         }
         config.api.validate()?;
+        // The datastore is validated here, past the flags, so an override can fix it.
+        config.datastore.validate()?;
         config.retry_schedule()?;
         Ok(())
     }
