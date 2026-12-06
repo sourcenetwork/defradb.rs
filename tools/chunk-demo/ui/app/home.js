@@ -241,7 +241,7 @@ export async function renderHome(host) {
       card.className = "cont-card";
       card.href = `#/read/${encodeURIComponent(b.docID)}`;
       card.setAttribute("aria-label", `Continue reading ${b.title}, ${Math.round(b.percent ?? 0)} percent read`);
-      const c = cover(b, "sm");
+      const c = cover({ ...b, hasCover: books.find((x) => x.docID === b.docID)?.hasCover }, "sm");
       const meta = document.createElement("div");
       meta.className = "cont-meta";
       meta.innerHTML = `<div class="cont-title">${esc(b.title || "Untitled")}</div>
