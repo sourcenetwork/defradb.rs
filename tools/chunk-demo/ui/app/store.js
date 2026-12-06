@@ -27,6 +27,15 @@ export function setNode(n) {
   write(NODE_KEY, node);
 }
 
+// Devices in the order the app starts them: db0 is this machine, the rest are readers' own copies.
+const DEVICE_NAMES = ["This computer", "Phone", "Tablet", "Laptop"];
+
+/** A reader-facing name for a node; the node name stays the identity underneath. */
+export const deviceName = (name) => {
+  const i = Number(String(name ?? "").replace(/^db/, ""));
+  return DEVICE_NAMES[i] ?? String(name ?? "");
+};
+
 export const getSize = () => {
   const s = read(SIZE_KEY, "m");
   return ["s", "m", "l"].includes(s) ? s : "m";

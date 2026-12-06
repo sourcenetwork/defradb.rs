@@ -1,6 +1,6 @@
 // The reader: paged spreads, position by character offset, highlights, contents and text settings.
 import { busy, esc } from "../js/core.js";
-import { call, calm, getSize, setSizePref, getTheme, setThemePref, syncTheme, getFit, setFit } from "./store.js";
+import { call, calm, getNode, deviceName, getSize, setSizePref, getTheme, setThemePref, syncTheme, getFit, setFit } from "./store.js";
 
 const COLORS = ["yellow", "green", "blue", "pink"];
 // The Aa sizes are the fallback for a box we cannot measure, as when the page is not laid out yet.
@@ -19,6 +19,7 @@ export async function renderReader(host, params = {}) {
   <div class="rd" id="rd" data-size="${getSize()}">
     <div class="rd-bar" id="rd-bar" data-hidden="false">
       <a class="back" href="#/" aria-label="Back to your shelf">←</a>
+      <span class="rd-dev" id="rd-dev" hidden></span>
       <div class="rd-where"><div class="rd-title" id="rd-title">Loading…</div><div class="rd-chapter" id="rd-chapter"></div></div>
       <div class="rd-tools">
         <button type="button" id="btn-toc" aria-label="Contents" aria-haspopup="dialog">☰ <span class="lbl">Contents</span></button>
@@ -38,6 +39,13 @@ export async function renderReader(host, params = {}) {
   const stage = host.querySelector("#rd-stage");
   const spreadEl = host.querySelector("#rd-spread");
   const bar = host.querySelector("#rd-bar");
+  // db0 is where the library lives, so only a reading copy is worth naming in the bar.
+  const devEl = host.querySelector("#rd-dev");
+  if (getNode() !== "db0") {
+    devEl.hidden = false;
+    devEl.textContent = `on ${deviceName(getNode())}`;
+    devEl.title = getNode();
+  }
   const titleEl = host.querySelector("#rd-title");
   const chapterEl = host.querySelector("#rd-chapter");
   const scrub = host.querySelector("#rd-scrub");

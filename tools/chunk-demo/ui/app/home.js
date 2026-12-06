@@ -1,6 +1,6 @@
 // The home page: search field, continue-reading row, and the shelf of generated covers.
 import { esc, fmt, toast } from "../js/core.js";
-import { call, calm, getState, getNode, setNode } from "./store.js";
+import { call, calm, getState, getNode, setNode, deviceName } from "./store.js";
 import { cover } from "./covers.js";
 import { addDialog, initUpload, openAddDialog } from "./upload.js";
 
@@ -34,6 +34,7 @@ export async function renderHome(host) {
       </a>
       <div class="head-actions">
         <button class="primary" id="add-books" type="button">Add books</button>
+        <a class="pill" href="#/devices">Devices</a>
         <a class="pill" href="#/highlights">Highlights</a>
         <span class="node-pick"><label class="sr" for="node-sel">Node</label><select id="node-sel" aria-label="Node"></select></span>
         <a class="pill" href="/explorer.html">Under the hood</a>
@@ -73,9 +74,14 @@ export async function renderHome(host) {
   let dialog = null;
 
   /* header + node choice */
+  const paintDevice = () => {
+    // db0 is where the library lives, so a name only matters when reading on a copy.
+    tag.textContent = getNode() === "db0" ? "your reading library" : `reading on ${deviceName(getNode())}`;
+  };
+
   select.addEventListener("change", () => {
     setNode(select.value);
-    tag.textContent = `reading on ${getNode()}`;
+    paintDevice();
     void refresh();
   });
 
@@ -117,12 +123,12 @@ export async function renderHome(host) {
     const nodes = state?.nodes ?? [];
     if (!nodes.some((n) => n.name === getNode())) setNode(nodes[0]?.name ?? "db0");
     select.innerHTML = nodes
-      .map((n) => `<option value="${esc(n.name)}"${n.name === getNode() ? " selected" : ""}>${esc(n.name)}</option>`)
-      .join("") || `<option value="db0">db0</option>`;
-    tag.textContent = `reading on ${getNode()}`;
+      .map((n) => `<option value="${esc(n.name)}"${n.name === getNode() ? " selected" : ""}>${esc(deviceName(n.name))} (${esc(n.name)})</option>`)
+      .join("") || `<option value="db0">${esc(deviceName("db0"))} (db0)</option>`;
+    paintDevice();
   } catch (e) {
     tag.textContent = "the server is not answering";
-    select.innerHTML = `<option value="db0">db0</option>`;
+    select.innerHTML = `<option value="db0">${esc(deviceName("db0"))} (db0)</option>`;
     shelf.innerHTML = `<div class="err">${esc(calm(e))}</div>`;
   }
   if (stopped) return () => {};

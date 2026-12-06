@@ -3,6 +3,7 @@ import { renderHome } from "./home.js";
 import { renderReader } from "./reader.js";
 import { renderAsk } from "./ask.js";
 import { renderHighlights } from "./highlights.js";
+import { renderDevices } from "./devices.js";
 import { syncTheme } from "./store.js";
 
 const host = document.getElementById("app");
@@ -85,6 +86,7 @@ registerRoute("home", async (el) => renderHome(el));
 registerRoute("read", async (el, ctx) => renderReader(el, { id: ctx.id, at: ctx.param("at") }));
 registerRoute("ask", async (el, ctx) => renderAsk(el, { q: ctx.param("q") }));
 registerRoute("highlights", async (el) => renderHighlights(el));
+registerRoute("devices", async (el) => renderDevices(el));
 
 addEventListener("hashchange", () => void route());
 syncTheme();

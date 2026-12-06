@@ -212,6 +212,18 @@ route("PUT", "/api/:n/books/:id/progress", async ([n, id], req) => {
   return saveProgress(nodes.get(n).url, id, Number(b.offset ?? 0) || 0);
 });
 route("GET", "/api/:n/reading", async ([n]) => readingList(nodes.get(n).url));
+route("GET", "/api/:n/stats", async ([n]) => {
+  const url = nodes.get(n).url;
+  // The devices page refreshes every device, so one request carries all three counts and the open book.
+  const [books, reading, highlights] = await Promise.all([listBooks(url, embedding.ok), readingList(url), allHighlights(url)]);
+  const top = reading[0];
+  return {
+    books: books.length,
+    passages: books.reduce((sum: number, b: any) => sum + (b.chunks ?? 0), 0),
+    highlights: highlights.length,
+    reading: top ? { title: top.title, percent: top.percent } : null,
+  };
+});
 
 route("GET", "/api/:n/books/:id/highlights", async ([n, id]) => highlightsOf(nodes.get(n).url, id));
 route("POST", "/api/:n/books/:id/highlights", async ([n, id], req) => {
