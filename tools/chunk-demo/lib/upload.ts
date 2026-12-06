@@ -1,5 +1,5 @@
 import { extname, posix } from "node:path";
-import { cleanGutenberg } from "./gutenberg.ts";
+import { cleanGutenberg, gutenbergCore, titlePage } from "./gutenberg.ts";
 import { unzipMap } from "./zip.ts";
 
 export interface Upload {
@@ -53,13 +53,14 @@ function plainTitle(text: string, name: string): string {
   return name.slice(0, name.length - extname(name).length) || "Untitled";
 }
 
-/** A Gutenberg file's own markers name it best; cleanGutenberg reads both. */
+/** A Gutenberg file's own markers name it best; a header first, then the title page above the text. */
 function gutenberg(bytes: Buffer, name: string): Upload {
   const raw = bytes.toString("utf8").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const page = titlePage(gutenbergCore(raw));
   const known = {
     id: 0,
-    title: raw.match(/^Title:\s*(.+)$/m)?.[1]?.trim() || plainTitle(raw, name),
-    author: raw.match(/^Author:\s*(.+)$/m)?.[1]?.trim() || "unknown",
+    title: raw.match(/^Title:\s*(.+)$/m)?.[1]?.trim() || page?.title || plainTitle(raw, name),
+    author: raw.match(/^Author:\s*(.+)$/m)?.[1]?.trim() || page?.author || "unknown",
     size: "",
   };
   return cleanGutenberg(raw, known);

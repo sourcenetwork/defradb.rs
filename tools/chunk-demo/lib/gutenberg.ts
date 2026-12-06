@@ -79,22 +79,62 @@ async function download(id: number): Promise<string> {
 
 export function cleanGutenberg(raw: string, known?: CatalogBook): CleanBook {
   const text = raw.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "");
-  const title = known?.title ?? text.match(/^Title:\s*(.+)$/m)?.[1]?.trim() ?? "Untitled";
-  const author = known?.author ?? text.match(/^Author:\s*(.+)$/m)?.[1]?.trim() ?? "Unknown";
+  const core = gutenbergCore(text);
+  const page = titlePage(core);
+  const title = known?.title ?? text.match(/^Title:\s*(.+)$/m)?.[1]?.trim() ?? page?.title ?? "Untitled";
+  const author = known?.author ?? text.match(/^Author:\s*(.+)$/m)?.[1]?.trim() ?? page?.author ?? "Unknown";
+  return { title, author, body: toMarkdownish(core) };
+}
+
+/** The text between the START and END markers, with the marker lines gone. */
+export function gutenbergCore(text: string): string {
   const start = text.search(/^\*\*\* ?START OF (THE|THIS) PROJECT GUTENBERG.*$/im);
   const end = text.search(/^\*\*\* ?END OF (THE|THIS) PROJECT GUTENBERG.*$/im);
-  const core = text.slice(start >= 0 ? text.indexOf("\n", start) + 1 : 0, end >= 0 ? end : text.length);
-  return { title, author, body: toMarkdownish(core) };
+  return text.slice(start >= 0 ? text.indexOf("\n", start) + 1 : 0, end >= 0 ? end : text.length);
+}
+
+const PARTICLES = new Set(["van", "von", "de", "da", "del", "der", "la", "le", "di", "du", "and"]);
+
+/** A person's name: a few capitalised words, unlike the sentence that follows a `by` in prose. */
+function isPerson(words: string): boolean {
+  const parts = words.split(/\s+/);
+  const named = (w: string) => /^\p{Lu}[\p{L}'’.-]*$/u.test(w) || PARTICLES.has(w.toLowerCase());
+  return parts.length >= 2 && parts.length <= 5 && parts.every(named);
+}
+
+/** A file with no `Title:`/`Author:` header names itself on its title page: `by <Name>` over the line above it. */
+export function titlePage(core: string): { title: string; author: string } | null {
+  const lines = core
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 40);
+  for (let i = 1; i < lines.length; i++) {
+    const by = lines[i].match(/^by\s+(.+?)\.?$/i);
+    if (by && isPerson(by[1])) return { title: lines[i - 1], author: by[1].trim() };
+  }
+  return null;
 }
 
 const CHAPTER =
   /^(chapter|book|stave|part|letter|volume|epilogue|prologue)\b[\s.:]*([ivxlcdm]+|\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|first|second|third|fourth|fifth|last|final)?\b.{0,60}$/i;
 const ROMAN_ALONE = /^[IVXLC]+\.?$/;
 const ROMAN_TITLE = /^[IVXLC]+\.\s+[A-Z][A-Z ,.'’-]{2,60}$/;
+const CHAPTER_NUMBER =
+  /^(chapter|book|stave|part|letter|volume|epilogue|prologue)\b[\s.:]*([ivxlcdm]+|\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|first|second|third|fourth|fifth|last|final)?\s*[.:]?$/i;
 
 function isChapter(line: string): boolean {
   if (line.length > 80) return false;
   return CHAPTER.test(line) || ROMAN_ALONE.test(line) || ROMAN_TITLE.test(line);
+}
+
+/** Gutenberg prints the number on one line and the title under it, which is one chapter heading. */
+function isChapterTitle(lines: string[]): boolean {
+  const one = lines.join(" ").replace(/\s+/g, " ");
+  if (lines.length === 1) return isChapter(one);
+  // Only a bare chapter number heads a chapter; a contents row carries its title, so it is no heading.
+  const bare = CHAPTER_NUMBER.test(lines[0]) || ROMAN_ALONE.test(lines[0]);
+  return lines.length === 2 && bare && isChapter(one);
 }
 
 /** Paragraphs on one line each, chapter lines as `# ` headings, so the splitter sees headings. */
@@ -103,9 +143,12 @@ export function toMarkdownish(core: string): string {
     .split(/\n\s*\n/)
     .map((p) => p.split("\n").map((l) => l.trim()).filter(Boolean))
     .filter((lines) => lines.length > 0);
-  const out: { text: string; heading: boolean }[] = paras.map((lines) => {
-    const one = lines.join(" ").replace(/\s+/g, " ");
-    return { text: one, heading: lines.length === 1 && isChapter(one) };
+  const out: { text: string; heading: boolean }[] = paras.flatMap((lines) => {
+    // A contents list is one chapter line per row, so each row stays a paragraph of its own and none is a heading.
+    if (lines.length > 1 && lines.every((line) => isChapter(line))) {
+      return lines.map((line) => ({ text: line.replace(/\s+/g, " "), heading: false }));
+    }
+    return [{ text: lines.join(" ").replace(/\s+/g, " "), heading: isChapterTitle(lines) }];
   });
   // In a run of headings only the last one starts text: the rest are a table of contents.
   for (let i = 0; i < out.length - 1; i++) {

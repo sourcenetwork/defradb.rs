@@ -198,6 +198,99 @@ It was a river.
   assert.equal(book.body, "# CHAPTER I.\n\nIt was a river.");
 });
 
+test("a Gutenberg text with a chapter number over its title and a contents list keeps both right", () => {
+  const raw = `*** START OF THE PROJECT GUTENBERG EBOOK 99 ***
+
+[Illustration]
+
+A River Story
+
+by Ada Rivers
+
+A RIVER EDITION
+
+Contents
+
+ CHAPTER I.     The Spring
+ CHAPTER II.    The Delta
+ CHAPTER III.   The Sea
+
+
+CHAPTER I.
+The Spring
+
+Water starts it all.
+
+CHAPTER II.
+The Delta
+
+The river grows wide.
+
+CHAPTER III.
+The Sea
+
+It ends in salt.
+
+*** END OF THE PROJECT GUTENBERG EBOOK 99 ***
+`;
+  const book = parseUpload("story.txt", Buffer.from(raw));
+  assert.equal(book.title, "A River Story");
+  assert.equal(book.author, "Ada Rivers");
+  const blocks = book.body.split("\n\n");
+  // The contents rows are one chapter line each, so they stay separate plain paragraphs and never headings.
+  assert.deepEqual(blocks.slice(5, 8), ["CHAPTER I. The Spring", "CHAPTER II. The Delta", "CHAPTER III. The Sea"]);
+  assert.deepEqual(
+    blocks.filter((b) => b.startsWith("# ")),
+    ["# CHAPTER I. The Spring", "# CHAPTER II. The Delta", "# CHAPTER III. The Sea"],
+  );
+  assert.ok(blocks.includes("Water starts it all."));
+});
+
+test("a Gutenberg file with no header takes its title and author from the title page", () => {
+  const raw = `*** START OF THE PROJECT GUTENBERG EBOOK 99 ***
+
+A River Story
+
+by Ada Rivers
+
+*** END OF THE PROJECT GUTENBERG EBOOK 99 ***
+`;
+  const book = parseUpload("from-the-shelf.txt", Buffer.from(raw));
+  assert.equal(book.title, "A River Story");
+  assert.equal(book.author, "Ada Rivers");
+});
+
+test("a `by` in the prose is not an author, so the file name still names the book", () => {
+  const raw = `*** START OF THE PROJECT GUTENBERG EBOOK 99 ***
+
+A river is fed
+by many small streams that run downhill.
+
+*** END OF THE PROJECT GUTENBERG EBOOK 99 ***
+`;
+  const book = parseUpload("rivers.txt", Buffer.from(raw));
+  assert.equal(book.title, "rivers");
+  assert.equal(book.author, "unknown");
+});
+
+const gutenbergText = (header: string) => `*** START OF THE PROJECT GUTENBERG EBOOK 99 ***
+${header}
+CHAPTER I.
+
+It was a river.
+
+*** END OF THE PROJECT GUTENBERG EBOOK 99 ***
+`;
+
+test("a Title: and Author: header still wins over the title page", () => {
+  const book = parseUpload(
+    "rivers.txt",
+    Buffer.from(gutenbergText("\nby Ada Rivers\n\nOther Rivers\n\nTitle: Rivers\nAuthor: Nobody\n")),
+  );
+  assert.equal(book.title, "Rivers");
+  assert.equal(book.author, "Nobody");
+});
+
 test("an unsupported extension names the file type and the ones we read", () => {
   assert.throws(() => parseUpload("scan.pdf", Buffer.from("%PDF-1.4")), (e: Error) => {
     assert.equal(e.message, "unsupported file type: .pdf (use .txt, .md, .html or .epub)");

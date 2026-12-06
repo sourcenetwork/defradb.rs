@@ -1,6 +1,10 @@
-export type PageSize = "s" | "m" | "l";
+export type PageSize = "s" | "m" | "l" | number;
 
-export const PAGE_SIZES: Record<PageSize, number> = { s: 1400, m: 2200, l: 3200 };
+export const PAGE_SIZES: Record<"s" | "m" | "l", number> = { s: 1400, m: 2200, l: 3200 };
+
+// The reader fits a page to the screen in characters; these bound what it may ask for.
+export const MIN_PAGE = 400;
+export const MAX_PAGE = 8000;
 
 export interface Page {
   index: number;
@@ -29,8 +33,19 @@ interface Piece {
   heading: boolean;
 }
 
-export const pageSize = (raw: string | null | undefined): PageSize =>
-  raw === "s" || raw === "l" ? raw : "m";
+const clampPage = (n: number) => Math.min(MAX_PAGE, Math.max(MIN_PAGE, Math.round(n)));
+
+/** A letter size, else a whole character count clamped to what a screen can fit; anything else is `m`. */
+export const pageSize = (raw: string | null | undefined): PageSize => {
+  const value = (raw ?? "").trim();
+  if (value === "s" || value === "l") return value;
+  if (!/^\d+$/.test(value)) return "m";
+  return clampPage(Number(value));
+};
+
+/** The characters per page a parsed size stands for. */
+export const pageLimit = (size: PageSize): number =>
+  typeof size === "number" ? clampPage(size) : PAGE_SIZES[size];
 
 /** Paragraph blocks of a body, with the true offsets their text starts at. */
 function piecesOf(body: string): Piece[] {
@@ -93,7 +108,7 @@ function splitLong(piece: Piece, limit: number): Piece[] {
 }
 
 export function paginate(body: string, size: PageSize): Paginated {
-  const limit = PAGE_SIZES[size];
+  const limit = pageLimit(size);
   const pieces = piecesOf(body).flatMap((p) => splitLong(p, limit));
   const pages: Page[] = [];
   let open: { paragraphs: string[]; offsets: number[]; headings: number[]; start: number; end: number } | null = null;
@@ -141,7 +156,7 @@ export function locate(pages: Page[], offset: number): number {
 // The database hands back a whole body per read, and the reader asks for pages on every scroll.
 const MAX_CACHED = 16;
 const cache = new Map<string, { body: string; paginated: Paginated }>();
-const key = (url: string, docID: string, size: PageSize) => `${url}|${docID}|${size}`;
+const key = (url: string, docID: string, size: PageSize) => `${url}|${docID}|${pageLimit(size)}`;
 const prefix = (url: string, docID: string) => `${url}|${docID}|`;
 
 export function cacheGet(url: string, docID: string, size: PageSize) {

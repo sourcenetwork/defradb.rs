@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cacheForget, cacheGet, cacheSet, locate, paginate, PAGE_SIZES, pageSize, type Page } from "../lib/pages.ts";
+import { cacheForget, cacheGet, cacheSet, locate, paginate, PAGE_SIZES, pageLimit, pageSize, type Page } from "../lib/pages.ts";
 
 const paragraph = (seed: string, words: number) =>
   Array.from({ length: words }, (_, i) => `${seed}${i}`).join(" ") + ".";
@@ -134,6 +134,59 @@ test("page sizes are 1400, 2200 and 3200, and an unknown size reads as m", () =>
   assert.equal(pageSize("m"), "m");
   assert.equal(pageSize("huge"), "m");
   assert.equal(pageSize(null), "m");
+});
+
+test("a size may be a character count, clamped to 400..8000", () => {
+  assert.equal(pageSize("1234"), 1234);
+  assert.equal(pageSize("400"), 400);
+  assert.equal(pageSize("8000"), 8000);
+  assert.equal(pageSize("399"), 400);
+  assert.equal(pageSize("12"), 400);
+  assert.equal(pageSize("9000"), 8000);
+  assert.equal(pageSize(" 1234 "), 1234);
+  assert.equal(pageSize("12.5"), "m");
+  assert.equal(pageSize("-7"), "m");
+  assert.equal(pageSize(""), "m");
+  assert.equal(pageLimit(1234), 1234);
+  assert.equal(pageLimit("l"), PAGE_SIZES.l);
+});
+
+test("a character count pages the body at that many characters", () => {
+  const body = ["# A", paragraph("a", 200), paragraph("b", 200)].join("\n\n");
+  assert.ok(body.length > 1200);
+  const { pages } = paginate(body, pageSize("600"));
+  assert.ok(pages.length >= 2);
+  assertSlices(body, pages);
+  assertCoverage(body, pages);
+  for (const page of pages) assert.ok(page.end - page.start <= 600 || page.paragraphs.length === 1);
+});
+
+test("the cache key is the character count, so two spellings of one size share an entry", () => {
+  const body = "# A\n\nfirst.\n\nsecond.";
+  const { pages } = paginate(body, 1234);
+  cacheSet("/node", "bae-num", 1234, body, { pages, chapters: [] });
+  assert.equal(cacheGet("/node", "bae-num", 1234)?.body, body);
+  // A size above the cap is stored under the cap it was cut to.
+  cacheSet("/node", "bae-big", 9000, body, { pages, chapters: [] });
+  assert.equal(cacheGet("/node", "bae-big", 8000)?.body, body);
+  assert.equal(cacheGet("/node", "bae-big", "l"), null);
+  cacheForget("/node", "bae-num");
+  cacheForget("/node", "bae-big");
+  assert.equal(cacheGet("/node", "bae-num", 1234), null);
+});
+
+test("a contents list of chapter rows is no chapter, so only the real headings are listed", () => {
+  const body = [
+    "CHAPTER I. The Spring",
+    "CHAPTER II. The Delta",
+    "# CHAPTER I. The Spring",
+    paragraph("spring", 120),
+    "# CHAPTER II. The Delta",
+    paragraph("delta", 120),
+  ].join("\n\n");
+  const { chapters } = paginate(body, "s");
+  assert.deepEqual(chapters.map((c) => c.title), ["CHAPTER I. The Spring", "CHAPTER II. The Delta"]);
+  for (const c of chapters) assert.ok(body.startsWith("# ", c.offset - 2), `${c.title} is a real heading`);
 });
 
 test("an empty body has no pages and no chapters", () => {
