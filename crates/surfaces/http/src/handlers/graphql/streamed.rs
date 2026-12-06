@@ -202,7 +202,10 @@ impl Chunks {
 }
 
 /// Writes one string or scalar as `serde_json` does.
-fn write<T: serde::Serialize + ?Sized>(buf: &mut Vec<u8>, value: &T) {
+fn write<T>(buf: &mut Vec<u8>, value: &T)
+where
+    T: serde::Serialize + ?Sized,
+{
     serde_json::to_writer(buf, value).expect("a JSON string or scalar serializes into memory");
 }
 
@@ -219,11 +222,17 @@ fn write_contents(buf: &mut Vec<u8>, piece: &str) {
 struct Unquoted;
 
 impl Formatter for Unquoted {
-    fn begin_string<W: ?Sized + io::Write>(&mut self, _: &mut W) -> io::Result<()> {
+    fn begin_string<W>(&mut self, _: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + io::Write,
+    {
         Ok(())
     }
 
-    fn end_string<W: ?Sized + io::Write>(&mut self, _: &mut W) -> io::Result<()> {
+    fn end_string<W>(&mut self, _: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + io::Write,
+    {
         Ok(())
     }
 }
