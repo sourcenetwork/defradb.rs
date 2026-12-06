@@ -204,6 +204,9 @@ where
                 collection.name()
             ))
         };
+        // An unprotected parent's chunks are unsigned, so every node builds
+        // the same blocks and DocID for a chunk.
+        let signing = sign.then(|| self.context.signing()).flatten();
         let built = build_document_blocks(
             &blockstore,
             &headstore,
@@ -212,9 +215,7 @@ where
             identity,
             None,
             encryption.as_ref(),
-            // An unprotected parent's chunks are unsigned, so every node builds
-            // the same blocks for a chunk.
-            sign.then(|| self.context.signing()).flatten(),
+            signing,
             self.db.kms().as_ref(),
             self.prepared_inputs,
             None,
@@ -233,8 +234,10 @@ where
                 )
             })?;
         let mut block = built.block_result;
-        // A peer can't read an encrypted chunk's fields, so its ID stays its first block's.
-        if !encrypt {
+        // A peer can't read an encrypted chunk's fields and a signed chunk's
+        // first block names its writer, so their IDs stay their first block's,
+        // as the merge reads them.
+        if !encrypt && signing.is_none() {
             block.doc_id = crate::chunk::id::of_document(collection.collection_id(), &doc)
                 .map_err(|e| QueryError::execution(e.to_string()))?
                 .to_string();

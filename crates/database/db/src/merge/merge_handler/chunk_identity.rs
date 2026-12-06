@@ -27,6 +27,11 @@ where
         &self,
         block: &Block,
     ) -> std::result::Result<Option<String>, MergeError> {
+        // A protected parent's chunk is signed by its writer, so its first block's
+        // CID is its ID, as the writer's own `ChunkWrites::create` leaves it.
+        if block.signature.is_some() {
+            return Ok(None);
+        }
         let CrdtDelta::Composite(payload) = &block.delta else {
             return Ok(None);
         };
