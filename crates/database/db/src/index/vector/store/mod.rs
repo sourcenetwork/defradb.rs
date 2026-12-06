@@ -90,7 +90,7 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// Visits every live node.
     async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
     where
-        F: FnMut(Node) -> Result<()> + MaybeSend,
+        F: IterateNodesCallback + MaybeSend,
     {
         self.scan_nodes(usize::MAX, visit).await?;
         Ok(())
