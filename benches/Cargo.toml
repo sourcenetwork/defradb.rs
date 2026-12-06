@@ -124,6 +124,10 @@ name = "response_memory"
 harness = false
 
 [[bench]]
+name = "readonly_txn_schema"
+harness = false
+
+[[bench]]
 name = "cursor_codec"
 harness = false
 

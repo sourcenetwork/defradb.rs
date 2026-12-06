@@ -145,6 +145,7 @@ jobs:
           - { family: purge_baseline, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: query_e2e, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: read_baseline, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: readonly_txn_schema, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: replication_filter, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: retry_markers, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: sagax_embed_eval, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
