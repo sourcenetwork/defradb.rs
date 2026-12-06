@@ -2,6 +2,7 @@
 import { busy, esc } from "../js/core.js";
 import { bookPath, call, calm, deviceName, FONTS, getFont, getNode, getSize, getTheme, minutesFor, setFontPref, setSizePref, setThemePref, syncTheme, timeLabel } from "./store.js";
 import { TextSource, layoutPage } from "./layout.js";
+import { Pager, alignLeft, forgetMap, layoutKey, readMap, writeMap } from "./pager.js";
 import { beat, counter, localDay, markSent, pending, STEP_SECONDS, STEP_MS, touch, turnPage } from "./activity.js";
 
 const COLORS = ["yellow", "green", "blue", "pink"];
@@ -37,7 +38,7 @@ export async function renderReader(host, params = {}) {
     <div class="rd-stage" id="rd-stage"><div class="spread" id="rd-spread"></div></div>
     <div class="rd-scrub">
       <input type="range" id="rd-scrub" min="0" max="1000" value="0" step="1" aria-label="Position in the book">
-      <div class="rd-count"><span id="rd-pg">Page 1</span><span class="rd-pos"><span class="rd-chap" id="rd-chap"></span><span class="rd-left" id="rd-left"></span></span></div>
+      <div class="rd-count"><span class="rd-pgwrap"><span id="rd-pg">Page 1</span><span class="rd-counting" id="rd-counting" hidden></span></span><span class="rd-pos"><span class="rd-chap" id="rd-chap"></span><span class="rd-left" id="rd-left"></span></span></div>
     </div>
   </div>`;
 
@@ -58,6 +59,7 @@ export async function renderReader(host, params = {}) {
   const pgEl = host.querySelector("#rd-pg");
   const chapEl = host.querySelector("#rd-chap");
   const leftEl = host.querySelector("#rd-left");
+  const countingEl = host.querySelector("#rd-counting");
 
   // The app server cuts the book into its own pages; this source holds that text and hands it over as blocks.
   const source = new TextSource((path) => call(path), bookPath(id));
@@ -81,6 +83,14 @@ export async function renderReader(host, params = {}) {
   let flashTimer = null;
   let liveTimer = null; // the poll's interval, which runs only while the tab is visible
   let liveRun = null; // the round in flight, so a resume waits for it rather than overlapping
+  let drawsActive = 0;
+  let drawnWithMap = false;
+  let map = null; // the page starts of this layout once counted, the only source of page numbers
+  let mapKey = "";
+  let pager = null;
+  let probe = null;
+  let probeRect = null;
+  let staleCount = 0;
   let liveBusy = false; // a round runs while saving, turning or repainting, which it would otherwise undo
   // Reading time and pages, counted here and sent with the saves rather than on a request of their own.
   const activity = counter();
@@ -107,8 +117,11 @@ export async function renderReader(host, params = {}) {
   const spreadCount = () => (matchMedia("(min-width: 1100px)").matches ? 2 : 1);
   const calmMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const percent = () => (total() ? Math.min(1, offset / total()) : 0);
-  const pageNumber = (at) => Math.max(1, Math.floor(at / Math.max(400, perPage)) + 1);
-  const pageTotal = (n) => Math.max(n, pageTotalAt || 1);
+  const mapped = () => (map?.done ? map : null);
+  const tilde = () => (mapped() ? "" : "~");
+  const pageNumber = (at) => (mapped() ? map.pageOf(at) + 1 : Math.max(1, Math.floor(at / Math.max(400, perPage)) + 1));
+  const pageTotal = (n) => (mapped() ? map.starts.length : Math.max(n, pageTotalAt || 1));
+  const pageLine = (n) => `Page ${tilde()}${n} of ${tilde()}${pageTotal(n)}`;
 
   const chapterAt = (at) => {
     let found = "";
@@ -155,7 +168,8 @@ export async function renderReader(host, params = {}) {
   const pageArt = () => {
     const el = document.createElement("article");
     el.className = "rd-page";
-    el.innerHTML = `<div class="rd-body"></div><div class="rd-foot"></div>`;
+    // The foot takes its room before any text is measured, so a page is measured in the box it is read in.
+    el.innerHTML = `<div class="rd-body"></div><div class="rd-foot">Page 1</div>`;
     return el;
   };
 
@@ -169,20 +183,20 @@ export async function renderReader(host, params = {}) {
   };
 
   /** The text from `offset` on, with the pages around it loaded so a turn needs no request. */
-  const blocksAt = async (from) => {
-    await source.ensure(from);
-    return source.blocksFrom(from, AHEAD);
+  const blocksAt = async (from, src = source) => {
+    await src.ensure(from);
+    return src.blocksFrom(from, AHEAD);
   };
 
   /** Lays one page out in its own box, reading on once if the box was left short of text rather than room. */
-  async function fill(body, from) {
-    let got = await blocksAt(from);
+  async function fill(body, from, src = source) {
+    let got = await blocksAt(from, src);
     let placed = layoutPage(body, got.blocks, renderBlock);
     if (got.more && placed.end > from && body.scrollHeight <= body.clientHeight + 1) {
-      await source.ensure(placed.end);
+      await src.ensure(placed.end);
       if (dead) return placed;
       body.replaceChildren();
-      got = source.blocksFrom(from, AHEAD);
+      got = src.blocksFrom(from, AHEAD);
       placed = layoutPage(body, got.blocks, renderBlock);
     }
     if (placed.blocks.length) return placed;
@@ -196,20 +210,24 @@ export async function renderReader(host, params = {}) {
   /** A poll never repaints over a spread being measured, and a spread that fails must not leave it thinking one is. */
   async function goTo(target, opts = {}) {
     liveBusy = true;
+    drawsActive++;
     try {
       await drawSpread(target, opts);
     } finally {
-      liveBusy = false;
+      drawsActive--;
+      liveBusy = drawsActive > 0;
     }
+    if (!drawsActive && !dead && mapped() && !drawnWithMap) await goTo(offset, { quiet: true, step: 0 });
   }
 
   /** Draws the spread that begins at `target`, measuring every page in the box it will be read in. */
   async function drawSpread(target, opts = {}) {
     const token = ++turnToken;
+    drawnWithMap = false;
     // Only clamp to a known length: before the first read it is zero, and clamping would throw the reader to the start.
     const reach = Math.max(0, total() - 1);
     const asked = Math.round(Number(target) || 0);
-    const at = total() ? Math.max(0, Math.min(asked, reach)) : Math.max(0, asked);
+    let at = total() ? Math.max(0, Math.min(asked, reach)) : Math.max(0, asked);
 
     spreadEl.innerHTML = "";
     const arts = [];
@@ -217,6 +235,14 @@ export async function renderReader(host, params = {}) {
       const el = pageArt();
       spreadEl.append(el);
       arts.push(el);
+    }
+    syncMap(arts[0]);
+    const known = mapped();
+    let left = 0;
+    if (known) {
+      const want = opts.raw != null && total() ? Math.max(0, Math.min(Math.round(Number(opts.raw) || 0), reach)) : at;
+      left = alignLeft(known.pageOf(want), arts.length);
+      at = known.starts[left];
     }
 
     const drawn = [];
@@ -231,15 +257,21 @@ export async function renderReader(host, params = {}) {
 
     onScreen = drawn;
     offset = at;
-    // Turns count from where the reader landed, so pages go 30, 31, 32 and back; only a jump estimates afresh.
-    if (at === 0) shownPage = 1;
-    else if (opts.step && shownPage) shownPage = Math.max(1, shownPage + opts.step * arts.length);
-    else if (opts.step !== 0 || !shownPage) shownPage = pageNumber(at);
-    if (opts.step === undefined || !pageTotalAt) pageTotalAt = Math.max(shownPage, Math.round(total() / Math.max(400, perPage)));
+    const fits = !known || mapFits(known, left, drawn);
+    if (known && !fits) staleMap();
+    drawnWithMap = !!known && fits;
+    if (drawnWithMap) shownPage = left + 1;
+    else {
+      // Turns count from where the reader landed, so pages go 30, 31, 32 and back; only a jump estimates afresh.
+      if (at === 0) shownPage = 1;
+      else if (opts.step && shownPage) shownPage = Math.max(1, shownPage + opts.step * arts.length);
+      else if (opts.step !== 0 || !shownPage) shownPage = pageNumber(at);
+      if (opts.step === undefined || !pageTotalAt) pageTotalAt = Math.max(shownPage, Math.round(total() / Math.max(400, perPage)));
+    }
     for (let i = 0; i < arts.length; i++) {
       const n = shownPage + i;
-      arts[i].setAttribute("aria-label", `Page ${n}`);
-      arts[i].querySelector(".rd-foot").textContent = `Page ${n}`;
+      arts[i].setAttribute("aria-label", `Page ${tilde()}${n}`);
+      arts[i].querySelector(".rd-foot").textContent = `Page ${tilde()}${n}`;
       const body = arts[i].querySelector(".rd-body");
       if (!calmMotion()) body.classList.add("fade");
       // what was drawn is the measure of what this box holds, so the page count follows the text
@@ -264,7 +296,7 @@ export async function renderReader(host, params = {}) {
   /** The bar and the scrubber, after every move. */
   function showWhere() {
     const n = shownPage || pageNumber(offset);
-    pgEl.textContent = `Page ${n} of about ${pageTotal(n)}`;
+    pgEl.textContent = pageLine(n);
     chapEl.textContent = chapterAt(offset);
     leftEl.textContent = timeLeft(offset);
     chapterEl.textContent = chapterAt(offset);
@@ -297,7 +329,6 @@ export async function renderReader(host, params = {}) {
     probe.classList.add("probe");
     probe.style.width = `${box.width}px`;
     probe.style.height = `${box.height}px`;
-    probe.querySelector(".rd-foot").textContent = "Page 1"; // the foot takes the same room off the box as on screen
     rd.append(probe);
     const body = probe.querySelector(".rd-body");
     try {
@@ -317,14 +348,108 @@ export async function renderReader(host, params = {}) {
     }
   }
 
+  /* ---------- the page map ---------- */
+
+  /** True when each page just drawn ended where the map says it does. */
+  function mapFits(known, left, drawn) {
+    const starts = known.starts;
+    return drawn.every((d, i) => {
+      if (d.start >= total()) return true;
+      const want = left + i + 1 < starts.length ? starts[left + i + 1] : total();
+      return want >= total() ? d.end >= total() : d.end === want;
+    });
+  }
+
+  function stopPager() {
+    pager?.cancel();
+    pager = null;
+    probe?.remove();
+    probe = null;
+    countingEl.hidden = true;
+  }
+
+  /** The map no longer matches what the type does, so it is counted again; twice is enough before trusting it. */
+  function staleMap() {
+    forgetMap(localStorage, mapKey);
+    stopPager();
+    map = null;
+    if (++staleCount > 2) return;
+    startPager(probeRect, mapKey);
+  }
+
+  /** Looks the map for this box up, or starts counting it; a new box, size or font is a new map. */
+  function syncMap(art) {
+    if (!total()) return;
+    const body = art.querySelector(".rd-body");
+    if (!(body.clientWidth > 60 && body.clientHeight > 60)) return;
+    const key = layoutKey(id, getSize(), getFont(), body.clientWidth, body.clientHeight);
+    if (key === mapKey) return;
+    stopPager();
+    mapKey = key;
+    map = null;
+    staleCount = 0;
+    probeRect = art.getBoundingClientRect();
+    const starts = readMap(localStorage, key, total());
+    if (starts) map = Pager.ready(starts, total());
+    else startPager(probeRect, key);
+  }
+
+  /** Lays the whole book out from its start in a hidden page the size of a real one. */
+  function startPager(box, key) {
+    if (dead || !box) return;
+    const own = new TextSource((path) => call(path), bookPath(id));
+    const el = pageArt();
+    el.classList.add("probe");
+    el.style.width = `${box.width}px`;
+    el.style.height = `${box.height}px`;
+    rd.append(el);
+    probe = el;
+    const body = el.querySelector(".rd-body");
+    const length = total();
+    const mine = new Pager({
+      length,
+      layout: async (from) => {
+        body.replaceChildren();
+        const placed = await fill(body, from, own);
+        return placed.blocks.length ? placed.end : length;
+      },
+      onProgress: (p) => {
+        if (pager !== mine) return;
+        countingEl.hidden = false;
+        countingEl.textContent = `Counting pages… ${Math.round(p.progress * 100)}%`;
+      },
+      onDone: (p) => {
+        if (pager !== mine || key !== mapKey) return;
+        writeMap(localStorage, key, p.starts, length);
+        map = p;
+        stopPager();
+        backStack.length = 0;
+        if (drawsActive) return;
+        void goTo(offset, { quiet: true, step: 0 });
+      },
+    });
+    pager = mine;
+    void mine.start(document.fonts?.ready ?? null);
+  }
+
   // Page breaks depend on where layout starts, so going back replays the starts the reader came through.
   const backStack = [];
   const next = () => {
+    if (mapped()) {
+      const to = alignLeft(map.pageOf(offset), spreadCount()) + spreadCount();
+      if (to >= map.starts.length) return;
+      return goTo(map.starts[to], { step: 1 });
+    }
     if (total() && onScreen.length && onScreen[onScreen.length - 1].end >= total()) return;
     backStack.push(offset);
     return goTo(onScreen.length ? onScreen[onScreen.length - 1].end : offset + 1, { step: 1 });
   };
   const prev = async () => {
+    if (mapped()) {
+      const left = alignLeft(map.pageOf(offset), spreadCount());
+      if (left <= 0) return;
+      return goTo(map.starts[Math.max(0, left - spreadCount())], { step: -1 });
+    }
     if (backStack.length) return goTo(backStack.pop(), { step: -1 });
     let at = offset;
     for (let i = 0; i < spreadCount() && at > 0; i++) at = await pageBefore(at);
@@ -335,7 +460,7 @@ export async function renderReader(host, params = {}) {
   const jump = async (target) => {
     backStack.length = 0;
     flashWant = target;
-    await goTo(await paragraphStart(target));
+    await goTo(await paragraphStart(target), { raw: target });
   };
 
   /** A jump opens on the start of the paragraph it lands in, not in the middle of a word. */
@@ -508,7 +633,7 @@ export async function renderReader(host, params = {}) {
     // One page either way is the same place seen through another device's page size.
     if (!onScreen.length || Math.abs(Number(prog.offset) - offset) <= perPage) return hideCast();
     lastRemoteAt = updatedAt;
-    castBar.innerHTML = `<span class="cast-txt">On ${esc(deviceName(device))} you're at page ${pageNumber(Number(prog.offset))}</span>
+    castBar.innerHTML = `<span class="cast-txt">On ${esc(deviceName(device))} you're at page ${tilde()}${pageNumber(Number(prog.offset))}</span>
       <button type="button" class="cast-go" data-go="${Number(prog.offset) || 0}">Go there</button>
       <button type="button" class="cast-x" data-close aria-label="Dismiss">×</button>`;
     castBar.hidden = false;
@@ -1047,7 +1172,8 @@ export async function renderReader(host, params = {}) {
     } else if (k === "End") {
       e.preventDefault();
       backStack.length = 0;
-      void pageBefore(total()).then((at) => goTo(at));
+      if (mapped()) void goTo(total());
+      else void pageBefore(total()).then((at) => goTo(at));
     } else if (k === "Escape") {
       closeHelp();
       closePopups();
@@ -1062,7 +1188,7 @@ export async function renderReader(host, params = {}) {
   const onScrubInput = () => {
     const at = Math.round((Number(scrub.value) / 1000) * total());
     const n = pageNumber(at);
-    pgEl.textContent = `Page ${n} of about ${pageTotal(n)}`;
+    pgEl.textContent = pageLine(n);
     chapEl.textContent = chapterAt(at);
     leftEl.textContent = timeLeft(at);
   };
@@ -1124,7 +1250,14 @@ export async function renderReader(host, params = {}) {
     }, 250);
   };
   // The reading face lands after first paint and lays out wider, so the pages are measured again when it does.
-  const onFonts = () => ((backStack.length = 0), void goTo(offset, { quiet: true }));
+  const onFonts = () => {
+    backStack.length = 0;
+    if (pager && probeRect) {
+      stopPager();
+      startPager(probeRect, mapKey);
+    }
+    void goTo(offset, { quiet: true });
+  };
 
   stage.addEventListener("click", onStageClick);
   spreadEl.addEventListener("click", onMarkClick);
@@ -1167,7 +1300,7 @@ export async function renderReader(host, params = {}) {
     const start = flashWant != null ? await paragraphStart(flashWant) : Number(progress?.offset) || 0;
     await loadHighlights();
     if (dead) return;
-    await goTo(start, { quiet: true });
+    await goTo(start, { quiet: true, raw: flashWant });
     if (!total()) throw new Error("This book has no pages yet.");
     await save();
     startLive();
@@ -1181,6 +1314,7 @@ export async function renderReader(host, params = {}) {
     void report(true);
     clearInterval(beatTimer);
     dead = true;
+    stopPager();
     clearTimeout(hideTimer);
     clearTimeout(resizeTimer);
     clearTimeout(saveTimer);

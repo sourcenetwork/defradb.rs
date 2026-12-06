@@ -276,7 +276,8 @@ body.reading{background:var(--paper);color:var(--paper-ink);overflow:hidden}
 .spread{display:flex;gap:0;width:100%;max-width:1500px;justify-content:center;padding:0 max(10px,env(safe-area-inset-left))}
 .rd-page{flex:1 1 0;min-width:0;max-width:36em;padding:0 clamp(16px,3.2vw,46px);display:flex;flex-direction:column}
 .rd-page.probe{position:fixed;left:-10000px;top:0;flex:none;max-width:none;visibility:hidden;pointer-events:none}
-.spread .rd-page+.rd-page{border-left:1px solid color-mix(in srgb,var(--paper-ink) 10%,transparent)}
+/* a shadow, not a border, so both pages of a spread keep the same text width */
+.spread .rd-page+.rd-page{box-shadow:inset 1px 0 0 color-mix(in srgb,var(--paper-ink) 10%,transparent)}
 .rd-body{flex:1;min-height:0;overflow:hidden;position:relative;padding-top:10px} /* the same air above the text as .rd-foot has below it */
 .rd-body.fade{animation:pagefade .15s ease}
 @keyframes pagefade{from{opacity:0}to{opacity:1}}
@@ -300,6 +301,8 @@ body.reading{background:var(--paper);color:var(--paper-ink);overflow:hidden}
   border:2px solid var(--paper);margin-top:-5.5px;box-shadow:var(--shadow)}
 .rd-scrub input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:var(--accent);border:2px solid var(--paper)}
 .rd-scrub input[type=range]:focus-visible{outline-offset:6px}
+.rd-pgwrap{display:flex;gap:10px;align-items:baseline;min-width:0}
+.rd-counting{font-size:11px;opacity:.7;white-space:nowrap}
 .rd-count{display:flex;justify-content:space-between;gap:4px 12px;font:500 12px var(--f-ui);opacity:.7;flex-wrap:wrap}
 /* The chapter and the time left ride together at the right of the bottom bar. */
 .rd-pos{display:flex;gap:8px;min-width:0;flex:1 1 auto;align-items:baseline;justify-content:flex-end}
