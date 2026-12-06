@@ -43,6 +43,8 @@ pub(crate) struct Plan {
     pub(crate) waiting: RapidHashMap<u64, Waiting>,
     /// The chunks of `waiting`, oldest note first.
     pub(crate) order: Vec<u64>,
+    /// The chunks of `order` that failed before: they are asked after the others.
+    pub(crate) retried: RapidHashSet<u64>,
     /// Those the page did not get to ask for. They stay ahead of the failed.
     pub(crate) untried: Vec<u64>,
     /// How many chunks the first run of the transaction writes.
@@ -84,6 +86,23 @@ pub(crate) struct Host {
 }
 
 impl Host {
+    /// A host that does nothing, for a page only the order of its chunks is
+    /// wanted of.
+    #[cfg(test)]
+    fn default() -> Self {
+        Self {
+            context: defra_core::RequestContext::default(),
+            memo: PreparedInputMemo::default(),
+            kms: None,
+            projector: None,
+            bus: None,
+            broadcaster: None,
+            release: None,
+            vector_codes: Arc::default(),
+            index_requests: Requests::default(),
+        }
+    }
+
     fn of<S>(db: &DB<S>) -> Result<Self>
     where
         S: Store + 'static,
@@ -114,6 +133,7 @@ impl Plan {
             skipped: Vec::new(),
             waiting: RapidHashMap::default(),
             order: Vec::new(),
+            retried: RapidHashSet::default(),
             untried: Vec::new(),
             writes: MOST,
             runs: AtomicU32::new(0),
@@ -142,6 +162,30 @@ impl Plan {
     /// entries. A full page is still carried, so those behind it come forward.
     pub(crate) fn only_renumbers(&self, carried: usize) -> bool {
         carried == self.entries() && !self.full
+    }
+}
+
+/// A page of `order` with `retried` among them, for the order its chunks are
+/// asked in.
+#[cfg(test)]
+pub(super) fn test_plan(order: &[u64], retried: &[u64]) -> Plan {
+    Plan {
+        name: "Article__body_chunk".into(),
+        short_id: 1,
+        first: 0,
+        through: 0,
+        full: false,
+        done: Vec::new(),
+        skipped: Vec::new(),
+        waiting: RapidHashMap::default(),
+        order: order.to_vec(),
+        retried: retried.iter().copied().collect(),
+        untried: Vec::new(),
+        writes: MOST,
+        runs: AtomicU32::new(0),
+        failed: RapidHashMap::default(),
+        parents: RapidHashMap::default(),
+        host: Host::default(),
     }
 }
 
@@ -211,7 +255,11 @@ where
             .map(|chunk| without_vector(collection, chunk));
         match (chunk, missing) {
             (Some(chunk), Some(missing)) if !missing.is_empty() => {
-                owes(db, snapshot, collection, &mut plan, item, &chunk, &missing).await?
+                owes(db, snapshot, collection, &mut plan, item, &chunk, &missing).await?;
+                // Only a chunk the plan waits for is asked, so only it can be retried.
+                if page.retried.contains(&item) && plan.waiting.contains_key(&item) {
+                    plan.retried.insert(item);
+                }
             }
             _ => plan.done.push(item),
         }

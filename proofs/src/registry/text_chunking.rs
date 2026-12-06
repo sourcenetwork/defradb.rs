@@ -238,7 +238,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_StaysOwed / INV_OnlyGood / PROP_GoodEmbedded: refused texts and vectors that can't be stored hold up no chunk behind them",
         axis: Tla,
         anchor: "crates/database/db/src/chunk/embed/plan.rs plan; crates/database/db/src/chunk/embed/ask.rs ask; crates/database/db/src/chunk/embed/apply.rs apply; crates/database/db/src/owed/health.rs Health::stuck",
-        model_ref: "MC_EmbedPage_Green.cfg / MC_EmbedPage_Green_OneRefusal.cfg / MC_EmbedPage_Red_StopAtRefused.cfg / MC_EmbedPage_Red_FailedFirst.cfg / MC_EmbedPage_Red_LeaveOutOne.cfg / MC_EmbedPage_Red_DropsUnanswered.cfg / MC_EmbedPage_Red_NoSkip.cfg",
+        model_ref: "MC_EmbedPage_Green.cfg / MC_EmbedPage_Green_OneRefusal.cfg / MC_EmbedPage_Red_StopAtRefused.cfg / MC_EmbedPage_Red_FailedFirst.cfg / MC_EmbedPage_Red_LeaveOutOne.cfg / MC_EmbedPage_Red_DropsUnanswered.cfg / MC_EmbedPage_Red_NoSkip.cfg / MC_EmbedPage_Red_RetriedInPlace.cfg",
         tiers: &[Contract],
         bound_by: "tools/integration-test/tests/testo/chunk/embed_refused.rs more_refused_texts_than_a_page_hold_up_no_chunk_behind_them, refused_texts_among_others_are_found_without_waiting_for_retries, several_vectors_of_the_wrong_length_hold_up_no_other_chunk",
     },

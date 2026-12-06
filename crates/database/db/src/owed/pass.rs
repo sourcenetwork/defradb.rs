@@ -5,7 +5,7 @@ use storage::corekv::Store;
 
 use super::health::{Arm, Health};
 use super::turn::Progress;
-use super::{Drive, Owed, Target};
+use super::{Drive, Owed, Page, Target};
 use crate::database::DB;
 
 /// How many pages a target does in one pass before the others get a turn.
@@ -88,8 +88,19 @@ where
                 Scope::Requests => false,
             };
             let stuck = health.stuck(target, all);
+            let retried = health.retried(target, all);
             let report = kind
-                .turn(db, &label, target, TURN, stuck, health.size(target))
+                .turn(
+                    db,
+                    &label,
+                    target,
+                    TURN,
+                    Page {
+                        size: health.size(target),
+                        skip: stuck,
+                        retried,
+                    },
+                )
                 .await;
             health.turned(&label, target, &report);
             match report.progress {

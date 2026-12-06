@@ -30,16 +30,16 @@ pub(crate) struct TurnReport<E> {
     pub(crate) broke: Option<E>,
 }
 
-/// Does up to `pages` pages of one target, carrying forward `skip` and the items
-/// that fail. It stops at a page that frees nothing, so those wait for a retry.
+/// Does up to `pages` pages of one target, carrying forward the page's `skip` and
+/// the items that fail. It stops at a page that frees nothing, so those wait for
+/// a retry.
 pub(crate) async fn turn<K, S>(
     db: &DB<S>,
     kind: &Arc<K>,
     label: &str,
     target: Target,
     pages: usize,
-    skip: RapidHashSet<u64>,
-    size: PageSize,
+    mut page: Page,
 ) -> TurnReport<K::Error>
 where
     K: Kind<S>,
@@ -50,11 +50,10 @@ where
         moved: Vec::new(),
         failed: Vec::new(),
         carried: false,
-        size,
+        size: page.size,
         emptied: false,
         broke: None,
     };
-    let mut page = Page { size, skip };
     for _ in 0..pages {
         let worked = match run_page(db, kind, label, target, &page).await {
             Ok(Some(worked)) => worked,
@@ -101,8 +100,11 @@ where
             &label,
             target,
             usize::MAX,
-            RapidHashSet::default(),
-            PageSize::default(),
+            Page {
+                size: PageSize::default(),
+                skip: RapidHashSet::default(),
+                retried: RapidHashSet::default(),
+            },
         )
         .await;
         let item = report.failed.into_iter().next();

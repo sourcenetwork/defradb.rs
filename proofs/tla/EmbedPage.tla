@@ -11,9 +11,12 @@
 \* request it left unanswered go to the tail with the failed ones.
 \*
 \* A chunk that failed is skipped by the pages after it until its retry is due,
-\* so the pages ask the chunks behind it. The retry comes after a backoff that
-\* doubles each time, so only the first few come while there is still other
-\* work; later ones come once every note left is skipped.
+\* so the pages ask the chunks behind it. That skip set is cleared by a sweep,
+\* which comes on its own deadline whatever the pages are doing, and by a due
+\* retry: either can come between any two pages, as often as it comes. So the
+\* order a page asks in is what makes it reach a chunk it has never asked. A
+\* page asks the chunks that never failed before the chunks that failed before,
+\* since a sweep can clear the skip set and put the failed ones in front again.
 \*
 \* A request carries many texts, and one refused text fails them all, so the
 \* page asks again for smaller and smaller parts until it knows which text is
@@ -33,10 +36,12 @@
 \* Code it models:
 \*   crates/database/db/src/chunk/embed/plan.rs    read (a page from the head, the skipped
 \*                                                 read past and carried)
-\*   crates/database/db/src/owed/health.rs         Health::stuck (Retry: what a page skips)
+\*   crates/database/db/src/owed/health.rs         Health::stuck (what a page retries, and the
+\*                                                 skip set a Retry clears)
 \*   crates/database/db/src/chunk/embed/pace.rs    Pace::down, Pace::order (where the next page starts asking)
-\*   crates/database/db/src/chunk/embed/ask.rs     ask (Page: refused and untried, Down, and Cut:
-\*                                                 unanswered after an answer, kept as failed)
+\*   crates/database/db/src/chunk/embed/ask.rs     ask (fresh before retried, Page: refused and
+\*                                                 untried, Down, and Cut: unanswered after an
+\*                                                 answer, kept as failed)
 \*   crates/database/db/src/chunk/embed/apply.rs   apply, write (a savepoint per chunk, the
 \*                                                 untried carried ahead of the failed)
 \*   crates/engine/datastore/src/txn.rs            AttemptScopedTxn::set_savepoint,
@@ -56,8 +61,8 @@ CONSTANTS
   OnRefused,   \* "Carry": a refused text goes behind the others | "Stop": it ends the page as a model that is down does (the bug)
   Order,       \* "UntriedFirst": the untried stay ahead of the failed | "FailedFirst" (the bug)
   OnUnstored,  \* "Savepoint": only that chunk's write is undone | "LeaveOut": the page is, and the next one leaves the chunk out (the bug)
-  MaxEarly,    \* how many retries may come while some note is not skipped
-  Skip         \* "On": a chunk that failed is skipped until its retry | "Off": every page asks it again (the bug)
+  Skip,        \* "On": a chunk that failed is skipped until its retry | "Off": every page asks it again (the bug)
+  Retried      \* "Last": a page asks the chunks that never failed first | "InPlace": in the order they came (the bug)
 
 \* Every chunk is of one kind.
 Chunks == Refused \cup Unstorable \cup Good
@@ -66,22 +71,23 @@ ASSUME Size \in Nat /\ Size >= 1 /\ Budget \in Nat /\ Budget >= 1 /\ MaxDown \in
 \* Each switch takes one of its values.
 ASSUME OnRefused \in {"Carry", "Stop"} /\ Order \in {"UntriedFirst", "FailedFirst"}
 ASSUME OnUnstored \in {"Savepoint", "LeaveOut"} /\ OnDown \in {"Keep", "Drop"}
-ASSUME MaxEarly \in Nat /\ Skip \in {"On", "Off"}
+\* Page asks the chunks that never failed before those that did, or (the bug) in place.
+ASSUME Skip \in {"On", "Off"} /\ Retried \in {"Last", "InPlace"}
 \* What stands for no chunk.
 ASSUME "none" \notin Chunks
 
 VARIABLES
-  log,    \* the notes, oldest first
-  later,  \* chunks a writer has still to write
-  has,    \* chunks that hold their vector
-  downs,  \* how many times the model was down
-  after,  \* the last chunk of the request the model left unanswered, or "none"
-  left,   \* the chunk the next page leaves out, with the bug
-  stuck,  \* the chunks that failed and wait for their retry
-  early   \* how many retries came while some note was not skipped
+  log,        \* the notes, oldest first
+  later,      \* chunks a writer has still to write
+  has,        \* chunks that hold their vector
+  downs,      \* how many times the model was down
+  after,      \* the last chunk of the request the model left unanswered, or "none"
+  left,       \* the chunk the next page leaves out, with the bug
+  stuck,      \* the chunks that failed and wait for their retry
+  failedOnce  \* the chunks that have failed at least once, which a page therefore asks last
 
 \* Every variable.
-vars == <<log, later, has, downs, after, left, stuck, early>>
+vars == <<log, later, has, downs, after, left, stuck, failedOnce>>
 
 \* What a sequence holds.
 Range(s) == {s[i] : i \in 1..Len(s)}
@@ -92,14 +98,15 @@ Init ==
   /\ later = Chunks \ Range(First)       \* the chunks to come
   /\ has = {} /\ downs = 0 /\ left = {}  \* nothing done yet
   /\ after = "none"                      \* and nothing unanswered
-  /\ stuck = {} /\ early = 0             \* nothing failed yet
+  /\ stuck = {}                          \* nothing failed yet
+  /\ failedOnce = {}                     \* and so nothing has failed once either
 
 \* A write commits a chunk and its note.
 Write(c) ==
   /\ c \in later                         \* a chunk to come
   /\ later' = later \ {c}                \* is written,
   /\ log' = Append(log, c)               \* and owed
-  /\ UNCHANGED <<has, downs, after, left, stuck, early>>
+  /\ UNCHANGED <<has, downs, after, left, stuck, failedOnce>>
 
 \* The smaller of two numbers.
 Min(a, b) == IF a <= b THEN a ELSE b
@@ -118,13 +125,25 @@ Behind == SubSeq(log, Read + 1, Len(log))
 \* What a page newly finds failing stays skipped, unless (the bug) it is not.
 Stick(cs) == IF Skip = "On" THEN stuck \cup cs ELSE stuck
 
-\* The page's notes in the order it asks for them: those behind the unanswered
+\* The page's notes in the order they came, rotated: those behind the unanswered
 \* request first, so it can't hold them up, and that request last.
-Asked ==
+Rotated ==
   LET at == {i \in 1..Len(Head1) : Head1[i] = after}
   IN IF at = {} THEN Head1
      ELSE LET i == CHOOSE i \in at : TRUE
           IN SubSeq(Head1, i + 1, Len(Head1)) \o SubSeq(Head1, 1, i)
+
+\* Whether a chunk never failed, so a page asks it before the ones that did.
+Fresh(c) == c \notin failedOnce
+\* Whether a chunk failed before, so a page asks it after the ones that never did.
+Old(c) == c \in failedOnce
+
+\* The page's notes in the order it asks for them: the chunks that never failed
+\* first, then those that did, each part keeping the rotation above. The bug
+\* keeps the order they came in, so a chunk that keeps failing in front stops
+\* every page before it reaches a chunk it has never asked.
+Asked == IF Retried = "Last" THEN SelectSeq(Rotated, Fresh) \o SelectSeq(Rotated, Old)
+         ELSE Rotated
 
 \* The refused texts among the first n notes of s.
 RefusedIn(s, n) == Cardinality({i \in 1..n : s[i] \in Refused})
@@ -148,15 +167,16 @@ Page ==
      IN IF OnUnstored = "LeaveOut" /\ bad # {}
         THEN \* the bug: nothing is written, and the next page leaves one of them out
              /\ left' = {CHOOSE c \in bad : TRUE}
-             /\ UNCHANGED <<log, has, stuck>>
+             /\ UNCHANGED <<log, has, stuck, failedOnce>>
         ELSE /\ has' = has \cup {c \in Range(tried) : ~Fails(c)}
              /\ log' = IF Order = "UntriedFirst"
                        THEN Behind \o untried \o Skipped \o failed   \* tried last, asked last
                        ELSE failed \o untried \o Skipped \o Behind   \* the bug: the failed stay in front
              /\ left' = {}
              /\ stuck' = Stick(Range(failed))   \* skipped until their retry
+             /\ failedOnce' = failedOnce \cup Range(failed)   \* they failed once, whether or not a page skips them
   /\ after' = "none"                      \* the model answered
-  /\ UNCHANGED <<later, downs, early>>
+  /\ UNCHANGED <<later, downs>>
 
 \* The model is down: it does not answer the page's first request, of any length.
 \* The page stops, the log stays as it is, and the next page asks past that request.
@@ -165,7 +185,7 @@ Down ==
   /\ downs' = downs + 1
   /\ \E n \in 1..Len(Asked) : after' = Asked[n]   \* the last chunk it asked for
   /\ log' = IF OnDown = "Keep" THEN log ELSE Behind \o Skipped   \* as it was, or (the bug) without the page's notes
-  /\ UNCHANGED <<later, has, left, stuck, early>>
+  /\ UNCHANGED <<later, has, left, stuck, failedOnce>>
 
 \* The model answers the page's requests up to the m-th note, then is down for the
 \* request that runs to the j-th. The page writes what it got. The notes of that
@@ -187,18 +207,17 @@ Cut ==
                        THEN Behind \o untried \o Skipped \o owed   \* the untried stay ahead
                        ELSE owed \o untried \o Skipped \o Behind   \* the bug: what failed stays in front
              /\ stuck' = Stick(Range(owed))   \* the unanswered fail too, until their retry
+             /\ failedOnce' = failedOnce \cup Range(owed)   \* they failed once, whether or not a page skips them
              /\ after' = Asked[j]                          \* the next page asks past it
   /\ downs' = downs + 1                   \* the model was down once more
-  /\ UNCHANGED <<later, left, early>>
+  /\ UNCHANGED <<later, left>>
 
-\* A retry is due: the pages ask every chunk again. Only MaxEarly retries come
-\* while a note is not skipped; the backoff makes later ones wait for the rest.
+\* A sweep or a due retry comes: the skip set is cleared, at any time, between
+\* any two pages, as often as it comes, so the failed chunks are asked again.
 Retry ==
   /\ stuck # {}                          \* something waits for its retry
-  /\ Head1 = <<>> \/ early < MaxEarly    \* nothing else to ask, or an early one
-  /\ early' = IF Head1 = <<>> THEN early ELSE early + 1
   /\ stuck' = {}                         \* nothing is skipped
-  /\ UNCHANGED <<log, later, has, downs, after, left>>
+  /\ UNCHANGED <<log, later, has, downs, after, left, failedOnce>>
 
 \* Any one step happens next.
 Next == Page \/ Down \/ Cut \/ Retry \/ \E c \in Chunks : Write(c)

@@ -35,6 +35,7 @@ async fn answered(db: &DB<RegolithStore>) -> Plan {
     let page = Page {
         size: PageSize::default(),
         skip: Default::default(),
+        retried: Default::default(),
     };
     let Planned::Apply(mut plan) = plan(db, CHUNKS, &page).await.unwrap() else {
         panic!("a chunk is owed");
@@ -98,6 +99,7 @@ fn a_delete_that_commits_first_aborts_the_write_back() {
         let page = Page {
             size: PageSize::default(),
             skip: Default::default(),
+            retried: Default::default(),
         };
         assert!(matches!(
             super::plan::plan(&db, CHUNKS, &page).await.unwrap(),

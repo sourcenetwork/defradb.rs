@@ -101,6 +101,39 @@ pub(super) async fn setup(sdl: &str) -> (Arc<db::DB<storage::RegolithStore>>, Ru
     (db, runner)
 }
 
+/// A database like a node's: its owed work runs on the pool, so each chunk gets
+/// its vector after the write that owed it, in its own transaction.
+pub(super) async fn started(
+    sdl: &str,
+) -> (Arc<db::DB<storage::RegolithStore>>, Runner, db::Background) {
+    let options = db::DbOptions::default().with_pool(crate::common::worker_io::pool().clone());
+    let db = Arc::new(
+        db::DB::with_options(storage::RegolithStore::in_memory().unwrap(), options).unwrap(),
+    );
+    db.add_collection(&defra_core::RequestContext::ambient(), sdl)
+        .await
+        .expect("schema");
+    let task = Arc::clone(&db).start_owed_work();
+    let runner = runner(&db);
+    (db, runner, task)
+}
+
+/// Waits until the chunk collection `chunks` owes no vector and none of its
+/// chunks is failing, so a query sees every vector it scores.
+pub(super) async fn embedded(db: &Arc<db::DB<storage::RegolithStore>>, chunks: &str) {
+    let start = std::time::Instant::now();
+    loop {
+        let status = db.embedding_status(chunks).await.unwrap();
+        if status.pending == 0 && status.failing == 0 {
+            return;
+        }
+        assert!(start.elapsed().as_secs() < 20, "{status:?}");
+        workers::sleep(std::time::Duration::from_millis(20))
+            .unwrap()
+            .await;
+    }
+}
+
 pub(super) fn runner(db: &Arc<db::DB<storage::RegolithStore>>) -> Runner {
     QueryRunner::with_arc_registry_and_provider(
         LensedAutoCommitFetcher::new(Arc::clone(db)),

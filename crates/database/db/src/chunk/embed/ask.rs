@@ -37,15 +37,15 @@ fn halves(request: &[u64]) -> (Vec<u64>, Vec<u64>) {
     (first.to_vec(), second.to_vec())
 }
 
-/// Asks for every vector the page waits for, some texts at once, oldest note
-/// first. A request the model refuses is cut in two until the refused texts
-/// are alone. One it does not answer ends the asking.
+/// Asks for every vector the page waits for, some texts at once: the chunks that
+/// never failed, oldest note first, then those that did. A request the model
+/// refuses is cut in two until the refused texts are alone. One it does not
+/// answer ends the asking.
 pub(super) async fn ask<S>(db: &DB<S>, plan: &mut Plan, mut pace: Pace) -> Asked
 where
     S: Store + 'static,
 {
-    let mut items = plan.order.clone();
-    pace.order(&mut items);
+    let items = asking_order(plan, pace);
     let mut rest = items.as_slice();
     // What is left of refused requests, the next one last.
     let mut parts: Vec<Vec<u64>> = Vec::new();
@@ -108,6 +108,16 @@ where
     Asked { pace, down: None }
 }
 
+/// The order the page asks its chunks in: from where the pace says, with the
+/// chunks that never failed ahead of those that did.
+pub(super) fn asking_order(plan: &Plan, pace: Pace) -> Vec<u64> {
+    let mut items = plan.order.clone();
+    pace.order(&mut items);
+    // A sweep can clear the skip set: fresh chunks first, so refused ones can't stop every page before them.
+    items.sort_by_key(|item| plan.retried.contains(item));
+    items
+}
+
 /// Asks for the vectors of `request` at once, as few requests as the model's API
 /// allows and several in flight.
 async fn send<S>(db: &DB<S>, plan: &mut Plan, request: &[u64]) -> Sent
@@ -153,6 +163,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk::embed::plan::test_plan;
 
     #[test]
     fn the_halves_of_a_request_are_the_request() {
@@ -162,5 +173,17 @@ mod tests {
             assert!(!first.is_empty() && !second.is_empty());
             assert_eq!([first, second].concat(), request);
         }
+    }
+
+    /// A page asks the chunks that never failed before those that failed, and
+    /// starts after the request the model did not answer.
+    #[test]
+    fn a_page_asks_the_chunks_that_never_failed_first() {
+        let plan = test_plan(&[1, 2, 3, 4], &[1, 3]);
+        assert_eq!(asking_order(&plan, Pace::default()), [2, 4, 1, 3]);
+
+        // The pace turns [1, 2, 3, 4] to [3, 4, 1, 2] first, then the halves split.
+        let after = Pace::default().down(&[1, 2]);
+        assert_eq!(asking_order(&plan, after), [4, 2, 3, 1]);
     }
 }

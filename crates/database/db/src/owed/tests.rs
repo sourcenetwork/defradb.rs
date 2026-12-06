@@ -5,8 +5,10 @@ use std::time::Duration;
 use inputs::Jitter;
 
 use super::backoff::{delay, full, FIRST};
+use super::health::Health;
 use super::status::View;
-use super::{Failing, Owed, Target};
+use super::turn::{Progress, TurnReport};
+use super::{Failing, Owed, PageSize, Target};
 
 #[path = "tests/crowd.rs"]
 mod crowd;
@@ -90,6 +92,47 @@ fn a_target_named_twice_waits_once() {
     });
 
     assert_eq!(owed.status().kind("a").waiting, 1);
+}
+
+/// A target whose items failed names them to a pass that tries every item. A
+/// pass that skips them is told nothing: they are not asked.
+#[test]
+fn a_pass_is_told_which_items_failed_before_only_when_it_tries_them_all() {
+    let mut health = Health::default();
+    let failed = target("a", 1);
+    turned(&mut health, failed, Vec::new(), vec![7, 9]);
+
+    let mut items: Vec<u64> = health.retried(failed, true).into_iter().collect();
+    items.sort_unstable();
+    assert_eq!(items, [7, 9]);
+    assert!(health.retried(failed, false).is_empty());
+    assert!(health.retried(target("a", 2), true).is_empty());
+
+    turned(&mut health, failed, vec![7, 9], Vec::new());
+    assert!(
+        health.retried(failed, true).is_empty(),
+        "an item that got its work is no longer retried"
+    );
+}
+
+/// Notes a turn of `target` that moved `moved` and left `failed` owed, refused.
+fn turned(health: &mut Health, target: Target, moved: Vec<u64>, failed: Vec<u64>) {
+    health.turned(
+        "a",
+        target,
+        &TurnReport {
+            progress: Progress::Drained,
+            carried: !failed.is_empty(),
+            failed: failed
+                .into_iter()
+                .map(|item| (item, "refused".to_string()))
+                .collect(),
+            moved,
+            size: PageSize::default(),
+            emptied: false,
+            broke: None,
+        },
+    );
 }
 
 /// A target whose items fail names them; one whose whole turn failed does not.

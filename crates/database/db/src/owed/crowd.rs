@@ -11,14 +11,13 @@ use std::time::Duration;
 
 use futures::future::LocalBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
-use rapidhash::RapidHashSet;
 use regolith::sync::Semaphore;
 use storage::corekv::Store;
 
 use super::start::Lane;
 use super::task::Drain;
 use super::turn::TurnReport;
-use super::{Crowd, Drive, PageSize, Target, Timer};
+use super::{Crowd, Drive, Page, Target, Timer};
 use crate::database::DB;
 
 /// How often a lane that waits on the network sweeps, and the longest wait
@@ -69,8 +68,7 @@ where
         label: &'a str,
         target: Target,
         pages: usize,
-        skip: RapidHashSet<u64>,
-        size: PageSize,
+        page: Page,
     ) -> LocalBoxFuture<'a, TurnReport<String>> {
         Box::pin(async move {
             let _failed = match self.failed.get() {
@@ -78,7 +76,7 @@ where
                 false => None,
             };
             let _slot = self.slots.all.acquire(1).await;
-            let report = self.kind.turn(db, label, target, pages, skip, size).await;
+            let report = self.kind.turn(db, label, target, pages, page).await;
             self.failed.set(report.broke.is_some());
             report
         })
