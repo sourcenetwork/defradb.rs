@@ -69,7 +69,7 @@ fn get_shared_client(edge: &edge::Edge) -> Result<&'static Client> {
     }
 }
 
-fn build_client(edge: &edge::Edge) -> std::result::Result<Client, net::http::Error> {
+fn build_client(edge: &edge::Edge) -> net::Result<Client> {
     Client::builder(edge.clone())
         .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
         .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))

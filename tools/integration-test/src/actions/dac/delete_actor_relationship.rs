@@ -1,6 +1,6 @@
 use super::relationship::{Change, Relationship};
 use crate::clients::{CliRun, HttpRun};
-use crate::scenario::{Common, Op, Text};
+use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
