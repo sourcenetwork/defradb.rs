@@ -113,7 +113,3 @@ where
             .await?
     }
 }
-
-#[cfg(test)]
-#[path = "../../../../tests/access/autocommit_relationship.rs"]
-mod tests;

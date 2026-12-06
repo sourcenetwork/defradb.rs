@@ -1,7 +1,7 @@
 -- Two callers see a missing relationship and prepare the same write. The
 -- first commit installs the tuple. The other commit rejects the stale read
 -- and the retry sees the tuple, reports that it existed, and writes nothing.
--- Corresponds to RelationshipWrite::run in crates/entry-points/defra-node/src/acp_ops/transactional/write.rs
+-- Corresponds to RelationshipWrite::run in crates/database/db/src/access/dac/client/write.rs
 -- and add_relationship in crates/engine/acp/src/zanzibar/acp/document_acp.rs.
 namespace RelationshipAddRetry
 

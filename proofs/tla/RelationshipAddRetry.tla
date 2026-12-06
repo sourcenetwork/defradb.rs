@@ -2,8 +2,8 @@
 \* Two callers add the same missing relationship. They can both see it missing.
 \* Only one can commit that decision. The other takes a fresh look and reports
 \* that the relationship already exists.
-\* Corresponds to relationship_autocommit in crates/entry-points/defra-node/src/acp_ops/transactional.rs
-\* and RelationshipWrite::run in crates/entry-points/defra-node/src/acp_ops/transactional/write.rs.
+\* Corresponds to DocumentRelationships::autocommit in crates/database/db/src/access/dac/client/in_txn.rs
+\* and RelationshipWrite::run in crates/database/db/src/access/dac/client/write.rs.
 
 EXTENDS FiniteSets                       \* Count the calls that created the relationship.
 CONSTANT Rerun                           \* Whether the engine retries a losing commit.
