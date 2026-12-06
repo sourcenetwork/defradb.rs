@@ -204,6 +204,13 @@ impl PincTransport {
     /// reply to the caller instead of queuing it as a transport event. A
     /// request the peer took and did not answer fails with
     /// [`Error::NoReply`]; any other error means it was not sent.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "the p2p transport's error, which its caller reports"
+        )
+    )]
     pub async fn ask_branchable_sync(
         &self,
         peer_id: &PeerId,

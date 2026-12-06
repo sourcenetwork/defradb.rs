@@ -39,10 +39,10 @@ enum Read {
     Took(Result<usize, String>),
 }
 
-async fn read_after<H: pinc::Hosted>(
-    mut request: pinc::RecvStream<H>,
-    mut signal: mpsc::Receiver<()>,
-) -> Read {
+async fn read_after<H>(mut request: pinc::RecvStream<H>, mut signal: mpsc::Receiver<()>) -> Read
+where
+    H: pinc::Hosted,
+{
     let _: Option<()> = signal.recv().await;
     let mut buf = vec![0; 64 * 1024];
     let ended = p2p::rt::time::timeout(IO_TIMEOUT, async {
@@ -59,7 +59,10 @@ async fn read_after<H: pinc::Hosted>(
     Read::Ended(ended)
 }
 
-async fn read_slowly<H: pinc::Hosted>(mut request: pinc::RecvStream<H>) -> Read {
+async fn read_slowly<H>(mut request: pinc::RecvStream<H>) -> Read
+where
+    H: pinc::Hosted,
+{
     let mut buf = vec![0; SLOW_READ];
     let mut read = 0;
     loop {
