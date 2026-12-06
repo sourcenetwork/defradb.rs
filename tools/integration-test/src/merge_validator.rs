@@ -25,11 +25,10 @@ impl MergeValidator for RejectValue {
         &self,
         candidate: &MergeCandidate<'_>,
         view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
-        let fields = view
-            .composite_fields(candidate.cid)
-            .await?
-            .ok_or_else(|| format!("the fields of {} could not be read", candidate.cid))?;
+    ) -> db::Result<MergeVerdict> {
+        let fields = view.composite_fields(candidate.cid).await?.ok_or_else(|| {
+            db::Error::other(format!("the fields of {} could not be read", candidate.cid))
+        })?;
         let refused = FieldValue::Value(NormalValue::String(self.value.clone()));
         let mut not_held = Vec::new();
         for (_, value) in fields.iter().filter(|(name, _)| *name == self.field) {

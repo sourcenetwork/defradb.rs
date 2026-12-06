@@ -30,7 +30,7 @@ impl MergeValidator for Counting {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         Ok(MergeVerdict::Accept)
     }
