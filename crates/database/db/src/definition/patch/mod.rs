@@ -59,7 +59,7 @@ where
     /// * `context` - The core params shared by most Defra functions
     /// * `patch` - JSON array of patch operations
     /// * `migration` - Optional Lens migration to apply to documents transiting between the
-    ///    old and new versions; the patch must then change exactly one collection
+    ///    old and new versions of each collection the patch versions
     ///
     /// # Errors
     ///
@@ -193,12 +193,6 @@ where
         for patched in &changed {
             self.validate_changed(txn, patched).await?;
         }
-        if migration.is_some() && changed.len() > 1 {
-            return Err(Error::InvalidPatch(
-                "a migration applies to one collection, but this patch changes several".to_string(),
-            ));
-        }
-
         // Removed versions go first and together: the batch may remove a
         // version and the newer versions built on it, is checked as a whole
         // for relations into the collections it removes, and frees the name
@@ -219,12 +213,13 @@ where
             let position = order.iter().position(|named| *named == version_id);
             (!is_deactivated(patched), position)
         });
-        let mut migration = migration;
         let mut stored = Vec::new();
         for patched in changed {
             if self.update_version_in_place(txn, &patched).await? {
                 continue;
             }
+            // Every new version gets the lens, as Go gives it to each one.
+            let migration = migration.clone();
             stored.push(
                 self.store_new_version(
                     txn,
@@ -236,7 +231,7 @@ where
                         policy_bound: patched.policy_bound,
                         lens_store: lens_store.clone(),
                     },
-                    migration.take(),
+                    migration,
                 )
                 .await?,
             );
