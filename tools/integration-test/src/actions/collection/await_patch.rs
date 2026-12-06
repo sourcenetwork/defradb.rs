@@ -1,8 +1,14 @@
-use crate::scenario::{Common, Op};
+use crate::clients::HttpRun;
+use crate::scenario::{Common, Failure, Op};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use testo::prelude::*;
+
+/// How long an `Await` waits for the patch before it fails.
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long an `Await` sleeps between looks at the patch's result.
+const POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The `schema.awaitPatch` op.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,6 +34,25 @@ impl Op for Await {
     fn expected_error(&self) -> Option<&str> {
         self.expected_error.as_deref()
     }
+
+    fn run(&self, state: &State) -> crate::Result<Value> {
+        let Some(outcome) = state.pending_patch.take() else {
+            return Err(Failure::operation("no async patch to await".to_owned()));
+        };
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while outcome.get().is_none() {
+            if std::time::Instant::now() >= deadline {
+                return Err(Failure::operation(
+                    "the async patch did not finish within 60 s".to_owned(),
+                ));
+            }
+            std::thread::sleep(POLL);
+        }
+        match outcome.get().expect("the patch's result") {
+            Ok(value) => Ok(value.clone()),
+            Err(message) => Err(Failure::operation(message.clone())),
+        }
+    }
 }
 
 impl Action for Await {
@@ -35,5 +60,11 @@ impl Action for Await {
 
     fn execute(&self, state: &mut State) {
         crate::scenario::execute(self, state);
+    }
+}
+
+impl HttpRun for Await {
+    fn execute_http(&self, state: &mut State) {
+        crate::scenario::execute_with(self, state, |action, state| action.run(state));
     }
 }
