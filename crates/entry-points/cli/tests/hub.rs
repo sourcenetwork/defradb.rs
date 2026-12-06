@@ -79,8 +79,11 @@ fn node(root: &TempDir, name: &str, hub: &str) -> (Running, String, common::Node
 
 /// Runs `defradb client <args>` against the node at `url` and returns its
 /// standard output, failing the test when the command fails.
-fn client(url: &str, args: &[&str]) -> String {
+fn client(root: &TempDir, url: &str, args: &[&str]) -> String {
+    // A root of its own, so the developer's config in $HOME is never read.
     let output = defradb()
+        .arg("--rootdir")
+        .arg(root.path().join("client"))
         .args(["client", "--no-keyring", "--url", url])
         .args(args)
         .output()
@@ -104,15 +107,20 @@ fn nodes_replicate_a_subscribed_collection_through_a_cli_hub() {
     let (_b, b, _b_log) = node(&root, "b", &hub);
 
     for url in [&a, &b] {
-        client(url, &["collection", "add", "type User { name: String }"]);
+        client(
+            &root,
+            url,
+            &["collection", "add", "type User { name: String }"],
+        );
     }
     let info: Vec<String> =
-        serde_json::from_str(&client(&a, &["p2p", "info"])).expect("p2p info is a list");
-    client(&b, &["p2p", "connect", &info[0]]);
+        serde_json::from_str(&client(&root, &a, &["p2p", "info"])).expect("p2p info is a list");
+    client(&root, &b, &["p2p", "connect", &info[0]]);
     for url in [&a, &b] {
-        client(url, &["p2p", "collection", "add", "User"]);
+        client(&root, url, &["p2p", "collection", "add", "User"]);
     }
     client(
+        &root,
         &a,
         &[
             "query",
@@ -122,7 +130,7 @@ fn nodes_replicate_a_subscribed_collection_through_a_cli_hub() {
 
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if client(&b, &["query", "query { User { name } }"]).contains("through the hub") {
+        if client(&root, &b, &["query", "query { User { name } }"]).contains("through the hub") {
             break;
         }
         assert!(Instant::now() < deadline, "the document never reached b");
