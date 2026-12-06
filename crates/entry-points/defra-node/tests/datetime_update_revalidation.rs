@@ -32,7 +32,7 @@ type ProbeIdx {
 /// Mirror obs-mcp exactly: create via `create_<Type>`, then resolve the docID
 /// with a filter query (obs-mcp never parses the create response).
 async fn create_get_id(node: &Node, coll: &str) -> Result<String> {
-    let m = format!(r#"mutation {{ create_{coll}(input: {{ name: "initial" }}) {{ _docID }} }}"#);
+    let m = format!(r#"mutation {{ add_{coll}(input: {{ name: "initial" }}) {{ _docID }} }}"#);
     let r = node.execute(&m).await;
     assert!(!r.has_errors(), "create_{coll} failed: {:?}", r.errors);
 
