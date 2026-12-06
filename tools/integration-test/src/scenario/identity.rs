@@ -135,3 +135,11 @@ pub fn node_did(seed: u64) -> String {
         .expect("a valid secp256k1 key has a DID")
         .to_string()
 }
+
+/// The public key of node identity `seed` in hex, as `node.getIdentity`
+/// answers it: the compressed secp256k1 point, as Go's `PublicKey` prints it.
+pub fn node_public_key(seed: u64) -> String {
+    let identity = RawIdentity::from_bytes(KeyType::Secp256k1, &node_private_key(seed))
+        .expect("a valid secp256k1 key");
+    hex::encode(identity.public_key_bytes())
+}
