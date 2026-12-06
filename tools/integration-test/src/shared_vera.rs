@@ -110,6 +110,13 @@ impl SharedVera {
     }
 
     /// Stop the deployment while the DefraDB nodes keep their connections.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "the stop action reports the message as its failure"
+        )
+    )]
     pub async fn stop(&self) -> Result<(), String> {
         let mut node = self.node.lock().await;
         self.stopped
