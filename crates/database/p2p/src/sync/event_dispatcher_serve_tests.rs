@@ -11,6 +11,14 @@ use regolith::sync::SegQueue;
 
 use super::*;
 
+/// Whether the events [`Lane::until`] has seen are all it waits for.
+trait ServesDone: Fn(&[(Serve, DispatchAdmission)]) -> bool {}
+
+impl<CallbackImplementation> ServesDone for CallbackImplementation where
+    CallbackImplementation: Fn(&[(Serve, DispatchAdmission)]) -> bool + ?Sized
+{
+}
+
 const LANE: usize = crate::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,7 +137,7 @@ impl Lane {
     /// The events handled so far, waiting up to five seconds until `done` holds.
     async fn until<F>(&self, done: F) -> Vec<(Serve, DispatchAdmission)>
     where
-        F: Fn(&[(Serve, DispatchAdmission)]) -> bool,
+        F: ServesDone,
     {
         let mut events = Vec::new();
         crate::rt::time::timeout(Duration::from_secs(5), async {

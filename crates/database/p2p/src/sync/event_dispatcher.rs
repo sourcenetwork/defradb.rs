@@ -638,9 +638,9 @@ fn spawn_serve<E, K, Handler, HandlerFuture>(
     event: E,
     lease: Option<Lease>,
 ) where
-    E: defra_core::thread_bounds::MaybeSend + 'static,
+    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
     K: defra_core::thread_bounds::MaybeSend + 'static,
-    Handler: Fn(E, DispatchAdmission) -> HandlerFuture + Clone,
+    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone,
     HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
 {
     let slot = ServeSlot {
@@ -672,8 +672,8 @@ fn refuse<E, Handler, HandlerFuture>(
     event: E,
     lease: Option<Lease>,
 ) where
-    E: defra_core::thread_bounds::MaybeSend + 'static,
-    Handler: Fn(E, DispatchAdmission) -> HandlerFuture + Clone,
+    E: DispatchEvent + defra_core::thread_bounds::MaybeSend + 'static,
+    Handler: RunEventDispatcherCallback<E, HandlerFuture> + Clone,
     HandlerFuture: Future<Output = ()> + defra_core::thread_bounds::MaybeSend + 'static,
 {
     diagnostics.saturated_total.fetch_add(1, Ordering::Relaxed);

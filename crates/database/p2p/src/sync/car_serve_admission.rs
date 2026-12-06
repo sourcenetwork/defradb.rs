@@ -39,6 +39,15 @@ struct Waiter<K, T, I> {
     deadline: I,
 }
 
+/// What [`ServeAdmission::release`] does with a waiting request whose
+/// deadline passed: answer it busy.
+pub(crate) trait ExpiredServe<T>: FnMut(T) {}
+
+impl<CallbackImplementation, T> ExpiredServe<T> for CallbackImplementation where
+    CallbackImplementation: FnMut(T) + ?Sized
+{
+}
+
 /// The lane's slots and its waiting room, keyed by requesting peer.
 pub(crate) struct ServeAdmission<K, T, I> {
     capacity: usize,
@@ -113,7 +122,7 @@ where
         &mut self,
         peer: &K,
         now: I,
-        mut expired: impl FnMut(T),
+        mut expired: impl ExpiredServe<T>,
     ) -> Option<(K, T)> {
         if let Some(held) = self.active.get_mut(peer) {
             *held -= 1;
