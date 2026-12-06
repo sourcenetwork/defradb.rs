@@ -66,6 +66,11 @@ pub enum NodePermission {
     // =========================================================================
     // Collection Operations
     // =========================================================================
+    /// Add a collection (used by POST /api/v0/collections and the CLI's
+    /// `collection add`). Node-wide: adding is not checked on a collection's
+    /// own object, because that object does not exist yet.
+    CollectionCreate,
+
     /// Patch/update collection schema (used by POST /api/v0/collections)
     CollectionPatch,
 
@@ -225,6 +230,7 @@ impl NodePermission {
             Self::NacRelationDelete => "delete-nac-relation",
 
             // Collection operations
+            Self::CollectionCreate => "create-collection",
             Self::CollectionPatch => "patch-collection",
             Self::CollectionGet => "get-collection",
             Self::CollectionTruncate => "truncate-collection",
@@ -319,6 +325,7 @@ impl NodePermission {
             Self::NacRelationAdd,
             Self::NacRelationDelete,
             // Collection
+            Self::CollectionCreate,
             Self::CollectionPatch,
             Self::CollectionGet,
             Self::CollectionTruncate,
@@ -387,6 +394,7 @@ impl NodePermission {
             "add-nac-relation" => Self::NacRelationAdd,
             "delete-nac-relation" => Self::NacRelationDelete,
             // Collection
+            "create-collection" => Self::CollectionCreate,
             "patch-collection" => Self::CollectionPatch,
             "get-collection" => Self::CollectionGet,
             "truncate-collection" => Self::CollectionTruncate,
@@ -457,7 +465,7 @@ mod tests {
 
     #[test]
     fn test_all_permissions_count() {
-        assert_eq!(NodePermission::all().len(), 51);
+        assert_eq!(NodePermission::all().len(), 52);
     }
 
     #[test]

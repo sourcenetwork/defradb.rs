@@ -162,8 +162,33 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "node_grant_works / nothing_without_grant_or_relation / owner_holds_every / reader_holds_only_reads / reader_alone_reaches_only_reads / reader_cannot_update_a_document / reader_cannot_delete_a_document / reader_cannot_patch_the_collection / reader_cannot_list_an_index / reader_cannot_add_an_index / reader_cannot_add_an_encrypted_index / reader_cannot_set_a_migration / reader_cannot_truncate_the_collection / reader_cannot_delete_the_collection / owner_deletes_the_collection / may_grant_iff / nobody_grants_the_owner / nobody_targets_the_wildcard / readers_and_strangers_grant_nothing / owner_and_admin_grant_a_reader / delete_asks_the_nodes_patch_permission / order_only_affects_cost / one_parent_tuple_arrow / no_parent_tuple_grants_only_relations",
         axis: Lean,
-        anchor: "crates/engine/acp/src/nac/policy.rs create_node_policy; crates/engine/acp/src/nac/permission.rs NodePermission; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/nac/write.rs NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs add_nac_actor_relationship_as, delete_nac_actor_relationship_as; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner",
+        anchor: "crates/engine/acp/src/nac/policy.rs create_node_policy, create_collection_resource; crates/engine/acp/src/nac/permission.rs NodePermission; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/nac/write.rs NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs add_nac_actor_relationship_as, delete_nac_actor_relationship_as; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner; crates/building-blocks/zanzibar/src/expression/mod.rs RelationExpression::FixedTargetUserset, RelationExpression::fixed_target_userset",
         model_ref: "NacCollectionScope (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A node that ran an older build has a NAC policy body without the
+        // `collection` resource. At start it publishes the current body for
+        // decisions and rewrites the stored body in one write of the body key,
+        // leaving every relationship tuple, the status and the owner alone; a
+        // body already current is not written again, and a node whose NAC was
+        // never configured stores no policy, and a stored body that does not
+        // parse as a policy is refused, never overwritten. The nine configs
+        // run the real rewrite (GREEN) and eight buggy ones: dropping the
+        // tuples, clearing the body before writing it, stamping the
+        // status/owner again, clearing the status/owner, rewriting an
+        // already-current body, committing a write without checking the body
+        // read (a start that lost to a rival writes again), writing a body
+        // over an absent key, and writing over a body that does not parse.
+        // The invariants read how the store began, not its status now.
+        // Tested in process (an old body can be seeded there; testo cannot
+        // write one) and across a restart in testo.
+        family: "Node access control operations",
+        name: "INV_GrantsSurvive / INV_BodyAlwaysPresent / INV_StatusAndOwnerKept / INV_Idempotent / INV_NeverConfiguredStoresNothing / INV_UnparsedBodyKept: the startup policy rewrite keeps every grant, never leaves the body absent, changes neither status nor owner, writes a current body once, writes no body on a never-configured store, and never overwrites a stored body that does not parse",
+        axis: Tla,
+        anchor: "crates/engine/acp/src/nac/node_acp/mod.rs NodeACP::load, NodeACP::upgrade_policy; crates/engine/acp/src/zanzibar/store/transaction.rs TransactionZanzibarStore::replace_policy; crates/engine/acp/src/zanzibar/store/persistent.rs PersistentZanzibarStore::replace_policy; crates/database/db/src/nac/mod.rs NacManager::initialize; crates/database/db/src/nac/write.rs NacManager::in_write",
+        model_ref: "MC_NacPolicyUpgrade_{Green,Red_DropGrants,Red_TornWrite,Red_ResetStatus,Red_ClearStatus,Red_RewriteAgain,Red_BlindCommit,Red_WriteAbsent,Red_OverwriteUnparsed}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },
