@@ -4,7 +4,6 @@ import { api as core } from "../js/core.js";
 const NODE_KEY = "folio-node";
 const SIZE_KEY = "folio-size";
 const THEME_KEY = "folio-theme";
-const FIT_KEY = "folio-fit";
 
 const read = (k, d) => {
   try {
@@ -41,29 +40,6 @@ export const getSize = () => {
   return ["s", "m", "l"].includes(s) ? s : "m";
 };
 export const setSizePref = (s) => write(SIZE_KEY, s);
-
-/** The characters per page that filled one screen at one type size, so the next open starts there. */
-export function getFit(key) {
-  try {
-    const all = JSON.parse(read(FIT_KEY, "{}"));
-    const n = Number(all?.[key]);
-    return Number.isFinite(n) && n >= 400 && n <= 8000 ? n : null;
-  } catch {
-    return null;
-  }
-}
-export function setFit(key, chars) {
-  const n = Math.round(Number(chars));
-  if (!Number.isFinite(n) || n < 400 || n > 8000) return;
-  try {
-    const all = JSON.parse(read(FIT_KEY, "{}"));
-    if (all?.[key] === n) return; // the same screen settles on the same size, so the write is skipped
-    all[key] = n;
-    const keys = Object.keys(all);
-    for (const k of keys.slice(0, Math.max(0, keys.length - 24))) delete all[k]; // old screens are not worth the bytes
-    write(FIT_KEY, JSON.stringify(all));
-  } catch {}
-}
 
 export const getTheme = () => read(THEME_KEY, "");
 export const setThemePref = (t) => write(THEME_KEY, t);

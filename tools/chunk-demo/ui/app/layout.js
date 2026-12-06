@@ -193,7 +193,8 @@ export function layoutPage(box, blocks, render) {
   const measure = (block, text) => {
     const el = render(block, text);
     box.append(el);
-    return { el, ok: box.scrollHeight <= box.clientHeight };
+    // A box with no height yet, as before its first layout, would refuse every block and lose its text.
+    return { el, ok: box.clientHeight <= 0 || box.scrollHeight <= box.clientHeight };
   };
   for (const block of blocks) {
     const text = typeof block?.text === "string" ? block.text : "";
