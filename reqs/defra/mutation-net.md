@@ -456,3 +456,10 @@ With a peer subscribed to a branchable collection, a GraphQL mutation whose seco
 - **Scenarios:** ["net::simple::replicator::with_symmetric_restart::a_restarted_replicator_target_keeps_accepting_its_peers_updates"]
 
 Two nodes that each list the other as a replicator for a collection continue to converge after one of them, as the other's target, restarts. The restart does not add the replicated collection to the target's P2P collection subscriptions. A document pushed before the restart is present on both. After the restarted target returns and reconnects, an update made on the node that did not restart reaches the restarted node.
+
+# `defra.mutation.add.create_alias_key`: A `create_` mutation answers under the name it was asked by
+
+- **Parents:** ["go.mutation.add.basic"]
+- **Scenarios:** ["mutation::add::simple::a_create_mutation_answers_under_its_own_name"]
+
+`create_Users(input: {name: "John"}) { name }` returns `{"create_Users": [{"name": "John"}]}`, while the same mutation written `add_Users` answers under `add_Users`, and an alias answers under the alias.
