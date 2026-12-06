@@ -563,7 +563,7 @@ pub trait VeraProvider: MaybeSendSync {
         policy_id: &str,
         resource: &str,
         object_id: &str,
-    ) -> Result<ObjectRegistration, ProviderError> {
+    ) -> crate::Result<ObjectRegistration> {
         let (registered, owner) = self
             .query_object_owner(policy_id, resource, object_id)
             .await?;

@@ -19,6 +19,13 @@ impl HostedNode {
 
     /// Delivers a peer's signed request to this device's local active node.
     /// A peer request never re-enters the forwarding path.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "vera.rs's transport error, which its RPC client reads"
+        )
+    )]
     pub async fn submit_forwarded(
         &self,
         expected_term: u64,

@@ -411,6 +411,13 @@ fn is_creator(identity: &Identity, creator: &Did) -> bool {
 }
 
 /// Resolve document registration using an explicit request/transaction projection.
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "the provider's answer, which every caller reads as an ACP result"
+    )
+)]
 pub async fn document_registration_with_projection(
     acp: &dyn DocumentACP,
     projection: Option<&AcpRegistrationProjection>,

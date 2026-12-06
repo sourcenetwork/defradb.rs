@@ -93,6 +93,13 @@ pub trait CompositeMergeHook: MaybeSendSync {
     /// the genesis says whether it has an owner to wait for
     /// ([`defra_core::Block::no_owner`]). Asked only about a document this
     /// node does not hold yet.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "a merge decision, reported as the merge's own error"
+        )
+    )]
     async fn awaits_genesis(
         &self,
         _doc_id: &str,

@@ -23,6 +23,13 @@ pub type SubmissionForwardFuture<'a> = MaybeBoxFuture<'a, Result<String, ClientE
 /// `wire` is the original signed request as sent to Vera. The receiver must
 /// check the deployment and term before dispatching it to its local node.
 pub trait SubmissionForwarder: MaybeSendSync {
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "vera.rs's transport error, which its RPC client reads"
+        )
+    )]
     fn forward(&self, wire: String) -> SubmissionForwardFuture<'_>;
 }
 
