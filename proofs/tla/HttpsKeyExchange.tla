@@ -1,11 +1,11 @@
 --------------------------- MODULE HttpsKeyExchange ---------------------------
-\* A client asks a node to agree on a key exchange. Both peers prefer a hybrid
-\* exchange when they can use it, and the node can still serve older clients.
+\* A client asks a node to agree on a key exchange. The native client offers hybrid first. The server uses the client’s offer
+\* order and can still serve older clients.
 \* Correspondence: net/src/tls.rs provider and ClientTls::config,
 \* and http/src/tls.rs TlsConfig::from_pem_file. Rustls runs the handshake.
 
 \* Each switch lets a check plant a single TLS configuration bug.
-CONSTANTS PreferHybrid, AllowClassical, AllowTls12
+CONSTANTS ClientOffersHybridFirst, ServerSupportsHybrid, ServerSupportsClassical, ServerAllowsTls12
 \* Remember which kind of client arrived and what the handshake selected.
 VARIABLES client, group
 
@@ -20,11 +20,11 @@ Negotiate ==
     /\ group = "pending"
     /\ group' =
         \* A TLS 1.2 peer can only use a classical group.
-        IF client = "tls12" THEN IF AllowTls12 /\ AllowClassical THEN "p256" ELSE "failed"
+        IF client = "tls12" THEN IF ServerAllowsTls12 /\ ServerSupportsClassical THEN "p256" ELSE "failed"
         \* A modern peer can use hybrid if it offered it and the client put it first.
-        ELSE IF client = "hybrid" /\ PreferHybrid THEN "hybrid"
+        ELSE IF client = "hybrid" /\ ServerSupportsHybrid /\ (ClientOffersHybridFirst \/ ~ServerSupportsClassical) THEN "hybrid"
         \* A peer with only a classical share can still agree on X25519.
-        ELSE IF AllowClassical THEN "x25519" ELSE "failed"
+        ELSE IF ServerSupportsClassical THEN "x25519" ELSE "failed"
     \* The same peer completes the handshake.
     /\ UNCHANGED client
 

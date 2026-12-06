@@ -17,4 +17,4 @@ Only a Rust node answers this document; a Go node answers with Go's own, so the 
 - **Parents:** ["defra.http"]
 - **Scenarios:** ["node::https_key_exchange::https_negotiates_hybrid_and_accepts_classical_clients"]
 
-The native HTTPS client and server prefer `X25519MLKEM768` (X25519 + ML-KEM-768) in TLS 1.3. A TLS 1.3 client that offers only classical X25519 can still connect and make an HTTPS request. TLS 1.2 remains available for existing clients.
+With the HTTPS server feature enabled, the native HTTP client offers `X25519MLKEM768` (X25519 + ML-KEM-768) first in TLS 1.3. The HTTPS server supports that group and negotiates it when the client prefers it. A TLS 1.3 client that offers only classical X25519 can still connect and make an HTTPS request. TLS 1.2 remains available for existing clients.

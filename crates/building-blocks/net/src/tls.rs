@@ -44,8 +44,14 @@ impl Certificate {
 }
 
 /// The provider every configuration here uses.
+/// HTTPS servers and their clients enable hybrid TLS through `hybrid-tls`.
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    #[cfg(feature = "hybrid-tls")]
+    use rustls::crypto::aws_lc_rs::default_provider;
+    #[cfg(not(feature = "hybrid-tls"))]
+    use rustls::crypto::ring::default_provider;
+
+    Arc::new(default_provider())
 }
 
 /// What a client's TLS configuration is built from.

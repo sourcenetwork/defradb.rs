@@ -21,6 +21,7 @@ server = [
     "dep:axum",
     "dep:edge",
     "dep:net",
+    "net/hybrid-tls",
     "dep:nuclei",
     "dep:hyper",
     "dep:rustls",

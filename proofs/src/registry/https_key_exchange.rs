@@ -11,7 +11,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "HybridPreferred / ClassicalConnects / Tls12Connects",
         axis: Tla,
         anchor: ANCHOR,
-        model_ref: "MC_HttpsKeyExchange_{Green,Red_ClassicalFirst,Red_NoClassical,Red_NoTls12}.cfg",
+        model_ref: "MC_HttpsKeyExchange_{Green,Red_ClassicalFirst,Red_NoHybrid,Red_NoClassical,Red_NoTls12}.cfg",
         tiers: &[Behavioral],
         bound_by: TEST,
     },

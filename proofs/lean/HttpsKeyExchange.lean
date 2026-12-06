@@ -1,7 +1,7 @@
 -- A client offers groups in preference order. The node picks the first
 -- group it supports. Hybrid goes first, with X25519 for classical peers.
 -- Correspondence: crates/building-blocks/net/src/tls.rs, provider; the group
--- order comes from rustls with prefer-post-quantum enabled.
+-- order comes from rustls with prefer-post-quantum enabled by net/hybrid-tls.
 
 namespace HttpsKeyExchange
 
@@ -13,19 +13,19 @@ inductive Group where
   | x25519
   deriving DecidableEq
 
--- The relative order of these groups in the configured provider.
+-- The native client offers these groups in this order.
 def preference : List Group := [.hybrid, .x25519]
 
--- Scan the client offer for the first group the node supports.
-def choose (offer : List Group) : Option Group :=
-  offer.find? (fun group => preference.contains group)
+-- Scan the client offer for the first group the server supports.
+def choose (offer supported : List Group) : Option Group :=
+  offer.find? (fun group => supported.contains group)
 
 -- A client using the configured offer gets hybrid.
-theorem hybrid_first : choose preference = some .hybrid := by
+theorem hybrid_first : choose preference [.x25519, .hybrid] = some .hybrid := by
   decide
 
 -- A peer supporting only classical X25519 gets X25519.
-theorem classical_fallback : choose [.x25519] = some .x25519 := by
+theorem classical_fallback : choose [.x25519] preference = some .x25519 := by
   decide
 
 end HttpsKeyExchange
