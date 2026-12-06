@@ -146,12 +146,18 @@ Dependencies(block) ==
   CASE block = "c1" -> {"shared"}
     [] block = "c2" -> {"shared", "distinct"}
     [] OTHER -> {}
-\* One chunk adds a block once, checking its dependencies first.
-BatchSign(block) ==
-  /\ block \notin phase
-  /\ (BatchCheckDependencies => Dependencies(block) \subseteq phase)
-  /\ phase' = phase \cup {block}
-  /\ UNCHANGED <<badClient, live, version, acp, active, badActor, badContext,
+\* Check every block against the fields signed before this chunk.
+BatchSign(chunk) ==
+  \* A chunk must request at least one block, all still unsigned.
+  /\ chunk # {} /\ chunk \cap phase = {}
+  \* The broken check counts fields in this chunk as if they were already signed.
+  /\ LET signed == IF BatchCheckDependencies THEN phase ELSE phase \cup chunk
+     IN \A b \in chunk : Dependencies(b) \subseteq signed
+  \* Release the whole chunk together, or leave the ledger alone if a check fails.
+  /\ phase' = phase \cup chunk
+  \* Remember a release that used a field still unsigned when the chunk arrived.
+  /\ badContext' = (badContext \/ \E b \in chunk : ~(Dependencies(b) \subseteq phase))
+  /\ UNCHANGED <<badClient, live, version, acp, active, badActor,
                   badSignature, badLive, badAcp, networkInside, replayed, finishedExpired>>
 \* The client compares the whole returned sequence to the approved one.
 BatchReply(ids) ==
@@ -168,10 +174,10 @@ BatchSpec ==
   /\ badActor = FALSE /\ badContext = FALSE /\ badSignature = FALSE
   /\ badLive = FALSE /\ badAcp = FALSE /\ networkInside = FALSE
   /\ replayed = FALSE /\ finishedExpired = FALSE
-  /\ [][(\E b \in {"shared", "distinct", "c1", "c2"} : BatchSign(b))
+  /\ [][(\E chunk \in SUBSET {"shared", "distinct", "c1", "c2"} : BatchSign(chunk))
       \/ (\E ids \in {<<"c1", "c2">>, <<"c2", "c1">>} : BatchReply(ids))]_vars
-\* Each signed composite already has all its signed fields.
-INV_BatchDependencies == \A b \in phase : Dependencies(b) \subseteq phase
+\* Each released composite had all its fields signed before its chunk arrived.
+INV_BatchDependencies == ~badContext
 \* A response with reordered IDs was never accepted.
 INV_BatchOrder == ~badClient
 ====
