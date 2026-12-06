@@ -286,13 +286,14 @@ where
 
         // A block whose every field lost to a stored state left the document
         // as it was. A parked field lands later, with no merge of its own.
+        // Another node's first block of a stored chunk names no head, yet its
+        // vector can change here, so that one is an update too.
+        let heads = context.block.heads.as_deref();
+        let first_block = heads.is_none_or(<[Cid]>::is_empty);
+        let onto_a_stored_chunk = old_doc.is_some() && collection.schema().chunk_of.is_some();
         if !doc_is_tombstoned
             && (state.any_field_stands || state.parked_fields)
-            && context
-                .block
-                .heads
-                .as_deref()
-                .is_some_and(|heads| !heads.is_empty())
+            && (!first_block || onto_a_stored_chunk)
         {
             crate::event::updates::record(
                 systemstore,

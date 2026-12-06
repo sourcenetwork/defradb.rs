@@ -44,7 +44,7 @@ impl ParkedChunkReplay {
     }
 
     fn rejects(self) -> bool {
-        matches!(self, Self::Vector | Self::PeerChanged)
+        matches!(self, Self::PeerChanged)
     }
 }
 

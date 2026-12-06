@@ -7,7 +7,19 @@ use integration_test::ClientType;
 fn a_parked_custom_chunk_cannot_change_after_registration() {
     run(
         integration_test::scenario_id!(),
-        [ParkedChunkReplay::Vector, ParkedChunkReplay::PeerChanged],
+        [
+            ParkedChunkReplay::PeerChanged,
+            ParkedChunkReplay::PeerChanged,
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
+fn a_parked_first_block_replays_its_vector_as_a_live_merge_takes_it() {
+    run(
+        integration_test::scenario_id!(),
+        [ParkedChunkReplay::Vector, ParkedChunkReplay::Vector],
     );
 }
 

@@ -514,8 +514,9 @@ where
                         before.as_ref().and_then(Option::as_ref),
                         &doc,
                         *encrypted,
-                        // A replay lands on a chunk already stored here, so its vector is fixed.
-                        false,
+                        // `parents` are the parked block's heads; a block with none is
+                        // a first block, which the direct merge lets name the vector.
+                        parents.is_empty(),
                     )
                     .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
                 }
