@@ -188,7 +188,7 @@ fn a_long_history_of_a_chunk_keeps_its_id() {
 }
 
 /// A CID no article's commit has, for a chunk that waits for it.
-fn unknown_source(node: &Node) -> String {
+pub(super) fn unknown_source(node: &Node) -> String {
     let bytes = node.chunks().version_id().as_bytes().to_vec();
     defra_core::block::generate_cid_from_bytes(&bytes)
         .unwrap()
@@ -196,7 +196,7 @@ fn unknown_source(node: &Node) -> String {
 }
 
 /// Stores `chunk` on `author` under the ID its fields give, and its first block.
-async fn write_first_block(
+pub(super) async fn write_first_block(
     author: &Node,
     chunk: &mut Document,
     parent: &str,
@@ -265,12 +265,64 @@ fn chunk_of(node: &Node, parent: &str, source: &str) -> Document {
     chunk
 }
 
-fn embedded_chunk(node: &Node, parent: &str, source: &str, vector: f64) -> Document {
+pub(super) fn embedded_chunk(node: &Node, parent: &str, source: &str, vector: f64) -> Document {
     let mut chunk = chunk_of(node, parent, source);
     chunk
         .set("body_v", NormalValue::Float64Array(vec![vector]))
         .unwrap();
     chunk
+}
+
+/// A first block whose `_sourceID` and `sourceCID` links point at each
+/// other's block names no chunk: its block CID is its ID, not one its fields
+/// would give a document.
+#[test]
+fn a_chunk_first_block_with_its_links_swapped_names_no_chunk() {
+    workers::block_on(async {
+        let author = plain().await;
+        let parent = DocID::new_v0_from_seed("a parent no node holds").to_string();
+        let source = unknown_source(&author);
+        let mut chunk = chunk_of(&author, &parent, &source);
+        let (chunk_id, _, first) = write_first_block(&author, &mut chunk, &parent, &source).await;
+        let bytes = author.blockstore.get(&first).await.unwrap().unwrap();
+        let block = Block::from_dag_cbor(&bytes).unwrap();
+        let links = block
+            .links
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut link| {
+                link.name = match link.name.as_str() {
+                    "_sourceID" => "sourceCID".to_string(),
+                    "sourceCID" => "_sourceID".to_string(),
+                    other => other.to_string(),
+                };
+                link
+            })
+            .collect();
+        let swapped = Block::new(
+            block.delta.clone(),
+            block.heads.clone().unwrap_or_default(),
+            links,
+        );
+        let swapped_cid = swapped.generate_cid().unwrap();
+
+        let named = author
+            .handler
+            .resolve_composite_doc_id(&first, &block, 0)
+            .await
+            .unwrap();
+        let unnamed = author
+            .handler
+            .resolve_composite_doc_id(&swapped_cid, &swapped, 0)
+            .await
+            .unwrap();
+
+        assert_eq!(named, chunk_id);
+        assert_eq!(unnamed, derive_doc_id(&swapped_cid));
+        assert_ne!(unnamed, chunk_id);
+    })
+    .unwrap()
 }
 
 #[test]

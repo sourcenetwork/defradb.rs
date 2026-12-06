@@ -43,7 +43,12 @@ where
             .block_collection(&payload.collection_version_id, None)
             .await?
         else {
-            return Ok(None);
+            // Not held yet: the writer named the chunk from its fields, so wait
+            // for the collection instead of falling back to the block CID.
+            return Err(MergeError::MissingMetadata(format!(
+                "schema version {} is not held; a chunk's ID needs its collection",
+                payload.collection_version_id
+            )));
         };
         if collection.schema().chunk_of.is_none() {
             return Ok(None);
@@ -97,10 +102,13 @@ where
         if field_block.encryption.is_some() {
             return Ok(None);
         }
-        let value = field_block
-            .delta
-            .field()
-            .and_then(|delta| ciborium::from_reader::<NormalValue, _>(delta.data).ok());
+        // The delta names the field the merge will store the value under, so a
+        // block reached by the wrong link derives no ID.
+        let delta = match field_block.delta.field() {
+            Some(delta) if delta.field_name == field => delta,
+            _ => return Ok(None),
+        };
+        let value = ciborium::from_reader::<NormalValue, _>(delta.data).ok();
         match value {
             Some(NormalValue::String(value)) => Ok(Some(value)),
             _ => Ok(None),
