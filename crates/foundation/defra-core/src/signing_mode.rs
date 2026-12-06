@@ -40,6 +40,13 @@ pub struct SigningOffInVeraMode {
 
 /// Whether the node signs the blocks it writes. Vera mode turns signing on
 /// unless the configuration turns it off, which is refused.
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "the one refusal each entry point wraps in a variant of its own error"
+    )
+)]
 pub fn effective_block_signing(
     choice: SigningChoice,
     vera_mode: bool,
