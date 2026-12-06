@@ -69,7 +69,7 @@ impl MergeValidator for Hold {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> std::result::Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let _pending = Pending(self);
         self.entered.set();
         std::future::pending().await
@@ -91,7 +91,7 @@ impl MergeValidator for Accept {
         &self,
         candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> std::result::Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let _ = self.asked.set(candidate.cid.to_string());
         self.judged.set();
         self.release.wait().await;
@@ -174,7 +174,7 @@ fn shutdown_ends_a_replication_merge_held_in_a_validator_before_the_close() -> R
                 .into_receiver();
             accept.release.set();
             edge.timeout(STEP, async {
-                while let Ok(message) = merges.recv().await {
+                while let Some(message) = merges.recv().await {
                     if let MessageData::MergeComplete(merge) = message.data {
                         if merge.doc_id == doc_id {
                             return;
