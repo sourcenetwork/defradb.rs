@@ -1,0 +1,304 @@
+// The home page: search field, continue-reading row, and the shelf of generated covers.
+import { esc, fmt, toast } from "../js/core.js";
+import { call, calm, getState, getNode, setNode } from "./store.js";
+import { cover } from "./covers.js";
+import { addDialog, initUpload, openAddDialog } from "./upload.js";
+
+const logo = `<svg class="mark" viewBox="0 0 34 34" aria-hidden="true">
+  <rect x="2" y="4" width="9" height="26" rx="2" fill="var(--accent)"/>
+  <rect x="13" y="8" width="8" height="22" rx="2" fill="var(--new)"/>
+  <rect x="23" y="4" width="4" height="7" rx="1" fill="var(--keep)"/>
+  <rect x="23" y="13" width="4" height="7" rx="1" fill="var(--keep)" opacity=".7"/>
+  <rect x="23" y="22" width="4" height="8" rx="1" fill="var(--keep)" opacity=".45"/></svg>`;
+
+const POLL_MS = 4000;
+
+function ago(at) {
+  const t = new Date(at ?? 0).getTime();
+  if (!t) return "";
+  const mins = Math.round((Date.now() - t) / 60000);
+  if (mins < 2) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs} h ago`;
+  const days = Math.round(hrs / 24);
+  return days === 1 ? "yesterday" : `${days} days ago`;
+}
+
+export async function renderHome(host) {
+  host.innerHTML = `
+  <div class="wrap">
+    <header class="home-head">
+      <a class="brand" href="#/" aria-label="Folio, home">${logo}
+        <span><h1 class="brand-name">Folio</h1><div class="brand-tag" id="node-tag">your reading library</div></span>
+      </a>
+      <div class="head-actions">
+        <button class="primary" id="add-books" type="button">Add books</button>
+        <span class="node-pick"><label class="sr" for="node-sel">Node</label><select id="node-sel" aria-label="Node"></select></span>
+        <a class="pill" href="/explorer.html">Under the hood</a>
+      </div>
+    </header>
+
+    <section class="hero">
+      <form class="askbar" id="askform">
+        <label class="sr" for="ask">Ask your library</label>
+        <input id="ask" name="q" type="search" placeholder="Ask your library anything…" autocomplete="off" enterkeyhint="search">
+        <button class="primary" type="submit">Ask</button>
+      </form>
+    </section>
+
+    <section class="band" id="cont-band" hidden>
+      <div class="band-head"><h2>Continue reading</h2><a class="link" href="#/highlights">Your highlights →</a></div>
+      <div class="cont-row" id="cont-row"></div>
+    </section>
+
+    <section class="band">
+      <div class="band-head"><h2>Your shelf</h2><span class="small muted" id="shelf-count"></span></div>
+      <div class="shelf" id="shelf"></div>
+      <div id="shelf-empty"></div>
+    </section>
+  </div>`;
+
+  const shelf = host.querySelector("#shelf");
+  const empty = host.querySelector("#shelf-empty");
+  const band = host.querySelector("#cont-band");
+  const row = host.querySelector("#cont-row");
+  const count = host.querySelector("#shelf-count");
+  const tag = host.querySelector("#node-tag");
+  const select = host.querySelector("#node-sel");
+
+  let timer = null;
+  let stopped = false;
+  let dialog = null;
+
+  /* header + node choice */
+  select.addEventListener("change", () => {
+    setNode(select.value);
+    tag.textContent = `reading on ${getNode()}`;
+    void refresh();
+  });
+
+  host.querySelector("#askform").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = host.querySelector("#ask").value.trim();
+    if (!q) return host.querySelector("#ask").focus();
+    location.hash = `#/ask?q=${encodeURIComponent(q)}`;
+  });
+
+  host.querySelector("#add-books").addEventListener("click", () => {
+    dialog ??= mountDialog();
+    openAddDialog();
+  });
+
+  empty.addEventListener("click", (e) => {
+    if (!e.target.closest("#empty-add, #empty-classics, .drop")) return;
+    dialog ??= mountDialog();
+    openAddDialog(e.target.closest("#empty-classics") ? "gut" : "files");
+  });
+
+  function mountDialog() {
+    const d = addDialog();
+    initUpload({ onChange: () => void refresh() });
+    return d;
+  }
+
+  try {
+    const state = await getState();
+    const nodes = state?.nodes ?? [];
+    if (!nodes.some((n) => n.name === getNode())) setNode(nodes[0]?.name ?? "db0");
+    select.innerHTML = nodes
+      .map((n) => `<option value="${esc(n.name)}"${n.name === getNode() ? " selected" : ""}>${esc(n.name)}</option>`)
+      .join("") || `<option value="db0">db0</option>`;
+    tag.textContent = `reading on ${getNode()}`;
+  } catch (e) {
+    tag.textContent = "the server is not answering";
+    select.innerHTML = `<option value="db0">db0</option>`;
+    shelf.innerHTML = `<div class="err">${esc(calm(e))}</div>`;
+  }
+  if (stopped) return () => {};
+
+  /* the shelf and the reading row */
+  async function refresh() {
+    clearTimeout(timer);
+    const [books, reading] = await Promise.allSettled([call("/books"), call("/reading")]);
+    if (stopped) return;
+    const list = books.status === "fulfilled" && Array.isArray(books.value) ? books.value : [];
+    const recent = reading.status === "fulfilled" && Array.isArray(reading.value) ? reading.value : [];
+    paintShelf(list, books.status === "rejected" ? books.reason : null);
+    paintReading(recent);
+    if (list.some((b) => (b.unembedded ?? 0) > 0)) timer = setTimeout(refresh, POLL_MS);
+  }
+
+  function paintReading(list) {
+    const top = list.slice(0, 6);
+    band.hidden = top.length === 0;
+    row.innerHTML = "";
+    for (const b of top) {
+      const card = document.createElement("a");
+      card.className = "cont-card";
+      card.href = `#/read/${encodeURIComponent(b.docID)}`;
+      card.setAttribute("aria-label", `Continue reading ${b.title}, ${Math.round(b.percent ?? 0)} percent read`);
+      const c = cover(b, "sm");
+      const meta = document.createElement("div");
+      meta.className = "cont-meta";
+      meta.innerHTML = `<div class="cont-title">${esc(b.title || "Untitled")}</div>
+        <div class="cont-sub">${Math.round(b.percent ?? 0)}%${ago(b.updatedAt) ? ` · ${esc(ago(b.updatedAt))}` : ""}</div>
+        <div class="bar"><i style="width:${Math.max(2, Math.min(100, Math.round(b.percent ?? 0)))}%"></i></div>`;
+      card.append(c, meta);
+      row.append(card);
+    }
+  }
+
+  function paintShelf(list, failure) {
+    shelf.innerHTML = "";
+    count.textContent = list.length ? `${list.length} ${list.length === 1 ? "book" : "books"}` : "";
+    if (!list.length) {
+      empty.innerHTML = emptyState(failure ? calm(failure) : null);
+      shelf.hidden = true;
+      return;
+    }
+    empty.innerHTML = "";
+    shelf.hidden = false;
+    for (const b of list) shelf.append(bookCard(b));
+  }
+
+  function bookCard(b) {
+    const wrap = document.createElement("article");
+    wrap.className = "book";
+
+    const open = document.createElement("a");
+    open.className = "book-open";
+    open.href = `#/read/${encodeURIComponent(b.docID)}`;
+    open.setAttribute("aria-label", `Read ${b.title || "Untitled"}`);
+    open.append(cover(b, "md"));
+
+    const meta = document.createElement("div");
+    meta.className = "book-meta";
+    meta.innerHTML = `<div class="book-title">${esc(b.title || "Untitled")}</div>
+      <div class="book-author">${esc(b.author || "")}</div>
+      <div class="book-status">${statusOf(b)}</div>`;
+    open.append(meta);
+
+    const menuBtn = document.createElement("button");
+    menuBtn.type = "button";
+    menuBtn.className = "book-menu";
+    menuBtn.textContent = "⋯";
+    menuBtn.setAttribute("aria-label", `More actions for ${b.title || "Untitled"}`);
+    menuBtn.setAttribute("aria-haspopup", "menu");
+    menuBtn.setAttribute("aria-expanded", "false");
+    menuBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      openMenu(menuBtn, wrap, [
+        { label: "Read", href: `#/read/${encodeURIComponent(b.docID)}` },
+        { label: "Delete", danger: true, act: async () => {
+          if (!(await confirmDelete(b.title || "this book"))) return;
+          try {
+            await call(`/books/${encodeURIComponent(b.docID)}`, { method: "DELETE" });
+            toast("Deleted");
+            void refresh();
+          } catch (err) {
+            toast(calm(err));
+          }
+        } },
+        { label: "Open in explorer", href: "/explorer.html" },
+      ]);
+    });
+
+    wrap.append(open, menuBtn);
+    return wrap;
+  }
+
+  function statusOf(b) {
+    const bits = [];
+    if ((b.unembedded ?? 0) > 0) bits.push(`<span class="idx">Indexing passages… ${fmt(b.unembedded)} left</span>`);
+    const pct = Math.round(b.percent ?? 0);
+    bits.push(pct > 0 ? `${pct}% read` : "New");
+    return bits.join(" · ");
+  }
+
+  void refresh();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
+function emptyState(note) {
+  return `<div class="empty">
+    <h2>Your shelf is waiting</h2>
+    <p class="note">${note ? esc(note) : "Drop a few books here, or start with something classic."}</p>
+    <div class="drop" id="empty-drop" role="button" tabindex="0"><div class="big">Drop books to add them</div>
+      <div class="small">TXT, Markdown, HTML or EPUB</div></div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">
+      <button class="primary" type="button" id="empty-add">Add books</button>
+      <button class="ghost" type="button" id="empty-classics">Browse classics</button>
+    </div>
+  </div>`;
+}
+
+function confirmDelete(title) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement("dialog");
+    dlg.setAttribute("aria-labelledby", "del-h");
+    dlg.innerHTML = `<div class="dlg-head"><h3 id="del-h">Delete this book?</h3></div>
+      <div class="dlg-body"><p class="note">"${esc(title)}" and every passage cut from it will leave this node. This cannot be undone.</p></div>
+      <div class="dlg-foot"><button type="button" data-no>Keep it</button>
+        <button type="button" class="primary" data-yes>Delete</button></div>`;
+    let answer = false;
+    dlg.addEventListener("close", () => {
+      dlg.remove();
+      resolve(answer);
+    });
+    dlg.querySelector("[data-yes]").addEventListener("click", () => {
+      answer = true;
+      dlg.close();
+    });
+    dlg.querySelector("[data-no]").addEventListener("click", () => dlg.close());
+    document.body.append(dlg);
+    dlg.showModal();
+    dlg.querySelector("[data-no]").focus();
+  });
+}
+
+/* ---------- the ⋯ menu, one at a time ---------- */
+
+let liveMenu = null;
+document.addEventListener("click", () => closeMenu());
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeMenu();
+});
+
+function closeMenu() {
+  if (!liveMenu) return;
+  liveMenu.menu.remove();
+  liveMenu.button.setAttribute("aria-expanded", "false");
+  liveMenu = null;
+}
+
+function openMenu(button, host, items) {
+  if (liveMenu?.button === button) return closeMenu();
+  closeMenu();
+  const menu = document.createElement("div");
+  menu.className = "menu";
+  menu.setAttribute("role", "menu");
+  menu.addEventListener("click", (e) => e.stopPropagation());
+  for (const it of items) {
+    const el = document.createElement(it.href ? "a" : "button");
+    el.setAttribute("role", "menuitem");
+    el.textContent = it.label;
+    if (it.href) el.href = it.href;
+    else el.type = "button";
+    if (it.danger) el.className = "danger";
+    if (it.act)
+      el.addEventListener("click", () => {
+        closeMenu();
+        void it.act();
+      });
+    else el.addEventListener("click", () => closeMenu());
+    menu.append(el);
+  }
+  host.append(menu);
+  button.setAttribute("aria-expanded", "true");
+  liveMenu = { menu, button };
+  menu.querySelector("a,button")?.focus();
+}
