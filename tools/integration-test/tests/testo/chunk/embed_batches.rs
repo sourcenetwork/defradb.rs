@@ -23,6 +23,7 @@ fn a_large_edit_embeds_all_its_chunks_in_bounded_batches() {
         model_embedded(&[]),
         add_embedded_collection(None),
         add_article(&initial.concat(), "article"),
+        vectors_written(None),
         model_embedded(&[embedding_input(&initial[0])]),
         update_article("article", &edited.concat()),
         vectors_written(None),
