@@ -8,6 +8,10 @@ const COLORS = ["yellow", "green", "blue", "pink"];
 const AHEAD = 12000;
 // How far before the current page a backward walk starts, so the page edge is found by walking forward.
 const BACK = 4000;
+// Often enough that a mark made on another device shows while you are still reading.
+const LIVE_MS = 5000;
+// Long enough to notice the bar, short enough that it stops covering the last line of the page.
+const REMOTE_MS = 20000;
 
 export async function renderReader(host, params = {}) {
   const id = params.id;
@@ -70,6 +74,23 @@ export async function renderReader(host, params = {}) {
   let hideTimer = null;
   let resizeTimer = null;
   let flashTimer = null;
+  let liveTimer = null; // the poll's interval, which runs only while the tab is visible
+  let liveRun = null; // the round in flight, so a resume waits for it rather than overlapping
+  let liveBusy = false; // a round runs while saving, turning or repainting, which it would otherwise undo
+  let lastRemoteAt = ""; // the other device's move shown lately, so one move shows one bar
+  let drawnHighlights = ""; // the marks on screen, so a poll repaints only a real change
+  let castTimer = null;
+  const castBar = document.createElement("div");
+  castBar.className = "cast";
+  castBar.hidden = true;
+  document.body.append(castBar);
+  castBar.addEventListener("click", (e) => {
+    if (e.target.closest("[data-close]")) return void hideCast();
+    if (!e.target.closest("[data-go]")) return;
+    const want = Number(castBar.querySelector("[data-go]")?.dataset.go) || 0;
+    hideCast();
+    void jump(want);
+  });
   const popups = new Set();
   const drawers = new Set();
 
@@ -152,8 +173,18 @@ export async function renderReader(host, params = {}) {
     return { blocks: [first], end: first.start + first.text.length };
   }
 
-  /** Draws the spread that begins at `target`, measuring every page in the box it will be read in. */
+  /** A poll never repaints over a spread being measured, and a spread that fails must not leave it thinking one is. */
   async function goTo(target, opts = {}) {
+    liveBusy = true;
+    try {
+      await drawSpread(target, opts);
+    } finally {
+      liveBusy = false;
+    }
+  }
+
+  /** Draws the spread that begins at `target`, measuring every page in the box it will be read in. */
+  async function drawSpread(target, opts = {}) {
     const token = ++turnToken;
     // Only clamp to a known length: before the first read it is zero, and clamping would throw the reader to the start.
     const reach = Math.max(0, total() - 1);
@@ -192,6 +223,8 @@ export async function renderReader(host, params = {}) {
       const chars = drawn[i].end - drawn[i].start;
       if (chars > 0) perPage = Math.round(perPage * 0.7 + chars * 0.3);
     }
+    // Whatever was drawn is what is on screen, so the poll compares against this spread and not an older one.
+    drawnHighlights = highlightSig(highlights);
     showWhere();
     if (flashWant != null) {
       const want = flashWant;
@@ -293,9 +326,14 @@ export async function renderReader(host, params = {}) {
   }
   async function save() {
     if (dead || !onScreen.length) return;
+    liveBusy = true; // the poll waits: a round that read before this write would compare against our own old row
     try {
       await call(bookPath(id, "/progress"), { method: "PUT", body: { offset } });
-    } catch {}
+    } catch {
+      // the next save carries the position anyway
+    } finally {
+      liveBusy = false;
+    }
   }
   function flushSave() {
     if (saveTimer) {
@@ -306,6 +344,13 @@ export async function renderReader(host, params = {}) {
   }
 
   /* ---------- highlights ---------- */
+
+  /** What a set of marks looks like: the ids and the fields a reader can see change. */
+  const highlightSig = (rows) =>
+    rows
+      .map((h) => [h._docID, h.updatedAt ?? h.createdAt ?? "", h.note ?? "", h.color ?? "", h.start, h.end].join("|"))
+      .sort()
+      .join("\n");
 
   /** Paragraph text with the highlights and the Gutenberg italics that cover it, as ranges inside this paragraph. */
   function markedText(text, start) {
@@ -373,6 +418,101 @@ export async function renderReader(host, params = {}) {
   async function repaint() {
     await goTo(offset, { quiet: true });
     renderHighlightDrawer();
+  }
+
+  /** Redraws the blocks of the pages already on screen, so a mark made elsewhere appears without a page turn. */
+  async function repaintInPlace() {
+    const arts = [...spreadEl.querySelectorAll(".rd-page")];
+    if (arts.length !== onScreen.length || !arts.length) return repaint();
+    for (let i = 0; i < arts.length; i++) {
+      const body = arts[i].querySelector(".rd-body");
+      // The box is filled by appending, so the page it already holds is moved out first or the words would double.
+      body.replaceChildren();
+      const placed = await fill(body, onScreen[i].start);
+      if (dead) return;
+      // A page that now ends elsewhere means the box changed, so the whole spread is measured again.
+      if (Math.abs(placed.end - onScreen[i].end) > 1) return repaint();
+    }
+  }
+
+  /* ---------- live sync ---------- */
+
+  function hideCast() {
+    clearTimeout(castTimer);
+    castBar.hidden = true;
+    castBar.innerHTML = "";
+  }
+
+  /** Offers another device's position: only when it is elsewhere, not ours, and not already said. */
+  function offerCast(prog) {
+    const device = String(prog?.device ?? "");
+    const updatedAt = String(prog?.updatedAt ?? "");
+    // Our own write comes back carrying this node, and a row with no device is an older shared one.
+    if (!prog || !device || device === getNode()) return;
+    // The bar already named this position, and a poll every 5 s must not say it again.
+    if (!updatedAt || updatedAt <= lastRemoteAt) return;
+    // One page either way is the same place seen through another device's page size.
+    if (!onScreen.length || Math.abs(Number(prog.offset) - offset) <= perPage) return hideCast();
+    lastRemoteAt = updatedAt;
+    castBar.innerHTML = `<span class="cast-txt">On ${esc(deviceName(device))} you're at page ${pageNumber(Number(prog.offset))}</span>
+      <button type="button" class="cast-go" data-go="${Number(prog.offset) || 0}">Go there</button>
+      <button type="button" class="cast-x" data-close aria-label="Dismiss">×</button>`;
+    castBar.hidden = false;
+    clearTimeout(castTimer);
+    castTimer = setTimeout(hideCast, REMOTE_MS);
+  }
+
+  /** Reads the marks and the position again, repainting in place only when the marks really changed. */
+  function poll() {
+    if (dead || liveRun || liveBusy || saveTimer || document.visibilityState !== "visible") return;
+    const at = offset;
+    liveRun = (async () => {
+      try {
+        const [rows, prog] = await Promise.all([
+          call(bookPath(id, "/highlights")).catch(() => null),
+          call(bookPath(id, "/progress")).catch(() => null),
+        ]);
+        if (dead) return;
+        if (Array.isArray(rows)) {
+          const sig = highlightSig(rows);
+          if (sig !== drawnHighlights) {
+            highlights = rows;
+            // A save or a turn in flight wins and the next round repaints, so a mark never lands on a spread being built.
+            if (!liveBusy) {
+              // The same spread and no animation: the reader's page must not turn under them for a mark made elsewhere.
+              if (offset === at) await repaintInPlace();
+              else await repaint();
+              if (dead) return;
+              drawnHighlights = sig;
+            }
+            renderHighlightDrawer();
+          }
+        }
+        if (!dead) offerCast(prog);
+      } finally {
+        liveRun = null;
+      }
+    })();
+  }
+
+  function startLive() {
+    if (dead || liveTimer || document.visibilityState !== "visible") return;
+    liveTimer = setInterval(poll, LIVE_MS);
+    // One look now, so a book opened or resumed shows another device's place without waiting for the first tick.
+    poll();
+  }
+
+  function stopLive() {
+    clearInterval(liveTimer);
+    liveTimer = null;
+  }
+
+  /** A hidden tab polls nothing and its bar is gone; coming back looks at the book again at once. */
+  function onVisible() {
+    if (dead) return;
+    if (document.visibilityState === "visible") return startLive();
+    stopLive();
+    hideCast();
   }
 
   async function addHighlight(start, end, text, color = "yellow", note = "") {
@@ -825,9 +965,18 @@ export async function renderReader(host, params = {}) {
   };
 
   // A different box holds a different amount of text, so the spread is measured again from the same words.
-  const onResize = () => {
+  const relayout = () => {
+    // A poll's repaint would measure the spread the reader is not turning, inside a box still settling.
+    stopLive();
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => ((backStack.length = 0), void goTo(offset, { quiet: true })), 250);
+    resizeTimer = setTimeout(async () => {
+      backStack.length = 0;
+      try {
+        await goTo(offset, { quiet: true });
+      } finally {
+        startLive();
+      }
+    }, 250);
   };
   // The reading face lands after first paint and lays out wider, so the pages are measured again when it does.
   const onFonts = () => ((backStack.length = 0), void goTo(offset, { quiet: true }));
@@ -842,8 +991,9 @@ export async function renderReader(host, params = {}) {
   bar.addEventListener("focusin", showBar);
   scrub.addEventListener("input", onScrubInput);
   scrub.addEventListener("change", onScrubChange);
-  window.addEventListener("resize", onResize);
+  window.addEventListener("resize", relayout);
   document.fonts?.addEventListener?.("loadingdone", onFonts);
+  document.addEventListener("visibilitychange", onVisible);
   host.querySelector("#btn-toc").addEventListener("click", () => (drawers.size ? closeDrawers() : openContents()));
   host.querySelector("#btn-hl").addEventListener("click", () => {
     if (drawers.size) return closeDrawers();
@@ -870,6 +1020,7 @@ export async function renderReader(host, params = {}) {
     await goTo(start, { quiet: true });
     if (!total()) throw new Error("This book has no pages yet.");
     await save();
+    startLive();
   } catch (e) {
     fail(e);
   }
@@ -881,6 +1032,9 @@ export async function renderReader(host, params = {}) {
     clearTimeout(resizeTimer);
     clearTimeout(saveTimer);
     clearTimeout(flashTimer);
+    stopLive();
+    hideCast();
+    castBar.remove();
     stage.removeEventListener("click", onStageClick);
     spreadEl.removeEventListener("click", onMarkClick);
     document.removeEventListener("click", onUp);
@@ -888,8 +1042,9 @@ export async function renderReader(host, params = {}) {
     document.removeEventListener("keydown", onKey);
     stage.removeEventListener("touchstart", onTouchStart);
     stage.removeEventListener("touchend", onTouchEnd);
-    window.removeEventListener("resize", onResize);
+    window.removeEventListener("resize", relayout);
     document.fonts?.removeEventListener?.("loadingdone", onFonts);
+    document.removeEventListener("visibilitychange", onVisible);
     closePopups();
     closeDrawers();
     document.body.classList.remove("reading");

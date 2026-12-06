@@ -261,6 +261,16 @@ body.reading{background:var(--paper);color:var(--paper-ink);overflow:hidden}
 .rd-scrub input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:var(--accent);border:2px solid var(--paper)}
 .rd-scrub input[type=range]:focus-visible{outline-offset:6px}
 .rd-count{display:flex;justify-content:space-between;gap:12px;font:500 12px var(--f-ui);opacity:.7}
+/* another device's place in the book: above the scrubber, narrow, and gone on its own */
+.cast{position:fixed;z-index:24;left:50%;transform:translateX(-50%);bottom:calc(60px + env(safe-area-inset-bottom));
+  display:flex;align-items:center;gap:10px;max-width:min(440px,calc(100vw - 24px));padding:7px 8px 7px 14px;
+  background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:999px;box-shadow:var(--shadow-lift);
+  font:500 12.5px var(--f-ui);animation:castin .18s ease}
+.cast .cast-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cast button{border-radius:999px;padding:5px 11px;font-size:12.5px;flex:none}
+.cast .cast-go{background:var(--accent);border-color:var(--accent);color:var(--panel);font-weight:600}
+.cast .cast-x{padding:4px 8px;background:transparent;border-color:transparent;color:var(--mute);font-size:15px;line-height:1}
+@keyframes castin{from{opacity:0;transform:translate(-50%,6px)}to{opacity:1;transform:translate(-50%,0)}}
 
 /* drawer + popovers */
 .drawer{position:fixed;z-index:30;inset:0 auto 0 0;width:min(380px,90vw);background:var(--panel);color:var(--ink);
@@ -436,6 +446,7 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
   .rd-stage{padding-top:52px;padding-bottom:70px}
   .rd-page{padding:0 18px}
   .rd-tools button{padding:6px 10px;font-size:12px}
+  .cast{max-width:calc(100vw - 20px);font-size:12px}
 }
 @media (max-width:400px){
   .head-actions{gap:8px}
