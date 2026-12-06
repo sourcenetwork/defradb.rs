@@ -107,7 +107,7 @@ fn http_client_signs_the_complete_agent_create_graph() {
             ).await.unwrap();
             assert!(response.errors.is_empty(), "{:?}", response.errors);
             let data = response.data.unwrap();
-            let root = if explicit { "created" } else { "add_Agent" };
+            let root = if explicit { "created" } else { "create_Agent" };
             let cid = data[root][0]["_version"][0]["cid"].as_str().unwrap_or_else(|| panic!("unexpected create response: {data}"));
             if let Some(txn) = txn {
                 assert!(node.verified_block_signer_did(cid).await.is_err());
@@ -767,7 +767,7 @@ resources:
             query::QueryRequest::new("mutation($input: DeleteRecordMutationInputArg!) { create_DeleteRecord(input:$input) {_docID} }")
                 .with_variables(json!({"input":input})), None, &mut create).await.unwrap();
         assert!(created.errors.is_empty(), "{:?}", created.errors);
-        let doc_id = created.data.unwrap()["add_DeleteRecord"][0]["_docID"].as_str().unwrap().to_owned();
+        let doc_id = created.data.unwrap()["create_DeleteRecord"][0]["_docID"].as_str().unwrap().to_owned();
         let history = defra_http::client_signed_update::history_request(&doc_id);
         let query_history = |token: &str| http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(token)
             .json(&json!({"query":history.query,"variables":history.variables}));
@@ -823,7 +823,7 @@ resources:
         let created = defra_http::client_signed_create::execute(&ws, &auth(&owner_token),
             query::QueryRequest::new("mutation($input: DeleteRecordMutationInputArg!) { create_DeleteRecord(input:$input) {_docID} }")
                 .with_variables(json!({"input":input})), None, &mut create).await.unwrap();
-        let unknown_id = created.data.unwrap()["add_DeleteRecord"][0]["_docID"].as_str().unwrap().to_owned();
+        let unknown_id = created.data.unwrap()["create_DeleteRecord"][0]["_docID"].as_str().unwrap().to_owned();
         let query = defra_http::client_signed_update::history_request(&unknown_id);
         let history: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(&owner_token)
             .json(&json!({"query":query.query,"variables":query.variables})).send().await.unwrap().json().await.unwrap();
@@ -895,7 +895,7 @@ fn http_client_signs_large_document_in_an_explicit_transaction() {
         ).await.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let data = response.data.unwrap();
-        let cid = data["add_LargeRecord"][0]["_version"][0]["cid"].as_str().unwrap();
+        let cid = data["create_LargeRecord"][0]["_version"][0]["cid"].as_str().unwrap();
         assert!(node.verified_block_signer_did(cid).await.is_err());
         http.post(format!("http://{address}/api/v0/tx/{txn}"))
             .bearer_auth(&token).send().await.unwrap().error_for_status().unwrap();
