@@ -1167,8 +1167,10 @@ fn a_small_graph_ranks_disconnected_nodes_and_respects_admission() {
         meta.waste = 0;
         meta.rebuilds = 0;
         index.store_mut().put_meta(meta).await.unwrap();
+        // Legacy metadata counts no nodes; the bounded scan finds the store
+        // fits the breadth and ranks it exactly.
         let legacy = index.search_with_ef(&query, 1, 3).await.unwrap();
-        assert_eq!(legacy[0].id, entry);
+        assert_eq!(legacy[0].id, nearest);
     })
     .unwrap();
 }
