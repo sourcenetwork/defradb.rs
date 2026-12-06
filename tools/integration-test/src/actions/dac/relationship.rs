@@ -226,7 +226,7 @@ impl Relationship<'_> {
 
 async fn replies<F, Fut>(race: bool, call: F) -> Result<Value, Failure>
 where
-    F: Fn() -> Fut,
+    F: RelationshipCall<Fut>,
     Fut: Future<Output = Result<Value, Failure>>,
 {
     if race {
@@ -235,4 +235,12 @@ where
     } else {
         call().await
     }
+}
+
+/// One relationship call [`replies`] makes, once or twice at the same time.
+trait RelationshipCall<Fut>: Fn() -> Fut {}
+
+impl<CallbackImplementation, Fut> RelationshipCall<Fut> for CallbackImplementation where
+    CallbackImplementation: Fn() -> Fut + ?Sized
+{
 }

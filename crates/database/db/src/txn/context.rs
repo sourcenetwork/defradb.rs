@@ -129,9 +129,7 @@ where
         mut run: F,
     ) -> std::result::Result<T, E>
     where
-        F: MaybeSend
-            + 'static
-            + FnMut(DbTransactionContext<S>) -> MaybeBoxFuture<'static, std::result::Result<T, E>>,
+        F: TransactWithContextCallback<S, T, E> + MaybeSend + 'static,
         T: Send + 'static,
         E: From<crate::Error> + Send + 'static,
     {
@@ -150,4 +148,21 @@ where
         })
         .await
     }
+}
+
+/// The write [`DB::transact_with_context`] runs on every engine attempt.
+pub trait TransactWithContextCallback<S, T, E>:
+    FnMut(DbTransactionContext<S>) -> MaybeBoxFuture<'static, std::result::Result<T, E>>
+where
+    S: Store + 'static,
+{
+}
+
+impl<CallbackImplementation, S, T, E> TransactWithContextCallback<S, T, E>
+    for CallbackImplementation
+where
+    S: Store + 'static,
+    CallbackImplementation: FnMut(DbTransactionContext<S>) -> MaybeBoxFuture<'static, std::result::Result<T, E>>
+        + ?Sized,
+{
 }
