@@ -7,7 +7,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Variable positions",
         name: "reflexive / scalar_not_list / nullable_element_not_required / default_fills_required / no_default_stays_nullable: declared input types respect list and nullability wrappers and Go's defaults",
         axis: Lean,
-        anchor: "crates/engine/query/src/query_parse/variable_positions.rs compatible, Walk::value",
+        anchor: "crates/engine/query/src/query_parse/variable_positions.rs compatible, Walk::value; crates/engine/query/src/query_parse/variable_positions_disabled.rs compatible, Walk::value",
         model_ref: "VariablePosition (lake build)",
         tiers: &[Boundary],
         bound_by: "",

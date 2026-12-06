@@ -25,7 +25,10 @@ mod validation;
 mod values;
 #[cfg(test)]
 mod variable_position_tests;
+#[cfg(feature = "introspection")]
 pub(crate) mod variable_positions;
+#[cfg(not(feature = "introspection"))]
+pub(crate) mod variable_positions_disabled;
 mod variables;
 
 pub use export::ExportOperation;

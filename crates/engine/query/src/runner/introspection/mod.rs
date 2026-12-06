@@ -418,12 +418,29 @@ pub(crate) async fn execute_introspection(
 ) -> Result<JsonValue> {
     let schema = build_introspection_schema(collections)
         .map_err(|e| QueryError::introspection(format!("failed to build schema: {}", e)))?;
-    execute_against(&schema, query).await
+    execute_against(&schema, query, None, None).await
 }
 
 /// Execute an introspection query against an already-built schema.
-pub(crate) async fn execute_against(schema: &Schema, query: &str) -> Result<JsonValue> {
-    let request = async_graphql::Request::new(query);
+pub(crate) async fn execute_against(
+    schema: &Schema,
+    query: &str,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    operation_name: Option<&str>,
+) -> Result<JsonValue> {
+    let mut request = async_graphql::Request::new(query);
+    if let Some(variables) = variables {
+        let variables = serde_json::Value::Object(
+            variables
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        );
+        request = request.variables(async_graphql::Variables::from_json(variables));
+    }
+    if let Some(operation_name) = operation_name {
+        request = request.operation_name(operation_name);
+    }
     let response = schema.execute(request).await;
 
     // Check for errors

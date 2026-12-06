@@ -6,8 +6,8 @@
 # would pull the CLI's pinc into every tree.
 set -euo pipefail
 
-# Always `-p defra-node`, `-p cli`, `-p db`, `-p ffi` or `-p vera-delegation`.
-# Workspace trees are forbidden.
+# Always `-p defra-node`, `-p cli`, `-p db`, `-p ffi`, `-p vera-delegation` or
+# `-p defra-wasm`. Workspace trees are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -51,6 +51,7 @@ assert_present defra-node wasmtime
 assert_present defra-node cranelift-codegen
 # The CLI always runs P2P, over pinc.
 assert_present cli pinc
+assert_absent defra-wasm async-graphql --target wasm32-unknown-unknown
 
 # Default defra-node (no p2p feature) and the isolated db native graph carry no
 # transport.

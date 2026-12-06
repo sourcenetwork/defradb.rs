@@ -15,9 +15,11 @@ bench = false
 ignored = ["sagax-jit"]
 
 [features]
+default = ["introspection"]
 testing = []
 # Compile hot queries to machine code, on the targets the code generator supports.
 machine-code = ["dep:sagax-jit"]
+introspection = ["dep:async-graphql"]
 
 [dependencies]
 # Query deadlines on the worker pool's deadline queue.
@@ -83,7 +85,7 @@ graphql-parser.workspace = true
 regex = "1"
 
 # GraphQL introspection execution
-async-graphql = "7"
+async-graphql = { version = "7", optional = true }
 
 # Time handling (for DateTime parsing in mutations)
 chrono = { version = "0.4", features = ["serde"] }
@@ -101,7 +103,7 @@ sagax-jit = { workspace = true, features = ["jit"], optional = true }
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 mantra-macros = "0.9"
 proptest.workspace = true
-query = { path = ".", features = ["testing", "machine-code"] }
+query = { path = ".", default-features = false, features = ["testing", "machine-code"] }
 
 [lints]
 workspace = true

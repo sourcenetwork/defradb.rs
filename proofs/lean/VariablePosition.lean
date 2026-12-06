@@ -1,9 +1,10 @@
 /-!
 A variable declaration must fit the input position before its value is used.
 Lists do not accept scalar declarations, and nullable declarations do not fill
-non-null positions. This models `compatible` in
-`crates/engine/query/src/query_parse/variable_positions.rs` and the default
-handling in that file's `Walk::value`.
+non-null positions. This models `compatible` and the default handling in
+`Walk::value` in both
+`crates/engine/query/src/query_parse/variable_positions.rs` and
+`crates/engine/query/src/query_parse/variable_positions_disabled.rs`.
 -/
 namespace VariablePosition
 -- A named scalar, a list, or a required value.

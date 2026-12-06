@@ -572,6 +572,8 @@ mod tests {
             let provider = make_provider(&[]);
             let op = ParsedOperation::Introspection {
                 query: "{ __schema { types { name } } }".to_string(),
+                variables: None,
+                operation_name: None,
             };
             assert!(validate_parsed_operation(&op, &provider).await.is_ok());
         })

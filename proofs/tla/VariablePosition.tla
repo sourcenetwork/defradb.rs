@@ -2,7 +2,8 @@
 \* An invalid declared type must be rejected before an operation runs.
 \* A request arrives directly, through mutation preparation, or in an explicit transaction.
 \* Rust anchors: runner/executor.rs run_prepared, runner/prepare.rs prepare_mutations,
-\* runner/turn.rs run_turn_with_delegation, and query_parse/variable_positions.rs check.
+\* runner/turn.rs run_turn_with_delegation, and query_parse/variable_positions.rs plus
+\* query_parse/variable_positions_disabled.rs check.
 \* Use standard model-checker operators.
 EXTENDS TLC
 \* Each RED run names one entry where the check is missing; GREEN names none.

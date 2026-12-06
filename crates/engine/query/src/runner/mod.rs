@@ -37,6 +37,11 @@ mod fetcher;
 mod filter_index;
 #[cfg(test)]
 mod general_join_limits_tests;
+#[cfg(feature = "introspection")]
+#[path = "introspection/mod.rs"]
+pub(crate) mod introspection;
+#[cfg(not(feature = "introspection"))]
+#[path = "introspection_disabled.rs"]
 pub(crate) mod introspection;
 mod json_conflicts;
 #[cfg(test)]
@@ -63,7 +68,7 @@ mod se_transport;
 mod similarity_validation_tests;
 mod strict_access;
 mod turn;
-#[cfg(test)]
+#[cfg(all(test, feature = "introspection"))]
 mod txn_schema_reuse_tests;
 #[cfg(test)]
 mod variable_check_provider_tests;
@@ -676,6 +681,7 @@ where
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(feature = "introspection"), allow(dead_code))]
     pub(crate) fn introspection_build_count(&self) -> u64 {
         self.introspection_cache.build_count()
     }
@@ -764,11 +770,40 @@ where
     ///
     /// Introspection queries are executed against a dynamically generated GraphQL
     /// schema based on the current collections, rather than against document storage.
-    pub(crate) async fn execute_introspection(&self, query: &str) -> Result<JsonValue> {
+    #[cfg(feature = "introspection")]
+    pub(crate) async fn execute_introspection(
+        &self,
+        query: &str,
+        variables: Option<&RapidHashMap<String, JsonValue>>,
+        operation_name: Option<&str>,
+    ) -> Result<JsonValue> {
         let schema = self.request_schema().await?;
-        introspection::execute_against(&schema, query).await
+        introspection::execute_against(&schema, query, variables, operation_name).await
     }
 
+    #[cfg(not(feature = "introspection"))]
+    pub(crate) async fn execute_introspection(
+        &self,
+        query: &str,
+        variables: Option<&RapidHashMap<String, JsonValue>>,
+        operation_name: Option<&str>,
+    ) -> Result<JsonValue> {
+        let provider = self.effective_provider();
+        let collection_names = if query.contains("fragment") {
+            provider.list_collections().await?
+        } else {
+            Vec::new()
+        };
+        introspection::execute(
+            query,
+            variables,
+            operation_name,
+            &collection_names,
+            self.query_limits,
+        )
+    }
+
+    #[cfg(feature = "introspection")]
     async fn request_schema(&self) -> Result<async_graphql::dynamic::Schema> {
         let provider = self.effective_provider();
         let cache = &self.introspection_cache;
@@ -854,8 +889,26 @@ where
                 _ => false,
             })
         {
-            let schema = self.request_schema().await?;
-            crate::query_parse::variable_positions::check(&document, schema.registry())?;
+            #[cfg(feature = "introspection")]
+            {
+                let schema = self.request_schema().await?;
+                crate::query_parse::variable_positions::check(&document, schema.registry())?;
+            }
+            #[cfg(not(feature = "introspection"))]
+            {
+                let provider = self.effective_provider();
+                let mut collections = Vec::new();
+                for name in provider.list_collections().await? {
+                    if let Some(collection) = provider.get_collection(&name).await? {
+                        collections.push(collection);
+                    }
+                }
+                crate::query_parse::variable_positions_disabled::check(
+                    &document,
+                    &collections,
+                    self.query_limits,
+                )?;
+            }
         }
         crate::query_parse::parse_request_document(
             document,
@@ -871,6 +924,7 @@ where
     /// change landed while they were materialized, so they are that view's.
     /// Otherwise it is kept under no stamp, and the next statement lists
     /// again.
+    #[cfg(feature = "introspection")]
     fn keep_view(
         &self,
         provider: &Arc<dyn CollectionProvider>,
@@ -888,6 +942,7 @@ where
     /// superseded by a concurrent schema change. A failed check only skips
     /// caching; the schema itself is still served, matching the atomicity of
     /// the uncached path.
+    #[cfg(feature = "introspection")]
     fn promote_head(
         &self,
         provider: &Arc<dyn CollectionProvider>,
@@ -904,3 +959,164 @@ where
 
 #[cfg(test)]
 mod owners_tests;
+
+#[cfg(all(test, not(feature = "introspection")))]
+mod browser_introspection_tests {
+    use super::*;
+    use crate::executor::{QueryExecutor, QueryRequest};
+    use crate::test_utils::MockFetcher;
+    use crate::StaticCollectionProvider;
+
+    #[test]
+    #[mantra_macros::req_test("defra.wasm.schema_introspection")]
+    fn the_browser_build_keeps_root_typename_and_omits_schema_introspection() {
+        workers::block_on(async {
+            let user = CollectionVersion::new(
+                "User",
+                "user",
+                "user",
+                vec![
+                    schema::FieldDescription::new(
+                        "1",
+                        "name",
+                        schema::FieldKind::string(),
+                        schema::CType::LwwRegister,
+                    ),
+                    schema::FieldDescription::new(
+                        "2",
+                        "age",
+                        schema::FieldKind::int(),
+                        schema::CType::LwwRegister,
+                    ),
+                ],
+            );
+            let runner = QueryRunner::with_provider(
+                MockFetcher::new(),
+                Arc::new(StaticCollectionProvider::new(vec![user])),
+            );
+
+            let ok = |query: &str| {
+                let request = QueryRequest::new(query);
+                async { data(runner.execute(request).await) }
+            };
+            assert_eq!(ok("{ __typename }").await, serde_json::json!({ "__typename": "Query" }));
+            assert_eq!(
+                ok("query { __typename ...RootFields } fragment RootFields on Query { root: __typename }").await,
+                serde_json::json!({ "__typename": "Query", "root": "Query" })
+            );
+            assert_eq!(
+                ok("query($skip: Boolean! = true) { skipped: __typename @skip(if: $skip), shown: __typename }").await,
+                serde_json::json!({ "shown": "Query" })
+            );
+            assert_eq!(
+                data(
+                    runner
+                        .execute(
+                            QueryRequest::new(
+                                "query($skip: Boolean!) { skipped: __typename @skip(if: $skip), shown: __typename }"
+                            )
+                            .with_variables(serde_json::json!({ "skip": true })),
+                        )
+                        .await,
+                ),
+                serde_json::json!({ "shown": "Query" })
+            );
+            assert_eq!(
+                data(
+                    runner
+                        .execute(
+                            QueryRequest::new("query A { __typename } query B { __typename }")
+                                .with_operation_name("B"),
+                        )
+                        .await,
+                ),
+                serde_json::json!({ "__typename": "Query" })
+            );
+
+            for (query, expected) in [
+                (
+                    "query A { __typename } query B { __typename }",
+                    "operation name",
+                ),
+                (
+                    "{ __schema { queryType { name } } }",
+                    "introspection error: GraphQL schema introspection is not available in the browser build",
+                ),
+                (
+                    "{ __type(name: \"User\") { name } }",
+                    "introspection error: GraphQL schema introspection is not available in the browser build",
+                ),
+                (
+                    "{ __typename ...F } fragment F on User { name: __typename }",
+                    "Fragment \"F\" cannot be spread here",
+                ),
+                (
+                    "{ __typename ...F } fragment F on Query { a: __typename } fragment F on Query { b: __typename }",
+                    "fragment F is defined twice",
+                ),
+                (
+                    "{ __typename } fragment Unused on NonExistent { bogus }",
+                    "Unknown type \"NonExistent\"",
+                ),
+                (
+                    "{ __typename ...F } fragment F on Query @skip(if: true) { a: __typename }",
+                    "Directive \"skip\" may not be used on \"FRAGMENT_DEFINITION\"",
+                ),
+                (
+                    "query($id: ID) { User(docID: $id) { name } }",
+                    "Variable \"$id\" of type \"ID\" used in position expecting type \"[ID!]\".",
+                ),
+                (
+                    "query($n: String) { User(limit: $n) { name } }",
+                    "Variable \"$n\" of type \"String\" used in position expecting type \"Int\".",
+                ),
+                (
+                    "query($n: String) { User(filter: {age: {_eq: $n}}) { name } }",
+                    "Variable \"$n\" of type \"String\" used in position expecting type \"Int\".",
+                ),
+                (
+                    "query($n: Int) { User(order: {name: $n}) { name } }",
+                    "Variable \"$n\" of type \"Int\" used in position expecting type \"Ordering\".",
+                ),
+                (
+                    "mutation($id: ID) { delete_User(docID: $id) { _docID } }",
+                    "Variable \"$id\" of type \"ID\" used in position expecting type \"[ID!]\".",
+                ),
+                (
+                    "query($skip: String) { User @skip(if: $skip) { name } }",
+                    "Variable \"$skip\" of type \"String\" used in position expecting type \"Boolean!\".",
+                ),
+            ] {
+                let response = runner.execute(QueryRequest::new(query)).await;
+                let [error] = response.errors.as_slice() else {
+                    panic!("expected one error for {query}, got {:?}", response.errors);
+                };
+                assert!(error.message.contains(expected), "{query}: {error:?}");
+            }
+
+            let mut query = "{ __typename ...F0 }".to_string();
+            for index in 0..1000 {
+                query.push_str(&format!(
+                    " fragment F{index} on Query {{ ...F{} }}",
+                    index + 1
+                ));
+            }
+            query.push_str(" fragment F1000 on Query { nested: __typename }");
+            let response = runner.execute(QueryRequest::new(query)).await;
+            assert!(
+                response
+                    .errors
+                    .iter()
+                    .any(|error| error.message.contains("recursion depth")),
+                "{:?}",
+                response.errors
+            );
+        })
+        .unwrap();
+    }
+
+    fn data(response: crate::executor::QueryResponse) -> JsonValue {
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        response.data.expect("data")
+    }
+}

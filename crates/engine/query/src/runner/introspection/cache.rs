@@ -244,8 +244,14 @@ mod tests {
             let provider = Arc::new(StaticCollectionProvider::new(vec![users_collection("v1")]));
             let runner = runner_with(true, provider);
 
-            let first = runner.execute_introspection(QUERY).await.unwrap();
-            let second = runner.execute_introspection(QUERY).await.unwrap();
+            let first = runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
+            let second = runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
 
             assert_eq!(first, second);
             assert_eq!(runner.introspection_build_count(), 1);
@@ -259,8 +265,14 @@ mod tests {
             let provider = Arc::new(StaticCollectionProvider::new(vec![users_collection("v1")]));
             let runner = runner_with(false, provider);
 
-            runner.execute_introspection(QUERY).await.unwrap();
-            runner.execute_introspection(QUERY).await.unwrap();
+            runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
+            runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
 
             assert_eq!(runner.introspection_build_count(), 2);
         })
@@ -326,12 +338,21 @@ mod tests {
             let provider = Arc::new(EpochlessProvider::new(vec![users_collection("v1")]));
             let runner = runner_with(true, provider.clone());
 
-            runner.execute_introspection(QUERY).await.unwrap();
-            runner.execute_introspection(QUERY).await.unwrap();
+            runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
+            runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
             assert_eq!(runner.introspection_build_count(), 1);
 
             provider.set(vec![users_collection("v2")]);
-            runner.execute_introspection(QUERY).await.unwrap();
+            runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
             assert_eq!(runner.introspection_build_count(), 2);
         })
         .unwrap()
@@ -347,8 +368,14 @@ mod tests {
             ]));
             let runner = runner_with(true, provider);
 
-            runner.execute_introspection(QUERY).await.unwrap();
-            runner.execute_introspection(QUERY).await.unwrap();
+            runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
+            runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
             assert_eq!(runner.introspection_build_count(), 1);
         })
         .unwrap()
@@ -360,8 +387,14 @@ mod tests {
             let provider = Arc::new(EpochlessProvider::new(vec![users_collection("v1")]));
             let runner = runner_with(false, provider);
 
-            runner.execute_introspection(QUERY).await.unwrap();
-            runner.execute_introspection(QUERY).await.unwrap();
+            runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
+            runner
+                .execute_introspection(QUERY, None, None)
+                .await
+                .unwrap();
             assert_eq!(runner.introspection_build_count(), 2);
         })
         .unwrap()

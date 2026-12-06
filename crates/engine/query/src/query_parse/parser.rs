@@ -109,6 +109,10 @@ pub enum ParsedOperation {
     Introspection {
         /// The original query string to be executed against the schema
         query: String,
+        /// The variables supplied with the request.
+        variables: Option<RapidHashMap<String, JsonValue>>,
+        /// The operation the request selected, when it named one.
+        operation_name: Option<String>,
     },
 }
 
@@ -593,6 +597,8 @@ pub(super) fn parse_operation_document(
     if is_introspection_query(&doc) {
         return Ok(ParsedOperation::Introspection {
             query: query.to_string(),
+            variables: variables.cloned(),
+            operation_name: operation_name.map(str::to_string),
         });
     }
 

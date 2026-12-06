@@ -67,7 +67,7 @@ futures.workspace = true
 workers = { path = "../../foundation/workers" }
 # The deferred index drain sweeps on a browser timer.
 gloo-timers = { version = "0.4", features = ["futures"] }
-query = { path = "../../engine/query" }
+query = { path = "../../engine/query", default-features = false }
 lens = { path = "../../foundation/lens", default-features = false }
 events = { path = "../../foundation/events", features = ["channel"] }
 # The browser's event loop behind the network runtime handle.

@@ -1,7 +1,27 @@
+#[cfg(feature = "introspection")]
 use super::variable_positions::{check, compatible};
-use crate::runner::introspection::build_introspection_schema;
+#[cfg(not(feature = "introspection"))]
+use super::variable_positions_disabled::{check, compatible};
+#[cfg(not(feature = "introspection"))]
+use crate::limits::QueryLimits;
 use schema::CollectionVersion;
 use std::sync::Arc;
+
+fn check_document(
+    document: &graphql_parser::query::Document<'_, String>,
+    collections: &[Arc<CollectionVersion>],
+) -> crate::error::Result<()> {
+    #[cfg(feature = "introspection")]
+    {
+        let schema =
+            crate::runner::introspection::build_introspection_schema(collections).expect("schema");
+        check(document, schema.registry())
+    }
+    #[cfg(not(feature = "introspection"))]
+    {
+        check(document, collections, QueryLimits::default())
+    }
+}
 
 #[test]
 fn wrappers_follow_graphql_subtyping() {
@@ -26,28 +46,117 @@ fn wrappers_follow_graphql_subtyping() {
 #[test]
 fn every_operation_is_checked_even_when_another_would_be_selected() {
     let collection = Arc::new(CollectionVersion::new("User", "user", "user", vec![]));
-    let schema = build_introspection_schema(&[collection]).expect("schema");
+    let collections = [collection];
     let document = graphql_parser::parse_query::<String>(
         "query Good { User { _docID } } query Bad($id: ID) { User(docID: $id) { _docID } }",
     )
     .expect("document");
     assert_eq!(
-        check(&document, schema.registry())
+        check_document(&document, &collections)
             .expect_err("bad position")
             .to_string(),
         "Variable \"$id\" of type \"ID\" used in position expecting type \"[ID!]\"."
     );
 }
 
+#[cfg(feature = "introspection")]
 #[test]
 fn defaults_include_null_for_position_validation() {
-    let schema = build_introspection_schema(&[]).expect("schema");
     for default in ["null", "\"Query\""] {
         let document = graphql_parser::parse_query::<String>(&format!(
             "query($name: String = {default}) {{ __type(name: $name) {{ name }} }}"
         ))
         .expect("document")
         .into_static();
-        check(&document, schema.registry()).expect("a default permits the non-null position");
+        check_document(&document, &[]).expect("a default permits the non-null position");
     }
+}
+
+#[cfg(not(feature = "introspection"))]
+#[test]
+fn disabled_check_applies_defaults_to_directive_positions() {
+    let collection = Arc::new(CollectionVersion::new("User", "user", "user", vec![]));
+    let with_default = graphql_parser::parse_query::<String>(
+        "query($skip: Boolean = true) { User @skip(if: $skip) { name } }",
+    )
+    .expect("document");
+    check_document(&with_default, std::slice::from_ref(&collection))
+        .expect("a default permits the non-null position");
+
+    let without_default = graphql_parser::parse_query::<String>(
+        "query($skip: Boolean) { User @skip(if: $skip) { name } }",
+    )
+    .expect("document");
+    let error = check_document(&without_default, &[collection])
+        .expect_err("a nullable declaration cannot fill a required position");
+    assert_eq!(
+        error.to_string(),
+        "Variable \"$skip\" of type \"Boolean\" used in position expecting type \"Boolean!\"."
+    );
+}
+
+#[cfg(not(feature = "introspection"))]
+#[test]
+fn disabled_check_accepts_compatible_wrappers() {
+    let collection = Arc::new(CollectionVersion::new("User", "user", "user", vec![]));
+    let document = graphql_parser::parse_query::<String>(
+        "query($ids: [ID!]!, $limit: Int!) { User(docID: $ids, limit: $limit) { name } }",
+    )
+    .expect("document");
+    check_document(&document, &[collection]).expect("compatible wrappers");
+}
+
+#[cfg(not(feature = "introspection"))]
+#[test]
+fn disabled_check_uses_inline_array_selector_positions() {
+    let collection = Arc::new(CollectionVersion::new(
+        "User",
+        "user",
+        "user",
+        vec![schema::FieldDescription::new(
+            "1",
+            "tags",
+            schema::FieldKind::int_array(),
+            schema::CType::LwwRegister,
+        )],
+    ));
+    for (query, expected) in [
+        (
+            "query($filter: User__tagsFilterArg) { User { COUNT(tags: {filter: $filter}) } }",
+            "NotNullIntFilterArg",
+        ),
+        (
+            "query($order: [User__tagsOrderArg]) { User { SUM(tags: {order: $order}) } }",
+            "Ordering",
+        ),
+    ] {
+        let document = graphql_parser::parse_query::<String>(query).expect("document");
+        let error = check_document(&document, std::slice::from_ref(&collection))
+            .expect_err("inline selector mismatch");
+        assert!(error.to_string().contains(expected), "{query}: {error}");
+    }
+}
+
+#[cfg(not(feature = "introspection"))]
+#[test]
+fn disabled_check_resolves_collection_set_relative_ids() {
+    let collection = Arc::new(
+        CollectionVersion::new(
+            "User",
+            "user",
+            "user",
+            vec![schema::FieldDescription::new(
+                "1",
+                "friend",
+                schema::FieldKind::self_ref("1", false),
+                schema::CType::LwwRegister,
+            )],
+        )
+        .with_collection_set(schema::CollectionSetDescription::new("set", 1)),
+    );
+    let document = graphql_parser::parse_query::<String>(
+        "query($filter: UserFilterArg) { User { friend(filter: $filter) { name } } }",
+    )
+    .expect("document");
+    check_document(&document, &[collection]).expect("relative id resolves to the collection name");
 }
