@@ -12,6 +12,12 @@ document and one document ID, not two. Had the ID been computed over the raw,
 un-narrowed number, a single stored value would have split into several
 documents.
 
+The ID itself is not modelled: it enters every theorem as an arbitrary function
+`id : Wide → Nat` from a value to an ID. `docId id n` is what Rust computes, the
+ID over the stored value; `rawId id n` is what Rust does not compute, the ID
+over the raw value. Since `id` is any function at all, the results below hold
+however a real document ID is derived from the value it identifies.
+
 This file models narrowing with a single bit. A "wide" number is a natural
 number, and narrowing it drops its low bit — that one dropped bit stands in for
 every mantissa bit `float32` cannot keep. No floating-point library is needed:
@@ -40,13 +46,18 @@ def narrow (n : Wide) : Wide := n - n % 2
 -- stored is already a `float32`-precision number.
 def store (n : Wide) : Wide := narrow n
 
--- What the document ID is computed over: the *stored* value. This is why a wide
--- number and its narrow form share one ID.
-def docId (n : Wide) : Wide := store n
-
 -- What `Document::load` gives back: it narrows again on the way out, so a read
 -- never reintroduces precision the field cannot hold.
 def load (n : Wide) : Wide := narrow n
+
+-- What the document ID is computed over: the *stored* value, whatever function
+-- turns a value into an ID. This is why a wide number and its narrow form share
+-- one ID.
+def docId (id : Wide → Nat) (n : Wide) : Nat := id (store n)
+
+-- What an ID over the raw, un-narrowed value would be computed over: the value
+-- the caller passed in. This is what Rust must never do.
+def rawId (id : Wide → Nat) (n : Wide) : Nat := id n
 
 /-- The arithmetic fact the two idempotence proofs rest on, stated over plain
 naturals: dropping the low bit twice is the same as dropping it once, because
@@ -75,34 +86,48 @@ theorem load_after_store (n : Wide) : load (store n) = store n := by
   -- Which is the helper lemma again.
   exact narrow_even_nat n
 
+/-- GREEN: a reader that recomputes the ID from the value it loads back gets the
+stored document's own ID, for every way of computing an ID. -/
+theorem id_survives_reload (id : Wide → Nat) (n : Wide) :
+    docId id n = id (load (store n)) := by
+  -- The stored document's ID is the ID over the stored value.
+  unfold docId
+  -- And loading that stored value back gives the stored value itself.
+  rw [load_after_store]
+
 /-- GREEN: two values that narrow to the same stored value get the same document
-ID, so a `float64` and its `float32` form are one document, not two. -/
-theorem same_narrow_same_id (a b : Wide) (h : narrow a = narrow b) :
-    docId a = docId b := by
-  -- The ID is computed over the stored value, and storing is narrowing, so the
-  -- goal is the hypothesis with the definitions unfolded.
-  simpa only [docId, store] using h
+ID, for every way of computing an ID, so a `float64` and its `float32` form are
+one document, not two. -/
+theorem same_narrow_same_id (id : Wide → Nat) (a b : Wide) (h : narrow a = narrow b) :
+    docId id a = docId id b := by
+  -- The ID is computed over the stored value, and storing is narrowing, so both
+  -- sides are the ID applied to one of the two narrowed values.
+  unfold docId store
+  -- Which the hypothesis makes the same narrowed value.
+  rw [h]
 
 /-- GREEN: the same fact element by element. For a `[Float32]` field, if two
-lists narrow to the same list of stored values then they store to the same list,
-so both inputs describe one document. -/
-theorem list_same_narrow_same_id (xs ys : List Wide)
+lists narrow to the same list of stored values then both inputs describe one
+document, so both carry one document ID, for every way of computing an ID. -/
+theorem list_same_narrow_same_id (id : Wide → Nat) (xs ys : List Wide)
     (h : List.map narrow xs = List.map narrow ys) :
-    List.map store xs = List.map store ys := by
-  -- Storing *is* narrowing, so the two list maps are the same function and the
-  -- goal is the hypothesis again.
-  simpa only [store] using h
+    List.map (docId id) xs = List.map (docId id) ys := by
+  -- Applying the ID to both narrowed lists keeps them equal.
+  have same := congrArg (List.map id) h
+  -- Storing *is* narrowing, so the two ID lists are that same map composed with
+  -- narrowing, and the goal is `same`.
+  simpa only [docId, store, List.map_map] using same
 
-/-- RED: an ID computed over the raw, un-narrowed value would split one stored
-value into several documents. `0` and `1` show it: they narrow to the same
-stored value, yet they are distinct, so one stored value would carry two IDs. -/
-theorem raw_id_splits : ∃ a b : Wide, narrow a = narrow b ∧ a ≠ b := by
-  -- Witnesses: `0` and `1`, which differ only in the low bit narrowing drops.
-  refine ⟨0, 1, ?_, ?_⟩
-  -- Both narrow to `0`, checked by evaluation.
-  · decide
-  -- And they are plainly distinct, checked by evaluation.
-  · decide
+/-- RED: an ID computed over the raw, un-narrowed value would not match the ID a
+reader recomputes from the value it loads back, so a document would be stored
+under one ID and looked for under another. The identity ID and the value `1`
+show it. -/
+theorem raw_id_breaks_reload :
+    ∃ (id : Wide → Nat) (n : Wide), rawId id n ≠ id (load (store n)) := by
+  -- Witnesses: the identity as the ID, and `1`, whose low bit narrowing drops.
+  refine ⟨fun n => n, 1, ?_⟩
+  -- The raw ID keeps `1`, while the reader recomputes over the stored `0`.
+  decide
 
 -- Close the namespace.
 end Float32Narrow
@@ -114,6 +139,7 @@ end Float32Narrow
 #print axioms Float32Narrow.narrow_even_nat
 #print axioms Float32Narrow.narrow_idem
 #print axioms Float32Narrow.load_after_store
+#print axioms Float32Narrow.id_survives_reload
 #print axioms Float32Narrow.same_narrow_same_id
 #print axioms Float32Narrow.list_same_narrow_same_id
-#print axioms Float32Narrow.raw_id_splits
+#print axioms Float32Narrow.raw_id_breaks_reload

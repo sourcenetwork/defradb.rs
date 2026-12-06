@@ -63,19 +63,18 @@ async fn fixture_with_counter(counter: bool) -> Fixture {
     }
 }
 
-/// The embedding `doc` holds, whatever float width carries it: a document
-/// just embedded holds the provider's f64 values, and one read back from the
-/// store holds its `[Float32!]` field's f32 values.
-fn vector(doc: &Document) -> Option<Vec<f64>> {
+/// The `[Float32!]` field holds float32 values, just embedded or read back.
+fn vector(doc: &Document) -> Option<Vec<f32>> {
     match doc.get("vector")? {
-        NormalValue::Float64Array(values) => Some(values.clone()),
-        NormalValue::Float32Array(values) => Some(values.iter().copied().map(f64::from).collect()),
+        NormalValue::Float32Array(values) => Some(values.clone()),
         _ => None,
     }
 }
 
-fn assert_vector(doc: &Document, values: Vec<f64>) {
-    assert_eq!(vector(doc), Some(values));
+/// The field narrowed the provider's float64 values to float32.
+fn assert_vector(doc: &Document, values: &[f64]) {
+    let narrowed: Vec<f32> = values.iter().map(|&v| v as f32).collect();
+    assert_eq!(vector(doc), Some(narrowed));
 }
 
 #[test]
@@ -107,13 +106,13 @@ fn update_regenerates_embedding_from_reloaded_document() {
             updated.document.get("suffix").unwrap().as_str(),
             Some("new")
         );
-        assert_vector(&updated.document, vec![7.0, 8.0]);
+        assert_vector(&updated.document, &[7.0, 8.0]);
         let stored = mutator
             .get_for_update("Texts", &created.doc_id)
             .await
             .unwrap()
             .unwrap();
-        assert_vector(&stored, vec![7.0, 8.0]);
+        assert_vector(&stored, &[7.0, 8.0]);
     })
     .unwrap()
 }
@@ -156,14 +155,14 @@ fn update_embeds_the_applied_counter_value() {
             .await
             .unwrap();
         assert_eq!(updated.document.get("text"), Some(&NormalValue::Int(8)));
-        assert_vector(&updated.document, vec![11.0, 12.0]);
+        assert_vector(&updated.document, &[11.0, 12.0]);
         let stored = mutator
             .get_for_update("Texts", &created.doc_id)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(stored.get("text"), Some(&NormalValue::Int(8)));
-        assert_vector(&stored, vec![11.0, 12.0]);
+        assert_vector(&stored, &[11.0, 12.0]);
     })
     .unwrap()
 }

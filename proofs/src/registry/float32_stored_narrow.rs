@@ -8,7 +8,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // A Float32 value, a generated embedding included, is narrowed before it is
         // stored and before the document ID is computed.
         family: "Float32 stored narrow",
-        name: "narrow_idem / load_after_store / same_narrow_same_id / list_same_narrow_same_id / raw_id_splits",
+        name: "narrow_idem / load_after_store / id_survives_reload / same_narrow_same_id / list_same_narrow_same_id / raw_id_breaks_reload",
         axis: Lean,
         anchor: "crates/building-blocks/document/src/document.rs Document::set; crates/database/db/src/search/embedding.rs; crates/building-blocks/document/src/encoding.rs retype_float32",
         model_ref: "Float32Narrow (lake build)",
