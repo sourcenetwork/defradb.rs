@@ -22,6 +22,18 @@ fn a_parked_vector_replays_as_a_peer_vector_merges() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
+fn a_parked_vector_replaces_the_vector_of_an_existing_chunk() {
+    run(
+        integration_test::scenario_id!(),
+        [
+            ParkedChunkReplay::VectorOnExisting,
+            ParkedChunkReplay::VectorOnExisting,
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
 fn an_encrypted_partial_chunk_replays_when_checked_fields_agree() {
     run(
         integration_test::scenario_id!(),
