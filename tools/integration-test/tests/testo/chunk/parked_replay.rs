@@ -32,6 +32,15 @@ fn an_encrypted_partial_chunk_replays_when_checked_fields_agree() {
     );
 }
 
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
+fn a_parked_vector_that_skips_the_merge_check_is_refused_at_replay() {
+    run(
+        integration_test::scenario_id!(),
+        [ParkedChunkReplay::OpsNoVector, ParkedChunkReplay::Vector],
+    );
+}
+
 fn run(id: &'static str, actions: [ParkedChunkReplay; 2]) {
     let mut case = TestCase::from_actions(actions.into_iter().map(Into::into).collect());
     case.client_types = Some(&[ClientType::InProcess]);

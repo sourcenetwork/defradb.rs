@@ -30,6 +30,9 @@ pub enum ParkedChunkReplay {
     #[default]
     Vector,
     NoVector,
+    /// [`NoVector`](Self::NoVector) of a type that replicates operations, whose
+    /// merge never reaches the state merge's own vector check.
+    OpsNoVector,
     PeerChanged,
     PeerComposite,
     PeerLinked,
@@ -38,19 +41,21 @@ pub enum ParkedChunkReplay {
 impl ParkedChunkReplay {
     fn field(self) -> &'static str {
         match self {
-            Self::Vector | Self::NoVector => "body_v",
+            Self::Vector | Self::NoVector | Self::OpsNoVector => "body_v",
             Self::PeerChanged => schema::CHUNK_SOURCE_CID_FIELD,
             Self::PeerComposite | Self::PeerLinked => "probeValue",
         }
     }
 
     fn rejects(self) -> bool {
-        matches!(self, Self::NoVector | Self::PeerChanged)
+        matches!(self, Self::NoVector | Self::OpsNoVector | Self::PeerChanged)
     }
 
     fn reason(self) -> String {
         match self {
-            Self::NoVector => "a chunk's vector must be a list of numbers. Field: body_v".into(),
+            Self::NoVector | Self::OpsNoVector => {
+                "a chunk's vector must be a list of numbers. Field: body_v".into()
+            }
             _ => format!(
                 "a chunk cannot change after it is created. Field: {}",
                 self.field()
@@ -59,7 +64,12 @@ impl ParkedChunkReplay {
     }
 
     fn vector(self) -> bool {
-        matches!(self, Self::Vector | Self::NoVector)
+        matches!(self, Self::Vector | Self::NoVector | Self::OpsNoVector)
+    }
+
+    /// Whether the fixture's vector type replicates operations.
+    fn ops(self) -> bool {
+        matches!(self, Self::OpsNoVector)
     }
 }
 
@@ -88,7 +98,10 @@ async fn replay(fixture: ParkedChunkReplay) {
     } else {
         peer::install(&database, &blocks, &handler, fixture.field()).await
     };
-    let incoming = if fixture == ParkedChunkReplay::NoVector {
+    let incoming = if matches!(
+        fixture,
+        ParkedChunkReplay::NoVector | ParkedChunkReplay::OpsNoVector
+    ) {
         document::NormalValue::Float64Array(Vec::new())
     } else if fixture.vector() {
         vector::value(2.0)
@@ -102,7 +115,7 @@ async fn replay(fixture: ParkedChunkReplay) {
             priority: 2,
             nonce: None,
             collection_version_id: collection.version_id().into(),
-            data: crdt::FieldCrdt::encode(&vector::Vector, &incoming).unwrap(),
+            data: vector::encode(fixture.ops(), &incoming).unwrap(),
         }),
         vec![],
         vec![],
@@ -172,7 +185,7 @@ async fn replay(fixture: ParkedChunkReplay) {
         RegolithStore::open_with_options(
             dir.path(),
             RegolithStoreOptions::default()
-                .with_crdts(crdt::Crdts::new([crdt::Registration::new(vector::Vector)]).unwrap()),
+                .with_crdts(crdt::Crdts::new([vector::registration(fixture.ops())]).unwrap()),
         )
         .unwrap(),
     );
