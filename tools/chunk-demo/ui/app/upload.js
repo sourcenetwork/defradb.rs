@@ -1,6 +1,6 @@
-// Adding books: the dialog (file upload or Gutenberg classics), per-file XHR progress in a tray, and the drop veil.
-import { esc, fmt, toast } from "../js/core.js";
-import { call, calm, getState, getNode } from "./store.js";
+// Adding books: the dialog (file upload or Gutenberg classics), the queue of uploads in a tray, and the drop veil.
+import { esc, fmt, kb, toast } from "../js/core.js";
+import { call, calm, getNode, getState } from "./store.js";
 
 // The catalogue the server reports, with the ids from the explorer's dialog as a fallback.
 const FALLBACK = [
@@ -15,13 +15,84 @@ const FALLBACK = [
   { id: 2600, title: "War and Peace", author: "Leo Tolstoy", size: "3.2 MB" },
 ];
 const ACCEPT = [".txt", ".md", ".html", ".htm", ".epub"];
+const MAX_BYTES = 64 * 1024 * 1024;
+const POLL_MS = 2000;
 
+/** The queue is module state, so leaving the page keeps the uploads and their rows. */
+const queue = [];
+let running = false;
 let onChange = () => {};
-let queue = Promise.resolve(); // files upload one at a time, in the order they were dropped
+
+/* ---------- status text ---------- */
+
+/** The line one queued book shows; the tray and the tests read the same function. */
+export function statusText(job) {
+  switch (job?.state) {
+    case "waiting":
+      return "Waiting…";
+    case "uploading": {
+      const pct = job.total ? Math.min(100, Math.round((job.loaded / job.total) * 100)) : null;
+      return pct == null ? `Uploading ${kb(job.loaded ?? 0)}` : `Uploading ${pct}% · ${kb(job.loaded)} of ${kb(job.total)}`;
+    }
+    case "saving":
+      return "Saving the file on the server…";
+    case "cutting":
+      return "Cutting the book into passages…";
+    case "cut":
+      return `Cut into ${fmt(job.chunks ?? 0)} passages by the database`;
+    case "embedding":
+      return `Embedding ${fmt(Math.max(0, (job.chunks ?? 0) - (job.waiting ?? 0)))} of ${fmt(job.chunks ?? 0)} passages`;
+    case "ready":
+      return "Ready";
+    case "failed":
+      return job.error || "Something went wrong.";
+    default:
+      return "";
+  }
+}
+
+/** The bar's width in percent: real bytes while uploading, then a share of the passages that have vectors. */
+export function progressPct(job) {
+  switch (job?.state) {
+    case "uploading":
+      return job.total ? Math.min(99, Math.max(2, (job.loaded / job.total) * 100)) : 4;
+    case "saving":
+      return 100;
+    case "cutting":
+      return Math.min(58, 14 + (job.cuttingTicks ?? 0) * 8);
+    case "cut":
+    case "embedding":
+      return job.chunks ? 60 + Math.min(38, Math.max(0, 1 - (job.waiting ?? 0) / job.chunks) * 38) : 60;
+    case "ready":
+      return 100;
+    default:
+      return 0;
+  }
+}
+
+const moving = (job) => job.state === "waiting" || job.state === "uploading" || job.state === "saving" || job.state === "cutting" || job.state === "cut" || job.state === "embedding";
+
+/** "3 books on the way · 1 failed · 4 in all". */
+export function queueSummary(jobs) {
+  const list = [...(jobs ?? [])];
+  if (!list.length) return "";
+  if (list.every((j) => j.state === "ready")) return list.length === 1 ? "1 book added" : `All ${list.length} books added`;
+  const left = list.filter(moving).length;
+  const failed = list.filter((j) => j.state === "failed").length;
+  const parts = [];
+  if (left) parts.push(`${left} ${left === 1 ? "book" : "books"} on the way`);
+  if (failed) parts.push(`${failed} failed`);
+  return [...parts, `${list.length} in all`].join(" · ");
+}
+
+export const extOf = (name) => `.${(String(name ?? "").split(".").pop() ?? "").toLowerCase()}`;
+
+/* ---------- the dialog ---------- */
 
 export function initUpload(opts = {}) {
   onChange = opts.onChange ?? onChange;
   wireDropVeil();
+  paintTray();
 }
 
 /** `which` is "files" or "gut", so the empty state's buttons can land on the right tab. */
@@ -42,8 +113,6 @@ function showTab(which) {
   if (gut) gut.hidden = which !== "gut";
 }
 
-/* ---------- the dialog ---------- */
-
 export function addDialog() {
   const dlg = document.createElement("dialog");
   dlg.id = "add-dlg";
@@ -59,12 +128,13 @@ export function addDialog() {
         <button role="tab" id="add-tab-gut" aria-selected="false" aria-controls="add-panel-gut">Browse classics</button>
       </div>
       <div id="add-panel-files" role="tabpanel" aria-labelledby="add-tab-files">
-        <div class="drop" id="add-drop">
+        <div class="drop" id="add-drop" tabindex="0" role="button" aria-describedby="add-drop-note">
           <div class="big">Drop your books here</div>
-          <div class="small">TXT, Markdown, HTML or EPUB · up to 64 MiB each</div>
+          <div class="small">TXT, Markdown, HTML or EPUB · up to 64 MiB each · drop several at once</div>
           <button type="button" class="primary" id="add-pick">Choose files</button>
           <input type="file" id="add-input" multiple accept="${ACCEPT.join(",")}">
         </div>
+        <p class="drop-note small muted" id="add-drop-note">The database cuts each book into passages and embeds them, so Ask can answer from what you add.</p>
       </div>
       <div id="add-panel-gut" role="tabpanel" aria-labelledby="add-tab-gut" hidden>
         <div class="classics" id="add-classics"></div>
@@ -79,12 +149,21 @@ export function addDialog() {
   dlg.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => dlg.close()));
 
   const input = document.getElementById("add-input");
-  document.getElementById("add-pick").addEventListener("click", () => input.click());
+  const pick = () => input.click();
+  document.getElementById("add-pick").addEventListener("click", pick);
   input.addEventListener("change", () => {
     addFiles([...input.files]);
     input.value = "";
   });
   const drop = document.getElementById("add-drop");
+  drop.addEventListener("click", (e) => {
+    if (!e.target.closest("#add-pick")) pick();
+  });
+  drop.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    pick();
+  });
   drop.addEventListener("dragover", (e) => {
     e.preventDefault();
     drop.classList.add("over");
@@ -133,102 +212,308 @@ async function fillClassics() {
     .join("");
 }
 
-/* ---------- uploads ---------- */
+/* ---------- the queue ---------- */
 
 export function addFiles(files) {
-  const ok = [...files].filter((f) => f && f.size >= 0);
-  if (!ok.length) return;
+  let took = 0;
+  for (const f of [...(files ?? [])]) {
+    if (!f || typeof f.name !== "string") continue;
+    queue.push(freshJob(f));
+    took += 1;
+  }
+  if (!took) return;
   document.getElementById("add-dlg")?.close();
-  let tray = document.getElementById("tray");
-  if (!tray) {
-    tray = document.createElement("div");
-    tray.id = "tray";
-    tray.className = "tray";
-    tray.setAttribute("aria-live", "polite");
-    document.body.append(tray);
-  }
-  for (const f of ok) {
-    const row = fileRow(f.name);
-    tray.append(row.el);
-    queue = queue.then(() => uploadOne(f, row)).then(() => onChange()).catch(() => {});
-  }
+  paintTray();
+  startQueue();
 }
 
-function fileRow(name) {
-  const el = document.createElement("div");
-  el.className = "tray-row";
-  el.innerHTML = `<div class="name">${esc(name)}</div>
-    <div class="bar"><i style="width:0"></i></div>
-    <div class="state">Uploading 0%</div>`;
-  const bar = el.querySelector(".bar > i");
-  const state = el.querySelector(".state");
-  const say = (text, pct) => {
-    state.textContent = text;
-    if (pct != null) bar.style.width = `${Math.min(100, pct)}%`;
+function freshJob(file) {
+  return {
+    id: `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    name: file.name,
+    size: Number(file.size) || 0,
+    file,
+    state: "waiting",
+    error: "",
+    loaded: 0,
+    total: 0,
+    chunks: 0,
+    waiting: 0,
+    cuttingTicks: 0,
+    docID: "",
   };
-  const done = (ok) => {
-    bar.style.width = "100%";
-    setTimeout(() => el.remove(), ok ? 2600 : 9000);
-  };
-  return { el, say, done };
 }
 
-function uploadOne(file, row) {
+async function runQueue() {
+  const done = new Set();
+  for (let job = nextToUpload(queue); job && !done.has(job); job = nextToUpload(queue)) {
+    done.add(job);
+    await uploadOne(job);
+  }
+  running = false;
+  paintTray();
+}
+
+/** One uploader at a time; a file dropped mid-run still joins the same line. */
+function startQueue() {
+  if (running) return;
+  running = true;
+  void runQueue();
+}
+
+/** The row the queue is on: the first one still waiting, in the order the files were dropped. */
+export function nextToUpload(jobs) {
+  return (jobs ?? []).find((j) => j.state === "waiting") ?? null;
+}
+
+/** A failed row goes to the back of the line, so one bad file never holds up the rest. */
+export function requeue(jobs, id) {
+  const list = [...(jobs ?? [])];
+  const i = list.findIndex((j) => j.id === id);
+  if (i < 0) return jobs;
+  const [old] = list.splice(i, 1);
+  list.push({ ...old, state: "waiting", error: "", loaded: 0, total: 0, chunks: 0, waiting: 0, cuttingTicks: 0, docID: "" });
+  return list;
+}
+
+export function retryJob(id) {
+  const next = requeue(queue, id);
+  if (next === queue) return;
+  queue.splice(0, queue.length, ...next);
+  paintTray();
+  startQueue();
+}
+
+function fail(job, message) {
+  job.state = "failed";
+  job.error = message;
+  paintTray();
+}
+
+function uploadOne(job) {
   return new Promise((resolve) => {
-    const ext = `.${(file.name.split(".").pop() ?? "").toLowerCase()}`;
+    const ext = extOf(job.name);
     if (!ACCEPT.includes(ext)) {
-      row.el.classList.add("failed");
-      row.say(`Unsupported file type: ${ext}`, 0);
-      row.done(false);
+      fail(job, `${ext} is not a book Folio can read. Try TXT, Markdown, HTML or EPUB.`);
       return resolve();
     }
-    if (file.size > 64 * 1024 * 1024) {
-      row.el.classList.add("failed");
-      row.say("The file is larger than 64 MiB", 0);
-      row.done(false);
+    if (job.size > MAX_BYTES) {
+      fail(job, "This file is larger than 64 MiB.");
       return resolve();
     }
+    job.state = "uploading";
+    job.loaded = 0;
+    job.total = job.size;
+    paintTray();
+
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `/api/${encodeURIComponent(getNode())}/upload`);
-    xhr.setRequestHeader("x-filename", encodeURIComponent(file.name));
+    xhr.setRequestHeader("x-filename", encodeURIComponent(job.name));
+    xhr.setRequestHeader("content-type", job.file.type || "application/octet-stream");
+
+    let ticker = null;
+    const stopTicker = () => {
+      if (ticker) clearInterval(ticker);
+      ticker = null;
+    };
+
     xhr.upload.addEventListener("progress", (e) => {
-      if (e.lengthComputable) row.say(`Uploading ${Math.round((e.loaded / e.total) * 100)}%`, (e.loaded / e.total) * 100);
+      job.loaded = e.loaded;
+      if (e.lengthComputable) job.total = e.total;
+      paintRow(job);
     });
     xhr.upload.addEventListener("load", () => {
-      row.say("Saving and cutting into passages…", 100);
+      job.loaded = job.size;
+      job.total = job.size;
+      job.state = "saving";
+      paintTray();
+      ticker = setInterval(() => {
+        if (job.state === "saving") job.state = "cutting";
+        if (job.state !== "cutting") return;
+        job.cuttingTicks = (job.cuttingTicks ?? 0) + 1;
+        paintRow(job);
+      }, 700);
     });
     xhr.addEventListener("error", () => {
-      row.el.classList.add("failed");
-      row.say("The connection dropped. Is the server still running?", 0);
-      row.done(false);
+      stopTicker();
+      fail(job, "The connection dropped. Is the server still running?");
+      resolve();
+    });
+    xhr.addEventListener("abort", () => {
+      stopTicker();
+      fail(job, "The upload was stopped.");
       resolve();
     });
     xhr.addEventListener("load", () => {
+      stopTicker();
       let data = {};
       try {
         data = JSON.parse(xhr.responseText || "{}");
       } catch {}
       if (xhr.status >= 200 && xhr.status < 300 && !data.error) {
-        row.say(`Added · ${fmt(data.chunks ?? 0)} passages`, 100);
-        row.done(true);
-        toast(`"${data.title ?? file.name}" is on your shelf`);
-      } else {
-        row.el.classList.add("failed");
-        row.say(data.error || `The server said no (HTTP ${xhr.status})`, 0);
-        row.done(false);
+        job.docID = data.docID ?? "";
+        job.chunks = Number(data.chunks) || 0;
+        job.waiting = 0;
+        job.title = data.title ?? job.name;
+        job.state = "cut";
+        paintTray();
+        toast(`"${job.title}" is on your shelf`);
+        try {
+          onChange();
+        } catch {}
+        void followEmbedding(job).then(resolve);
+        return;
       }
+      if (xhr.status === 409) fail(job, data.error || "This book was deleted before and its ID is retired; try again.");
+      else if (!xhr.status) fail(job, "The server did not answer. Is it still running?");
+      else fail(job, data.error || `The server said no (HTTP ${xhr.status}).`);
       resolve();
     });
-    xhr.setRequestHeader("content-type", file.type || "application/octet-stream");
-    xhr.send(file);
-  });
+    xhr.send(job.file);
+});
 }
 
-/* ---------- the drop veil on the home page ---------- */
+/** Polls the books list every 2 s until every passage of this book has a vector. */
+async function followEmbedding(job) {
+  await new Promise((r) => setTimeout(r, 600));
+  let misses = 0;
+  for (let tries = 0; tries < 3000 && moving(job); tries++) {
+    try {
+      const books = await call("/books");
+      const b = Array.isArray(books) ? books.find((x) => x.docID === job.docID) : null;
+      if (b) {
+        misses = 0;
+        job.chunks = Number(b.chunks) || job.chunks;
+        job.waiting = Number(b.unembedded) || 0;
+        job.title = b.title || job.title;
+        if (!job.waiting) return settle(job);
+        job.state = job.waiting < job.chunks ? "embedding" : "cut";
+        paintRow(job);
+      } else if (++misses > 5) {
+        return settle(job);
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+}
+
+function settle(job) {
+  job.state = "ready";
+  job.waiting = 0;
+  paintTray();
+  try {
+    onChange();
+  } catch {}
+}
+
+/* ---------- the tray ---------- */
+
+const rowOf = (id) => document.querySelector(`#upload-tray [data-job="${CSS.escape(id)}"]`);
+
+function trayEl() {
+  const have = document.getElementById("upload-tray");
+  if (have) return have;
+  const tray = document.createElement("div");
+  tray.id = "upload-tray";
+  tray.className = "tray up-tray";
+  tray.setAttribute("aria-live", "polite");
+  tray.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-retry]");
+    if (btn) retryJob(btn.dataset.retry);
+  });
+  document.body.append(tray);
+  return tray;
+}
+
+function rowEl(job) {
+  const el = document.createElement("div");
+  el.className = "tray-row up-row";
+  el.dataset.job = job.id;
+  el.innerHTML = `<div class="up-top">
+      <div class="name" title="${esc(job.name)}">${esc(job.name)}</div>
+      <div class="up-tag" data-tag hidden></div>
+    </div>
+    <div class="bar"><i></i></div>
+    <div class="state" role="status"></div>
+    <div class="up-foot" data-extra hidden></div>`;
+  return el;
+}
+
+function paintRow(job) {
+  const row = rowOf(job.id);
+  if (!row) return paintTray();
+  const text = statusText(job);
+  const state = row.querySelector(".state");
+  if (state.textContent !== text) state.textContent = text;
+  row.querySelector(".bar > i").style.width = `${Math.max(2, Math.round(progressPct(job)))}%`;
+  row.classList.toggle("failed", job.state === "failed");
+  row.classList.toggle("ready", job.state === "ready");
+  row.classList.toggle("live", moving(job));
+  const tag = row.querySelector("[data-tag]");
+  const label = job.state === "failed" ? "Failed" : job.state === "ready" ? "✓" : "";
+  if (tag.textContent !== label) tag.textContent = label;
+  tag.hidden = !label;
+  const extra = row.querySelector("[data-extra]");
+  const links = [];
+  if (job.state === "ready" && job.docID) {
+    links.push(`<a class="pill acc" href="#/read/${encodeURIComponent(job.docID)}">Open</a>`);
+    links.push(`<a class="pill" href="#/book/${encodeURIComponent(job.docID)}">Details</a>`);
+  }
+  if (job.state === "failed") links.push(`<button type="button" class="up-retry" data-retry="${esc(job.id)}">Retry</button>`);
+  const html = links.join("");
+  if (extra.innerHTML !== html) extra.innerHTML = html;
+  extra.hidden = !html;
+}
+
+function paintTray() {
+  if (!queue.length && !document.getElementById("upload-tray")) return;
+  const tray = trayEl();
+  const known = new Set(queue.map((j) => j.id));
+  for (const el of [...tray.querySelectorAll("[data-job]")]) if (!known.has(el.dataset.job)) el.remove();
+  const head = tray.querySelector(".up-head");
+  if (!queue.length) {
+    tray.remove();
+    return;
+  }
+  const summary = queueSummary(queue);
+  const settled = queue.every((j) => !moving(j));
+  let bar = head;
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.className = "up-head";
+    tray.prepend(bar);
+  }
+  bar.innerHTML = `<span class="up-sum">${esc(summary)}</span>
+    <span class="up-head-btns">
+      <button type="button" class="up-min" aria-expanded="${tray.classList.contains("collapsed") ? "false" : "true"}">${tray.classList.contains("collapsed") ? "Show" : "Hide"}</button>
+      ${settled ? `<button type="button" class="up-clear">Clear</button>` : ""}
+    </span>`;
+  bar.querySelector(".up-min").addEventListener("click", () => {
+    tray.classList.toggle("collapsed");
+    paintTray();
+  });
+  bar.querySelector(".up-clear")?.addEventListener("click", () => {
+    queue.length = 0;
+    paintTray();
+  });
+
+  for (const job of queue) {
+    if (!rowOf(job.id)) tray.append(rowEl(job));
+    paintRow(job);
+  }
+  const shown = [...tray.querySelectorAll("[data-job]")].map((el) => el.dataset.job);
+  const wanted = queue.map((j) => j.id);
+  if (shown.join("\u0000") !== wanted.join("\u0000")) for (const id of wanted) tray.append(rowOf(id));
+}
+
+/* ---------- the drop veil ---------- */
+
+let veilWired = false;
 
 function wireDropVeil() {
   const veil = document.getElementById("drop-veil");
-  if (!veil) return;
+  if (!veil || veilWired) return;
+  veilWired = true;
   let depth = 0;
   const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
   const hide = () => {
@@ -236,12 +521,12 @@ function wireDropVeil() {
     veil.hidden = true;
   };
   window.addEventListener("dragenter", (e) => {
-    if (!hasFiles(e) || !document.body.classList.contains("home")) return;
+    if (!hasFiles(e) || !document.body.classList.contains("home") || document.querySelector("dialog[open]")) return;
     depth += 1;
     veil.hidden = false;
   });
   window.addEventListener("dragover", (e) => {
-    if (hasFiles(e)) e.preventDefault();
+    if (hasFiles(e) && document.body.classList.contains("home")) e.preventDefault();
   });
   window.addEventListener("dragleave", () => {
     depth = Math.max(0, depth - 1);
@@ -249,10 +534,12 @@ function wireDropVeil() {
   });
   window.addEventListener("drop", (e) => {
     // the dialog takes its own drops
-    if (!document.body.classList.contains("home") || document.querySelector("dialog[open]")) return;
+    if (!hasFiles(e) || !document.body.classList.contains("home") || document.querySelector("dialog[open]")) return;
     e.preventDefault();
     const files = e.dataTransfer?.files;
     hide();
     if (files?.length) addFiles([...files]);
   });
 }
+
+if (typeof document !== "undefined") queueMicrotask(wireDropVeil);
