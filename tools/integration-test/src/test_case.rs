@@ -27,6 +27,8 @@ pub struct State {
     pub bindings: Bindings,
     /// The transactions the test began, in order; actions name one by index.
     pub txns: Txns,
+    /// The patch an `async` action started and the test has not awaited yet.
+    pub pending_patch: PendingPatch,
     /// The subscriptions the test opened, by name, until it reads them.
     pub subscriptions: crate::actions::Subscriptions,
     /// Stream-protocol streams the test keeps open across actions.
@@ -63,6 +65,31 @@ impl Txns {
 
     pub fn get(&self, index: usize) -> Option<TxnId> {
         self.0.load_clone().get(index).copied()
+    }
+}
+
+/// One async patch's result, written once by the thread that ran it. The error
+/// is a message, because the failure itself is not cloneable.
+pub type PatchOutcome = Arc<regolith::sync::OnceCell<Result<Value, String>>>;
+
+/// The async patch a test started, until its `Await` takes it. Shared by every
+/// clone of the state; a one-slot handoff, because a thread's handle cannot be
+/// joined through a clone of the state.
+#[derive(Clone, Default)]
+pub struct PendingPatch(Arc<Atom<Option<PatchOutcome>>>);
+
+impl PendingPatch {
+    /// Makes a fresh cell for the patch about to start, and returns it.
+    pub fn start(&self) -> PatchOutcome {
+        let outcome: PatchOutcome = Arc::new(regolith::sync::OnceCell::new());
+        self.0.store(Some(outcome.clone()));
+        outcome
+    }
+
+    /// The outcome the test has not awaited yet, if it has one.
+    pub fn take(&self) -> Option<PatchOutcome> {
+        // Cloned through the `Removed` guard: the swap retires it deferred.
+        (*self.0.swap(None)).clone()
     }
 }
 
