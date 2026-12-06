@@ -243,6 +243,8 @@ impl Node {
     ) -> Result<Self> {
         config.discover_api_certificates();
         config.api.validate()?;
+        #[cfg(feature = "vera")]
+        super::server_acp::require_vera_identity_key(&config, user_identity.as_deref())?;
         // Reject invalid TLS before starting stores or background tasks.
         let tls = if config.api.tls_enabled() {
             Some(
