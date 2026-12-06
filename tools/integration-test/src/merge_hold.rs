@@ -83,7 +83,7 @@ impl MergeValidator for MergeHold {
         &self,
         _candidate: &MergeCandidate<'_>,
         _view: &dyn MergeView,
-    ) -> Result<MergeVerdict, String> {
+    ) -> db::Result<MergeVerdict> {
         let mut pending = Pending {
             hold: self,
             answered: false,
