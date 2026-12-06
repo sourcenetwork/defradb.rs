@@ -139,6 +139,8 @@ impl EpochedCollections {
     /// Completed by the next publication of the collection map: a reader
     /// that only cares whether the set of collections changed waits here
     /// instead of scanning it on a timer.
+    // The downsample task, its only reader outside tests, is native only.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn changed(&self) -> regolith::sync::Notified<'_> {
         self.changed.notified()
     }

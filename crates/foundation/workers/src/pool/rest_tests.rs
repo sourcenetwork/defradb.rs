@@ -38,8 +38,16 @@ fn block_until(release: &AtomicBool) {
     }
 }
 
+/// What a worker's stats must show for [`reported`] to find it.
+trait FoundStats: Fn(&WorkerStats) -> bool {}
+
+impl<CallbackImplementation> FoundStats for CallbackImplementation where
+    CallbackImplementation: Fn(&WorkerStats) -> bool + ?Sized
+{
+}
+
 /// Waits up to [`FOUND_WITHIN`] for some worker's stats to show `found`.
-fn reported(pool: &Pool, found: impl Fn(&WorkerStats) -> bool) -> bool {
+fn reported(pool: &Pool, found: impl FoundStats) -> bool {
     let started = Instant::now();
     while started.elapsed() < FOUND_WITHIN {
         if pool.stats().workers.iter().any(&found) {
