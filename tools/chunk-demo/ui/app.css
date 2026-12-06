@@ -88,6 +88,15 @@ button[disabled]{opacity:.55;cursor:progress}
 .head-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .node-pick{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--mute)}
 .node-pick select{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:5px 10px;font-size:12.5px;color:var(--mute)}
+
+/* ---------- your reading ---------- */
+.read-strip{display:flex;flex-wrap:wrap;align-items:center;gap:8px 30px;margin-top:12px;padding:13px 18px;
+  background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+.strip-title{font:650 12px var(--f-ui);letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
+.strip-nums{display:flex;flex-wrap:wrap;gap:8px 32px}
+.stat{display:flex;align-items:baseline;gap:7px}
+.stat b{font:700 20px/1 var(--f-display);color:var(--accent);font-variant-numeric:tabular-nums}
+.stat span{font-size:12.5px;color:var(--mute)}
 .hero{padding:18px 0 6px}
 .askbar{display:flex;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:16px;
   padding:6px 6px 6px 18px;box-shadow:var(--shadow);max-width:720px}
@@ -116,6 +125,15 @@ section.band{margin-top:42px}
 .bar>i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .3s}
 
 /* ---------- shelf ---------- */
+.shelf-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:18px}
+.shelf-tools input{flex:1 1 200px;min-width:0;max-width:360px;border:1px solid var(--line);background:var(--panel);
+  border-radius:999px;padding:8px 14px;font-size:13.5px}
+.shelf-tools input::placeholder{color:var(--mute)}
+.shelf-tools input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.sort-pick{display:flex;align-items:center}
+.sort-pick select{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:8px 12px;
+  font-size:13px;color:var(--ink);cursor:pointer}
+.sort-pick select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:var(--shelf-gap) 20px}
 .book{position:relative;min-width:0}
 .book-open{display:block;width:100%;padding:0;border:none;background:none;text-align:left;cursor:pointer;text-decoration:none;color:var(--ink)}
@@ -139,6 +157,7 @@ section.band{margin-top:42px}
 .book-author{font-size:12.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .book-status{font-size:12px;color:var(--mute);margin-top:2px}
 .book-status .idx{color:var(--new)}
+.book-status .done{color:var(--keep)}
 .book-menu{position:absolute;top:6px;right:6px;width:32px;height:32px;padding:0;border-radius:999px;display:grid;place-items:center;
   background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);font-size:16px;line-height:1;opacity:0;transition:opacity .15s}
 .book:hover .book-menu,.book-menu:focus-visible,.book-menu[aria-expanded="true"]{opacity:1}
@@ -156,6 +175,9 @@ section.band{margin-top:42px}
 .empty h2{font-size:22px}
 .empty .drop{cursor:pointer}
 .empty .drop:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.filter-empty{max-width:440px;padding:26px 22px}
+.filter-empty h2{font-size:18px}
+.filter-empty .link{border:none;background:none;padding:2px;color:var(--accent);font-size:13.5px;text-decoration:underline;cursor:pointer}
 .drop{margin-top:6px;width:100%;border:2px dashed var(--line);border-radius:14px;padding:30px 20px;color:var(--mute);
   display:grid;gap:6px;justify-items:center;transition:border-color .15s,background .15s;background:var(--panel-2)}
 .drop.over{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
@@ -396,6 +418,8 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
   .askbar{padding-left:14px;border-radius:14px}
   .askbar input{font-size:16px;padding:9px 0}
   .shelf{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 14px}
+  .shelf-tools input{max-width:none}
+  .stat b{font-size:18px}
   .cover{max-width:none}
   .cover .ct{font-size:12.5px;-webkit-line-clamp:3}
   .cover .ca{font-size:9.5px}

@@ -12,6 +12,27 @@ const logo = `<svg class="mark" viewBox="0 0 34 34" aria-hidden="true">
   <rect x="23" y="22" width="4" height="8" rx="1" fill="var(--keep)" opacity=".45"/></svg>`;
 
 const POLL_MS = 4000;
+const SORT_KEY = "folio-sort";
+const SORTS = ["recent", "title", "author", "progress"];
+
+const readSort = () => {
+  try {
+    const s = localStorage.getItem(SORT_KEY);
+    return SORTS.includes(s) ? s : "recent";
+  } catch {
+    return "recent";
+  }
+};
+
+const keepSort = (s) => {
+  try {
+    localStorage.setItem(SORT_KEY, s);
+  } catch {}
+};
+
+/** One label for the shelf's status line; 99% is how the reader rounds a finished book. */
+const progressLabel = (percent) =>
+  percent >= 99 ? `<span class="done">Finished</span>` : percent > 0 ? `${Math.round(percent)}% read` : "Not started";
 
 function ago(at) {
   const t = new Date(at ?? 0).getTime();
@@ -41,6 +62,15 @@ export async function renderHome(host) {
       </div>
     </header>
 
+    <section class="read-strip" id="read-strip" aria-label="Your reading" hidden>
+      <h2 class="strip-title">Your reading</h2>
+      <div class="strip-nums">
+        <div class="stat"><b id="stat-started">0</b><span>books started</span></div>
+        <div class="stat"><b id="stat-finished">0</b><span>books finished</span></div>
+        <div class="stat"><b id="stat-pages">0</b><span>pages read</span></div>
+      </div>
+    </section>
+
     <section class="hero">
       <form class="askbar" id="askform">
         <label class="sr" for="ask">Ask your library</label>
@@ -56,6 +86,17 @@ export async function renderHome(host) {
 
     <section class="band">
       <div class="band-head"><h2>Your shelf</h2><span class="small muted" id="shelf-count"></span></div>
+      <div class="shelf-tools" id="shelf-tools" hidden>
+        <label class="sr" for="shelf-filter">Filter by title or author</label>
+        <input id="shelf-filter" type="search" placeholder="Filter by title or author" autocomplete="off">
+        <label class="sort-pick"><span class="sr">Sort the shelf</span>
+          <select id="shelf-sort" aria-label="Sort the shelf">
+            <option value="recent">Recent</option>
+            <option value="title">Title</option>
+            <option value="author">Author</option>
+            <option value="progress">Progress</option>
+          </select></label>
+      </div>
       <div class="shelf" id="shelf"></div>
       <div id="shelf-empty"></div>
     </section>
@@ -68,10 +109,18 @@ export async function renderHome(host) {
   const count = host.querySelector("#shelf-count");
   const tag = host.querySelector("#node-tag");
   const select = host.querySelector("#node-sel");
+  const tools = host.querySelector("#shelf-tools");
+  const filter = host.querySelector("#shelf-filter");
+  const sortSel = host.querySelector("#shelf-sort");
+  const strip = host.querySelector("#read-strip");
 
   let timer = null;
   let stopped = false;
   let dialog = null;
+  let books = [];
+  let failure = null;
+  let term = "";
+  let sortKey = readSort();
 
   /* header + node choice */
   const paintDevice = () => {
@@ -92,6 +141,30 @@ export async function renderHome(host) {
     location.hash = `#/ask?q=${encodeURIComponent(q)}`;
   });
 
+  sortSel.value = sortKey;
+  sortSel.addEventListener("change", () => {
+    sortKey = SORTS.includes(sortSel.value) ? sortSel.value : "recent";
+    keepSort(sortKey);
+    paintShelf();
+  });
+
+  filter.addEventListener("input", () => {
+    term = filter.value.trim();
+    paintShelf();
+  });
+
+  filter.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !filter.value) return;
+    clearFilter();
+  });
+
+  function clearFilter() {
+    filter.value = "";
+    term = "";
+    paintShelf();
+    filter.focus();
+  }
+
   const onKey = (e) => {
     if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target;
@@ -107,6 +180,7 @@ export async function renderHome(host) {
   });
 
   empty.addEventListener("click", (e) => {
+    if (e.target.closest("#clear-filter")) return clearFilter();
     if (!e.target.closest("#empty-add, #empty-classics, .drop")) return;
     dialog ??= mountDialog();
     openAddDialog(e.target.closest("#empty-classics") ? "gut" : "files");
@@ -136,13 +210,26 @@ export async function renderHome(host) {
   /* the shelf and the reading row */
   async function refresh() {
     clearTimeout(timer);
-    const [books, reading] = await Promise.allSettled([call("/books"), call("/reading")]);
+    const [got, reading] = await Promise.allSettled([call("/books"), call("/reading")]);
     if (stopped) return;
-    const list = books.status === "fulfilled" && Array.isArray(books.value) ? books.value : [];
+    books = got.status === "fulfilled" && Array.isArray(got.value) ? got.value : [];
+    failure = got.status === "rejected" ? got.reason : null;
     const recent = reading.status === "fulfilled" && Array.isArray(reading.value) ? reading.value : [];
-    paintShelf(list, books.status === "rejected" ? books.reason : null);
+    paintShelf();
     paintReading(recent);
-    if (list.some((b) => (b.unembedded ?? 0) > 0)) timer = setTimeout(refresh, POLL_MS);
+    paintStats(recent);
+    if (books.some((b) => (b.unembedded ?? 0) > 0)) timer = setTimeout(refresh, POLL_MS);
+  }
+
+  function paintStats(list) {
+    // A reading row is written the first time a book is opened, so a row is a book started.
+    strip.hidden = list.length === 0;
+    if (!list.length) return;
+    host.querySelector("#stat-started").textContent = fmt(list.length);
+    host.querySelector("#stat-finished").textContent = fmt(list.filter((r) => (r.percent ?? 0) >= 99).length);
+    // Ten lines of 180 characters is a page, and each row rounds on its own so one long book cannot round away another.
+    const pages = list.reduce((sum, r) => sum + Math.round((r.offset ?? 0) / 1800), 0);
+    host.querySelector("#stat-pages").textContent = fmt(pages);
   }
 
   function paintReading(list) {
@@ -165,17 +252,48 @@ export async function renderHome(host) {
     }
   }
 
-  function paintShelf(list, failure) {
+  function matches(b) {
+    if (!term) return true;
+    const t = term.toLowerCase();
+    return String(b.title ?? "").toLowerCase().includes(t) || String(b.author ?? "").toLowerCase().includes(t);
+  }
+
+  function sorted(list) {
+    const by = (a, b) => String(a ?? "").localeCompare(String(b ?? ""), undefined, { sensitivity: "base" });
+    const out = [...list];
+    if (sortKey === "title") out.sort((a, b) => by(a.title, b.title));
+    else if (sortKey === "author") out.sort((a, b) => by(a.author, b.author) || by(a.title, b.title));
+    else if (sortKey === "progress") out.sort((a, b) => (b.percent ?? 0) - (a.percent ?? 0) || by(a.title, b.title));
+    // No upload date is stored, so unread books keep the server's order, which is what the shelf had before.
+    else out.sort((a, b) => new Date(b.updatedAt ?? 0).getTime() - new Date(a.updatedAt ?? 0).getTime());
+    return out;
+  }
+
+  function paintShelf() {
     shelf.innerHTML = "";
-    count.textContent = list.length ? `${list.length} ${list.length === 1 ? "book" : "books"}` : "";
-    if (!list.length) {
+    tools.hidden = books.length === 0;
+    if (!books.length) {
+      count.textContent = "";
       empty.innerHTML = emptyState(failure ? calm(failure) : null);
+      shelf.hidden = true;
+      return;
+    }
+    const shown = sorted(books.filter(matches));
+    count.textContent = term
+      ? `${shown.length} of ${books.length} ${books.length === 1 ? "book" : "books"}`
+      : `${books.length} ${books.length === 1 ? "book" : "books"}`;
+    if (!shown.length) {
+      empty.innerHTML = `<div class="empty filter-empty">
+        <h2>No books match “${esc(term)}”.</h2>
+        <p class="note">Try a shorter word, or clear the filter to see the whole shelf.</p>
+        <button class="link" type="button" id="clear-filter">Clear the filter</button>
+      </div>`;
       shelf.hidden = true;
       return;
     }
     empty.innerHTML = "";
     shelf.hidden = false;
-    for (const b of list) shelf.append(bookCard(b));
+    for (const b of shown) shelf.append(bookCard(b));
   }
 
   function bookCard(b) {
@@ -227,8 +345,7 @@ export async function renderHome(host) {
   function statusOf(b) {
     const bits = [];
     if ((b.unembedded ?? 0) > 0) bits.push(`<span class="idx">Indexing passages… ${fmt(b.unembedded)} left</span>`);
-    const pct = Math.round(b.percent ?? 0);
-    bits.push(pct > 0 ? `${pct}% read` : "New");
+    bits.push(progressLabel(b.percent ?? 0));
     return bits.join(" · ");
   }
 
