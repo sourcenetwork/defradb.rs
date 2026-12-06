@@ -55,7 +55,7 @@ impl RpcTransport for EmbeddedTransport {
                                 .map_err(client_error)??;
                             let encoded = serde_json::to_string(&id).map_err(ClientError::Json)?;
                             if !crate::call::within(encoded.len(), max_bytes) {
-                                return Err(client_error(Failure::TooLarge));
+                                return Err(client_error(Failure::TooLarge).into());
                             }
                             // The local backup never took this request. Its proof can still
                             // arrive through the verified history of the active device.
