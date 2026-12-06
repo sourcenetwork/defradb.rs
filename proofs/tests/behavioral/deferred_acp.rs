@@ -15,10 +15,11 @@ fn user_count(v: &Value) -> usize {
     v["User"].as_array().map(|a| a.len()).unwrap_or(0)
 }
 
-/// A client with a root of its own, so the developer's config in $HOME is never read.
+/// A client that never reads the developer's config in $HOME.
 fn client(binary: &Path, url: &str) -> Command {
-    let rootdir = std::env::temp_dir().join(format!("defra-client-{}", std::process::id()));
-    std::fs::create_dir_all(&rootdir).expect("create isolated CLI root directory");
+    // One fixed empty root, as the integration tests use, so no run leaves a directory behind.
+    let rootdir = std::env::temp_dir().join("defra-cli-rootdir");
+    std::fs::create_dir_all(&rootdir).expect("create the CLI root directory");
     let mut command = Command::new(binary);
     command
         .arg("--rootdir")
