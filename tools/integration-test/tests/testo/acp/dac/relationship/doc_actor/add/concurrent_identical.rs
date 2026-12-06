@@ -12,11 +12,9 @@ use super::super::race_fixture::{note, owner, read_as_reader, ROUNDS};
 #[mantra_macros::req_test("defra.acp.relationship.concurrent_identical_add")]
 fn concurrent_identical_adds_report_one_existing_relationship() {
     let mut test = note(integration_test::scenario_id!());
-    test.client_types = Some(&[
-        ClientType::InProcess,
-        ClientType::RustHttp,
-        ClientType::GoHttp,
-    ]);
+    // Go can report both concurrent adds as changes or only one, run to run,
+    // so it is no reference for the race and the test runs on Rust only.
+    test.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp]);
     for round in 1..=ROUNDS {
         test.actions.push(
             AddDACActorRelationship {

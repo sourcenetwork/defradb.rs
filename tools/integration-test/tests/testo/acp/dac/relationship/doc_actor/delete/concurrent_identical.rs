@@ -12,11 +12,9 @@ use super::super::race_fixture::{note, owner, read_as_reader, ROUNDS};
 #[mantra_macros::req_test("defra.acp.relationship.concurrent_identical_delete")]
 fn concurrent_identical_deletes_report_one_removed_relationship() {
     let mut test = note(integration_test::scenario_id!());
-    test.client_types = Some(&[
-        ClientType::InProcess,
-        ClientType::RustHttp,
-        ClientType::GoHttp,
-    ]);
+    // Go can report both concurrent deletes as removals or only one, run to
+    // run, so it is no reference for the race and the test runs on Rust only.
+    test.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp]);
     for _ in 0..ROUNDS {
         test.actions.push(
             AddDACActorRelationship {

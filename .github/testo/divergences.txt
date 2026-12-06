@@ -186,11 +186,6 @@ testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
 
-# Go can report both concurrent adds as changes; Rust reports exactly one winner.
-testo acp::dac::relationship::doc_actor::add::concurrent_identical::concurrent_identical_adds_report_one_existing_relationship
-# Go can report both concurrent deletes as removals; Rust reports exactly one winner.
-testo acp::dac::relationship::doc_actor::delete::concurrent_identical::concurrent_identical_deletes_report_one_removed_relationship
-
 # Go has no origin tag: it ignores the x-defradb-origin header, so a tagged subscription also receives the updates its own
 # tagged requests made. Rust skips them before running the subscription's query.
 testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made
