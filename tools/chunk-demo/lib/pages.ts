@@ -107,9 +107,29 @@ function splitLong(piece: Piece, limit: number): Piece[] {
   return out;
 }
 
+const afterSpace = (text: string, at: number) => {
+  let n = at;
+  while (n < text.length && /\s/.test(text[n])) n++;
+  return n;
+};
+
+/** Where a half-full page cuts a paragraph: the last sentence end in the room left, else the last space. */
+function cutWithin(text: string, room: number): { cut: number; next: number } | null {
+  const window = text.slice(0, Math.max(0, room));
+  for (let i = window.length - 1; i > 0; i--) {
+    if (/[.!?]/.test(window[i]) && i + 1 < text.length && /\s/.test(text[i + 1])) {
+      return { cut: i + 1, next: afterSpace(text, i + 1) };
+    }
+  }
+  const space = window.lastIndexOf(" ");
+  return space > 0 ? { cut: space, next: afterSpace(text, space) } : null;
+}
+
 export function paginate(body: string, size: PageSize): Paginated {
   const limit = pageLimit(size);
   const pieces = piecesOf(body).flatMap((p) => splitLong(p, limit));
+  // The loop splits paragraphs, so it walks a copy and leaves `pieces` for the heading list.
+  const queue = [...pieces];
   const pages: Page[] = [];
   let open: { paragraphs: string[]; offsets: number[]; headings: number[]; start: number; end: number } | null = null;
   const close = () => {
@@ -117,14 +137,39 @@ export function paginate(body: string, size: PageSize): Paginated {
     pages.push({ index: pages.length, ...open, chapter: "" });
     open = null;
   };
-  for (const p of pieces) {
-    const end = p.offset + p.text.length;
-    if (open && end - open.start > limit) close();
-    if (!open) open = { paragraphs: [], offsets: [], headings: [], start: p.offset, end };
+  const put = (p: Piece) => {
+    if (!open) return;
     if (p.heading) open.headings.push(open.paragraphs.length);
     open.paragraphs.push(p.text);
     open.offsets.push(p.offset);
-    open.end = end;
+    open.end = p.offset + p.text.length;
+  };
+  for (let i = 0; i < queue.length; i++) {
+    const p = queue[i];
+    if (!open) open = { paragraphs: [], offsets: [], headings: [], start: p.offset, end: p.offset };
+    const roomEnd = open.start + limit;
+    if (p.offset + p.text.length <= roomEnd) {
+      put(p);
+      continue;
+    }
+    // A quarter of a page or more of room earns a split, so the page does not sit part empty.
+    const room = roomEnd - p.offset;
+    const cut = open.paragraphs.length > 0 && room >= limit * 0.25 ? cutWithin(p.text, room) : null;
+    if (!cut) {
+      if (!open.paragraphs.length) {
+        put(p);
+        continue;
+      }
+      close();
+      i--;
+      continue;
+    }
+    const rest = p.text.slice(cut.next);
+    put({ text: p.text.slice(0, cut.cut), offset: p.offset, heading: p.heading });
+    close();
+    if (!rest) continue;
+    queue[i] = { text: rest, offset: p.offset + cut.next, heading: false };
+    i--;
   }
   close();
   const heads = pieces.filter((p) => p.heading);

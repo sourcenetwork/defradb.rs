@@ -1,6 +1,6 @@
 // The reader: paged spreads, position by character offset, highlights, contents and text settings.
 import { busy, esc } from "../js/core.js";
-import { call, calm, getSize, setSizePref, getTheme, setThemePref, syncTheme } from "./store.js";
+import { call, calm, getSize, setSizePref, getTheme, setThemePref, syncTheme, getFit, setFit } from "./store.js";
 
 const COLORS = ["yellow", "green", "blue", "pink"];
 // The Aa sizes are the fallback for a box we cannot measure, as when the page is not laid out yet.
@@ -59,6 +59,9 @@ export async function renderReader(host, params = {}) {
   let saveTimer = null;
   let hideTimer = null;
   let resized = null;
+  let fillRaises = 0; // the two chances a spread gets to grow into its box before the size is kept
+  let flashTarget = null; // the offset a jump asked to show, kept so a repaint of the spread fades it again
+  let flashTimer = null;
   const popups = new Set();
   const drawers = new Set();
 
@@ -143,7 +146,8 @@ export async function renderReader(host, params = {}) {
     const line = parseFloat(getComputedStyle(para).lineHeight) || 0;
     const charW = charWidth(probe, para);
     // .rd-foot is in the probe so the body measures the same height a real page gives it
-    const lines = Math.floor(body.clientHeight / Math.max(1, line));
+    const pad = parseFloat(getComputedStyle(body).paddingTop) || 0; // the air above the text is not a line
+    const lines = Math.floor((body.clientHeight - pad) / Math.max(1, line));
     const perLine = Math.floor(para.clientWidth / Math.max(0.1, charW));
     probe.remove();
     const chars = Math.floor(lines * perLine * 0.92);
@@ -171,24 +175,75 @@ export async function renderReader(host, params = {}) {
       return last ? last.offsetTop + last.offsetHeight > b.clientHeight + 1 : b.scrollHeight > b.clientHeight + 1;
     });
 
-  /** Paragraph text with the highlights that cover it, as ranges inside this paragraph. */
+  /** How full the fullest page on screen is, as the bottom of its last paragraph over the box's room. */
+  function fullness() {
+    let best = 0;
+    pages.forEach((p, i) => {
+      const body = spreadEl.children[i]?.querySelector(".rd-body");
+      // the last page of the book is short by nature and says nothing about the estimate
+      if (!body || (total && p.index >= total - 1)) return;
+      const room = body.clientHeight;
+      if (!room) return;
+      const last = body.lastElementChild;
+      const used = last ? last.offsetTop + last.offsetHeight : 0;
+      if (used / room > best) best = used / room;
+    });
+    return best;
+  }
+
+  /** The screen a settled size belongs to: the same window and the same Aa size lay out the same box. */
+  const fitKey = () => `${window.innerWidth}x${window.innerHeight}:${sizePref}`;
+
+  /** Paragraph text with the highlights and the Gutenberg italics that cover it, as ranges inside this paragraph. */
   function markedText(text, start) {
     const end = start + text.length;
     const hits = highlights
       .filter((h) => Number(h.end) > start && Number(h.start) < end)
-      .sort((a, b) => Number(a.start) - Number(b.start));
-    if (!hits.length) return esc(text);
-    let out = "";
-    let pos = 0;
+      .sort((a, b) => Number(a.start) - Number(b.start))
+      .map((h) => ({
+        s: Math.max(0, Number(h.start) - start),
+        e: Math.min(text.length, Number(h.end) - start),
+        color: h.color || "yellow",
+        id: h._docID,
+      }))
+      .filter((h) => h.e > h.s);
+    const runs = italicRuns(text);
+    if (!hits.length && !runs.length) return esc(text);
+    const cuts = new Set([0, text.length]);
     for (const h of hits) {
-      const s = Math.max(pos, Math.max(0, Number(h.start) - start));
-      const e = Math.min(text.length, Number(h.end) - start);
-      if (e <= s) continue;
-      if (s > pos) out += esc(text.slice(pos, s));
-      out += `<mark class="hl c-${esc(h.color || "yellow")}" data-hid="${esc(h._docID)}">${esc(text.slice(s, e))}</mark>`;
-      pos = e;
+      cuts.add(h.s);
+      cuts.add(h.e);
     }
-    if (pos < text.length) out += esc(text.slice(pos));
+    // a run's two underscores are their own cuts, so they can be hidden without moving any offset
+    for (const r of runs) {
+      cuts.add(r.s - 1);
+      cuts.add(r.s);
+      cuts.add(r.e);
+      cuts.add(r.e + 1);
+    }
+    const at = [...cuts].filter((n) => n >= 0 && n <= text.length).sort((a, b) => a - b);
+    let out = "";
+    for (let i = 0; i < at.length - 1; i++) {
+      const a = at[i];
+      const b = at[i + 1];
+      if (b <= a) continue;
+      const kept = runs.some((r) => (a === r.s - 1 && b === r.s) || (a === r.e && b === r.e + 1));
+      let piece = kept ? `<span class="mk">_</span>` : esc(text.slice(a, b));
+      const hit = hits.find((h) => h.s <= a && h.e >= b);
+      if (hit) piece = `<mark class="hl c-${esc(hit.color)}" data-hid="${esc(hit.id)}">${piece}</mark>`;
+      if (runs.some((r) => r.s <= a && r.e >= b)) piece = `<em>${piece}</em>`;
+      out += piece;
+    }
+    return out;
+  }
+
+  /** The inner ranges of `_word_` pairs, with the underscores left outside so a `_` in prose is left alone. */
+  function italicRuns(text) {
+    const out = [];
+    for (const m of text.matchAll(/(^|[\s([{"“'«—])_([^_\n]{1,400}?)_(?=$|[\s)\]}"”'»—.,;:!?…])/g)) {
+      const s = m.index + m[1].length + 1;
+      out.push({ s, e: s + m[2].length });
+    }
     return out;
   }
 
@@ -225,12 +280,17 @@ export async function renderReader(host, params = {}) {
     pgEl.textContent = `Page ${first.index + 1} of ${total || first.index + 1} · ${pctThrough(first.start)}%`;
     chapEl.textContent = ch;
     if (flashOffset != null) {
-      flashAt(flashOffset);
-      flashOffset = null; // only the first paint after a jump pulses
+      flashTarget = flashOffset;
+      flashOffset = null; // only a jump sets a target; every paint of it keeps the fade on the words
+    }
+    if (flashTarget != null) {
+      const want = flashTarget;
+      // the paragraph's box is only where it lands after the frame that lays it out and the one that shows it
+      requestAnimationFrame(() => requestAnimationFrame(() => !dead && flashAt(want)));
     }
   }
 
-  /** A 2 s pulse on the paragraph holding an offset, from `?at=` or a highlight jump. */
+  /** A 2.5 s fade on the paragraph holding an offset, from `?at=` or a highlight jump. */
   function flashAt(offset) {
     const nodes = [...spreadEl.querySelectorAll("[data-start]")];
     let hit = null;
@@ -249,7 +309,16 @@ export async function renderReader(host, params = {}) {
     hit.classList.remove("flash");
     void hit.offsetWidth;
     hit.classList.add("flash");
-    setTimeout(() => hit.classList.remove("flash"), 2100);
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => hit.classList.remove("flash"), 2600);
+  }
+
+  /** A spread at a new size, found by offset so the reader keeps their place in the words. */
+  async function resizedTo(size, keep) {
+    fit = Math.max(400, Math.min(8000, Math.round(size)));
+    cache = new Map(); // a smaller page is a different page, so nothing cached under this size still holds
+    const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${keep}&size=${fit}`).catch(() => null);
+    return loc && Number.isFinite(loc.page) ? loc.page : null;
   }
 
   async function go(index, opts = {}) {
@@ -271,21 +340,46 @@ export async function renderReader(host, params = {}) {
       // one refetch at 85%, found by offset so the reader keeps their place in the words
       const was = fit;
       const keep = list[0].start ?? 0;
-      fit = Math.max(400, Math.round(fit * 0.85));
-      cache = new Map(); // a smaller page is a different page, so nothing cached under this size still holds
-      const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${keep}&size=${fit}`).catch(() => null);
-      await go(loc && Number.isFinite(loc.page) ? loc.page : target, { ...opts, refit: true });
+      const at = await resizedTo(fit * 0.85, keep);
+      await go(at ?? target, { ...opts, refit: true });
       if (overflows()) {
         // the estimate was wrong for this one page; the old size keeps every other page right
-        fit = was;
-        cache = new Map();
-        const back = await call(`/books/${encodeURIComponent(id)}/locate?offset=${keep}&size=${fit}`).catch(() => null);
-        await go(back && Number.isFinite(back.page) ? back.page : target, { ...opts, refit: true });
+        const back = await resizedTo(was, keep);
+        await go(back ?? target, { ...opts, refit: true });
       }
+      setFit(fitKey(), fit); // whatever this spread settled on is the size this screen wants
       return;
+    }
+    // A page that ends well above its footer means the estimate ran low; two raises, then keep the size.
+    if (!opts.refit) {
+      await Promise.race([fontsReady(), new Promise((r) => setTimeout(r, 400))]);
+      while (await grow(list[0].start ?? 0, opts)) {}
+      setFit(fitKey(), fit);
     }
     void load(page + pageCount(), pageCount()).catch(() => {}); // prefetch the next spread
     if (!opts.quiet) scheduleSave();
+  }
+
+  /** Grows the size of the spread on screen toward the room its fullest page leaves unused. */
+  async function grow(keep, opts) {
+    if (dead || fillRaises >= 2) return false;
+    const filled = fullness();
+    // nothing painted, or a page that already fills the box
+    if (!(filled > 0.05 && filled < 0.85)) return false;
+    // the room over the room used, kept a little under so the next page cannot clip
+    const want = Math.min(fit * 1.6, (fit / filled) * 0.95);
+    if (!(want > fit * 1.02)) return false;
+    const was = fit;
+    fillRaises += 1;
+    const at = await resizedTo(want, keep);
+    if (at == null || dead) return false;
+    await go(at, { ...opts, refit: true });
+    if (overflows()) {
+      // this spread held more text than the raise allowed; the size that fit keeps the rest right
+      const back = await resizedTo(was, keep);
+      if (back != null && !dead) await go(back, { ...opts, refit: true });
+    }
+    return true;
   }
 
   const next = () => go(page + pageCount());
@@ -308,7 +402,8 @@ export async function renderReader(host, params = {}) {
     setSizePref(sizePref);
     rd.dataset.size = sizePref;
     cache = new Map();
-    fit = measure();
+    fillRaises = 0; // a new box deserves its own two raises
+    fit = getFit(fitKey()) ?? measure(); // a screen that settled before starts at its own size
     const loc = await call(`/books/${encodeURIComponent(id)}/locate?offset=${keep}&size=${fit}`).catch(() => null);
     await go(loc && Number.isFinite(loc.page) ? loc.page : 0, opts);
   }
@@ -824,13 +919,19 @@ export async function renderReader(host, params = {}) {
       const want = window.matchMedia("(min-width: 1100px)").matches ? 2 : 1;
       const spreadMoved = want !== spread;
       spread = want; // measure() lays out this many page boxes, so the count has to be settled first
-      const nextFit = measure();
       const keep = pages[0]?.start ?? 0;
+      // a size this screen settled on before beats a fresh estimate, which runs in whatever face has landed
+      const settled = getFit(fitKey());
+      const target = settled ?? measure();
       // a narrow screen hides the second page, so a new fit only matters when the box actually changed
-      if (!spreadMoved && Math.abs(nextFit - fit) <= Math.max(60, fit * 0.04)) return;
+      if (!spreadMoved && Math.abs(target - fit) <= Math.max(60, fit * 0.04)) return;
+      fillRaises = 0; // the two raises belong to the box, and this is a new one
       void refit(sizePref, keep, { quiet: true });
     }, 300);
   };
+  // The first estimate is taken in the face the browser had at hand; the reading face lays out wider, so a fill
+  // check waits for it, but not for long, as a font host that never answers must not hold up the reader.
+  const fontsReady = () => document.fonts?.ready ?? Promise.resolve(null);
   const onFonts = () => void refit(sizePref, pages[0]?.start ?? 0, { quiet: true });
   window.addEventListener("resize", onResize);
   document.fonts?.addEventListener?.("loadingdone", onFonts); // the reading face lands after first paint
@@ -841,7 +942,7 @@ export async function renderReader(host, params = {}) {
   syncTheme();
   try {
     let start = 0;
-    fit = measure(); // the saved offset means nothing until the box is measured for this screen
+    fit = getFit(fitKey()) ?? measure(); // a screen that settled before starts at its own size
     const prog = await call(`/books/${encodeURIComponent(id)}/progress`).catch(() => null);
     const target = Number.isFinite(flashOffset) && flashOffset != null ? flashOffset : Number(prog?.offset ?? 0);
     if (target > 0) {
@@ -862,6 +963,7 @@ export async function renderReader(host, params = {}) {
     clearTimeout(hideTimer);
     clearTimeout(resized);
     clearTimeout(saveTimer);
+    clearTimeout(flashTimer);
     stage.removeEventListener("click", onStageClick);
     spreadEl.removeEventListener("click", onMarkClick);
     document.removeEventListener("click", onUp);

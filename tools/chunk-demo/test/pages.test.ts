@@ -62,9 +62,9 @@ test("pages cover the body in order, each one within its size but a single long 
 });
 
 test("a long paragraph splits at a sentence end", () => {
-  const sentences = Array.from({ length: 6 }, (_, i) => paragraph(`part${i}`, 60));
+  const sentences = Array.from({ length: 24 }, (_, i) => paragraph(`part${i}`, 28));
   const body = ["# One", sentences.join(" ")].join("\n\n");
-  assert.ok(sentences.join(" ").length > PAGE_SIZES.s * 2);
+  assert.ok(sentences.join(" ").length > PAGE_SIZES.s * 3);
   const { pages } = paginate(body, "s");
   assert.ok(pages.length >= 3);
   assertSlices(body, pages);
@@ -73,6 +73,37 @@ test("a long paragraph splits at a sentence end", () => {
     assert.match(last, /[.!?]$/, `page ${page.index} ends mid-sentence: ${last.slice(-24)}`);
   }
   assert.equal(pages.flatMap((p) => p.paragraphs).join(" "), [`One`, sentences.join(" ")].join(" "));
+});
+
+test("a page with a quarter or more of room left splits the next paragraph instead of moving it whole", () => {
+  const first = "The spring feeds the channel. ".repeat(15);
+  const sentences = Array.from({ length: 8 }, (_, i) => paragraph(`sand${i}`, 28));
+  const body = ["# One", first, sentences.join(" ")].join("\n\n");
+  const room = PAGE_SIZES.s - (2 + "One".length + 2 + first.length + 2);
+  assert.ok(room > PAGE_SIZES.s * 0.25, `room ${room}`);
+  const { pages } = paginate(body, "s");
+  assert.equal(pages[0].paragraphs.length, 3);
+  assert.match(pages[0].paragraphs[2], /[.!?]$/);
+  assertSlices(body, pages);
+  assertCoverage(body, pages);
+  // The two halves are slices of one paragraph, split at a sentence end and joined by a single space.
+  const whole = sentences.join(" ");
+  assert.ok(whole.startsWith(pages[0].paragraphs[2]));
+  assert.equal(pages[0].paragraphs[2] + " " + pages[1].paragraphs[0], whole.slice(0, pages[0].paragraphs[2].length + 1 + pages[1].paragraphs[0].length));
+});
+
+test("a page with less than a quarter left moves the whole paragraph to the next page", () => {
+  const first = "The spring feeds the channel. ".repeat(38);
+  const second = Array.from({ length: 4 }, (_, i) => paragraph(`sand${i}`, 28)).join(" ");
+  const body = ["# One", first, second].join("\n\n");
+  const room = PAGE_SIZES.s - (2 + "One".length + 2 + first.length + 2);
+  assert.ok(room < PAGE_SIZES.s * 0.25, `room ${room}`);
+  const { pages } = paginate(body, "s");
+  assert.equal(pages[0].paragraphs.length, 2);
+  assert.equal(pages[1].paragraphs[0], second);
+  assert.equal(pages[1].start, body.indexOf(second));
+  assertSlices(body, pages);
+  assertCoverage(body, pages);
 });
 
 test("a paragraph with no sentence end and no space is cut hard", () => {

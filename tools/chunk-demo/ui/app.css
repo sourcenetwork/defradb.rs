@@ -215,14 +215,15 @@ body.reading{background:var(--paper);color:var(--paper-ink);overflow:hidden}
 .rd-page{flex:1 1 0;min-width:0;max-width:36em;padding:0 clamp(16px,3.2vw,46px);display:flex;flex-direction:column}
 .rd-page.probe{position:fixed;left:-10000px;top:0;flex:none;max-width:none;visibility:hidden;pointer-events:none}
 .spread .rd-page+.rd-page{border-left:1px solid color-mix(in srgb,var(--paper-ink) 10%,transparent)}
-.rd-body{flex:1;min-height:0;overflow:hidden;position:relative}
+.rd-body{flex:1;min-height:0;overflow:hidden;position:relative;padding-top:10px} /* the same air above the text as .rd-foot has below it */
 .rd-body.fade{animation:pagefade .15s ease}
 @keyframes pagefade{from{opacity:0}to{opacity:1}}
 .rd-p{font:400 var(--read-size)/1.7 var(--f-read);margin:0 0 1.05em;max-width:34em;text-align:justify;hyphens:auto;
   -webkit-hyphens:auto;overflow-wrap:break-word}
 .rd-h{font:650 calc(var(--read-size) * 1.22)/1.28 var(--f-display);margin:.3em 0 1em;max-width:34em;text-align:left;letter-spacing:-.01em}
-.rd-p.flash{background:color-mix(in srgb,var(--accent) 24%,transparent);border-radius:4px;animation:pulse 2s ease}
-@keyframes pulse{0%{background:color-mix(in srgb,var(--accent) 42%,transparent)}70%{background:color-mix(in srgb,var(--accent) 24%,transparent)}100%{background:transparent}}
+.rd-p.flash,.rd-h.flash{background:color-mix(in srgb,var(--accent) 22%,transparent);border-radius:4px;animation:pulse 2.5s ease forwards}
+@keyframes pulse{0%{background:color-mix(in srgb,var(--accent) 26%,transparent)}60%{background:color-mix(in srgb,var(--accent) 20%,transparent)}
+  100%{background:transparent}}
 .rd-foot{padding-top:10px;text-align:center;font:500 11.5px var(--f-ui);opacity:.55;flex:none}
 .rd-scrub{position:fixed;inset:auto 0 0;z-index:25;display:grid;gap:4px;padding:8px max(18px,env(safe-area-inset-left)) max(10px,env(safe-area-inset-bottom));
   background:color-mix(in srgb,var(--paper) 88%,transparent);backdrop-filter:blur(10px);
@@ -267,6 +268,9 @@ body.reading{background:var(--paper);color:var(--paper-ink);overflow:hidden}
 .pop .size-row{display:flex;gap:6px}
 .pop .size-row button[aria-pressed="true"],.pop .theme-row button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--panel)}
 .pop .theme-row{display:flex;gap:6px}
+
+/* the underscores of a Gutenberg italic stay in the DOM so text offsets match the body, but never on screen */
+.rd .mk{display:none}
 
 /* selection toolbar and marks */
 .tools{position:fixed;z-index:40;display:flex;align-items:center;gap:4px;background:var(--panel);color:var(--ink);

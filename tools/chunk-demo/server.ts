@@ -16,6 +16,7 @@ import {
   ask,
   deleteHighlight,
   editHighlight,
+  forgetBook,
   highlightsOf,
   locateOffset,
   pagesOf,
@@ -171,8 +172,10 @@ route("POST", "/api/:n/books/:id/edit", async ([n, id], req) => {
 route("GET", "/api/:n/chunks/:id/vector", async ([n, id]) => ({ vector: await chunkVector(nodes.get(n).url, id) }));
 route("DELETE", "/api/:n/books/:id", async ([n, id]) => {
   const out = await gqlData(nodes.get(n).url, `mutation { delete_Book(docID: ${q(id)}) { _docID } }`);
+  // A stale Reading row would keep the deleted book on "Continue reading" as an untitled entry.
+  const forgotten = await forgetBook(nodes.get(n).url, id);
   cacheForget(nodes.get(n).url, id);
-  return out;
+  return { ...out, ...forgotten };
 });
 
 route("POST", "/api/:n/upload", async ([n], req) => {

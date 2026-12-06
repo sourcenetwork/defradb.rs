@@ -134,6 +134,8 @@ export async function readingList(url: string) {
   if (!rows.length) return [];
   const books = await metaByBook(url);
   return rows
+    // Rows an older run left behind name a book that is gone, and would show as an untitled row.
+    .filter((r) => books.has(r.bookID))
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
     .map((r) => {
       const book = books.get(r.bookID);
@@ -231,6 +233,24 @@ export async function editHighlight(url: string, hid: string, note?: string, col
   return row;
 }
 
+/** A deleted book's progress and marks go with it, so neither outlives the book in a list. */
+export async function forgetBook(url: string, docID: string) {
+  const [r, h] = await Promise.all([
+    gqlData(url, `query ($id: String) { Reading(filter: {bookID: {_eq: $id}}) { _docID } }`, { id: docID }),
+    gqlData(url, `query ($id: String) { Highlight(filter: {bookID: {_eq: $id}}) { _docID } }`, { id: docID }),
+  ]);
+  const idsOf = (rows: any[] | undefined) => (rows ?? []).map((x: any) => x._docID as string);
+  const readings = idsOf(r.Reading);
+  const highlights = idsOf(h.Highlight);
+  if (readings.length) {
+    await gqlData(url, `mutation ($ids: [ID!]) { delete_Reading(docID: $ids) { _docID } }`, { ids: readings });
+  }
+  if (highlights.length) {
+    await gqlData(url, `mutation ($ids: [ID!]) { delete_Highlight(docID: $ids) { _docID } }`, { ids: highlights });
+  }
+  return { readings: readings.length, highlights: highlights.length };
+}
+
 export async function deleteHighlight(url: string, hid: string) {
   const d = await gqlData(
     url,
@@ -251,6 +271,8 @@ export async function allHighlights(url: string) {
     (b.Book ?? []).map((x: any) => [x._docID, { title: x.title ?? "", author: x.author ?? "" }]),
   );
   return (d.Highlight ?? [])
+    // A mark whose book is gone can no longer be opened, so it never reaches the list.
+    .filter((h: HighlightRow) => books.has(h.bookID))
     .sort((x: HighlightRow, y: HighlightRow) => String(y.createdAt).localeCompare(String(x.createdAt)))
     .map((h: HighlightRow) => ({ ...h, title: books.get(h.bookID)?.title ?? "", author: books.get(h.bookID)?.author ?? "" }));
 }

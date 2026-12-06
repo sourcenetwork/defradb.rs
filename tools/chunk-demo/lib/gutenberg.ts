@@ -102,16 +102,49 @@ function isPerson(words: string): boolean {
   return parts.length >= 2 && parts.length <= 5 && parts.every(named);
 }
 
-/** A file with no `Title:`/`Author:` header names itself on its title page: `by <Name>` over the line above it. */
+/** The title page's lines, blanks kept and `[Illustration: ...]` blocks dropped, since a plate carries no name. */
+function titleLines(core: string): string[] {
+  const out: string[] = [];
+  let plain = 0;
+  let plate = false;
+  for (const raw of core.split("\n")) {
+    const line = raw.replace(/\s+/g, " ").trim();
+    if (plate) {
+      if (line.includes("]")) plate = false;
+      continue;
+    }
+    if (/^\[illustration/i.test(line)) {
+      plate = !line.includes("]");
+      continue;
+    }
+    out.push(line);
+    if (line && ++plain >= 40) break;
+  }
+  return out;
+}
+
+/** A title line printed in capitals is title-cased, so `PRIDE.` reads as `Pride`; a lone letter may be a numeral. */
+const titleCase = (line: string) =>
+  /[A-Z]/.test(line) && !/[a-z]/.test(line)
+    ? line.replace(/\p{L}[\p{L}'’]*/gu, (w) => (w.length > 1 ? w[0].toUpperCase() + w.slice(1).toLowerCase() : w))
+    : line;
+
+/** A file with no `Title:`/`Author:` header names itself on its title page: a title, then `by` over the author. */
 export function titlePage(core: string): { title: string; author: string } | null {
-  const lines = core
-    .split("\n")
-    .map((line) => line.replace(/\s+/g, " ").trim())
-    .filter(Boolean)
-    .slice(0, 40);
+  const lines = titleLines(core);
   for (let i = 1; i < lines.length; i++) {
-    const by = lines[i].match(/^by\s+(.+?)\.?$/i);
-    if (by && isPerson(by[1])) return { title: lines[i - 1], author: by[1].trim() };
+    const by = lines[i].match(/^by\b\.?\s*(.*)$/i);
+    if (!by) continue;
+    // The name sits on the `by` line or on the one below it, with a comma the page adds.
+    const author = (by[1] || lines.slice(i + 1).find((line) => line) || "").replace(/[.,;:]+$/, "").trim();
+    if (!isPerson(author)) continue;
+    // A title wraps over a few short lines, so it is the last blank-free run of lines above the `by`.
+    const run: string[] = [];
+    let j = i - 1;
+    while (j >= 0 && !lines[j]) j--;
+    for (; j >= 0 && lines[j]; j--) run.unshift(lines[j]);
+    const title = run.map(titleCase).map((line) => line.replace(/[.,;:]+$/, "")).join(" ").trim();
+    if (title) return { title, author };
   }
   return null;
 }

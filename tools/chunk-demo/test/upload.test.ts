@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import { parseUpload, decodeEntities, htmlToText, UNSUPPORTED } from "../lib/upload.ts";
 import { unzip } from "../lib/zip.ts";
+import { gutenbergCore, titlePage } from "../lib/gutenberg.ts";
 
 interface ZipFile {
   name: string;
@@ -271,6 +272,36 @@ by many small streams that run downhill.
   const book = parseUpload("rivers.txt", Buffer.from(raw));
   assert.equal(book.title, "rivers");
   assert.equal(book.author, "unknown");
+});
+
+test("a title page whose lines wrap under a lone `by` names the book and skips its illustration plates", () => {
+  const raw = `*** START OF THE PROJECT GUTENBERG EBOOK 99 ***
+
+[Illustration:
+
+  GEORGE ALLEN
+    PUBLISHER
+
+  LONDON
+    ]
+
+        PRIDE.
+          and
+      PREJUDICE
+
+         by
+
+     Jane Austen,
+
+  with a Preface by
+  George Saintsbury
+
+*** END OF THE PROJECT GUTENBERG EBOOK 99 ***
+`;
+  const book = parseUpload("from-the-shelf.txt", Buffer.from(raw));
+  assert.equal(book.title, "Pride and Prejudice");
+  assert.equal(book.author, "Jane Austen");
+  assert.deepEqual(titlePage(gutenbergCore(raw)), { title: "Pride and Prejudice", author: "Jane Austen" });
 });
 
 const gutenbergText = (header: string) => `*** START OF THE PROJECT GUTENBERG EBOOK 99 ***

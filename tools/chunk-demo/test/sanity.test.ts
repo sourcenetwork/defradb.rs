@@ -156,6 +156,20 @@ test("a highlight is added, edited, listed and deleted", async () => {
   assert.deepEqual(await call(`/api/db0/books/${added.docID}/highlights`), []);
 });
 
+test("deleting a book takes its progress and highlights with it", async () => {
+  const added = await call("/api/db0/books", { title: "Leaving", author: "test", text: BOOK });
+  await callWith("PUT", `/api/db0/books/${added.docID}/progress`, { offset: 30 });
+  const made = await call(`/api/db0/books/${added.docID}/highlights`, { start: 0, end: 8, text: "# Rivers" });
+  assert.ok((await call("/api/db0/reading")).some((r: any) => r.docID === added.docID));
+  assert.ok((await call("/api/db0/highlights")).some((h: any) => h._docID === made._docID));
+  const deleted = await callWith("DELETE", `/api/db0/books/${added.docID}`);
+  assert.equal(deleted.readings, 1);
+  assert.equal(deleted.highlights, 1);
+  assert.ok(!(await call("/api/db0/reading")).some((r: any) => r.docID === added.docID));
+  assert.ok(!(await call("/api/db0/highlights")).some((h: any) => h.bookID === added.docID));
+  assert.deepEqual(await call(`/api/db0/books/${added.docID}/highlights`), []);
+});
+
 test("a storage snapshot reads db0's chunk collections from a copy", async () => {
   const snap = await call("/api/storage");
   const names = Object.values(snap.stats.collections).flatMap((c: any) => c.names ?? []);
