@@ -42,6 +42,16 @@ export const HIGHLIGHT_SDL = `type Highlight {
   createdAt: DateTime
 }`;
 
+/** A reader's shelf, and one row per (shelf, book): two devices adding apart merge as two rows, not one overwritten list. */
+export const SHELF_SDL = `type Shelf {
+  name: String @index(unique: true)
+}`;
+
+export const SHELF_ENTRY_SDL = `type ShelfEntry {
+  shelf: String @index
+  bookID: String @index
+}`;
+
 /** A book's cover image, base64 in `data`, so it replicates with the book rather than the file system. */
 export const COVER_SDL = `type Cover {
   bookID: String @index

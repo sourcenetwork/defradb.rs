@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, PLACE_SDL, READING_SDL, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
+import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, PLACE_SDL, READING_SDL, SHELF_ENTRY_SDL, SHELF_SDL, bookSdl, gql, gqlData, q, rest } from "./lib/defra.ts";
 import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
 import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
 import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
@@ -25,13 +25,14 @@ import {
   readingList,
   saveProgress,
 } from "./lib/reader.ts";
+import { addToShelf, createShelf, deleteShelf, forgetShelfEntries, listShelves, removeFromShelf } from "./lib/shelves.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
 const UI = join(import.meta.dirname, "ui");
 const MAX_NODES = 4;
 const MAX_UPLOAD = 64 * 1024 * 1024;
 // A position replicates per device, so two devices never write the same document.
-const REPLICATED = ["Article", "Book", "Reading", "Place", "Highlight", "Cover"];
+const REPLICATED = ["Article", "Book", "Reading", "Place", "Highlight", "Cover", "Shelf", "ShelfEntry"];
 
 const nodes = new NodeManager();
 let embedding: EmbedStatus = { ok: false, model: "", dimensions: 0, reason: "not checked yet" };
@@ -223,8 +224,10 @@ route("DELETE", "/api/:n/books/:id", async ([n, id]) => {
   const forgotten = await forgetBook(url, id);
   // The cover holds the book's image, so it goes with it or the bytes are never read again.
   const covers = await forgetCover(url, id);
+  // A membership outliving the book would keep its slot on a shelf with nothing behind it.
+  const shelved = await forgetShelfEntries(url, id);
   cacheForget(url, id);
-  return { ...out, ...forgotten, ...covers };
+  return { ...out, ...forgotten, ...covers, ...shelved };
 });
 
 /** The book's own cover image, cached for a day since a book's cover never changes. */
@@ -313,6 +316,12 @@ route("PATCH", "/api/:n/highlights/:hid", async ([n, hid], req) => {
 route("DELETE", "/api/:n/highlights/:hid", async ([n, hid]) => deleteHighlight(nodes.get(n).url, hid));
 route("GET", "/api/:n/highlights", async ([n]) => allHighlights(nodes.get(n).url));
 
+route("GET", "/api/:n/shelves", async ([n]) => listShelves(nodes.get(n).url));
+route("POST", "/api/:n/shelves", async ([n], req) => createShelf(nodes.get(n).url, (await body(req)).name));
+route("DELETE", "/api/:n/shelves/:name", async ([n, name]) => deleteShelf(nodes.get(n).url, name));
+route("PUT", "/api/:n/shelves/:name/books/:id", async ([n, name, id]) => addToShelf(nodes.get(n).url, name, id));
+route("DELETE", "/api/:n/shelves/:name/books/:id", async ([n, name, id]) => removeFromShelf(nodes.get(n).url, name, id));
+
 route("POST", "/api/:n/ask", async ([n], req) => {
   if (!embedding.ok) throw new HttpError(503, `search needs Ollama: ${embedding.reason}`);
   const b = await body(req);
@@ -392,7 +401,7 @@ const server = createServer(async (req, res) => {
 
 async function boot() {
   embedding = await checkOllama();
-  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}\n\n${READING_SDL}\n\n${PLACE_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}`;
+  schemas = `${bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)}\n\n${ARTICLE_SDL}\n\n${READING_SDL}\n\n${PLACE_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}\n\n${SHELF_SDL}\n\n${SHELF_ENTRY_SDL}`;
   const db0 = await addNode(true);
   articleID = (await articleOn(db0)).docID ?? (await createArticle(db0));
   await new Promise<void>((ok) => server.listen(PORT, "127.0.0.1", ok));

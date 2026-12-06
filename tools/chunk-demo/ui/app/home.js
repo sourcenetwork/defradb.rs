@@ -13,7 +13,10 @@ const logo = `<svg class="mark" viewBox="0 0 34 34" aria-hidden="true">
 
 const POLL_MS = 4000;
 const SORT_KEY = "folio-sort";
+const SHELF_KEY = "folio-shelf";
 const SORTS = ["recent", "title", "author", "progress"];
+/** The two shelves every reader has, so the tab row never starts empty. */
+const BUILT_IN = ["To read", "Favorites"];
 
 const readSort = () => {
   try {
@@ -27,6 +30,22 @@ const readSort = () => {
 const keepSort = (s) => {
   try {
     localStorage.setItem(SORT_KEY, s);
+  } catch {}
+};
+
+/** The chosen shelf outlives a reload, since which shelf a reader browses is a habit, not navigation. */
+const readShelf = () => {
+  try {
+    return localStorage.getItem(SHELF_KEY) ?? "";
+  } catch {
+    return "";
+  }
+};
+
+const keepShelf = (s) => {
+  try {
+    if (s) localStorage.setItem(SHELF_KEY, s);
+    else localStorage.removeItem(SHELF_KEY);
   } catch {}
 };
 
@@ -86,6 +105,8 @@ export async function renderHome(host) {
 
     <section class="band">
       <div class="band-head"><h2>Your shelf</h2><span class="small muted" id="shelf-count"></span></div>
+      <div class="tabs shelves" id="shelf-tabs" role="tablist" aria-label="Shelves" hidden></div>
+      <div class="shelf-confirm" id="shelf-confirm" hidden></div>
       <div class="shelf-tools" id="shelf-tools" hidden>
         <label class="sr" for="shelf-filter">Filter by title or author</label>
         <input id="shelf-filter" type="search" placeholder="Filter by title or author" autocomplete="off">
@@ -110,6 +131,8 @@ export async function renderHome(host) {
   const tag = host.querySelector("#node-tag");
   const select = host.querySelector("#node-sel");
   const tools = host.querySelector("#shelf-tools");
+  const tabs = host.querySelector("#shelf-tabs");
+  const confirmBox = host.querySelector("#shelf-confirm");
   const filter = host.querySelector("#shelf-filter");
   const sortSel = host.querySelector("#shelf-sort");
   const strip = host.querySelector("#read-strip");
@@ -121,6 +144,11 @@ export async function renderHome(host) {
   let failure = null;
   let term = "";
   let sortKey = readSort();
+  let shelves = [];
+  let activeShelf = readShelf();
+  let makingShelf = false;
+  let shelfName = "";
+  let confirmingShelf = false;
 
   /* header + node choice */
   const paintDevice = () => {
@@ -165,6 +193,132 @@ export async function renderHome(host) {
     filter.focus();
   }
 
+  function setActiveShelf(name) {
+    activeShelf = shelves.some((s) => s.name === name) ? name : "";
+    keepShelf(activeShelf);
+  }
+
+  tabs.addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del-shelf]");
+    if (del) return askDeleteShelf(del.dataset.delShelf);
+    if (e.target.closest("[data-new-shelf]")) {
+      makingShelf = true;
+      shelfName = "";
+      paintShelf();
+      return tabs.querySelector("#shelf-name")?.focus();
+    }
+    if (e.target.closest("[data-cancel-shelf]")) {
+      makingShelf = false;
+      shelfName = "";
+      return paintShelf();
+    }
+    const tab = e.target.closest("[data-shelf]");
+    if (!tab) return;
+    setActiveShelf(tab.dataset.shelf);
+    paintShelf();
+  });
+
+  // The name lives in a variable, so a repaint while the reader is typing does not swallow it.
+  tabs.addEventListener("input", (e) => {
+    if (e.target.id === "shelf-name") shelfName = e.target.value;
+  });
+
+  // The inline field shares the tab row, so Enter and Escape work the way a reader expects from a tab.
+  tabs.addEventListener("keydown", (e) => {
+    if (e.target.id !== "shelf-name") return;
+    if (e.key === "Escape") {
+      makingShelf = false;
+      shelfName = "";
+      return paintShelf();
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    void makeShelf(e.target.value);
+  });
+
+  async function makeShelf(raw) {
+    const name = raw.trim().replace(/\s+/g, " ");
+    if (!name) return toast("Give the shelf a name");
+    try {
+      await call("/shelves", { body: { name } });
+    } catch (err) {
+      return toast(calm(err));
+    }
+    makingShelf = false;
+    shelfName = "";
+    activeShelf = name;
+    keepShelf(name);
+    toast(`“${name}” is ready`);
+    void refresh();
+  }
+
+  /** An in-page confirm rather than a dialog, so the shelf stays visible while the reader decides. */
+  function askDeleteShelf(name) {
+    confirmingShelf = name;
+    paintConfirm();
+    confirmBox.querySelector("[data-yes-shelf]")?.focus();
+  }
+
+  confirmBox.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-no-shelf]")) {
+      confirmingShelf = false;
+      return paintConfirm();
+    }
+    if (!e.target.closest("[data-yes-shelf]")) return;
+    const name = confirmingShelf;
+    confirmingShelf = false;
+    try {
+      await call(`/shelves/${encodeURIComponent(name)}`, { method: "DELETE" });
+      if (activeShelf === name) setActiveShelf("");
+      toast(`“${name}” is gone. The books stay.`);
+      void refresh();
+    } catch (err) {
+      paintConfirm();
+      toast(calm(err));
+    }
+  });
+
+  let confirmShown = null;
+
+  function paintConfirm() {
+    confirmBox.hidden = !confirmingShelf;
+    // The poll repaints, and rewriting the box would drop the button the reader had focused.
+    if (confirmShown === confirmingShelf) return;
+    confirmShown = confirmingShelf;
+    if (!confirmingShelf) {
+      confirmBox.innerHTML = "";
+      return;
+    }
+    confirmBox.innerHTML = `<span>Delete the shelf “${esc(confirmingShelf)}”? The books stay in the library.</span>
+      <button type="button" class="ghost" data-no-shelf>Keep it</button>
+      <button type="button" class="primary" data-yes-shelf>Delete shelf</button>`;
+  }
+
+  let tabsShown = "";
+
+  function paintTabs() {
+    tabs.hidden = false;
+    const on = (name) => (name === activeShelf ? ` aria-selected="true"` : ` aria-selected="false"`);
+    const all = `<button type="button" role="tab" data-shelf=""${on("")}>All <span class="tab-n">${books.length}</span></button>`;
+    const rest = shelves
+      .map((s) => `<button type="button" role="tab" data-shelf="${esc(s.name)}"${on(s.name)}>${esc(s.name)} <span class="tab-n">${(s.books ?? []).length}</span></button>`)
+      // Only a custom shelf can be deleted, since the two built-ins are part of the app.
+      .join("") +
+      (makingShelf
+        ? `<span class="tab-new"><label class="sr" for="shelf-name">New shelf name</label>
+            <input id="shelf-name" type="text" placeholder="Shelf name" autocomplete="off" maxlength="40" value="${esc(shelfName)}">
+            <button type="button" class="link" data-cancel-shelf>Cancel</button></span>`
+        : `<button type="button" class="tab-add" data-new-shelf aria-label="New shelf">+ New shelf</button>`);
+    const del = activeShelf && !BUILT_IN.includes(activeShelf)
+      ? `<button type="button" class="tab-del" data-del-shelf="${esc(activeShelf)}">Delete shelf</button>`
+      : "";
+    // The poll repaints every few seconds, so the row is only rebuilt when it differs or a half-typed name is lost.
+    const html = all + rest + del;
+    if (html === tabsShown) return;
+    tabsShown = html;
+    tabs.innerHTML = html;
+  }
+
   const onKey = (e) => {
     if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target;
@@ -181,6 +335,10 @@ export async function renderHome(host) {
 
   empty.addEventListener("click", (e) => {
     if (e.target.closest("#clear-filter")) return clearFilter();
+    if (e.target.closest("#show-all")) {
+      setActiveShelf("");
+      return paintShelf();
+    }
     if (!e.target.closest("#empty-add, #empty-classics, .drop")) return;
     dialog ??= mountDialog();
     openAddDialog(e.target.closest("#empty-classics") ? "gut" : "files");
@@ -210,10 +368,13 @@ export async function renderHome(host) {
   /* the shelf and the reading row */
   async function refresh() {
     clearTimeout(timer);
-    const [got, reading] = await Promise.allSettled([call("/books"), call("/reading")]);
+    const [got, reading, shelved] = await Promise.allSettled([call("/books"), call("/reading"), call("/shelves")]);
     if (stopped) return;
     books = got.status === "fulfilled" && Array.isArray(got.value) ? got.value : [];
     failure = got.status === "rejected" ? got.reason : null;
+    shelves = shelved.status === "fulfilled" && Array.isArray(shelved.value) ? shelved.value : [];
+    // A tab for a shelf another device deleted would filter to nothing for good, so it falls back to All.
+    if (shelved.status === "fulfilled" && activeShelf && !shelves.some((s) => s.name === activeShelf)) setActiveShelf("");
     const recent = reading.status === "fulfilled" && Array.isArray(reading.value) ? reading.value : [];
     paintShelf();
     paintReading(recent);
@@ -258,6 +419,16 @@ export async function renderHome(host) {
     return String(b.title ?? "").toLowerCase().includes(t) || String(b.author ?? "").toLowerCase().includes(t);
   }
 
+  /** A book is on the chosen shelf when the shelf lists it; All is every book. */
+  function onShelf(b) {
+    if (!activeShelf) return true;
+    const held = shelves.find((s) => s.name === activeShelf);
+    // A shelf the list does not know yet (a failed read, a deleted shelf) hides nothing.
+    return held ? (held.books ?? []).includes(b.docID) : true;
+  }
+
+  const shelfOf = (bookID) => shelves.filter((s) => s.books?.includes(bookID)).map((s) => s.name);
+
   function sorted(list) {
     const by = (a, b) => String(a ?? "").localeCompare(String(b ?? ""), undefined, { sensitivity: "base" });
     const out = [...list];
@@ -271,6 +442,8 @@ export async function renderHome(host) {
 
   function paintShelf() {
     shelf.innerHTML = "";
+    paintTabs();
+    paintConfirm();
     tools.hidden = books.length === 0;
     if (!books.length) {
       count.textContent = "";
@@ -278,15 +451,23 @@ export async function renderHome(host) {
       shelf.hidden = true;
       return;
     }
-    const shown = sorted(books.filter(matches));
+    const shown = sorted(books.filter((b) => matches(b) && onShelf(b)));
+    const scope = activeShelf ? ` in “${activeShelf}”` : "";
     count.textContent = term
-      ? `${shown.length} of ${books.length} ${books.length === 1 ? "book" : "books"}`
-      : `${books.length} ${books.length === 1 ? "book" : "books"}`;
+      ? `${shown.length} of ${books.length} ${books.length === 1 ? "book" : "books"}${scope}`
+      : `${shown.length} ${shown.length === 1 ? "book" : "books"}${scope}`;
     if (!shown.length) {
-      empty.innerHTML = `<div class="empty filter-empty">
-        <h2>No books match “${esc(term)}”.</h2>
+      // A shelf with nothing on it is not a failed search, so it says so and offers the whole library instead.
+      empty.innerHTML = term
+        ? `<div class="empty filter-empty">
+        <h2>No books match “${esc(term)}”${activeShelf ? ` in “${esc(activeShelf)}”` : ""}.</h2>
         <p class="note">Try a shorter word, or clear the filter to see the whole shelf.</p>
         <button class="link" type="button" id="clear-filter">Clear the filter</button>
+      </div>`
+        : `<div class="empty filter-empty">
+        <h2>“${esc(activeShelf)}” is empty.</h2>
+        <p class="note">Use the ⋯ button on any book to put it here.</p>
+        <button class="link" type="button" id="show-all">Show every book</button>
       </div>`;
       shelf.hidden = true;
       return;
@@ -310,7 +491,8 @@ export async function renderHome(host) {
     meta.className = "book-meta";
     meta.innerHTML = `<div class="book-title">${esc(b.title || "Untitled")}</div>
       <div class="book-author">${esc(b.author || "")}</div>
-      <div class="book-status">${statusOf(b)}</div>`;
+      <div class="book-status">${statusOf(b)}</div>
+      ${shelfOf(b.docID).length ? `<div class="book-shelves">${shelfOf(b.docID).map((n) => `<span class="chip">${esc(n)}</span>`).join("")}</div>` : ""}`;
     open.append(meta);
 
     const menuBtn = document.createElement("button");
@@ -324,7 +506,21 @@ export async function renderHome(host) {
       e.stopPropagation();
       openMenu(menuBtn, wrap, [
         { label: "Read", href: `#/read/${encodeURIComponent(b.docID)}` },
-        { label: "Delete", danger: true, act: async () => {
+        { label: "On a shelf", heading: true },
+        // A checkbox per shelf toggles the membership at once, so one gesture is one write.
+        ...shelves.map((s) => ({
+          label: s.name,
+          kind: "check",
+          checked: (s.books ?? []).includes(b.docID),
+          act: () => toggleShelf(s.name, b.docID, (s.books ?? []).includes(b.docID)),
+        })),
+        { label: "New shelf…", act: async () => {
+          makingShelf = true;
+          shelfName = "";
+          paintShelf();
+          tabs.querySelector("#shelf-name")?.focus();
+        } },
+        { label: "Delete book", danger: true, act: async () => {
           if (!(await confirmDelete(b.title || "this book"))) return;
           try {
             await call(`/books/${encodeURIComponent(b.docID)}`, { method: "DELETE" });
@@ -340,6 +536,19 @@ export async function renderHome(host) {
 
     wrap.append(open, menuBtn);
     return wrap;
+  }
+
+  /** One shelf's membership, written as its own small document so it never races another book's. */
+  async function toggleShelf(name, bookID, on) {
+    const path = `/shelves/${encodeURIComponent(name)}/books/${encodeURIComponent(bookID)}`;
+    try {
+      // An add is idempotent and a remove clears every duplicate row, so a double click is harmless.
+      await call(path, { method: on ? "DELETE" : "PUT" });
+      toast(on ? `Off “${name}”` : `On “${name}”`);
+      void refresh();
+    } catch (err) {
+      toast(calm(err));
+    }
   }
 
   function statusOf(b) {
@@ -417,9 +626,21 @@ function openMenu(button, host, items) {
   menu.setAttribute("role", "menu");
   menu.addEventListener("click", (e) => e.stopPropagation());
   for (const it of items) {
+    if (it.heading) {
+      const h = document.createElement("div");
+      h.className = "menu-head";
+      h.textContent = it.label;
+      menu.append(h);
+      continue;
+    }
     const el = document.createElement(it.href ? "a" : "button");
     el.setAttribute("role", "menuitem");
-    el.textContent = it.label;
+    if (it.kind === "check") {
+      // A checkbox spells the current membership, and the row itself is the toggle.
+      el.setAttribute("role", "menuitemcheckbox");
+      el.setAttribute("aria-checked", it.checked ? "true" : "false");
+      el.innerHTML = `<span class="tick" aria-hidden="true">${it.checked ? "✓" : ""}</span><span>${esc(it.label)}</span>`;
+    } else el.textContent = it.label;
     if (it.href) el.href = it.href;
     else el.type = "button";
     if (it.danger) el.className = "danger";

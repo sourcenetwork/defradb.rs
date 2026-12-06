@@ -83,6 +83,10 @@ test("one node starts with the schema and the article", async () => {
   assert.match(s.schemas, /@chunk/);
   assert.match(s.schemas, /type Reading/);
   assert.match(s.schemas, /type Highlight/);
+  assert.match(s.schemas, /type Shelf/);
+  assert.match(s.schemas, /type ShelfEntry/);
+  // A shelf's membership replicates, or two devices would keep separate shelves.
+  assert.ok(s.replicated.includes("Shelf") && s.replicated.includes("ShelfEntry"));
   assert.ok(s.articleID.startsWith("bae-"));
 });
 
@@ -156,6 +160,43 @@ test("a highlight is added, edited, listed and deleted", async () => {
   assert.equal(row.author, "test");
   await callWith("DELETE", `/api/db0/highlights/${made._docID}`);
   assert.deepEqual(await call(`/api/db0/books/${added.docID}/highlights`), []);
+});
+
+test("a book added to \"To read\" twice is listed once, comes off, and the tab is always there", async () => {
+  // Both built-ins are listed before anything has been added to either.
+  const before = await call("/api/db0/shelves");
+  assert.deepEqual(before.map((s: any) => s.name).slice(0, 2), ["To read", "Favorites"]);
+  const added = await call("/api/db0/books", { title: "Shelved", author: "test", text: BOOK });
+  const path = `/api/db0/shelves/${encodeURIComponent("To read")}/books/${added.docID}`;
+  assert.equal((await callWith("PUT", path)).added, true);
+  // A second add of the same book finds the row and writes nothing.
+  assert.equal((await callWith("PUT", path)).added, false);
+  const mine = async () => (await call("/api/db0/shelves")).find((s: any) => s.name === "To read").books;
+  assert.deepEqual((await mine()).filter((id: string) => id === added.docID), [added.docID]);
+  assert.equal((await callWith("DELETE", path)).removed, 1);
+  assert.deepEqual((await mine()).filter((id: string) => id === added.docID), []);
+  // A shelf the reader names is created by adding to it and removed with its entries.
+  const custom = await call("/api/db0/shelves", { name: "Winter" });
+  assert.equal(custom.name, "Winter");
+  const clash = await fetch(`${BASE}/api/db0/shelves`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Winter" }),
+  });
+  assert.equal(clash.status, 409);
+  const empty = await fetch(`${BASE}/api/db0/shelves`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "   " }),
+  });
+  assert.equal(empty.status, 400);
+  const winter = `/api/db0/shelves/Winter/books/${added.docID}`;
+  await callWith("PUT", winter);
+  await callWith("PUT", `/api/db0/shelves/Favorites/books/${added.docID}`);
+  assert.ok((await call("/api/db0/shelves")).find((s: any) => s.name === "Winter").books.includes(added.docID));
+  assert.deepEqual((await callWith("DELETE", "/api/db0/shelves/Winter")).entries, 1);
+  assert.ok(!(await call("/api/db0/shelves")).some((s: any) => s.name === "Winter"));
+  // A deleted book leaves no membership behind to fill a shelf slot with nothing.
+  await callWith("DELETE", `/api/db0/books/${added.docID}`);
+  assert.ok(!(await call("/api/db0/shelves")).some((s: any) => s.books.includes(added.docID)));
+  // The built-ins cannot be deleted.
+  assert.equal((await fetch(`${BASE}/api/db0/shelves/Favorites`, { method: "DELETE" })).status, 400);
 });
 
 test("deleting a book takes its progress and highlights with it", async () => {

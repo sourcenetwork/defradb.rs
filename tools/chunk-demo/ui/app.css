@@ -125,6 +125,31 @@ section.band{margin-top:42px}
 .bar>i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .3s}
 
 /* ---------- shelf ---------- */
+/* Two classes deep so these win over the shared .tabs rules further down the file. */
+.tabs.shelves{flex-wrap:wrap;margin-bottom:14px;background:transparent;border:none;padding:0;gap:6px;align-items:center}
+.tabs.shelves>button{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:7px 14px;font-size:13px;
+  color:var(--mute);cursor:pointer}
+.tabs.shelves>button:hover{border-color:var(--accent);color:var(--ink)}
+.tabs.shelves>button[aria-selected="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600;box-shadow:none}
+.tab-n{font-variant-numeric:tabular-nums;opacity:.65;margin-left:2px}
+.tab-add,.tab-del{border-style:dashed!important;color:var(--mute)}
+.tab-del{color:var(--gone)!important;border-color:var(--gone-soft)!important;margin-left:auto}
+.tab-del:hover{border-color:var(--gone)!important}
+.tab-new{display:inline-flex;align-items:center;gap:6px}
+.tab-new input{border:1px solid var(--accent);background:var(--panel);border-radius:999px;padding:7px 13px;
+  font-size:13px;min-width:150px}
+.tab-new input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.tab-new .link{border:none;background:none;color:var(--mute);font-size:12.5px;text-decoration:underline;padding:2px;cursor:pointer}
+.shelf-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:16px;padding:11px 14px;
+  border:1px solid var(--gone-soft);background:var(--gone-soft);border-radius:12px;font-size:13.5px}
+.shelf-confirm span{flex:1 1 220px;min-width:0}
+.shelf-confirm button{padding:6px 12px;font-size:13px}
+.book-shelves{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
+.book-shelves .chip{font-size:11px;color:var(--accent);background:var(--accent-soft);border-radius:999px;padding:2px 8px;
+  max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.menu-head{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);padding:7px 11px 2px}
+.menu .tick{display:inline-block;width:14px;color:var(--accent);font-weight:700}
+.menu button[aria-checked="true"]{color:var(--ink);font-weight:600}
 .shelf-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:18px}
 .shelf-tools input{flex:1 1 200px;min-width:0;max-width:360px;border:1px solid var(--line);background:var(--panel);
   border-radius:999px;padding:8px 14px;font-size:13.5px}
@@ -436,6 +461,9 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
   .askbar input{font-size:16px;padding:9px 0}
   .shelf{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 14px}
   .shelf-tools input{max-width:none}
+  .tab-new{width:100%}
+  .tab-new input{flex:1 1 auto;min-width:0}
+  .tab-del{margin-left:0}
   .stat b{font-size:18px}
   .cover{max-width:none}
   .cover .ct{font-size:12.5px;-webkit-line-clamp:3}
