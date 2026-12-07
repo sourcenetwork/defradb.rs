@@ -129,8 +129,6 @@ pub mod index_adapter;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod nac_adapter;
 #[cfg(feature = "server")]
-pub mod nac_guard;
-#[cfg(feature = "server")]
 pub mod openapi;
 #[cfg(feature = "server")]
 pub mod pool_layer;
@@ -164,7 +162,7 @@ pub use router::{
 };
 pub use router::{
     IndexFieldInfo, IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission,
-    PermissionCheck, PurgeOperations, PurgeRefusal,
+    PurgeOperations, PurgeRefusal,
 };
 #[cfg(feature = "server")]
 pub use server::{

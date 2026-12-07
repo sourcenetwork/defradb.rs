@@ -1,15 +1,15 @@
-//! The route permission table, which the auth middleware consults for every
-//! request.
+//! The route table, which the auth middleware consults for every request to
+//! decide whether to authenticate its caller.
 //!
 //! The table is keyed on axum's `MatchedPath`, so a route registered at a
 //! second path does not inherit the first path's entry. A missing entry is not
-//! a compile error and not a 404: it falls to the safe default and the route is
-//! enforced as `DocumentRead`, which on a privileged route is a downgrade.
-//! `ROUTES` is the one list, and `every_registered_route_has_a_row` in the
-//! crate's own tests scans `router/routes.rs` for a route registered without a
-//! row. This file proves each row folds onto its `/api/v0` key under every
-//! mount, and that every row resolves in the router.
-//!
+//! a compile error and not a 404: it falls to the unknown-route default, which
+//! authenticates the caller, so an exempt route missing its row answers 401 to
+//! an anonymous probe. `ROUTES` is the one list, and
+//! `every_registered_route_has_a_row` in the crate's own tests scans
+//! `router/routes.rs` for a route registered without a row. This file proves
+//! each row folds onto its `/api/v0` key under every mount, and that every row
+//! resolves in the router.
 mod common;
 
 use std::collections::BTreeSet;
@@ -19,10 +19,7 @@ use axum::http::Method;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use defra_http::route_permissions::{
-    reads_collection_first, route_permission, RoutePermission, ROUTES,
-};
-use defra_http::router::NodePermission;
+use defra_http::route_permissions::{route_permission, RoutePermission, ROUTES};
 
 #[test]
 fn exempt_routes() {
@@ -105,111 +102,10 @@ fn dynamic_routes() {
 }
 
 #[test]
-fn collection_routes() {
-    assert_eq!(
-        route_permission("/api/v0/collections", &Method::GET),
-        RoutePermission::Required(NodePermission::CollectionGet)
-    );
-    assert_eq!(
-        route_permission("/api/v0/collections", &Method::PATCH),
-        RoutePermission::Required(NodePermission::CollectionPatch)
-    );
-    assert_eq!(
-        route_permission("/api/v0/collections/{name}", &Method::POST),
-        RoutePermission::Required(NodePermission::DocumentUpdate)
-    );
-    assert_eq!(
-        route_permission("/api/v0/collections/{name}", &Method::DELETE),
-        RoutePermission::Required(NodePermission::DocumentDelete)
-    );
-}
-
-#[test]
-fn document_routes() {
-    assert_eq!(
-        route_permission("/api/v0/collections/{name}/document/{docID}", &Method::GET),
-        RoutePermission::Required(NodePermission::DocumentRead)
-    );
-    assert_eq!(
-        route_permission(
-            "/api/v0/collections/{name}/document/{docID}",
-            &Method::PATCH,
-        ),
-        RoutePermission::Required(NodePermission::DocumentUpdate)
-    );
-    assert_eq!(
-        route_permission(
-            "/api/v0/collections/{name}/document/{docID}",
-            &Method::DELETE,
-        ),
-        RoutePermission::Required(NodePermission::DocumentDelete)
-    );
-}
-
-#[test]
-fn p2p_routes() {
-    assert_eq!(
-        route_permission("/api/v0/p2p/info", &Method::GET),
-        RoutePermission::Required(NodePermission::P2pPeerInfo)
-    );
-    assert_eq!(
-        route_permission("/api/v0/p2p/shareable-address", &Method::GET),
-        RoutePermission::Required(NodePermission::P2pPeerInfo)
-    );
-    assert_eq!(
-        route_permission("/api/v0/p2p/disconnect", &Method::POST),
-        RoutePermission::Required(NodePermission::P2pPeerDisconnect)
-    );
-    assert_eq!(
-        route_permission("/api/v0/p2p/replicators", &Method::GET),
-        RoutePermission::Required(NodePermission::P2pReplicatorList)
-    );
-    assert_eq!(
-        route_permission("/api/v0/p2p/replicators", &Method::POST),
-        RoutePermission::Required(NodePermission::P2pReplicatorAdd)
-    );
-    assert_eq!(
-        route_permission("/api/v0/p2p/replicators", &Method::DELETE),
-        RoutePermission::Required(NodePermission::P2pReplicatorDelete)
-    );
-    assert_eq!(
-        route_permission("/api/v0/p2p/documents/sync", &Method::POST),
-        RoutePermission::Required(NodePermission::P2pSyncDocuments)
-    );
-    assert_eq!(
-        route_permission("/api/v0/p2p/manage", &Method::POST),
-        RoutePermission::Required(NodePermission::P2pPeerConnect)
-    );
-    assert_eq!(
-        route_permission("/api/v0/p2p/manage/query", &Method::POST),
-        RoutePermission::Required(NodePermission::P2pPeerConnect)
-    );
-}
-
-#[test]
-fn acp_status_route_uses_dac_status_permission() {
-    // Regression test for #758: the route was missing from the
-    // permission table and falling through to DocumentRead, which
-    // over-restricted callers that only had DacStatus.
-    assert_eq!(
-        route_permission("/api/v0/acp/status", &Method::GET),
-        RoutePermission::Required(NodePermission::DacStatus)
-    );
-}
-
-#[test]
-fn acp_document_decide_route_uses_dac_status_permission() {
-    assert_eq!(
-        route_permission("/api/v0/acp/document/decide", &Method::POST),
-        RoutePermission::Required(NodePermission::DacStatus)
-    );
-}
-
-#[test]
-fn unknown_route_gets_safe_default() {
+fn an_unknown_route_authenticates_its_caller() {
     assert_eq!(
         route_permission("/api/v0/unknown", &Method::GET),
-        RoutePermission::Required(NodePermission::DocumentRead)
+        RoutePermission::Dynamic
     );
 }
 
@@ -271,18 +167,6 @@ fn every_mount_form_uses_the_same_permission_as_v0() {
     }
 }
 
-/// A path that only looks versioned must not be rewritten into the table.
-#[test]
-fn near_miss_version_segments_are_not_folded() {
-    for path in ["/api/v10/collections", "/api/v2/collections"] {
-        assert_eq!(
-            route_permission(path, &Method::GET),
-            RoutePermission::Required(NodePermission::DocumentRead),
-            "{path} should fall to the safe default"
-        );
-    }
-}
-
 /// Every row resolves in the router.
 ///
 /// A row that does not is a route the generated OpenAPI document would
@@ -334,67 +218,63 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ("/api/v0/version", "GET", "exempt"),
     ("/api/v0/graphql/ws", "ANY", "exempt"),
     ("/api/v0/batch/verify", "POST", "exempt"),
-    ("/api/v0/graphql/client-sign", "GET", "DocumentUpdate"),
-    ("/api/v0/graphql", "GET", "DocumentRead"),
+    ("/api/v0/graphql/client-sign", "GET", "dynamic"),
+    ("/api/v0/graphql", "GET", "dynamic"),
     ("/api/v0/graphql", "POST", "dynamic"),
     ("/api/v0/ccip", "POST", "dynamic"),
     ("/api/v0/ccip/{sender}/{data}", "GET", "dynamic"),
     ("/api/v0/events", "GET", "dynamic"),
-    ("/api/v0/actions", "GET", "ActionList"),
-    ("/api/v0/schema", "GET", "CollectionGet"),
+    ("/api/v0/actions", "GET", "dynamic"),
+    ("/api/v0/schema", "GET", "dynamic"),
     ("/api/v0/tx", "POST", "identity-only"),
     ("/api/v0/tx/{id}", "GET", "identity-only"),
     ("/api/v0/tx/{id}", "POST", "identity-only"),
     ("/api/v0/tx/{id}", "DELETE", "identity-only"),
-    ("/api/v0/collections", "GET", "CollectionGet"),
-    ("/api/v0/collections", "POST", "CollectionPatch"),
-    ("/api/v0/collections", "PATCH", "CollectionPatch"),
-    ("/api/v0/collections", "DELETE", "CollectionPatch"),
-    ("/api/v0/collections/default", "POST", "CollectionPatch"),
-    ("/api/v0/collections/versions", "DELETE", "CollectionPatch"),
-    ("/api/v0/collections/migrations", "POST", "MigrationSet"),
-    ("/api/v0/collections/indexes", "GET", "IndexList"),
-    ("/api/v0/collections/{name}", "GET", "CollectionGet"),
-    ("/api/v0/collections/{name}", "POST", "DocumentUpdate"),
-    ("/api/v0/collections/{name}", "PATCH", "DocumentUpdate"),
-    ("/api/v0/collections/{name}", "DELETE", "DocumentDelete"),
-    ("/api/v0/collections/{name}/exists", "GET", "CollectionGet"),
-    (
-        "/api/v0/collections/{name}/truncate",
-        "DELETE",
-        "CollectionTruncate",
-    ),
+    ("/api/v0/collections", "GET", "dynamic"),
+    ("/api/v0/collections", "POST", "dynamic"),
+    ("/api/v0/collections", "PATCH", "dynamic"),
+    ("/api/v0/collections", "DELETE", "dynamic"),
+    ("/api/v0/collections/default", "POST", "dynamic"),
+    ("/api/v0/collections/versions", "DELETE", "dynamic"),
+    ("/api/v0/collections/migrations", "POST", "dynamic"),
+    ("/api/v0/collections/indexes", "GET", "dynamic"),
+    ("/api/v0/collections/{name}", "GET", "dynamic"),
+    ("/api/v0/collections/{name}", "POST", "dynamic"),
+    ("/api/v0/collections/{name}", "PATCH", "dynamic"),
+    ("/api/v0/collections/{name}", "DELETE", "dynamic"),
+    ("/api/v0/collections/{name}/exists", "GET", "dynamic"),
+    ("/api/v0/collections/{name}/truncate", "DELETE", "dynamic"),
     (
         "/api/v0/collections/{name}/documents/purge",
         "DELETE",
-        "CollectionTruncate",
+        "dynamic",
     ),
     (
         "/api/v0/collections/{name}/history/prune",
         "POST",
-        "CollectionTruncate",
+        "dynamic",
     ),
     (
         "/api/v0/collections/{name}/document/{docID}",
         "GET",
-        "DocumentRead",
+        "dynamic",
     ),
     (
         "/api/v0/collections/{name}/document/{docID}",
         "PATCH",
-        "DocumentUpdate",
+        "dynamic",
     ),
     (
         "/api/v0/collections/{name}/document/{docID}",
         "DELETE",
-        "DocumentDelete",
+        "dynamic",
     ),
-    ("/api/v0/collections/{name}/indexes", "GET", "IndexList"),
-    ("/api/v0/collections/{name}/indexes", "POST", "IndexCreate"),
+    ("/api/v0/collections/{name}/indexes", "GET", "dynamic"),
+    ("/api/v0/collections/{name}/indexes", "POST", "dynamic"),
     (
         "/api/v0/collections/{name}/indexes/{index}",
         "DELETE",
-        "IndexDelete",
+        "dynamic",
     ),
     (
         "/api/v0/collections/{name}/encrypted-indexes",
@@ -411,88 +291,64 @@ const REVIEWED: &[(&str, &str, &str)] = &[
         "DELETE",
         "identity-only",
     ),
-    ("/api/v0/p2p/info", "GET", "P2pPeerInfo"),
-    ("/api/v0/p2p/sync/status", "GET", "P2pPeerInfo"),
-    ("/api/v0/p2p/shareable-address", "GET", "P2pPeerInfo"),
-    ("/api/v0/p2p/active-peers", "GET", "P2pPeerActive"),
-    ("/api/v0/p2p/connect", "POST", "P2pPeerConnect"),
-    ("/api/v0/p2p/disconnect", "POST", "P2pPeerDisconnect"),
-    ("/api/v0/p2p/peers/{peer_id}", "GET", "P2pPeerInfo"),
-    ("/api/v0/p2p/replicators", "GET", "P2pReplicatorList"),
-    ("/api/v0/p2p/replicators", "POST", "P2pReplicatorAdd"),
-    ("/api/v0/p2p/replicators", "DELETE", "P2pReplicatorDelete"),
-    ("/api/v0/p2p/collections", "GET", "P2pCollectionList"),
-    ("/api/v0/p2p/collections", "POST", "P2pCollectionAdd"),
-    ("/api/v0/p2p/collections", "DELETE", "P2pCollectionDelete"),
-    (
-        "/api/v0/p2p/collections/sync-branchable",
-        "POST",
-        "P2pSyncBranchableCollection",
-    ),
-    (
-        "/api/v0/p2p/collections/sync-versions",
-        "POST",
-        "P2pSyncCollectionVersions",
-    ),
-    ("/api/v0/p2p/documents", "GET", "P2pDocumentList"),
-    ("/api/v0/p2p/documents", "POST", "P2pDocumentAdd"),
-    ("/api/v0/p2p/documents", "DELETE", "P2pDocumentDelete"),
-    ("/api/v0/p2p/documents/sync", "POST", "P2pSyncDocuments"),
-    ("/api/v0/p2p/manage", "POST", "P2pPeerConnect"),
-    ("/api/v0/p2p/manage/query", "POST", "P2pPeerConnect"),
-    ("/api/v0/acp/status", "GET", "DacStatus"),
-    ("/api/v0/acp/document/policy", "POST", "DacPolicyAdd"),
-    ("/api/v0/acp/policy", "GET", "DacStatus"),
-    ("/api/v0/acp/policy/{id}", "GET", "DacStatus"),
-    ("/api/v0/acp/document/decide", "POST", "DacStatus"),
-    ("/api/v0/acp/document/is-owner", "POST", "DocumentRead"),
+    ("/api/v0/p2p/info", "GET", "dynamic"),
+    ("/api/v0/p2p/sync/status", "GET", "dynamic"),
+    ("/api/v0/p2p/shareable-address", "GET", "dynamic"),
+    ("/api/v0/p2p/active-peers", "GET", "dynamic"),
+    ("/api/v0/p2p/connect", "POST", "dynamic"),
+    ("/api/v0/p2p/disconnect", "POST", "dynamic"),
+    ("/api/v0/p2p/peers/{peer_id}", "GET", "dynamic"),
+    ("/api/v0/p2p/replicators", "GET", "dynamic"),
+    ("/api/v0/p2p/replicators", "POST", "dynamic"),
+    ("/api/v0/p2p/replicators", "DELETE", "dynamic"),
+    ("/api/v0/p2p/collections", "GET", "dynamic"),
+    ("/api/v0/p2p/collections", "POST", "dynamic"),
+    ("/api/v0/p2p/collections", "DELETE", "dynamic"),
+    ("/api/v0/p2p/collections/sync-branchable", "POST", "dynamic"),
+    ("/api/v0/p2p/collections/sync-versions", "POST", "dynamic"),
+    ("/api/v0/p2p/documents", "GET", "dynamic"),
+    ("/api/v0/p2p/documents", "POST", "dynamic"),
+    ("/api/v0/p2p/documents", "DELETE", "dynamic"),
+    ("/api/v0/p2p/documents/sync", "POST", "dynamic"),
+    ("/api/v0/p2p/manage", "POST", "dynamic"),
+    ("/api/v0/p2p/manage/query", "POST", "dynamic"),
+    ("/api/v0/acp/status", "GET", "dynamic"),
+    ("/api/v0/acp/document/policy", "POST", "dynamic"),
+    ("/api/v0/acp/policy", "GET", "dynamic"),
+    ("/api/v0/acp/policy/{id}", "GET", "dynamic"),
+    ("/api/v0/acp/document/decide", "POST", "dynamic"),
+    ("/api/v0/acp/document/is-owner", "POST", "dynamic"),
     ("/api/v0/acp/document/relationship", "GET", "dynamic"),
-    (
-        "/api/v0/acp/document/relationship",
-        "POST",
-        "DacRelationAdd",
-    ),
-    (
-        "/api/v0/acp/document/relationship",
-        "DELETE",
-        "DacRelationDelete",
-    ),
+    ("/api/v0/acp/document/relationship", "POST", "dynamic"),
+    ("/api/v0/acp/document/relationship", "DELETE", "dynamic"),
     ("/api/v0/acp/document/relationships", "GET", "dynamic"),
-    (
-        "/api/v0/acp/document/relationships",
-        "POST",
-        "DacRelationAdd",
-    ),
-    ("/api/v0/acp/node/status", "GET", "NacStatus"),
+    ("/api/v0/acp/document/relationships", "POST", "dynamic"),
+    ("/api/v0/acp/node/status", "GET", "dynamic"),
     ("/api/v0/acp/node/explain", "GET", "dynamic"),
     ("/api/v0/acp/node/enable", "POST", "dynamic"),
-    ("/api/v0/acp/node/relationship", "POST", "NacRelationAdd"),
-    (
-        "/api/v0/acp/node/relationship",
-        "DELETE",
-        "NacRelationDelete",
-    ),
-    ("/api/v0/acp/node/relationships", "POST", "NacRelationAdd"),
+    ("/api/v0/acp/node/relationship", "POST", "dynamic"),
+    ("/api/v0/acp/node/relationship", "DELETE", "dynamic"),
+    ("/api/v0/acp/node/relationships", "POST", "dynamic"),
     ("/api/v0/acp/node/source-permission", "POST", "dynamic"),
     ("/api/v0/acp/node/disable", "POST", "dynamic"),
     ("/api/v0/acp/node/re-enable", "POST", "dynamic"),
-    ("/api/v0/backup/export", "POST", "DocumentRead"),
-    ("/api/v0/backup/import", "POST", "DocumentUpdate"),
-    ("/api/v0/block/verify-signature", "GET", "SignatureVerify"),
-    ("/api/v0/block/signed", "GET", "SignatureVerify"),
-    ("/api/v0/lens", "POST", "LensCreate"),
-    ("/api/v0/lens", "GET", "LensList"),
+    ("/api/v0/backup/export", "POST", "dynamic"),
+    ("/api/v0/backup/import", "POST", "dynamic"),
+    ("/api/v0/block/verify-signature", "GET", "dynamic"),
+    ("/api/v0/block/signed", "GET", "dynamic"),
+    ("/api/v0/lens", "POST", "dynamic"),
+    ("/api/v0/lens", "GET", "dynamic"),
     ("/api/v0/batch/start", "POST", "dynamic"),
     ("/api/v0/batch/sign", "POST", "dynamic"),
-    ("/api/v0/view", "POST", "ViewAdd"),
-    ("/api/v0/view/refresh", "POST", "ViewRefresh"),
-    ("/api/v0/views/gc", "POST", "ViewGc"),
-    ("/api/v0/encrypted-indexes", "GET", "EncryptedIndexListAll"),
-    ("/api/v0/debug/dump", "GET", "DocumentRead"),
-    ("/api/v0/purge", "POST", "DocumentUpdate"),
-    ("/api/v0/storage/stats", "GET", "DocumentRead"),
-    ("/api/v0/node/options", "GET", "P2pPeerInfo"),
-    ("/api/v0/node/identity", "GET", "P2pPeerConnect"),
+    ("/api/v0/view", "POST", "dynamic"),
+    ("/api/v0/view/refresh", "POST", "dynamic"),
+    ("/api/v0/views/gc", "POST", "dynamic"),
+    ("/api/v0/encrypted-indexes", "GET", "dynamic"),
+    ("/api/v0/debug/dump", "GET", "dynamic"),
+    ("/api/v0/purge", "POST", "dynamic"),
+    ("/api/v0/storage/stats", "GET", "dynamic"),
+    ("/api/v0/node/options", "GET", "dynamic"),
+    ("/api/v0/node/identity", "GET", "dynamic"),
 ];
 
 /// A permission as `REVIEWED` spells it.
@@ -501,10 +357,7 @@ fn reviewed_permission(name: &str) -> RoutePermission {
         "exempt" => RoutePermission::Exempt,
         "dynamic" => RoutePermission::Dynamic,
         "identity-only" => RoutePermission::IdentityOnly,
-        node => RoutePermission::Required(
-            serde_json::from_str::<NodePermission>(&format!("\"{node}\""))
-                .expect("a node permission name"),
-        ),
+        other => panic!("{other} is not a route permission"),
     }
 }
 
@@ -557,43 +410,5 @@ fn an_implicit_head_takes_the_get_rows_permission() {
     assert_eq!(
         route_permission("/health-check", &Method::HEAD),
         RoutePermission::Exempt
-    );
-    assert_eq!(
-        route_permission("/api/v0/collections/{name}", &Method::HEAD),
-        RoutePermission::Required(NodePermission::CollectionGet),
-        "HEAD reads a collection, so it takes the GET row, not the read default"
-    );
-    assert_eq!(
-        route_permission("/api/v0/graphql", &Method::HEAD),
-        RoutePermission::Required(NodePermission::DocumentRead),
-        "HEAD takes /graphql's GET row, not its POST row"
-    );
-    assert!(
-        reads_collection_first("/api/v0/collections/{name}/document/{docID}", &Method::HEAD),
-        "the collection-first check follows the GET row for HEAD"
-    );
-
-    // The `match` this table replaced gave these two paths' HEAD the
-    // `DacRelationAdd` its per-path `_` arm fell to. The GET handler axum runs
-    // for HEAD is `Dynamic`, so HEAD now answers what actually executes.
-    for path in [
-        "/api/v0/acp/document/relationship",
-        "/api/v0/acp/document/relationships",
-    ] {
-        assert_eq!(
-            route_permission(path, &Method::HEAD),
-            RoutePermission::Dynamic,
-            "HEAD {path}"
-        );
-    }
-}
-
-/// The fallback is for HEAD alone: a method the router does not register still
-/// lands on the safe default rather than inheriting the path's GET.
-#[test]
-fn an_unregistered_method_keeps_the_safe_default() {
-    assert_eq!(
-        route_permission("/api/v0/collections", &Method::PUT),
-        RoutePermission::Required(NodePermission::DocumentRead)
     );
 }

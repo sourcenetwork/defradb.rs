@@ -3,15 +3,13 @@ use std::ffi::c_char;
 use crate::call::{self, DefraResultCallback, Reply};
 use crate::ffi_entry;
 use crate::helpers::{get_node_runner, get_rt};
-use crate::nac_check::admit_on_node;
 use crate::state::{GraphQLSubscriptionState, GRAPHQL_SUBSCRIPTIONS, NODES};
 use crate::target::{go_string, non_empty, resolve_caller, resolve_target, Caller, Target};
 use crate::types::DefraResult;
 use crate::{try_ffi, ERR_INVALID_NODE_HANDLE};
 
 use super::{
-    dac_bypass, nac_permission_for_query, subscription_accepts_doc_id, subscription_doc_ids,
-    subscription_to_scoped_query,
+    dac_bypass, subscription_accepts_doc_id, subscription_doc_ids, subscription_to_scoped_query,
 };
 
 /// Executes a GraphQL request on a node, or in a transaction, as the
@@ -189,9 +187,6 @@ async fn prepare(args: ExecArgs) -> Result<Prepared, DefraResult> {
     } = args;
     let identity_str = caller.did.clone();
     let node_ptr = target.node();
-
-    let permission = nac_permission_for_query(&query_str);
-    admit_on_node(node_ptr, identity_str.as_deref(), permission).await?;
 
     let did = match identity_str {
         Some(ref s) => match identity::Did::new(s) {

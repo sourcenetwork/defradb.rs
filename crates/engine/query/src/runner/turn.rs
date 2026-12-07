@@ -330,7 +330,16 @@ where
         let require_bound_nac = delegation.is_some();
         let (nac_actor, bound_acp) = match delegation {
             Some(delegation) => (Some(delegation.identity), Some(delegation.acp)),
-            None => (request.identity.clone(), None),
+            // A request that names no caller acts as the one its context names.
+            None => (
+                request.identity.clone().or_else(|| {
+                    request
+                        .context
+                        .identity()
+                        .and_then(|value| Did::new(value).ok())
+                }),
+                None,
+            ),
         };
         let nac_identity = nac_actor.clone().unwrap_or_else(Did::wildcard);
         let fetcher = txn_ctx.doc_fetcher();
@@ -338,8 +347,11 @@ where
         // Checked in Go's order, so a refused write names the first permission
         // it lacks, as the same write outside a transaction does.
         let mut nac_check = Ok(Some(true));
-        let mut denied = permission;
-        for needed in permission.go_order() {
+        let mut denied = None;
+        for needed in permission
+            .into_iter()
+            .flat_map(acp::nac::NodePermission::go_order)
+        {
             nac_check = lent_node_permission(
                 fetcher.as_ref(),
                 &nac_identity,
@@ -349,20 +361,18 @@ where
             )
             .await;
             if !matches!(nac_check, Ok(Some(true))) {
-                denied = needed;
+                denied = Some(needed);
                 break;
             }
         }
         match nac_check {
             Ok(Some(false)) => {
-                // A refused read answers with no data; a refused write fails.
-                if !matches!(parsed, ParsedOperation::Mutation { .. }) {
-                    return Ok(Turned::Done(QueryResponse::success(serde_json::json!({}))));
-                }
-                return Ok(Turned::Done(QueryResponse::error(format!(
-                    "not authorized to perform operation. Permission: {}",
-                    denied.as_str()
-                ))));
+                // A refusal, read or write, is Go's error naming the first
+                // missing permission, as in autocommit.
+                return Ok(Turned::Done(denied.map_or_else(
+                    || QueryResponse::error("not authorized to perform operation"),
+                    super::executor::not_authorized,
+                )));
             }
             Ok(Some(true)) => {}
             Ok(None) if require_bound_nac || require_authority => {

@@ -30,10 +30,10 @@ use query::subscription::{
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
+use crate::error::http_error_from_backend_message;
 use crate::error::{pool_failure, HttpError};
 use crate::handlers::closing::next_unless_closing;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
 use crate::query_context::{
     execute_in_txn_with_context, execute_with_context, execute_with_resolved_context,
 };
@@ -108,53 +108,18 @@ fn wants_sse(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-/// Determine the NAC permission required for a GraphQL query string.
-///
-/// - Query operations → `DocumentRead`
-/// - Delete mutations → `DocumentDelete`
-/// - Other mutations → `DocumentUpdate`
-/// - Subscriptions → `DocumentRead`
-/// - Introspection → `DocumentRead`
-pub(crate) fn graphql_required_permission(
-    query: &str,
-    operation_name: Option<&str>,
-    limits: QueryLimits,
-) -> NodePermission {
-    graphql_operation(query, operation_name, limits).0
-}
-
 /// Whether the operation a GraphQL request selects is a mutation, which may
-/// commit; a malformed one that starts as a mutation counts as one.
+/// commit; a malformed one that starts as a mutation counts as one. A
+/// document holding several operations runs the one `operationName` names.
 pub(crate) fn graphql_is_write(
     query: &str,
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> bool {
-    graphql_operation(query, operation_name, limits).1
-}
-
-/// The permission and write flag of the operation the request selects: a
-/// document holding several operations runs the one `operationName` names.
-fn graphql_operation(
-    query: &str,
-    operation_name: Option<&str>,
-    limits: QueryLimits,
-) -> (NodePermission, bool) {
     match parse_request_with_limits(query, None, operation_name, limits) {
-        Ok(ParsedOperation::Mutation { mutations, .. }) => {
-            if mutations
-                .iter()
-                .any(|m| m.mutation_type == query::MutationType::Delete)
-            {
-                (NodePermission::DocumentDelete, true)
-            } else {
-                (NodePermission::DocumentUpdate, true)
-            }
-        }
-        Err(_) if query.trim_start().starts_with("mutation") => {
-            (NodePermission::DocumentRead, true)
-        }
-        _ => (NodePermission::DocumentRead, false),
+        Ok(ParsedOperation::Mutation { .. }) => true,
+        Ok(_) => false,
+        Err(_) => query.trim_start().starts_with("mutation"),
     }
 }
 
@@ -199,15 +164,10 @@ pub(crate) fn mark_write_error_outcome(response: &mut QueryResponse, is_write: b
 /// Accepts JSON body: { query, operationName?, variables? }
 /// Identity is extracted from the Authorization header and used for ACP checks.
 ///
-/// # NAC Permission Model
+/// # Node access
 ///
-/// Permission is determined by parsing the query:
-/// - Query operations require `DocumentRead` permission
-/// - Delete mutations require `DocumentDelete` permission
-/// - Other mutations require `DocumentUpdate` permission
-///
-/// This matches Go DefraDB's per-operation permission model where each
-/// operation type has its own permission requirement.
+/// The query engine decides node access for the operation, as Go's database
+/// does: a refusal is a GraphQL error in a `200` response, as Go answers.
 pub async fn graphql(
     State(state): State<AppState>,
     identity: ExtractIdentity,
@@ -216,18 +176,11 @@ pub async fn graphql(
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
-    // Enforce NAC permission before executing the query
-    let (permission, is_write) = graphql_operation(
+    let is_write = graphql_is_write(
         &request.query,
         request.operation_name.as_deref(),
         state.query_limits,
     );
-    require_permission(&state, &identity, permission)
-        .await
-        .map_err(|error| match is_write {
-            true => error.write_aborted(),
-            false => error,
-        })?;
 
     // Wire identity from Authorization header into the request
     request.identity = identity.did().cloned();
@@ -254,7 +207,7 @@ pub struct GraphqlQueryParams {
 /// Accepts query parameters: ?query=...&operationName=...&variables=...
 /// Identity is extracted from the Authorization header and used for ACP checks.
 ///
-/// Requires `DocumentRead` permission when NAC is enabled (GET is read-only).
+/// The query engine decides node access, as for [`graphql`].
 pub async fn graphql_get(
     State(state): State<AppState>,
     identity: ExtractIdentity,
@@ -262,9 +215,6 @@ pub async fn graphql_get(
 ) -> crate::Result<Response> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &params.query)?;
-
-    // GET is always a read operation
-    require_permission(&state, &identity, NodePermission::DocumentRead).await?;
 
     let variables: Option<JsonValue> = match params.variables {
         Some(v) => match serde_json::from_str(&v) {
@@ -330,14 +280,11 @@ pub struct TransactionalQueryRequest {
 ///
 /// Header takes precedence if both are provided.
 ///
-/// # NAC Permission Model
+/// # Node access
 ///
-/// Permission is determined by parsing the query:
-/// - Query operations require `DocumentRead` permission
-/// - Delete mutations require `DocumentDelete` permission
-/// - Other mutations require `DocumentUpdate` permission
-///
-/// This matches Go DefraDB's per-operation permission model.
+/// The query engine decides node access, as for [`graphql`]. Opening an SSE
+/// subscription asks the core for `get-collection`, the permission Go's
+/// read checks, before the stream starts.
 pub async fn graphql_transactional(
     State(state): State<AppState>,
     identity: ExtractIdentity,
@@ -347,8 +294,7 @@ pub async fn graphql_transactional(
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
-    // Enforce NAC permission before executing the query
-    let (permission, is_write) = graphql_operation(
+    let is_write = graphql_is_write(
         &request.query,
         request.operation_name.as_deref(),
         state.query_limits,
@@ -368,7 +314,11 @@ pub async fn graphql_transactional(
             state.query_limits,
         );
     if subscription && wants_sse(&headers) {
-        require_permission(&state, &identity, permission).await?;
+        state
+            .executor
+            .check_node_access_as(&identity.context(), NodePermission::CollectionGet)
+            .await
+            .map_err(|error| http_error_from_backend_message(error.to_string()))?;
         // Validate before opening the stream. The per-event path enforces the
         // same rules, but by then the only place left to report a failure is
         // the log -- the caller would hold a healthy stream that never fires.
@@ -403,12 +353,6 @@ pub async fn graphql_transactional(
 
     let mut response = match txn_id {
         Some(txn_id_str) => {
-            require_permission(&state, &identity, permission)
-                .await
-                .map_err(|error| match is_write {
-                    true => error.write_aborted(),
-                    false => error,
-                })?;
             let handle = match txn_id_str.parse() {
                 Ok(h) => h,
                 Err(_) => {
@@ -425,17 +369,14 @@ pub async fn graphql_transactional(
             };
             execute_in_txn_with_context(&state, &identity, query_request, handle).await
         }
-        // The permission check and the query run as one task on the query's
-        // worker, its storage reads with it.
         None => {
             let target = query::pooled::request_target(&query_request);
             let pool = state.pool.clone();
             let ran = workers::run_on(pool.as_ref(), target, move || async move {
-                require_permission(&state, &identity, permission).await?;
-                Ok::<_, HttpError>(execute_with_context(&state, &identity, query_request).await)
+                execute_with_context(&state, &identity, query_request).await
             })
             .await;
-            ran.map_err(|error| pool_failure("graphql", error))??
+            ran.map_err(|error| pool_failure("graphql", error))?
         }
     };
     mark_write_error_outcome(&mut response, is_write);
@@ -758,23 +699,26 @@ mod tests {
 
     #[test]
     fn a_malformed_mutation_is_still_a_write() {
-        assert_eq!(
-            graphql_operation("mutation { add_User(", None, QueryLimits::default()),
-            (NodePermission::DocumentRead, true)
-        );
+        assert!(graphql_is_write(
+            "mutation { add_User(",
+            None,
+            QueryLimits::default()
+        ));
     }
 
     #[test]
-    fn the_operation_a_request_names_decides_its_permission() {
+    fn the_operation_a_request_names_decides_whether_it_writes() {
         let document =
             "query Read { User { name } } mutation Write { add_User(input: {}) { _docID } }";
-        assert_eq!(
-            graphql_operation(document, Some("Write"), QueryLimits::default()),
-            (NodePermission::DocumentUpdate, true)
-        );
-        assert_eq!(
-            graphql_operation(document, Some("Read"), QueryLimits::default()),
-            (NodePermission::DocumentRead, false)
-        );
+        assert!(graphql_is_write(
+            document,
+            Some("Write"),
+            QueryLimits::default()
+        ));
+        assert!(!graphql_is_write(
+            document,
+            Some("Read"),
+            QueryLimits::default()
+        ));
     }
 }

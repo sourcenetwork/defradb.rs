@@ -20,7 +20,7 @@
 \*   * the door handing an admitted request to the database (Dispatch), which
 \*     checks once more that the caller's authorization has not run out (the
 \*     query runner for HTTP and FFI, `ensure_live` for the P2P management
-\*     channel, after its node ACP check);
+\*     channel);
 \*   * a logged-in Postgres-wire session running statements: each is first
 \*     admitted by a check that the login token has not expired (Admit);
 \*     once it has, the statement does not run and the session ends with a

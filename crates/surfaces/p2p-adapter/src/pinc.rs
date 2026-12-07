@@ -649,6 +649,8 @@ where
     }
 
     async fn notify_network_change(&self) -> P2PResult<()> {
+        self.check_nac(acp::nac::NodePermission::P2pPeerConnect)
+            .await?;
         self.transport
             .network_change()
             .await

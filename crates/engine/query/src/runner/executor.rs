@@ -84,13 +84,18 @@ where
         .map_err(crate::error::QueryError::execution)?
 }
 
-/// Map a parsed operation to the required NAC permission.
-pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> NodePermission {
+/// The node permission an operation needs, if any. A read needs
+/// `get-collection`, which Go checks when its planner looks up the
+/// collection; a write its own permission, after `get-collection` (see
+/// [`NodePermission::go_order`]). Introspection reads no collection, so,
+/// as in Go, it needs none.
+pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> Option<NodePermission> {
     match parsed {
-        ParsedOperation::Query { .. } => NodePermission::DocumentRead,
-        ParsedOperation::Subscription { .. } => NodePermission::DocumentRead,
-        ParsedOperation::Introspection { .. } => NodePermission::DocumentRead,
-        ParsedOperation::Mutation { mutations, .. } => {
+        ParsedOperation::Introspection { .. } => None,
+        ParsedOperation::Query { .. } | ParsedOperation::Subscription { .. } => {
+            Some(NodePermission::CollectionGet)
+        }
+        ParsedOperation::Mutation { mutations, .. } => Some(
             if mutations
                 .iter()
                 .any(|m| m.mutation_type == crate::mapper::MutationType::Truncate)
@@ -103,16 +108,29 @@ pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> NodePermissi
                 NodePermission::DocumentDelete
             } else {
                 NodePermission::DocumentUpdate
-            }
-        }
+            },
+        ),
     }
 }
 
-/// Check NAC permission and return a denial response if not authorized.
-///
-/// Go enforces NAC at the data layer — denied queries return HTTP 200 with
-/// empty data (not a GraphQL error). We match that by returning an empty
-/// JSON object as data when NAC denies a request.
+/// Go's refusal of a request whose caller lacks `permission`. Nothing ran,
+/// and the same request fails the same way until the caller is granted
+/// `permission`, so a subscription's stream sends it and ends, as Go's does.
+pub(super) fn not_authorized(permission: NodePermission) -> QueryResponse {
+    QueryResponse::error(
+        QueryResponseError::new(format!(
+            "not authorized to perform operation. Permission: {}",
+            permission.as_str()
+        ))
+        .with_invalid_request(true),
+    )
+}
+
+/// The core's node access decision for `parsed`, outside any transaction,
+/// as `identity`: Go's refusal, a GraphQL error naming the first permission,
+/// in Go's order, the caller lacks (HTTP answers it with `200`, as Go's
+/// handler does). Every surface's runner asks the same registry, so the
+/// node's own identity and an anonymous caller are decided as everywhere.
 pub(super) async fn check_nac<F, R>(
     runner: &QueryRunner<F, R>,
     identity: &Option<Did>,
@@ -120,17 +138,27 @@ pub(super) async fn check_nac<F, R>(
 ) -> Option<QueryResponse>
 where
     F: DocFetcher + 'static,
-    R: crate::txn::TransactionRegistry,
+    R: TransactionRegistry,
 {
-    let did = match identity {
-        Some(d) => d.clone(),
-        None => Did::wildcard(),
-    };
-    let permission = permission_for_operation(parsed);
-    if !runner.nac.check_permission(&did, permission).await {
-        return Some(QueryResponse::success(serde_json::json!({})));
-    }
-    None
+    let permission = permission_for_operation(parsed)?;
+    // The request's caller, or the one its context names when it names none.
+    let context = runner
+        .context()
+        .into_owned()
+        .with_txn(None)
+        .with_identity(runner.acting_identity(identity.as_ref()));
+    let refusal = runner
+        .registry
+        .check_node_access_as(&context, permission)
+        .await
+        .err()?;
+    // A refusal stands until the caller is granted the permission, so a
+    // subscription sends it and ends; a failure to decide may pass.
+    let message = refusal.to_string();
+    let refused = message.starts_with("not authorized to perform operation");
+    Some(QueryResponse::error(
+        QueryResponseError::new(message).with_invalid_request(refused),
+    ))
 }
 
 /// Convert JSON variables from request format to parser format.
@@ -463,6 +491,16 @@ where
         context: &RequestContext,
     ) -> crate::Result<acp::LightClientStatus> {
         self.registry.acp_light_client_status_as(context).await
+    }
+
+    async fn check_node_access_as(
+        &self,
+        context: &RequestContext,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.registry
+            .check_node_access_as(context, permission)
+            .await
     }
 
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
@@ -1071,7 +1109,7 @@ mod tests {
 
         assert_eq!(
             permission_for_operation(&parsed),
-            NodePermission::CollectionTruncate
+            Some(NodePermission::CollectionTruncate)
         );
     }
 

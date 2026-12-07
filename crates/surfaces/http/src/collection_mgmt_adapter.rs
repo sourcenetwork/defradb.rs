@@ -102,7 +102,8 @@ where
 
     async fn has_collection(&self, name: &str) -> crate::Result<bool> {
         self.database
-            .has_collection(name)
+            .has_collection_as(&self.context(), name)
+            .await
             .map_err(crate::HttpError::from)
     }
 
