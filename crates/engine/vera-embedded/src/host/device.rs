@@ -3,7 +3,9 @@
 
 use std::net::SocketAddr;
 
-use vera_node::{EmbeddedConfig, SoloDeployment, Switching};
+use vera_node::{
+    DeviceRole, EmbedError, EmbeddedConfig, Mldsa65ActivationPin, SoloDeployment, Switching,
+};
 
 use super::{active, genesis, HostConfig, HostError};
 
@@ -125,6 +127,50 @@ fn same_switching(ours: Option<&Switching>, theirs: Option<&Switching>) -> bool 
                 && ours.answer_timeout == theirs.answer_timeout
         }
         _ => false,
+    }
+}
+
+impl HostConfig {
+    /// Recover an enrolled retired incumbent as the certified replacement's backup.
+    ///
+    /// Returns the verified backup configuration and its authenticated RPC URL.
+    /// A completed retirement without a valid Follow is an error. The returned
+    /// configuration can be started with the same independently provisioned pin.
+    pub fn recover_retired_backup(
+        &self,
+        finality: Mldsa65ActivationPin,
+    ) -> crate::Result<Option<(Self, String)>> {
+        let mut settings = settings(self)?;
+        settings.finality_pin = Some(finality);
+        let Some(recovered) = settings
+            .recover_retired_backup()
+            .map_err(HostError::Start)?
+        else {
+            return Ok(None);
+        };
+        let DeviceRole::Backup(backup) = recovered.role else {
+            return Err(HostError::Start(EmbedError::Config(
+                "retired recovery did not produce a backup",
+            ))
+            .into());
+        };
+        let rpc = recovered.transport.proof_rpc.clone().ok_or_else(|| {
+            HostError::Start(EmbedError::Config(
+                "retired recovery did not produce an RPC route",
+            ))
+        })?;
+        Ok(Some((
+            Self {
+                device: HostDevice::Backup {
+                    record: backup.record,
+                    active: backup.active,
+                    switching: recovered.switching,
+                },
+                transport: recovered.transport,
+                ..self.clone()
+            },
+            rpc,
+        )))
     }
 }
 
