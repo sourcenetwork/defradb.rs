@@ -58,6 +58,20 @@ impl HostedNode {
             .map_err(|error| HostError::Approve(error).into())
     }
 
+    /// Answer a peer’s authenticated request for the current RPC endpoint.
+    pub async fn answer_hybrid_rpc(
+        &self,
+        request: vera_domain::HybridRpcRequest,
+    ) -> crate::Result<vera_domain::HybridRpcRoute> {
+        let slot = self.held.read().await;
+        slot.node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .answer_hybrid_rpc(request)
+            .await
+            .map_err(|error| HostError::Approve(error).into())
+    }
+
     /// This device's approval of `change`, signed with its transport key.
     ///
     /// The active device approves only the change of the handover it
