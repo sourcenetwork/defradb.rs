@@ -108,6 +108,7 @@ async fn tuned(
     );
     Node::builder()
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: directory.join("vera"),
             deployment: identity(),
             device,

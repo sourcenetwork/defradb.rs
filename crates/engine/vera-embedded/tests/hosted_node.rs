@@ -31,6 +31,7 @@ resources:
 
 fn config(directory: &Path) -> HostConfig {
     HostConfig {
+        transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
             sealed_bulletin: false,
@@ -613,4 +614,78 @@ async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
     ));
 
     node.stop().await.unwrap();
+}
+
+#[nuclei::test]
+async fn a_host_provisions_a_hybrid_backup_without_writing_seed_files() {
+    use commonware_codec::{Copying, DecodeExt as _};
+    use vera_embedded::{DeviceKey, HostDevice, TransportSeed};
+
+    let active_dir = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let device = DeviceKey::generate().unwrap();
+    let listed: [u8; 32] = device.public_key().as_ref().try_into().unwrap();
+
+    let validator = TransportSeed::generate().unwrap();
+    let mut settings = config(active_dir.path());
+    settings.deployment.devices.push(device.public_key());
+    let deployment = settings
+        .deployment
+        .deal_with_transport(settings.listen, Some(&validator))
+        .unwrap();
+    settings.transport.validator = Some(validator);
+    settings.device = HostDevice::Active {
+        deployment: Box::new(deployment.clone()),
+        switching: Some(vera_embedded::Switching::new(
+            DeviceKey::generate().unwrap(),
+            Vec::new(),
+        )),
+    };
+    let active = HostedNode::start_serving(settings, Some("127.0.0.1:0".parse().unwrap()), &edge)
+        .await
+        .unwrap();
+
+    let joining_seed = TransportSeed::generate().unwrap();
+    let challenge = active.device_transport_context(listed).await.unwrap();
+    assert_eq!(challenge.genesis_id, active.genesis_id());
+    assert_eq!(challenge.device, listed);
+    let enrollment = joining_seed
+        .device_enrollment(
+            &challenge.genesis_id,
+            challenge.sequence,
+            challenge.device,
+            challenge.admission,
+        )
+        .unwrap();
+    let request = active
+        .device_transport_request(&enrollment, now() + 300)
+        .await
+        .unwrap();
+    active.administer(&approved(request)).await.unwrap();
+    let bytes = hex::decode(active.consensus_key()).unwrap();
+    let trusted = vera_domain::ConsensusPublicKey::decode(Copying(bytes.as_slice())).unwrap();
+    let evidence = active
+        .device_transport_evidence(&listed, 0, &trusted)
+        .await
+        .unwrap();
+
+    let mut settings = config(backup_dir.path());
+    settings.device = HostDevice::Backup {
+        record: deployment.record().to_vec(),
+        active: active.consensus_addr(),
+        switching: Some(vera_embedded::Switching::new(device, Vec::new())),
+    };
+    settings.transport.device = Some(joining_seed);
+    settings.transport.proof_rpc = Some(format!("http://{}", active.rpc_addr().unwrap()));
+    let backup = HostedNode::start(settings, &edge).await.unwrap();
+    let proof = backup
+        .device_transport_evidence(&listed, evidence.height(), &trusted)
+        .await
+        .unwrap();
+    assert!(proof.height() >= evidence.height());
+    assert!(!active_dir.path().join("mldsa65-transport").exists());
+    assert!(!backup_dir.path().join("mldsa65-transport").exists());
+    backup.stop().await.unwrap();
+    active.stop().await.unwrap();
 }

@@ -90,6 +90,7 @@ async fn a_read_at_a_starved_head_waits_for_the_next_revision() {
     let edge = edge::testing::edge();
     let node = HostedNode::start(
         HostConfig {
+            transport: Default::default(),
             data_dir: directory.path().join("vera"),
             deployment: Deployment {
                 sealed_bulletin: false,

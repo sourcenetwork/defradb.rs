@@ -49,6 +49,7 @@ fn config(directory: &std::path::Path) -> HostConfig {
         dealt.keys().clone(),
     );
     HostConfig {
+        transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment,
         device: HostDevice::Active {

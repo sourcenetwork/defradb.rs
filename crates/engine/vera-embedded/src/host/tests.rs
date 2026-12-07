@@ -13,6 +13,7 @@ use super::{device, release, Deployment, HostConfig, HostDevice, HostError, Host
 
 fn config(directory: &Path) -> HostConfig {
     HostConfig {
+        transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
             sealed_bulletin: false,

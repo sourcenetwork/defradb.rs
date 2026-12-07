@@ -136,6 +136,7 @@ pub(crate) async fn own(
             }),
         ))
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: spec.home.join("vera"),
             deployment: EmbeddedVeraDeployment {
                 sealed_bulletin: false,

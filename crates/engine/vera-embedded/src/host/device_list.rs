@@ -9,7 +9,11 @@
 
 use alloy_sol_types::SolCall as _;
 use serde_json::json;
-use vera_domain::{PublicKey, ViewCallResult};
+use vera_client::{
+    administration::DeviceTransportEnrollment,
+    devices::{DeviceTransportEvidence, device_transport_key},
+};
+use vera_domain::{FinalityTrust, ModuleId, PublicKey, ViewCallResult};
 use vera_jsonrpc::LocalRpc;
 use vera_modules::vera::abi::IVera;
 use vera_modules::vera::administration::{
@@ -47,7 +51,85 @@ impl DeviceChange {
     }
 }
 
+/// Values needed by a joining device to sign an enrollment attempt.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeviceTransportEnrollmentContext {
+    /// The deployment the device is joining.
+    pub genesis_id: [u8; 32],
+    /// The Ed25519 device's network identity.
+    pub device: [u8; 32],
+    /// Current device admission in finalized state.
+    pub admission: u64,
+    /// Next operator request sequence.
+    pub sequence: u64,
+}
+
 impl HostedNode {
+    /// Read the active admission and operator sequence for the joining device to sign.
+    pub async fn device_transport_context(
+        &self,
+        device: [u8; 32],
+    ) -> crate::Result<DeviceTransportEnrollmentContext> {
+        let devices = self.devices().await?;
+        let admission = devices
+            .get(&device)
+            .filter(|entry| entry.removed.is_none())
+            .ok_or_else(|| HostError::Administration("device has no active admission".into()))?
+            .admission;
+        let rpc = self.rpc().await?;
+        let sequence = self.administrative_sequence(&rpc).await?;
+        Ok(DeviceTransportEnrollmentContext {
+            genesis_id: self.genesis_id(),
+            device,
+            admission,
+            sequence,
+        })
+    }
+
+    /// Prepare the account operator's approval for a device-held transport key.
+    pub async fn device_transport_request(
+        &self,
+        enrollment: &DeviceTransportEnrollment,
+        expires_at: u64,
+    ) -> crate::Result<AdministrativeRequest> {
+        self.administrative_request(
+            AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode()),
+            expires_at,
+        )
+        .await
+    }
+
+    /// Export a finalized binding suitable for the backup's proof cache.
+    pub async fn device_transport_evidence(
+        &self,
+        device: &[u8; 32],
+        minimum: u64,
+        trust: &impl FinalityTrust,
+    ) -> crate::Result<DeviceTransportEvidence> {
+        let rpc = self.rpc().await?;
+        let response: DeviceTransportEvidence = self
+            .ask(
+                &rpc,
+                "vera_getCurrentRecordProof",
+                vec![
+                    json!(ModuleId::Vera),
+                    json!(alloy_primitives::Bytes::from(device_transport_key(device))),
+                    json!(minimum),
+                ],
+            )
+            .await?;
+        if response
+            .verify(&self.genesis_id(), device, minimum, trust)
+            .map_err(|error| HostError::Administration(error.to_string()))?
+            .is_none()
+        {
+            return Err(
+                HostError::Administration("device has no certified transport key".into()).into(),
+            );
+        }
+        Ok(response)
+    }
+
     /// The device list in the node's finalized state, removed devices
     /// included ([`DeviceSet::entries`]). Fails with
     /// [`HostError::DeviceList`] while the node has not read it, as after a

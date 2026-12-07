@@ -25,6 +25,7 @@ pub(crate) async fn start(
 ) -> Result<DocumentAcpSetup> {
     let node = vera_embedded::HostedNode::start_serving(
         vera_embedded::HostConfig {
+            transport: config.transport.clone(),
             data_dir: config.data_dir.clone(),
             deployment: config.deployment.clone(),
             device: config.device.clone(),

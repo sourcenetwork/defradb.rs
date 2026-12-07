@@ -31,10 +31,17 @@ mod link;
 mod sent;
 mod submission;
 
+#[cfg(feature = "node")]
+pub use vera_node::{HostTransport, TransportSeed};
+#[cfg(feature = "node")]
+pub use vera_domain::FinalityTrust;
+#[cfg(feature = "node")]
+pub use vera_client::{administration::DeviceTransportEnrollment, devices::DeviceTransportEvidence};
+
 pub use error::{EmbeddedError, Error, Result};
 #[cfg(feature = "node")]
 pub use host::{
-    Deployment, DeviceChange, HostConfig, HostDevice, HostError, HostedNode, SeededPolicy,
+    Deployment, DeviceChange, DeviceTransportEnrollmentContext, HostConfig, HostDevice, HostError, HostedNode, SeededPolicy,
     ThreadBudget,
 };
 /// A term change and the certificate that approves it: by two listed

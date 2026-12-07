@@ -37,7 +37,7 @@ required-features = ["node"]
 
 [features]
 # Start and stop the node itself, on the network runtime's cores.
-node = ["dep:vera-node", "dep:vera-client", "dep:vera-modules", "dep:alloy-sol-types", "dep:alloy-primitives", "dep:serde"]
+node = ["dep:vera-node", "dep:vera-client", "vera-client/post-quantum", "dep:vera-modules", "dep:alloy-sol-types", "dep:alloy-primitives", "dep:serde"]
 
 [dependencies]
 # The two transports the vera.rs provider is built on, and their errors.

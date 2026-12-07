@@ -88,6 +88,7 @@ fn a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound() {
 
         let taken = HostedNode::start(
             HostConfig {
+                transport: Default::default(),
                 data_dir: directories[2].path().join("vera"),
                 deployment: identity(),
                 device: EmbeddedVeraDevice::Alone,

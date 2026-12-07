@@ -71,6 +71,7 @@ impl SharedVera {
         let directory = tempfile::tempdir().map_err(VeraStartError::Directory)?;
         let node = HostedNode::start_serving(
             HostConfig {
+                transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: Deployment {
                     chain_id: DEPLOYMENT,

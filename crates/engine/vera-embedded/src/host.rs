@@ -39,7 +39,7 @@ use vera_domain::{ConsensusPublicKey, PublicKey};
 use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis, ThreadSetup};
 
 pub use device::HostDevice;
-pub use device_list::DeviceChange;
+pub use device_list::{DeviceChange, DeviceTransportEnrollmentContext};
 pub use vera_node::ThreadBudget;
 
 use crate::link::Link;
@@ -90,7 +90,16 @@ impl Deployment {
     /// and [`HostDevice::Backup`]. Nothing is written. `listen` is the
     /// consensus listener of the device that first runs it.
     pub fn deal(&self, listen: SocketAddr) -> crate::Result<vera_node::SoloDeployment> {
-        vera_node::SoloDeployment::create(&genesis(self.clone())?, listen)
+        self.deal_with_transport(listen, None)
+    }
+
+    /// Deal a fresh deployment with the host's optional hybrid validator transport key.
+    pub fn deal_with_transport(
+        &self,
+        listen: SocketAddr,
+        transport: Option<&vera_node::TransportSeed>,
+    ) -> crate::Result<vera_node::SoloDeployment> {
+        vera_node::SoloDeployment::create_with_transport(&genesis(self.clone())?, listen, transport)
             .map_err(|source| HostError::Device(source).into())
     }
 }
@@ -133,6 +142,8 @@ pub struct HostConfig {
     pub deployment: Deployment,
     /// Which of the account's devices this node is.
     pub device: HostDevice,
+    /// Host-held hybrid transport keys and the proof refresh endpoint.
+    pub transport: vera_node::HostTransport,
     /// Consensus listener. A lone validator dials no peer but still binds
     /// it; `127.0.0.1:0` keeps it on loopback with a port the system picks,
     /// which [`HostedNode::consensus_addr`] reports.

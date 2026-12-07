@@ -157,6 +157,7 @@ async fn starting_with(
     );
     customize(Node::builder())
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: directory.join("vera"),
             deployment: EmbeddedVeraDeployment {
                 sealed_bulletin: false,
@@ -534,6 +535,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
                 })),
             ))
             .with_embedded_vera(EmbeddedVeraConfig {
+                transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: EmbeddedVeraDeployment {
                     sealed_bulletin: false,

@@ -51,6 +51,7 @@ impl Embedded {
             .expect("free port");
         let node = HostedNode::start_serving(
             HostConfig {
+                transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: Deployment {
                     chain_id: DEPLOYMENT,
