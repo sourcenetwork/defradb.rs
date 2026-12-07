@@ -20,3 +20,10 @@ Only a Rust node answers this document; a Go node answers with Go's own, so the 
 `GET /graphql`, under each API prefix (`/api/v0`, `/api/v1`, `/api`), runs reads only. A request whose `query` holds a mutation the node could run, the document's mutation when no `operationName` is given or the mutation `operationName` names, is refused before anything runs, whatever the caller's permissions: HTTP 400 with `{"error": "mutations are not allowed over GET /graphql: send them with POST", "outcome": "aborted"}`, and nothing is written. A query that `operationName` selects from a document that also holds a mutation runs as before and answers 200 with its data. Mutations go through `POST /graphql`, which checks write permission (`DocumentUpdate`, `DocumentDelete`) when node ACP is enabled; `GET` checks only `CollectionGet`. Subscriptions over GET are unchanged.
 
 Go runs a mutation sent as a GET, so the refusals diverge under go-http (`.github/testo/divergences.txt`); the query scenario runs under every client.
+
+# `defra.http.hybrid_key_exchange`: HTTPS prefers hybrid TLS key exchange
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["node::https_key_exchange::https_negotiates_hybrid_and_accepts_classical_clients"]
+
+With the HTTPS server feature enabled, the native HTTP client offers `X25519MLKEM768` (X25519 + ML-KEM-768) first in TLS 1.3. The HTTPS server supports that group and negotiates it when the client prefers it. A TLS 1.3 client that offers only classical X25519 can still connect and make an HTTPS request. TLS 1.2 remains available for existing clients.

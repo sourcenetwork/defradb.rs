@@ -70,7 +70,7 @@ serde_yaml = "0.9"
 # Logging
 tracing = { workspace = true }
 
-rustls = { workspace = true, features = ["ring"] }
+rustls.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-chrome = { version = "0.7", optional = true }
 

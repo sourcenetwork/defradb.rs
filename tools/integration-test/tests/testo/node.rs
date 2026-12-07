@@ -4,6 +4,7 @@ mod development;
 mod go_config;
 mod go_datastore;
 mod graphql_get;
+mod https_key_exchange;
 mod identity;
 mod identity_only;
 mod legacy_rust_config;
