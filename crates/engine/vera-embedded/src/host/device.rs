@@ -58,6 +58,10 @@ pub enum HostDevice {
 }
 
 impl HostDevice {
+    pub(super) const fn is_backup(&self) -> bool {
+        matches!(self, Self::Backup { .. })
+    }
+
     /// The account's devices, when this device may switch.
     pub fn switching(&self) -> Option<&Switching> {
         match self {

@@ -85,7 +85,7 @@ impl HostedNode {
             }
         }
         self.bound.store(node.p2p_addr());
-        self.link.open(node.rpc());
+        self.link.open(node.rpc(), held.device.is_backup());
         held.node = Some(node);
         Ok(())
     }

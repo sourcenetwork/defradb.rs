@@ -64,7 +64,10 @@ mod transport_tests;
 mod verified;
 
 pub use genesis::GenesisSource;
-pub use sealed_bulletin::{SealedBulletinCommand, SealedBulletinError, SealedBulletinPublication};
+pub use sealed_bulletin::{
+    SealedBulletinCommand, SealedBulletinConfirmation, SealedBulletinError,
+    SealedBulletinPublication,
+};
 use terms::Follower;
 use verified::{verified, ProofReadError};
 
@@ -876,6 +879,13 @@ impl VeraProvider for VeraRsProvider {
         Self::submit_sealed_bulletin(self, command).await
     }
 
+    async fn submit_sealed_bulletin_with_revision(
+        &self,
+        command: super::SealedBulletinCommand<'_>,
+    ) -> Result<super::SealedBulletinConfirmation, super::SealedBulletinError> {
+        Self::submit_sealed_bulletin_with_revision(self, command).await
+    }
+
     async fn publish_sealed_bulletin_post(
         &self,
         post: &super::SealedPost,
@@ -898,6 +908,25 @@ impl VeraProvider for VeraRsProvider {
         plaintext: &[u8],
     ) -> Result<super::SealedPost, SealedBulletinError> {
         Self::prepare_sealed_bulletin_post(self, namespace, publisher, devices, plaintext).await
+    }
+
+    async fn prepare_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        minimum_revision: u64,
+    ) -> Result<super::SealedPost, super::SealedBulletinError> {
+        Self::prepare_sealed_bulletin_at_least(
+            self,
+            namespace,
+            publisher,
+            devices,
+            plaintext,
+            minimum_revision,
+        )
+        .await
     }
 
     async fn open_sealed_bulletin_post(

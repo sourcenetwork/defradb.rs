@@ -21,20 +21,29 @@ use crate::sent::Sent;
 /// one the link reaches.
 #[derive(Clone)]
 pub(crate) struct Link {
-    rpc: Arc<Atom<Option<LocalRpc>>>,
+    rpc: Arc<Atom<Option<Arc<LinkedRpc>>>>,
     sent: Arc<Sent>,
 }
 
+pub(crate) struct LinkedRpc {
+    pub rpc: LocalRpc,
+    pub backup: bool,
+}
+
 impl Link {
-    pub(crate) fn new(rpc: LocalRpc) -> Self {
+    pub(crate) fn new(rpc: LocalRpc, backup: bool) -> Self {
         Self {
-            rpc: Arc::new(Atom::new(Some(rpc))),
+            rpc: Arc::new(Atom::new(Some(Arc::new(LinkedRpc { rpc, backup })))),
             sent: Arc::new(Sent::new()),
         }
     }
 
     /// The method table, unless the link is closed.
     pub(crate) fn rpc(&self) -> Option<LocalRpc> {
+        self.target().map(|target| target.rpc.clone())
+    }
+
+    pub(crate) fn target(&self) -> Option<Arc<LinkedRpc>> {
         self.rpc.load_clone()
     }
 
@@ -46,9 +55,13 @@ impl Link {
     /// Points every transport sharing the link at `rpc`, the method table of
     /// the node that replaced this one, unless the link is closed.
     #[cfg(feature = "node")]
-    pub(crate) fn open(&self, rpc: &LocalRpc) {
+    pub(crate) fn open(&self, rpc: &LocalRpc, backup: bool) {
+        let target = Arc::new(LinkedRpc {
+            rpc: rpc.clone(),
+            backup,
+        });
         self.rpc
-            .rcu(|current| current.as_ref().map(|_| rpc.clone()));
+            .rcu(|current| current.as_ref().map(|_| target.clone()));
     }
 
     #[cfg(feature = "node")]

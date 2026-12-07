@@ -5,7 +5,10 @@ use std::time::Duration;
 use alloy_primitives::{Bytes, B256};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use serde::de::DeserializeOwned;
-use vera_domain::{FinalityTrust, NativeRequest, ReceiptResponse, RECEIPT_RESPONSE_BYTES};
+use vera_domain::{
+    FinalityTrust, LightBlock, NativeRequest, ReceiptResponse, LIGHT_BLOCK_RESPONSE_BYTES,
+    RECEIPT_RESPONSE_BYTES,
+};
 
 use super::transport::RpcTransport;
 
@@ -177,6 +180,41 @@ impl VeraRsClient {
     {
         let result = self.transport.call(method, params, maximum).await?;
         Ok(serde_json::from_value(result).map_err(ClientError::from)?)
+    }
+
+    pub(super) async fn holder_finalized_head(&self, deployment: u64) -> crate::Result<LightBlock> {
+        let status: vera_client::NodeStatus = serde_json::from_value(
+            self.transport
+                .call_holder("vera_nodeStatus", serde_json::json!([]), 64 << 10)
+                .await?,
+        )
+        .map_err(ClientError::from)?;
+        if status.chain_id != deployment {
+            return Err(ClientError::InvalidResponse("holder status names another chain").into());
+        }
+        let height = status
+            .finalized_height
+            .max(status.head_height)
+            .filter(|height| *height > 0)
+            .ok_or(ClientError::InvalidResponse(
+                "holder has no finalized revision",
+            ))?;
+        let head: LightBlock = serde_json::from_value(
+            self.transport
+                .call_holder(
+                    "vera_getLightBlock",
+                    serde_json::json!([height]),
+                    LIGHT_BLOCK_RESPONSE_BYTES,
+                )
+                .await?,
+        )
+        .map_err(ClientError::from)?;
+        if head.height != height {
+            return Err(
+                ClientError::InvalidResponse("holder proof differs from reported height").into(),
+            );
+        }
+        Ok(head)
     }
 
     pub async fn send(&self, wire: &[u8]) -> crate::Result<B256> {

@@ -121,6 +121,18 @@ impl VeraDocumentACP {
         self.provider.submit_sealed_bulletin(command).await
     }
 
+    /// Submit a sealed bulletin operation and return its verified receipt and revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn submit_sealed_bulletin_with_revision(
+        &self,
+        command: crate::vera_rs::SealedBulletinCommand<'_>,
+    ) -> Result<crate::vera_rs::SealedBulletinConfirmation, crate::vera_rs::SealedBulletinError>
+    {
+        self.provider
+            .submit_sealed_bulletin_with_revision(command)
+            .await
+    }
+
     /// Publish the prepared ciphertext or recover its already certified post ID.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn publish_sealed_bulletin_post(
@@ -153,6 +165,27 @@ impl VeraDocumentACP {
     ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
         self.provider
             .prepare_sealed_bulletin_post(namespace, publisher, devices, plaintext)
+            .await
+    }
+
+    /// Encrypt only after the light client verifies the supplied reader-policy revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn prepare_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        minimum_revision: u64,
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .prepare_sealed_bulletin_at_least(
+                namespace,
+                publisher,
+                devices,
+                plaintext,
+                minimum_revision,
+            )
             .await
     }
 

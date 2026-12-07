@@ -114,7 +114,7 @@ impl EmbeddedTransport {
     /// `request_timeout` bounds each submission call, as it does for the
     /// HTTP transport: the provider's `AcpTuning::request_timeout`.
     pub fn new(rpc: LocalRpc, request_timeout: Duration, edge: &Edge) -> Self {
-        Self::linked(link::Link::new(rpc), request_timeout, edge)
+        Self::linked(link::Link::new(rpc, false), request_timeout, edge)
     }
 
     pub(crate) fn linked(rpc: link::Link, request_timeout: Duration, edge: &Edge) -> Self {

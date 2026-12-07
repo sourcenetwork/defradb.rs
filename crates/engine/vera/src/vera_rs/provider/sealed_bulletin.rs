@@ -8,7 +8,7 @@ use vera_client::bulletin::sealed::{
     RegisteredKey, SealedPost, SealedPostError,
 };
 use vera_client::BULLETIN_ADDRESS;
-use vera_domain::{ExecutionReceipt, RefusalKind, RefusingModule};
+use vera_domain::{ExecutionReceipt, FinalityTrust as _, RefusalKind, RefusingModule};
 use vera_modules::bulletin::{abi::IBulletin, keys, sealed::MAX_RECIPIENTS, types::Post};
 use vera_modules::vera::devices::{device_key, DeviceRecord};
 use zeroize::Zeroizing;
@@ -56,6 +56,13 @@ pub struct SealedBulletinPublication {
     pub revision: u64,
 }
 
+/// The verified receipt and its revision on the admitted Vera term.
+#[derive(Debug, Clone)]
+pub struct SealedBulletinConfirmation {
+    pub receipt: ExecutionReceipt,
+    pub revision: u64,
+}
+
 /// An operation signed by the provider's native worker. Vera authorizes the
 /// worker as the namespace owner or publisher at execution.
 pub enum SealedBulletinCommand<'a> {
@@ -78,6 +85,17 @@ impl VeraRsProvider {
         &self,
         command: SealedBulletinCommand<'_>,
     ) -> Result<ExecutionReceipt, SealedBulletinError> {
+        Ok(self
+            .submit_sealed_bulletin_with_revision(command)
+            .await?
+            .receipt)
+    }
+
+    /// Submit an operation and return the verified revision of its receipt.
+    pub async fn submit_sealed_bulletin_with_revision(
+        &self,
+        command: SealedBulletinCommand<'_>,
+    ) -> Result<SealedBulletinConfirmation, SealedBulletinError> {
         self.sealed_bulletin_genesis()?;
         let data = match command {
             SealedBulletinCommand::RegisterNamespace(namespace) => {
@@ -99,10 +117,13 @@ impl VeraRsProvider {
                 encode_publish(post).map_err(SealedPostError::from)?
             }
         };
-        Ok(self
+        let confirmed = self
             .confirm_module_tx(BULLETIN_ADDRESS, data.into())
-            .await?
-            .receipt)
+            .await?;
+        Ok(SealedBulletinConfirmation {
+            receipt: confirmed.receipt,
+            revision: confirmed.revision,
+        })
     }
 
     /// Publish these exact ciphertext bytes. An earlier publication that is
@@ -186,6 +207,24 @@ impl VeraRsProvider {
         devices: &[[u8; 32]],
         plaintext: &[u8],
     ) -> Result<SealedPost, SealedBulletinError> {
+        self.prepare_sealed_bulletin_at_least(namespace, publisher, devices, plaintext, 0)
+            .await
+    }
+
+    /// Encrypt using certified evidence at or above the holder's sampled
+    /// finalized height and the supplied reader-policy revision.
+    ///
+    /// The configured holder route supplies a live lower bound. Its status
+    /// alone cannot prove that the endpoint reported its latest height.
+    /// Vera revalidates recipient bindings when certifying publication.
+    pub async fn prepare_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        minimum_revision: u64,
+    ) -> Result<SealedPost, SealedBulletinError> {
         let namespace = namespace_id(namespace)?;
         let genesis_id = self.sealed_bulletin_genesis()?;
         let epoch = self.admitted().await?;
@@ -210,7 +249,35 @@ impl VeraRsProvider {
                 (ModuleId::Vera, device_key(device)),
             ]
         }));
+        let head = self.client.holder_finalized_head(self.deployment).await?;
+        let holder_revision = self
+            .light_client
+            .proof_client()
+            .finalized_block(&head)
+            .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
+        let minimum_revision = reader_revision_floor(
+            epoch,
+            holder_revision.term,
+            holder_revision.height,
+            minimum_revision,
+        )?;
+        self.wait_for_sealed_bulletin_revision(minimum_revision)
+            .await?;
+        self.follower.still(epoch)?;
+        let state = self.sealed_bulletin_state()?;
+        if state.term != holder_revision.term
+            || (state.height == holder_revision.height
+                && state.block_hash != holder_revision.id().0)
+        {
+            return Err(SealedBulletinError::StateChanged);
+        }
         let (root, records) = self.sealed_bulletin_records(&selection).await?;
+        if records
+            .iter()
+            .any(|record| record.revision.height < minimum_revision)
+        {
+            return Err(SealedBulletinError::StateChanged);
+        }
         let policy = records[0]
             .record
             .value
@@ -287,14 +354,8 @@ impl VeraRsProvider {
             return Err(SealedBulletinError::InvalidSelection);
         }
         let epoch = self.admitted().await?;
-        if minimum_revision != 0 {
-            edge::compat(
-                self.light_client
-                    .wait_for_height(minimum_revision, self.sync_timeout),
-            )
-            .await
-            .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
-        }
+        self.wait_for_sealed_bulletin_revision(minimum_revision)
+            .await?;
         self.follower.still(epoch)?;
         let (root, revision, committed) = self.certified_sealed_post(&namespace, post_id).await?;
         if revision < minimum_revision {
@@ -321,6 +382,21 @@ impl VeraRsProvider {
         };
         self.check_sealed_bulletin_revision(root, epoch)?;
         Ok(plaintext.map(|mut body| std::mem::take(&mut *body)))
+    }
+
+    async fn wait_for_sealed_bulletin_revision(
+        &self,
+        minimum_revision: u64,
+    ) -> Result<(), SealedBulletinError> {
+        if minimum_revision > 0 {
+            edge::compat(
+                self.light_client
+                    .wait_for_height(minimum_revision, self.sync_timeout),
+            )
+            .await
+            .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
+        }
+        Ok(())
     }
 
     async fn certified_sealed_post(
@@ -454,4 +530,31 @@ fn namespace_id(namespace: &str) -> Result<String, SealedBulletinError> {
         return Err(SealedBulletinError::InvalidSelection);
     }
     Ok(keys::namespace_id(namespace))
+}
+
+fn reader_revision_floor(
+    admitted_term: u64,
+    holder_term: u64,
+    holder_height: u64,
+    minimum_revision: u64,
+) -> Result<u64, SealedBulletinError> {
+    if holder_term != admitted_term {
+        return Err(SealedBulletinError::StateChanged);
+    }
+    Ok(minimum_revision.max(holder_height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_holder_below_the_old_head_requires_a_new_term_check() {
+        assert!(matches!(
+            reader_revision_floor(1, 2, 12, 15),
+            Err(SealedBulletinError::StateChanged)
+        ));
+        assert_eq!(reader_revision_floor(2, 2, 12, 15).unwrap(), 15);
+        assert_eq!(reader_revision_floor(2, 2, 17, 15).unwrap(), 17);
+    }
 }

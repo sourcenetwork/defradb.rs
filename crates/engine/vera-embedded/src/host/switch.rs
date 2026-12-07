@@ -352,7 +352,7 @@ impl<'held> Settling<'held> {
         let running = settle(&mut self.slot, self.target.clone(), self.switched);
         if let Some(node) = self.slot.node.as_ref() {
             self.bound.store(node.p2p_addr());
-            self.link.open(node.rpc());
+            self.link.open(node.rpc(), self.slot.device.is_backup());
         }
         running
     }

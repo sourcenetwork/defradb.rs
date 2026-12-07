@@ -20,12 +20,52 @@ const RECEIPT: &str = "vera_getReceiptProof";
 
 impl EmbeddedTransport {
     /// Relay a signed submission after an explicit refusal from the local backup.
-    /// Reads and receipt verification continue through the embedded node.
+    /// Proofs and receipts use the local node. The sealed bulletin watermark
+    /// is sampled from the configured holder while the local node is a backup.
     pub fn with_submission_relay(&self, active: Arc<dyn RpcTransport>) -> impl RpcTransport {
         BackupSubmissionRelay {
             local: self.clone(),
             active,
         }
+    }
+
+    async fn holder_call(
+        &self,
+        method: &str,
+        params: Value,
+        max_bytes: usize,
+        relay: Option<&dyn RpcTransport>,
+    ) -> vera::Result<Value> {
+        let target = self.rpc.target().ok_or_else(|| {
+            vera::ProviderError::Unavailable("the embedded Vera node is stopped".into())
+        })?;
+        let response = if target.backup {
+            let relay = relay.ok_or_else(|| {
+                vera::ProviderError::Unavailable("no Vera holder route for sealed bulletin".into())
+            })?;
+            relay.call_holder(method, params, max_bytes).await?
+        } else {
+            call_on(
+                self,
+                &target.rpc,
+                method,
+                params,
+                max_bytes,
+                self.request_timeout,
+            )
+            .await
+            .map_err(client_error)?
+        };
+        if !self
+            .rpc
+            .target()
+            .is_some_and(|current| Arc::ptr_eq(&current, &target))
+        {
+            return Err(vera::ProviderError::Unavailable(
+                "Vera holder route changed while reading the finalized revision".into(),
+            ));
+        }
+        Ok(response)
     }
 
     async fn submit(
@@ -60,6 +100,18 @@ struct BackupSubmissionRelay {
 }
 
 impl RpcTransport for BackupSubmissionRelay {
+    fn call_holder<'request>(
+        &'request self,
+        method: &'request str,
+        params: Value,
+        max_bytes: usize,
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
+        Box::pin(
+            self.local
+                .holder_call(method, params, max_bytes, Some(self.active.as_ref())),
+        )
+    }
+
     fn call<'request>(
         &'request self,
         method: &'request str,
@@ -78,6 +130,15 @@ impl RpcTransport for BackupSubmissionRelay {
 }
 
 impl RpcTransport for EmbeddedTransport {
+    fn call_holder<'request>(
+        &'request self,
+        method: &'request str,
+        params: Value,
+        max_bytes: usize,
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
+        Box::pin(self.holder_call(method, params, max_bytes, None))
+    }
+
     fn call<'request>(
         &'request self,
         method: &'request str,

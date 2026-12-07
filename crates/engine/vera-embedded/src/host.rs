@@ -443,7 +443,7 @@ impl HostedNode {
             Err(error) => return Err(HostError::Runtime(error)),
         };
         Ok(Self {
-            link: Link::new(node.rpc().clone()),
+            link: Link::new(node.rpc().clone(), config.device.is_backup()),
             consensus_key: hex::encode(node.consensus_key().encode()),
             trusted: *node.consensus_key(),
             genesis_id: node.genesis_id().0,

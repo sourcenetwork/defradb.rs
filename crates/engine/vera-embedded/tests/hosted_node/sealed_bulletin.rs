@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 
@@ -23,6 +23,7 @@ struct LostReply {
     armed: AtomicBool,
     submissions: AtomicUsize,
     accepted: Mutex<Option<B256>>,
+    holder_height: AtomicU64,
 }
 
 struct LoseSubmissionReply {
@@ -41,7 +42,13 @@ impl RpcTransport for LoseSubmissionReply {
             if method == "vera_sendNativeTx" {
                 self.fault.submissions.fetch_add(1, Ordering::Relaxed);
             }
-            let response = self.transport.call(method, params, max_bytes).await?;
+            let mut response = self.transport.call(method, params, max_bytes).await?;
+            if method == "vera_nodeStatus" {
+                let holder_height = self.fault.holder_height.load(Ordering::Relaxed);
+                if holder_height != 0 {
+                    response["finalizedHeight"] = holder_height.into();
+                }
+            }
             if method == "vera_sendNativeTx" && self.fault.armed.swap(false, Ordering::Relaxed) {
                 let accepted = serde_json::from_value(response).expect("submission identifier");
                 *self.fault.accepted.lock().unwrap() = Some(accepted);
@@ -131,6 +138,14 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     }
     let plaintext = b"encrypted hosted bulletin";
     let devices = [device];
+    lost_reply.holder_height.store(u64::MAX, Ordering::Relaxed);
+    assert!(matches!(
+        provider
+            .prepare_sealed_bulletin_post(namespace, &publisher, &devices, plaintext)
+            .await,
+        Err(SealedBulletinError::Provider(_))
+    ));
+    lost_reply.holder_height.store(0, Ordering::Relaxed);
     let post = provider
         .prepare_sealed_bulletin_post(namespace, &publisher, &devices, plaintext)
         .await
@@ -292,18 +307,24 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .prepare_sealed_bulletin_post(namespace, &publisher, &devices, b"queued before revocation")
         .await
         .expect("seal while still granted");
-    let receipt = provider
-        .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
+    let withdrawal = provider
+        .submit_sealed_bulletin_with_revision(SealedBulletinCommand::SetReader {
             namespace,
             device,
             public_key: None,
         })
         .await
         .expect("certify withdrawal");
-    assert!(receipt.success(), "{receipt:?}");
+    assert!(withdrawal.receipt.success(), "{withdrawal:?}");
     assert!(matches!(
         provider
-            .prepare_sealed_bulletin_post(namespace, &publisher, &devices, plaintext)
+            .prepare_sealed_bulletin_at_least(
+                namespace,
+                &publisher,
+                &devices,
+                plaintext,
+                withdrawal.revision,
+            )
             .await,
         Err(SealedBulletinError::InvalidRecipients)
     ));

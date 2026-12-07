@@ -256,6 +256,16 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn submit_sealed_bulletin_with_revision(
+        &self,
+        command: crate::vera_rs::SealedBulletinCommand<'_>,
+    ) -> Result<crate::vera_rs::SealedBulletinConfirmation, crate::vera_rs::SealedBulletinError>
+    {
+        let _ = command;
+        Err(ProviderError::Unsupported("sealed bulletin receipt revision".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     async fn publish_sealed_bulletin_post(
         &self,
         _post: &crate::vera_rs::SealedPost,
@@ -281,6 +291,23 @@ pub trait VeraProvider: MaybeSendSync {
         _plaintext: &[u8],
     ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
         Err(ProviderError::Unsupported("sealed bulletin preparation".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn prepare_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        minimum_revision: u64,
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        if minimum_revision == 0 {
+            return self
+                .prepare_sealed_bulletin_post(namespace, publisher, devices, plaintext)
+                .await;
+        }
+        Err(ProviderError::Unsupported("sealed bulletin preparation revision".into()).into())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
