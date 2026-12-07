@@ -27,7 +27,9 @@ use vera_delegation::{abi, policy_cmd, signer};
 pub use vera_delegation::did_spelling;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use acp_light_client::{AcpTransport, HeaderStream, TransportError};
+pub use acp_light_client::{
+    AcpLightClient, AcpTransport, FreshnessPolicy, HeaderStream, TransportError,
+};
 pub use bearer::{
     caller_delegation, request_delegation, request_delegation_at, BearerError,
     CallerDelegationError, RequestBinding, MAX_REQUEST_LIFETIME,
@@ -55,3 +57,8 @@ pub use worker::NativeWorker;
 
 /// Shared authenticated RPC routing for embedded backup clients.
 pub use vera_client::HybridRpcEndpoint;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod voter_staging;
+#[cfg(not(target_arch = "wasm32"))]
+pub use voter_staging::voter_enrollment_context;

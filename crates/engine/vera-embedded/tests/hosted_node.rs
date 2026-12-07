@@ -617,7 +617,7 @@ async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
 }
 
 #[nuclei::test]
-async fn a_host_provisions_a_hybrid_backup_without_writing_seed_files() {
+async fn a_hybrid_backup_stages_and_reissues_a_distinct_finality_voter_key() {
     use commonware_codec::{Copying, DecodeExt as _};
     use vera_embedded::{DeviceKey, HostDevice, TransportSeed};
 
@@ -676,6 +676,7 @@ async fn a_host_provisions_a_hybrid_backup_without_writing_seed_files() {
         active: active.consensus_addr(),
         switching: Some(vera_embedded::Switching::new(device, Vec::new())),
     };
+    let joining_public = joining_seed.public_key();
     settings.transport.device = Some(joining_seed);
     settings.transport.proof_rpc = Some(format!("http://{}", active.rpc_addr().unwrap()));
     let backup = HostedNode::start(settings, &edge).await.unwrap();
@@ -684,6 +685,74 @@ async fn a_host_provisions_a_hybrid_backup_without_writing_seed_files() {
         .await
         .unwrap();
     assert!(proof.height() >= evidence.height());
+
+    let tuning = AcpTuning::default();
+    let route = format!("http://{}", active.rpc_addr().unwrap());
+    assert!(matches!(
+        active.stage_voter_key(&route, None, &tuning, None).await,
+        Err(vera_embedded::Error::Host(HostError::VoterStaging(reason)))
+            if reason.contains("must be an embedded backup")
+    ));
+    let initial_sequence = active
+        .device_transport_context(listed)
+        .await
+        .unwrap()
+        .sequence;
+    let staged = backup
+        .stage_voter_key(&route, None, &tuning, None)
+        .await
+        .unwrap();
+    let identity = deployment.keys().public_key();
+    let identity_bytes: [u8; 32] = identity.as_ref().try_into().unwrap();
+    let address = vera_node::validator_address(&identity);
+    assert_eq!(staged.enrollment.identity, identity_bytes);
+    assert_ne!(staged.enrollment.identity, listed);
+    assert_ne!(staged.enrollment.public_key, joining_public);
+    assert_eq!(staged.enrollment.address, address.0);
+    assert_eq!(
+        active
+            .device_transport_context(listed)
+            .await
+            .unwrap()
+            .sequence,
+        initial_sequence
+    );
+
+    let other = DeviceKey::generate().unwrap().public_key();
+    let change = active
+        .device_request(DeviceChange::Add(other), now() + 300)
+        .await
+        .unwrap();
+    active.administer(&approved(change)).await.unwrap();
+    let reissued = backup
+        .stage_voter_key(&route, None, &tuning, Some(staged.key_id.0))
+        .await
+        .unwrap();
+    assert_eq!(reissued.key_id, staged.key_id);
+    assert_eq!(reissued.enrollment.public_key, staged.enrollment.public_key);
+    assert_eq!(reissued.enrollment.admission, staged.enrollment.admission);
+    assert_eq!(
+        active
+            .device_transport_context(listed)
+            .await
+            .unwrap()
+            .sequence,
+        initial_sequence + 1
+    );
+
+    let seeds = backup_dir.path().join("mldsa65-voters");
+    assert_eq!(std::fs::read_dir(&seeds).unwrap().count(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = seeds.join(format!("{}.seed", hex::encode(staged.key_id)));
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(!active_dir.path().join("mldsa65-voters").exists());
+
     assert!(!active_dir.path().join("mldsa65-transport").exists());
     assert!(!backup_dir.path().join("mldsa65-transport").exists());
     backup.stop().await.unwrap();

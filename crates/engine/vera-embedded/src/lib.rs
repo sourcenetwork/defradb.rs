@@ -34,7 +34,7 @@ mod submission;
 #[cfg(feature = "node")]
 pub use vera_node::{
     DeviceTransportAnchor, HostTransport, Mldsa65ActivationPin, Mldsa65EvidenceArchive,
-    TransportSeed, read_mldsa65_activation_pin, read_solo_public_genesis,
+    StagedVoterKey, TransportSeed, read_mldsa65_activation_pin, read_solo_public_genesis,
 };
 #[cfg(feature = "node")]
 pub use vera_domain::{Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError};

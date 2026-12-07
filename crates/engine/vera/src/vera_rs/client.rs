@@ -182,7 +182,8 @@ impl VeraRsClient {
         Ok(serde_json::from_value(result).map_err(ClientError::from)?)
     }
 
-    pub(super) async fn holder_finalized_head(&self, deployment: u64) -> crate::Result<LightBlock> {
+    /// Fetch the configured holder's advertised finalized block for independent verification.
+    pub async fn holder_finalized_head(&self, deployment: u64) -> crate::Result<LightBlock> {
         let status: vera_client::NodeStatus = serde_json::from_value(
             self.transport
                 .call_holder("vera_nodeStatus", serde_json::json!([]), 64 << 10)

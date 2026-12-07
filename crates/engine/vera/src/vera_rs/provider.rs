@@ -120,6 +120,57 @@ pub struct Mldsa65FinalityConfig {
     pub evidence_dir: PathBuf,
 }
 
+impl Mldsa65FinalityConfig {
+    /// Restore the pinned finality schedule using a read-only archive connection.
+    pub async fn restore_live_verifier(
+        &self,
+        archive: Arc<VeraClient>,
+        historical_key: &str,
+        genesis: [u8; 32],
+        timeout: Duration,
+    ) -> crate::Result<Arc<Mldsa65LiveFinality>> {
+        if self.required_through < self.activation_epoch {
+            return Err(ProviderError::Config(
+                "required ML-DSA epoch precedes activation".into(),
+            ));
+        }
+        if self
+            .required_through
+            .get()
+            .checked_mul(self.epoch_length.get())
+            .is_none()
+        {
+            return Err(ProviderError::Config(
+                "required ML-DSA epoch exceeds the block height range".into(),
+            ));
+        }
+        let anchor = Mldsa65ScheduleAnchor {
+            genesis: BlockId(genesis.into()),
+            epoch_length: self.epoch_length,
+            historical_key: trusted_key(historical_key)?,
+            activation_commitment: self.activation_commitment.into(),
+        };
+        let evidence = Mldsa65EvidenceStore::new(self.evidence_dir.clone());
+        let recovery = edge::compat(async {
+            archive
+                .restore_mldsa65_from_archive(
+                    &evidence,
+                    &anchor,
+                    self.activation_epoch.get(),
+                    self.required_through.get(),
+                )
+                .await
+        });
+        let trust = nuclei::time::timeout(timeout, recovery)
+            .await
+            .map_err(|_| {
+                ProviderError::Config("ML-DSA finality evidence recovery timed out".into())
+            })?
+            .map_err(|error| ProviderError::Config(format!("ML-DSA finality evidence: {error}")))?;
+        Ok(Arc::new(Mldsa65LiveFinality::new(trust, archive, evidence)))
+    }
+}
+
 enum FinalitySource<'a> {
     Legacy(&'a str),
     Transition(Mldsa65TransitionTrust),
@@ -287,55 +338,10 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
-        if config.required_through < config.activation_epoch {
-            return Err(ProviderError::Config(
-                "required ML-DSA epoch precedes activation".into(),
-            ));
-        }
-        if config
-            .required_through
-            .get()
-            .checked_mul(config.epoch_length.get())
-            .is_none()
-        {
-            return Err(ProviderError::Config(
-                "required ML-DSA epoch exceeds the block height range".into(),
-            ));
-        }
-        let anchor = Mldsa65ScheduleAnchor {
-            genesis: BlockId(genesis.into()),
-            epoch_length: config.epoch_length,
-            historical_key: trusted_key(historical_key)?,
-            activation_commitment: config.activation_commitment.into(),
-        };
-        let evidence = Mldsa65EvidenceStore::new(config.evidence_dir.clone());
-        let recovery = edge::compat(async {
-            archive
-                .restore_mldsa65_from_archive(
-                    &evidence,
-                    &anchor,
-                    config.activation_epoch.get(),
-                    config.required_through.get(),
-                )
-                .await
-        });
-        let trust = nuclei::time::timeout(tuning.receipt_timeout, recovery)
-            .await
-            .map_err(|_| {
-                ProviderError::Config("ML-DSA finality evidence recovery timed out".into())
-            })?
-            .map_err(|error| ProviderError::Config(format!("ML-DSA finality evidence: {error}")))?;
-        Self::with_live_verifier(
-            rpc,
-            acp,
-            Arc::new(Mldsa65LiveFinality::new(trust, archive, evidence)),
-            signer,
-            worker,
-            tuning,
-            event_bus,
-            edge,
-        )
-        .await
+        let verifier = config
+            .restore_live_verifier(archive, historical_key, genesis, tuning.receipt_timeout)
+            .await?;
+        Self::with_live_verifier(rpc, acp, verifier, signer, worker, tuning, event_bus, edge).await
     }
 
     /// Verify embedded proofs with a live verifier rooted in the deployment's pinned schedule.

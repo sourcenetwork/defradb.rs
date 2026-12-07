@@ -23,6 +23,7 @@ mod restart;
 mod switch;
 #[cfg(test)]
 mod tests;
+mod voter_staging;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -224,6 +225,8 @@ pub enum HostError {
     Approve(#[source] vera_node::EmbedError),
     #[error("the embedded Vera node holds no device list: {0}")]
     DeviceList(#[source] vera_node::EmbedError),
+    #[error("cannot stage the Vera voter key: {0}")]
+    VoterStaging(String),
     #[error("the administrative request was not applied: {0}")]
     Administration(String),
     #[error("the administrative request was refused: {0}")]
@@ -296,6 +299,7 @@ impl HostError {
             | Self::Running
             | Self::DevicesElapsed(_)
             | Self::DeviceList(_)
+            | Self::VoterStaging(_)
             | Self::Administration(_)
             | Self::AdministrationRefused(_)
             | Self::ActiveRecord(_) => true,
