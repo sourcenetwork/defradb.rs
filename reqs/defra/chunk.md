@@ -302,6 +302,13 @@ The second node admits what it is sent with a pending-DAG map of 4 entries, one 
 
 A replicator set up for `Article` alone gives the second node exactly the same chunks. The CLI sets the replicator with `--collection Article`.
 
+# `defra.chunk.replicate.subscription`: A collection subscription to the parent carries its chunks
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_subscription::a_subscription_to_the_parent_carries_its_chunks", "chunk::replicate_subscription::removing_the_parent_subscription_stops_its_chunks"]
+
+A node subscribed to `Article` alone receives the chunks of an article created on its peer, so both show the same chunk hashes. With the chunks embedded, which the node's merge of the parent never makes, they arrive with the vectors the peer's model gave them. After it removes the `Article` subscription, its peer sees it leave the `Article` topic and the chunk topic; when the peer then edits the article, the new chunks do not arrive, and its chunks still show the first text. Every peer that listens on a collection's topic listens on its `@chunk` topic too, so the chunk's head reaches it and it pulls the missing blocks.
+
 # `defra.chunk.replicate.concurrent`: Peers that edit apart end with the chunks of the merged text
 
 - **Parents:** ["defra.chunk.replicate"]
