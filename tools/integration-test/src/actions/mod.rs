@@ -20,6 +20,7 @@ mod replicator;
 pub mod shared;
 mod storage_stats;
 pub mod stream;
+pub mod topic;
 mod txn;
 mod view;
 mod wait;
@@ -47,6 +48,7 @@ pub use stream::{
     AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream,
     UnblockStreamHandlers,
 };
+pub use topic::{PublishP2pTopic, ReceiveP2pTopic, SubscribeP2pTopic};
 pub use txn::*;
 pub use view::*;
 pub use wait::Wait;
@@ -193,6 +195,9 @@ client_actions! {
         Parallel,
         AllowStreamPeer,
         DenyStreamPeer,
+        PublishP2pTopic,
+        ReceiveP2pTopic,
+        SubscribeP2pTopic,
         NewStreamNode,
         OpenStream,
         ReadKeptStream,
