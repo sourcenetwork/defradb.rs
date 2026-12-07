@@ -177,7 +177,7 @@ pub trait CollectionLookup: defra_core::thread_bounds::MaybeSendSync {
 
 /// Trait for collection management operations beyond basic CRUD.
 ///
-/// Provides action listing, purge, collection lookups and collection drops,
+/// Provides action listing, collection lookups and collection drops,
 /// that operate at the collection level rather than the document level.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
@@ -186,9 +186,6 @@ pub trait CollectionManagementOperations: CollectionLookup {
 
     /// List actions that have not completed successfully.
     async fn list_actions(&self) -> crate::Result<Vec<defra_core::ActionExecution>>;
-
-    /// Purge all data from all collections.
-    async fn purge(&self) -> crate::Result<()>;
 
     /// Check if a collection exists.
     async fn has_collection(&self, name: &str) -> crate::Result<bool>;
@@ -209,4 +206,39 @@ pub trait CollectionManagementOperations: CollectionLookup {
     /// Prune each document's history in the collection `name` to the
     /// collection's `@retention(maxDepth: N)`; how many commits went.
     async fn prune_history(&self, name: &str) -> crate::Result<usize>;
+}
+
+/// The node's answer to `POST /purge`: it records the request and returns
+/// at once; the embedding application wipes the store and restarts the node
+/// once the node has stopped serving, outside the request.
+pub trait PurgeOperations: defra_core::thread_bounds::MaybeSendSync {
+    /// Asks for one purge. A repeat while one is pending is accepted and
+    /// changes nothing.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "a refusal the purge route turns into its response"
+        )
+    )]
+    fn request_purge(&self) -> Result<(), PurgeRefusal>;
+
+    /// Whether the node runs in development mode, which a purge needs
+    /// however it is asked for: the route checks this, not its own
+    /// `dev_mode`, which also gates the dump, backup and lens routes.
+    fn development(&self) -> bool;
+}
+
+/// Why a node refused a purge, before anything stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PurgeRefusal {
+    /// The node is not in development mode (403), Go's text.
+    #[error("operation not permitted whilst development mode is disabled. Operation: Purge")]
+    DevelopmentMode,
+    /// The node has no purge handler to wipe and restart it (501).
+    #[error(
+        "purge needs the embedding application to wipe the store and restart the node: \
+         register a purge handler (NodeBuilder::with_purge_handler)"
+    )]
+    NoHandler,
 }
