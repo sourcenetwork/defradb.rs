@@ -22,6 +22,29 @@ pub(super) struct DocumentAcpSetup {
     pub(super) embedded_vera: Option<vera_embedded::HostedNode>,
 }
 
+/// Vera signs its submissions with secp256k1. Refuse another identity key
+/// before its bytes can be reinterpreted as a secp256k1 private key.
+#[cfg(feature = "vera")]
+pub(super) fn require_vera_identity_key(
+    config: &Config,
+    identity: Option<&identity::RawIdentity>,
+) -> Result<()> {
+    if !config.acp.document_type.is_vera() {
+        return Ok(());
+    }
+    let Some(identity) = identity else {
+        return Ok(());
+    };
+    if identity.identity_key_type() == identity::IdentityKeyType::Secp256k1 {
+        return Ok(());
+    }
+    Err(Error::InvalidConfig(format!(
+        "document ACP type {} requires a secp256k1 node identity, got {}",
+        config.acp.document_type,
+        identity.identity_key_type()
+    )))
+}
+
 /// The node's NAC: its manager, and whether it is configured, which decides
 /// both whether the NAC routes are served and whether the hot paths check it.
 pub(super) struct NacSetup {
@@ -294,6 +317,45 @@ mod tests {
                 Err(Error::InvalidConfig(message)) if message.contains("vera_genesis_id")
             ));
         }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.start.vera_identity")]
+    fn vera_requires_a_secp256k1_identity() {
+        let mut config = Config::default();
+        config.acp.document_type = AcpDocumentType::Vera;
+
+        let secp256k1 =
+            identity::RawIdentity::from_private_key(crypto::generate_secp256k1().unwrap()).unwrap();
+        require_vera_identity_key(&config, Some(&secp256k1)).unwrap();
+
+        let ml_dsa = identity::RawIdentity::from_identity_key_type(
+            identity::IdentityKeyType::MlDsa65,
+            &[7; 32],
+        )
+        .unwrap();
+        let error = require_vera_identity_key(&config, Some(&ml_dsa)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid config: document ACP type vera requires a secp256k1 node identity, got mldsa65"
+        );
+    }
+
+    #[cfg(feature = "embedded-vera")]
+    #[test]
+    fn embedded_vera_requires_a_secp256k1_identity() {
+        let mut config = Config::default();
+        config.acp.document_type = AcpDocumentType::VeraEmbedded;
+        let ml_dsa = identity::RawIdentity::from_identity_key_type(
+            identity::IdentityKeyType::MlDsa65,
+            &[8; 32],
+        )
+        .unwrap();
+        let error = require_vera_identity_key(&config, Some(&ml_dsa)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid config: document ACP type vera-embedded requires a secp256k1 node identity, got mldsa65"
+        );
     }
 }
 

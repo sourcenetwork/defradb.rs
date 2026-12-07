@@ -46,6 +46,7 @@ impl Op for VerifyBlockSignature {
         let key_type = match key_type {
             KeyType::Secp256k1 => crypto::KeyType::Secp256k1,
             KeyType::Ed25519 => crypto::KeyType::Ed25519,
+            KeyType::MlDsa65 => crypto::KeyType::MlDsa65,
         };
         state
             .block_on(
@@ -95,6 +96,7 @@ fn key_type_name(key_type: KeyType) -> &'static str {
     match key_type {
         KeyType::Secp256k1 => "secp256k1",
         KeyType::Ed25519 => "ed25519",
+        KeyType::MlDsa65 => "mldsa65",
     }
 }
 

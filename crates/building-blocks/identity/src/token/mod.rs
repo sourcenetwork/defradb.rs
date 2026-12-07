@@ -2,9 +2,9 @@
 //!
 //! This module provides functions for creating and parsing JWT bearer tokens
 //! for identity authentication. Tokens are signed using the identity's private key
-//! with EdDSA (for Ed25519), ES256K (for secp256k1), or ES256 (for secp256r1).
+//! with EdDSA (Ed25519), ES256K (secp256k1), ES256 (secp256r1), or ML-DSA-65.
 //!
-//! All three algorithms are implemented manually since the jsonwebtoken crate requires
+//! These algorithms are handled here since the jsonwebtoken crate requires
 //! specific key formats (PKCS#8 DER) that differ from our crypto library's raw format.
 //!
 //! Checking a token a caller presents (its lifetime and audience) is
@@ -20,7 +20,7 @@ mod identity;
 use std::time::Duration;
 use web_time::{SystemTime, UNIX_EPOCH};
 
-use crypto::{public_key_from_bytes, KeyType};
+use crypto::KeyType;
 use serde::Serialize;
 
 use crate::did::Did;
@@ -33,12 +33,10 @@ use crate::{FullIdentity, Result};
 pub const DEFAULT_CLOCK_SKEW_SECONDS: u64 = 60;
 
 pub use claims::IdentityClaims;
-use decoding::{
-    decode_bls12381, decode_ed25519, decode_secp256k1, decode_secp256r1, parse_algorithm,
-};
+use decoding::{decode_and_verify, parse_algorithm};
 use encoding::{
-    encode_ed25519, encode_secp256k1, encode_secp256r1, BLS_AUG_V1_ALG, EDDSA_ALG, ES256K_ALG,
-    ES256_ALG,
+    encode_raw, encode_secp256k1, encode_secp256r1, BLS_AUG_V1_ALG, EDDSA_ALG, ES256K_ALG,
+    ES256_ALG, ML_DSA_65_ALG,
 };
 pub use identity::TokenIdentity;
 
@@ -87,7 +85,8 @@ where
     };
 
     let token = match key_type {
-        KeyType::Ed25519 => encode_ed25519(&claims, identity)?,
+        KeyType::Ed25519 => encode_raw(EDDSA_ALG, &claims, identity)?,
+        KeyType::MlDsa65 => encode_raw(ML_DSA_65_ALG, &claims, identity)?,
         KeyType::Secp256k1 => encode_secp256k1(&claims, identity)?,
         KeyType::Secp256r1 => encode_secp256r1(&claims, identity)?,
         KeyType::Bls12381 => return Err(Error::UnsupportedKeyType(key_type)),
@@ -148,7 +147,8 @@ where
     };
 
     let token = match key_type {
-        KeyType::Ed25519 => encode_ed25519(&claims, identity)?,
+        KeyType::Ed25519 => encode_raw(EDDSA_ALG, &claims, identity)?,
+        KeyType::MlDsa65 => encode_raw(ML_DSA_65_ALG, &claims, identity)?,
         KeyType::Secp256k1 => encode_secp256k1(&claims, identity)?,
         KeyType::Secp256r1 => encode_secp256r1(&claims, identity)?,
         KeyType::Bls12381 => return Err(Error::UnsupportedKeyType(key_type)),
@@ -168,7 +168,8 @@ where
 {
     let key_type = identity.pub_key().key_type();
     let token = match key_type {
-        KeyType::Ed25519 => encode_ed25519(claims, identity)?,
+        KeyType::Ed25519 => encode_raw(EDDSA_ALG, claims, identity)?,
+        KeyType::MlDsa65 => encode_raw(ML_DSA_65_ALG, claims, identity)?,
         KeyType::Secp256k1 => encode_secp256k1(claims, identity)?,
         KeyType::Secp256r1 => encode_secp256r1(claims, identity)?,
         _ => return Err(Error::UnsupportedKeyType(key_type)),
@@ -200,11 +201,12 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
     // ES256K isn't in jsonwebtoken's Algorithm enum, so we parse manually
     let header_alg = parse_algorithm(token_str)?;
 
-    let claims: IdentityClaims = match header_alg.as_str() {
-        "EdDSA" => decode_ed25519(token_str)?,
-        "ES256K" => decode_secp256k1(token_str)?,
-        "ES256" => decode_secp256r1(token_str)?,
-        "BLS_AUG_V1" => decode_bls12381(token_str)?,
+    let verification_key_type = match header_alg.as_str() {
+        EDDSA_ALG => KeyType::Ed25519,
+        ML_DSA_65_ALG => KeyType::MlDsa65,
+        ES256K_ALG => KeyType::Secp256k1,
+        ES256_ALG => KeyType::Secp256r1,
+        BLS_AUG_V1_ALG => KeyType::Bls12381,
         alg => {
             return Err(Error::TokenDecoding(format!(
                 "unsupported algorithm: {}",
@@ -213,6 +215,7 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
         }
     };
 
+    let (claims, public_key) = decode_and_verify(token_str, verification_key_type)?;
     let key_type: IdentityKeyType = claims.key_type.parse()?;
 
     let expected_alg = match key_type {
@@ -220,6 +223,7 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
         IdentityKeyType::Secp256k1 => ES256K_ALG,
         IdentityKeyType::Secp256r1 => ES256_ALG,
         IdentityKeyType::Bls12381 => BLS_AUG_V1_ALG,
+        IdentityKeyType::MlDsa65 => ML_DSA_65_ALG,
     };
     if header_alg != expected_alg {
         return Err(Error::TokenDecoding(format!(
@@ -227,18 +231,6 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
             header_alg, claims.key_type, expected_alg
         )));
     }
-
-    let public_key = public_key_from_bytes(
-        key_type.to_crypto_key_type(),
-        &hex::decode(&claims.sub).map_err(|e| Error::InvalidClaimValue {
-            claim: "sub".to_string(),
-            reason: format!("invalid hex: {}", e),
-        })?,
-    )
-    .map_err(|e| Error::InvalidClaimValue {
-        claim: "sub".to_string(),
-        reason: format!("invalid public key: {}", e),
-    })?;
 
     let did_string = public_key.did().map_err(|e| Error::InvalidClaimValue {
         claim: "sub".to_string(),
