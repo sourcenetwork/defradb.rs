@@ -569,3 +569,14 @@ With the option, two adds of the same missing collection at once both succeed: o
 - **Scope:** "the uncompleted and failed refresh tests run only with materialized views"
 
 `ListActions` shows a materialized view refresh with status 1 and its collection ID after its action record is written and before the refresh completes, records a failed refresh with its error (`collection not found`) and no longer lists completed refreshes.
+
+# `defra.downsample.refresh.background`: A node refreshes `@downsample` views itself
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::downsample_background::a_downsample_view_added_after_an_idle_period_refreshes_on_its_own"]
+
+A node with no background job configured refreshes every `@downsample` view on
+its own: once a window closes, the view's rows appear without `RefreshViews`.
+The job idles when no cached collection declares a downsample interval, and a
+collection that starts declaring one — added after a period with none — is
+picked up by the running job, not only by a node that started with it.
