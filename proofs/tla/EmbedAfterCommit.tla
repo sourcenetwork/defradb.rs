@@ -34,7 +34,15 @@
 \*     outranks a real one, so a node that takes it loses its vector;
 \*   - a crash of the writer, at most MaxCrash times, which wipes its memory;
 \*   - the peer, which receives the writer's chunk creates, deletes and vector
-\*     updates in any order.
+\*     updates in any order;
+\*   - a filler node: another node that holds the writer's chunks and runs its
+\*     own model for a chunk that has waited without a vector. It was started
+\*     with fill-in turned on, or not. Every 60 s it sweeps the node's chunk
+\*     collections a page of keys at a time, takes the live chunks with no
+\*     vector, drops the ones its own owed log names, the sealed ones and the
+\*     ones it only just saw, and asks its model for the rest. Its write-back
+\*     re-reads the chunk in one transaction and writes only a vector still
+\*     missing.
 \*
 \* What must never happen:
 \*   - a live chunk without a vector that nothing will ever embed, because its
@@ -57,10 +65,22 @@
 \*   - the peer refuses a vector that arrives after its chunk
 \*     (INV_NoVectorRefused);
 \*   - the drain writes over a vector the chunk already holds, which would
-\*     sign and send one update too many (INV_NotOverwritten).
-\* And what must happen (checked in MC_EmbedAfterCommit_Green_Live.cfg): once
-\* the model stops failing, every live chunk gets its vector on the writer and
-\* on the peer, and no record is left behind.
+\*     sign and send one update too many (INV_NotOverwritten);
+\*   - the filler asks for a chunk before the sweep that noticed it, so before
+\*     the writer's owed work had its turn at it (INV_WriterAskedFirst), or
+\*     asks for one its own owed log names (INV_FillOnlyOthers), or asks at all
+\*     on a node started without fill-in (INV_FillOnlyOptedIn), or asks for a
+\*     protected or encrypted chunk whose text it cannot read
+\*     (INV_NoFillOfUnreadable), or writes over a vector that arrived during
+\*     the wait (INV_FillNotOverwritten);
+\*   - a filled-in vector is the vector of some other text
+\*     (INV_FillVectorIsItsText), or a deleted chunk holds one
+\*     (INV_NoFillOnDeleted).
+\* And what must happen (checked in MC_EmbedAfterCommit_Green_Live.cfg and
+\* MC_EmbedAfterCommit_Green_Fill_Live.cfg): once the model stops failing, every
+\* live chunk gets its vector on the writer and on the peer, and no record is
+\* left behind; and once two sweeps have run, every chunk the filler holds live
+\* that it neither wrote nor kept and that is not sealed gets a vector.
 \*
 \* Code it models:
 \*   crates/database/db/src/chunk/sync/write.rs   ChunkWrites::create (the chunk is
@@ -86,6 +106,27 @@
 \*                                                deleted chunk is dropped)
 \*   crates/database/db/src/chunk/sync/remove.rs  remove (a chunk delete drops its vector
 \*                                                from the index)
+\* The fill-in path is the stage this model adds for #3644; its Rust is not
+\* written yet. The sweep itself is new code; what it stands on is:
+\*   crates/database/db/src/chunk/embed/kept.rs    owe_kept (a chunk the node kept joins its
+\*                                                owed log, so a sweep skips it)
+\*   crates/database/db/src/chunk/embed/update.rs  build, Built::Nothing (the fill's update
+\*                                                reads the chunk again and writes only a
+\*                                                vector still missing)
+\*   crates/database/db/src/owed/page.rs           run_page (the fill's page: plan, ask,
+\*                                                then one transaction)
+\*   crates/database/db/src/owed/turn.rs           turn (the writer's turn at its owed log,
+\*                                                which the one-sweep wait leaves it)
+\*   crates/database/db/src/owed/task.rs           owed_kinds (which chunk collections a
+\*                                                sweep looks at)
+\* What the new code must do, in words, since no file holds it yet: one sweep
+\* visits the chunk collections owed_kinds names, a page of 8192 keys at a time
+\* and 256 chunks in all, every 60 s. A candidate is a live chunk with no
+\* vector, seen at an earlier sweep, that the node did not write or keep and
+\* whose text it can read. The fill's page is run_page: plan, ask, then one
+\* transaction whose build writes only a vector still missing. The one-sweep
+\* wait leaves the writer its turn at the owed log, and the setting that lets a
+\* node fill in another node's chunk is a flag on the node.
 \* Commit validation is regolith's; the model takes it as given: a validated
 \* read aborts its transaction when a commit in between changed what it read.
 EXTENDS Naturals, Sequences, FiniteSets, TLC
@@ -106,7 +147,11 @@ CONSTANTS
   OtherNode,          \* TRUE: another node wrote the same article and sends its vectors; FALSE: none did
   Forger,             \* TRUE: someone sends deltas that are no vectors; FALSE: nobody does
   MaxFails,           \* how many times the model may fail
-  MaxCrash            \* how many times the writer may crash
+  MaxCrash,           \* how many times the writer may crash
+  FillOn,             \* TRUE: the node was started with fill-in turned on; FALSE: it was not
+  FillBugs,           \* which of the fill's guards are broken here; empty in the design
+  FillOwed,           \* the chunks the filler's own owed log names (it wrote or kept them)
+  Sealed              \* the chunks whose text the filler cannot read (encrypted or protected)
 
 \* Each switch is yes or no.
 ASSUME PendInCreateTxn \in BOOLEAN /\ ClearWithVector \in BOOLEAN
@@ -119,9 +164,28 @@ ASSUME OtherNode \in BOOLEAN /\ OweKept \in BOOLEAN /\ Forger \in BOOLEAN
 ASSUME RefuseBad \in {"Delta", "Merged", "Never"}
 \* The bounds are small counts.
 ASSUME MaxFails \in Nat /\ MaxCrash \in Nat
+\* The fill switches: whether the node opts in, which of its guards are broken, and the
+\* two sets of chunks a sweep has to know about.
+ASSUME FillOn \in BOOLEAN
+ASSUME FillBugs \subseteq {"noWait", "own", "unopted", "sealed", "noRecheck",
+                           "overwrite", "ownText"}
+
+\* Each of the fill's guards, on unless FillBugs names the bug that removes it.
+FillChecksOptIn == "unopted" \notin FillBugs
+FillWaits == "noWait" \notin FillBugs
+FillSkipsOwn == "own" \notin FillBugs
+FillSkipsSealed == "sealed" \notin FillBugs
+FillRechecks == "noRecheck" \notin FillBugs
+FillSkipIfVector == "overwrite" \notin FillBugs
+FillOwnText == "ownText" \notin FillBugs
+
+\* Whether the fill path runs at all: the node opted in, or (the bug) it fills anyway.
+FillLive == FillOn \/ ~FillChecksOptIn
 
 \* Two chunk documents. c1 comes with the article, c2 with the insert.
 C == {"c1", "c2"}
+\* The filler's own owed chunks and the ones it cannot read are chunks.
+ASSUME FillOwed \subseteq C /\ Sealed \subseteq C
 \* Each chunk's own text. Chunks are content addressed: their text never changes.
 Txt == [c \in C |-> IF c = "c1" THEN "ta" ELSE "tb"]
 \* Every text, and so every vector (a vector is named by the text it embeds).
@@ -139,6 +203,13 @@ Msgs == ({"create", "delete"} \X C \X {None}) \cup ({"vec"} \X C \X Texts)
 \* Where the drain is with one chunk: not working on it, planned (asking the
 \* model next), answered (holds the vector), or inside the write-back transaction.
 Stages == {"idle", "planned", "answered", "txn"}
+\* How long the peer's sweep has noticed a chunk with no vector: not at all, at the
+\* sweep that found it, or a sweep later, when the fill may ask.
+CandStates == {"none", "seen", "waited"}
+\* Where the fill is with a chunk: not on it, or holding the model's answer.
+FillStages == {"idle", "answered"}
+\* What a fill wrote that the design forbids, each noted once.
+BadMarks == {"overwrote", "deleted"}
 
 VARIABLES
   art,       \* the article's step: "none", "v1" (created), "v2" (paragraph inserted), "gone" (deleted)
@@ -163,10 +234,17 @@ VARIABLES
   pState,    \* pState[c]: the chunk on the peer, "none", "live" or "deleted"
   pVec,      \* pVec[c]: the vector the chunk holds on the peer, or None
   pPend,     \* chunks the peer thinks it owes a vector (only when WriterOnly is FALSE)
-  refused    \* the peer refused a vector update
+  refused,   \* the peer refused a vector update
+  fill       \* the filler's sweep: fill.sweeps (how many sweeps have run), fill.cand (how
+             \* long a chunk has waited), fill.stage (where the fill is), fill.asked (the
+             \* chunks it asked its model about, kept apart from `asked` so that
+             \* INV_OnlyWriterAsks stays about the writer and the peer), fill.waited (the
+             \* ones that waited a whole sweep), fill.wrote (the vector it wrote), and
+             \* fill.bad (what a fill did that it must not)
 
 vars == <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread,
-          dhas, theirs, overwrote, mine, forged, asked, fails, crashes, msgs, pState, pVec, pPend, refused>>
+          dhas, theirs, overwrote, mine, forged, asked, fails, crashes, msgs, pState, pVec,
+          pPend, refused, fill>>
 
 \* What only the other node, the forger, the edits and the write-back touch.
 others == <<dhas, theirs, overwrote, mine, forged>>
@@ -202,8 +280,13 @@ TypeOK ==
   /\ fails \in 0..MaxFails /\ crashes \in 0..MaxCrash
   \* messages in flight are writer messages;
   /\ msgs \subseteq Msgs
-  \* the refusal flag is yes or no.
+  \* the refusal flag is yes or no;
   /\ refused \in BOOLEAN
+  \* the sweep has run its sweeps, a wait and a stage per chunk, the chunks it asked about
+  \* and the ones that waited, the vector it wrote per chunk, and the marks it made;
+  /\ fill \in [sweeps : 0..2, cand : [C -> CandStates], stage : [C -> FillStages],
+               asked : SUBSET C, waited : SUBSET C,
+               wrote : [C -> Texts \cup {None}], bad : SUBSET BadMarks]
 
 \* Nothing written, nothing owed, nothing sent.
 Init ==
@@ -226,8 +309,11 @@ Init ==
   /\ mine = {} /\ forged = {}
   \* nobody has asked the model, nothing failed or crashed,
   /\ asked = {} /\ fails = 0 /\ crashes = 0
-  \* nothing in flight, nothing refused.
+  \* nothing in flight, nothing refused,
   /\ msgs = {} /\ refused = FALSE
+  \* and the sweep has run no sweep, seen nothing and done nothing.
+  /\ fill = [sweeps |-> 0, cand |-> [c \in C |-> "none"], stage |-> [c \in C |-> "idle"],
+             asked |-> {}, waited |-> {}, wrote |-> [c \in C |-> None], bad |-> {}]
 
 \* The writer commits a text that uses the chunks `used`. Those it lacks are
 \* made: live, no vector, owed, and sent to the peer. Those it has, its own or
@@ -259,7 +345,7 @@ CreateArticle ==
   /\ recPos' = [recPos EXCEPT !["c1"] = 1]
   \* The chunk commits without waiting for the model.
   /\ UseChunks({"c1"})
-  /\ UNCHANGED <<dhas, theirs, overwrote, forged>> /\ UNCHANGED <<wVec, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
+  /\ UNCHANGED <<dhas, theirs, overwrote, forged>> /\ UNCHANGED <<wVec, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused, fill>>
 
 \* A request inserts a paragraph at the front: chunk c2 at place 1, made now
 \* or kept if another node sent it before. c1 is kept, with its vector if it
@@ -274,7 +360,7 @@ InsertFront ==
   /\ recPos' = [recPos EXCEPT !["c2"] = 1]
   \* Only a new chunk is written, and only one with no vector is owed.
   /\ UseChunks({"c1", "c2"})
-  /\ UNCHANGED <<dhas, theirs, overwrote, forged>> /\ UNCHANGED <<wVec, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
+  /\ UNCHANGED <<dhas, theirs, overwrote, forged>> /\ UNCHANGED <<wVec, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused, fill>>
 
 \* A request deletes the article. Every live chunk is deleted in the same
 \* transaction, and its vector and index entry go with it. Records stay: the
@@ -289,7 +375,7 @@ DeleteArticle ==
   /\ wVec' = [c \in C |-> IF wState[c] = "live" THEN None ELSE wVec[c]]
   \* and the deletes go to the peer.
   /\ msgs' = msgs \cup {<<"delete", c, None>> : c \in {x \in C : wState[x] = "live"}}
-  /\ UNCHANGED others /\ UNCHANGED <<recPos, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
+  /\ UNCHANGED others /\ UNCHANGED <<recPos, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused, fill>>
 
 \* Whether the writer owes chunk c, by any record.
 Owed(c) == c \in pendD \/ c \in pendM
@@ -315,7 +401,7 @@ Plan(c) ==
             \* (the bug) the record is dropped already, before the vector lands.
             /\ pendD' = IF ClearWithVector THEN pendD ELSE pendD \ {c}
             /\ pendM' = IF ClearWithVector THEN pendM ELSE pendM \ {c}
-  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, dread, asked, fails, crashes, msgs, pState, pVec, pPend, refused>>
+  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, dread, asked, fails, crashes, msgs, pState, pVec, pPend, refused, fill>>
 
 \* The drain asks the model for the planned text, outside any transaction.
 \* The model answers, or fails while it still may.
@@ -326,7 +412,7 @@ AskOk(c) ==
   /\ asked' = asked \cup {<<"writer", c>>}
   \* and its answer is kept for the write-back.
   /\ dst' = [dst EXCEPT ![c] = "answered"]
-  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dtext, dread, fails, crashes, msgs, pState, pVec, pPend, refused>>
+  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dtext, dread, fails, crashes, msgs, pState, pVec, pPend, refused, fill>>
 
 \* The model fails. The chunk waits for a later turn, still owed, or (the
 \* bug) its record is dropped.
@@ -341,7 +427,7 @@ AskFail(c) ==
   \* keeping the record, or dropping it.
   /\ pendD' = IF KeepOnFailure THEN pendD ELSE pendD \ {c}
   /\ pendM' = IF KeepOnFailure THEN pendM ELSE pendM \ {c}
-  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, dtext, dread, crashes, msgs, pState, pVec, pPend, refused>>
+  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, dtext, dread, crashes, msgs, pState, pVec, pPend, refused, fill>>
 
 \* The write-back transaction opens and reads the chunk at its snapshot.
 TxnRead(c) ==
@@ -352,7 +438,7 @@ TxnRead(c) ==
   /\ dhas' = [dhas EXCEPT ![c] = RecheckInTxn /\ Real(wVec[c])]
   /\ dst' = [dst EXCEPT ![c] = "txn"]
   /\ UNCHANGED <<theirs, overwrote, mine, forged>>
-  /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dtext, asked, fails, crashes, msgs, pState, pVec, pPend, refused>>
+  /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dtext, asked, fails, crashes, msgs, pState, pVec, pPend, refused, fill>>
 
 \* The write-back commits. If its read was validated and a delete or the other
 \* node's vector committed since, regolith aborts it and it runs again with
@@ -378,7 +464,7 @@ TxnCommit(c) ==
                  \* gone or embedded already: nothing to write.
                  ELSE UNCHANGED <<wVec, msgs, overwrote>>
   /\ UNCHANGED <<dhas, theirs, mine, forged>>
-  /\ UNCHANGED <<art, ptext, recPos, wState, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
+  /\ UNCHANGED <<art, ptext, recPos, wState, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused, fill>>
 
 \* The write-back finds it can't store the vector. Nothing of this chunk is
 \* written, and the page's others are (EmbedPage.tla). The chunk waits for a
@@ -393,7 +479,7 @@ WriteFail(c) ==
   /\ pendD' = IF KeepOnFailure THEN pendD ELSE pendD \ {c}
   /\ pendM' = IF KeepOnFailure THEN pendM ELSE pendM \ {c}
   /\ UNCHANGED others
-  /\ UNCHANGED <<art, ptext, recPos, wState, wVec, dtext, dread, asked, crashes, msgs, pState, pVec, pPend, refused>>
+  /\ UNCHANGED <<art, ptext, recPos, wState, wVec, dtext, dread, asked, crashes, msgs, pState, pVec, pPend, refused, fill>>
 
 \* The other node's chunk c2 reaches the writer as a merge, with no vector,
 \* before the writer's own edit makes it. A merge owes nothing.
@@ -405,7 +491,7 @@ TheirChunk ==
   \* and the peer is sent it too.
   /\ msgs' = msgs \cup {<<"create", "c2", None>>}
   /\ UNCHANGED others
-  /\ UNCHANGED <<art, ptext, recPos, wVec, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
+  /\ UNCHANGED <<art, ptext, recPos, wVec, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused, fill>>
 
 \* Whether a node that holds `v` takes a delta that is no vector. Judged on the
 \* delta alone it never does. The bug judges the chunk the delta leaves behind,
@@ -428,7 +514,7 @@ Forged(n) ==
        ELSE /\ pVec' = [pVec EXCEPT !["c1"] = IF pState["c1"] = "live" /\ Takes(@) THEN Bad ELSE @]
             /\ UNCHANGED wVec
   /\ UNCHANGED <<dhas, theirs, overwrote, mine>>
-  /\ UNCHANGED <<art, ptext, recPos, wState, pendD, pendM, dst, dtext, dread, asked, fails, crashes, msgs, pState, pPend, refused>>
+  /\ UNCHANGED <<art, ptext, recPos, wState, pendD, pendM, dst, dtext, dread, asked, fails, crashes, msgs, pState, pPend, refused, fill>>
 
 \* The other node's vector of a chunk reaches the writer as a merge. A live
 \* chunk takes it; a deleted one drops it. The peer gets it too.
@@ -442,7 +528,7 @@ TheirVec(c) ==
   \* and the peer is sent it.
   /\ msgs' = msgs \cup {<<"vec", c, Txt[c]>>}
   /\ UNCHANGED <<dhas, overwrote, mine, forged>>
-  /\ UNCHANGED <<art, ptext, recPos, wState, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused>>
+  /\ UNCHANGED <<art, ptext, recPos, wState, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pState, pVec, pPend, refused, fill>>
 
 \* The writer crashes and restarts. Its memory is gone: memory records and
 \* whatever the drain held. Durable records, chunks and sent messages stay.
@@ -454,7 +540,7 @@ Crash ==
   /\ pendM' = {}
   \* and the drain starts over with nothing in hand.
   /\ dst' = [c \in C |-> "idle"]
-  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, dtext, dread, asked, fails, msgs, pState, pVec, pPend, refused>>
+  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, dtext, dread, asked, fails, msgs, pState, pVec, pPend, refused, fill>>
 
 \* The peer receives a chunk create. It makes the chunk unless it already
 \* deleted it (a create that arrives after the article's delete is dropped).
@@ -467,7 +553,7 @@ RecvCreate(c) ==
   /\ pState' = [pState EXCEPT ![c] = IF @ = "none" THEN "live" ELSE @]
   \* only with the bug does the peer note it owes a vector.
   /\ pPend' = IF ~WriterOnly /\ pState[c] = "none" THEN pPend \cup {c} ELSE pPend
-  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pVec, refused>>
+  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pVec, refused, fill>>
 
 \* The peer receives a chunk delete: the chunk and its vector go.
 RecvDelete(c) ==
@@ -478,7 +564,7 @@ RecvDelete(c) ==
   /\ pState' = [pState EXCEPT ![c] = "deleted"]
   \* and holds no vector.
   /\ pVec' = [pVec EXCEPT ![c] = None]
-  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pPend, refused>>
+  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pPend, refused, fill>>
 
 \* The peer receives a vector update. Its block links the chunk's create, so a
 \* peer that lacks the chunk fetches the create first. A deleted chunk drops
@@ -500,7 +586,7 @@ RecvVec(c, v) ==
          \* the old check refuses a chunk that changes.
          ELSE /\ refused' = TRUE
               /\ UNCHANGED others /\ UNCHANGED <<pState, pVec>>
-  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pPend>>
+  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread, asked, fails, crashes, pPend, fill>>
 
 \* (The bug) a peer that thinks it owes a chunk asks the model itself.
 PeerAsk(c) ==
@@ -509,7 +595,94 @@ PeerAsk(c) ==
   /\ pPend' = pPend \ {c}
   \* the peer makes a call of its own.
   /\ asked' = asked \cup {<<"peer", c>>}
-  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread, fails, crashes, msgs, pState, pVec, refused>>
+  /\ UNCHANGED others /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread, fails, crashes, msgs, pState, pVec, refused, fill>>
+
+\* The filler runs a sweep: it walks the chunks it holds and notices the ones
+\* that are live and hold no vector. A chunk noticed at an earlier sweep has now
+\* waited a whole sweep, and one that got a vector, or went, drops out. Nothing
+\* else changes: a sweep reads, it writes no chunk.
+FillSweep ==
+  \* only a node that fills in;
+  /\ FillLive
+  \* two sweeps are enough to show the wait;
+  /\ fill.sweeps < 2
+  /\ LET bare(c) == pState[c] = "live" /\ ~Real(pVec[c])
+         later(c) == bare(c) /\ fill.cand[c] = "seen"
+     IN /\ fill' = [sweeps |-> fill.sweeps + 1,
+                   cand |-> [c \in C |-> IF ~bare(c) THEN "none"
+                                            ELSE IF fill.cand[c] = "seen" THEN "waited"
+                                            ELSE IF fill.cand[c] = "none" THEN "seen"
+                                            ELSE "waited"],
+                   \* the ones that waited a whole sweep, less the ones that have a vector now;
+                   waited |-> (fill.waited \cup {c \in C : later(c)}) \cap {c \in C : bare(c)},
+                   stage |-> fill.stage, asked |-> fill.asked,
+                   wrote |-> fill.wrote, bad |-> fill.bad]
+  /\ UNCHANGED others
+  /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread,
+                asked, fails, crashes, msgs, pState, pVec, pPend, refused>>
+
+\* The filler asks its own model for a chunk it holds without a vector. It does
+\* so only for a chunk whose wait is over, that its own owed log does not name,
+\* and whose text it can read. The call is made outside any transaction, and its
+\* answer is kept for the write-back.
+FillAsk(c) ==
+  \* a node that fills in, on a chunk it is not already on;
+  /\ FillLive /\ fill.stage[c] = "idle"
+  \* still live and bare now: a vector that arrived during the wait drops it;
+  /\ pState[c] = "live" /\ ~Real(pVec[c])
+  \* the writer's turn came first, or (the bug) the fill asks the moment it looks;
+  /\ FillWaits => c \in fill.waited
+  \* not a chunk this node's own owed log names, or (the bug) one it does;
+  /\ FillSkipsOwn => c \notin FillOwed
+  \* not a chunk whose text it cannot read, or (the bug) one it cannot;
+  /\ FillSkipsSealed => c \notin Sealed
+  \* the call is the filler's, and its answer is kept for the write-back.
+  /\ fill' = [sweeps |-> fill.sweeps, cand |-> fill.cand,
+              stage |-> [fill.stage EXCEPT ![c] = "answered"],
+              asked |-> fill.asked \cup {c}, waited |-> fill.waited,
+              wrote |-> fill.wrote, bad |-> fill.bad]
+  /\ UNCHANGED others
+  /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread,
+                asked, fails, crashes, msgs, pState, pVec, pPend, refused>>
+
+\* The text a fill embeds: the chunk's own, or (the bug) the article's first.
+FillText(c) == IF FillOwnText \/ Len(ptext) = 0 THEN Txt[c] ELSE Txt[Head(ptext)]
+
+\* The filler writes the vector back in one transaction. It reads the chunk
+\* again first, so a chunk deleted while the model answered, or one that got a
+\* vector meanwhile, is left alone. Writing onto either is (the bug) noted.
+FillApply(c) ==
+  \* a chunk whose vector the filler holds;
+  /\ fill.stage[c] = "answered"
+  /\ LET gone == pState[c] # "live"
+         has == Real(pVec[c])
+         writes == ~FillRechecks \/ (~gone /\ ~(FillSkipIfVector /\ has))
+     IN /\ IF writes
+             \* the update lands, and the peer merges it as any vector;
+             THEN /\ pVec' = [pVec EXCEPT ![c] = FillText(c)]
+                  /\ fill' = [sweeps |-> fill.sweeps, cand |-> fill.cand,
+                              stage |-> [fill.stage EXCEPT ![c] = "idle"],
+                              asked |-> fill.asked, waited |-> fill.waited,
+                              wrote |-> [fill.wrote EXCEPT ![c] = FillText(c)],
+                              \* a write onto a chunk that went, or onto a vector
+                              \* already there, is noted;
+                              bad |-> fill.bad
+                                   \cup (IF gone THEN {"deleted"} ELSE {})
+                                   \cup (IF has THEN {"overwrote"} ELSE {})]
+             \* or the transaction reads the chunk, writes nothing and lets the
+             \* chunk go.
+             ELSE /\ UNCHANGED pVec
+                  /\ fill' = [sweeps |-> fill.sweeps, cand |-> fill.cand,
+                              stage |-> [fill.stage EXCEPT ![c] = "idle"],
+                              asked |-> fill.asked, waited |-> fill.waited,
+                              wrote |-> fill.wrote, bad |-> fill.bad]
+  /\ UNCHANGED others
+  /\ UNCHANGED <<art, ptext, recPos, wState, wVec, pendD, pendM, dst, dtext, dread,
+                asked, fails, crashes, msgs, pState, pPend, refused>>
+
+\* The filler's own steps: its sweeps, its calls and its write-backs.
+FillNext ==
+  FillSweep \/ (\E c \in C : FillAsk(c) \/ FillApply(c))
 
 \* The writer's own steps: requests, the drain and a crash.
 WriterNext ==
@@ -522,7 +695,7 @@ PeerNext ==
   \/ \E c \in C, v \in Texts : RecvVec(c, v)
 
 \* Any step of any node.
-Next == WriterNext \/ PeerNext \/ TheirChunk
+Next == WriterNext \/ PeerNext \/ TheirChunk \/ FillNext
         \/ (\E c \in C : TheirVec(c)) \/ (\E n \in Nodes : Forged(n))
 
 \* Safety only.
@@ -536,6 +709,9 @@ Fairness ==
   \* every message is received in the end.
   /\ \A c \in C : WF_vars(RecvCreate(c)) /\ WF_vars(RecvDelete(c))
   /\ \A c \in C, v \in Texts : WF_vars(RecvVec(c, v))
+  \* and the filler keeps sweeping, asking and writing what it asks for.
+  /\ WF_vars(FillSweep)
+  /\ \A c \in C : WF_vars(FillAsk(c)) /\ WF_vars(FillApply(c))
 
 \* Safety and the promise that the drain and the peer keep going.
 SpecLive == Init /\ [][Next]_vars /\ Fairness
@@ -566,6 +742,29 @@ INV_NoVectorRefused == ~refused
 \* The drain never writes over a vector a live chunk already holds.
 INV_NotOverwritten == ~overwrote
 
+\* The filler asks for a chunk only after it waited a whole sweep, so the writer,
+\* whose owed record exists, had its turn at it first. A vector that arrived
+\* during the wait dropped the chunk from the candidates.
+INV_WriterAskedFirst == \A c \in fill.asked : c \in fill.waited
+
+\* The filler asks for no chunk its own owed log names: those it owes already.
+INV_FillOnlyOthers == fill.asked \cap FillOwed = {}
+
+\* A node that was started without fill-in asks its model for nothing.
+INV_FillOnlyOptedIn == FillOn \/ fill.asked = {}
+
+\* The filler asks for no chunk whose text it cannot read.
+INV_NoFillOfUnreadable == fill.asked \cap Sealed = {}
+
+\* A filled-in vector is the vector of that chunk's own text.
+INV_FillVectorIsItsText == \A c \in C : fill.wrote[c] \in {None, Txt[c]}
+
+\* The filler writes only a vector still missing when its transaction reads.
+INV_FillNotOverwritten == "overwrote" \notin fill.bad
+
+\* The filler writes no vector onto a chunk that went.
+INV_NoFillOnDeleted == "deleted" \notin fill.bad
+
 \* Once the model stops failing, every live chunk on the writer has the vector
 \* of its own text, and stays so.
 LIVE_WriterEmbeds ==
@@ -578,4 +777,10 @@ LIVE_PeerGetsVectors ==
 \* No record is left behind.
 LIVE_NothingOwed ==
   <>[](pendD = {} /\ pendM = {})
+
+\* Once two sweeps have run, every chunk the filler holds live that it neither
+\* wrote nor kept, and whose text it can read, gets a vector, and keeps one.
+LIVE_FillEmbeds ==
+  <>[](fill.sweeps = 2 =>
+        \A c \in C \ (FillOwed \cup Sealed) : pState[c] = "live" => Real(pVec[c]))
 ====
