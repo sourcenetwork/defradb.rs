@@ -156,14 +156,30 @@ where
                     }
                 }
             }
+            // The core's autocommit decision for the identity the attempts
+            // act as (the wildcard when none), recorded for the batch.
+            let context = self.context().into_owned().with_txn(None).with_identity(
+                (!effective_identity.is_wildcard()).then(|| effective_identity.to_string()),
+            );
             for permission in permissions
                 .into_iter()
                 .flat_map(acp::nac::NodePermission::go_order)
             {
-                let allowed = self
-                    .nac
-                    .check_permission(&effective_identity, permission)
-                    .await;
+                let allowed = match self
+                    .registry
+                    .check_node_access_as(&context, permission)
+                    .await
+                {
+                    Ok(()) => true,
+                    Err(refusal)
+                        if refusal
+                            .to_string()
+                            .starts_with("not authorized to perform operation") =>
+                    {
+                        false
+                    }
+                    Err(error) => return Err(QueryError::execution(error.to_string())),
+                };
                 let exact_request =
                     serde_json::to_vec(&(effective_identity.to_string(), permission.as_str()))
                         .map_err(|error| QueryError::execution(error.to_string()))?;

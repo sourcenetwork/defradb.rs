@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use super::run::DocumentCall;
 use super::{filter_value, Selection};
 use crate::target::go_string;
@@ -27,7 +25,7 @@ pub unsafe fn defra_document_update(
 ) -> DefraResult {
     ffi_entry! {
         let selection = try_ffi!(Selection::read(doc_id, filter));
-        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr, NodePermission::DocumentUpdate));
+        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr));
         let updater = go_string(updater);
         let target = call.target().clone();
         ffi_async!(target &target, {

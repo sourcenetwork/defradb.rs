@@ -11,6 +11,21 @@ Access-control behaviour beyond what Go's integration suite checks.
 
 A store NAC was enabled on comes back with NAC enforced when the node restarts without `--node-acp-enable`: the owner still sees status `enabled`, an anonymous caller adding a document fails with `not authorized to perform operation. Permission: get-collection`, and the owner's add succeeds. A store NAC was never configured on serves no NAC checks: its status is `not configured` and anonymous callers are not refused (`go.acp.nac.lifecycle.start`).
 
+# `defra.acp.nac_core_decision`: Every surface gets the database's one node-access decision
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::nac::read_document::a_subscription_by_a_wrong_identity_is_refused_when_it_opens", "acp::nac::core_decision::a_rest_document_read_is_refused_naming_get_collection", "acp::nac::core_decision::the_nodes_own_identity_is_allowed_without_a_grant", "acp::nac::core_decision::an_explicit_transaction_is_refused_as_autocommit_is", "dac_api_tests::signed_block_material_needs_verify_signature"]
+- **Scope:** "the signed-block material read is a `defra-node` crate test: only a host embedding the node reads it (`Node::authorized_signed_block_bytes`), and no testo client does"
+
+With NAC enabled, an operation needs the same node permissions however it arrives: the embedded node, FFI, the CLI, GraphQL or REST over HTTP, or a subscription. The database decides it once, for the identity the request carries; no surface adds a check of its own or skips one. An operation in an explicit transaction (the `x-defradb-tx` header, or a transaction handle in process) is decided inside that transaction and is refused exactly as the same operation in autocommit. A GraphQL query or subscription needs `get-collection`; a mutation needs `get-collection`, then its own permission; introspection needs none. `GET /api/v0/collections/{name}/document/{docID}` needs `get-collection`, then `read-document`. A refusal names the first permission the caller lacks: `not authorized to perform operation. Permission: <perm>`. Over HTTP, a refused GraphQL request answers 200 with that text as its GraphQL error, and a refused REST request answers 401 with it as `error` (Go). A check that fails to decide (the NAC store or a remote ACP provider erring) is no refusal: a REST request answers 503 when the provider is unavailable and 500 otherwise, where Go answers its default 400. A refused subscription answers the error as its only result, then ends. The node's own identity holds every permission. Reading a block's signed material needs `verify-signature`, checked before document ACP. A refused operation changes nothing: a document whose add was refused in a transaction is not there after that transaction commits.
+
+# `defra.acp.nac_core_decision.document_acp_filters`: Past node access, document ACP filters silently
+
+- **Parents:** ["defra.acp.nac_core_decision"]
+- **Scenarios:** ["acp::nac::core_decision::a_document_the_caller_may_not_read_is_left_out_without_an_error"]
+
+With NAC enabled, a caller that holds the node permissions a query needs (`get-collection`, `read-document`) but has no document ACP access to a document gets no row for it and no error: a query for every row leaves it out, and a query by its docID returns `[]`, the same answer as for a docID no document has.
+
 # `defra.acp.nac_explain_sources`: NAC explain lists every source that grants a permission
 
 - **Parents:** ["defra.acp"]
@@ -194,6 +209,13 @@ A host may name its delegation signer by any `did:key` spelling of the signer's 
 - **Scope:** "crate test, not testo: the check is a host-facing provider seam and a testo node cannot construct the request-bound delegation the provider verifies"
 
 `DocumentACP::request_bound_authority` takes a signer, a delegation token and the provider command a write would send, and checks that token as the signer's request-bound delegation. An accepted token returns `Delegation`. A token the request-bound send path refuses returns the same `OwedAuthorityUnavailable` reason, and one outside its validity window returns `DelegationOutsideWindow` with the provider's window. A key the node holds for the signer does not make any other token acceptable to this check. Checking sends nothing and records nothing.
+
+# `go.acp.nac.gates.documents`: Document operations are gated
+
+- **Parents:** ["go.acp.nac.gates"]
+- **Scenarios:** ["acp::nac::add_document::nac_gates_add_document_authorized_identity_allow_access", "acp::nac::add_document::nac_gates_add_document_no_identity_not_authorized_error", "acp::nac::add_document::nac_gates_add_document_wrong_identity_not_authorized_error", "acp::nac::add_document_partial_grants::nac_gates_add_document_only_get_collection_refused_update_document", "acp::nac::add_document_partial_grants::nac_gates_add_document_only_update_document_refused_get_collection", "acp::nac::delete_document::nac_gates_delete_document_authorized_identity_allow_access", "acp::nac::delete_document::nac_gates_delete_document_no_identity_not_authorized_error", "acp::nac::delete_document::nac_gates_delete_document_wrong_identity_not_authorized_error", "acp::nac::read_document::nac_gates_read_document_authorized_identity_allow_access", "acp::nac::read_document::nac_gates_read_document_no_identity_not_authorized_error", "acp::nac::read_document::nac_gates_read_document_wrong_identity_not_authorized_error", "acp::nac::update_document::nac_gates_update_document_authorized_identity_allow_access", "acp::nac::update_document::nac_gates_update_document_no_identity_not_authorized_error", "acp::nac::update_document::nac_gates_update_document_wrong_identity_not_authorized_error", "acp::nac::update_document_with_filter::nac_gates_update_document_with_filter_authorized_identity_allow_access", "acp::nac::update_document_with_filter::nac_gates_update_document_with_filter_no_identity_not_authorized_error", "acp::nac::update_document_with_filter::nac_gates_update_document_with_filter_wrong_identity_not_authorized_error"]
+
+With NAC enabled, adding, reading (GraphQL query), updating (by ID or with a filter) and deleting documents succeed for the NAC owner; without identity or with a wrong identity they fail with `not authorized to perform operation. Permission: get-collection`. Adding a document needs both `get-collection` and `update-document`: a caller holding only one of them is refused naming the other.
 
 # `go.acp.nac.gates.signature`: Block signature verification is gated
 

@@ -8,15 +8,17 @@ use testo::prelude::*;
 
 use crate::client_type::network_edge;
 use crate::clients::{CliRun, HttpRun};
-use crate::scenario::{Common, Failure, Op};
+use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 
-/// The `http.auth` op: sends `request` to the node's GraphQL endpoint with a
-/// bearer token client identity `identitySeed` signs, built for the node's
-/// host and changed by `claims`, or with `authorization` as the whole
-/// header. It answers `{status, data, errors}` for a request the node ran and
-/// `{status, error}` for one it refused, whatever the body's format: Go
-/// writes the reason as text, Rust as `{"error": ..}`.
+/// The `http.auth` op: sends `request` to the node's GraphQL endpoint, or a
+/// `GET` of the API path `get`, with a bearer token client identity
+/// `identitySeed` signs, built for the node's host and changed by `claims`,
+/// or with `authorization` as the whole header. It answers
+/// `{status, data, errors}` for a request the node ran, `{status, body}` for
+/// a `get` the node answered, and `{status, error}` for one it refused,
+/// whatever the body's format: Go writes the reason as text, Rust as
+/// `{"error": ..}`.
 ///
 /// The in-process client presents no token, so it keeps the default `run`
 /// and reports `unsupported`.
@@ -24,6 +26,9 @@ use crate::test_case::State;
 #[serde(rename_all = "camelCase")]
 pub struct HttpAuth {
     pub request: String,
+    /// An API path (`/api/v0/...`) to `GET` instead of sending `request`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub get: Option<Text>,
     /// Claims replacing the valid token's, `null` removing one. `exp`, `nbf`
     /// and `iat` count seconds from now.
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -56,15 +61,22 @@ impl HttpAuth {
             Some(header) => header.clone(),
             None => format!("Bearer {}", self.token(&host)?),
         };
+        let get = self
+            .get
+            .as_ref()
+            .map(|path| format!("{base}{}", path.as_str()));
         let url = format!("{base}/api/v0/graphql");
         let body = json!({ "query": self.request });
         let edge = network_edge();
         let (status, body) = state
             .block_on(edge.clone().spawn(async move {
-                let response = net::http::Client::new(edge)
-                    .post(&url)
+                let client = net::http::Client::new(edge);
+                let request = match get {
+                    Some(url) => client.get(&url),
+                    None => client.post(&url).json(&body),
+                };
+                let response = request
                     .header(AUTHORIZATION, authorization)
-                    .json(&body)
                     .send()
                     .await
                     .map_err(|e| e.to_string())?;
@@ -76,6 +88,10 @@ impl HttpAuth {
             .map_err(Failure::operation)?;
         let parsed = serde_json::from_slice::<Value>(&body).ok();
         Ok(match (status, parsed) {
+            (200..=299, Some(result)) if self.get.is_some() => json!({
+                "status": status,
+                "body": result,
+            }),
             (200..=299, Some(result)) => json!({
                 "status": status,
                 "data": result["data"],

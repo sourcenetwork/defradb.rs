@@ -27,9 +27,9 @@ pub(crate) struct DocumentCall {
 }
 
 impl DocumentCall {
-    /// Resolves the call's handles, admits the caller for `permission`, and
-    /// settles how the call signs: as `opts.enable_signing` asks, the node
-    /// default otherwise.
+    /// Resolves the call's handles and settles how the call signs: as
+    /// `opts.enable_signing` asks, the node default otherwise. The requests
+    /// the call runs check the caller's node access in the core.
     ///
     /// # Safety
     ///
@@ -38,9 +38,8 @@ impl DocumentCall {
         node_ptr: usize,
         opts: &CollectionOptions,
         identity_ptr: usize,
-        permission: NodePermission,
     ) -> Result<Self, DefraResult> {
-        let request = Request::begin(node_ptr, identity_ptr, permission)?;
+        let request = Request::resolve(node_ptr, identity_ptr)?;
         let args = CollectionArgs::read(opts);
         let node = request.node();
         let (runner, node_did, node_signing) = NODES
@@ -101,6 +100,16 @@ impl DocumentCall {
                 .with_collection_version(Some(version.clone())),
             None => self.context.clone(),
         }
+    }
+
+    /// The core's check of the caller for `permission`, for a call whose
+    /// requests do not check it themselves: a document get reads through a
+    /// query, which checks only `get-collection`.
+    pub(crate) async fn check_node_access(&self, permission: NodePermission) -> Result<(), String> {
+        self.runner
+            .check_node_access_as(&self.context, permission)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     /// Runs the GraphQL document `query` on the call's node or in its

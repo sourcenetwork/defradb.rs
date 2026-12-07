@@ -156,8 +156,8 @@ where
         crate::backup::import_database_as(context, self.registry.db(), host, data).await
     }
 
-    async fn print_dump(&self, _context: &RequestContext) -> crate::Result<Vec<String>> {
-        self.registry.db().print_dump().await
+    async fn print_dump(&self, context: &RequestContext) -> crate::Result<Vec<String>> {
+        self.registry.db().print_dump_as(context).await
     }
 
     async fn add_encrypted_index(

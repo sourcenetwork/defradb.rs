@@ -1,9 +1,7 @@
-//! What every store call starts with: its handles resolved, the caller
-//! admitted by node access control, and the context the call acts in.
+//! What every store call starts with: its handles resolved and the context
+//! the call acts in. The core decides the caller's node access.
 
 use std::sync::Arc;
-
-use acp::nac::NodePermission;
 
 use crate::state::{FfiDatabase, NODES};
 use crate::target::{resolve_caller, resolve_target, Caller, Target, ERR_INVALID_HANDLE};
@@ -52,20 +50,8 @@ macro_rules! on_scope {
 pub(crate) use on_scope;
 
 impl Request {
-    /// Resolves `node_ptr` (a node or a transaction) and `identity_ptr`, and
-    /// admits the caller for `permission`.
-    pub(crate) fn begin(
-        node_ptr: usize,
-        identity_ptr: usize,
-        permission: NodePermission,
-    ) -> Result<Self, DefraResult> {
-        let request = Self::resolve(node_ptr, identity_ptr)?;
-        crate::nac_check::check(request.node(), request.identity.as_deref(), permission)?;
-        Ok(request)
-    }
-
-    /// Resolves `node_ptr` and `identity_ptr`, for a call that decides node
-    /// access itself (the node access control calls).
+    /// Resolves `node_ptr` (a node or a transaction) and `identity_ptr`. The
+    /// operation the call runs checks the caller's node access in the core.
     pub(crate) fn resolve(node_ptr: usize, identity_ptr: usize) -> Result<Self, DefraResult> {
         let target = resolve_target(node_ptr)?;
         let caller = resolve_caller(identity_ptr)?;
