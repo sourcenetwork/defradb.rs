@@ -177,7 +177,8 @@ impl DocumentACP for ChainView {
         Some(self.actor.clone())
     }
 
-    /// As vera.rs answers: an object it holds no registration for waits.
+    /// As vera.rs answers: an object it holds no live registration for, or
+    /// one it archived, waits.
     async fn document_registration(
         &self,
         _: &str,
@@ -185,7 +186,7 @@ impl DocumentACP for ChainView {
         doc: &str,
     ) -> acp::Result<acp::DocumentRegistration> {
         self.read();
-        Ok(if self.chain.owners.contains_key(doc) {
+        Ok(if self.chain.live_owner(doc).is_some() {
             acp::DocumentRegistration::Live
         } else if self.vera_mode() {
             acp::DocumentRegistration::Awaited
