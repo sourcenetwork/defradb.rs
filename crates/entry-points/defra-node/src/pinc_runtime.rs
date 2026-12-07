@@ -72,17 +72,19 @@ where
         .map_err(Error::PincStart)?;
     tracing::info!(target: "defra_node", peer_id = %peer.local_peer_id, "P2P started (pinc)");
 
-    // The orphan block sweep runs on the database's worker pool until the
-    // coordinator shuts down. Nothing outlives a store that does not
+    // The orphan block sweep runs on the database's worker pool; the peer's
+    // shutdown stops and awaits it. Nothing outlives a store that does not
     // persist, so its abandoned fetches need no sweep.
-    drop(db::block::orphan_gc::start_orphan_sweep(
+    if let Some(sweep) = db::block::orphan_gc::start_orphan_sweep(
         database.clone(),
         db::block::orphan_gc::OrphanSweepConfig {
             enabled: config.orphan_sweep.enabled && persistent,
             ..config.orphan_sweep
         },
         peer.coordinator.shutdown_handle(),
-    ));
+    ) {
+        peer.shutdown.hold_sweep(sweep);
+    }
 
     let connect_bootstrap = defra_p2p_adapter::bootstrap_dials(
         Arc::clone(&peer.ops),
