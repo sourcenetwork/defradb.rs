@@ -378,7 +378,7 @@ A sync that asks one peer over pinc for six documents, one of which the node alr
 
 - **Parents:** ["go.net.sync.branchable_copy"]
 
-`SyncBranchableCollection` asks every connected peer for its heads of the collection and waits for each request to end. It returns `Ok` when at least one peer answered with its heads, none included, and then waits for the merges the sent heads start, as before. A peer that answers with an error instead of its heads (a rate-limited request, for one) has not answered the sync. When no peer answered the sync fails with the first of these that applies: no peer is connected, `timeout while syncing branchable collection: no peer is connected`; the request could not be sent to any connected peer, `timeout while syncing branchable collection: the request could not be sent to any of the 2 connected peers`; some peer that answered refused, `branchable collection sync refused by every peer that answered: rate limited: too many requests, retry later`, naming the first refusal's reason; otherwise `timeout while syncing branchable collection: no peer answered (1 did not reply, 1 could not be asked)`. When the sync succeeds while some peer refused, did not reply or could not be asked, the node logs how many peers answered each way at info.
+`SyncBranchableCollection` asks every connected peer for its heads of the collection and waits for each request to end. It returns `Ok` when at least one peer answered with its heads, none included. When some peer sent heads it then waits for the merges they start, as before, but only while they keep completing: the wait ends 3 seconds after the last matching merge completed (or after it began, if none has), and after 30 seconds in all, so the sync can return while a merge it started is still running and a read right after it can miss that merge's documents. A peer that answers with an error instead of its heads (a rate-limited request, for one) has not answered the sync. When no peer answered the sync fails with the first of these that applies: no peer is connected, `timeout while syncing branchable collection: no peer is connected`; the request could not be sent to any connected peer, `timeout while syncing branchable collection: the request could not be sent to any of the 2 connected peers`; some peer that answered refused, `branchable collection sync refused by every peer that answered: rate limited: too many requests, retry later`, naming the first refusal's reason; otherwise `timeout while syncing branchable collection: no peer answered (1 did not reply, 1 could not be asked)`. When the sync succeeds while some peer refused, did not reply or could not be asked, the node logs how many peers answered each way at info.
 
 Go returns `timeout while syncing branchable collection` when no peer is connected and when its wait ends before any peer sent heads, and a peer's error as it is; the texts here start with Go's and name the case. Go's sync also succeeds once every peer answered, with heads or without. Where one peer answered with no heads and another never answered, Go waits out its deadline and then fails, while this sync succeeds.
 
@@ -395,6 +395,27 @@ A node with no connected peer that syncs an `@branchable` collection fails with 
 - **Scenarios:** ["net::sync::branchable_answered::a_branchable_sync_a_peer_answered_with_nothing_new_succeeds"]
 
 A node that synced a peer's one document syncs the collection again: the peer answers with the head the node already holds, the sync returns `Ok`, and a query returns the one document.
+
+# `defra.net.sync.branchable_answered.no_heads`: A peer that answers with no heads completes the sync
+
+- **Parents:** ["defra.net.sync.branchable_answered"]
+- **Scenarios:** ["net::sync::branchable_answered::a_branchable_sync_a_peer_answered_with_no_heads_succeeds"]
+
+A node whose only connected peer holds the collection but no document of it syncs the collection: the peer answers with an empty list of heads, the sync returns `Ok`, and a query returns no document.
+
+# `defra.net.sync.branchable_answered.not_sent`: A sync whose request reached no peer says so
+
+- **Parents:** ["defra.net.sync.branchable_answered"]
+- **Scenarios:** ["pinc::branchable_sync::tests::a_sync_no_request_reached_says_none_was_sent"]
+
+When the request could not be sent to any of the connected peers (2 here), the sync fails with `timeout while syncing branchable collection: the request could not be sent to any of the 2 connected peers`. In-process nodes cannot be made to fail every send to a connected peer, so the decision is checked on the answers the sync gathered.
+
+# `defra.net.sync.branchable_answered.no_reply`: A sync no peer answered counts who did not
+
+- **Parents:** ["defra.net.sync.branchable_answered"]
+- **Scenarios:** ["pinc::branchable_sync::tests::a_sync_no_peer_answered_counts_who_did_not"]
+
+When no connected peer answered, one taking the request and never replying and one that could not be asked, the sync fails with `timeout while syncing branchable collection: no peer answered (1 did not reply, 1 could not be asked)`. A connected peer that never answers cannot be made in in-process testo, so the decision is checked on the answers the sync gathered.
 
 # `defra.net.sync.branchable_answered.refused`: A sync every answering peer refused fails
 

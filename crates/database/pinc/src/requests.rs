@@ -76,10 +76,6 @@ impl CarOutcome {
     }
 }
 
-/// How much of a request body one write hands the stream: each one the peer
-/// takes renews the request's write deadline.
-const WRITE_CHUNK: usize = 64 * 1024;
-
 /// A request write the peer took none of within its deadline.
 struct Stalled;
 
@@ -95,10 +91,30 @@ async fn step<T>(
     }
 }
 
-/// Writes `body`, framed, in [`WRITE_CHUNK`] pieces and ends the stream.
-/// Each piece, and each other step, has `idle` to be taken, so a peer that
-/// takes nothing for that long stalls the write, and one that keeps taking
-/// bytes does not, however long the whole body takes.
+/// Writes all of `bytes`, one stream write at a time: each write has `idle`
+/// to take some of them, so every byte the peer takes renews the deadline.
+async fn write_taken<H>(
+    send: &mut SendStream<H>,
+    mut bytes: &[u8],
+    idle: Duration,
+    what: &'static str,
+) -> std::result::Result<Result<()>, Stalled>
+where
+    H: Hosted,
+{
+    while !bytes.is_empty() {
+        match step(idle, what, send.write(bytes)).await? {
+            Ok(taken) => bytes = bytes.get(taken..).unwrap_or_default(),
+            Err(error) => return Ok(Err(error)),
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// Writes `body`, framed, and ends the stream. Each stream write, and each
+/// other step, has `idle` to make progress, so a peer that takes nothing for
+/// that long stalls the write, and one that keeps taking bytes does not,
+/// however long the whole body takes.
 async fn write_request<H>(
     send: &mut SendStream<H>,
     urgency: u8,
@@ -115,15 +131,40 @@ where
         Ok(length) => length,
         Err(error) => return Ok(Err(error)),
     };
-    if let Err(error) = step(idle, "write length", send.write_all(&length)).await? {
+    if let Err(error) = write_taken(send, &length, idle, "write length").await? {
         return Ok(Err(error));
     }
-    for chunk in body.chunks(WRITE_CHUNK) {
-        if let Err(error) = step(idle, "write payload", send.write_all(chunk)).await? {
-            return Ok(Err(error));
-        }
+    if let Err(error) = write_taken(send, body, idle, "write payload").await? {
+        return Ok(Err(error));
     }
     step(idle, "finish request", send.finish()).await
+}
+
+/// The reply to an [`Outbound::AskAnswered`] request the peer took. When
+/// the request's task ends before its reply came, as the endpoint's shutdown
+/// ends it, the caller hears [`Error::NoReply`]: the request was sent.
+struct WrittenAsk {
+    peer_id: PeerId,
+    reply: Option<Reply<Vec<u8>>>,
+}
+
+impl WrittenAsk {
+    fn answer(mut self, answer: Result<Vec<u8>>) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(answer);
+        }
+    }
+}
+
+impl Drop for WrittenAsk {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Err(Error::NoReply {
+                peer_id: self.peer_id.to_string(),
+                reason: "the request's task ended before its reply came".to_owned(),
+            }));
+        }
+    }
 }
 
 impl<H> Node<H>
@@ -201,13 +242,17 @@ where
                 let _ = reply.send(read_reply_bytes(&connection, &mut recv, max_reply).await);
             }
             Outbound::AskAnswered => {
+                let asked = WrittenAsk {
+                    peer_id: peer_id.clone(),
+                    reply: Some(reply),
+                };
                 let answer = read_reply_bytes(&connection, &mut recv, max_reply)
                     .await
                     .map_err(|error| Error::NoReply {
                         peer_id: peer_id.to_string(),
                         reason: error.to_string(),
                     });
-                let _ = reply.send(answer);
+                asked.answer(answer);
             }
             Outbound::Event {
                 to_event,
