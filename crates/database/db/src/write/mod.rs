@@ -13,4 +13,7 @@ pub(crate) struct WriteStores<'a> {
     pub systemstore: &'a datastore::NamespaceView,
     pub blockstore: &'a datastore::NamespaceView,
     pub headstore: &'a datastore::NamespaceView,
+    /// The downsample collections the transaction created: a write into
+    /// their source is checked against them as after the commit.
+    pub staged_downsamples: &'a [crate::collection::Collection],
 }

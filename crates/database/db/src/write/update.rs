@@ -61,6 +61,7 @@ where
         target.collection,
         doc,
         Some(modified_fields),
+        stores.staged_downsamples,
     )
     .await
     .map_err(|error| query::error::QueryError::execution(error.to_string()))?;

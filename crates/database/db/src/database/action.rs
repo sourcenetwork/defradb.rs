@@ -265,6 +265,37 @@ where
         });
     }
 
+    /// Whether any action of `leases` still has its durable record. A commit
+    /// that completed the action deleted every key of each record in the same
+    /// transaction as the work it describes.
+    pub(crate) async fn any_action_record_exists(
+        &self,
+        leases: &[ActionExecutionLease],
+    ) -> Result<bool> {
+        let txn = self.new_txn(true).await?;
+        let systemstore = txn.systemstore()?;
+        for lease in leases {
+            let key = ActionStatusKey::with_subject(
+                lease.collection_id(),
+                lease.action(),
+                lease.subject(),
+            );
+            if systemstore
+                .get(&key.bytes())
+                .await
+                .map_err(Error::from)?
+                .is_some()
+            {
+                drop(systemstore);
+                txn.discard()?;
+                return Ok(true);
+            }
+        }
+        drop(systemstore);
+        txn.discard()?;
+        Ok(false)
+    }
+
     pub async fn fail_action(&self, lease: ActionExecutionLease, reason: &str) -> Result<()> {
         let txn = self.new_txn(false).await?;
         let systemstore = txn.systemstore()?;
@@ -299,15 +330,23 @@ where
     pub async fn complete_action(&self, lease: ActionExecutionLease) -> Result<()> {
         let txn = self.new_txn(false).await?;
         let systemstore = txn.systemstore()?;
-        delete_keys(
-            &systemstore,
-            &action_record_keys(lease.collection_id(), lease.action(), lease.subject()),
-        )
-        .await?;
+        self.stage_action_completion(&systemstore, &lease).await?;
         drop(systemstore);
         txn.commit().await?;
         self.publish_completed_action(&lease);
         Ok(())
+    }
+
+    pub(crate) async fn stage_action_completion(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        lease: &ActionExecutionLease,
+    ) -> Result<()> {
+        delete_keys(
+            systemstore,
+            &action_record_keys(lease.collection_id(), lease.action(), lease.subject()),
+        )
+        .await
     }
 
     /// Announce that the action of `lease` completed, once the commit that

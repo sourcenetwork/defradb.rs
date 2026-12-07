@@ -472,7 +472,52 @@ A view's items are not indexed, so a unique index a view declares refuses nothin
 - **Parents:** ["go.view"]
 - **Scenarios:** ["view::simple::with_policy::add_view_with_an_unknown_policy_fails_and_creates_no_view", "view::simple::with_multiple_sources::add_view_with_two_source_selections_fails_and_creates_no_view"]
 
-`AddView`, `RefreshViews` and the downsample GC answer the same through the embedded node, FFI, the CLI, the embedded node's HTTP server and the HTTP server `defradb start` runs. `AddView` checks, in this order, and stops at the first refusal: the caller holds `add-view`; the SDL parses against the known collections, those the transaction created included (`view SDL parse error: <reason>`); the source query parses and selects exactly one source (`view query parse error: <reason>`, `invalid view query: no selections found`, `invalid view query: multiple selections found`); a lens CID, when given, is not blank (`cid too short`); no view field is a chunk; each downsample definition is valid (`invalid downsample definition: <reason>`); on a node with document ACP, each `@policy` names a policy and resource the node holds (`schema policy validation error: policyID specified does not exist with acp` for an unknown policy); and the acting identity is a DID (`malformed acting identity: <reason>`). It then creates every view of the SDL or none (`create view collection error: <reason>`; a lens CID the node holds no lens for fails with `lens CID not found: <cid>`), and builds the materialized views and bootstraps the downsamples once that commit lands (`refresh materialized views error: <reason>`, `bootstrap downsample collections error: <reason>`). `RefreshViews` checks `refresh-view` and fails with `refresh materialized views error: <reason>`; the GC checks `gc-view`.
+`AddView`, `RefreshViews` and the downsample GC answer the same through the embedded node, FFI, the CLI, the embedded node's HTTP server and the HTTP server `defradb start` runs. `AddView` checks, in this order, and stops at the first refusal: the caller holds `add-view`; the SDL parses against the known collections, those the transaction created included (`view SDL parse error: <reason>`); the source query parses and selects exactly one source (`view query parse error: <reason>`, `invalid view query: no selections found`, `invalid view query: multiple selections found`); a lens CID, when given, is not blank (`cid too short`); no view field is a chunk; on a node with document ACP, each `@policy` names a policy and resource the node holds (`schema policy validation error: policyID specified does not exist with acp` for an unknown policy); and the acting identity is a DID (`malformed acting identity: <reason>`). In the write transaction it validates each downsample definition (`invalid downsample definition: <reason>`). It then creates every view of the SDL or none (`create view collection error: <reason>`; a lens CID the node holds no lens for fails with `lens CID not found: <cid>`), and builds the materialized views and bootstraps the downsamples before commit (`refresh materialized views error: <reason>`, `bootstrap downsample collections error: <reason>`). `RefreshViews` checks `refresh-view` and fails with `refresh materialized views error: <reason>`; the GC checks `gc-view`.
+
+# `defra.view.add_checks.acp_cleanup.partial`: A failed AddView undoes every registration the provider holds
+
+- **Parents:** ["defra.view.add_checks"]
+- **Scenarios:** ["access::external_view_cleanup::a_view_list_refused_part_way_undoes_the_registrations_before_it", "access::external_view_cleanup::a_lost_registration_answer_undoes_every_object_the_provider_holds", "access::external_view_cleanup::a_partial_twin_keeps_only_the_object_its_view_uses"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs: no testo client configures an external document ACP provider that applies a registration list and loses its answer"
+
+When `register_objects` fails, cleanup asks the provider for the owner of every object it tried, rather than trusting a failure index that an all-or-none provider may not be able to report. Objects owned by the AddView creator are unregistered unless a committed view now uses them, and cleanup decides object by object. A provider that registers the first view and refuses the second, a provider that registers the whole list and loses the answer, and a twin that commits only one view all leave no registration behind for a view no committed definition uses.
+
+# `defra.view.add_checks.acp_cleanup.twin`: Cleanup cannot take an object from a committed twin AddView
+
+- **Parents:** ["defra.view.add_checks"]
+- **Scenarios:** ["access::external_view_cleanup::a_losing_add_view_keeps_the_object_its_committed_twin_uses", "access::external_view_cleanup::a_twin_add_view_started_during_cleanup_keeps_its_object", "access::external_view_cleanup::a_stale_cleanup_claim_does_not_hang_the_next_add_view"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs: no testo client orders a second AddView between cleanup's catalog read and provider unregistration"
+
+An AddView writes a per-view ACP registration claim in the transaction that defines the view. Cleanup changes the same claim to `cleaning` only after a validated catalog scan shows no active view uses the object. A twin AddView that races the claim conflicts, waits for cleanup to finish, registers the object again, and commits its own claim. A finished cleanup leaves a tombstone that makes the next AddView check the provider again, and an unreachable claim left by a stopped process is settled as a tombstone rather than waited on forever. Cleanup therefore never unregisters an object a committed twin depends on.
+
+# `defra.view.atomic_materialization`: View materialization is part of the statement
+
+- **Parents:** ["go.view", "go.txn.definitions"]
+- **Scenarios:** ["txn::view_materialization::add_view_builds_from_the_callers_pending_writes", "txn::view_materialization::refresh_replaces_the_cache_at_the_statement_and_can_be_discarded", "txn::view_materialization::downsample_bootstrap_sees_a_source_created_in_the_transaction", "txn::view_materialization::explicit_refresh_conflict_preserves_the_newer_cache", "txn::view_materialization::a_downsample_added_in_the_transaction_checks_its_later_source_writes"]
+
+`AddView` builds materialized caches and bootstraps downsample windows from the caller's transaction, including its prior writes. `RefreshViews` replaces every selected cache together, from the state at the statement, not from writes made later before commit. Both operations are visible to later requests in the same transaction and invisible outside it until commit. A later write in the same transaction to the source of a downsample that transaction added is checked against that downsample as it is after commit: a sample in a bucket the bootstrap closed is refused with `late data is not accepted for downsample source '<source>': timestamp '<time>' falls in closed bucket '<bucket>'`, and a sample in a later bucket is accepted. Discard leaves the old state. Autocommit conflicts retry the whole operation from fresh reads; explicit commit conflicts are returned to the caller as a transaction conflict. No materialization runs after commit.
+
+# `defra.view.atomic_materialization.failure`: Failed view materialization restores the statement
+
+- **Parents:** ["defra.view.atomic_materialization"]
+- **Scenarios:** ["txn::view_materialization::failed_autocommit_refresh_keeps_the_previous_cache", "txn::view_materialization::failed_refresh_in_txn_keeps_the_cache_and_earlier_writes"]
+
+A build, refresh or bootstrap error leaves the previous definitions and caches intact. In an explicit transaction it does not undo earlier successful statements.
+
+# `defra.view.atomic_materialization.actions`: View refresh actions report independent outcomes
+
+- **Parents:** ["defra.view.atomic_materialization"]
+- **Scenarios:** ["txn::view_materialization::autocommit_add_view_completes_its_refresh_action", "txn::view_materialization::failed_refresh_in_txn_leaves_a_visible_action", "txn::view_materialization::failed_autocommit_add_view_leaves_a_visible_action", "collection::refresh::list_actions::refresh_collection_list_action_records_error_against_refresh_action"]
+
+Refresh action records are visible outside the caller transaction. A refresh reports IN_PROGRESS while building a view, clears its record on success, and retains an error (including `collection not found`) when that view fails. Discarding the caller transaction rolls back cache changes and leaves the action outcome intact. If autocommit cannot register every selected action, no new action records are published. An autocommit AddView registers one refresh action per materialized view across all attempts and publishes COMPLETED once the view and its cache commit. A terminal failure after registration retains an ERRORED action without publishing COMPLETED.
+
+# `defra.view.atomic_materialization.actions.indeterminate`: An uncertain AddView does not leave an unfinished refresh action
+
+- **Parents:** ["defra.view.atomic_materialization.actions"]
+- **Scenarios:** ["access::external_view_cleanup::an_add_view_whose_commit_is_unknown_keeps_its_registration", "access::external_view_cleanup::an_add_view_whose_commit_did_not_land_ends_its_refresh_action", "access::external_view_cleanup::a_refresh_whose_commit_landed_leaves_no_failed_action"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs: no testo action can arm a commit fault after AddView registers its refresh action and before its view commit"
+
+If an AddView or RefreshViews commit answers indeterminate, its durable refresh-action record decides whether the commit landed. When the record is gone, the commit that deleted it landed, so the view, cache replacement and ACP registration stay. When the record is still present, the view commit did not land; cleanup removes the ACP registration and changes the refresh action to ERRORED, never leaving IN_PROGRESS work nobody is doing.
 
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 

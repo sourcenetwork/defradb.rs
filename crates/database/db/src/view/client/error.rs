@@ -51,6 +51,9 @@ impl ViewError {
     pub(super) fn create(error: crate::Error) -> Self {
         match error {
             crate::Error::ViewTransformMissing(cid) => Self::TransformMissing(cid),
+            crate::Error::ViewBuild(error) => Self::Refresh(*error),
+            crate::Error::ViewBootstrap(error) => Self::DownsampleBootstrap(*error),
+            crate::Error::InvalidViewDownsample(error) => Self::InvalidDownsample(*error),
             error => Self::Create(error),
         }
     }
