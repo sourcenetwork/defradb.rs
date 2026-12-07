@@ -108,11 +108,20 @@ impl RpcTransport for HttpTransport {
 impl VeraRsClient {
     /// A client of the node at `url` whose connections run on `edge`.
     pub fn new(url: String, request_timeout: Duration, edge: &edge::Edge) -> crate::Result<Self> {
-        Ok(Self::with_transport(Arc::new(HttpTransport::new(
+        Ok(Self::with_transport(Self::http_transport(
             url,
             request_timeout,
             edge,
-        )?)))
+        )?))
+    }
+
+    /// Build the HTTP submission and receipt channel used by network clients.
+    pub fn http_transport(
+        url: String,
+        request_timeout: Duration,
+        edge: &edge::Edge,
+    ) -> crate::Result<Arc<dyn RpcTransport>> {
+        Ok(Arc::new(HttpTransport::new(url, request_timeout, edge)?))
     }
 
     /// A client that reaches the node through `transport`.

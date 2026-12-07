@@ -24,7 +24,8 @@ pub(crate) async fn start(
     store: Arc<storage::RegolithStore>,
 ) -> Result<DocumentAcpSetup> {
     let transport = match &config.transport {
-        EmbeddedVeraTransport::Provided(transport) => transport.clone(),
+        EmbeddedVeraTransport::Provided(transport)
+        | EmbeddedVeraTransport::PairedBackup(transport) => transport.clone(),
         EmbeddedVeraTransport::KeyringValidator { create } => {
             let keyring = Arc::clone(&config.keyring);
             let create = *create;
@@ -37,6 +38,24 @@ pub(crate) async fn start(
                 ..Default::default()
             }
         }
+    };
+    let relay = match &config.transport {
+        EmbeddedVeraTransport::PairedBackup(transport) => {
+            let url = transport.proof_rpc.clone().ok_or_else(|| {
+                Error::VeraProvider(vera::ProviderError::Config(
+                    "a paired backup requires an RPC route to the active device".into(),
+                ))
+            })?;
+            Some(
+                vera::vera_rs::VeraRsClient::http_transport(
+                    url,
+                    config.tuning.request_timeout,
+                    edge,
+                )
+                .map_err(Error::VeraProvider)?,
+            )
+        }
+        _ => None,
     };
     let node = vera_embedded::HostedNode::start_serving(
         vera_embedded::HostConfig {
@@ -74,12 +93,16 @@ pub(crate) async fn start(
         .map_err(Error::VeraProvider)?
     };
     let transport = Arc::new(node.transport(config.tuning.request_timeout));
+    let rpc: Arc<dyn vera::vera_rs::RpcTransport> = match relay {
+        Some(active) => Arc::new(transport.with_submission_relay(active)),
+        None => transport.clone(),
+    };
     let consensus_key = node.consensus_key();
     let tuning = &config.tuning;
     let provider = match &config.actor {
         crate::EmbeddedVeraActor::Secp256k1Key(key) => {
             vera::VeraRsProvider::with_transport(
-                transport.clone(),
+                rpc,
                 transport,
                 consensus_key,
                 vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
@@ -93,7 +116,7 @@ pub(crate) async fn start(
         }
         crate::EmbeddedVeraActor::Signer(signer) => {
             vera::VeraRsProvider::with_signer(
-                transport.clone(),
+                rpc,
                 transport,
                 consensus_key,
                 vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),

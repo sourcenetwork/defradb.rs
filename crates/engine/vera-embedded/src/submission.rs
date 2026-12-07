@@ -1,5 +1,7 @@
 //! The submission transport: native transactions and their receipts.
 
+use std::sync::Arc;
+
 use defra_core::thread_bounds::MaybeBoxFuture;
 use serde_json::Value;
 use vera::vera_rs::{ClientError, RpcTransport};
@@ -16,6 +18,65 @@ const SEND: &str = "vera_sendNativeTx";
 /// `null` while the node has none.
 const RECEIPT: &str = "vera_getReceiptProof";
 
+impl EmbeddedTransport {
+    /// Relay a signed submission after an explicit refusal from the local backup.
+    /// Reads and receipt verification continue through the embedded node.
+    pub fn with_submission_relay(&self, active: Arc<dyn RpcTransport>) -> impl RpcTransport {
+        BackupSubmissionRelay {
+            local: self.clone(),
+            active,
+        }
+    }
+
+    async fn submit(
+        &self,
+        params: Value,
+        max_bytes: usize,
+        relay: Option<&dyn RpcTransport>,
+    ) -> vera::Result<Value> {
+        let rpc = linked(self, SEND).map_err(client_error)?;
+        let fallback = relay.map(|active| (active, params.clone()));
+        match call_on(self, &rpc, SEND, params, max_bytes, self.request_timeout).await {
+            Ok(id) => {
+                if let Some(submission) = id.as_str() {
+                    self.rpc.sent().record(submission, &rpc);
+                }
+                Ok(id)
+            }
+            Err(Failure::Channel(EmbeddedError::Backup { method })) => match fallback {
+                Some((active, params)) => active.call(SEND, params, max_bytes).await,
+                None => {
+                    Err(client_error(Failure::Channel(EmbeddedError::Backup { method })).into())
+                }
+            },
+            Err(error) => Err(client_error(error).into()),
+        }
+    }
+}
+
+struct BackupSubmissionRelay {
+    local: EmbeddedTransport,
+    active: Arc<dyn RpcTransport>,
+}
+
+impl RpcTransport for BackupSubmissionRelay {
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
+        params: Value,
+        max_bytes: usize,
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
+        if method == SEND {
+            Box::pin(
+                self.local
+                    .submit(params, max_bytes, Some(self.active.as_ref())),
+            )
+        } else {
+            self.local.call(method, params, max_bytes)
+        }
+    }
+}
+
 impl RpcTransport for EmbeddedTransport {
     fn call<'request>(
         &'request self,
@@ -26,16 +87,7 @@ impl RpcTransport for EmbeddedTransport {
         Box::pin(async move {
             let deadline = self.request_timeout;
             match method {
-                SEND => {
-                    let rpc = linked(self, method).map_err(client_error)?;
-                    let id = call_on(self, &rpc, method, params, max_bytes, deadline)
-                        .await
-                        .map_err(client_error)?;
-                    if let Some(submission) = id.as_str() {
-                        self.rpc.sent().record(submission, &rpc);
-                    }
-                    Ok(id)
-                }
+                SEND => self.submit(params, max_bytes, None).await,
                 RECEIPT => {
                     let submission = params.get(0).and_then(Value::as_str).map(str::to_owned);
                     let answer = call(self, method, params, max_bytes, deadline).await;
