@@ -59,7 +59,9 @@ impl RpcTransport for EmbeddedTransport {
                             let remaining = deadline.saturating_sub(started.elapsed());
                             let id = bounded(&self.edge, SEND, remaining, forwarder.forward(wire))
                                 .await
-                                .map_err(client_error)??;
+                                .map_err(client_error)
+                                .and_then(|forwarded| forwarded)
+                                .map_err(not_relayed)?;
                             let encoded = serde_json::to_string(&id).map_err(ClientError::Json)?;
                             if !crate::call::within(encoded.len(), max_bytes) {
                                 return Err(client_error(Failure::TooLarge).into());
@@ -141,7 +143,8 @@ where
 /// (`-32002`) is asked again as it is over HTTP, and so is a node that gave
 /// no answer in time, as after an HTTP timeout. A stopped node is not, nor a
 /// backup, which takes no submission until a switch makes it the active
-/// device: the request stays in the worker's journal for the next node.
+/// device: the request stays in the worker's journal for the next node, and
+/// the backup's refusal is told as [`ClientError::Standby`].
 pub(crate) fn client_error(failure: Failure) -> ClientError {
     match failure {
         Failure::Node { code, message } => ClientError::Rpc {
@@ -154,9 +157,32 @@ pub(crate) fn client_error(failure: Failure) -> ClientError {
             retryable: true,
             message: EmbeddedError::Elapsed { method, deadline }.to_string(),
         },
+        Failure::Channel(error @ EmbeddedError::Backup { .. }) => ClientError::Standby {
+            retryable: false,
+            message: error.to_string(),
+        },
         Failure::Channel(error) => ClientError::Transport {
             retryable: false,
             message: error.to_string(),
+        },
+    }
+}
+
+/// What the provider is told when the local backup refused a submission and
+/// the forwarder did not deliver it: the node is still a standby for it. A
+/// refusal the active device's node gave keeps its code, so it is read as
+/// any node's answer (an admission error cannot disprove an earlier send).
+fn not_relayed(error: ClientError) -> ClientError {
+    match error {
+        ClientError::Rpc { .. } | ClientError::Standby { .. } => error,
+        other => ClientError::Standby {
+            retryable: other.retryable(),
+            message: format!(
+                "{}; the active device did not take it: {other}",
+                EmbeddedError::Backup {
+                    method: SEND.to_owned()
+                }
+            ),
         },
     }
 }

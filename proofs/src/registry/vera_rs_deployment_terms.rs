@@ -31,4 +31,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        family: "vera.rs deployment terms",
+        name: "uncovered_object_unchanged / uncovered_resource_never_wider / covers_grows: while requests a switch voided wait on a backup, a read of an object no waiting request is on sees what it would see once they are sent, a read of a resource's objects where no waiting request takes access away is never wider, and one more waiting request never uncovers a read",
+        axis: Lean,
+        anchor: "crates/engine/vera/src/vera_rs/follow/deferral.rs Deferral::of, Deferral::covers, ReadScope",
+        model_ref: "VeraStandbyDeferral (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
 ];

@@ -142,9 +142,33 @@ fn a_backups_refusal_is_not_asked_again_until_a_switch() {
         },
     ));
     assert!(!refused.retryable(), "{refused:?}");
+    assert!(refused.standby(), "{refused:?}");
     assert_eq!(
         refused.to_string(),
         "transport: vera_sendNativeTx: the embedded Vera node is a backup and takes no submission"
+    );
+}
+
+#[test]
+fn a_backups_refusal_the_forwarder_did_not_relay_stays_a_standby() {
+    let unrouted = not_relayed(ClientError::Transport {
+        retryable: true,
+        message: "the recipient does not hold the requested active term".into(),
+    });
+    assert!(unrouted.standby() && unrouted.retryable(), "{unrouted:?}");
+    assert_eq!(
+        unrouted.to_string(),
+        "transport: vera_sendNativeTx: the embedded Vera node is a backup and takes no \
+         submission; the active device did not take it: transport: the recipient does not \
+         hold the requested active term"
+    );
+    let refused = not_relayed(ClientError::Rpc {
+        code: -32000,
+        message: "nonce mismatch".into(),
+    });
+    assert!(
+        !refused.standby(),
+        "the active device's answer is a node's answer"
     );
 }
 

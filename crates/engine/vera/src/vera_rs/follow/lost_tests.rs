@@ -19,11 +19,11 @@ fn change(object: &str, add: bool) -> Effect {
 fn a_refused_replay_taints_the_later_ones_on_its_object_only() {
     let mut losses = Losses::default();
     let mut tainted = RapidHashSet::new();
-    lost_effects(&mut losses, &mut tainted, change("a", true), true);
-    lost_effects(&mut losses, &mut tainted, change("a", false), false);
-    lost_effects(&mut losses, &mut tainted, change("b", true), true);
-    lost_effects(&mut losses, &mut tainted, change("a", true), true);
-    lost_effects(&mut losses, &mut tainted, Effect::Other, false);
+    lost_effects(&mut losses, &mut tainted, change("a", true), true, None);
+    lost_effects(&mut losses, &mut tainted, change("a", false), false, None);
+    lost_effects(&mut losses, &mut tainted, change("b", true), true, None);
+    lost_effects(&mut losses, &mut tainted, change("a", true), true, None);
+    lost_effects(&mut losses, &mut tainted, Effect::Other, false, None);
     let owed: Vec<_> = losses
         .owed
         .iter()
@@ -46,7 +46,7 @@ fn what_was_owed_before_a_replay_stopped_still_taints() {
         unreachable!()
     };
     let mut tainted = tainted_by(std::slice::from_ref(&earlier));
-    lost_effects(&mut losses, &mut tainted, change("a", true), true);
+    lost_effects(&mut losses, &mut tainted, change("a", true), true, None);
     assert_eq!(losses.owed.len(), 1);
 }
 
@@ -78,9 +78,9 @@ fn a_policy_creation_refused_because_the_policy_is_there_is_held_not_lost() {
     let mut losses = Losses::default();
     let mut tainted = RapidHashSet::new();
     let held = held_again(&creation(), replayed(false, true));
-    lost_effects(&mut losses, &mut tainted, creation(), held);
+    lost_effects(&mut losses, &mut tainted, creation(), held, None);
     let lost = held_again(&creation(), replayed(false, false));
-    lost_effects(&mut losses, &mut tainted, creation(), lost);
+    lost_effects(&mut losses, &mut tainted, creation(), lost, None);
     assert_eq!(
         losses.applied,
         vec![Applied::PolicyCreation {
@@ -108,7 +108,13 @@ fn archive(object: &str) -> Lost {
 fn a_refused_archive_is_owed_again_and_nothing_is_unrestorable() {
     let mut losses = Losses::default();
     let mut tainted = RapidHashSet::new();
-    lost_effects(&mut losses, &mut tainted, Effect::Owed(archive("a")), false);
+    lost_effects(
+        &mut losses,
+        &mut tainted,
+        Effect::Owed(archive("a")),
+        false,
+        None,
+    );
     assert_eq!(losses.owed, vec![archive("a")]);
     assert!(losses.unrestorable.is_empty());
     assert_eq!(losses.other, 0);
@@ -119,7 +125,7 @@ fn a_refused_batch_owes_its_archives_and_counts_what_it_could_not_read() {
     let mut losses = Losses::default();
     let mut tainted = RapidHashSet::new();
     let batch = Effect::Batched(vec![archive("a"), archive("b")], 1);
-    lost_effects(&mut losses, &mut tainted, batch, false);
+    lost_effects(&mut losses, &mut tainted, batch, false, None);
     assert_eq!(losses.owed, vec![archive("a"), archive("b")]);
     assert_eq!(losses.other, 1);
     assert!(losses.unrestorable.is_empty());

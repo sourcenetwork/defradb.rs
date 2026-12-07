@@ -216,6 +216,23 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // A device that was active and starts again as a backup of the
+        // device that took over has its own node refuse every submission.
+        // Its check of the new term sends nothing again: the voided requests
+        // stay owed under the journal's replay mark, reads that cannot see
+        // them are served, reads of what they change and the provider's own
+        // submissions wait, and once the device is active each is sent once,
+        // in its order. A host forwarder relays them instead. A grant
+        // refused after its authority expired is reported, not owed again.
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "INV_BackupNeverSubmits / INV_NothingLost / INV_AtMostOnce / INV_InSequence / INV_NoWideRead / INV_ExpiredGrantNotOwed / LIVE_BackupServes / LIVE_ActiveChecks: a backup's check submits nothing, what a term voided is neither lost nor executed twice nor overtaken by a later request, no read sees past a waiting revocation, an expired grant is not owed again, other reads are served on the backup, and the term is checked once the device stays active",
+        axis: Tla,
+        anchor: "crates/engine/vera/src/vera_rs/follow/mod.rs reconcile, Replay, Follow::admit, Follow::admit_read, Follow::defer, Follow::update; crates/engine/vera/src/vera_rs/follow/deferral.rs Deferral::of, Deferral::covers, ReadScope; crates/engine/vera/src/vera_rs/follow/chain.rs ProviderChain::send_and_confirm; crates/engine/vera/src/vera_rs/follow/lost.rs single_effect; crates/engine/vera/src/vera_rs/follow/lapse.rs lapsed; crates/engine/vera/src/vera_rs/provider/terms.rs Follower::check_with; crates/engine/vera/src/vera_rs/provider.rs admitted_to_read, admitted_read; crates/engine/vera-embedded/src/submission.rs client_error, not_relayed",
+        model_ref: "MC_FollowDeploymentStandby_{Green,Green_Relay,Red_SendsOnBackup,Red_ForgetsMark,Red_SendsTwice,Red_NewFirst,Red_ReadsVoided,Red_RefusesAllReads,Red_OwesExpired}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/engine/vera/src/vera_rs/follow/standby_tests.rs a_backup_keeps_what_a_term_voided_owed_and_sends_it_once_when_active, a_later_term_checks_what_an_earlier_one_left_waiting, a_waiting_request_whose_authority_expired_is_reported_and_not_owed_again; crates/engine/vera/src/vera_rs/follow/deferral_tests.rs a_waiting_request_refuses_reads_of_its_object_and_no_other, a_waiting_revocation_or_archive_refuses_set_reads_of_its_resource; crates/engine/vera-embedded/tests/hosted_node/backup_owed.rs a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_owed",
+    },
+    Property {
         // A takeover report is not an internal count: the embedder is told
         // once per checked term, by the call that checks it, which
         // submissions were applied again, which are owed again, and which

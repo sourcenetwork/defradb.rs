@@ -9,7 +9,7 @@ use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use vera_domain::{ConsensusPublicKey, NativeTx, ReceiptResponse, RefusalKind, RefusingModule};
 
-use super::{Chain, Replayed};
+use super::{Chain, Replay, Replayed};
 use crate::provider::ProviderError;
 use crate::vera_rs::client::{ClientError, VeraRsClient};
 use crate::vera_rs::receipt_wait::{until_receipt, Fallback, Start};
@@ -51,9 +51,12 @@ impl ProviderChain {
 
     /// Sends `wire` until it is confirmed at a revision the newest certified
     /// term admits, asking at each newly verified height
-    /// (`receipt_wait.rs`).
-    async fn send_and_confirm(&self, wire: &[u8]) -> crate::Result<Replayed> {
+    /// (`receipt_wait.rs`). A node that is a backup takes no submission and
+    /// none is relayed: the wait ends there, with nothing sent.
+    async fn send_and_confirm(&self, wire: &[u8]) -> crate::Result<Replay> {
         let submission = NativeTx::decode_wire(wire).map_err(unavailable)?.tx_id().0;
+        let standby = std::sync::atomic::AtomicBool::new(false);
+        let standby = &standby;
         let response = until_receipt(
             self.light_client.as_ref(),
             &self.fallback,
@@ -67,6 +70,10 @@ impl ProviderChain {
             || async move {
                 match self.client.send(wire).await {
                     Ok(_) => Ok(true),
+                    Err(error) if error.client_error().is_some_and(ClientError::standby) => {
+                        standby.store(true, std::sync::atomic::Ordering::Relaxed);
+                        Err(unavailable(error))
+                    }
                     Err(error) if error.client_error().is_some_and(ClientError::retryable) => {
                         Ok(false)
                     }
@@ -78,17 +85,23 @@ impl ProviderChain {
                 }
             },
         )
-        .await?;
+        .await;
+        let response = match response {
+            Err(_) if standby.load(std::sync::atomic::Ordering::Relaxed) => {
+                return Ok(Replay::Standby);
+            }
+            response => response?,
+        };
         let receipt = response
             .verify(submission, &self.trusted)
             .map_err(unavailable)?;
-        Ok(Replayed {
+        Ok(Replay::Answered(Replayed {
             executed: receipt.success(),
             exists: receipt.refusal.as_ref().is_some_and(|refusal| {
                 refusal.module == RefusingModule::Acp && refusal.kind == RefusalKind::AlreadyExists
             }),
             height: response.revision.height,
-        })
+        }))
     }
 }
 
@@ -102,11 +115,18 @@ impl Chain for ProviderChain {
         })
     }
 
-    fn replay<'a>(&'a self, wire: &'a [u8]) -> MaybeBoxFuture<'a, crate::Result<Replayed>> {
+    fn replay<'a>(&'a self, wire: &'a [u8]) -> MaybeBoxFuture<'a, crate::Result<Replay>> {
         Box::pin(async move {
             nuclei::time::timeout(self.timeout, self.send_and_confirm(wire))
                 .await
                 .map_err(|_| unavailable("a request sent again was not confirmed in time"))?
         })
+    }
+
+    fn now(&self) -> Option<u64> {
+        self.light_client
+            .header_chain()
+            .state()
+            .map(|state| state.timestamp)
     }
 }
