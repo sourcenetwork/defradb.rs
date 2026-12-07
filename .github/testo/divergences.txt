@@ -188,6 +188,8 @@ testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
 # Go has no origin tag: it ignores the x-defradb-origin header, so a tagged subscription also receives the updates its own
 # tagged requests made. Rust skips them before running the subscription's query.
 testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made
+# A Rust node embedded without a purge handler refuses a store purge with 501; Go's node always runs under its CLI and purges.
+testo node::purge::purge_without_a_handler_is_refused
 # Go's NAC policy has only owner and admin, so it cannot grant `patch-collection` or `set-migration` alone, and it checks
 # NAC outside an explicit transaction. Rust decides a definition change's permission at the transaction's snapshot, so a
 # revocation committed after the transaction began makes its commit conflict.

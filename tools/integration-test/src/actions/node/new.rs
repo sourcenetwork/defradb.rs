@@ -3,7 +3,7 @@ use crate::client_type::ClientType;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::nodes::NodeSpec;
+use crate::nodes::{NodeSpec, ProcessBinary};
 use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
@@ -161,10 +161,10 @@ pub struct NewNode {
     /// embedder that names no bind, in place of the harness's loopback one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default_pinc_bind: bool,
-    /// `defradb start` flags (`--peers <addr>`, `--pinc-bind-addr ..`) the
-    /// CLI's loader reads into the node's config, over `go_config` when that
-    /// is set: a Rust node under every client, configured as `defradb start`
-    /// with those flags would be.
+    /// `defradb start` flags (`--peers <addr>`, `--pinc-bind-addr ..`). A
+    /// `process` node starts with them; any other node is a Rust node under
+    /// every client, whose config the CLI's loader reads from them, over
+    /// `go_config` when that is set, as `defradb start` with those flags would.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_args: Vec<Text>,
     /// A Rust node on a directory of its own whose store opens its files
@@ -177,6 +177,20 @@ pub struct NewNode {
     /// it is not networked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_validator: Option<RefuseWrites>,
+    /// `defradb start` of this binary in a process of its own, whatever the
+    /// client; the test then runs over HTTP under the in-process client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessBinary>,
+    /// A Rust node built without a purge handler.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_purge_handler: bool,
+    /// Development mode, which a purge needs; unset, a Rust node's HTTP
+    /// server has it and a process node's config decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub development: Option<bool>,
+    /// A process node keeps its keyring on, so its peer key lives there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keyring: bool,
     /// A Rust node whose embedder's replication filter refuses the
     /// replicated documents this describes. Boxed to keep `Actions` within
     /// clippy's `large_enum_variant` bound.
@@ -225,6 +239,10 @@ impl Op for NewNode {
         probe.go_datastore = false;
         probe.relay_hub = false;
         probe.default_pinc_bind = false;
+        probe.process = None;
+        probe.no_purge_handler = false;
+        probe.development = None;
+        probe.keyring = false;
         probe.start_args = Vec::new();
         probe.commit_fault = false;
         probe.node_identity_seed = None;
@@ -321,7 +339,12 @@ impl Op for NewNode {
                 Failure::operation(format!("could not write the Go datastore's MANIFEST: {e}"))
             })?;
         }
-        let cli_config = self.go_config.is_some() || !self.start_args.is_empty();
+        // A process node's `defradb start` reads its flags itself.
+        let loaded_args: &[Text] = match self.process {
+            Some(_) => &[],
+            None => &self.start_args,
+        };
+        let cli_config = self.go_config.is_some() || !loaded_args.is_empty();
         if cli_config {
             // A node the CLI's loader configures is a Rust node under
             // go-http, and its flags may name a Go node's libp2p address,
@@ -335,7 +358,7 @@ impl Op for NewNode {
         }
         let start = match cli_config {
             true => {
-                let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
+                let args: Vec<&str> = loaded_args.iter().map(Text::as_str).collect();
                 cli_config_start(self.go_config.as_deref(), &args)?
             }
             false => CliStart {
@@ -356,7 +379,7 @@ impl Op for NewNode {
             pinc_public_addrs: start.pinc_public_addrs,
             go_config: cli_config,
             bootstrap_peers: start.bootstrap_peers,
-            development: start.development,
+            development: self.development.or(start.development),
             node_acp_owner: start.node_acp_owner,
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
@@ -392,6 +415,17 @@ impl Op for NewNode {
             write_validator: self.write_validator.clone().map(|validator| {
                 Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
             }),
+            process: self.process,
+            no_purge_handler: self.no_purge_handler,
+            keyring: self.keyring,
+            start_args: match self.process {
+                Some(_) => self
+                    .start_args
+                    .iter()
+                    .map(|arg| arg.as_str().to_owned())
+                    .collect(),
+                None => Vec::new(),
+            },
             replication_filter: self.replication_filter.clone().map(|filter| {
                 Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>
             }),
