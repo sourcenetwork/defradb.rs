@@ -28,6 +28,7 @@ import {
 } from "./lib/reader.ts";
 import { activitySummaryOf, dayOf, isDay, readToday, recordActivity } from "./lib/activity.ts";
 import { askCounts } from "./lib/grouped.ts";
+import { askMode, needsEmbedding } from "./lib/modes.ts";
 import { addToShelf, createShelf, deleteShelf, forgetShelfEntries, listShelves, removeFromShelf } from "./lib/shelves.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
@@ -403,12 +404,14 @@ route("PUT", "/api/:n/shelves/:name/books/:id", async ([n, name, id]) => addToSh
 route("DELETE", "/api/:n/shelves/:name/books/:id", async ([n, name, id]) => removeFromShelf(nodes.get(n).url, name, id));
 
 route("POST", "/api/:n/ask", async ([n], req) => {
-  if (!embedding.ok) throw new HttpError(503, `search needs Ollama: ${embedding.reason}`);
   const b = await body(req);
+  const mode = askMode(b.mode);
+  // Only a search that reads meaning needs the model; a keyword search is a pattern match.
+  if (needsEmbedding(mode) && !embedding.ok) throw new HttpError(503, `search needs Ollama: ${embedding.reason}`);
   const text = String(b.text ?? "").trim();
   if (!text) throw new HttpError(400, "send a question in text");
   const grouped = !(b.grouped === false || b.grouped === "false" || b.grouped === 0);
-  return ask(nodes.get(n).url, text, askCounts(b.books, b.passages), String(b.bookID ?? ""), grouped, b.plain);
+  return ask(nodes.get(n).url, text, askCounts(b.books, b.passages), String(b.bookID ?? ""), grouped, mode, b.plain);
 });
 
 route("GET", "/api/:n/collections", async ([n], _req, url) => {

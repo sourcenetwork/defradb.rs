@@ -18,6 +18,19 @@ import {
   type AskCounts,
   type Passage,
 } from "./grouped.ts";
+import {
+  askMode,
+  foundLine,
+  keywordPassages,
+  keywordQuery,
+  keywordTerms,
+  needsEmbedding,
+  rankedFor,
+  scoreLabel,
+  shownRanking,
+  type AskMode,
+  type KeywordPassage,
+} from "./modes.ts";
 
 export class ReaderError extends Error {
   status: number;
@@ -395,6 +408,11 @@ export interface AskResult {
   title: string;
   author: string;
   sim: number | null;
+  keyword: number | null;
+  score: number;
+  foundBy: AskMode[];
+  foundByLabel: string;
+  scoreLabel: string;
   text: string;
   chapter: string;
   offset: number;
@@ -404,6 +422,56 @@ export interface AskResult {
 /** A node that refuses the grouped plan is asked once more the old way, and not asked to group again. */
 const ungrouped = new Set<string>();
 
+/**
+ * The meaning read: the grouped plan where the node has it, the per-passage read where it does not, and
+ * the library-wide plain read when the page asks for passages rather than books.
+ */
+async function meaningRead(
+  url: string,
+  text: string,
+  howMany: AskCounts,
+  wide: number,
+  bookID: string,
+  plainLimit: number | null,
+) {
+  const t0 = performance.now();
+  const v = await embed(text);
+  const embedMs = Math.round(performance.now() - t0);
+  if (plainLimit !== null) {
+    const rows = plainRows(await gqlData(url, plainQuery(vecLiteral(v), plainLimit)));
+    return { rows, sent: plainQuery(vecShort(v), plainLimit), embedMs, grouped: false };
+  }
+  let rows: Passage[] = [];
+  let sent = groupedQuery(vecShort(v), howMany);
+  // A single-book read would group to one book, so it goes straight to the per-passage path.
+  let fellBack = Boolean(bookID) || ungrouped.has(url);
+  if (!fellBack) {
+    const res = await gql(url, groupedQuery(vecLiteral(v), howMany));
+    if (!groupedRefused(res)) rows = groupedPassages(res.data);
+    else {
+      ungrouped.add(url);
+      fellBack = true;
+    }
+  }
+  if (fellBack) {
+    // The old path is read wide enough that a book with many near passages cannot fill every slot itself.
+    const query = passageQuery(vecLiteral(v), wide, bookID);
+    const d = await gqlData(url, query, bookID ? { id: bookID } : undefined);
+    rows = trimPerBook(passageRows(d), bookID ? { books: 1, passages: howMany.passages } : howMany);
+    sent = passageQuery(vecShort(v), wide, bookID);
+  }
+  return { rows, sent, embedMs, grouped: !fellBack };
+}
+
+/** The keyword read: one pattern match for any of the query's words, scored by BM25 in the app. */
+async function keywordRead(url: string, text: string, wide: number, bookID: string) {
+  const terms = keywordTerms(text);
+  const query = keywordQuery(terms, wide, bookID);
+  if (!terms.length) return { rows: [] as KeywordPassage[], sent: query };
+  const d = await gqlData(url, query, bookID ? { id: bookID } : undefined);
+  return { rows: keywordPassages(d, terms), sent: query };
+}
+
 /** Passage search that answers a reader's question with where in the book to read. */
 export async function ask(
   url: string,
@@ -411,51 +479,36 @@ export async function ask(
   counts: AskCounts = ASK_DEFAULTS,
   bookID = "",
   grouped = true,
+  rawMode: unknown = "",
   plain: unknown = undefined,
 ) {
   const howMany = askCounts(counts.books, counts.passages);
-  const t0 = performance.now();
-  const v = await embed(text);
-  const embedMs = Math.round(performance.now() - t0);
-  const t1 = performance.now();
+  const mode = askMode(rawMode);
+  const plainLimit = grouped ? null : plainCount(plain);
+  // The old path is read wide enough that a book with many near passages cannot fill every slot itself.
   const wide = Math.min(200, howMany.books * howMany.passages * 4);
-  let rows: Passage[] = [];
-  let sent: string;
-  let plainLimit: number | null = null;
-  let fellBack = false;
-  if (!grouped) {
-    plainLimit = plainCount(plain);
-    rows = plainRows(await gqlData(url, plainQuery(vecLiteral(v), plainLimit)));
-    sent = plainQuery(vecShort(v), plainLimit);
-  } else {
-    sent = groupedQuery(vecShort(v), howMany);
-    // The old path is read wide enough that a book with many near passages cannot fill every slot itself.
-    // A single-book read would group to one book, so it goes straight to the per-passage path.
-    fellBack = Boolean(bookID) || ungrouped.has(url);
-    if (!fellBack) {
-      const res = await gql(url, groupedQuery(vecLiteral(v), howMany));
-      if (!groupedRefused(res)) rows = groupedPassages(res.data);
-      else {
-        ungrouped.add(url);
-        fellBack = true;
-      }
-    }
-    if (fellBack) {
-      const query = passageQuery(vecLiteral(v), wide, bookID);
-      const d = await gqlData(url, query, bookID ? { id: bookID } : undefined);
-      rows = trimPerBook(passageRows(d), bookID ? { books: 1, passages: howMany.passages } : howMany);
-      sent = passageQuery(vecShort(v), wide, bookID);
-    }
-  }
-  const ms = Math.round(performance.now() - t1);
+  const t1 = performance.now();
+  const meaning = needsEmbedding(mode) ? await meaningRead(url, text, howMany, wide, bookID, plainLimit) : null;
+  const keyword = mode === "meaning" ? null : await keywordRead(url, text, wide, bookID);
+  // The embed is reported on its own line, so the read time leaves it out.
+  const embedMs = meaning?.embedMs ?? 0;
+  const ms = Math.max(0, Math.round(performance.now() - t1 - embedMs));
+
+  const ranked = shownRanking(
+    rankedFor(mode, meaning?.rows ?? [], keyword?.rows ?? []),
+    bookID ? { books: 1, passages: howMany.passages } : howMany,
+    plainLimit,
+  );
+  // The under-the-hood panel shows every query the answer came from, one after the other.
+  const sent = [meaning?.sent, keyword?.sent].filter(Boolean).join("\n\n");
 
   const books = new Map<string, { body: string; title: string; author: string; pages: ReturnType<typeof paginate>["pages"] }>();
-  for (const id of new Set(rows.map((r) => r.bookID))) {
+  for (const id of new Set(ranked.map((r) => r.bookID))) {
     const book = await paginatedBook(url, id, "m").catch(() => null);
     if (!book) continue;
     books.set(id, { body: book.body, title: book.meta.title, author: book.meta.author, pages: book.paginated.pages });
   }
-  const results: AskResult[] = rows.map((r) => {
+  const results: AskResult[] = ranked.map((r) => {
     const book = books.get(r.bookID);
     const at = book ? book.body.indexOf(r.text) : -1;
     const offset = at < 0 ? 0 : at;
@@ -466,6 +519,11 @@ export async function ask(
       title: r.title || book?.title || "",
       author: r.author || book?.author || "",
       sim: r.sim,
+      keyword: r.keyword,
+      score: r.score,
+      foundBy: r.foundBy,
+      foundByLabel: foundLine(r.foundBy),
+      scoreLabel: scoreLabel(r.score),
       text: r.text,
       chapter: page?.chapter ?? "Opening",
       offset,
@@ -473,6 +531,7 @@ export async function ask(
     };
   });
   return {
+    mode,
     embedMs,
     ms,
     results,
@@ -480,6 +539,7 @@ export async function ask(
     passages: howMany.passages,
     plain: plainLimit,
     sent,
-    grouped: !fellBack && grouped,
+    // A keyword read has no vector groups, so its books are grouped from the ranked list and always hold.
+    grouped: grouped && (meaning ? Boolean(meaning.grouped) : true),
   };
 }

@@ -9,6 +9,7 @@ const BOOKS_KEY = "folio-books";
 const PASSAGES_KEY = "folio-passages";
 const GROUPED_KEY = "folio-grouped";
 const PLAIN_KEY = "folio-passages-plain";
+const MODE_KEY = "folio-ask-mode";
 
 const read = (k, d) => {
   try {
@@ -80,6 +81,18 @@ export function setAskCounts(counts) {
   write(BOOKS_KEY, String(askCount(counts?.books, ASK_DEFAULTS.books, BOOKS_MAX)));
   write(PASSAGES_KEY, String(askCount(counts?.passages, ASK_DEFAULTS.passages, PASSAGES_MAX)));
   write(PLAIN_KEY, String(askCount(counts?.plain, ASK_DEFAULTS.plain, PLAIN_MAX)));
+}
+
+// How an ask finds its passages: by meaning, by exact words, or a fusion of both.
+export const ASK_MODES = ["meaning", "keyword", "blended"];
+export const ASK_MODE_DEFAULT = "meaning";
+
+export const getAskMode = () => {
+  const m = read(MODE_KEY, "");
+  return ASK_MODES.includes(m) ? m : ASK_MODE_DEFAULT;
+};
+export function setAskMode(m) {
+  write(MODE_KEY, ASK_MODES.includes(m) ? m : ASK_MODE_DEFAULT);
 }
 
 export const getTheme = () => read(THEME_KEY, "");

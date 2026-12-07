@@ -18,7 +18,10 @@ demo, not product code, and not a workspace member.
   the `Highlight` collection. "Find similar" asks the library about it.
 - **Ask**: a question in plain words returns the passages closest to it across
   the library (a `SIMILARITY` search over `Book__body_chunk`), and opens the
-  book at the passage.
+  book at the passage. Three modes: by meaning, by the words typed (a `_ilike`
+  match ranked by BM25 in the app, which needs no model), or both merged by
+  reciprocal rank fusion; every passage names the mode that found it and its
+  score.
 - **Devices**: every node the app starts replicates `Book`, `Reading` and
   `Highlight` with the others, so progress and highlights follow the reader.
 
@@ -59,9 +62,10 @@ Prerequisites:
 - A `defradb` binary: `cargo build -p cli --profile release-fast`. The server
   looks for `target/release-fast/defradb` in this repository; set `DEFRADB_BIN`
   to use another.
-- Ollama with an embedding model, for search: `ollama serve` and
+- Ollama with an embedding model, for meaning search: `ollama serve` and
   `ollama pull nomic-embed-text`. Without it the app still runs, the schema has
-  no `@embedding`, and the Search tab says why.
+  no `@embedding`, the Ask page says why for meaning and blended search, and
+  word search still works.
 
 ```bash
 DEFRADB_BIN=/path/to/defradb node tools/chunk-demo/server.ts
