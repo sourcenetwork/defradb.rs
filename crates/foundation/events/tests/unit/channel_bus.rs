@@ -32,8 +32,8 @@ fn overflow_wakes_reader_that_drained_before_loss_was_recorded() {
             .clone();
 
         assert!(matches!(
-            subscriber.sender.try_send(Message::merge()),
-            Err(TrySendError::Full(_))
+            subscriber.try_send(Message::merge(), 1),
+            Err(NotTaken::Full)
         ));
         assert!(subscription.recv().await.is_some());
         assert_eq!(subscription.check_and_reset_dropped(), 0);
@@ -90,8 +90,8 @@ fn raw_overflow_recorded_after_a_drain_is_counted_but_wakes_no_reader() {
             .clone();
 
         assert!(matches!(
-            subscriber.sender.try_send(Message::merge()),
-            Err(TrySendError::Full(_))
+            subscriber.try_send(Message::merge(), 1),
+            Err(NotTaken::Full)
         ));
         assert!(subscription.recv().await.is_some());
         assert_eq!(subscription.check_and_reset_dropped(), 0);
@@ -109,4 +109,29 @@ fn raw_overflow_recorded_after_a_drain_is_counted_but_wakes_no_reader() {
         assert_eq!(subscription.dropped_count(), 1);
     })
     .unwrap();
+}
+
+/// A subscription dropped while its queue is full never releases a slot; the
+/// next matching publish still finds it closed and removes it, rather than
+/// counting an overflow against it forever.
+#[test]
+fn subscriber_dropped_at_its_bound_is_removed_on_next_publish() {
+    let bus = ChannelBus::with_config(ChannelBusConfig::new().with_event_buffer_size(2));
+    let subscription = bus.subscribe(&[EventName::Merge]);
+    let id = subscription.id();
+    bus.publish(Message::merge());
+    bus.publish(Message::merge());
+    let dropped = bus
+        .subscribers
+        .load()
+        .get(&id)
+        .unwrap()
+        .dropped_count
+        .clone();
+    drop(subscription);
+
+    bus.publish(Message::merge());
+
+    assert!(!bus.subscribers.load().contains_key(&id));
+    assert_eq!(dropped.load(Ordering::Relaxed), 0);
 }
