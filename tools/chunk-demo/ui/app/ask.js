@@ -1,17 +1,36 @@
 // The ask page: passage search across the whole library, grouped by book.
 import { busy, esc } from "../js/core.js";
-import { call, calm, getAskCounts, setAskCounts, BOOKS_MAX, PASSAGES_MAX } from "./store.js";
+import {
+  call,
+  calm,
+  getAskCounts,
+  setAskCounts,
+  getAskMode,
+  setAskMode,
+  ASK_MODES,
+  BOOKS_MAX,
+  PASSAGES_MAX,
+} from "./store.js";
 import { cover } from "./covers.js";
 
 const NO_MODEL = "Search needs the embedding model. Start Ollama and restart the app.";
-const NOTHING = "Nothing close to that yet.";
 const FLAT = "This node cannot group by book, so the passages were picked one by one.";
+
+const MODE_LABELS = { meaning: "Meaning", keyword: "Words", blended: "Blended" };
+const MODE_HINTS = {
+  meaning: "Reads what the question means, not only the words it uses.",
+  keyword: "Finds the passages holding the words you typed, ranked by how much those words weigh.",
+  blended: "Runs both searches and merges their two rankings.",
+};
+const MODE_WORDS = { meaning: "by meaning", keyword: "by words", blended: "by meaning and by words" };
 
 export async function renderAsk(host, params = {}) {
   const q = String(params.q ?? "").trim();
   const saved = getAskCounts();
   setAskCounts({ books: params.books ?? saved.books, passages: params.passages ?? saved.passages });
   let counts = getAskCounts();
+  if (params.mode) setAskMode(params.mode);
+  let mode = getAskMode();
 
   host.innerHTML = `
   <div class="wrap">
@@ -31,6 +50,13 @@ export async function renderAsk(host, params = {}) {
         <input id="ask" name="q" type="search" placeholder="Ask your library anything…" autocomplete="off" enterkeyhint="search" value="${esc(q)}">
         <button class="primary" type="submit">Ask</button>
       </form>
+      <div class="tabs ask-modes" role="tablist" aria-label="How to search">
+        ${ASK_MODES.map(
+          (m) =>
+            `<button type="button" role="tab" data-mode="${m}" aria-selected="${m === mode}" tabindex="${m === mode ? 0 : -1}">${MODE_LABELS[m]}</button>`,
+        ).join("")}
+      </div>
+      <p class="ask-hint" id="ask-hint">${esc(MODE_HINTS[mode])}</p>
       <div class="ask-counts">
         <label for="ask-books">Books <input id="ask-books" type="number" min="1" max="${BOOKS_MAX}" step="1" value="${counts.books}"></label>
         <label for="ask-passages">Passages per book <input id="ask-passages" type="number" min="1" max="${PASSAGES_MAX}" step="1" value="${counts.passages}"></label>
@@ -43,13 +69,15 @@ export async function renderAsk(host, params = {}) {
   const field = host.querySelector("#ask");
   const booksField = host.querySelector("#ask-books");
   const passagesField = host.querySelector("#ask-passages");
+  const hint = host.querySelector("#ask-hint");
+  const modeButtons = [...host.querySelectorAll(".ask-modes button")];
   const out = host.querySelector("#ask-out");
   let dead = false;
   let run = 0;
 
-  /** The page address carries the counts, so a reload or a shared link asks the same question. */
+  /** The page address carries the counts and the mode, so a reload or a shared link asks the same question. */
   const address = (text) =>
-    `#/ask?q=${encodeURIComponent(text)}&books=${counts.books}&passages=${counts.passages}`;
+    `#/ask?q=${encodeURIComponent(text)}&books=${counts.books}&passages=${counts.passages}&mode=${mode}`;
 
   host.querySelector("#askform").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -74,6 +102,21 @@ export async function renderAsk(host, params = {}) {
   booksField.addEventListener("change", applyCounts);
   passagesField.addEventListener("change", applyCounts);
 
+  const pickMode = (next) => {
+    setAskMode(next);
+    mode = getAskMode();
+    for (const b of modeButtons) {
+      const on = b.dataset.mode === mode;
+      b.setAttribute("aria-selected", String(on));
+      b.tabIndex = on ? 0 : -1;
+    }
+    hint.textContent = MODE_HINTS[mode];
+    const text = field.value.trim();
+    if (text) history.replaceState(null, "", address(text));
+    if (text) void search(text);
+  };
+  for (const b of modeButtons) b.addEventListener("click", () => pickMode(b.dataset.mode));
+
   const onKey = (e) => {
     if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
     const t = e.target;
@@ -88,7 +131,7 @@ export async function renderAsk(host, params = {}) {
     out.innerHTML = busy("Searching your library…");
     let res;
     try {
-      res = await call("/ask", { body: { text, books: counts.books, passages: counts.passages } });
+      res = await call("/ask", { body: { text, books: counts.books, passages: counts.passages, mode } });
     } catch (e) {
       if (mine === run && !dead) out.innerHTML = `<p class="err">${esc(failure(e))}</p>`;
       return;
@@ -100,16 +143,16 @@ export async function renderAsk(host, params = {}) {
     const rows = Array.isArray(res?.results) ? res.results : [];
     const when = timeLine(res);
     if (!rows.length) {
-      out.innerHTML = `<p class="note">${NOTHING}</p>${when}`;
+      out.innerHTML = `<p class="note">${esc(nothingFor(mode))}</p>${countLine(res, mode)}${when}`;
       out.append(hood(res.sent));
       return;
     }
-    const sims = rows.map((r) => Number(r.sim) || 0);
-    const lo = Math.min(...sims);
-    const hi = Math.max(...sims);
+    const scores = rows.map((r) => Number(r.score) || 0);
+    const lo = Math.min(...scores);
+    const hi = Math.max(...scores);
     const words = wordsOf(q);
     const groups = [...groupByBook(rows)];
-    out.innerHTML = countLine(res);
+    out.innerHTML = countLine(res, mode);
     for (const [bookID, list] of groups.slice(0, counts.books)) {
       out.append(bookGroup(bookID, list.slice(0, counts.passages), lo, hi, words));
     }
@@ -118,7 +161,7 @@ export async function renderAsk(host, params = {}) {
   }
 
   if (q) void search(q);
-  else out.innerHTML = `<p class="note">Ask about something you remember from a book. The search reads meaning, not exact words.</p>`;
+  else out.innerHTML = `<p class="note">Ask about something you remember from a book. ${esc(MODE_HINTS[mode])}</p>`;
 
   return () => {
     dead = true;
@@ -128,13 +171,17 @@ export async function renderAsk(host, params = {}) {
 
 const failure = (e) => (/search needs ollama/i.test(calm(e)) ? NO_MODEL : calm(e));
 
-/** What the answer covers, and a word when the node could not group. */
-function countLine(res) {
+const nothingFor = (mode) =>
+  mode === "keyword" ? "No passage holds those words yet." : "Nothing close to that yet.";
+
+/** What the answer covers, which search answered, and a word when the node could not group. */
+function countLine(res, mode) {
   const books = Number(res?.books);
   const passages = Number(res?.passages);
+  const how = MODE_WORDS[mode] ?? MODE_WORDS.meaning;
   const what =
     Number.isFinite(books) && Number.isFinite(passages)
-      ? `<p class="found-line">Up to ${books} ${books === 1 ? "book" : "books"}, ${passages} ${passages === 1 ? "passage" : "passages"} from each</p>`
+      ? `<p class="found-line">Searched ${how}: up to ${books} ${books === 1 ? "book" : "books"}, ${passages} ${passages === 1 ? "passage" : "passages"} from each</p>`
       : "";
   return what + (res?.grouped === false ? `<p class="found-line">${FLAT}</p>` : "");
 }
@@ -150,7 +197,7 @@ function hood(sent) {
 /** Books keyed by id, in the order of their best result. */
 function groupByBook(rows) {
   const by = new Map();
-  for (const r of [...rows].sort((a, b) => (Number(b.sim) || 0) - (Number(a.sim) || 0))) {
+  for (const r of [...rows].sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))) {
     const k = String(r.bookID ?? "");
     if (!by.has(k)) by.set(k, []);
     by.get(k).push(r);
@@ -206,10 +253,14 @@ function passage(r, lo, hi, words) {
   a.className = "passage";
   a.href = `#/read/${encodeURIComponent(String(r.bookID ?? ""))}?at=${Number(r.offset) || 0}`;
   // the page's own best and worst results set the ends of the bar, so the spread reads at a glance
-  const t = hi > lo ? ((Number(r.sim) || 0) - lo) / (hi - lo) : 1;
+  const t = hi > lo ? ((Number(r.score) || 0) - lo) / (hi - lo) : 1;
   const width = Math.round(8 + 92 * Math.max(0, Math.min(1, t)));
+  const foundBy = String(r.foundByLabel ?? (Array.isArray(r.foundBy) ? r.foundBy.join(" + ") : ""));
+  const score = String(r.scoreLabel ?? r.score ?? "—");
   a.innerHTML = `<div class="passage-top"><span class="passage-ch">${esc(r.chapter || "Opening")}</span>
       <span class="match" aria-hidden="true"><i style="width:${width}%"></i></span></div>
-    <div class="passage-text">${emphasise(String(r.text ?? ""), words)}</div>`;
+    <div class="passage-text">${emphasise(String(r.text ?? ""), words)}</div>
+    <div class="passage-foot"><span class="passage-by">found by ${esc(foundBy || "meaning")}</span>
+      <span class="passage-score">score ${esc(score)}</span></div>`;
   return a;
 }

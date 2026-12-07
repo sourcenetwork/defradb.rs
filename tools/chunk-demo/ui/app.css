@@ -117,6 +117,10 @@ button[disabled]{opacity:.55;cursor:progress}
 .ask-counts{display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 0 4px;color:var(--mute);font-size:13px}
 .ask-counts label{display:flex;align-items:center;gap:6px}
 .ask-counts input{width:4.2em;padding:4px 8px;border-radius:8px;font-variant-numeric:tabular-nums}
+.tabs.ask-modes{display:inline-flex;margin-top:12px}
+.tabs.ask-modes>button{cursor:pointer}
+.tabs.ask-modes>button[aria-selected="true"]{background:var(--panel);color:var(--ink);box-shadow:var(--shadow);font-weight:600}
+.ask-hint{font:400 12.5px var(--f-ui);color:var(--mute);margin:8px 0 0 4px}
 section.band{margin-top:42px}
 .band-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:16px}
 .band-head .link{font-size:13px;text-decoration:none;color:var(--accent)}
@@ -417,6 +421,10 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
 .match>i{display:block;height:100%;background:var(--accent);border-radius:99px}
 .passage-text{font:400 14.5px/1.6 var(--f-read);overflow:hidden;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical}
 .passage-text mark.hit{background:var(--accent-soft);color:inherit;border-radius:3px;padding:0 1px}
+.passage-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;font:500 11px var(--f-ui);
+  color:var(--mute);letter-spacing:.01em}
+.passage-by{text-transform:none}
+.passage-score{font-variant-numeric:tabular-nums;white-space:nowrap}
 .ask-hood{font-size:12.5px;color:var(--mute)}
 .ask-hood summary{cursor:pointer;font:500 12px var(--f-ui);width:fit-content}
 .ask-hood summary:hover{color:var(--ink)}

@@ -106,9 +106,9 @@ export const groupedRefused = (res: { errors?: { message: string }[]; data?: any
   Boolean(res?.errors?.length) || !groupedUsable(res?.data);
 
 /** The single-list reply cut down to the same shape: some books, each with its best passages. */
-export function trimPerBook(rows: Passage[], counts: AskCounts): Passage[] {
+export function trimPerBook<T extends { bookID: string }>(rows: T[], counts: AskCounts): T[] {
   const perBook = new Map<string, number>();
-  const out: Passage[] = [];
+  const out: T[] = [];
   for (const row of rows) {
     const held = perBook.get(row.bookID) ?? 0;
     if (held === 0 && perBook.size >= counts.books) continue;
