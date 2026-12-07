@@ -5,10 +5,13 @@ use std::time::{Duration, Instant};
 
 use crate::provider::{
     AcpLightClientStatus, ActorRelationshipQuery, AssignmentQuery, CertifiedAssignments,
-    ProviderError, ProviderPolicyInfo, SubjectRef, VeraProvider,
+    ObjectRegistration, ProviderError, ProviderPolicyInfo, SubjectRef, VeraProvider,
 };
 use crate::tuning::AcpTuning;
-use acp_light_client::{AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport};
+use acp_light_client::{
+    AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport,
+    ObjectRegistration as LightObjectRegistration,
+};
 use alloy_primitives::{Bytes, FixedBytes, B256};
 use alloy_sol_types::SolCall;
 use async_trait::async_trait;
@@ -540,6 +543,16 @@ async fn run_light_client_observer(
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl VeraProvider for VeraRsProvider {
+    /// A live policy may have public documents that were never registered:
+    /// the ones whose signed first block states they have no owner. The
+    /// provider tells an absent object from an archived one and a retired
+    /// policy (`query_object_registration`), so those still fail closed, and
+    /// the node's own record of the statement decides whether an absent one
+    /// is public (`acp::unowned`).
+    fn unregistered_documents_are_public(&self) -> bool {
+        true
+    }
+
     fn authorized_account(&self) -> String {
         self.worker_did.clone()
     }
@@ -929,6 +942,71 @@ impl VeraProvider for VeraRsProvider {
             Some(owner) => (true, did_spelling::defra(owner.0.as_str()).into_owned()),
             None => (false, String::new()),
         })
+    }
+
+    async fn query_object_registration(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+    ) -> Result<ObjectRegistration, ProviderError> {
+        let policy = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
+        let object = acp_light_client::Object {
+            resource: resource.into(),
+            id: object_id.into(),
+        };
+        self.admitted_read(|| async {
+            verified(self.light_client.header_chain(), || async {
+                let minimum = self
+                    .light_client
+                    .header_chain()
+                    .fresh_state()
+                    .map_err(|error| {
+                        ProviderError::Query(format!("fresh object registration state: {error}"))
+                    })?
+                    .height;
+                let (revision, registration) = self
+                    .light_client
+                    .proof_client()
+                    .read_current_object_registration(&policy, &object, minimum)
+                    .await
+                    .map_err(|error| {
+                        reach::read_error(&self.light_client, "object registration proof", error)
+                    })?;
+
+                let registration = match registration {
+                    LightObjectRegistration::Live(owner) => {
+                        ObjectRegistration::Live(did_spelling::defra(owner.0.as_str()).into_owned())
+                    }
+                    LightObjectRegistration::Archived => ObjectRegistration::Archived,
+                    LightObjectRegistration::Absent => {
+                        let policy_record =
+                            self.light_client
+                                .read_policy(&policy)
+                                .await
+                                .map_err(|error| {
+                                    reach::read_error(
+                                        &self.light_client,
+                                        "policy liveness proof",
+                                        error,
+                                    )
+                                })?;
+                        if policy_record.module_state_root != revision.module_state_root {
+                            return Err(ProviderError::ProofsOvertaken("policy liveness"));
+                        }
+                        if policy_record.value.is_some() {
+                            ObjectRegistration::Absent
+                        } else {
+                            ObjectRegistration::RetiredPolicy
+                        }
+                    }
+                };
+
+                Ok(registration)
+            })
+            .await
+        })
+        .await
     }
 
     async fn read_certified_assignments(

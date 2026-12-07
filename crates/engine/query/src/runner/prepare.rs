@@ -275,10 +275,13 @@ where
                 prepared.mutations.insert(mutation.output_name(), entry);
                 continue;
             }
+            // What the request writes is created by its caller, here as when
+            // it runs: a block prepared now is the one the run commits.
             let context = self
                 .context()
                 .into_owned()
-                .or_encryption(mutation.encryption());
+                .or_encryption(mutation.encryption())
+                .with_creator(identity.as_ref().map(ToString::to_string));
             if mutation.mutation_type == MutationType::Add {
                 let docs = self
                     .build_create_inputs(mutation, collection)?

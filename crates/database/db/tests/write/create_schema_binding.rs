@@ -66,6 +66,7 @@ fn prepared_create_checks_immutable_definition_even_when_version_is_unchanged() 
             identity,
             &RequestContext::default(),
             None,
+            false,
         )
         .unwrap();
         assert_eq!(

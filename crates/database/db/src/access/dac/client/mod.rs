@@ -11,6 +11,7 @@ mod error;
 mod in_txn;
 mod observe;
 mod settle;
+mod write;
 
 use std::sync::Arc;
 
@@ -29,6 +30,8 @@ pub use settle::{settle_owed_changes, OWED_SETTLE_DEADLINE};
 
 type Result<T> = std::result::Result<T, DocAcpError>;
 
+const DEFAULT_RELATIONSHIP_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The document relationship operations of one node, over its transaction
 /// registry and its document ACP provider.
 pub struct DocumentRelationships<S>
@@ -37,6 +40,7 @@ where
 {
     registry: Arc<DbTransactionRegistry<S>>,
     provider: Arc<dyn acp::DocumentACP>,
+    relationship_lookup_timeout: std::time::Duration,
 }
 
 impl<S> Clone for DocumentRelationships<S>
@@ -47,6 +51,7 @@ where
         Self {
             registry: Arc::clone(&self.registry),
             provider: Arc::clone(&self.provider),
+            relationship_lookup_timeout: self.relationship_lookup_timeout,
         }
     }
 }
@@ -61,7 +66,18 @@ where
         registry: Arc<DbTransactionRegistry<S>>,
         provider: Arc<dyn acp::DocumentACP>,
     ) -> Self {
-        Self { registry, provider }
+        Self {
+            registry,
+            provider,
+            relationship_lookup_timeout: DEFAULT_RELATIONSHIP_LOOKUP_TIMEOUT,
+        }
+    }
+
+    /// Set how long an explicit transaction waits for a remote provider to
+    /// decide a relationship change before the statement fails.
+    pub fn with_relationship_lookup_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.relationship_lookup_timeout = timeout;
+        self
     }
 
     /// Whether a change in a named transaction is made in it: applied there

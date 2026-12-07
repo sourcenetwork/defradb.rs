@@ -714,7 +714,7 @@ where
             return denial;
         }
 
-        let identity = request.identity;
+        let identity = request.identity.clone();
         // What this request writes is created by its caller.
         let runner = self.for_caller(identity.as_ref());
 
@@ -1001,12 +1001,12 @@ where
         let bearer_did = did.as_ref().map(ToString::to_string);
         let acp_identity = did.map(Identity::from).unwrap_or(Identity::Anonymous);
         let response = acp::with_request_bearer(&self.acp, bearer_did, bearer, |acp| async move {
-            let response = if field(1)? == "registered" {
-                let registered = acp
-                    .is_doc_registered(field(2)?, field(3)?, field(4)?)
+            let response = if field(1)? == "registration" {
+                let registration = acp
+                    .document_registration(field(2)?, field(3)?, field(4)?)
                     .await
                     .map_err(crate::error::QueryError::from_acp)?;
-                serde_json::to_vec(&registered)
+                serde_json::to_vec(&registration)
             } else if field(1)? == "owner" {
                 let owner = acp
                     .get_doc_owner(field(2)?, field(3)?, field(4)?)

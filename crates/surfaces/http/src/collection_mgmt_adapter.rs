@@ -100,15 +100,6 @@ where
             .map_err(|source| crate::HttpError::Database(Arc::new(source)))
     }
 
-    async fn purge(&self) -> crate::Result<()> {
-        let collections = self.database.list_collections()?;
-        let context = self.context();
-        for name in collections {
-            self.database.delete_collection_as(&context, &name).await?;
-        }
-        Ok(())
-    }
-
     async fn has_collection(&self, name: &str) -> crate::Result<bool> {
         self.database
             .has_collection_as(&self.context(), name)

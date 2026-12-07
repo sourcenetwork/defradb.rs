@@ -24,5 +24,6 @@ pub(crate) use routes::{create_router_with_state_and_body_limits, BodyLimits};
 pub use state::{AppState, AppStateBuilder};
 pub use traits::{
     CollectionLookup, CollectionManagementOperations, EncryptedIndexInfo, IndexFieldInfo,
-    IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission,
+    IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission, PurgeOperations,
+    PurgeRefusal,
 };

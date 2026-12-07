@@ -105,6 +105,11 @@ pub enum Error {
     #[error("not authorized to create document {doc_id} in its collection: {reason}")]
     CreateNotAuthorized { doc_id: String, reason: String },
 
+    /// A registration of a document whose signed first block states that it
+    /// has no owner. Final: such a document is public and stays so.
+    #[error("document {doc_id} was added without an owner and is public: it cannot be registered to {identity}")]
+    UnownedDocument { doc_id: String, identity: String },
+
     #[error(transparent)]
     Registration(#[from] Box<crate::RegistrationFailure>),
 
