@@ -30,7 +30,10 @@ impl HttpClient {
         // mutation can. Go reads the transaction from this header alone.
         let commits = txn_id.is_none() && is_write(query, request.operation_name.as_deref());
         let response = match txn_id {
-            Some(id) => self.post_json_text(&url, &body, &id).await?,
+            Some(id) => {
+                self.txn_json_text(net::http::Method::POST, &url, &body, &id)
+                    .await?
+            }
             None => {
                 self.send_with_retries("POST", &url, Some(&body), MAX_RETRIES, commits, commits)
                     .await?

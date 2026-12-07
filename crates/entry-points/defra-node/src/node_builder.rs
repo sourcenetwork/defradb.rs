@@ -405,6 +405,12 @@ impl NodeBuilder {
         self
     }
 
+    /// Set the deadline for looking up remote relationship authority.
+    pub fn with_relationship_lookup_timeout(mut self, timeout: Duration) -> Self {
+        self.config.relationship_lookup_timeout = Some(timeout);
+        self
+    }
+
     /// Set the bound on each step of a GraphQL request, mutations included:
     /// preparing it, and each attempt at running it. A commit already handed
     /// over when an attempt is stopped still lands.
