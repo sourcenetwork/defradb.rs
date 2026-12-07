@@ -646,7 +646,7 @@ jobs:
         run: |
           cargo nextest run --cargo-profile super-dev -p telemetry --features otlp
           cargo nextest run --cargo-profile super-dev -p cli --features otel --test telemetry_dedup
-          cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config
+          cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config --test vera_mode_signing
       - if: matrix.group == 'vera'
         run: |
           cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --test hosted_node --test node_placement

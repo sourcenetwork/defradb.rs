@@ -86,14 +86,23 @@ pub(crate) async fn assemble<O>(
 where
     O: AssembleCallback,
 {
+    // Everything the config can refuse is checked before anything opens, so a
+    // refusal has nothing to close.
+    let signing = config.effective_signing()?;
+    // An identity the node generated only because Vera mode signs is a
+    // signature, not a principal: requests that name nobody still act as
+    // no one.
+    let signs_only =
+        config.signing == crate::NodeSigning::Disabled && signing != crate::NodeSigning::Disabled;
     let NodeConfig {
         peer_keyring,
         start_peer_key,
         persistence,
         transport,
         edge: given_edge,
-        signing,
+        signing: _,
         identity_only,
+        requests_as_callers,
         document_acp: document_acp_config,
         query_limits,
         max_txn_retries,
@@ -132,11 +141,12 @@ where
         .transpose()
         .map_err(Error::InvalidNodeIdentityDid)?;
     // The identity a request without its own acts as: the node's, when it
-    // signs with it. An identity-only node's requests act as their caller.
-    let node_query_identity = node_did.clone().filter(|_| !identity_only);
+    // signs with it. An identity-only node's requests act as their caller,
+    // and so do those of a node told to run requests as their callers.
+    let node_query_identity = node_did
+        .clone()
+        .filter(|_| !identity_only && !signs_only && !requests_as_callers);
 
-    // Everything the config can refuse is checked before anything opens, so a
-    // refusal has nothing to close.
     let nac_owner = nac_owner(
         node_acp_enabled,
         node_acp_owner.as_deref(),

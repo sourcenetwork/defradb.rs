@@ -15,7 +15,8 @@ use acp::{DocumentACP, DocumentPermission, Identity, Result, Subject};
 
 use crate::decisions::{DecisionKey, RemoteDecisions};
 use crate::provider::{
-    AcpLightClientStatus, ActorRelationshipQuery, ProviderError, SubjectRef, VeraProvider,
+    AcpLightClientStatus, ActorRelationshipQuery, ObjectRegistration, ProviderError, SubjectRef,
+    VeraProvider,
 };
 use crate::{PolicyAction, PolicyCommand, PolicySubject};
 
@@ -135,17 +136,6 @@ impl VeraDocumentACP {
         Ok(Some(policy))
     }
 
-    /// Whether the document is registered, as its provider answers.
-    async fn is_registered(
-        &self,
-        policy_id: &str,
-        resource_name: &str,
-        doc_id: &str,
-    ) -> std::result::Result<bool, acp::Error> {
-        let (is_registered, _owner) = self.object_owner(policy_id, resource_name, doc_id).await?;
-        Ok(is_registered)
-    }
-
     async fn create_bearer_token(&self, did: &str) -> std::result::Result<String, acp::Error> {
         let context =
             defra_core::RequestContext::bound_or_ambient(self.context.as_ref()).into_owned();
@@ -166,6 +156,22 @@ impl VeraDocumentACP {
         let [policy, resource, doc] = owned([policy_id, resource_name, doc_id]);
         self.remote(move |provider| async move {
             provider.query_object_owner(&policy, &resource, &doc).await
+        })
+        .await
+        .map_err(provider_err)
+    }
+
+    async fn object_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> std::result::Result<ObjectRegistration, acp::Error> {
+        let [policy, resource, doc] = owned([policy_id, resource_name, doc_id]);
+        self.remote(move |provider| async move {
+            provider
+                .query_object_registration(&policy, &resource, &doc)
+                .await
         })
         .await
         .map_err(provider_err)
@@ -597,6 +603,10 @@ impl DocumentACP for VeraDocumentACP {
         self.provider.unregistered_documents_are_public()
     }
 
+    fn vera_mode(&self) -> bool {
+        true
+    }
+
     fn proves_decisions(&self) -> bool {
         self.provider.proves_decisions()
     }
@@ -650,6 +660,70 @@ impl DocumentACP for VeraDocumentACP {
         Ok(is_registered)
     }
 
+    async fn is_doc_unregistered(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(matches!(
+            self.object_registration(policy_id, resource_name, doc_id)
+                .await?,
+            ObjectRegistration::Absent
+        ))
+    }
+
+    async fn is_doc_archived(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(matches!(
+            self.object_registration(policy_id, resource_name, doc_id)
+                .await?,
+            ObjectRegistration::Archived
+        ))
+    }
+
+    async fn is_doc_registered_or_public(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .document_registration(policy_id, resource_name, doc_id)
+            .await?
+            == acp::DocumentRegistration::Live)
+    }
+
+    /// One certified registration read decides the state. Vera alone never
+    /// says an absent object is public: its creator's registration may be
+    /// on its way, and only the node's record of the document's signed
+    /// first block tells the two apart (`acp::unowned`).
+    async fn document_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<acp::DocumentRegistration> {
+        Ok(
+            match self
+                .object_registration(policy_id, resource_name, doc_id)
+                .await?
+            {
+                ObjectRegistration::Live(_) => acp::DocumentRegistration::Live,
+                ObjectRegistration::Absent if self.provider.unregistered_documents_are_public() => {
+                    acp::DocumentRegistration::Awaited
+                }
+                ObjectRegistration::Absent
+                | ObjectRegistration::Archived
+                | ObjectRegistration::RetiredPolicy => acp::DocumentRegistration::Closed,
+            },
+        )
+    }
+
     async fn get_doc_owner(
         &self,
         policy_id: &str,
@@ -675,12 +749,6 @@ impl DocumentACP for VeraDocumentACP {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool> {
-        if self.provider.unregistered_documents_are_public()
-            && !self.is_registered(policy_id, resource_name, doc_id).await?
-        {
-            return Ok(true);
-        }
-
         let actor_did = match identity.did() {
             Some(did) => did.as_str().to_string(),
             None => "did:key:anonymous".to_string(),

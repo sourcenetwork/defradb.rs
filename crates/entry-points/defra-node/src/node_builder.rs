@@ -318,6 +318,11 @@ impl NodeBuilder {
 
     /// Configure the node to use document ACP backed by a vera.rs node.
     ///
+    /// A node in Vera mode signs every block it writes: with no signing
+    /// configured it generates its identity, and
+    /// [`with_identity_only`](Self::with_identity_only) is refused at
+    /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
+    ///
     /// Requires the `vera` feature (on by default).
     #[cfg(feature = "vera")]
     pub fn with_vera(mut self, config: crate::VeraConfig) -> Self {
@@ -330,6 +335,11 @@ impl NodeBuilder {
     /// [`with_vera`](Self::with_vera): verified access decisions without
     /// a cache, remote policies mirrored locally, owed registrations gated.
     ///
+    /// A node in Vera mode signs every block it writes: with no signing
+    /// configured it generates its identity, and
+    /// [`with_identity_only`](Self::with_identity_only) is refused at
+    /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
+    ///
     /// Requires the `vera` feature (on by default).
     #[cfg(feature = "vera")]
     pub fn with_document_acp_provider(mut self, provider: crate::DocumentAcpProvider) -> Self {
@@ -340,6 +350,11 @@ impl NodeBuilder {
     /// Run a single-validator Vera node in this process and use it for
     /// document ACP. The node starts before document ACP is set up and stops
     /// in [`Node::shutdown`](crate::Node::shutdown).
+    ///
+    /// A node in Vera mode signs every block it writes: with no signing
+    /// configured it generates its identity, and
+    /// [`with_identity_only`](Self::with_identity_only) is refused at
+    /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
     ///
     /// Requires the `embedded-vera` feature.
     #[cfg(feature = "embedded-vera")]
@@ -593,9 +608,21 @@ impl NodeBuilder {
     /// in them. A trusted document projector still acts as the node's DID.
     ///
     /// [`NodeBuilder::build`] fails with [`Error::IdentityOnlyNeedsIdentity`]
-    /// when nothing gives the node an identity.
+    /// when nothing gives the node an identity, and with
+    /// [`Error::SigningOffInVeraMode`] when its document access control is
+    /// Vera: a node in Vera mode signs every block it writes.
     pub fn with_identity_only(mut self) -> Self {
         self.config.identity_only = true;
+        self
+    }
+
+    /// Sign with the node identity but run each request as its caller, never
+    /// as the node: a request that names nobody acts as no one, and a
+    /// document it adds has no owner. This is
+    /// [`with_identity_only`](Self::with_identity_only) without turning
+    /// signing off, for a node that must sign, as one in Vera mode does.
+    pub fn with_requests_as_callers(mut self) -> Self {
+        self.config.requests_as_callers = true;
         self
     }
 
