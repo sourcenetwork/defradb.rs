@@ -131,9 +131,12 @@ impl HttpConfig {
     /// Serve collection management (`/actions`, deleting collections and
     /// versions, purge), as `defradb start` and Go's server do. Off by
     /// default: an application embedding a node exposes collection
-    /// observation only, unless it opts in. `/purge` also needs
-    /// [`crate::NodeBuilder::with_development`]; without it the route
-    /// answers 403.
+    /// observation only, unless it opts in. `/purge` also needs development
+    /// mode, without which it answers 403: [`crate::NodeBuilder::with_development`]
+    /// turns it on, and opens the other development routes too. It needs a
+    /// purge handler as well (`NodeBuilder::with_purge_handler`), without
+    /// which it answers 501: the application wipes the store and restarts
+    /// the node.
     pub fn with_collection_management(mut self, enabled: bool) -> Self {
         self.collection_management = enabled;
         self
