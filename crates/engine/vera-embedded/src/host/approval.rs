@@ -72,6 +72,20 @@ impl HostedNode {
             .map_err(|error| HostError::Approve(error).into())
     }
 
+    /// Serve the current certified holder and route to an enrolled device.
+    pub async fn discover_hybrid_term(
+        &self,
+        query: vera_domain::HybridTermQuery,
+    ) -> crate::Result<vera_node::HybridTermAuthorization> {
+        let slot = self.held.read().await;
+        slot.node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .discover_hybrid_term(query)
+            .await
+            .map_err(|error| HostError::Approve(error).into())
+    }
+
     /// This device's approval of `change`, signed with its transport key.
     ///
     /// The active device approves only the change of the handover it
