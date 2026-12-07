@@ -94,26 +94,42 @@ pub(crate) async fn start(
                 through_epoch: pins.required_through,
             }),
     });
+    let mut host = vera_embedded::HostConfig {
+        transport,
+        data_dir: config.data_dir.clone(),
+        deployment: config.deployment.clone(),
+        device: config.device.clone(),
+        listen: config.listen,
+        dialable: config.dialable,
+        start_deadline: config.start_deadline,
+        stop_deadline: config.stop_deadline,
+    };
+    let paired_active = matches!(
+        &config.transport,
+        EmbeddedVeraTransport::PairedActive { .. }
+    );
+    if paired_active {
+        let candidate = host.clone();
+        let pin = finality_pin
+            .clone()
+            .expect("paired active Vera has a finality pin");
+        if let Some((backup, certified_rpc)) = edge
+            .spawn_blocking(move || candidate.recover_retired_backup(pin))
+            .await
+            .map_err(Error::EdgeRuntime)??
+        {
+            host = backup;
+            route = Some(certified_rpc);
+        }
+    }
     let node = vera_embedded::HostedNode::start_serving_with_finality(
-        vera_embedded::HostConfig {
-            transport,
-            data_dir: config.data_dir.clone(),
-            deployment: config.deployment.clone(),
-            device: config.device.clone(),
-            listen: config.listen,
-            dialable: config.dialable,
-            start_deadline: config.start_deadline,
-            stop_deadline: config.stop_deadline,
-        },
+        host,
         config.rpc_listen,
         finality_pin,
         edge,
     )
     .await?;
-    if matches!(
-        &config.transport,
-        EmbeddedVeraTransport::PairedActive { .. }
-    ) {
+    if paired_active && route.is_none() {
         let address = node.rpc_addr().ok_or_else(|| {
             Error::VeraProvider(vera::ProviderError::Config(
                 "the paired active Vera node has no bound RPC listener".into(),
