@@ -26,6 +26,7 @@ p256 = "0.14"              # secp256r1 (P-256) support
 
 # Additional crypto primitives
 x25519-dalek = { version = "3.0", features = ["static_secrets"] }     # X25519 ECDH for ECIES
+ml-kem = { version = "0.3.4", default-features = false, features = ["getrandom", "zeroize"] }
 hkdf = "0.12"             # HKDF key derivation for ECIES
 hmac = "0.12"             # HMAC authentication for ECIES
 rand.workspace = true     # Random number generation for keys and nonces
@@ -55,6 +56,7 @@ blst.workspace = true
 sha2 = { workspace = true, features = ["asm"] }
 
 [dev-dependencies]
+mantra-macros = "0.9"
 rapidhash.workspace = true
 serde_json.workspace = true
 serial_test = "4.0"
