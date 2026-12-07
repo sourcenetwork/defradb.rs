@@ -34,6 +34,11 @@ trait DeviceHeading: FnOnce(&HostDevice) -> HostDevice {}
 impl<F> DeviceHeading for F where F: FnOnce(&HostDevice) -> HostDevice {}
 
 type SwitchNode<State, T> = for<'node> fn(State, &'node mut EmbeddedNode) -> Switch<'node, T>;
+type HybridPromotion = (
+    SoloKeys,
+    vera_node::HybridTermAuthorization,
+    Option<vera_client::HybridRpcEndpoint>,
+);
 
 impl HostedNode {
     /// The deployment's genesis record and key material, as
@@ -209,9 +214,13 @@ impl HostedNode {
         keys: SoloKeys,
         authorization: vera_node::HybridTermAuthorization,
     ) -> crate::Result<()> {
-        self.promote_hybrid(keys, authorization, |(keys, authorization), node| {
-            Box::pin(node.take_over_hybrid(keys, authorization))
-        })
+        self.promote_hybrid(
+            keys,
+            authorization,
+            |(keys, authorization, endpoint), node| {
+                Box::pin(node.take_over_hybrid_with_rpc(keys, authorization, endpoint))
+            },
+        )
         .await
     }
 
@@ -221,9 +230,13 @@ impl HostedNode {
         keys: SoloKeys,
         authorization: vera_node::HybridTermAuthorization,
     ) -> crate::Result<()> {
-        self.promote_hybrid(keys, authorization, |(keys, authorization), node| {
-            Box::pin(node.take_over_hybrid_planned(keys, authorization))
-        })
+        self.promote_hybrid(
+            keys,
+            authorization,
+            |(keys, authorization, endpoint), node| {
+                Box::pin(node.take_over_hybrid_planned_with_rpc(keys, authorization, endpoint))
+            },
+        )
         .await
     }
 
@@ -231,13 +244,14 @@ impl HostedNode {
         &self,
         keys: SoloKeys,
         authorization: vera_node::HybridTermAuthorization,
-        promote: SwitchNode<(SoloKeys, vera_node::HybridTermAuthorization), ()>,
+        promote: SwitchNode<HybridPromotion, ()>,
     ) -> crate::Result<()> {
         let kept = keys.clone();
         let heading = move |device: &HostDevice| activated(device, &kept);
         let change = authorization.certificate.change;
+        let endpoint = self.hybrid_rpc().cloned();
         Ok(self
-            .switch(heading, change, (keys, authorization), promote)
+            .switch(heading, change, (keys, authorization, endpoint), promote)
             .await?)
     }
 
