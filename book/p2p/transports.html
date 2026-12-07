@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-04626688.js";
+            window.path_to_searchindex_js = "../searchindex-a9b7a30f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -214,10 +214,12 @@ embedded node and the FFI. All P2P runs on the edge runtime
 The browser client runs no P2P.</p>
 <h2 id="binding-and-addresses"><a class="header" href="#binding-and-addresses">Binding and addresses</a></h2>
 <p><code>defradb start</code> binds <code>net.pinc_bind_addr</code>, <code>127.0.0.1</code> when unset, on
-<code>net.pinc_bind_port</code> (a port the OS picks when unset). Bound where other hosts can
-reach it with an empty <code>net.pinc_allowed_peers</code>, it logs a warning: any peer may
-connect. An embedder (<code>defra-node</code>, the FFI) that names no bind binds <code>127.0.0.1</code> on a
-port the OS picks too; it names <code>0.0.0.0:&lt;port&gt;</code> to listen on every interface.</p>
+<code>net.pinc_bind_port</code> (9171, Go’s port, when unset, so a restarted node comes back on the
+address its peers hold; <code>0</code> lets the OS pick a port, which may change on each start). Bound where
+other hosts can reach it with an empty <code>net.pinc_allowed_peers</code>, it logs a warning: any
+peer may connect. An embedder (<code>defra-node</code>, the FFI) that names no bind binds
+<code>127.0.0.1</code> on a port the OS picks, as a process may run more than one; it names
+<code>0.0.0.0:&lt;port&gt;</code> to listen on every interface.</p>
 <p>A node bound on a wildcard address lists one address per interface, never loopback or
 IPv6 link-local. The addresses in <code>net.pinc_public_addrs</code> (<code>--pinc-public-addrs</code>; for a
 hub, <code>--public-addr</code>), such as a public address in front of a NAT, are listed first.

@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-04626688.js";
+            window.path_to_searchindex_js = "../searchindex-a9b7a30f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -219,8 +219,12 @@ arrival entry: anything that reveals a document’s data goes through the same c
 <p>NAC is one policy over a single singleton object (the node), always local (no Vera
 option), with a lifecycle: not configured -&gt; enabled -&gt; (optionally) temporarily
 disabled -&gt; purged. It gates administrative surface: collection and index management,
-backup, P2P configuration, lens, views, and every management HTTP route (the route
-permission map lives in <a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/surfaces/http/src/route_permissions.rs"><code>crates/surfaces/http/src/route_permissions.rs</code></a>). 51 node
+backup, P2P configuration, lens, views, and document reads and writes. The database
+core makes every decision, whichever surface (embedded, FFI, CLI, HTTP GraphQL or
+REST, subscriptions) the request came through, inside an explicit transaction as in
+autocommit; the HTTP server only authenticates the caller. A refused HTTP GraphQL
+request answers with a GraphQL error, a refused REST request answers 401, and a
+refused subscription sends one error and ends. 51 node
 permissions exist (<code>NodePermission::all</code>), each held by the owner and every admin and
 grantable on its own (<code>this + owner + admin</code>, <code>crates/engine/acp/src/nac/policy.rs</code>). The
 node’s own identity passes every check.</p>

@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-04626688.js";
+            window.path_to_searchindex_js = "searchindex-a9b7a30f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-88eb4745.js"></script>
@@ -2083,8 +2083,12 @@ arrival entry: anything that reveals a document’s data goes through the same c
 <p>NAC is one policy over a single singleton object (the node), always local (no Vera
 option), with a lifecycle: not configured -&gt; enabled -&gt; (optionally) temporarily
 disabled -&gt; purged. It gates administrative surface: collection and index management,
-backup, P2P configuration, lens, views, and every management HTTP route (the route
-permission map lives in <a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/surfaces/http/src/route_permissions.rs"><code>crates/surfaces/http/src/route_permissions.rs</code></a>). 51 node
+backup, P2P configuration, lens, views, and document reads and writes. The database
+core makes every decision, whichever surface (embedded, FFI, CLI, HTTP GraphQL or
+REST, subscriptions) the request came through, inside an explicit transaction as in
+autocommit; the HTTP server only authenticates the caller. A refused HTTP GraphQL
+request answers with a GraphQL error, a refused REST request answers 401, and a
+refused subscription sends one error and ends. 51 node
 permissions exist (<code>NodePermission::all</code>), each held by the owner and every admin and
 grantable on its own (<code>this + owner + admin</code>, <code>crates/engine/acp/src/nac/policy.rs</code>). The
 node’s own identity passes every check.</p>
@@ -3386,10 +3390,12 @@ embedded node and the FFI. All P2P runs on the edge runtime
 The browser client runs no P2P.</p>
 <h2 id="binding-and-addresses"><a class="header" href="#binding-and-addresses">Binding and addresses</a></h2>
 <p><code>defradb start</code> binds <code>net.pinc_bind_addr</code>, <code>127.0.0.1</code> when unset, on
-<code>net.pinc_bind_port</code> (a port the OS picks when unset). Bound where other hosts can
-reach it with an empty <code>net.pinc_allowed_peers</code>, it logs a warning: any peer may
-connect. An embedder (<code>defra-node</code>, the FFI) that names no bind binds <code>127.0.0.1</code> on a
-port the OS picks too; it names <code>0.0.0.0:&lt;port&gt;</code> to listen on every interface.</p>
+<code>net.pinc_bind_port</code> (9171, Go’s port, when unset, so a restarted node comes back on the
+address its peers hold; <code>0</code> lets the OS pick a port, which may change on each start). Bound where
+other hosts can reach it with an empty <code>net.pinc_allowed_peers</code>, it logs a warning: any
+peer may connect. An embedder (<code>defra-node</code>, the FFI) that names no bind binds
+<code>127.0.0.1</code> on a port the OS picks, as a process may run more than one; it names
+<code>0.0.0.0:&lt;port&gt;</code> to listen on every interface.</p>
 <p>A node bound on a wildcard address lists one address per interface, never loopback or
 IPv6 link-local. The addresses in <code>net.pinc_public_addrs</code> (<code>--pinc-public-addrs</code>; for a
 hub, <code>--public-addr</code>), such as a public address in front of a NAT, are listed first.
@@ -3915,8 +3921,9 @@ pool, the engine, the query pipeline.</p>
 <h2 id="http-cratessurfaceshttp"><a class="header" href="#http-cratessurfaceshttp">HTTP (<code>crates/surfaces/http</code>)</a></h2>
 <p>An axum server on the edge, with data-path routes moved onto the pool:</p>
 <ul>
-<li><strong>GraphQL</strong> at <code>POST/GET /api/v0/graphql</code>, subscriptions over the WebSocket
-<code>/graphql/ws</code>; Go-compatible API prefixes mounted beside the Rust ones.</li>
+<li><strong>GraphQL</strong> at <code>POST/GET /api/v0/graphql</code> (GET runs queries only and refuses a
+mutation), subscriptions over the WebSocket <code>/graphql/ws</code>; Go-compatible API
+prefixes mounted beside the Rust ones.</li>
 <li><strong>Transaction routes</strong> (<code>/tx</code>): begin, commit, discard, in-transaction schema and
 document work (see <a href="#explicit-transactions">Explicit transactions</a>).</li>
 <li><strong>Collections REST</strong>: documents by DocID, describe, exists, versions, truncate;
