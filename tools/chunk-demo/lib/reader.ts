@@ -14,7 +14,6 @@ import {
   plainRows,
   trimPerBook,
   vecLiteral,
-  vecShort,
   type AskCounts,
   type Passage,
 } from "./grouped.ts";
@@ -26,6 +25,7 @@ import {
   keywordTerms,
   needsEmbedding,
   rankedFor,
+  ranQueries,
   scoreLabel,
   shownRanking,
   type AskMode,
@@ -438,11 +438,13 @@ async function meaningRead(
   const v = await embed(text);
   const embedMs = Math.round(performance.now() - t0);
   if (plainLimit !== null) {
-    const rows = plainRows(await gqlData(url, plainQuery(vecLiteral(v), plainLimit)));
-    return { rows, sent: plainQuery(vecShort(v), plainLimit), embedMs, grouped: false };
+    const query = plainQuery(vecLiteral(v), plainLimit);
+    const rows = plainRows(await gqlData(url, query));
+    return { rows, ran: query, ranVars: undefined, embedMs, grouped: false };
   }
   let rows: Passage[] = [];
-  let sent = groupedQuery(vecShort(v), howMany);
+  let ran = groupedQuery(vecLiteral(v), howMany);
+  let ranVars: Record<string, unknown> | undefined;
   // A single-book read would group to one book, so it goes straight to the per-passage path.
   let fellBack = Boolean(bookID) || ungrouped.has(url);
   if (!fellBack) {
@@ -458,18 +460,20 @@ async function meaningRead(
     const query = passageQuery(vecLiteral(v), wide, bookID);
     const d = await gqlData(url, query, bookID ? { id: bookID } : undefined);
     rows = trimPerBook(passageRows(d), bookID ? { books: 1, passages: howMany.passages } : howMany);
-    sent = passageQuery(vecShort(v), wide, bookID);
+    ran = query;
+    ranVars = bookID ? { id: bookID } : undefined;
   }
-  return { rows, sent, embedMs, grouped: !fellBack };
+  return { rows, ran, ranVars, embedMs, grouped: !fellBack };
 }
 
 /** The keyword read: one pattern match for any of the query's words, scored by BM25 in the app. */
 async function keywordRead(url: string, text: string, wide: number, bookID: string) {
   const terms = keywordTerms(text);
   const query = keywordQuery(terms, wide, bookID);
-  if (!terms.length) return { rows: [] as KeywordPassage[], sent: query };
-  const d = await gqlData(url, query, bookID ? { id: bookID } : undefined);
-  return { rows: keywordPassages(d, terms), sent: query };
+  const ranVars = bookID ? { id: bookID } : undefined;
+  if (!terms.length) return { rows: [] as KeywordPassage[], ran: "", ranVars };
+  const d = await gqlData(url, query, ranVars);
+  return { rows: keywordPassages(d, terms), ran: query, ranVars };
 }
 
 /** Passage search that answers a reader's question with where in the book to read. */
@@ -499,8 +503,11 @@ export async function ask(
     bookID ? { books: 1, passages: howMany.passages } : howMany,
     plainLimit,
   );
-  // The under-the-hood panel shows every query the answer came from, one after the other.
-  const sent = [meaning?.sent, keyword?.sent].filter(Boolean).join("\n\n");
+  // The under-the-hood panel shows every query the answer came from, each explained on its own.
+  const runs = ranQueries([
+    { mode: "meaning", query: meaning?.ran, variables: meaning?.ranVars },
+    { mode: "keyword", query: keyword?.ran, variables: keyword?.ranVars },
+  ]);
 
   const books = new Map<string, { body: string; title: string; author: string; pages: ReturnType<typeof paginate>["pages"] }>();
   for (const id of new Set(ranked.map((r) => r.bookID))) {
@@ -538,7 +545,7 @@ export async function ask(
     books: howMany.books,
     passages: howMany.passages,
     plain: plainLimit,
-    sent,
+    runs,
     // A keyword read has no vector groups, so its books are grouped from the ranked list and always hold.
     grouped: grouped && (meaning ? Boolean(meaning.grouped) : true),
   };

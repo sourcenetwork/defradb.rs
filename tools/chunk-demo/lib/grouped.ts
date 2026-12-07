@@ -29,9 +29,6 @@ export const plainCount = (raw?: unknown): number => whole(raw, PLAIN_DEFAULT, P
 
 export const vecLiteral = (v: number[]) => `[${v.map((x) => x.toFixed(6)).join(", ")}]`;
 
-export const vecShort = (v: number[]) =>
-  v.length > 3 ? `[${v.slice(0, 3).map((x) => x.toFixed(4)).join(", ")}, … ${v.length} values]` : vecLiteral(v);
-
 /** One grouped read: the node sizes the books, then fills each with its best passages. */
 export const groupedQuery = (vec: string, counts: AskCounts) =>
   `query {

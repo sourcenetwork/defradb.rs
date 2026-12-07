@@ -425,15 +425,40 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
 .plain-head{text-decoration:none;color:var(--ink);border-radius:10px}
 .plain-head:hover .group-title{text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 55%,transparent)}
 .plain-head:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.passage-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;font:500 11px var(--f-ui);
-  color:var(--mute);letter-spacing:.01em}
+.passage-box{display:grid;gap:8px}
+.passage-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  font:500 11px var(--f-ui);color:var(--mute);letter-spacing:.01em}
 .passage-by{text-transform:none}
 .passage-score{font-variant-numeric:tabular-nums;white-space:nowrap}
-.ask-hood{font-size:12.5px;color:var(--mute)}
-.ask-hood summary{cursor:pointer;font:500 12px var(--f-ui);width:fit-content}
-.ask-hood summary:hover{color:var(--ink)}
-.ask-hood pre{font:11.5px/1.55 ui-monospace,Menlo,monospace;background:var(--panel-2);border-radius:10px;
-  padding:10px 12px;margin:8px 0 0;white-space:pre;overflow-x:auto}
+.passage-acts{display:flex;align-items:center;gap:10px}
+.sim-open{background:none;border:0;padding:2px 0;font:500 12px var(--f-ui);color:var(--accent);cursor:pointer}
+.sim-open:hover{text-decoration:underline}
+.sim-open[aria-expanded="true"]{color:var(--mute)}
+.sim-holder{display:grid;gap:8px}
+.sim-holder[hidden]{display:none}
+.sim-panel{display:grid;gap:7px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel-2);padding:11px 13px}
+.sim-panel .note,.sim-panel .err{margin:0}
+.sim-said{font:500 12px var(--f-ui);color:var(--mute);margin:0}
+.sim-row{display:grid;gap:3px;text-decoration:none;color:var(--ink);border-left:2px solid var(--line);padding-left:10px}
+.sim-row:hover{border-left-color:var(--accent)}
+.sim-head{display:flex;align-items:baseline;gap:8px}
+.sim-head b{font:600 13px/1.35 var(--f-display)}
+.sim-score{flex:none;margin-left:auto;font:500 11px ui-monospace,Menlo,monospace;color:var(--mute)}
+.sim-author{font-size:12px;color:var(--mute)}
+.sim-text{font:13.5px/1.5 var(--f-read);color:var(--ink)}
+.hood-list{display:grid;gap:10px}
+.hood{font-size:12.5px;color:var(--mute)}
+.hood summary{cursor:pointer;font:500 12px var(--f-ui);width:fit-content}
+.hood summary:hover{color:var(--ink)}
+.hood-what{color:var(--mute);font-weight:400}
+.hood-body{display:grid;gap:9px;margin-top:8px}
+.hood-when{margin:0;font:500 12px var(--f-ui)}
+.hood-facts{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;margin:0;font-variant-numeric:tabular-nums}
+.hood-facts dt{color:var(--mute)}
+.hood-facts dd{margin:0;color:var(--ink)}
+.gql{font:11.5px/1.55 ui-monospace,Menlo,monospace;background:var(--panel-2);border-radius:10px;
+  padding:10px 12px;margin:0;white-space:pre;overflow-x:auto}
+.gql .k{color:var(--accent)} .gql .f{color:var(--new)} .gql .c{color:var(--mute)}
 
 /* ---------- highlights ---------- */
 .hl-all{display:grid;gap:30px;margin-top:22px}
@@ -469,6 +494,8 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
 .findbar input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .findbar button{flex:none;font-size:12.5px;padding:7px 12px}
 .find-out{display:grid;gap:7px}
+.find-foot{display:grid;gap:3px}
+.find-foot .sim-open{justify-self:start}
 .find-item{display:grid;gap:4px;text-align:left;border:1px solid var(--line);background:var(--panel);color:inherit;
   border-radius:11px;padding:10px 11px;width:100%;cursor:pointer;font-weight:400}
 .find-item:hover{border-color:var(--accent)}

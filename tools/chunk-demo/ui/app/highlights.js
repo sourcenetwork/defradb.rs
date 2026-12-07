@@ -2,6 +2,7 @@
 import { busy, esc } from "../js/core.js";
 import { bookPath, call, calm } from "./store.js";
 import { cover } from "./covers.js";
+import { mountSimilar } from "./similar.js";
 
 const EMPTY = "Select text while reading to keep a highlight here.";
 const COLORS = ["yellow", "green", "blue", "pink"];
@@ -370,6 +371,7 @@ export async function renderHighlights(host) {
     el.querySelector("[data-del]").addEventListener("click", () => remove(h));
     if (had) tell("Saved");
     rests();
+    mountSimilar(el, call, { highlightID: String(h._docID ?? "") });
     return el;
   }
 

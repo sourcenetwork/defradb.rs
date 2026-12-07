@@ -273,6 +273,30 @@ export function shownRanking(
   return ranked.slice(0, plainLimit);
 }
 
+/** One query a search ran, with the variables it ran with, so the same query can be explained again. */
+export interface RanQuery {
+  mode: AskMode;
+  query: string;
+  variables?: Record<string, unknown>;
+}
+
+/**
+ * The queries a search ran, in the order the searches ran. A search that never reached the node
+ * (a keyword read with no word to look for) contributes nothing, so the panel never explains a
+ * query the answer did not come from.
+ */
+export function ranQueries(
+  runs: { mode: AskMode; query?: string; variables?: Record<string, unknown> }[],
+): RanQuery[] {
+  const out: RanQuery[] = [];
+  for (const run of runs) {
+    const query = String(run?.query ?? "").trim();
+    if (!query) continue;
+    out.push(run.variables ? { mode: run.mode, query, variables: run.variables } : { mode: run.mode, query });
+  }
+  return out;
+}
+
 /** A score as the page shows it: small fused scores keep the digits that tell them apart. */
 export function scoreLabel(score: unknown): string {
   const n = Number(score);

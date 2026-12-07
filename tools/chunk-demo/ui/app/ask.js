@@ -15,6 +15,7 @@ import {
   PLAIN_MAX,
 } from "./store.js";
 import { cover } from "./covers.js";
+import { mountHood, mountSimilar } from "./similar.js";
 
 const NO_MODEL = "Search needs the embedding model. Start Ollama and restart the app.";
 const FLAT = "This node cannot group by book, so the passages were picked one by one.";
@@ -177,7 +178,7 @@ export async function renderAsk(host, params = {}) {
     const when = timeLine(res);
     if (!rows.length) {
       out.innerHTML = `<p class="note">${esc(nothingFor(mode))}</p>${countLine(res, mode, grouped)}${when}`;
-      out.append(hood(res.sent));
+      out.append(hood(res));
       return;
     }
     const scores = rows.map((r) => Number(r.score) || 0);
@@ -188,7 +189,7 @@ export async function renderAsk(host, params = {}) {
     if (!grouped) {
       for (const r of rows.slice(0, counts.plain)) out.append(plainPassage(r, lo, hi, words));
       out.insertAdjacentHTML("beforeend", when);
-      out.append(hood(res.sent));
+      out.append(hood(res));
       return;
     }
     // A keyword search has no vector groups, so its books are cut from the ranked list here, the same way.
@@ -197,7 +198,7 @@ export async function renderAsk(host, params = {}) {
       out.append(bookGroup(bookID, list.slice(0, counts.passages), lo, hi, words));
     }
     out.insertAdjacentHTML("beforeend", when);
-    out.append(hood(res.sent));
+    out.append(hood(res));
   }
 
   if (q) void search(q);
@@ -235,12 +236,21 @@ function plainLine(res, how) {
   return `<p class="found-line">Searched ${how}: up to ${passages} ${passages === 1 ? "passage" : "passages"} across the library, best first</p>`;
 }
 
-/** The query the node answered, for a reader who wants to see the machinery. */
-function hood(sent) {
-  const d = document.createElement("details");
-  d.className = "ask-hood";
-  d.innerHTML = `<summary>Under the hood</summary><pre>${esc(String(sent ?? ""))}</pre>`;
-  return d;
+/** One panel per query the answer came from, each explained again only when the reader opens it. */
+function hood(res) {
+  const host = document.createElement("div");
+  host.className = "hood-list";
+  const runs = Array.isArray(res?.runs) ? res.runs : [];
+  for (const run of runs) {
+    mountHood(host, call, {
+      query: String(run?.query ?? ""),
+      variables: run?.variables,
+      what: runs.length > 1 ? MODE_WORDS[run?.mode] ?? "" : "",
+      searchMs: res?.ms,
+      embedMs: res?.embedMs,
+    });
+  }
+  return host;
 }
 
 /** Books keyed by id, in the order of their best result. */
@@ -317,11 +327,27 @@ function bookGroup(bookID, list, lo, hi, words) {
 }
 
 function passage(r, lo, hi, words) {
+  const box = document.createElement("div");
+  box.className = "passage-box";
+  box.append(passageLink(r, lo, hi, words), similarActs(r));
+  return box;
+}
+
+/** The passage itself, which opens the book at that offset, with the search that found it and its score. */
+function passageLink(r, lo, hi, words) {
   const a = document.createElement("a");
   a.className = "passage";
   a.href = `#/read/${encodeURIComponent(String(r.bookID ?? ""))}?at=${Number(r.offset) || 0}`;
   a.innerHTML = `${passageBody(r, lo, hi, words)}${passageFoot(r)}`;
   return a;
+}
+
+/** "More like this" for one passage, in every mode and on both layouts. */
+function similarActs(r) {
+  const acts = document.createElement("div");
+  acts.className = "passage-acts";
+  mountSimilar(acts, call, { chunkID: r.chunkID });
+  return acts;
 }
 
 /** One ungrouped result: its book above the passage, then the same jump into the page. */
@@ -338,12 +364,6 @@ function plainPassage(r, lo, hi, words) {
   meta.innerHTML = `<div class="group-title">${esc(r.title || "Untitled")}</div>
     <div class="group-author">${esc(r.author || "")}</div>`;
   head.append(cover({ title: r.title, author: r.author }, "sm"), meta);
-  sec.append(head);
-
-  const a = document.createElement("a");
-  a.className = "passage";
-  a.href = `#/read/${encodeURIComponent(bookID)}?at=${Number(r.offset) || 0}`;
-  a.innerHTML = `${passageBody(r, lo, hi, words)}${passageFoot(r)}`;
-  sec.append(a);
+  sec.append(head, passage(r, lo, hi, words));
   return sec;
 }

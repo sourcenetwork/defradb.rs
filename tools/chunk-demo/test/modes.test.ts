@@ -16,6 +16,7 @@ import {
   likeWord,
   meaningRanked,
   needsEmbedding,
+  ranQueries,
   rankedFor,
   scoreLabel,
   shownRanking,
@@ -279,4 +280,37 @@ test("shownRanking cuts every mode the same way, so one switch serves them all",
   const firstPerBook = ranked.map((r) => r.bookID).filter((bookID, i, all) => all.indexOf(bookID) === i);
   assert.deepEqual(shownRanking(ranked, { books: 2, passages: 1 }, null).map((r) => r.bookID), firstPerBook);
   assert.deepEqual(shownRanking(ranked, { books: 2, passages: 1 }, 1).map((r) => r.chunkID), [ranked[0].chunkID]);
+});
+
+/* ---------- the queries a search ran ---------- */
+
+test("ranQueries keeps each search's own query in the order the searches ran", () => {
+  const runs = ranQueries([
+    { mode: "meaning", query: "query { Book__body_chunk { _docID } }" },
+    { mode: "keyword", query: "query { Book__body_chunk(filter: {text: {_ilike: \"%whale%\"}}) { _docID } }" },
+  ]);
+  assert.deepEqual(runs.map((r) => r.mode), ["meaning", "keyword"]);
+  assert.match(runs[1].query, /_ilike/);
+});
+
+test("ranQueries drops a search that never reached the node", () => {
+  assert.deepEqual(ranQueries([{ mode: "meaning", query: undefined }]), []);
+  assert.deepEqual(ranQueries([{ mode: "keyword", query: "   " }]), []);
+  assert.deepEqual(ranQueries([]), []);
+  assert.deepEqual(ranQueries([{ mode: "meaning" }, { mode: "keyword", query: "query { a }" }]).map((r) => r.mode), ["keyword"]);
+});
+
+test("a query is carried with the variables it ran with, so it can be explained again", () => {
+  const [one] = ranQueries([{ mode: "meaning", query: "query ($id: String) { Book(docID: $id) { title } }", variables: { id: "b1" } }]);
+  assert.deepEqual(one.variables, { id: "b1" });
+  assert.equal("variables" in ranQueries([{ mode: "meaning", query: "query { Book { title } }" }])[0], false);
+});
+
+test("a blended search ran two queries, so both are explained", () => {
+  const runs = ranQueries([
+    { mode: "meaning", query: "query { meaning }" },
+    { mode: "keyword", query: "query { keyword }" },
+  ]);
+  assert.equal(runs.length, 2);
+  assert.deepEqual(runs.map((r) => r.mode), ["meaning", "keyword"]);
 });
