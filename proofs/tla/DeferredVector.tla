@@ -35,7 +35,7 @@
 \* (PROP_Converges).
 \*
 \* Code it models:
-\*   crates/database/db/src/index/vector/index.rs  VectorIndex::save, delete (defers_now: a pending
+\*   crates/database/db/src/index/vector/index.rs  VectorIndex::save, delete (landing: a pending
 \*                                            put; otherwise supersede_pending then the graph),
 \*                                            search_where (pending_entries, merge_pending),
 \*                                            rebuild_if_due (apply_all_pending before the clear)

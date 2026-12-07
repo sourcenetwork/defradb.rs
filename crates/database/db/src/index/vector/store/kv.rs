@@ -325,6 +325,27 @@ where
         Ok(())
     }
 
+    async fn iterate_aux_from<F>(&self, kind: u8, start: &[u8], mut visit: F) -> Result<()>
+    where
+        F: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
+    {
+        let prefix = self.aux_key(kind, &[]);
+        let strip = prefix.len() + 1;
+        let mut options = IterOptions::default().with_prefix(prefix);
+        if !start.is_empty() {
+            options = options.with_start(self.aux_key(kind, start));
+        }
+        let mut iter = self.txn.iterator(options).await?;
+        while let Some(pair) = iter.next().await? {
+            self.read();
+            let key = pair.key.get(strip..).unwrap_or_default();
+            if visit(key, &pair.value)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// The head is read like any log key, never validated.
     async fn pending_log_head(&self) -> Result<u64> {
         self.read();

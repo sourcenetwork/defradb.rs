@@ -7,6 +7,7 @@
 
 use bytes::Bytes;
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 use defra_core::thread_bounds::MaybeSend;
 
@@ -140,6 +141,19 @@ impl VectorNodeStore for MemoryNodeStore {
                 break;
             }
             if visit(key, value)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn iterate_aux_from<F>(&self, kind: u8, start: &[u8], mut visit: F) -> Result<()>
+    where
+        F: FnMut(&[u8], &[u8]) -> Result<ControlFlow<()>> + MaybeSend,
+    {
+        let first = (kind, start.to_vec());
+        for ((entry_kind, key), value) in self.aux.range(first..) {
+            if *entry_kind != kind || visit(key, value)?.is_break() {
                 break;
             }
         }

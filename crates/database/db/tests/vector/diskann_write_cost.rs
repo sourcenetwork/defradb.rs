@@ -76,6 +76,7 @@ fn description(dimensions: usize) -> IndexDescription {
         ssg: None,
         diskann: Some(schema::DiskAnnParams::default()),
         maintenance: Default::default(),
+        deferred: None,
     })
 }
 

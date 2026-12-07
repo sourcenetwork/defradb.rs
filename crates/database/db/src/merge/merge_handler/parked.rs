@@ -536,6 +536,7 @@ where
                 )
                 .map_err(index_error)?
                 .with_drains(Some(&self.db.owed.requests))
+                .for_replicated_writes()
                 .on_document_update_merge(
                     &datastore,
                     &systemstore,

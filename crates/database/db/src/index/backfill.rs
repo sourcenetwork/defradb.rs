@@ -188,6 +188,7 @@ where
                 subject: lease.subject().to_string(),
                 status: ActionStatus::ERRORED,
                 reason: reason.to_string(),
+                pending: None,
             },
         };
         match self
@@ -363,6 +364,7 @@ where
                 subject: lease.subject().to_string(),
                 status: ActionStatus::COMPLETED,
                 reason: String::new(),
+                pending: None,
             },
         };
         match self
