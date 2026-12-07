@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use web_time::Instant;
 
 use p2p::transport::PeerId;
 
@@ -159,7 +160,7 @@ pub struct InboundStream {
     /// The stream's first message, holding its room in the budget.
     pub request: ProtocolRequest,
     /// When the node drops the handler and resets the stream.
-    pub deadline: std::time::Instant,
+    pub deadline: Instant,
     /// The send half, for the reply.
     pub send: ProtocolSendStream,
     /// The receive half, past the request.
@@ -243,6 +244,9 @@ impl StreamProtocols {
 mod tests {
     use super::*;
     use crate::services::SERVICES;
+
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     struct Nothing;
 

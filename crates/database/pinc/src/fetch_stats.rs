@@ -265,6 +265,9 @@ const fn roll(avg: u64, sample: u64) -> u64 {
 mod tests {
     use super::*;
 
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     fn peer(id: &str) -> PeerId {
         PeerId::new(id.to_string())
     }
@@ -325,8 +328,10 @@ mod tests {
         let stats = FetchStats::default();
         let mut timer = stats.start(&peer("a"));
         timer.received(1_000);
-        let now = Instant::now();
-        timer.delivery = Some((now - Duration::from_secs(3), now - Duration::from_secs(2)));
+        // The window runs forward from one instant, not back from the clock:
+        // in a browser the clock starts at page load and cannot go negative.
+        let first = Instant::now();
+        timer.delivery = Some((first, first + Duration::from_secs(1)));
         timer.finish(FetchOutcome::Success);
         assert_eq!(only(&stats).delivery_rate_bytes_per_sec, 1_000);
     }
