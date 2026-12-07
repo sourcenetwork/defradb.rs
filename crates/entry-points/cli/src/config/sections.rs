@@ -387,7 +387,10 @@ pub struct NetConfig {
     /// each interface's address, never loopback.
     #[serde(default)]
     pub pinc_bind_addr: Option<std::net::IpAddr>,
-    /// The UDP port the pinc endpoint binds. Unset lets the OS pick one.
+    /// The UDP port the pinc endpoint binds. Unset binds
+    /// [`NetConfig::DEFAULT_PINC_PORT`], Go's default P2P port, so the node
+    /// comes back on the address its peers hold after a restart. `0` lets the
+    /// OS pick a port, which may change on each start.
     #[serde(default)]
     pub pinc_bind_port: Option<u16>,
     /// Addresses peers reach the node at that are on none of its
@@ -510,13 +513,17 @@ impl Default for NetConfig {
 }
 
 impl NetConfig {
+    /// The UDP port the pinc endpoint binds when `pinc_bind_port` is unset:
+    /// 9171, the port Go DefraDB listens on by default.
+    pub const DEFAULT_PINC_PORT: u16 = 9171;
+
     /// The address the pinc endpoint binds: `pinc_bind_addr`, loopback when
-    /// unset, on `pinc_bind_port`, a port the OS picks when unset.
+    /// unset, on `pinc_bind_port`, [`Self::DEFAULT_PINC_PORT`] when unset.
     pub fn pinc_bind(&self) -> std::net::SocketAddr {
         std::net::SocketAddr::new(
             self.pinc_bind_addr
                 .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1])),
-            self.pinc_bind_port.unwrap_or(0),
+            self.pinc_bind_port.unwrap_or(Self::DEFAULT_PINC_PORT),
         )
     }
 
