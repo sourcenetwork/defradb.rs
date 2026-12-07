@@ -545,6 +545,28 @@ a.rd-title:hover{text-decoration:underline}
 .bk-empty h3{font-size:15px}
 /* A note here is read, not edited: editing belongs on the highlights page. */
 .quote-note-ro{font-size:13.5px;line-height:1.5;color:var(--mute);border-left:2px solid var(--line);padding-left:10px}
+/* ---------- edit text: one passage, and what the write did to the chunks ---------- */
+.bk-ed{display:grid;gap:14px}
+.bk-ed-pick,.bk-ed-field{display:grid;gap:7px;font:600 11px var(--f-ui);text-transform:uppercase;
+  letter-spacing:.06em;color:var(--mute)}
+.bk-ed-pick select{border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:8px 11px;
+  font:14px var(--f-ui);color:var(--ink);text-transform:none;letter-spacing:0}
+.bk-ed-field textarea{min-height:120px;border:1px solid var(--line);background:var(--paper);color:var(--paper-ink);
+  border-radius:10px;padding:11px 13px;font:400 15px/1.6 var(--f-read);resize:vertical;text-transform:none;letter-spacing:0}
+.bk-ed-pick select:focus-visible,.bk-ed-field textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.bk-ed-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+.bk-ed-out{display:grid;gap:14px;margin-top:6px;padding-top:16px;border-top:1px solid var(--line)}
+.bk-ed-stats{display:flex;flex-wrap:wrap;gap:8px 26px}
+.bk-ed-diff{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px}
+.bk-ed-lbl{font:600 11px var(--f-ui);text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin-bottom:6px}
+.bk-ed-old,.bk-ed-new{font:400 14px/1.6 var(--f-read);border-radius:10px;padding:11px 13px;white-space:pre-wrap;
+  overflow-wrap:anywhere;max-height:260px;overflow:auto}
+.bk-ed-old{background:var(--gone-soft);color:var(--ink)}
+.bk-ed-new{background:var(--keep-soft);color:var(--ink)}
+.bk-ed-chunks{list-style:none;margin:0;padding:0;display:grid;gap:5px;font-size:12.5px;color:var(--mute)}
+.bk-ed-chunks li{display:flex;align-items:baseline;gap:8px;min-width:0}
+.bk-ed-chunks code{font:11.5px ui-monospace,Menlo,monospace;color:var(--mute)}
+.bk-ed-chunks li :last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 @media (max-width:720px){
   .bk-hero{grid-template-columns:1fr;gap:18px}
