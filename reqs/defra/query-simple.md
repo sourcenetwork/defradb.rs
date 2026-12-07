@@ -502,6 +502,13 @@ Within `_version`, `links` and `heads` can be selected several times under diffe
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
 
+# `defra.query.simple.similarity.hnsw_repeated_vectors`: HNSW keeps routes beyond the search breadth
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth"]
+
+With default HNSW settings, inserting 100 copies of `[0, 1, 0]` followed by one `[1, 0, 0]` returns the latter at similarity 1 for a `[1, 0, 0]` query with `limit: 1`.
+
 # `defra.query.simple.similarity.filtered_vector_warning`: Exact scoring for top-level filtered similarity
 
 - **Parents:** ["go.query.simple.similarity"]
