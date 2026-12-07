@@ -189,6 +189,14 @@ pub enum ClientError {
         retryable: bool,
         message: String,
     },
+    /// The node is a backup of its deployment's active device and took no
+    /// submission, and no route to the active device took it either.
+    #[error("transport: {message}")]
+    Standby {
+        /// Whether the route to the active device may take it if sent again.
+        retryable: bool,
+        message: String,
+    },
 }
 
 impl ClientError {
@@ -204,7 +212,16 @@ impl ClientError {
                     retryable: true,
                     ..
                 }
+                | Self::Standby {
+                    retryable: true,
+                    ..
+                }
         )
+    }
+
+    /// Whether the node is a backup that took no submission.
+    pub fn standby(&self) -> bool {
+        matches!(self, Self::Standby { .. })
     }
 }
 
