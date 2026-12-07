@@ -98,7 +98,8 @@
 \*   crates/database/db/src/block/verify.rs          load_authorized_block_signature (the chunk branch)
 \*   crates/surfaces/http/src/handlers/events.rs     can_observe_document_event (an unknown collection's event)
 \*   crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info (rows_rejected_above_the_scan: no route under read rules)
-\*   crates/engine/query/src/plan/chunk_similarity/widen.rs Widening::run (nearest first, widening)
+\*   crates/engine/query/src/plan/chunk_similarity/widen.rs Widening::run (nearest first, widening;
+\*                                          candidate exclusion is ChunkCandidateScope)
 \*   crates/engine/query/src/plan/chunk_similarity/search.rs ChunkSearch::run, Found::take (the checks per
 \*                                          chunk, the score from the chunks the index returned)
 \*   crates/engine/query/src/plan/chunk_similarity/routed.rs ChunkSimilarityScanNode::score_fallback_page, scoring (the

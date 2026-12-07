@@ -7,7 +7,7 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use tracing::debug;
 
 use crate::error::Result;
-use crate::fetcher::DocFetcher;
+use crate::fetcher::{DocFetcher, VectorSearchOptions};
 use crate::plan::scan::MAX_VECTOR_CANDIDATES;
 
 /// The chunks a search may ask for, for each result it needs. Refused chunks,
@@ -37,12 +37,48 @@ impl GaveUp {
 }
 
 /// What a search makes of the chunks the index returns.
+pub(crate) struct Taken {
+    /// How many results all the chunks taken so far give.
+    pub results: usize,
+    /// Parents the newest chunks put on the page for the first time.
+    pub new_parents: Vec<String>,
+    /// Whether the newest chunks include one below the page's current cut.
+    pub passed_cut: bool,
+}
+
+impl Taken {
+    pub(crate) fn filled(results: usize) -> Self {
+        Self {
+            results,
+            new_parents: Vec::new(),
+            passed_cut: false,
+        }
+    }
+}
+
+/// What a search makes of the chunks the index returns.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub(crate) trait Candidates: MaybeSend {
-    /// Takes the chunks no earlier search returned, nearest first. Answers how
-    /// many results all the chunks taken so far give.
-    async fn take(&mut self, fresh: &[u64]) -> Result<usize>;
+    /// Takes the chunks no earlier search returned, nearest first.
+    async fn take(&mut self, fresh: &[u64]) -> Result<Taken>;
+
+    /// The chunks later searches skip, when this candidate search scopes.
+    fn excluded(&self) -> Option<&RapidHashSet<u64>> {
+        None
+    }
+
+    /// Updates the chunks later searches skip. Answers whether scoping is active.
+    async fn scope(
+        &mut self,
+        _seen: &RapidHashSet<u64>,
+        _fresh: &[u64],
+        _new_parents: &[String],
+        _was_scoped: bool,
+        _remaining: usize,
+    ) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// A finished search: how often it asked the index, and why it gave up if it did.
@@ -69,22 +105,43 @@ impl Widening<'_> {
         let budget = width.saturating_mul(CANDIDATES_PER_RESULT);
         let mut searches = 0;
         let mut seen: RapidHashSet<u64> = RapidHashSet::new();
+        let mut results = 0;
         let gave_up = loop {
-            if width > budget {
+            if width == 0 || width > budget {
                 break Some(GaveUp::Budget);
             }
-            let ids = self
-                .fetcher
-                .vector_search(self.chunks, self.index_id, self.vector, width, None)
-                .await?
-                .short_ids;
+            let was_scoped = candidates.excluded().is_some();
+            let ids = if was_scoped {
+                self.fetcher
+                    .vector_search_with_options(
+                        self.chunks,
+                        self.index_id,
+                        self.vector,
+                        width,
+                        VectorSearchOptions {
+                            effort: None,
+                            excluded: candidates.excluded(),
+                        },
+                    )
+                    .await?
+                    .short_ids
+            } else {
+                self.fetcher
+                    .vector_search(self.chunks, self.index_id, self.vector, width, None)
+                    .await?
+                    .short_ids
+            };
             searches += 1;
             let ran_out = ids.len() < width;
             let fresh: Vec<u64> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
             if fresh.is_empty() {
+                if was_scoped && results >= self.k {
+                    break None;
+                }
                 break Some(GaveUp::NothingNew);
             }
-            let results = candidates.take(&fresh).await?;
+            let taken = candidates.take(&fresh).await?;
+            results = taken.results;
             debug!(
                 chunks = %self.chunks,
                 width,
@@ -92,13 +149,26 @@ impl Widening<'_> {
                 results,
                 "chunk vector index candidates"
             );
-            if results >= self.k {
+            if results >= self.k && (!was_scoped || ran_out || taken.passed_cut) {
                 break None;
             }
             if ran_out {
                 break Some(GaveUp::RanOut);
             }
-            width = width.saturating_mul(2);
+            let remaining = budget.saturating_sub(seen.len());
+            let scoped = candidates
+                .scope(&seen, &fresh, &taken.new_parents, was_scoped, remaining)
+                .await?;
+            width = if scoped {
+                if taken.new_parents.is_empty() {
+                    width.saturating_mul(2)
+                } else {
+                    self.k.saturating_sub(results) + 1
+                }
+                .min(remaining)
+            } else {
+                width.saturating_mul(2).max(seen.len().saturating_add(1))
+            };
         };
         if let Some(gave_up) = gave_up {
             debug!(

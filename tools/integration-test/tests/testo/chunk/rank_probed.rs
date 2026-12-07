@@ -53,16 +53,16 @@ fn an_article_whose_chunks_sit_in_an_unprobed_list_keeps_its_score() {
             ]),
         )
         .into(),
-        // The fifth search asks for 80, and the one list it probes has only
-        // the same 40. So one more index read lists the 41 chunks it missed, and
-        // the fallback reads those.
+        // Scoped searches list the chunks of the articles they already found.
+        // Those source-index lookups and the final rest lookup bring the scan to
+        // four index fetches; the fallback reads the 41 chunks the index missed.
         explained(
             ", limit: 5",
             json!({
                 "iterations": 4,
                 "docFetches": 40 + 1 + 3 + 41,
                 "fieldFetches": (40 + 41) * CHUNK_FIELDS + 3 * ARTICLE_FIELDS + 1,
-                "indexFetches": 5 + 1,
+                "indexFetches": 4,
                 "vectorIndex": CHUNK_VECTOR_INDEX,
                 "fallback": "nothingNew",
             }),

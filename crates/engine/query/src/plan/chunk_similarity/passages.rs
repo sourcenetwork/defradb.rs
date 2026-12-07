@@ -14,7 +14,7 @@ use serde_json::Value as JsonValue;
 use super::explain;
 use super::nearest::Nearest;
 use super::target::{stored_vector, Reads};
-use super::widen::{Candidates, GaveUp, Widened, Widening};
+use super::widen::{Candidates, GaveUp, Taken, Widened, Widening};
 use crate::doc_stream::DocStream;
 use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::Result;
@@ -194,7 +194,7 @@ impl Passages<'_> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Candidates for Passages<'_> {
-    async fn take(&mut self, fresh: &[u64]) -> Result<usize> {
+    async fn take(&mut self, fresh: &[u64]) -> Result<Taken> {
         let mut stream = self
             .node
             .fetcher
@@ -204,7 +204,7 @@ impl Candidates for Passages<'_> {
         let closed = stream.close().await;
         filled?;
         closed?;
-        Ok(self.best.len())
+        Ok(Taken::filled(self.best.len()))
     }
 }
 

@@ -138,13 +138,13 @@ where
             .map_err(|e| query::error::QueryError::execution(e.to_string()))
     }
 
-    async fn vector_search(
+    async fn vector_search_with_options(
         &self,
         collection_name: &str,
         index_id: u32,
         query_vector: &[f64],
         k: usize,
-        effort: Option<usize>,
+        options: query::fetcher::VectorSearchOptions<'_>,
     ) -> query::error::Result<query::fetcher::VectorCandidates> {
         let (collection, datastore, _) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;
@@ -157,9 +157,13 @@ where
             index_id,
             query_vector,
             k,
-            effort,
+            options,
         )
         .await
+    }
+
+    fn supports_vector_search_excluding(&self) -> bool {
+        true
     }
 
     fn supports_vector_search(&self) -> bool {
@@ -629,6 +633,7 @@ where
         collection_name: &str,
         index_name: &str,
         prefixes: &[Vec<document::NormalValue>],
+        limit: Option<u64>,
     ) -> query::error::Result<Option<Vec<Vec<query::fetcher::IndexEntryValues>>>> {
         let (collection, datastore, systemstore, index_manager) =
             get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
@@ -638,8 +643,11 @@ where
             &systemstore,
             None,
             &collection,
-            index_name,
-            prefixes,
+            crate::read::index_entries::PrefixRead {
+                index_name,
+                prefixes,
+                limit,
+            },
         )
         .await
     }

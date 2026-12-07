@@ -1,10 +1,12 @@
 //! The one vector-index lookup every `DocFetcher` shares.
 
-use crate::index::vector::engine::diskann::CodeCaches;
-use crate::index::vector::index::VectorIndex;
 use datastore::NamespaceView;
+use query::fetcher::VectorSearchOptions;
 
 use crate::collection::Collection;
+use crate::index::vector::engine::diskann::CodeCaches;
+use crate::index::vector::index::VectorIndex;
+use crate::index::vector::store::NodeId;
 
 /// Resolve `index_id` against the collection and search it.
 ///
@@ -21,7 +23,7 @@ pub(crate) async fn search_vector_index(
     index_id: u32,
     query_vector: &[f64],
     k: usize,
-    effort: Option<usize>,
+    VectorSearchOptions { effort, excluded }: VectorSearchOptions<'_>,
 ) -> query::error::Result<query::fetcher::VectorCandidates> {
     let execution = query::error::QueryError::execution;
 
@@ -37,17 +39,28 @@ pub(crate) async fn search_vector_index(
         .with_code_caches(codes);
 
     let mut view = datastore.clone();
-    index
-        .search_counted(&mut view, query_vector, k, effort)
-        .await
-        .map(|(hits, index_reads)| query::fetcher::VectorCandidates {
-            short_ids: hits.into_iter().map(|hit| hit.id.0).collect(),
-            index_reads,
-        })
-        .map_err(|e| {
-            execution(format!(
-                "vector search: {}",
-                crate::index::error::detail(&e)
-            ))
-        })
+    let hits = match excluded {
+        Some(excluded) => {
+            index
+                .search_where_counted(&mut view, query_vector, k, effort, &|id: NodeId| {
+                    !excluded.contains(&id.0)
+                })
+                .await
+        }
+        None => {
+            index
+                .search_counted(&mut view, query_vector, k, effort)
+                .await
+        }
+    };
+    hits.map(|(hits, index_reads)| query::fetcher::VectorCandidates {
+        short_ids: hits.into_iter().map(|hit| hit.id.0).collect(),
+        index_reads,
+    })
+    .map_err(|e| {
+        execution(format!(
+            "vector search: {}",
+            crate::index::error::detail(&e)
+        ))
+    })
 }
