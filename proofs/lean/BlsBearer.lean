@@ -4,10 +4,10 @@ checks the token with `verify_bearer`, then acts as the token's did:key.
 Postgres password login, a pinc peer-identity challenge, and a P2P
 management actor token check it with `verify_bearer_signing_key_only`,
 which runs the same check behind a verify-only key gate: the gate refuses
-`Bls12381`; Ed25519, secp256k1, and secp256r1 pass it. A verifier can still
-reject a signing key outside this gate: the signature check before it, or
-the not-before, expiry, and audience checks after it. This file does not
-claim those checks.
+`Bls12381`; Ed25519, secp256k1, secp256r1, and ML-DSA-65 pass it. A verifier
+can still reject a signing key outside this gate: the signature check before
+it, or the not-before, expiry, and audience checks after it. This file does
+not claim those checks.
 
 What must never happen: HTTP refuses a key type at this gate, one of the
 other three verifiers accepts a BLS key, or the gate refuses a signing key.
@@ -22,7 +22,7 @@ Rust owners:
 
 namespace BlsBearer
 
--- The four identity key types. Only the last one is verify-only.
+-- The five identity key types. Only the last one is verify-only.
 inductive KeyType where
   -- A signing key `new_token` can mint.
   | ed25519
@@ -30,6 +30,8 @@ inductive KeyType where
   | secp256k1
   -- A signing key `new_token` can mint.
   | secp256r1
+  -- An ML-DSA-65 signing key `new_token` can mint.
+  | mldsa65
   -- A verify-only HTTP bearer. There is no signer for it in this process.
   | bls12381
 deriving DecidableEq
@@ -62,6 +64,7 @@ def refuseVerifyOnly : KeyType → Decision
   | .ed25519 => .accept
   | .secp256k1 => .accept
   | .secp256r1 => .accept
+  | .mldsa65 => .accept
 
 -- One verifier's answer for one key type. HTTP accepts every key type.
 -- The other three call `verify_bearer_signing_key_only`, which applies the gate.
@@ -94,6 +97,7 @@ theorem signing_keys_accepted (key : KeyType) (signing : key ≠ .bls12381) :
     refuseVerifyOnly key = .accept := by
   -- Each signing key is its own accept arm. The BLS case is the one `signing` rules out.
   cases key
+  · rfl
   · rfl
   · rfl
   · rfl

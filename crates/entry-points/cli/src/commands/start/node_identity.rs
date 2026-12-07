@@ -34,11 +34,12 @@ pub(crate) fn generate(key_type: &str) -> Result<RawIdentity> {
         Ok(
             key_type @ (IdentityKeyType::Ed25519
             | IdentityKeyType::Secp256k1
-            | IdentityKeyType::Secp256r1),
+            | IdentityKeyType::Secp256r1
+            | IdentityKeyType::MlDsa65),
         ) => key_type,
         Ok(IdentityKeyType::Bls12381) | Ok(_) | Err(_) => {
             return Err(Error::InvalidConfig(
-                "default-key-type must be ed25519, secp256k1, or secp256r1".into(),
+                "default-key-type must be ed25519, secp256k1, secp256r1, or mldsa65".into(),
             ));
         }
     };

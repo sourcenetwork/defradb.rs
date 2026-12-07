@@ -584,6 +584,7 @@ impl TryFrom<&Ipld> for SignatureHeader {
                 "ES256" => SignatureType::ES256,
                 "EdDSA" => SignatureType::EdDSA,
                 "BLS_AUG_V1" => SignatureType::BLSAugV1,
+                "ML-DSA-65" => SignatureType::MlDsa65,
                 other => {
                     return Err(Error::IpldError(format!(
                         "Unknown signature type: {}",

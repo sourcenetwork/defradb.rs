@@ -370,3 +370,10 @@ A replicated document block that carries no signature, a document's first block 
 - **Scenarios:** ["acp::dac::vera_revocation_visibility::revocation_is_visible_on_a_subscription_opened_after_finalization"]
 
 After a reconnect or restart, a revocation finalized before a networked DefraDB node opens its Vera header subscription is enforced without waiting for another block. The fetched head goes through the same certificate and freshness checks as streamed headers. A failed head lookup leaves the subscription usable, and headers that finalize after it opens are still delivered.
+
+# `defra.acp.ml_dsa_identity`: ML-DSA-65 bearer identity
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["signature::ml_dsa::ml_dsa_bearer_authenticates_over_http"]
+
+A Rust HTTP node accepts a bearer signed with `ML-DSA-65` whose `key_type` is `mldsa65`, `sub` is the hex public key, and `iss` is the matching `did:key` with multicodec `0x1211`. The actor can create and read its own protected document, and an ungranted actor reads nothing. A signature that fails verification receives HTTP 403 with `invalid auth token`.

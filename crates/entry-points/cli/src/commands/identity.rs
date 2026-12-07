@@ -33,7 +33,7 @@ pub enum IdentityCommand {
 /// Arguments for identity new command
 #[derive(Args, Debug)]
 pub struct IdentityNewArgs {
-    /// Key type to generate (secp256k1, ed25519, or secp256r1)
+    /// Key type to generate (secp256k1, ed25519, secp256r1, or mldsa65)
     #[arg(long = "type", default_value = "secp256k1")]
     pub key_type: String,
 
@@ -161,16 +161,20 @@ impl IdentityNewArgs {
                 })?;
                 RawIdentity::from_secp256r1(private_key)?
             }
+            "mldsa65" => {
+                let key = crypto::generate_key(crypto::KeyType::MlDsa65)?;
+                RawIdentity::from_bytes(crypto::KeyType::MlDsa65, key.raw())?
+            }
             _ => {
                 return Err(Error::InvalidIdentity(format!(
-                    "unknown key type: '{}'. Valid types: secp256k1, ed25519, secp256r1",
+                    "unknown key type: '{}'. Valid types: secp256k1, ed25519, secp256r1, mldsa65",
                     self.key_type
                 )));
             }
         };
 
         let did = identity.did()?;
-        let raw_bytes = identity.private_key_bytes();
+        let raw_bytes = zeroize::Zeroizing::new(identity.private_key_bytes());
 
         if let Some(ref name) = self.name {
             let keyring = super::open_keyring(&config)?;
@@ -196,17 +200,20 @@ impl IdentityNewArgs {
                 }
             }
         } else {
-            let private_key_hex = hex::encode(&raw_bytes);
+            let mut private_key = hex::encode(&raw_bytes);
+            if identity.key_type() == crypto::KeyType::MlDsa65 {
+                private_key.insert_str(0, keyring::ML_DSA_SEED_PREFIX);
+            }
             let public_key_hex = hex::encode(identity.public_key_bytes());
             let key_type_str = identity.identity_key_type().to_string();
             match self.output.to_lowercase().as_str() {
                 "text" => {
-                    println!("Private key: {}", private_key_hex);
+                    println!("Private key: {}", private_key);
                     println!("DID: {}", did);
                 }
                 _ => {
                     let output = serde_json::json!({
-                        "PrivateKey": private_key_hex,
+                        "PrivateKey": private_key,
                         "PublicKey": public_key_hex,
                         "DID": did.to_string(),
                         "KeyType": key_type_str,
@@ -256,6 +263,7 @@ impl IdentityImportArgs {
         };
 
         let (key_type, raw_bytes) = parse_jwk(&jwk_text)?;
+        let raw_bytes = zeroize::Zeroizing::new(raw_bytes);
 
         // Validate the key by constructing a RawIdentity
         let identity = RawIdentity::from_identity_key_type(key_type, &raw_bytes)?;
@@ -377,6 +385,13 @@ fn build_jwk(key_type: identity::IdentityKeyType, raw_bytes: &[u8]) -> Result<se
     let did = identity.did()?;
 
     match key_type {
+        identity::IdentityKeyType::MlDsa65 => Ok(serde_json::json!({
+            "kty": "AKP",
+            "alg": "ML-DSA-65",
+            "pub": URL_SAFE_NO_PAD.encode(identity.public_key_bytes()),
+            "priv": URL_SAFE_NO_PAD.encode(raw_bytes),
+            "did": did.to_string(),
+        })),
         identity::IdentityKeyType::Secp256k1 => {
             let (x, y) = crypto::secp256k1_private_key_to_xy(raw_bytes).map_err(|e| {
                 Error::Keyring(format!("failed to extract secp256k1 coordinates: {}", e))
@@ -441,6 +456,25 @@ fn parse_jwk(text: &str) -> Result<(identity::IdentityKeyType, Vec<u8>)> {
         .get("kty")
         .and_then(|v| v.as_str())
         .ok_or_else(|| Error::InvalidIdentity("JWK missing 'kty' field".to_string()))?;
+
+    if kty == "AKP" && jwk["alg"] == "ML-DSA-65" {
+        let decode = |field: &str| {
+            let value = jwk[field]
+                .as_str()
+                .ok_or_else(|| Error::InvalidIdentity(format!("JWK missing '{field}' field")))?;
+            URL_SAFE_NO_PAD.decode(value).map_err(|error| {
+                Error::InvalidIdentity(format!("invalid base64url in '{field}': {error}"))
+            })
+        };
+        let seed = zeroize::Zeroizing::new(decode("priv")?);
+        let key = identity::RawIdentity::from_bytes(crypto::KeyType::MlDsa65, &seed)?;
+        if decode("pub")? != key.public_key_bytes() {
+            return Err(Error::InvalidIdentity(
+                "ML-DSA-65 JWK public key does not match its seed".into(),
+            ));
+        }
+        return Ok((identity::IdentityKeyType::MlDsa65, seed.to_vec()));
+    }
 
     let crv = jwk
         .get("crv")
