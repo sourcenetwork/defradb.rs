@@ -137,6 +137,10 @@ export async function renderBook(host, params = {}) {
     <section class="bk-band">
       <div class="band-head"><h2>Highlights</h2><span class="small muted">${rows.length ? esc(`${rows.length} kept in this book`) : ""}</span></div>
       <div class="bk-hl" id="bk-hl"></div>
+    </section>
+    <section class="bk-band">
+      <div class="band-head"><h2>Edit text</h2><span class="small muted" id="bk-ed-note"></span></div>
+      <div id="bk-ed"></div>
     </section>`;
 
   load.innerHTML = "";
@@ -239,6 +243,130 @@ export async function renderBook(host, params = {}) {
   }
 
   paintShelves();
+
+  /* ---------- edit text ---------- */
+
+  const edBox = host.querySelector("#bk-ed");
+  const edNote = host.querySelector("#bk-ed-note");
+  let passages = [];
+  let picked = 0;
+  let saving = false;
+
+  const clip = (t, n = 110) => (t.length > n ? `${t.slice(0, n).trimEnd()}…` : t);
+
+  async function loadPassages() {
+    edBox.innerHTML = busy("Reading the book's text…");
+    try {
+      const out = await call(bookPath(id, "/passages"));
+      passages = Array.isArray(out.passages) ? out.passages : [];
+      picked = Math.min(picked, Math.max(0, passages.length - 1));
+      edNote.textContent = passages.length ? `${passages.length} passages, ${fmt(out.length)} characters in the body` : "";
+      paintEditor();
+    } catch (e) {
+      edNote.textContent = "";
+      edBox.innerHTML = `<p class="err">${esc(calm(e))}</p>`;
+    }
+  }
+
+  function paintEditor() {
+    if (!passages.length) {
+      edBox.innerHTML = `<div class="bk-empty"><h3>Nothing to edit</h3>
+        <p class="note">This book has no paragraphs to pick from.</p></div>`;
+      return;
+    }
+    const p = passages[picked];
+    edBox.innerHTML = `<div class="bk-ed">
+      <label class="bk-ed-pick">Passage
+        <select id="bk-ed-select">${passages
+          .map((x, i) => `<option value="${i}"${i === picked ? " selected" : ""}>${esc(`${i + 1}. ${clip(x.text, 70)}`)}</option>`)
+          .join("")}</select>
+      </label>
+      <label class="bk-ed-field">New text
+        <textarea id="bk-ed-text" spellcheck="true">${esc(p.text)}</textarea>
+      </label>
+      <div class="bk-ed-actions">
+        <span class="small muted">characters ${fmt(p.at)} to ${fmt(p.at + p.chars)} of the body</span>
+        <button type="button" class="pill acc" id="bk-ed-save">Save to the book</button>
+      </div>
+      <div id="bk-ed-out"></div>
+    </div>`;
+  }
+
+  function paintResult(out) {
+    const c = out.chunks;
+    const vec = c.vectorsRecomputed === null
+      ? "no embedding on this node, so no vectors were written"
+      : `${fmt(c.vectorsRecomputed)} recomputed${c.vectorsPending ? `, ${fmt(c.vectorsPending)} still waiting` : ""}`;
+    const tiles = (c.createdChunks ?? [])
+      .map((k) => `<li><span class="pill new">new</span> <code>${esc(k.hash.slice(0, 18))}…</code> ${esc(clip(k.text, 90))}</li>`)
+      .join("");
+    const gone = (c.deletedChunks ?? [])
+      .map((k) => `<li><span class="pill gone">gone</span> <code>${esc(k.hash.slice(0, 18))}…</code> ${esc(clip(k.text, 90))}</li>`)
+      .join("");
+    host.querySelector("#bk-ed-out").innerHTML = `<div class="bk-ed-out">
+      <div class="bk-ed-stats">
+        <div class="stat"><b>${fmt(c.total)}</b><span>chunks in the book</span></div>
+        <div class="stat"><b>${fmt(c.before)}</b><span>before the edit</span></div>
+        <div class="stat"><b>${fmt(c.created)}</b><span>cut anew</span></div>
+        <div class="stat"><b>${fmt(c.kept)}</b><span>kept their text, by hash</span></div>
+        <div class="stat"><b>${fmt(c.sameDocIDs)}</b><span>kept their _docID too</span></div>
+        <div class="stat"><b>${fmt(c.deleted)}</b><span>no longer used</span></div>
+        <div class="stat"><b>${fmt(out.totalMs)}</b><span>ms for the whole edit</span></div>
+      </div>
+      <p class="small muted">Vectors: ${esc(vec)}; the write took ${fmt(out.writeMs)} ms${
+        out.commit ? ` and made commit ${esc(out.commit.cid.slice(0, 18))}… at height ${fmt(out.commit.height)}` : ""
+      }. ${fmt(out.oldChunkIDs.length)} chunk${out.oldChunkIDs.length === 1 ? "" : "s"} held the old passage, ${fmt(out.newChunkIDs.length)} hold the new one. A chunk's identity in its book is its <code>hash</code>, the SHA-256 of its text: ${fmt(c.kept)} survived with that hash${c.retexted ? `, and ${fmt(c.retexted)} of them carry other text` : ""}. Its <code>_docID</code> is a short ID the node allocates, so ${fmt(c.sameDocIDs)} of the survivors kept theirs. A chunk no longer in the book is hidden from queries and deleted with the book.</p>
+      <div class="bk-ed-diff">
+        <div><h3 class="bk-ed-lbl">Old text</h3><p class="bk-ed-old">${esc(out.old)}</p></div>
+        <div><h3 class="bk-ed-lbl">New text</h3><p class="bk-ed-new">${esc(out.text)}</p></div>
+      </div>
+      ${tiles || gone ? `<ul class="bk-ed-chunks">${tiles}${gone}</ul>` : ""}
+    </div>`;
+  }
+
+  async function savePassage() {
+    const p = passages[picked];
+    const field = host.querySelector("#bk-ed-text");
+    const btn = host.querySelector("#bk-ed-save");
+    if (!p || !field || saving) return;
+    const text = field.value;
+    if (text.trim() === p.text.trim()) {
+      toast("That passage is unchanged");
+      return;
+    }
+    saving = true;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spin"></span> Writing to the book…`;
+    try {
+      const out = await call(bookPath(id, "/passage"), { method: "POST", body: { at: p.at, old: p.text, text } });
+      if (dead) return;
+      paintResult(out);
+      toast(`${fmt(out.chunks.created)} chunks cut anew, ${fmt(out.chunks.kept)} kept, ${fmt(out.totalMs)} ms`, 8000);
+      // The page's own facts and counts came from the body as it was, so they are reread after the write.
+      await loadPassages();
+    } catch (e) {
+      if (dead) return;
+      host.querySelector("#bk-ed-out").innerHTML = `<p class="err">${esc(calm(e))}</p>`;
+      toast(calm(e), 8000);
+    } finally {
+      saving = false;
+      if (!dead) {
+        btn.disabled = false;
+        btn.textContent = "Save to the book";
+      }
+    }
+  }
+
+  edBox.addEventListener("change", (e) => {
+    if (e.target.id !== "bk-ed-select") return;
+    picked = Math.max(0, Math.min(passages.length - 1, Number(e.target.value) || 0));
+    paintEditor();
+  });
+  edBox.addEventListener("click", (e) => {
+    if (e.target.closest("#bk-ed-save")) void savePassage();
+  });
+
+  void loadPassages();
 
   /* ---------- actions ---------- */
 

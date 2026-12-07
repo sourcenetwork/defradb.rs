@@ -1,12 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, HIGHLIGHT_SDL, PLACE_SDL, READING_DAY_SDL, READING_SDL, SHELF_ENTRY_SDL, SHELF_SDL, bookSdl, ensureAddedAt, gql, gqlData, isRetiredID, q, rest } from "./lib/defra.ts";
+import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, DefraError, HIGHLIGHT_SDL, PLACE_SDL, READING_DAY_SDL, READING_SDL, SHELF_ENTRY_SDL, SHELF_SDL, bookSdl, ensureAddedAt, gql, gqlData, isRetiredID, q, rest } from "./lib/defra.ts";
 import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
 import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
 import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
 import { addBook, chunkVector, editDoc, getBook, listBooks, search } from "./lib/books.ts";
 import { snapshot } from "./lib/storage.ts";
+import { chunkListQuery, chunkVectorQuery, editPassage, passagesOf, snapshotOf } from "./lib/passage.ts";
 import { ARTICLE_TEXT, articleOn, createArticle, saveArticle } from "./lib/article.ts";
 import { parseUpload, type Upload } from "./lib/upload.ts";
 import { cacheForget, pageSize } from "./lib/pages.ts";
@@ -224,6 +225,42 @@ route("POST", "/api/:n/books/:id/edit", async ([n, id], req) => {
   const b = await body(req);
   const out = await editDoc(nodes.get(n).url, "Book", id, String(b.body));
   cacheForget(nodes.get(n).url, id);
+  return out;
+});
+route("GET", "/api/:n/books/:id/chunks", async ([n, id], _req, _url) => {
+  const snap = await snapshotOf(nodes.get(n).url, id, embedding.ok);
+  return {
+    docID: id,
+    total: snap.chunks.length,
+    embedded: snap.withVector ? snap.chunks.filter((c) => snap.withVector?.has(c._docID)).length : null,
+    chunks: snap.chunks.map((c) => ({ _docID: c._docID, hash: c.hash, text: c.text, chars: (c.text ?? "").length })),
+    query: chunkListQuery(id),
+    vectorsQuery: embedding.ok ? chunkVectorQuery(id) : "",
+  };
+});
+/** The passages of a book as the reader may pick one: a paragraph, with the offset its text starts at. */
+route("GET", "/api/:n/books/:id/passages", async ([n, id]) => {
+  const url = nodes.get(n).url;
+  const d = await gqlData(url, `query { Book(docID: ${q(id)}) { _docID title body } }`);
+  const book = d.Book?.[0];
+  if (!book) throw new HttpError(404, "no such book on this node");
+  const body = String(book.body ?? "");
+  return { docID: id, title: book.title, length: body.length, passages: passagesOf(body).slice(0, 40) };
+});
+/** One passage rewritten in the Book body, with the chunk collection read before and after the write. */
+route("POST", "/api/:n/books/:id/passage", async ([n, id], req) => {
+  const b = await body(req);
+  const url = nodes.get(n).url;
+  const out = await editPassage(
+    url,
+    id,
+    { at: Number(b.at ?? 0) || 0, old: String(b.old ?? ""), text: String(b.text ?? "") },
+    embedding.ok,
+  ).catch((e) => {
+    if (e instanceof DefraError) throw new HttpError(400, e.message);
+    throw e;
+  });
+  cacheForget(url, id);
   return out;
 });
 route("GET", "/api/:n/chunks/:id/vector", async ([n, id]) => ({ vector: await chunkVector(nodes.get(n).url, id) }));
