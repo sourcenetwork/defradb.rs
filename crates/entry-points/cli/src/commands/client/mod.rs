@@ -91,7 +91,8 @@ pub fn get_data_from_args(data: &Option<String>, file: &Option<PathBuf>) -> Resu
 /// Interact with a DefraDB node
 #[derive(Args, Debug)]
 pub struct ClientArgs {
-    /// Hex private key for ACP authentication. Use mldsa65:<hex> for an ML-DSA-65 seed.
+    /// Private key used to authenticate with ACP: hex, its type read by its
+    /// length (32 bytes secp256k1, 64 ed25519), or `<type>:<hex>` for any type
     #[arg(long, short = 'i', global = true)]
     pub identity: Option<String>,
 
@@ -219,9 +220,9 @@ impl ClientArgs {
     }
 }
 
-/// Generate a JWT auth token from a hex-encoded private key.
-///
-/// Supports both secp256k1 (32 bytes, Go CLI default) and ed25519 (64 bytes) keys.
+/// Generate a JWT auth token from a private key as `--identity` gives it:
+/// `<type>:<hex>`, or hex of a bare key (typed by its length) or of a typed
+/// key as `keyring get` prints it.
 pub fn generate_auth_token(identity_hex: &str, audience: &str) -> Result<String> {
     let key_bytes = decode_identity_hex(identity_hex)?;
     generate_auth_token_from_key_bytes("inline identity", &key_bytes, audience, None)
@@ -237,47 +238,19 @@ fn load_identity_bytes_from_keyring(config: &Config, name: &str) -> Result<Vec<u
 }
 
 fn decode_identity_hex(identity_hex: &str) -> Result<Vec<u8>> {
-    let (prefix, hex) = match identity_hex.strip_prefix(keyring::ML_DSA_SEED_PREFIX) {
-        Some(seed) => (keyring::ML_DSA_SEED_PREFIX.as_bytes(), seed),
-        None => (&[][..], identity_hex),
-    };
-    let decoded = zeroize::Zeroizing::new(
-        hex::decode(hex).map_err(|e| Error::InvalidIdentity(format!("invalid hex: {e}")))?,
-    );
-    if !prefix.is_empty() && decoded.len() != 32 {
-        return Err(Error::InvalidIdentity(
-            "ML-DSA-65 seed must be 32 bytes".into(),
-        ));
-    }
-    Ok([prefix, decoded.as_slice()].concat())
+    crate::commands::stored_identity::from_hex(identity_hex)
 }
 
 pub(crate) const AUTH_TOKEN_LIFETIME: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-pub(crate) fn key_type_from_identity_bytes(
-    name: &str,
-    key_bytes: &[u8],
-) -> Result<crypto::KeyType> {
-    if super::identity::ml_dsa_seed_from_keyring(key_bytes).is_some() {
-        return Ok(crypto::KeyType::MlDsa65);
-    }
-    match key_bytes.len() {
-        32 => Ok(crypto::KeyType::Secp256k1),
-        64 => Ok(crypto::KeyType::Ed25519),
-        len => Err(Error::InvalidIdentity(format!(
-            "invalid key length for '{}': {} bytes (expected 32 for secp256k1 or 64 for ed25519)",
-            name, len
-        ))),
-    }
-}
-
+/// The identity `key_bytes` holds, typed as the keyring keeps it or bare as
+/// `--identity` gives it ([`stored_identity`](crate::commands::stored_identity)).
 pub(crate) fn raw_identity_from_key_bytes(
     name: &str,
     key_bytes: &[u8],
 ) -> Result<identity::RawIdentity> {
-    let key_type = key_type_from_identity_bytes(name, key_bytes)?;
-    let raw = super::identity::ml_dsa_seed_from_keyring(key_bytes).unwrap_or(key_bytes);
-    identity::RawIdentity::from_bytes(key_type, raw)
+    let (key_type, key) = crate::commands::stored_identity::decode(name, key_bytes)?;
+    identity::RawIdentity::from_identity_key_type(key_type, key)
         .map_err(|e| Error::InvalidIdentity(format!("invalid key '{}': {}", name, e)))
 }
 
@@ -287,32 +260,38 @@ pub(crate) fn generate_auth_token_from_key_bytes(
     audience: &str,
     authorized_account: Option<&str>,
 ) -> Result<String> {
-    use identity::new_token;
-
-    let identity = raw_identity_from_key_bytes(name, key_bytes)?;
-
-    let audience_host = strip_url_scheme(audience);
-
-    let token_bytes = new_token(
-        &identity,
+    mint_auth_token(
+        name,
+        key_bytes,
+        audience,
+        authorized_account,
         AUTH_TOKEN_LIFETIME,
-        Some(audience_host.to_string()),
+    )
+}
+
+/// A bearer token the key `key_bytes` signs for the node at `audience` (a
+/// URL or a bare host:port), valid for `lifetime` from now. The token names
+/// the host and port the node checks it against.
+pub(crate) fn mint_auth_token(
+    name: &str,
+    key_bytes: &[u8],
+    audience: &str,
+    authorized_account: Option<&str>,
+    lifetime: std::time::Duration,
+) -> Result<String> {
+    let identity = raw_identity_from_key_bytes(name, key_bytes)?;
+    let audience = defra_http::audience_for_url(audience)
+        .ok_or_else(|| Error::InvalidUrl(audience.to_owned(), "it names no host".to_owned()))?;
+    let token_bytes = identity::new_token(
+        &identity,
+        lifetime,
+        Some(audience),
         authorized_account.map(str::to_string),
     )
     .map_err(|e| Error::InvalidIdentity(format!("failed to generate token: {}", e)))?;
 
     String::from_utf8(token_bytes)
         .map_err(|e| Error::InvalidIdentity(format!("token is not valid UTF-8: {}", e)))
-}
-
-/// Strip the URL scheme to get bare host:port for JWT audience.
-///
-/// The server uses `req.Host` (bare host:port) as the expected audience,
-/// matching Go DefraDB behavior.
-fn strip_url_scheme(url: &str) -> &str {
-    url.strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url)
 }
 
 /// Get the URL to connect to, prioritizing command-line override.

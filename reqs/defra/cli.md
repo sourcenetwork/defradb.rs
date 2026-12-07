@@ -14,14 +14,14 @@ A Rust key that is present in the same section wins over its Go spelling. Keys o
 - **Parents:** ["defra.cli.config.go_layout"]
 - **Scenarios:** ["node::go_config::an_unknown_net_key_fails_the_load"]
 
-A `config.yaml` whose `net` section holds a key the node has no setting for (once Go's own keys are read or ignored as above) fails to load with `failed to parse config file <path>: unknown field `<key>`, expected one of …`, naming the key and every key the section takes. A stale `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` therefore stops the start rather than leave the node accepting every peer.
+A `config.yaml` whose `net` section holds a key the node has no setting for (after the Go and legacy Rust compatibility rules are applied) fails to load with `failed to parse config file <path>: unknown field `<key>`, expected one of …`, naming the key and every key the section takes. A nonempty or malformed `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` therefore stops the start rather than leave the node accepting every peer.
 
 # `defra.cli.pinc`: A CLI node's pinc settings
 
 - **Parents:** ["defra"]
 - **Scenarios:** ["hub::nodes_replicate_a_subscribed_collection_through_a_cli_hub", "node::go_config::a_go_config_runs_p2p_on_pinc", "net::cli_hub::a_node_started_with_peers_dials_them"]
 
-A node started with `defradb start` binds its pinc endpoint on `net.pinc_bind_addr` (`--pinc-bind-addr`, `127.0.0.1` when unset, as Go's CLI listens on loopback by default) and `net.pinc_bind_port` (`--pinc-bind-port`, a port the OS picks when unset), runs topics through the hubs `net.pinc_hubs` names (`--pinc-hubs`), admits inbound connections only from the peer ids `net.pinc_allowed_peers` lists (`--pinc-allowed-peers`, every peer when empty), and dials each of `net.peers` (`--peers`) once started, without waiting for it. A node bound where other hosts can reach it with an empty `net.pinc_allowed_peers` starts and logs one warning that any peer may connect. A hub or peer address is `<peer id>@<udp address>`; any other fails the start with `invalid config: invalid pinc address <address>: …`.
+A node started with `defradb start` binds its pinc endpoint on `net.pinc_bind_addr` (`--pinc-bind-addr`, `127.0.0.1` when unset, as Go's CLI listens on loopback by default) and `net.pinc_bind_port` (`--pinc-bind-port`, 9171 when unset, `defra.cli.pinc.default_port`), runs topics through the hubs `net.pinc_hubs` names (`--pinc-hubs`), admits inbound connections only from the peer ids `net.pinc_allowed_peers` lists (`--pinc-allowed-peers`, every peer when empty), and dials each of `net.peers` (`--peers`) once started, without waiting for it. A node bound where other hosts can reach it with an empty `net.pinc_allowed_peers` starts and logs one warning that any peer may connect. A hub or peer address is `<peer id>@<udp address>`; any other fails the start with `invalid config: invalid pinc address <address>: …`.
 
 The FFI and `defra-node` embedders bind loopback the same way when they name no bind, `defra.cli.pinc.embedder_bind`.
 
@@ -30,7 +30,14 @@ The FFI and `defra-node` embedders bind loopback the same way when they name no 
 - **Parents:** ["defra.cli.pinc"]
 - **Scenarios:** ["net::pinc_bind::a_node_that_names_no_bind_binds_loopback"]
 
-A `defra-node` embedder whose `PincConfig` keeps its default `bind`, and an FFI host whose `listening_addresses` is empty, bind the pinc endpoint on `127.0.0.1` on a port the OS picks, as `defradb start` does, so only this host can connect: the node's peer info lists a loopback address. An embedder that names a bind, `0.0.0.0:<port>` included, binds it.
+A `defra-node` embedder whose `PincConfig` keeps its default `bind`, and an FFI host whose `listening_addresses` is empty, bind the pinc endpoint on `127.0.0.1`, as `defradb start` does, so only this host can connect: the node's peer info lists a loopback address. Unlike `defradb start` they bind a port the OS picks, since one process may run several nodes. An embedder that names a bind, `0.0.0.0:<port>` included, binds it.
+
+# `defra.cli.pinc.default_port`: A CLI node keeps its pinc port across restarts
+
+- **Parents:** ["defra.cli.pinc"]
+- **Scenarios:** ["net::pinc_bind::a_cli_node_restarted_on_the_default_port_is_reached_by_its_replicator"]
+
+A node started with `defradb start` and no `net.pinc_bind_port` (`--pinc-bind-port`) binds UDP port 9171, the port Go DefraDB listens on by default, and lists `<peer id>@<ip>:9171` in its peer info. Restarted the same way on the same rootdir, it binds 9171 again under the same peer id, so a peer holding its address, such as a node replicating to it, reaches it again without being told a new one. `--pinc-bind-port 0` lets the OS pick a port, which may change on each start.
 
 # `defra.cli.pinc.public_addrs`: A node lists the addresses peers can reach
 
@@ -122,3 +129,10 @@ defradb <release> (<commit> <commit date>)
 where Go prints `* Go: <go version> <os>/<arch>` in place of the `* Rust:` line and stops there. `, <GO_COMPAT_TAG>` is left out when the tag is empty.
 
 `defradb version --format json` prints, and `GET /api/v1/version` answers, every key Go's `version --format json` prints except `go`, with Go's values for the ones Go fixes and in Go's order: `release`, `commit` (the full hash), `commitDate`, `httpAPI` (`v1`), `docIDVersions` (`1`) and `netProtocol` (`/defra/0.0.1`). After them come defradb.rs's own keys: `version` and `docIdVersions` (the same values as `release` and `docIDVersions`, under the names defradb.rs printed before), `rust` (the `* Rust:` value) and `goCompat` (`{commit, branch, tag}`).
+
+# `defra.cli.config.legacy_rust_p2p`: A Rust config written before the switch to pinc still loads
+
+- **Parents:** ["defra.cli.config.go_layout"]
+- **Scenarios:** ["node::legacy_rust_config::a_legacy_rust_config_starts_on_pinc"]
+
+The CLI accepts the retired network settings `p2p_addresses`, `pubsub_enabled`, `relay_enabled`, `max_msg_size`, `max_car_size`, `stream_timeout`, `max_p2p_tasks`, `connection_manager_low_water`, `connection_manager_high_water`, `connection_manager_grace_period_ms`, `max_connections_per_peer`, `transport`, `iroh_relay_url`, `iroh_relay_mode`, `iroh_relay_urls`, `iroh_discovery`, `iroh_discovery_origin_domain`, `iroh_pkarr_relay_url`, `iroh_bind_port`, `iroh_bind_addr`, `iroh_relay_server`, `iroh_max_concurrent_multipath_paths`, and an empty `iroh_allowed_peers: []`. For each present retired setting it logs `net.<key> is ignored: libp2p and iroh were removed; configure pinc using net.pinc_* settings`. The node uses its pinc configuration and keeps the current settings in the file, including `p2p_disabled`. With no pinc bind configured it listens on loopback on an OS-assigned UDP port.

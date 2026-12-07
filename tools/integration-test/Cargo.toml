@@ -21,7 +21,7 @@ path = "tests/vera/main.rs"
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 commonware-codec = "=2026.10.0"
-defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "3421379115d69fd8bed8536943d5397ac6eb5ace" }
+defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "63d99c0565832aad8f6487e692bf1f2a4a2b8ac7" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
 blockstore = { path = "../../crates/engine/blockstore" }
@@ -38,6 +38,8 @@ chrono = { version = "0.4" }
 defra-node = { path = "../../crates/entry-points/defra-node", features = ["http", "p2p"] }
 # Embedder stream protocols: the testo actions register and open them on pinc nodes.
 defra-pinc = { path = "../../crates/database/pinc" }
+# PushCommit's pinc peer sends PushLog requests over the production transport.
+p2p = { path = "../../crates/database/p2p" }
 async-trait = { workspace = true }
 events = { path = "../../crates/foundation/events" }
 async-channel = "2"
@@ -67,6 +69,7 @@ rapidhash.workspace = true
 cid = { workspace = true }
 base64 = "0.23"
 hex = "0.4"
+ciborium = { workspace = true }
 # Holds a stopped Go node's P2P port with SO_REUSEPORT until it restarts.
 socket2 = { version = "0.6", features = ["all"] }
 identity = { path = "../../crates/building-blocks/identity", features = ["testing"] }
@@ -97,7 +100,7 @@ required-features = ["generator"]
 [dev-dependencies]
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
 query = { path = "../../crates/engine/query", features = ["testing"] }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
 mantra-macros = "0.9"
 vera-client = "0.2.0"
 vera-domain = "0.2.0"

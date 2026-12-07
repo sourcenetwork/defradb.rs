@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use super::chunk_forged::EMBEDDED_SDL;
+use super::chunk_history::{embedded_chunk, unknown_source, write_first_block};
 use acp::DocumentACP;
 use blockstore::{Blockstore as _, DefraBlockstore};
 use db::block::builder::BlockResult;
@@ -15,6 +17,7 @@ use defra_core::signing::SigningConfig;
 use document::{DocID, Document, NormalValue};
 use identity::Did;
 use query::access_hooks::ReadValidator;
+use query::fetcher::{DocFetcher, DocumentReader, DocumentUpdateOptions};
 use query::{QueryExecutor, QueryRequest, QueryRunner};
 use serde_json::Value;
 use storage::RegolithStore;
@@ -49,12 +52,16 @@ pub(super) async fn node() -> Node {
 }
 
 pub(super) async fn node_with_policy(policy: bool) -> Node {
-    let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let db = Arc::new(DB::from_arc(store.clone()).unwrap());
-    let sdl = match policy {
+    node_with_sdl(match policy {
         true => POLICY_SDL,
         false => SDL,
-    };
+    })
+    .await
+}
+
+pub(super) async fn node_with_sdl(sdl: &str) -> Node {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let db = Arc::new(DB::from_arc(store.clone()).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), sdl)
         .await
         .unwrap();
@@ -138,6 +145,28 @@ impl Node {
             .iter()
             .map(|entry| entry["docID"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    /// The chunk collection's journal rows as stored, before a reader's chunk
+    /// checks: those hide a chunk whose parent this node does not hold.
+    async fn journal_rows(&self) -> Vec<String> {
+        let page = LensedAutoCommitFetcher::new(self.db.clone())
+            .get_document_updates(
+                &DocumentUpdateOptions {
+                    collection: CHUNKS.into(),
+                    after: 0,
+                    limit: 10,
+                },
+                &DocumentReader {
+                    context: &defra_core::RequestContext::default(),
+                    acp: self.acp.as_ref(),
+                    projection: None,
+                    identity: &acp::Identity::Anonymous,
+                },
+            )
+            .await
+            .unwrap();
+        page.entries.into_iter().map(|entry| entry.doc_id).collect()
     }
 }
 
@@ -274,7 +303,19 @@ async fn create_chunk_named(
         .set("_sourceID", NormalValue::String(parent.into()))
         .unwrap();
     chunk.set("text", NormalValue::String(piece.text)).unwrap();
-    chunk.set("hash", NormalValue::String(piece.hash)).unwrap();
+    chunk
+        .set("hash", NormalValue::String(piece.hash.clone()))
+        .unwrap();
+    // Named as the node's own writes name it, so the peer's copy is the same document.
+    // A signed chunk keeps the ID of its first block, as a protected parent's does.
+    let named = match (source.as_deref(), signing.is_some()) {
+        (Some(source), false) => Some(
+            db::chunk::id::chunk_doc_id(chunks.collection_id(), parent, source, &piece.hash)
+                .unwrap()
+                .to_string(),
+        ),
+        _ => None,
+    };
     if let Some(source) = source {
         chunk.set("sourceCID", NormalValue::String(source)).unwrap();
     }
@@ -282,7 +323,7 @@ async fn create_chunk_named(
     let txn = author.db.new_txn(false).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     let short_id = author.db.next_doc_short_id().await.unwrap();
-    let created = db::block::builder::write_document_blocks(
+    let mut created = db::block::builder::write_document_blocks(
         &txn.blockstore().unwrap(),
         &txn.headstore().unwrap(),
         &chunk,
@@ -295,6 +336,9 @@ async fn create_chunk_named(
     )
     .await
     .unwrap();
+    if let Some(named) = named {
+        created.doc_id = named;
+    }
     db::docid::map::set_doc_id_mapping(
         &systemstore,
         chunks.resolved_root_id(),
@@ -389,6 +433,32 @@ fn a_chunks_updates_show_only_to_a_reader_of_its_parent() {
         for reader in [None, Some(stranger())] {
             assert!(peer.journal(reader).await.is_empty());
         }
+    })
+    .unwrap()
+}
+
+/// Another node's first block of a chunk this one stores names no head, yet
+/// its vector can change here, so that merge is one update row.
+#[test]
+fn another_nodes_first_block_of_a_stored_chunk_is_one_update_row() {
+    workers::block_on(async {
+        let author = node_with_sdl(EMBEDDED_SDL).await;
+        let peer = node_with_sdl(EMBEDDED_SDL).await;
+        // A parent no node holds, so only the chunk's own ID is in play.
+        let parent = DocID::new_v0_from_seed("a parent no node holds").to_string();
+        let source = unknown_source(&author);
+        let mut own = embedded_chunk(&author, &parent, &source, 1.0);
+        let mut theirs = embedded_chunk(&peer, &parent, &source, 2.0);
+        let (chunk_id, _, _) = write_first_block(&author, &mut own, &parent, &source).await;
+        let (same_id, _, other) = write_first_block(&peer, &mut theirs, &parent, &source).await;
+        assert_eq!(chunk_id, same_id);
+
+        let merged = merge_outcome(&peer, &author, &other, &chunk_id)
+            .await
+            .unwrap();
+
+        assert!(merged.is_merged(), "{merged:?}");
+        assert_eq!(author.journal_rows().await, [chunk_id]);
     })
     .unwrap()
 }

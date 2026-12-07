@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use identity::{FullIdentity, IdentityKeyType, RawIdentity};
+use identity::{IdentityKeyType, RawIdentity};
 use zeroize::Zeroizing;
 
+use crate::commands::stored_identity;
 use crate::config::Config;
 use crate::error::{Error, Result};
 
@@ -48,9 +49,7 @@ pub(crate) fn generate(key_type: &str) -> Result<RawIdentity> {
 
 /// The identity as the keyring holds it: its key type, `:`, its private key.
 pub(crate) fn encode(identity: &RawIdentity) -> Zeroizing<Vec<u8>> {
-    let mut encoded = Zeroizing::new(format!("{}:", identity.identity_key_type()).into_bytes());
-    encoded.extend_from_slice(identity.priv_key().raw());
-    encoded
+    stored_identity::encode(identity)
 }
 
 fn persist(keyring: &dyn keyring::Keyring, identity: &RawIdentity) -> Result<()> {
@@ -77,37 +76,24 @@ fn load_or_create(keyring: &dyn keyring::Keyring, default_type: &str) -> Result<
         Err(error) => return Err(Error::Keyring(error.to_string())),
     };
 
-    let identity = decode(&encoded)?;
-    if is_legacy(&encoded) {
+    let (key_type, key) = stored_identity::decode(NODE_IDENTITY_KEY, &encoded)?;
+    let identity = from_stored(key_type, key)?;
+    // A legacy Go identity is a bare secp256k1 key: it is kept typed from now on.
+    if key.len() == encoded.len() {
         persist(keyring, &identity)?;
     }
     Ok(identity)
 }
 
-/// Legacy Go identities are raw secp256k1 keys; their random bytes may contain ':'.
-fn is_legacy(encoded: &[u8]) -> bool {
-    encoded.len() == 32
+/// The identity a stored `node-identity-key` holds, read as start reads it,
+/// for the wizard deciding whether a stored key can be kept.
+pub(crate) fn decode(encoded: &[u8]) -> Result<RawIdentity> {
+    let (key_type, key) = stored_identity::decode(NODE_IDENTITY_KEY, encoded)?;
+    from_stored(key_type, key)
 }
 
-/// The identity a stored `node-identity-key` holds: the one parser for it,
-/// for start and for the wizard deciding whether a stored key can be kept.
-pub(crate) fn decode(encoded: &[u8]) -> Result<RawIdentity> {
-    let (key_type, key_bytes) = if is_legacy(encoded) {
-        (IdentityKeyType::Secp256k1, encoded)
-    } else {
-        let separator = encoded
-            .iter()
-            .position(|byte| *byte == b':')
-            .ok_or_else(|| {
-                Error::InvalidIdentity("node-identity-key is missing its key type".into())
-            })?;
-        let key_type = std::str::from_utf8(&encoded[..separator])
-            .ok()
-            .and_then(|name| name.parse::<IdentityKeyType>().ok())
-            .ok_or_else(|| Error::InvalidIdentity("invalid node-identity-key type".into()))?;
-        (key_type, &encoded[separator + 1..])
-    };
-    RawIdentity::from_identity_key_type(key_type, key_bytes)
+fn from_stored(key_type: IdentityKeyType, key: &[u8]) -> Result<RawIdentity> {
+    RawIdentity::from_identity_key_type(key_type, key)
         .map_err(|_| Error::InvalidIdentity("invalid node-identity-key bytes".into()))
 }
 

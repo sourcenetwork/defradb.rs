@@ -1,27 +1,15 @@
-//! JWT bearer token generation and verification.
+//! JWT bearer token generation and parsing.
 //!
-//! This module provides functions for creating and verifying JWT bearer tokens
+//! This module provides functions for creating and parsing JWT bearer tokens
 //! for identity authentication. Tokens are signed using the identity's private key
 //! with EdDSA (Ed25519), ES256K (secp256k1), ES256 (secp256r1), or ML-DSA-65.
 //!
 //! These algorithms are handled here since the jsonwebtoken crate requires
 //! specific key formats (PKCS#8 DER) that differ from our crypto library's raw format.
 //!
-//! # Clock Skew Tolerance
-//!
-//! This implementation uses an explicit clock skew tolerance of 60 seconds
-//! ([`DEFAULT_CLOCK_SKEW_SECONDS`]) for token validation. This tolerance:
-//!
-//! - Allows tokens with `nbf` (not-before) up to 60 seconds in the future
-//! - Allows tokens with `exp` (expiration) up to 60 seconds in the past
-//!
-//! # Go DefraDB Compatibility Note
-//!
-//! Go DefraDB uses the `lestrrat-go/jwx` library for JWT parsing, which has its
-//! own internal time tolerance handling. This Rust implementation uses an explicit
-//! tolerance value for clarity and testability. Both implementations should behave
-//! similarly for typical clock drift scenarios, but exact behavior may differ at
-//! the tolerance boundaries.
+//! Checking a token a caller presents (its lifetime and audience) is
+//! [`crate::auth::verify_bearer`]'s, with a clock skew tolerance of
+//! [`DEFAULT_CLOCK_SKEW_SECONDS`] on either side of `nbf` and `exp`.
 
 mod claims;
 mod decoding;
@@ -170,88 +158,23 @@ where
     Ok(token.into_bytes())
 }
 
-/// Verifies a bearer token against an expected audience.
-///
-/// Uses `DEFAULT_CLOCK_SKEW_SECONDS` (60 seconds) for time tolerance.
-/// For custom tolerance, use `verify_auth_token_with_skew`.
-///
-/// # Parameters
-/// * `identity` - The token identity to verify
-/// * `expected_audience` - The expected audience value
-///
-/// # Returns
-/// Ok(()) if verification succeeds.
-///
-/// # Errors
-/// Returns an error if:
-/// * The token is not yet valid (nbf is in the future, accounting for clock skew)
-/// * The token has expired (accounting for clock skew)
-/// * The audience doesn't match
-pub fn verify_auth_token(identity: &TokenIdentity, expected_audience: &str) -> Result<()> {
-    verify_auth_token_with_skew(identity, expected_audience, DEFAULT_CLOCK_SKEW_SECONDS)
-}
-
-/// Verifies a bearer token against an expected audience with custom clock skew tolerance.
-///
-/// Clock skew tolerance accounts for minor time differences between the token issuer
-/// and verifier systems. In distributed systems, clocks may not be perfectly synchronized.
-///
-/// # Parameters
-/// * `identity` - The token identity to verify
-/// * `expected_audience` - The expected audience value
-/// * `clock_skew_seconds` - Tolerance in seconds for time differences (0 for strict checking)
-///
-/// # Returns
-/// Ok(()) if verification succeeds.
-///
-/// # Errors
-/// Returns an error if:
-/// * The token is not yet valid (nbf is in the future beyond tolerance)
-/// * The token has expired (beyond tolerance)
-/// * The audience doesn't match
-pub fn verify_auth_token_with_skew(
-    identity: &TokenIdentity,
-    expected_audience: &str,
-    clock_skew_seconds: u64,
-) -> Result<()> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| Error::TokenDecoding(format!("system time error: {}", e)))?
-        .as_secs();
-
-    // Allow clock skew tolerance for nbf (not-before) check
-    // Token is invalid if nbf is more than clock_skew_seconds in the future
-    if identity.claims.nbf > now.saturating_add(clock_skew_seconds) {
-        return Err(Error::TokenNotYetValid {
-            nbf: identity.claims.nbf,
-            now,
-        });
-    }
-
-    // Allow clock skew tolerance for exp (expiration) check
-    // Token is expired if exp is more than clock_skew_seconds in the past
-    if identity.claims.exp.saturating_add(clock_skew_seconds) < now {
-        return Err(Error::TokenExpired {
-            exp: identity.claims.exp,
-            now,
-        });
-    }
-
-    if let Some(ref audiences) = identity.claims.aud {
-        if !audiences.contains(&expected_audience.to_string()) {
-            return Err(Error::AudienceMismatch {
-                expected: expected_audience.to_string(),
-                actual: audiences.clone(),
-            });
-        }
-    } else {
-        return Err(Error::AudienceMismatch {
-            expected: expected_audience.to_string(),
-            actual: vec![],
-        });
-    }
-
-    Ok(())
+/// Signs `claims` as they are, unchecked, as a JWT of `identity`'s key: for
+/// a token [`new_token`] does not mint, such as one with claims a test needs
+/// missing or out of date.
+pub fn sign_claims<I, T>(identity: &I, claims: &T) -> Result<Vec<u8>>
+where
+    I: FullIdentity,
+    T: Serialize,
+{
+    let key_type = identity.pub_key().key_type();
+    let token = match key_type {
+        KeyType::Ed25519 => encode_raw(EDDSA_ALG, claims, identity)?,
+        KeyType::MlDsa65 => encode_raw(ML_DSA_65_ALG, claims, identity)?,
+        KeyType::Secp256k1 => encode_secp256k1(claims, identity)?,
+        KeyType::Secp256r1 => encode_secp256r1(claims, identity)?,
+        _ => return Err(Error::UnsupportedKeyType(key_type)),
+    };
+    Ok(token.into_bytes())
 }
 
 /// Extracts an identity from a JWT bearer token.
@@ -334,19 +257,4 @@ pub fn from_token(data: &[u8]) -> Result<TokenIdentity> {
         key_type,
         claims,
     })
-}
-
-/// Refuse a verify-only key.
-///
-/// HTTP bearer authentication is the one verifier that accepts
-/// [`IdentityKeyType::Bls12381`]. A Postgres password, a peer-identity
-/// challenge and a P2P management actor token call this and refuse it.
-pub fn refuse_verify_only_key(identity: &TokenIdentity) -> Result<()> {
-    match identity.key_type() {
-        IdentityKeyType::Bls12381 => Err(Error::UnsupportedKeyType(KeyType::Bls12381)),
-        IdentityKeyType::Ed25519
-        | IdentityKeyType::Secp256k1
-        | IdentityKeyType::Secp256r1
-        | IdentityKeyType::MlDsa65 => Ok(()),
-    }
 }

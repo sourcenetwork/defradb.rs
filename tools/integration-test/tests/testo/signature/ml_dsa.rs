@@ -211,8 +211,5 @@ fn ml_dsa_bearer_authenticates_over_http() {
         }))
         .unwrap();
     assert_eq!(response.0, 403);
-    assert_eq!(
-        response.1["error"],
-        "Invalid token: token decoding failed: verification error: crypto error: signature verification failed"
-    );
+    assert_eq!(response.1["error"], "invalid auth token");
 }

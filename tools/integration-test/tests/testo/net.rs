@@ -1,8 +1,10 @@
+mod car_serve_admission;
 mod cli_hub;
 mod disjoint_groups;
 mod gossip_admission;
 mod large_update;
 mod nac_bootstrap;
+mod p2p_merge_shutdown;
 mod peerless_writes;
 mod pinc_bind;
 mod pinc_relay;
@@ -94,6 +96,7 @@ mod simple {
     }
 }
 mod sync {
+    mod branchable_answered;
     mod documents_complete;
     mod exact_fetch;
     mod fetch_slots;

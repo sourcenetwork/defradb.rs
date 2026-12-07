@@ -16,7 +16,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "ML-DSA key surfaces",
         name: "The key type marker preserves the seed through storage and reuse",
         axis: Lean,
-        anchor: "crates/entry-points/cli/src/commands/identity.rs::IdentityNewArgs::execute keyring_bytes crates/foundation/keyring/src/signer.rs::get_key_bytes",
+        anchor: "crates/entry-points/cli/src/commands/identity.rs::IdentityNewArgs::execute crates/entry-points/cli/src/commands/stored_identity.rs::encode crates/foundation/keyring/src/signer.rs::get_key_bytes",
         model_ref: "MlDsaKeySurfaces.mlDsaMarkerRoundTrip / MlDsaKeySurfaces.mlDsaStoredLength",
         tiers: &[Contract],
         bound_by: "tools/integration-test/tests/testo/signature/ml_dsa_cli_key.rs printed_ml_dsa_keys_keep_their_did named_ml_dsa_keys_return_the_raw_seed",

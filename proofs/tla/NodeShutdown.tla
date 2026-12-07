@@ -1,12 +1,15 @@
 ---- MODULE NodeShutdown ----
 \* The story, in plain words.
 \*
-\* A node runs background tasks beside its requests. Two kinds matter here:
+\* A node runs background tasks beside its requests. Three kinds matter here:
 \*   * the ACP redrive (acp::redrive_owed), which settles registrations a
 \*     previous run left owed. It runs on the worker pool and reads and
 \*     writes storage;
 \*   * a node service on the network edge (the pinc peer, its event
-\*     handler, the replication loop), which also reaches storage.
+\*     handler, the replication loop), which also reaches storage;
+\*   * a P2P sweep (the governance sweep, the orphan block sweep), which runs
+\*     on the worker pool beside the pinc peer and merges or deletes in
+\*     storage.
 \* Requests (signed queries, HTTP requests, an accepted connection's included)
 \* arrive while the node admits them. So do in-process writes: an unsigned
 \* Node::execute_request, ScopedNode::execute and the commit of an explicit
@@ -53,12 +56,27 @@
 \* and waits here are unchanged by the public error boundary.
 \* An aborted task stops at its next poll: a storage call it is in the middle
 \* of finishes first. Awaiting the task is what tells shutdown it is over.
+\* P2P waits for a sweep it aborted for TASK_STOP_TIMEOUT only
+\* (PincPeerShutdown::shutdown, stop_task): a sweep not over by then is left
+\* "abandoned", still told to stop, and P2P's shutdown goes on. Such a sweep
+\* runs on the pool, so the pool's stop in step 6 ends it before regolith
+\* closes in step 7.
+\* The pool's stop has a deadline too (Pool::stop): a task still inside one
+\* storage call when it passes keeps its worker, and Database::close goes
+\* on to close regolith. A task's storage call runs in a transaction, whose
+\* store slot regolith's close waits for (RegolithStore::close, quiesce): the
+\* close waits until that call ended, or fails at its own timeout without
+\* closing. Once the call ended, the task's worker drops it: an aborted
+\* task checks its abort before it polls its job again, so it starts no
+\* other call.
 \*
 \* What must never happen:
 \*   1. a task reads or writes storage after regolith closed
 \*      - INV_NoStorageAfterClose;
 \*   2. a task outlives the step that should have stopped it, because nobody
-\*      holds it to stop it - INV_NothingDetached;
+\*      holds it to stop it - INV_NothingDetached. A sweep P2P aborted and
+\*      then stopped waiting for is not detached: it was told to stop, and
+\*      the pool's stop ends it;
 \*   3. the caller of shutdown runs the exporter join itself
 \*      - INV_CallerNeverJoinsExporter;
 \*   4. a write the node admitted commits after P2P began shutting down, so
@@ -67,7 +85,10 @@
 \*      shutdown stops waiting for it, and its commit is past the promise;
 \*   5. regolith's close waits for a transaction a caller left open
 \*      - INV_CloseWaitsForNoTransaction;
-\*   6. shutdown never finishes - LIVE_ShutdownTerminates.
+\*   6. shutdown never finishes - LIVE_ShutdownTerminates;
+\*   7. a sweep P2P stopped waiting for is still running when regolith
+\*      closes, unless the pool's stop gave up on it and the close waited
+\*      for its storage call to end - INV_AbandonedSweepEndsBeforeClose.
 \*
 \* The Rust code each guard models:
 \*   RedriveInSet    crates/entry-points/defra-node/src/assemble.rs assemble: the
@@ -105,7 +126,24 @@
 \*                   ends the registry's transactions after the node's drain
 \*                   and before close_database. Regression:
 \*                   a_transaction_left_open_by_a_refused_commit_does_not_stall_shutdown
-\*                   in crates/entry-points/defra-node/tests/commit_during_shutdown.rs.
+\*                   in crates/entry-points/defra-node/tests/commit_during_shutdown.rs;
+\*   SweepsHeld      crates/surfaces/p2p-adapter/src/pinc_peer/shutdown.rs
+\*                   PincPeerShutdown::shutdown, which aborts and awaits each
+\*                   sweep it holds when P2P shuts down. PincPeer::start
+\*                   (pinc_peer/peer.rs) hands it the governance sweep and
+\*                   setup_pinc (crates/entry-points/defra-node/src/pinc_runtime.rs)
+\*                   the orphan block sweep, both through
+\*                   PincPeerShutdown::hold_sweep, instead of
+\*                   drop(start_governance_sweep(..)) and
+\*                   drop(start_orphan_sweep(..)), which left the sweep running
+\*                   on the pool until the workers stopped. Regression:
+\*                   shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes
+\*                   in crates/entry-points/defra-node/tests/pinc_sweep_shutdown.rs;
+\*   CloseWaitsForCalls crates/engine/storage/src/backends/regolith/store.rs
+\*                   RegolithStore::close, whose quiesce waits, up to the
+\*                   close timeout, for every transaction and commit still
+\*                   holding a store slot, so regolith never closes under a
+\*                   storage call the pool's stop gave up on.
 
 EXTENDS Naturals  \* numbers, for comparing step positions
 
@@ -116,18 +154,20 @@ CONSTANTS
   SlotKeepsHandle,  \* TRUE: a refused flush keeps its handle for its own thread
   RequestsFirst,    \* TRUE: requests stop and drain before P2P shuts down
   CommitsAdmitted,  \* TRUE: in-process begins and commits are admitted as requests are
-  EndsOpenTransactions \* TRUE: shutdown ends transactions left open
+  EndsOpenTransactions, \* TRUE: shutdown ends transactions left open
+  SweepsHeld,       \* TRUE: P2P's shutdown stops and awaits the sweep
+  CloseWaitsForCalls \* TRUE: regolith's close waits for a storage call still running
 
-Tasks == {"redrive", "service"}  \* the two background tasks modeled
+Tasks == {"redrive", "service", "sweep"}  \* the three background tasks modeled
 
 \* Where each task runs, so what stopping kills it when nobody stopped it first:
 \* the pool's workers, or the network runtime. The old redrive ran detached on
 \* the network runtime.
 Host(t) == IF t = "service" THEN "edge"
-           ELSE IF RedriveInSet THEN "pool" ELSE "edge"
+           ELSE IF t = "sweep" \/ RedriveInSet THEN "pool" ELSE "edge"
 
 \* Whether the node's shutdown set holds the redrive to abort and await it.
-\* The service is held by P2P's shutdown instead.
+\* The service and the sweep are held by P2P's shutdown instead.
 InSet(t) == t = "redrive" /\ RedriveInSet
 
 \* The shutdown steps, numbered in the order the code runs them. The request
@@ -141,12 +181,13 @@ Order == [Running |-> 1, Abort |-> 2, Await |-> 3, Requests |-> 4, P2P |-> 5,
 Pos(p) == Order[p]
 
 \* The step that should have ended task t: the wait for the node's own
-\* tasks, or P2P's shutdown for the service.
-StoppedBy(t) == IF t = "service" THEN "P2P" ELSE "Await"
+\* tasks, or P2P's shutdown for the service and the sweep.
+StoppedBy(t) == IF t \in {"service", "sweep"} THEN "P2P" ELSE "Await"
 
 VARIABLES
   phase,          \* which shutdown step the node is at
-  status,         \* per task: "running", "stopping" (aborted) or "done"
+  status,         \* per task: "running", "stopping" (aborted), "abandoned"
+                  \* (aborted, and its stop's wait timed out) or "done"
   inOp,           \* per task: TRUE while it is in the middle of a storage call
   inflight,       \* how many requests are in flight (0 or 1)
   commits,        \* how many in-process writes are in flight (0 or 1)
@@ -159,16 +200,19 @@ VARIABLES
   txnOpen,        \* TRUE while a transaction a caller left open is in the registry
   closeWaited,    \* TRUE once regolith's close waited out its timeout for one
   flush,          \* telemetry: "pending", "thread" (on its own thread) or "done"
-  callerJoined    \* TRUE if the shutdown caller ran the exporter join itself
+  callerJoined,   \* TRUE if the shutdown caller ran the exporter join itself
+  poolGaveUp,     \* TRUE once the pool's stop deadline passed on a task in a call
+  closeFailed     \* TRUE once regolith's close timed out waiting for a call
 
 taskVars == <<status, inOp>>                                    \* the tasks
 reqVars == <<inflight, commits, admitting, overdue, markerLost>> \* requests
-endVars == <<storeOpen, txnOpen, closeWaited, flush, callerJoined>> \* the end
+endVars == <<storeOpen, txnOpen, closeWaited, flush, callerJoined, poolGaveUp,
+             closeFailed>>                                 \* the end
 vars == <<phase, taskVars, reqVars, p2pDown, deadlinePassed, endVars>> \* all
 
 TypeOK ==
   /\ phase \in DOMAIN Order                              \* a known step
-  /\ status \in [Tasks -> {"running", "stopping", "done"}] \* a known task state
+  /\ status \in [Tasks -> {"running", "stopping", "abandoned", "done"}] \* a known task state
   /\ inOp \in [Tasks -> BOOLEAN]                         \* a flag per task
   /\ inflight \in 0..1                                   \* at most one request
   /\ commits \in 0..1                                    \* at most one write
@@ -182,11 +226,13 @@ TypeOK ==
   /\ closeWaited \in BOOLEAN                             \* a flag
   /\ flush \in {"pending", "thread", "done"}             \* a known flush state
   /\ callerJoined \in BOOLEAN                            \* a flag
+  /\ poolGaveUp \in BOOLEAN                              \* a flag
+  /\ closeFailed \in BOOLEAN                             \* a flag
 
 Init ==
   /\ phase = "Running"                       \* the node is serving
-  /\ status = [t \in Tasks |-> "running"]    \* both tasks run
-  /\ inOp = [t \in Tasks |-> FALSE]          \* neither is in a storage call
+  /\ status = [t \in Tasks |-> "running"]    \* every task runs
+  /\ inOp = [t \in Tasks |-> FALSE]          \* none is in a storage call
   /\ inflight = 0                            \* no request yet
   /\ commits = 0                             \* no in-process write yet
   /\ admitting = TRUE                        \* requests are admitted
@@ -199,6 +245,8 @@ Init ==
   /\ closeWaited = FALSE                     \* the close waited for nothing
   /\ flush = "pending"                       \* telemetry not flushed yet
   /\ callerJoined = FALSE                    \* the caller joined nothing
+  /\ poolGaveUp = FALSE                      \* the pool has not stopped
+  /\ closeFailed = FALSE                     \* regolith has not closed
 
 \* ---- What tasks and requests do on their own ----
 
@@ -207,6 +255,7 @@ Init ==
 BeginOp(t) ==
   /\ status[t] = "running"                   \* only a task not yet aborted
   /\ ~inOp[t]                                \* one call at a time
+  /\ ~(poolGaveUp /\ Host(t) = "pool")       \* and whose pool still polls it
   /\ inOp' = [inOp EXCEPT ![t] = TRUE]       \* it is now inside storage
   /\ UNCHANGED <<phase, status, reqVars, p2pDown, deadlinePassed, endVars>>
 
@@ -216,9 +265,10 @@ EndOp(t) ==
   /\ inOp' = [inOp EXCEPT ![t] = FALSE]      \* now it is out
   /\ UNCHANGED <<phase, status, reqVars, p2pDown, deadlinePassed, endVars>>
 
-\* An aborted task reaches its next poll outside a storage call and ends.
+\* An aborted task reaches its next poll outside a storage call and ends,
+\* whether or not anyone still waits for it.
 Finish(t) ==
-  /\ status[t] = "stopping"                  \* it was aborted
+  /\ status[t] \in {"stopping", "abandoned"} \* it was aborted
   /\ ~inOp[t]                                \* its current call is over
   /\ status' = [status EXCEPT ![t] = "done"] \* it has ended
   /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars>>
@@ -266,14 +316,14 @@ BeginTxn ==
   /\ ~txnOpen                                \* keep the instance small
   /\ txnOpen' = TRUE                         \* it holds a store transaction
   /\ UNCHANGED <<phase, taskVars, reqVars, p2pDown, deadlinePassed, storeOpen,
-                 closeWaited, flush, callerJoined>>
+                 closeWaited, flush, callerJoined, poolGaveUp, closeFailed>>
 
 \* The telemetry thread of its own finishes the exporter join.
 ThreadFlush ==
   /\ flush = "thread"                        \* the join was handed to it
   /\ flush' = "done"                         \* and it ran there
   /\ UNCHANGED <<phase, taskVars, reqVars, p2pDown, deadlinePassed, storeOpen,
-                 txnOpen, closeWaited, callerJoined>>
+                 txnOpen, closeWaited, callerJoined, poolGaveUp, closeFailed>>
 
 \* Time passes during a drain until its deadline.
 DeadlinePasses ==
@@ -326,21 +376,37 @@ Requests ==
   /\ phase' = "P2P"                          \* next: P2P
   /\ UNCHANGED <<taskVars, inflight, commits, markerLost, p2pDown, endVars>>
 
-\* P2P's shutdown starts: no write registers its marker from here on, and the
-\* service is told to stop.
+\* P2P's shutdown starts: no write registers its marker from here on, the
+\* service is told to stop, and so is the sweep when P2P holds it.
 P2PStart ==
   /\ phase = "P2P"                           \* this step
   /\ ~p2pDown                                \* it has not started
   /\ p2pDown' = TRUE                         \* P2P is going down
-  /\ status' = [status EXCEPT                \* the service is aborted
-                  !["service"] = IF @ = "running" THEN "stopping" ELSE @]
+  /\ status' = [t \in Tasks |->              \* for each task:
+                  IF (t = "service" \/ (t = "sweep" /\ SweepsHeld))
+                     /\ status[t] = "running"
+                  THEN "stopping"            \* P2P's: told to stop
+                  ELSE status[t]]            \* any other: left as it is
   /\ UNCHANGED <<phase, inOp, reqVars, deadlinePassed, endVars>>
 
-\* P2P's shutdown returns, once the service ended if it waits for it.
+\* P2P's wait for the sweep it aborted passes TASK_STOP_TIMEOUT before the
+\* sweep ended (a storage call that runs long, a busy worker): P2P stops
+\* waiting for it, and the sweep stays told to stop.
+SweepStopTimesOut ==
+  /\ phase = "P2P"                           \* during P2P's shutdown
+  /\ p2pDown                                 \* which started
+  /\ SweepsHeld                              \* and waits for the sweep
+  /\ status["sweep"] = "stopping"            \* which has not ended yet
+  /\ status' = [status EXCEPT !["sweep"] = "abandoned"] \* waited for no more
+  /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars>>
+
+\* P2P's shutdown returns, once the service ended if it waits for it, and
+\* once the sweep it holds ended or its wait for it timed out.
 P2PEnd ==
   /\ phase = "P2P"                           \* this step
   /\ p2pDown                                 \* it started
   /\ AwaitServices => status["service"] = "done" \* and the service is over
+  /\ SweepsHeld => status["sweep"] \in {"done", "abandoned"} \* and the sweep, or its wait timed out
   /\ phase' = "Drain"                        \* next: the node's drain
   /\ UNCHANGED <<taskVars, reqVars, p2pDown, deadlinePassed, endVars>>
 
@@ -363,11 +429,12 @@ EndTxns ==
      ELSE UNCHANGED txnOpen                  \* left in the registry
   /\ phase' = "StopWorkers"                  \* next: the pool
   /\ UNCHANGED <<taskVars, reqVars, p2pDown, deadlinePassed, storeOpen,
-                 closeWaited, flush, callerJoined>>
+                 closeWaited, flush, callerJoined, poolGaveUp, closeFailed>>
 
 \* The pool stops. A background task still on it is dropped with its worker.
 StopWorkers ==
   /\ phase = "StopWorkers"                   \* this step
+  /\ \A t \in Tasks : Host(t) = "pool" => ~inOp[t] \* every worker reached a poll
   /\ status' = [t \in Tasks |->              \* each task the pool hosts ends
                   IF Host(t) = "pool" THEN "done" ELSE status[t]]
   /\ inOp' = [t \in Tasks |->                \* and is out of storage
@@ -375,15 +442,52 @@ StopWorkers ==
   /\ phase' = "CloseStore"                   \* next: regolith
   /\ UNCHANGED <<reqVars, p2pDown, deadlinePassed, endVars>>
 
+\* The pool's stop deadline passes with a pool task still inside one storage
+\* call: that task keeps its worker, every other pool task ends, and the
+\* database goes on to close regolith.
+StopWorkersTimesOut ==
+  /\ phase = "StopWorkers"                   \* this step
+  /\ \E t \in Tasks : Host(t) = "pool" /\ inOp[t] \* a worker is still in a call
+  /\ status' = [t \in Tasks |->              \* each pool task out of storage ends
+                  IF Host(t) = "pool" /\ ~inOp[t] THEN "done" ELSE status[t]]
+  /\ poolGaveUp' = TRUE                      \* the pool gave up on the rest
+  /\ phase' = "CloseStore"                   \* next: regolith
+  /\ UNCHANGED <<inOp, reqVars, p2pDown, deadlinePassed, storeOpen, txnOpen,
+                 closeWaited, flush, callerJoined, closeFailed>>
+
+\* A task the pool gave up on finishes its storage call, and its worker drops
+\* it at its next poll: it was aborted, or the worker stops.
+WorkerDrops(t) ==
+  /\ poolGaveUp                              \* the pool gave up on its worker
+  /\ Host(t) = "pool"                        \* a pool task
+  /\ ~inOp[t]                                \* out of its storage call
+  /\ status[t] # "done"                      \* not ended yet
+  /\ status' = [status EXCEPT ![t] = "done"] \* dropped
+  /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars>>
+
+\* A storage call still running from a task the pool gave up on.
+CallLeft == poolGaveUp /\ \E t \in Tasks : Host(t) = "pool" /\ inOp[t]
+
 \* Regolith closes, after waiting out its timeout for a transaction still
-\* open.
+\* open. It waits for a storage call still running, holding its slot.
 CloseStore ==
   /\ phase = "CloseStore"                    \* this step
+  /\ CloseWaitsForCalls => ~CallLeft         \* no call still holds a slot
   /\ storeOpen' = FALSE                      \* storage is gone
   /\ closeWaited' = (closeWaited \/ txnOpen) \* waited out its timeout for one
   /\ phase' = "Flush"                        \* next: telemetry
   /\ UNCHANGED <<taskVars, reqVars, p2pDown, deadlinePassed, txnOpen, flush,
-                 callerJoined>>
+                 callerJoined, poolGaveUp, closeFailed>>
+
+\* Regolith's close times out waiting for that call and fails: the store is
+\* not closed under it.
+CloseTimesOut ==
+  /\ phase = "CloseStore"                    \* this step
+  /\ CloseWaitsForCalls /\ CallLeft          \* still waiting for a call
+  /\ closeFailed' = TRUE                     \* the close failed
+  /\ phase' = "Flush"                        \* next: telemetry
+  /\ UNCHANGED <<taskVars, reqVars, p2pDown, deadlinePassed, storeOpen, txnOpen,
+                 closeWaited, flush, callerJoined, poolGaveUp>>
 
 \* The runtime runs the flush on one of its blocking threads.
 FlushAccepted ==
@@ -391,7 +495,7 @@ FlushAccepted ==
   /\ flush' = "done"                         \* flushed off the caller
   /\ phase' = "DropRuntime"                  \* next: the runtime
   /\ UNCHANGED <<taskVars, reqVars, p2pDown, deadlinePassed, storeOpen,
-                 txnOpen, closeWaited, callerJoined>>
+                 txnOpen, closeWaited, callerJoined, poolGaveUp, closeFailed>>
 
 \* The runtime refuses the flush. With the slot, the handle goes to a thread of
 \* its own; without it, the refused closure drops the handle on the caller,
@@ -405,7 +509,7 @@ FlushRefused ==
           /\ callerJoined' = TRUE            \* the caller ran the join
   /\ phase' = "DropRuntime"                  \* next: the runtime
   /\ UNCHANGED <<taskVars, reqVars, p2pDown, deadlinePassed, storeOpen,
-                 txnOpen, closeWaited>>
+                 txnOpen, closeWaited, poolGaveUp, closeFailed>>
 
 \* The network runtime goes, and with it every task and request on it.
 DropRuntime ==
@@ -422,12 +526,13 @@ DropRuntime ==
 
 \* Any one thing happens.
 Next ==
-  \/ \E t \in Tasks : BeginOp(t) \/ EndOp(t) \/ Finish(t)  \* a task acts
+  \/ \E t \in Tasks : BeginOp(t) \/ EndOp(t) \/ Finish(t) \/ WorkerDrops(t) \* a task acts
   \/ Arrive \/ Complete \/ ArriveCommit \/ CompleteCommit  \* requests, writes
   \/ BeginTxn                                             \* a transaction left open
-  \/ ThreadFlush \/ DeadlinePasses                         \* time and threads
+  \/ ThreadFlush \/ DeadlinePasses \/ SweepStopTimesOut    \* time and threads
   \/ Begin \/ Abort \/ Await \/ Requests \/ P2PStart       \* shutdown steps
-  \/ P2PEnd \/ Drain \/ EndTxns \/ StopWorkers \/ CloseStore
+  \/ P2PEnd \/ Drain \/ EndTxns \/ StopWorkers \/ StopWorkersTimesOut
+  \/ CloseStore \/ CloseTimesOut
   \/ FlushAccepted \/ FlushRefused \/ DropRuntime
 
 \* Fairness: shutdown is called and each of its steps is taken once possible;
@@ -439,9 +544,11 @@ Spec ==
   /\ WF_vars(Begin)                                   \* shutdown is called
   /\ WF_vars(Abort) /\ WF_vars(Await) /\ WF_vars(Requests) \* steps proceed
   /\ WF_vars(P2PStart) /\ WF_vars(P2PEnd) /\ WF_vars(Drain)
-  /\ WF_vars(EndTxns) /\ WF_vars(StopWorkers) /\ WF_vars(CloseStore)
+  /\ WF_vars(EndTxns) /\ WF_vars(StopWorkers \/ StopWorkersTimesOut)
+  /\ WF_vars(CloseStore \/ CloseTimesOut)
   /\ WF_vars(FlushAccepted \/ FlushRefused) /\ WF_vars(DropRuntime)
   /\ \A t \in Tasks : WF_vars(EndOp(t)) /\ WF_vars(Finish(t)) \* tasks move
+  /\ \A t \in Tasks : WF_vars(WorkerDrops(t))
   /\ WF_vars(DeadlinePasses) /\ WF_vars(ThreadFlush)  \* time and threads
 
 \* ---- What must hold ----
@@ -450,9 +557,19 @@ Spec ==
 INV_NoStorageAfterClose == \A t \in Tasks : inOp[t] => storeOpen
 
 \* Once shutdown is past the step that should have ended a task, that task is
-\* not left running or stopping: it was held, stopped and waited for.
+\* not left running or stopping: it was held, stopped and waited for. The one
+\* exception is a sweep P2P aborted whose wait timed out: it was held and told
+\* to stop, and only the wait for it gave up.
 INV_NothingDetached ==
-  \A t \in Tasks : Pos(phase) > Pos(StoppedBy(t)) => status[t] = "done"
+  \A t \in Tasks : Pos(phase) > Pos(StoppedBy(t)) =>
+    \/ status[t] = "done"                           \* stopped and waited for
+    \/ t = "sweep" /\ status[t] = "abandoned"       \* stopped, wait timed out
+
+\* A sweep P2P stopped waiting for is over before regolith closes: it runs on
+\* the pool, whose stop comes first. When the pool's stop gave up on it, the
+\* close came only once its storage call ended, and it starts no other.
+INV_AbandonedSweepEndsBeforeClose ==
+  (status["sweep"] = "abandoned" /\ ~storeOpen) => poolGaveUp /\ ~inOp["sweep"]
 
 \* The shutdown caller never runs the exporter join itself.
 INV_CallerNeverJoinsExporter == ~callerJoined

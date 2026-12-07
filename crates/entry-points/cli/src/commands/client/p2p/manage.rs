@@ -86,8 +86,7 @@ impl ManageTarget {
     /// key.
     fn resolve(&self, ctx: &ClientContext) -> Result<ManageAuth> {
         let key_bytes = if let Some(ref identity_hex) = self.identity {
-            hex::decode(identity_hex)
-                .map_err(|e| Error::InvalidIdentity(format!("invalid hex: {e}")))?
+            crate::commands::stored_identity::from_hex(identity_hex)?
         } else if let Some(ref bytes) = ctx.identity_key_bytes {
             bytes.clone()
         } else {

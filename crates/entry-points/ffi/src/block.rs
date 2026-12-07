@@ -2,8 +2,6 @@
 
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use crate::request::Request;
 use crate::state::NODES;
 use crate::target::go_string;
@@ -38,7 +36,7 @@ pub unsafe fn defra_block_verify(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::SignatureVerify));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let crypto_key_type = match go_string(key_type).as_str() {
             "" | "secp256k1" => crypto::KeyType::Secp256k1,
             "secp256r1" => crypto::KeyType::Secp256r1,

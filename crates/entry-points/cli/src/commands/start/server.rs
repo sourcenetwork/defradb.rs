@@ -197,17 +197,15 @@ impl Node {
 
         // Populate the manage-channel serve deps now that the controller exists;
         // until this fires the event loop drops inbound manage requests rather
-        // than serving them. The NAC manager gates authorization.
+        // than serving them. The controller's core checks each op's node access.
         if let (Some(hooks), Some(controller), Some(correlator), Some(query_correlator)) = (
             p2p_setup.manage_hooks.as_ref(),
             p2p_setup.manage_controller.as_ref(),
             p2p_setup.manage_correlator.as_ref(),
             p2p_setup.manage_query_correlator.as_ref(),
         ) {
-            let nac = Arc::clone(&nac.manager);
             let _ = hooks.set(defra_p2p_adapter::manage::hooks::ManageHooks {
                 ops: controller.clone(),
-                nac,
                 correlator: correlator.clone(),
                 query_correlator: query_correlator.clone(),
             });
@@ -298,9 +296,7 @@ impl Node {
         let query_setup = Self::setup_query_runner(
             database.clone(),
             config,
-            user_did.as_ref(),
             acp_setup.document_acp.clone(),
-            nac.configured.then(|| Arc::clone(&nac.adapter)),
             p2p_setup.mutator.clone(),
             p2p_setup.txn_broadcaster.clone(),
             p2p_setup.se_transport.take(),
