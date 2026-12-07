@@ -18,6 +18,13 @@ export interface ShelfEntryRow {
   bookID?: string | null;
 }
 
+/** A row as the node returns it: `shelf` and `book` are relations, so the name and the docID come from their keys. */
+export interface ShelfEntryDoc {
+  _docID?: string;
+  shelf?: { _docID?: string; name?: string | null } | null;
+  book?: { _docID?: string } | null;
+}
+
 export interface ShelfView {
   name: string;
   books: string[];
@@ -27,6 +34,13 @@ export interface ShelfView {
 export function cleanName(raw: unknown): string {
   return String(raw ?? "").replace(/\s+/g, " ").trim();
 }
+
+/** The relation row flattened to the names the shelf view and the HTTP API are written in. */
+export const shelfEntryRow = (doc: ShelfEntryDoc): ShelfEntryRow => ({
+  _docID: doc._docID,
+  shelf: cleanName(doc.shelf?.name),
+  bookID: String(doc.book?._docID ?? ""),
+});
 
 export const isBuiltIn = (name: unknown): boolean => BUILT_IN_SHELVES.includes(cleanName(name));
 
@@ -64,21 +78,23 @@ async function ensureShelf(url: string, name: string) {
   return row;
 }
 
-/** The rows for a shelf, or for one book on it, by document ID. */
-async function entryIDs(url: string, shelf: string, bookID?: string): Promise<string[]> {
-  const onBook = bookID === undefined ? "" : ", bookID: {_eq: $id}";
-  const vars: Record<string, unknown> = bookID === undefined ? { shelf } : { shelf, id: bookID };
-  const declared = bookID === undefined ? "$shelf: String" : "$shelf: String, $id: String";
-  const d = await gqlData(url, `query (${declared}) { ShelfEntry(filter: {shelf: {_eq: $shelf}${onBook}}) { _docID } }`, vars);
+/** The rows for a shelf, or for one book on it. A shelf with no document holds no membership yet. */
+async function entryIDs(url: string, name: string, bookID?: string): Promise<string[]> {
+  const shelf = await findShelf(url, name);
+  if (!shelf) return [];
+  const onBook = bookID === undefined ? "" : ", _bookID: {_eq: $id}";
+  const vars: Record<string, unknown> = bookID === undefined ? { shelf: shelf._docID } : { shelf: shelf._docID, id: bookID };
+  const declared = bookID === undefined ? "$shelf: ID" : "$shelf: ID, $id: ID";
+  const d = await gqlData(url, `query (${declared}) { ShelfEntry(filter: {_shelfID: {_eq: $shelf}${onBook}}) { _docID } }`, vars);
   return (d.ShelfEntry ?? []).map((r: any) => r._docID as string);
 }
 
 export async function listShelves(url: string): Promise<ShelfView[]> {
   const [s, e] = await Promise.all([
-    gqlData(url, `query { Shelf { name } }`),
-    gqlData(url, `query { ShelfEntry { shelf bookID } }`),
+    gqlData(url, `query { Shelf { _docID name } }`),
+    gqlData(url, `query { ShelfEntry { _docID shelf { name } book { _docID } } }`),
   ]);
-  return groupShelves(e.ShelfEntry ?? [], (s.Shelf ?? []).map((x: any) => x.name ?? ""));
+  return groupShelves((e.ShelfEntry ?? []).map(shelfEntryRow), (s.Shelf ?? []).map((x: any) => x.name ?? ""));
 }
 
 export async function createShelf(url: string, raw: unknown) {
@@ -96,7 +112,6 @@ export async function deleteShelf(url: string, raw: unknown) {
   if (isBuiltIn(name)) throw new ShelfError(400, `“${name}” is built in and stays`);
   const held = await findShelf(url, name);
   const ids = await entryIDs(url, name);
-  // The entries go by name, so a membership whose shelf document never synced goes too.
   if (ids.length) await gqlData(url, `mutation ($ids: [ID!]) { delete_ShelfEntry(docID: $ids) { _docID } }`, { ids });
   if (held) await gqlData(url, `mutation ($ids: [ID!]) { delete_Shelf(docID: $ids) { _docID } }`, { ids: [held._docID] });
   else if (!ids.length) throw new ShelfError(404, `no shelf “${name}”`);
@@ -109,11 +124,11 @@ export async function addToShelf(url: string, raw: unknown, bookID: string) {
   if (!bookID) throw new ShelfError(400, "send a book");
   const book = await gqlData(url, `query ($id: [ID!]) { Book(docID: $id) { _docID } }`, { id: [bookID] }).catch(() => null);
   if (!book?.Book?.length) throw new ShelfError(404, `no book ${bookID} on this node`);
-  await ensureShelf(url, name);
+  const shelf = await ensureShelf(url, name);
   const held = await entryIDs(url, name, bookID);
   // A membership is its own row, so a second add of one book finds the first and writes nothing.
   if (!held.length) {
-    await gqlData(url, `mutation ($shelf: String, $id: String) { add_ShelfEntry(input: {shelf: $shelf, bookID: $id}) { _docID } }`, { shelf: name, id: bookID });
+    await gqlData(url, `mutation ($shelf: ID, $book: ID) { add_ShelfEntry(input: {shelf: $shelf, book: $book}) { _docID } }`, { shelf: shelf._docID, book: bookID });
   }
   return { shelf: name, bookID, added: !held.length };
 }
@@ -130,7 +145,7 @@ export async function removeFromShelf(url: string, raw: unknown, bookID: string)
 
 /** A deleted book's memberships would keep showing it on a shelf, so they go with it. */
 export async function forgetShelfEntries(url: string, bookID: string) {
-  const d = await gqlData(url, `query ($id: String) { ShelfEntry(filter: {bookID: {_eq: $id}}) { _docID } }`, { id: bookID });
+  const d = await gqlData(url, `query ($id: ID) { ShelfEntry(filter: {_bookID: {_eq: $id}}) { _docID } }`, { id: bookID });
   const ids = (d.ShelfEntry ?? []).map((r: any) => r._docID as string);
   if (ids.length) await gqlData(url, `mutation ($ids: [ID!]) { delete_ShelfEntry(docID: $ids) { _docID } }`, { ids });
   return { shelfEntries: ids.length };
