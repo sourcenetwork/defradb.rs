@@ -229,4 +229,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary, Contract],
         bound_by: "crates/entry-points/defra-node/tests/unit/transactional_relationship.rs transaction_admission_matches_executed_lean_model; crates/entry-points/cli/tests/doc_acp_server.rs checks_and_transactional_grants_match_across_the_started_server",
     },
+    Property {
+        family: "Transactional document relationships",
+        name: "CorrectReplies / BothFinish",
+        axis: Tla,
+        anchor: "crates/database/db/src/access/dac/client/in_txn.rs DocumentRelationships::autocommit; crates/database/db/src/txn/attempt.rs transact_db_with_txn",
+        model_ref: "MC_RelationshipAddRetry_{Green,Red_NoRerun}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/relationship/doc_actor/add/concurrent_identical.rs concurrent_identical_adds_report_one_existing_relationship",
+    },
+    Property {
+        family: "Transactional document relationships",
+        name: "add_writes_iff_absent / retry_reports_existing",
+        axis: Lean,
+        anchor: "crates/database/db/src/access/dac/client/write.rs RelationshipWrite::run; crates/engine/acp/src/zanzibar/acp/document_acp.rs add_relationship",
+        model_ref: "RelationshipAddRetry (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/acp/dac/relationship/doc_actor/add/concurrent_identical.rs concurrent_identical_adds_report_one_existing_relationship",
+    },
 ];
