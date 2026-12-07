@@ -98,15 +98,20 @@ impl HostedNode {
             .holder_finalized_head(self.chain_id())
             .await
             .map_err(unavailable)?;
-        let trusted = light.proof_client();
-        let holder = trusted.finalized_block(&head).map_err(unavailable)?;
+        // Local header sync can recover a successor directory while it verifies
+        // this height. The advertised height is only a bounded wait until both
+        // the holder block and the local term have been authenticated.
+        let synced = edge::compat(light.wait_for_height(head.height, tuning.receipt_timeout))
+            .await
+            .map_err(unavailable)?;
+        let holder = light
+            .proof_client()
+            .finalized_block(&head)
+            .map_err(unavailable)?;
         let term = node.term();
         if holder.term != term {
             return Err(unavailable("the active holder is in a different term").into());
         }
-        let synced = edge::compat(light.wait_for_height(holder.height, tuning.receipt_timeout))
-            .await
-            .map_err(unavailable)?;
         if synced.term != term
             || (synced.height == holder.height && synced.block_hash != holder.id().0)
         {
