@@ -354,10 +354,11 @@ fn local_finality(
     )))
 }
 
-/// Check that the existing embedded validator transport seed can be read
-/// from protected custody without creating or returning it.
-pub fn check_embedded_validator_transport_key(keyring: &dyn keyring::Keyring) -> Result<()> {
-    validator_transport_seed(keyring, false).map(drop)
+/// Read the existing embedded validator transport seed from protected custody.
+pub fn read_embedded_validator_transport_key(
+    keyring: &dyn keyring::Keyring,
+) -> Result<vera_embedded::TransportSeed> {
+    validator_transport_seed(keyring, false)
 }
 
 fn validator_transport_seed(

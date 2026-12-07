@@ -56,7 +56,7 @@ mod embedded_signer;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera;
 #[cfg(feature = "embedded-vera")]
-pub use embedded_vera::check_embedded_validator_transport_key;
+pub use embedded_vera::read_embedded_validator_transport_key;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_config;
 #[cfg(feature = "embedded-vera")]
