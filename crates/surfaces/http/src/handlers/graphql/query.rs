@@ -108,6 +108,28 @@ fn wants_sse(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
+/// The refusal a GraphQL GET whose operation is a mutation answers.
+const GET_MUTATION_REFUSED: &str =
+    "mutations are not allowed over GET /graphql: send them with POST";
+
+/// Whether a GraphQL GET would run a mutation: any operation of the document
+/// `operationName` names, or of the whole document without one, as the
+/// executor considers them. A document this cannot parse the executor cannot
+/// parse either, so nothing it holds runs.
+fn selects_mutation(query: &str, operation_name: Option<&str>) -> bool {
+    use graphql_parser::query::{Definition, OperationDefinition};
+
+    let Ok(document) = graphql_parser::parse_query::<String>(query) else {
+        return false;
+    };
+    document.definitions.iter().any(|definition| {
+        let Definition::Operation(OperationDefinition::Mutation(mutation)) = definition else {
+            return false;
+        };
+        operation_name.is_none_or(|name| mutation.name.as_deref() == Some(name))
+    })
+}
+
 /// Whether the operation a GraphQL request selects is a mutation, which may
 /// commit; a malformed one that starts as a mutation counts as one. A
 /// document holding several operations runs the one `operationName` names.
@@ -207,12 +229,20 @@ pub struct GraphqlQueryParams {
 /// Accepts query parameters: ?query=...&operationName=...&variables=...
 /// Identity is extracted from the Authorization header and used for ACP checks.
 ///
-/// The query engine decides node access, as for [`graphql`].
+/// GET runs reads only: a request that could run a mutation (a mutation the
+/// document holds, or the one `operationName` names) is refused with a 400
+/// before anything runs (`defra.http.graphql_get_read_only`). Go runs it;
+/// mutations go through `POST /graphql`. The query engine decides node
+/// access, as for [`graphql`].
 pub async fn graphql_get(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<GraphqlQueryParams>,
 ) -> crate::Result<Response> {
+    if selects_mutation(&params.query, params.operation_name.as_deref()) {
+        return Err(HttpError::BadRequest(GET_MUTATION_REFUSED.to_owned()).write_aborted());
+    }
+
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &params.query)?;
 
@@ -720,5 +750,21 @@ mod tests {
             Some("Read"),
             QueryLimits::default()
         ));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.http.graphql_get_read_only")]
+    fn a_get_refuses_every_mutation_it_could_run() {
+        let document =
+            "query Read { User { name } } mutation Write($name: String!) { add_User(input: {name: $name}) { _docID } }";
+        assert!(selects_mutation(document, Some("Write")));
+        assert!(selects_mutation(document, None));
+        assert!(!selects_mutation(document, Some("Read")));
+        assert!(selects_mutation(
+            "mutation { add_User(input: {}) { _docID } }",
+            None
+        ));
+        assert!(!selects_mutation("{ User { name } }", None));
+        assert!(!selects_mutation("mutation { add_User(", None));
     }
 }
