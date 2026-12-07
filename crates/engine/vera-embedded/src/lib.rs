@@ -37,10 +37,13 @@ pub use vera_node::{
     TransportSeed,
 };
 #[cfg(feature = "node")]
-pub use vera_domain::{ConsensusPublicKey, FinalityTrust};
+pub use vera_domain::{BlockId, ConsensusPublicKey, FinalityTrust};
 #[cfg(feature = "node")]
 pub use vera_client::{
-    administration::{AdministrationState, DeviceTransportEnrollment, external_approval},
+    administration::{
+        AdministrationState, DeviceTransportEnrollment, Mldsa65EvidenceStore,
+        Mldsa65ScheduleAnchor, external_approval,
+    },
     devices::DeviceTransportEvidence,
     BlsSigner, VeraClient,
 };
