@@ -9,7 +9,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_MergeComplete / INV_NoForged / INV_HeldNotResent / INV_RoundsBounded / INV_Converges",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/car/region.rs collect_missing_region, Walk::mark_held, Walk::mark_wanted, Walk::serve_attachments; crates/database/p2p/src/sync/coordinator/haves.rs haves_from_heads; crates/database/p2p/src/sync/coordinator/dag_fetcher.rs fetch_dag_attempt, root_haves; crates/database/p2p/src/sync/coordinator/event_handler/car.rs drop_held_blocks",
-        model_ref: "MC_ExactDagFetch_{Green,Green_Liar,Red_*}.cfg",
+        model_ref: "MC_ExactDagFetch_{Green,Green_Liar,Red_*}.cfg; MC_RootNamedFetch_{Green,Red_*}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

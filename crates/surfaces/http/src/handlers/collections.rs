@@ -19,9 +19,8 @@ use crate::error::{http_error_from_operation, HttpError};
 use crate::handlers::collection_selector::CollectionSelectorQuery;
 use crate::handlers::txn_header::{call_context, rest_for_request};
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 
 const DEFAULT_DOC_IDS_LIMIT: usize = 100;
 const MAX_DOC_IDS_LIMIT: usize = 1000;
@@ -111,8 +110,6 @@ pub async fn get_collection_doc_ids(
     Path(name): Path<String>,
     Query(params): Query<RapidHashMap<String, String>>,
 ) -> crate::Result<Json<CollectionDocIdsResponse>> {
-    require_permission(&state, &identity, NodePermission::CollectionGet).await?;
-
     let pagination = parse_collection_doc_ids_pagination(&params)?;
     let rest = rest_for_request(&state, &identity, &headers)?;
 
@@ -277,8 +274,6 @@ pub async fn collection_exists(
     identity: ExtractIdentity,
     Path(name): Path<String>,
 ) -> crate::Result<Json<serde_json::Value>> {
-    require_permission(&state, &identity, NodePermission::CollectionGet).await?;
-
     let collection_mgmt = bound(state.require_collection_mgmt()?, &identity.context());
 
     let exists = collection_mgmt
@@ -301,8 +296,6 @@ pub async fn delete_collection_versions(
     identity: ExtractIdentity,
     Json(version_ids): Json<Vec<String>>,
 ) -> crate::Result<Json<serde_json::Value>> {
-    require_permission(&state, &identity, NodePermission::CollectionPatch).await?;
-
     let collection_mgmt = bound(state.require_collection_mgmt()?, &identity.context());
 
     collection_mgmt
@@ -328,8 +321,6 @@ pub async fn delete_collections_by_names(
     identity: ExtractIdentity,
     Query(params): Query<RapidHashMap<String, String>>,
 ) -> crate::Result<StatusCode> {
-    require_permission(&state, &identity, NodePermission::CollectionPatch).await?;
-
     let raw_names = params
         .get("name")
         .ok_or_else(|| HttpError::BadRequest("missing required 'name' query parameter".into()))?;

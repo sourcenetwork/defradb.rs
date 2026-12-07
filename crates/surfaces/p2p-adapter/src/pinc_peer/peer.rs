@@ -267,9 +267,13 @@ where
                 .run_pending_dag_resync(std::time::Duration::from_secs(60))
                 .await;
         });
-        // A replication filter also judges pushes before their blocks are
-        // fetched; the merge keeps its own check.
-        if let Some(gate) = db::receive_gate::DbReceiveGate::new(Arc::clone(&database)) {
+        // A replication filter, and Vera mode's signed-only rule, also judge
+        // pushes before their blocks are fetched; the merge keeps its own
+        // checks.
+        if let Some(gate) = db::receive_gate::DbReceiveGate::new(
+            Arc::clone(&database),
+            strict_replicated_doc_access,
+        ) {
             coordinator.set_receive_gate(Arc::new(gate));
         }
         let retry_clock_coordinator = Arc::clone(&coordinator);

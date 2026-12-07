@@ -118,6 +118,33 @@ where
         Ok(self.collections.peek(|cache| cache.contains_name(name)))
     }
 
+    /// Go's `GetCollectionByName` for the caller `context` names: the
+    /// `get-collection` node permission, then the definition of the
+    /// collection named `name`, if there is one.
+    pub async fn get_collection_by_name_as(
+        &self,
+        context: &defra_core::RequestContext,
+        name: &str,
+    ) -> Result<Option<schema::CollectionVersion>> {
+        self.check_node_access_as(context, acp::nac::NodePermission::CollectionGet)
+            .await?;
+        Ok(self
+            .get_collection(name)?
+            .map(|found| found.schema().clone()))
+    }
+
+    /// Whether a collection named `name` exists, for the caller `context`
+    /// names, which needs the `get-collection` node permission to ask.
+    pub async fn has_collection_as(
+        &self,
+        context: &defra_core::RequestContext,
+        name: &str,
+    ) -> Result<bool> {
+        self.check_node_access_as(context, acp::nac::NodePermission::CollectionGet)
+            .await?;
+        self.has_collection(name)
+    }
+
     /// Find a collection by its collection ID (collection version ID).
     ///
     /// This is useful for P2P sync where we receive blocks with collection_version_id

@@ -59,6 +59,7 @@ where
     let mut peer_config = PincPeerConfig::new(endpoint, document_acp, scope.edge().clone());
     peer_config.strict_replicated_doc_access = strict_replicated_doc_access;
     peer_config.sync = config.sync.sync_config();
+    peer_config.max_merge_depth = config.max_merge_depth;
     peer_config.retry_schedule = retry_schedule.clone();
     peer_config.replay_rate_limit_burst = config.sync.replay_rate_limit_burst;
     peer_config.replay_rate_limit_rate = config.sync.replay_rate_limit_rate;

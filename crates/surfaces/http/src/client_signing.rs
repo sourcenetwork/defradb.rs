@@ -18,7 +18,7 @@ use crate::client_signer::{SessionSigner, Wave};
 use crate::client_signing_waves::SigningWaves;
 use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
+use crate::query_context::check_node_access;
 use crate::router::{AppState, NodePermission};
 
 const SESSION_TIMEOUT: Duration = Duration::from_secs(90);
@@ -81,7 +81,7 @@ pub(crate) async fn upgrade(
         })?;
     let lifetime = current_lifetime(expiration)
         .ok_or_else(|| HttpError::Unauthorized("bearer expired".into()))?;
-    require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
+    check_node_access(&state, &identity, NodePermission::DocumentUpdate).await?;
     let headers = request.headers();
     if !has_token(headers.get(header::CONNECTION), "upgrade")
         || !has_token(headers.get(header::UPGRADE), "websocket")
