@@ -668,6 +668,13 @@ A block the node admits for processing whose bytes do not hash to the CID it nam
 
 A node's shutdown stops the sweeps its P2P peer runs over the database, the governance sweep and, when it is on, the orphan block sweep, as P2P shuts down, and waits up to one second for each to end before it goes on. A sweep caught in the middle of a pass, even one waiting on a merge validator's verdict, ends there, its merge and that merge's transaction with it, before the node's workers stop and its store begins to close, so the close does not wait out its timeout for the sweep and shutdown returns well inside it. A sweep still running when that second is up stays aborted and ends when the workers stop, before the store closes. The merges P2P's replication hands to the pool end as `defra.p2p.shutdown_merges` says.
 
+# `defra.db.detached_work_lets_go_first`: A database call returns only after its own task let go of the database
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["database::spawn::tests::a_reported_task_lets_go_of_what_it_holds_before_its_output_arrives"]
+
+An index's create and its drop, by themselves or committed in a transaction, run their build or removal as a task of their own, so the work finishes even when the caller stops waiting. A call that waits for that task returns only after the task has let go of the database. A database closed and dropped after such a call then lets go of its store, so a store opened on the same directory in the same process opens, whether or not the database had a worker pool of its own. Without a pool, nothing else waits for the task. `DetachedReport.tla` models the order.
+
 # `defra.commits`: Commit history queries beyond Go
 
 - **Parents:** ["defra"]
