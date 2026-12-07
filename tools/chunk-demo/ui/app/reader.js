@@ -4,6 +4,7 @@ import { bookPath, call, calm, deviceName, FONTS, getFont, getNode, getSize, get
 import { TextSource, layoutPage } from "./layout.js";
 import { Pager, alignLeft, forgetMap, layoutKey, readMap, writeMap } from "./pager.js";
 import { beat, counter, localDay, markSent, pending, STEP_SECONDS, STEP_MS, touch, turnPage } from "./activity.js";
+import { mountSimilar } from "./similar.js";
 
 const COLORS = ["yellow", "green", "blue", "pink"];
 // More book text than the widest page this app can draw holds, so one read fills a page.
@@ -1233,7 +1234,11 @@ export async function renderReader(host, params = {}) {
           closeDrawers();
           void jump(Number(r.offset) || 0);
         });
-        out.append(b);
+        const foot = document.createElement("div");
+        foot.className = "find-foot";
+        foot.append(b);
+        mountSimilar(foot, call, { chunkID: r.chunkID });
+        out.append(foot);
       }
     });
     setTimeout(() => field.focus({ preventScroll: true }), 60);

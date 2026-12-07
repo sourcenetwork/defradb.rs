@@ -27,6 +27,7 @@ import {
 } from "./lib/reader.ts";
 import { activitySummaryOf, dayOf, isDay, readToday, recordActivity } from "./lib/activity.ts";
 import { askCounts } from "./lib/grouped.ts";
+import { SimilarError, explainFacts, moreLikeThis, similarLimit, withExplain } from "./lib/similar.ts";
 import { addToShelf, createShelf, deleteShelf, forgetShelfEntries, listShelves, removeFromShelf } from "./lib/shelves.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
@@ -400,6 +401,29 @@ route("POST", "/api/:n/search", async ([n], req) => {
   return search(nodes.get(n).url, String(b.q ?? ""), b.mode === "passages" ? "passages" : "books", Math.min(100, Math.max(1, Math.round(Number(b.k)) || 5)), b.explain !== false);
 });
 
+// The search already returned the query it ran; this runs that same text again with execute explain.
+route("POST", "/api/:n/explain", async ([n], req) => {
+  const b = await body(req);
+  const query = String(b.query ?? "");
+  if (!query.trim()) throw new HttpError(400, "send the query to explain");
+  const explained = withExplain(query);
+  // A query the search ran with variables must be re-run with the same ones, or it is a different query.
+  const vars = b.variables && typeof b.variables === "object" && !Array.isArray(b.variables) ? (b.variables as Record<string, unknown>) : undefined;
+  const res = await gql(nodes.get(n).url, explained, vars);
+  const facts = explainFacts(res);
+  return { query: explained, ms: res.ms, facts, explain: res.data ?? null, errors: res.errors ?? [], warnings: res.extensions ?? null };
+});
+
+// One stored passage's neighbours, across every book, from the vector the node already holds.
+route("POST", "/api/:n/similar", async ([n], req) => {
+  const b = await body(req);
+  return moreLikeThis(
+    nodes.get(n).url,
+    { chunkID: b.chunkID ? String(b.chunkID) : "", highlightID: b.highlightID ? String(b.highlightID) : "" },
+    similarLimit(b.limit),
+  );
+});
+
 route("GET", "/api/article", async () => ({
   docID: articleID,
   nodes: await Promise.all(
@@ -434,7 +458,7 @@ const server = createServer(async (req, res) => {
       }
       return send(res, 200, out);
     } catch (e) {
-      const err = e as HttpError;
+      const err = e as HttpError | SimilarError;
       return send(res, err.status ?? 500, { error: err.message });
     }
   }

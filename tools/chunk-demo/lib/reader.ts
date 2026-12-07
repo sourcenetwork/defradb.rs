@@ -398,6 +398,8 @@ export async function ask(url: string, text: string, counts: AskCounts = ASK_DEF
   const wide = Math.min(200, howMany.books * howMany.passages * 4);
   let rows: Passage[] = [];
   let sent = groupedQuery(vecShort(v), howMany);
+  let ran = groupedQuery(vecLiteral(v), howMany);
+  let ranVars: Record<string, unknown> | undefined;
   // A single-book read would group to one book, so it goes straight to the per-passage path.
   let fellBack = Boolean(bookID) || ungrouped.has(url);
   if (!fellBack) {
@@ -413,6 +415,8 @@ export async function ask(url: string, text: string, counts: AskCounts = ASK_DEF
     const d = await gqlData(url, query, bookID ? { id: bookID } : undefined);
     rows = trimPerBook(passageRows(d), bookID ? { books: 1, passages: howMany.passages } : howMany);
     sent = passageQuery(vecShort(v), wide, bookID);
+    ran = query;
+    ranVars = bookID ? { id: bookID } : undefined;
   }
   const ms = Math.round(performance.now() - t1);
 
@@ -439,5 +443,5 @@ export async function ask(url: string, text: string, counts: AskCounts = ASK_DEF
       page: page?.index ?? 0,
     };
   });
-  return { embedMs, ms, results, books: howMany.books, passages: howMany.passages, sent, grouped: !fellBack };
+  return { embedMs, ms, results, books: howMany.books, passages: howMany.passages, sent, ran, ranVars, grouped: !fellBack };
 }

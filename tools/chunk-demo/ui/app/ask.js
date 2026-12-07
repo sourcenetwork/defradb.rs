@@ -2,6 +2,7 @@
 import { busy, esc } from "../js/core.js";
 import { call, calm, getAskCounts, setAskCounts, BOOKS_MAX, PASSAGES_MAX } from "./store.js";
 import { cover } from "./covers.js";
+import { mountHood, mountSimilar } from "./similar.js";
 
 const NO_MODEL = "Search needs the embedding model. Start Ollama and restart the app.";
 const NOTHING = "Nothing close to that yet.";
@@ -101,7 +102,7 @@ export async function renderAsk(host, params = {}) {
     const when = timeLine(res);
     if (!rows.length) {
       out.innerHTML = `<p class="note">${NOTHING}</p>${when}`;
-      out.append(hood(res.sent));
+      out.append(hood(res));
       return;
     }
     const sims = rows.map((r) => Number(r.sim) || 0);
@@ -114,7 +115,7 @@ export async function renderAsk(host, params = {}) {
       out.append(bookGroup(bookID, list.slice(0, counts.passages), lo, hi, words));
     }
     out.insertAdjacentHTML("beforeend", when);
-    out.append(hood(res.sent));
+    out.append(hood(res));
   }
 
   if (q) void search(q);
@@ -139,12 +140,11 @@ function countLine(res) {
   return what + (res?.grouped === false ? `<p class="found-line">${FLAT}</p>` : "");
 }
 
-/** The query the node answered, for a reader who wants to see the machinery. */
-function hood(sent) {
-  const d = document.createElement("details");
-  d.className = "ask-hood";
-  d.innerHTML = `<summary>Under the hood</summary><pre>${esc(String(sent ?? ""))}</pre>`;
-  return d;
+/** The query and its counters, run again under explain only when the reader opens it. */
+function hood(res) {
+  const host = document.createElement("div");
+  mountHood(host, call, { query: String(res?.ran ?? ""), variables: res?.ranVars, searchMs: res?.ms, embedMs: res?.embedMs });
+  return host;
 }
 
 /** Books keyed by id, in the order of their best result. */
@@ -202,6 +202,8 @@ function bookGroup(bookID, list, lo, hi, words) {
 }
 
 function passage(r, lo, hi, words) {
+  const box = document.createElement("div");
+  box.className = "passage-box";
   const a = document.createElement("a");
   a.className = "passage";
   a.href = `#/read/${encodeURIComponent(String(r.bookID ?? ""))}?at=${Number(r.offset) || 0}`;
@@ -211,5 +213,10 @@ function passage(r, lo, hi, words) {
   a.innerHTML = `<div class="passage-top"><span class="passage-ch">${esc(r.chapter || "Opening")}</span>
       <span class="match" aria-hidden="true"><i style="width:${width}%"></i></span></div>
     <div class="passage-text">${emphasise(String(r.text ?? ""), words)}</div>`;
-  return a;
+  box.append(a);
+  const foot = document.createElement("div");
+  foot.className = "passage-foot";
+  box.append(foot);
+  mountSimilar(foot, call, { chunkID: r.chunkID });
+  return box;
 }
