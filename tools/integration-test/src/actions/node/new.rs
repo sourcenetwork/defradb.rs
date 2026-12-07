@@ -555,6 +555,7 @@ impl NewNode {
         }
         let vera = crate::shared_vera::SharedVera::start(&crate::client_type::network_edge())?;
         state.vera = Some(Arc::new(vera));
+        state.vera_name.clone_from(&self.common.node);
         Ok(json!({}))
     }
 

@@ -433,6 +433,8 @@ pub struct NodeConfig {
     pub development: bool,
     /// Deadline of each step of a request; `None` keeps the engine default.
     pub query_timeout: Option<Duration>,
+    /// Deadline for preparing remote relationship authority.
+    pub relationship_lookup_timeout: Option<Duration>,
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,
     /// The embedder's check on replicated documents; `None` keeps them all.
