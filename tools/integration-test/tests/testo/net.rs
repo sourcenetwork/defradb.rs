@@ -4,6 +4,7 @@ mod disjoint_groups;
 mod gossip_admission;
 mod large_update;
 mod nac_bootstrap;
+mod p2p_merge_shutdown;
 mod peerless_writes;
 mod pinc_bind;
 mod pinc_relay;
