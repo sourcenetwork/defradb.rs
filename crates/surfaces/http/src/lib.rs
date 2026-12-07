@@ -157,7 +157,7 @@ pub mod mock;
 
 pub use error::{HttpError, Result};
 #[cfg(feature = "server")]
-pub use identity_extractor::{ExtractIdentity, ExtractTokenIdentity, IdentityExtractionError};
+pub use identity_extractor::{audience_for_url, ExtractIdentity, IdentityExtractionError};
 #[cfg(feature = "server")]
 pub use router::{
     create_router, create_router_with_rest, create_router_with_state, AppState, AppStateBuilder,

@@ -111,7 +111,7 @@ where
         {
             return Ok(None);
         }
-        let identity = self.resolve_identity(request.identity.clone());
+        let identity = request.identity.clone();
         let request_time = match again {
             Some((stale, _)) => stale.request_time,
             None => Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap()),

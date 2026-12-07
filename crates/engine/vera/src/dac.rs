@@ -433,7 +433,7 @@ impl DocumentACP for VeraDocumentACP {
             .await
             .map_err(provider_err)
     }
-    fn caller_of_delegation(&self, token: &str) -> Option<acp::Result<acp::AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<acp::Result<identity::auth::Caller>> {
         Some(
             self.provider
                 .caller_of_delegation(token)?

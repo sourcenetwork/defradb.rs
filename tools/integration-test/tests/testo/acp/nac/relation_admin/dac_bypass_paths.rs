@@ -329,7 +329,6 @@ fn an_anonymous_write_does_not_inherit_a_node_admins_bypass() {
             Start {
                 enable_nac: true,
                 node_identity_seed: Some(2),
-                default_identity_seed: Some(2),
                 common: seed(1),
                 ..Default::default()
             },
@@ -359,7 +358,6 @@ fn an_anonymous_explained_write_does_not_inherit_a_node_admins_bypass() {
             Start {
                 enable_nac: true,
                 node_identity_seed: Some(2),
-                default_identity_seed: Some(2),
                 common: seed(1),
                 ..Default::default()
             },
