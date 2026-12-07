@@ -11,6 +11,7 @@ mod error;
 mod in_txn;
 mod observe;
 mod settle;
+mod write;
 
 use std::sync::Arc;
 

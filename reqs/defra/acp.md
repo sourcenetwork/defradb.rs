@@ -283,6 +283,18 @@ Patching a policy onto an active, governed collection that has none creates a ne
 
 A document create that would encrypt a bound field, the whole document or the field itself, fails with `field <field> is bound to policy relation <relation> and cannot be encrypted`, and nothing is created: the relationship is derived from the field's plaintext. Encryption is chosen per request, so this is checked at create, not when the collection is added.
 
+# `defra.acp.relationship.concurrent_identical_add`: Concurrent identical relationship adds
+
+- **Scenarios:** ["acp::dac::relationship::doc_actor::add::concurrent_identical::concurrent_identical_adds_report_one_existing_relationship"]
+
+When two authorized autocommit requests on a Rust node with local document ACP and transaction retries enabled add the same absent relationship concurrently, both succeed. Exactly one returns `existedAlready: false` and the other returns `existedAlready: true`. The relationship is present afterward.
+
+# `defra.acp.relationship.concurrent_identical_delete`: Concurrent identical relationship deletes
+
+- **Scenarios:** ["acp::dac::relationship::doc_actor::delete::concurrent_identical::concurrent_identical_deletes_report_one_removed_relationship"]
+
+When two authorized autocommit requests on a Rust node with local document ACP and transaction retries enabled delete the same existing relationship concurrently, both succeed. The winner returns `recordFound: true`. The loser returns `recordFound: false` instead of a conflict. The relationship is absent afterward.
+
 # `defra.acp.bls_identity`: A BLS12-381 identity token acts as its did:key
 
 - **Parents:** ["defra.acp"]

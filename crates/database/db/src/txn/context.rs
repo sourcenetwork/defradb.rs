@@ -1,7 +1,7 @@
-//! One request's view of an explicit transaction, on the worker that owns it.
+//! One request's view of its transaction, on the worker that owns it.
 //!
-//! The owner lends the transaction to the request (`OwnedTxn`'s turn), and
-//! the context hands it to the request's handles: one lensed fetcher for the
+//! An explicit transaction turn or an engine attempt lends the transaction
+//! to the context, which hands it to the request's handles: one lensed fetcher for the
 //! whole request, a mutator and a collection provider made on demand. They
 //! share the transaction through `&self`, with no lock. None of them holds
 //! it: the owner does, and takes it back once no operation of theirs is in
@@ -9,6 +9,7 @@
 
 use std::sync::{Arc, Weak};
 
+use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSend};
 use query::fetcher::CollectionProvider;
 use query::mutator::DocMutator;
 use query::runner::DocFetcher;
@@ -22,7 +23,7 @@ use crate::read::lensed::fetcher::{FetcherCaches, LensedDocFetcher};
 use crate::txn::{DbTxn, LentTxn};
 use crate::write::doc::DbDocMutator;
 
-/// One request's view of an explicit transaction.
+/// One request's view of its transaction.
 pub struct DbTransactionContext<S>
 where
     S: Store + 'static,
@@ -114,4 +115,54 @@ where
     fn observed_owners(&self) -> Option<Arc<query::txn::ObservedOwners>> {
         Some(self.txn.upgrade()?.observed_owners())
     }
+}
+
+impl<S> DB<S>
+where
+    S: Store + 'static,
+{
+    /// Run a write with a fresh transaction context on every engine attempt.
+    /// The context's ID is empty for autocommit. A closure error aborts the
+    /// operation and is returned as the caller's error type.
+    pub async fn transact_with_context<T, F, E>(
+        self: &Arc<Self>,
+        mut run: F,
+    ) -> std::result::Result<T, E>
+    where
+        F: TransactWithContextCallback<S, T, E> + MaybeSend + 'static,
+        T: Send + 'static,
+        E: From<crate::Error> + Send + 'static,
+    {
+        let db = Arc::clone(self);
+        self.transact_db_with_txn(move |txn| {
+            let context = DbTransactionContext::new(
+                db.clone(),
+                String::new(),
+                false,
+                txn,
+                db.lens_store().clone(),
+                Default::default(),
+                None,
+            );
+            run(context)
+        })
+        .await
+    }
+}
+
+/// The write [`DB::transact_with_context`] runs on every engine attempt.
+pub trait TransactWithContextCallback<S, T, E>:
+    FnMut(DbTransactionContext<S>) -> MaybeBoxFuture<'static, std::result::Result<T, E>>
+where
+    S: Store + 'static,
+{
+}
+
+impl<CallbackImplementation, S, T, E> TransactWithContextCallback<S, T, E>
+    for CallbackImplementation
+where
+    S: Store + 'static,
+    CallbackImplementation: FnMut(DbTransactionContext<S>) -> MaybeBoxFuture<'static, std::result::Result<T, E>>
+        + ?Sized,
+{
 }
