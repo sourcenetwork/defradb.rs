@@ -44,7 +44,7 @@ impl ProviderChain {
         Ok(self
             .light_client
             .header_chain()
-            .term_certificate()
+            .certified_term_change()
             .is_none_or(|certificate| certificate.admits(block.height, block.term)))
     }
 
@@ -61,15 +61,15 @@ impl ProviderChain {
         };
         let headers = self.light_client.header_chain();
         let term = headers
-            .term_certificate()
+            .certified_term_change()
             .ok_or_else(|| unavailable("hybrid replay requires a certified term"))?;
         let key = command_key_record_key(&request.native().bls_pubkey.0);
         let response = edge::compat(self.light_client.read_current_record(ModuleId::Vera, &key))
             .await
             .map_err(unavailable)?;
         if headers
-            .term_certificate()
-            .is_none_or(|current| current.change != term.change)
+            .certified_term_change()
+            .is_none_or(|current| current != term)
         {
             return Err(unavailable(
                 "the certified term changed while checking the hybrid replay key",
@@ -86,7 +86,7 @@ impl ProviderChain {
             )));
         }
         request
-            .verify(&term.change.genesis_id.0, &binding.public_key)
+            .verify(&term.genesis_id.0, &binding.public_key)
             .map_err(|_| {
                 unavailable(
                     "the active term certifies a different key for the hybrid replay signer",

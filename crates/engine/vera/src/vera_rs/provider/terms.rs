@@ -41,8 +41,8 @@ impl Follower {
     pub fn certified(&self) -> u64 {
         self.light_client
             .header_chain()
-            .term_certificate()
-            .map_or(0, |certificate| certificate.change.term)
+            .certified_term_change()
+            .map_or(0, |certificate| certificate.term)
     }
 
     /// Whether the provider may decide and send now, and the term last
@@ -66,11 +66,11 @@ impl Follower {
     fn certificate(&self) -> Option<TermCut> {
         self.light_client
             .header_chain()
-            .term_certificate()
+            .certified_term_change()
             .map(|certificate| TermCut {
-                term: certificate.change.term,
-                height: certificate.change.cut.height,
-                block: certificate.change.cut.block.to_string(),
+                term: certificate.term,
+                height: certificate.cut.height,
+                block: certificate.cut.block.to_string(),
             })
     }
 
