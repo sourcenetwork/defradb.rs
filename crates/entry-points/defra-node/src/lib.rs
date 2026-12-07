@@ -56,13 +56,15 @@ mod embedded_signer;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera;
 #[cfg(feature = "embedded-vera")]
+pub use embedded_vera::check_embedded_validator_transport_key;
+#[cfg(feature = "embedded-vera")]
 mod embedded_vera_config;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_devices;
 #[cfg(feature = "embedded-vera")]
-mod embedded_voter_staging;
-#[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
+#[cfg(feature = "embedded-vera")]
+mod embedded_voter_staging;
 mod error;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
@@ -154,12 +156,12 @@ pub use defra_pinc::{spawn_hub as spawn_pinc_hub, HubConfig as PincHubConfig};
 pub use dense_search::{DenseHybridSearchHit, DenseHybridSearchRequest, DenseHybridSearchResponse};
 pub use embedded_signer::{EmbeddedSigner, EmbeddedSignerError};
 #[cfg(feature = "embedded-vera")]
-pub use embedded_voter_staging::stage_embedded_backup_voter;
-#[cfg(feature = "embedded-vera")]
 pub use embedded_vera_config::{
     EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraDevice,
     EmbeddedVeraNode, EmbeddedVeraPolicy, EmbeddedVeraTransport, EmbeddedVeraTrust,
 };
+#[cfg(feature = "embedded-vera")]
+pub use embedded_voter_staging::stage_embedded_backup_voter;
 pub use error::{Error, Result};
 pub use events::EventName;
 pub use keyring;

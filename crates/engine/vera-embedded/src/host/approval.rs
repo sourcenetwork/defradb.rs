@@ -15,6 +15,37 @@ use vera_domain::TermCertificate;
 use super::{HostError, HostedNode};
 
 impl HostedNode {
+    /// Arm the incumbent to retire at the boundary authenticated in the
+    /// successor publication. The nominated destination must be admitted.
+    pub async fn arm_planned_voter_retirement(
+        &self,
+        destination: &vera_domain::PublicKey,
+        successor_epoch: u64,
+        publication_evidence: Vec<u8>,
+    ) -> crate::Result<()> {
+        let mut slot = self.held.replace().await;
+        let node = slot.node.as_mut().ok_or(HostError::NotRunning)?;
+        let result = self
+            .unless_stopped(node.arm_planned_voter_retirement(
+                destination,
+                successor_epoch,
+                publication_evidence,
+            ))
+            .await;
+        match result {
+            super::Bounded::Done(result) => {
+                result.map_err(|error| HostError::refused(error).into())
+            }
+            super::Bounded::Elapsed => Err(HostError::SwitchElapsed {
+                deadline: self.start_deadline,
+                running: true,
+            }
+            .into()),
+            super::Bounded::Stopped => Err(HostError::NotRunning.into()),
+            super::Bounded::Runtime(error) => Err(HostError::Runtime(error).into()),
+        }
+    }
+
     /// Restore the accepted route before exposing the provider.
     pub async fn restore_hybrid_rpc(
         &self,
@@ -35,13 +66,14 @@ impl HostedNode {
         change: &TermChange,
         evidence: vera_client::HybridTermEvidence,
     ) -> crate::Result<vera_domain::HybridDeviceApproval> {
-        let slot = self.held.read().await;
-        slot.node
-            .as_ref()
-            .ok_or(HostError::NotRunning)?
-            .approve_hybrid_term(change, evidence)
-            .await
-            .map_err(|error| HostError::Approve(error).into())
+        let mut slot = self.held.replace().await;
+        let node = slot.node.as_mut().ok_or(HostError::NotRunning)?;
+        let approval = if node.retirement_watch().current().is_some() {
+            node.approve_retired_hybrid_term(change, evidence).await
+        } else {
+            node.approve_hybrid_term(change, evidence).await
+        };
+        approval.map_err(|error| HostError::Approve(error).into())
     }
 
     /// Authenticate the active listener for a fresh device-channel challenge.
