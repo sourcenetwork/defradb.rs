@@ -15,6 +15,35 @@ use vera_domain::TermCertificate;
 use super::{HostError, HostedNode};
 
 impl HostedNode {
+    /// Approve the certified cut with this device's enrolled hybrid keys.
+    pub async fn approve_hybrid_term(
+        &self,
+        change: &TermChange,
+        evidence: vera_client::HybridTermEvidence,
+    ) -> crate::Result<vera_domain::HybridDeviceApproval> {
+        let slot = self.held.read().await;
+        slot.node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .approve_hybrid_term(change, evidence)
+            .await
+            .map_err(|error| HostError::Approve(error).into())
+    }
+
+    /// Authenticate the active listener for a fresh device-channel challenge.
+    pub async fn announce_hybrid_rpc(
+        &self,
+        challenge: alloy_primitives::B256,
+    ) -> crate::Result<vera_domain::HybridRpcRoute> {
+        let slot = self.held.read().await;
+        slot.node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .announce_hybrid_rpc(challenge)
+            .await
+            .map_err(|error| HostError::Approve(error).into())
+    }
+
     /// This device's approval of `change`, signed with its transport key.
     ///
     /// The active device approves only the change of the handover it

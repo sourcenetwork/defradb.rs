@@ -39,6 +39,12 @@ pub use vera_node::{
 #[cfg(feature = "node")]
 pub use vera_domain::{Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError};
 #[cfg(feature = "node")]
+pub use vera_client::HybridTermEvidence;
+#[cfg(feature = "node")]
+pub use vera_domain::{HybridDeviceApproval, HybridRpcRoute, HybridTermCertificate};
+#[cfg(feature = "node")]
+pub use vera_node::{HybridFollowRoute, HybridTermAuthorization};
+#[cfg(feature = "node")]
 pub use vera_client::{
     administration::{
         AdministrationState, DeviceTransportEnrollment, Mldsa65EvidenceStore, Mldsa65LiveFinality,
