@@ -110,3 +110,46 @@ test("no rows at all gives no positions", () => {
   assert.deepEqual(newestPerBook([]), []);
   assert.deepEqual(newestPerBook([], []), []);
 });
+
+test("a highlight read through the relation carries its book's title and author, newest first", async () => {
+  const { highlightRows } = await import("../lib/reader.ts");
+  const rows = highlightRows([
+    {
+      _docID: "h1",
+      bookID: "b1",
+      start: 10,
+      end: 20,
+      text: "A quiet morning.",
+      note: "",
+      color: "green",
+      createdAt: "2026-01-01T00:00:00Z",
+      book: { _docID: "b1", title: "Alice", author: "Lewis Carroll" },
+    },
+    {
+      _docID: "h2",
+      bookID: "b2",
+      start: 5,
+      end: 9,
+      text: "Toast.",
+      note: "breakfast",
+      color: "blue",
+      createdAt: "2026-03-01T00:00:00Z",
+      book: { _docID: "b2", title: "Tides", author: "you" },
+    },
+  ]);
+  assert.deepEqual(rows.map((r) => r._docID), ["h2", "h1"]);
+  assert.equal(rows[0].title, "Tides");
+  assert.equal(rows[0].author, "you");
+  assert.equal(rows[1].title, "Alice");
+});
+
+test("a highlight whose book is gone never reaches the list, since it can no longer be opened", async () => {
+  const { highlightRows } = await import("../lib/reader.ts");
+  const rows = highlightRows([
+    { _docID: "kept", bookID: "b1", createdAt: "2026-01-01T00:00:00Z", book: { _docID: "b1", title: "Alice", author: "" } },
+    { _docID: "gone", bookID: "b9", createdAt: "2026-01-01T00:00:00Z", book: null },
+    { _docID: "missing", bookID: "b8", createdAt: "2026-01-01T00:00:00Z" },
+  ]);
+  assert.deepEqual(rows.map((r) => r._docID), ["kept"]);
+  assert.deepEqual(highlightRows(undefined), []);
+});

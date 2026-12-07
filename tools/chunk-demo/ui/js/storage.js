@@ -16,6 +16,12 @@ const PARTS = [
 let loaded = false;
 let running = false;
 
+/** A run that has written nothing yet has no db0 folder; say where it looked instead of echoing ENOENT. */
+function emptyStore(e) {
+  if (e?.code !== "no-data-folder") return null;
+  return `<div class="banner"><div><b>There is no data folder to read yet.</b> <span class="muted">${esc(e.message)}</span></div></div>`;
+}
+
 const bytes = (n) => {
   n = Number(n) || 0;
   if (n >= 1e6) return `${(n / 1e6).toFixed(2)} MB`;
@@ -92,10 +98,11 @@ async function snapshot() {
     const d = await api("/api/storage");
     const cols = Object.values(d.stats?.collections ?? {}).filter((c) => c.names?.length);
     $("#st-when").textContent = `${new Date(d.takenAt).toLocaleTimeString()} · ${d.ms} ms`;
+    $("#st-when").title = d.dataDir ?? "";
     $("#st-out").innerHTML = `<div style="display:grid;gap:14px">${totals(d.stats)}${cols.map((c) => collection(c, d.chunkCounts ?? {})).join("")}</div>`;
     loaded = true;
   } catch (e) {
-    $("#st-out").innerHTML = errBox(e);
+    $("#st-out").innerHTML = emptyStore(e) ?? errBox(e);
   } finally {
     running = false;
     $("#st-go").disabled = false;

@@ -19,15 +19,16 @@ export const ARTICLE_SDL = `type Article {
   body: String @chunk(maxChars: ${ARTICLE_MAX_CHARS})
 }`;
 
+/** One position per book, so the relation to the book is unique; the index sits on its `_bookID`. */
 export const READING_SDL = `type Reading {
-  bookID: String @index(unique: true)
+  book: Book @index(unique: true)
   offset: Int
   updatedAt: DateTime
 }`;
 
 /** One row per device per book, so two devices never write the same document. */
 export const PLACE_SDL = `type Place {
-  bookID: String @index
+  book: Book @index
   device: String
   offset: Int
   updatedAt: DateTime
@@ -44,7 +45,7 @@ export const READING_DAY_SDL = `type ReadingDay {
 }`;
 
 export const HIGHLIGHT_SDL = `type Highlight {
-  bookID: String @index
+  book: Book @index
   start: Int
   end: Int
   text: String
@@ -59,13 +60,13 @@ export const SHELF_SDL = `type Shelf {
 }`;
 
 export const SHELF_ENTRY_SDL = `type ShelfEntry {
-  shelf: String @index
-  bookID: String @index
+  shelf: Shelf @index
+  book: Book @index
 }`;
 
 /** A book's cover image, base64 in `data`, so it replicates with the book rather than the file system. */
 export const COVER_SDL = `type Cover {
-  bookID: String @index
+  book: Book @index
   mime: String
   data: String
 }`;

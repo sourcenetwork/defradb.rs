@@ -140,8 +140,8 @@ export function newestPerBook(places: StoredPosition[], readings: StoredPosition
 /** The one position for a book, read the same way as the whole list. */
 async function positionOf(url: string, docID: string): Promise<ReadingRow | null> {
   const [p, r] = await Promise.all([
-    gqlData(url, `query ($id: String) { Place(filter: {bookID: {_eq: $id}}) { _docID bookID device offset updatedAt } }`, { id: docID }),
-    gqlData(url, `query ($id: String) { Reading(filter: {bookID: {_eq: $id}}) { _docID bookID offset updatedAt } }`, { id: docID }),
+    gqlData(url, `query ($id: ID) { Place(filter: {_bookID: {_eq: $id}}) { _docID bookID: _bookID device offset updatedAt } }`, { id: docID }),
+    gqlData(url, `query ($id: ID) { Reading(filter: {_bookID: {_eq: $id}}) { _docID bookID: _bookID offset updatedAt } }`, { id: docID }),
   ]);
   return newestPerBook(p.Place ?? [], r.Reading ?? [])[0] ?? null;
 }
@@ -166,7 +166,7 @@ export async function saveProgress(url: string, docID: string, offset: number, d
   await bookMeta(url, docID);
   const found = await gqlData(
     url,
-    `query ($id: String, $device: String) { Place(filter: {bookID: {_eq: $id}, device: {_eq: $device}}, limit: 1) { _docID } }`,
+    `query ($id: ID, $device: String) { Place(filter: {_bookID: {_eq: $id}, device: {_eq: $device}}, limit: 1) { _docID } }`,
     { id: docID, device },
   );
   const at = Math.max(0, Math.round(offset));
@@ -177,7 +177,7 @@ export async function saveProgress(url: string, docID: string, offset: number, d
     url,
     existing
       ? `mutation ($docID: [ID!], $offset: Int, $at: DateTime) {\n  update_Place(docID: $docID, input: {offset: $offset, updatedAt: $at}) { _docID }\n}`
-      : `mutation ($id: String, $device: String, $offset: Int, $at: DateTime) {\n  add_Place(input: {bookID: $id, device: $device, offset: $offset, updatedAt: $at}) { _docID }\n}`,
+      : `mutation ($id: ID, $device: String, $offset: Int, $at: DateTime) {\n  add_Place(input: {book: $id, device: $device, offset: $offset, updatedAt: $at}) { _docID }\n}`,
     existing ? { docID: [existing._docID], offset: at, at: now } : { id: docID, device, offset: at, at: now },
   );
   return progressOf(url, docID);
@@ -186,8 +186,8 @@ export async function saveProgress(url: string, docID: string, offset: number, d
 /** Every book's position, one per book, from the Place rows or the Reading rows an older run left. */
 export async function readingRows(url: string): Promise<ReadingRow[]> {
   const [p, r] = await Promise.all([
-    gqlData(url, `query { Place { _docID bookID device offset updatedAt } }`),
-    gqlData(url, `query { Reading { _docID bookID offset updatedAt } }`),
+    gqlData(url, `query { Place { _docID bookID: _bookID device offset updatedAt } }`),
+    gqlData(url, `query { Reading { _docID bookID: _bookID offset updatedAt } }`),
   ]);
   return newestPerBook(p.Place ?? [], r.Reading ?? []);
 }
@@ -263,12 +263,12 @@ export interface HighlightRow {
   createdAt: string;
 }
 
-const HIGHLIGHT_FIELDS = "_docID bookID start end text note color createdAt";
+const HIGHLIGHT_FIELDS = "_docID bookID: _bookID start end text note color createdAt";
 
 export async function highlightsOf(url: string, docID: string): Promise<HighlightRow[]> {
   const d = await gqlData(
     url,
-    `query ($id: String) { Highlight(filter: {bookID: {_eq: $id}}, order: {start: ASC}) { ${HIGHLIGHT_FIELDS} } }`,
+    `query ($id: ID) { Highlight(filter: {_bookID: {_eq: $id}}, order: {start: ASC}) { ${HIGHLIGHT_FIELDS} } }`,
     { id: docID },
   );
   return d.Highlight ?? [];
@@ -281,11 +281,11 @@ export async function addHighlight(
 ) {
   const d = await gqlData(
     url,
-    `mutation ($bookID: String, $start: Int, $end: Int, $text: String, $note: String, $color: String, $at: DateTime) {
-  add_Highlight(input: {bookID: $bookID, start: $start, end: $end, text: $text, note: $note, color: $color, createdAt: $at}) { ${HIGHLIGHT_FIELDS} }
+    `mutation ($book: ID, $start: Int, $end: Int, $text: String, $note: String, $color: String, $at: DateTime) {
+  add_Highlight(input: {book: $book, start: $start, end: $end, text: $text, note: $note, color: $color, createdAt: $at}) { ${HIGHLIGHT_FIELDS} }
 }`,
     {
-      bookID: docID,
+      book: docID,
       start: h.start,
       end: h.end,
       text: h.text,
@@ -328,9 +328,9 @@ export async function editHighlight(url: string, hid: string, note?: string, col
 /** A deleted book's progress and marks go with it, so neither outlives the book in a list. */
 export async function forgetBook(url: string, docID: string) {
   const [r, p, h] = await Promise.all([
-    gqlData(url, `query ($id: String) { Reading(filter: {bookID: {_eq: $id}}) { _docID } }`, { id: docID }),
-    gqlData(url, `query ($id: String) { Place(filter: {bookID: {_eq: $id}}) { _docID } }`, { id: docID }),
-    gqlData(url, `query ($id: String) { Highlight(filter: {bookID: {_eq: $id}}) { _docID } }`, { id: docID }),
+    gqlData(url, `query ($id: ID) { Reading(filter: {_bookID: {_eq: $id}}) { _docID } }`, { id: docID }),
+    gqlData(url, `query ($id: ID) { Place(filter: {_bookID: {_eq: $id}}) { _docID } }`, { id: docID }),
+    gqlData(url, `query ($id: ID) { Highlight(filter: {_bookID: {_eq: $id}}) { _docID } }`, { id: docID }),
   ]);
   const idsOf = (rows: any[] | undefined) => (rows ?? []).map((x: any) => x._docID as string);
   const readings = idsOf(r.Reading);
@@ -359,20 +359,34 @@ export async function deleteHighlight(url: string, hid: string) {
   return { ok: true, docID: hid };
 }
 
-/** Every highlight, newest first, with the book it belongs to; the join is in memory. */
-export async function allHighlights(url: string) {
-  const [d, b] = await Promise.all([
-    gqlData(url, `query { Highlight { ${HIGHLIGHT_FIELDS} } }`),
-    gqlData(url, `query { Book { _docID title author } }`),
-  ]);
-  const books = new Map<string, { title: string; author: string }>(
-    (b.Book ?? []).map((x: any) => [x._docID, { title: x.title ?? "", author: x.author ?? "" }]),
-  );
-  return (d.Highlight ?? [])
-    // A mark whose book is gone can no longer be opened, so it never reaches the list.
-    .filter((h: HighlightRow) => books.has(h.bookID))
-    .sort((x: HighlightRow, y: HighlightRow) => String(y.createdAt).localeCompare(String(x.createdAt)))
-    .map((h: HighlightRow) => ({ ...h, title: books.get(h.bookID)?.title ?? "", author: books.get(h.bookID)?.author ?? "" }));
+export interface HighlightWithBook extends HighlightRow {
+  title: string;
+  author: string;
+}
+
+/** A relation read's rows flattened to the shape the list uses; a mark whose book is gone is dropped. */
+export function highlightRows(rows: any[]): HighlightWithBook[] {
+  return (rows ?? [])
+    .filter((h: any) => h?.book?._docID)
+    .sort((x: any, y: any) => String(y.createdAt).localeCompare(String(x.createdAt)))
+    .map((h: any) => ({
+      _docID: String(h._docID ?? ""),
+      bookID: String(h.bookID ?? h.book?._docID ?? ""),
+      start: Number(h.start ?? 0),
+      end: Number(h.end ?? 0),
+      text: String(h.text ?? ""),
+      note: String(h.note ?? ""),
+      color: String(h.color ?? ""),
+      createdAt: String(h.createdAt ?? ""),
+      title: String(h.book?.title ?? ""),
+      author: String(h.book?.author ?? ""),
+    }));
+}
+
+/** Every highlight, newest first, with the book it belongs to, read through the relation in one request. */
+export async function allHighlights(url: string): Promise<HighlightWithBook[]> {
+  const d = await gqlData(url, `query { Highlight { ${HIGHLIGHT_FIELDS} book { _docID title author } } }`);
+  return highlightRows(d.Highlight);
 }
 
 export interface AskResult {

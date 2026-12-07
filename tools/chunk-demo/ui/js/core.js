@@ -34,7 +34,12 @@ export async function api(path, opts = {}) {
   }
   const res = await fetch(path, init);
   const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  if (!res.ok || data?.error) throw new Error(data?.error ?? `HTTP ${res.status}`);
+  if (!res.ok || data?.error) {
+    // The server says why in `code`; carrying it lets a view explain a case instead of printing the raw message.
+    const err = new Error(data?.error ?? `HTTP ${res.status}`);
+    if (data?.code) err.code = data.code;
+    throw err;
+  }
   return data;
 }
 

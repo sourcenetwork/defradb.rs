@@ -64,8 +64,8 @@ class Raw {
 
 /** The books that have a cover, in one query; the shelf asks per book otherwise. */
 async function coveredBooks(url: string): Promise<Set<string>> {
-  const d = await gqlData(url, `query { Cover { bookID } }`);
-  return new Set((d.Cover ?? []).map((c: any) => c.bookID as string));
+  const d = await gqlData(url, `query { Cover { book { _docID } } }`);
+  return new Set((d.Cover ?? []).map((c: any) => String(c.book?._docID ?? "")));
 }
 
 /** A cover is stored beside its book and follows it to other nodes; a cover write that fails leaves the book usable. */
@@ -73,17 +73,17 @@ async function saveCover(url: string, bookID: string, cover: Upload["cover"]): P
   if (!cover) return false;
   const written = await gqlData(
     url,
-    `mutation ($bookID: String, $mime: String, $data: String) {
-  add_Cover(input: {bookID: $bookID, mime: $mime, data: $data}) { _docID }
+    `mutation ($book: ID, $mime: String, $data: String) {
+  add_Cover(input: {book: $book, mime: $mime, data: $data}) { _docID }
 }`,
-    { bookID, mime: cover.mime, data: cover.bytes.toString("base64") },
+    { book: bookID, mime: cover.mime, data: cover.bytes.toString("base64") },
   ).catch(() => null);
   return Boolean(written?.add_Cover?.length);
 }
 
 /** A deleted book's covers, cleared the same way its reading rows and highlights are. */
 async function forgetCover(url: string, bookID: string) {
-  const d = await gqlData(url, `query ($id: String) { Cover(filter: {bookID: {_eq: $id}}) { _docID } }`, { id: bookID });
+  const d = await gqlData(url, `query ($id: ID) { Cover(filter: {_bookID: {_eq: $id}}) { _docID } }`, { id: bookID });
   const ids = (d.Cover ?? []).map((c: any) => c._docID as string);
   if (ids.length) await gqlData(url, `mutation ($ids: [ID!]) { delete_Cover(docID: $ids) { _docID } }`, { ids });
   return { covers: ids.length };
@@ -242,7 +242,7 @@ route("DELETE", "/api/:n/books/:id", async ([n, id]) => {
 
 /** The book's own cover image, cached for a day since a book's cover never changes. */
 route("GET", "/api/:n/books/:id/cover", async ([n, id]) => {
-  const d = await gqlData(nodes.get(n).url, `query ($id: String) { Cover(filter: {bookID: {_eq: $id}}) { mime data } }`, { id });
+  const d = await gqlData(nodes.get(n).url, `query ($id: ID) { Cover(filter: {_bookID: {_eq: $id}}) { mime data } }`, { id });
   const cover = d.Cover?.[0];
   if (!cover?.data) throw new HttpError(404, "this book has no cover");
   return new Raw(Buffer.from(cover.data, "base64"), cover.mime || "application/octet-stream", { "cache-control": "max-age=86400" });
@@ -435,8 +435,9 @@ const server = createServer(async (req, res) => {
       }
       return send(res, 200, out);
     } catch (e) {
-      const err = e as HttpError;
-      return send(res, err.status ?? 500, { error: err.message });
+      const err = e as HttpError & { code?: string };
+      // A storage error says why in `code`, so the view can explain a missing data folder instead of printing ENOENT.
+      return send(res, err.status ?? 500, err.code ? { error: err.message, code: err.code } : { error: err.message });
     }
   }
   send(res, 404, { error: `no route ${req.method} ${url.pathname}` });
