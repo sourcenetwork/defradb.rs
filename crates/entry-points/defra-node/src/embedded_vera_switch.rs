@@ -27,9 +27,7 @@ impl Node {
         certificate: TermCertificate,
     ) -> Result<()> {
         self.hosted_vera()?.take_over(keys, certificate).await?;
-        if let Err(error) = self.core().send_all_owed_acp().await {
-            tracing::warn!(%error, "the Vera take-over completed; owed ACP work remains");
-        }
+        self.send_owed_after_takeover().await;
         Ok(())
     }
 
@@ -42,10 +40,28 @@ impl Node {
         self.hosted_vera()?
             .take_over_hybrid(keys, authorization)
             .await?;
+        self.send_owed_after_takeover().await;
+        Ok(())
+    }
+
+    /// Promote at a certified successor boundary using the staged local finality key,
+    /// then submit pending ACP work.
+    pub async fn take_over_planned_hybrid_embedded_vera(
+        &self,
+        keys: SoloKeys,
+        authorization: vera_embedded::HybridTermAuthorization,
+    ) -> Result<()> {
+        self.hosted_vera()?
+            .take_over_hybrid_planned(keys, authorization)
+            .await?;
+        self.send_owed_after_takeover().await;
+        Ok(())
+    }
+
+    async fn send_owed_after_takeover(&self) {
         if let Err(error) = self.core().send_all_owed_acp().await {
             tracing::warn!(%error, "the Vera take-over completed; owed ACP work remains");
         }
-        Ok(())
     }
 
     /// Follow the hybrid term holder and rebind this node’s Vera provider.

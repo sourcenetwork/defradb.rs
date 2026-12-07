@@ -24,7 +24,7 @@ use vera_node::{Contest, DiscardedSubmission, EmbedError, EmbeddedNode, SoloDepl
 use crate::link::Link;
 
 use super::held::{Replacing, Slot};
-use super::{device, Bounded, HostConfig, HostDevice, HostError, HostedNode};
+use super::{Bounded, HostConfig, HostDevice, HostError, HostedNode, device};
 
 /// A switch made on the node: a future that borrows it to replace it.
 type Switch<'node, T> = Pin<Box<dyn Future<Output = Result<T, EmbedError>> + Send + 'node>>;
@@ -171,16 +171,35 @@ impl HostedNode {
         keys: SoloKeys,
         authorization: vera_node::HybridTermAuthorization,
     ) -> crate::Result<()> {
+        self.promote_hybrid(keys, authorization, |(keys, authorization), node| {
+            Box::pin(node.take_over_hybrid(keys, authorization))
+        })
+        .await
+    }
+
+    /// Promote at the certified successor boundary with a rotated local finality key.
+    pub async fn take_over_hybrid_planned(
+        &self,
+        keys: SoloKeys,
+        authorization: vera_node::HybridTermAuthorization,
+    ) -> crate::Result<()> {
+        self.promote_hybrid(keys, authorization, |(keys, authorization), node| {
+            Box::pin(node.take_over_hybrid_planned(keys, authorization))
+        })
+        .await
+    }
+
+    async fn promote_hybrid(
+        &self,
+        keys: SoloKeys,
+        authorization: vera_node::HybridTermAuthorization,
+        promote: SwitchNode<(SoloKeys, vera_node::HybridTermAuthorization), ()>,
+    ) -> crate::Result<()> {
         let kept = keys.clone();
         let heading = move |device: &HostDevice| activated(device, &kept);
         let change = authorization.certificate.change;
         Ok(self
-            .switch(
-                heading,
-                change,
-                (keys, authorization),
-                |(keys, authorization), node| Box::pin(node.take_over_hybrid(keys, authorization)),
-            )
+            .switch(heading, change, (keys, authorization), promote)
             .await?)
     }
 
