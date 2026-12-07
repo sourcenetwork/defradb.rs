@@ -19,7 +19,12 @@ pub enum EmbeddedVeraTransport {
     /// Use the supplied seeds and proof endpoint.
     Provided(vera_embedded::HostTransport),
     /// Follow locally and relay signed writes to the active device's RPC endpoint.
-    PairedBackup(vera_embedded::HostTransport),
+    PairedBackup {
+        /// Device credentials and the RPC route used to refresh proof evidence.
+        transport: vera_embedded::HostTransport,
+        /// Finality pins provisioned with the verified deployment anchor.
+        finality: Option<crate::Mldsa65FinalityConfig>,
+    },
     /// Use a validator seed in the configured keyring.
     KeyringValidator {
         /// Create the seed if it is absent when initializing a deployment.

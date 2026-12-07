@@ -32,7 +32,10 @@ mod sent;
 mod submission;
 
 #[cfg(feature = "node")]
-pub use vera_node::{DeviceTransportAnchor, HostTransport, TransportSeed};
+pub use vera_node::{
+    DeviceTransportAnchor, HostTransport, Mldsa65ActivationPin, Mldsa65EvidenceArchive,
+    TransportSeed,
+};
 #[cfg(feature = "node")]
 pub use vera_domain::{ConsensusPublicKey, FinalityTrust};
 #[cfg(feature = "node")]

@@ -325,6 +325,7 @@ pub struct HostedNode {
     /// The configuration the node was first started with, for a restart.
     /// The device the node runs as is the slot's.
     config: HostConfig,
+    finality_pin: Option<vera_node::Mldsa65ActivationPin>,
     link: Link,
     consensus_key: String,
     /// The same key, which receipts and blocks the host reads are verified
@@ -377,7 +378,18 @@ impl HostedNode {
         rpc_listen: Option<SocketAddr>,
         edge: &Edge,
     ) -> crate::Result<Self> {
-        let (settings, threads) = placed(&config, rpc_listen, edge)?;
+        Self::start_serving_with_finality(config, rpc_listen, None, edge).await
+    }
+
+    /// Start with the host's pinned ML-DSA activation and optional evidence archive.
+    pub async fn start_serving_with_finality(
+        config: HostConfig,
+        rpc_listen: Option<SocketAddr>,
+        finality_pin: Option<vera_node::Mldsa65ActivationPin>,
+        edge: &Edge,
+    ) -> crate::Result<Self> {
+        let (mut settings, threads) = placed(&config, rpc_listen, edge)?;
+        settings.finality_pin = finality_pin;
         Self::start_placed(config, settings, threads, edge)
             .await
             .map_err(crate::Error::Host)
@@ -402,6 +414,7 @@ impl HostedNode {
         edge: &Edge,
     ) -> Result<Self, HostError> {
         let moved = active::recorded(&config)?;
+        let finality_pin = settings.finality_pin.clone();
         let node = match edge
             .timeout(config.start_deadline, start_held(settings, edge))
             .await
@@ -432,6 +445,7 @@ impl HostedNode {
             start_deadline: config.start_deadline,
             stop_deadline: config.stop_deadline,
             config,
+            finality_pin,
         })
     }
 

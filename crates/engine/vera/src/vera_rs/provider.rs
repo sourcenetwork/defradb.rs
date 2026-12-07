@@ -218,6 +218,41 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
+        let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+            .map_err(|error| ProviderError::Config(format!("light client: {error}")))?;
+        let rpc = HttpTransport::new(rpc_url.clone(), tuning.request_timeout, edge)?;
+        Self::with_live_transition(
+            Arc::new(rpc),
+            Arc::new(acp),
+            &rpc_url,
+            historical_key,
+            genesis,
+            config,
+            signer,
+            worker,
+            tuning,
+            event_bus,
+            edge,
+        )
+        .await
+    }
+
+    /// Restore the pinned schedule from an evidence archive while using the
+    /// caller's transports for submissions, receipt reads, and ACP proofs.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn with_live_transition(
+        rpc: Arc<dyn RpcTransport>,
+        acp: Arc<dyn AcpTransport>,
+        archive_url: &str,
+        historical_key: &str,
+        genesis: [u8; 32],
+        config: &Mldsa65FinalityConfig,
+        signer: Arc<dyn DelegationSigner>,
+        worker: NativeWorker,
+        tuning: &AcpTuning,
+        event_bus: Option<Arc<dyn Bus>>,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
         if config.required_through < config.activation_epoch {
             return Err(ProviderError::Config(
                 "required ML-DSA epoch precedes activation".into(),
@@ -240,7 +275,7 @@ impl VeraRsProvider {
             activation_commitment: config.activation_commitment.into(),
         };
         let evidence = Mldsa65EvidenceStore::new(config.evidence_dir.clone());
-        let archive = Arc::new(VeraClient::new(&rpc_url));
+        let archive = Arc::new(VeraClient::new(archive_url));
         let recovery = edge::compat(async {
             archive
                 .restore_mldsa65_from_archive(
@@ -257,12 +292,9 @@ impl VeraRsProvider {
                 ProviderError::Config("ML-DSA finality evidence recovery timed out".into())
             })?
             .map_err(|error| ProviderError::Config(format!("ML-DSA finality evidence: {error}")))?;
-        let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
-            .map_err(|error| ProviderError::Config(format!("light client: {error}")))?;
-        let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
         Self::connect(
-            Arc::new(rpc),
-            Arc::new(acp),
+            rpc,
+            acp,
             FinalitySource::Live(Arc::new(Mldsa65LiveFinality::new(trust, archive, evidence))),
             GenesisSource::Configured(genesis),
             Actor::Signer(signer),

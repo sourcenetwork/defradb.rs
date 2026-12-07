@@ -56,7 +56,8 @@ impl HostedNode {
             listen: self.first_bound,
             ..self.config.clone()
         };
-        let (settings, _) = placed(&config, self.rpc_addr, &self.edge)?;
+        let (mut settings, _) = placed(&config, self.rpc_addr, &self.edge)?;
+        settings.finality_pin.clone_from(&self.finality_pin);
         let earlier = std::mem::replace(&mut held.device, device);
         let node = match self.unless_stopped(start_held(settings, &self.edge)).await {
             Bounded::Done(started) => started.map_err(HostError::Start)?,

@@ -25,7 +25,7 @@ pub(crate) async fn start(
 ) -> Result<DocumentAcpSetup> {
     let transport = match &config.transport {
         EmbeddedVeraTransport::Provided(transport)
-        | EmbeddedVeraTransport::PairedBackup(transport) => transport.clone(),
+        | EmbeddedVeraTransport::PairedBackup { transport, .. } => transport.clone(),
         EmbeddedVeraTransport::KeyringValidator {
             create,
             allow_backups,
@@ -43,25 +43,37 @@ pub(crate) async fn start(
             }
         }
     };
-    let relay = match &config.transport {
-        EmbeddedVeraTransport::PairedBackup(transport) => {
+    let (relay, finality) = match &config.transport {
+        EmbeddedVeraTransport::PairedBackup {
+            transport,
+            finality,
+        } => {
             let url = transport.proof_rpc.clone().ok_or_else(|| {
                 Error::VeraProvider(vera::ProviderError::Config(
                     "a paired backup requires an RPC route to the active device".into(),
                 ))
             })?;
-            Some(
-                vera::vera_rs::VeraRsClient::http_transport(
-                    url,
-                    config.tuning.request_timeout,
-                    edge,
-                )
-                .map_err(Error::VeraProvider)?,
+            let relay = vera::vera_rs::VeraRsClient::http_transport(
+                url.clone(),
+                config.tuning.request_timeout,
+                edge,
             )
+            .map_err(Error::VeraProvider)?;
+            (Some(relay), finality.as_ref().map(|pins| (url, pins)))
         }
-        _ => None,
+        _ => (None, None),
     };
-    let node = vera_embedded::HostedNode::start_serving(
+    let finality_pin = finality
+        .as_ref()
+        .map(|(url, pins)| vera_embedded::Mldsa65ActivationPin {
+            epoch: pins.activation_epoch,
+            commitment: pins.activation_commitment.into(),
+            archive: Some(vera_embedded::Mldsa65EvidenceArchive {
+                url: url.clone(),
+                through_epoch: pins.required_through,
+            }),
+        });
+    let node = vera_embedded::HostedNode::start_serving_with_finality(
         vera_embedded::HostConfig {
             transport,
             data_dir: config.data_dir.clone(),
@@ -73,6 +85,7 @@ pub(crate) async fn start(
             stop_deadline: config.stop_deadline,
         },
         config.rpc_listen,
+        finality_pin,
         edge,
     )
     .await?;
@@ -103,8 +116,33 @@ pub(crate) async fn start(
     };
     let consensus_key = node.consensus_key();
     let tuning = &config.tuning;
-    let provider = match &config.actor {
-        crate::EmbeddedVeraActor::Secp256k1Key(key) => {
+    let provider = match (finality, &config.actor) {
+        (Some((url, pins)), actor) => {
+            let signer = match actor {
+                crate::EmbeddedVeraActor::Secp256k1Key(key) => Arc::new(
+                    vera::vera_rs::Secp256k1Signer::from_slice(key).map_err(|error| {
+                        Error::VeraProvider(vera::ProviderError::Config(error.to_string()))
+                    })?,
+                )
+                    as Arc<dyn vera::vera_rs::DelegationSigner>,
+                crate::EmbeddedVeraActor::Signer(signer) => Arc::clone(signer),
+            };
+            vera::VeraRsProvider::with_live_transition(
+                rpc,
+                transport,
+                &url,
+                consensus_key,
+                node.genesis_id(),
+                pins,
+                signer,
+                worker,
+                tuning,
+                event_bus,
+                edge,
+            )
+            .await
+        }
+        (None, crate::EmbeddedVeraActor::Secp256k1Key(key)) => {
             vera::VeraRsProvider::with_transport(
                 rpc,
                 transport,
@@ -118,7 +156,7 @@ pub(crate) async fn start(
             )
             .await
         }
-        crate::EmbeddedVeraActor::Signer(signer) => {
+        (None, crate::EmbeddedVeraActor::Signer(signer)) => {
             vera::VeraRsProvider::with_signer(
                 rpc,
                 transport,
