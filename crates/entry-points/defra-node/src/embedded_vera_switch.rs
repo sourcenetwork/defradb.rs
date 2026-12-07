@@ -76,6 +76,17 @@ impl Node {
             .await?)
     }
 
+    /// Restore the exact public transport proof for a planned live backup takeover.
+    pub async fn install_embedded_vera_takeover_transport_proof(
+        &self,
+        evidence: Vec<u8>,
+    ) -> Result<()> {
+        Ok(self
+            .hosted_vera()?
+            .install_transport_proof_for_takeover(evidence)
+            .await?)
+    }
+
     /// Promote at a certified successor boundary using the staged local finality key,
     /// then submit pending ACP work.
     pub async fn take_over_planned_hybrid_embedded_vera(

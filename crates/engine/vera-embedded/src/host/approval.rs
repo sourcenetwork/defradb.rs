@@ -64,6 +64,30 @@ impl HostedNode {
         }
     }
 
+    /// Restore public transport evidence without stopping the live backup.
+    pub async fn install_transport_proof_for_takeover(
+        &self,
+        evidence: Vec<u8>,
+    ) -> crate::Result<()> {
+        let mut slot = self.held.replace().await;
+        let node = slot.node.as_mut().ok_or(HostError::NotRunning)?;
+        match self
+            .unless_stopped(node.install_transport_proof_for_takeover(evidence))
+            .await
+        {
+            super::Bounded::Done(result) => {
+                result.map_err(|error| HostError::refused(error).into())
+            }
+            super::Bounded::Elapsed => Err(HostError::SwitchElapsed {
+                deadline: self.start_deadline,
+                running: true,
+            }
+            .into()),
+            super::Bounded::Stopped => Err(HostError::NotRunning.into()),
+            super::Bounded::Runtime(error) => Err(HostError::Runtime(error).into()),
+        }
+    }
+
     /// Restore the accepted route before exposing the provider.
     pub async fn restore_hybrid_rpc(
         &self,
