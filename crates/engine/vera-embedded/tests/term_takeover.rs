@@ -762,3 +762,6 @@ async fn rotated_takeover(competing_rotation: bool) {
 
     phone.stop().await.unwrap();
 }
+
+#[path = "term_takeover/bulletin_fence.rs"]
+mod bulletin_fence;
