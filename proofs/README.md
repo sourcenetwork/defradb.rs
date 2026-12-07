@@ -101,7 +101,7 @@ it exactly or check a scaled-down instance of it.
 `constants::every_constant_agrees` fails when the code, a restating model or the
 table disagree.
 
-### Realized status — all 22 families bound
+### Realized status — all modeled families bound
 
 The multi-node behavioral tests of this harness (the partition, replication,
 replicator-lifecycle, KMS, parity and delivery suites, and the multi-node leg of

@@ -51,6 +51,7 @@ pub(crate) async fn write_local<S>(
     heads: &DocHeadsSnapshot,
     run: Run,
     inputs: &PreparedInputMemo,
+    context: &RequestContext,
 ) -> query::error::Result<()>
 where
     S: Store + 'static,
@@ -64,7 +65,7 @@ where
     )
     .await
     .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-    write_local_update(
+    let deferred_fields = write_local_update(
         stores.datastore,
         target.collection,
         doc,
@@ -75,6 +76,18 @@ where
         run,
         &db.options().embedding_config(),
         inputs,
+        context.async_embeddings(),
+    )
+    .await?;
+    crate::search::async_embedding::owe_pending(
+        db,
+        stores.datastore,
+        target.collection,
+        doc,
+        context,
+        modified_fields,
+        &deferred_fields,
+        false,
     )
     .await
 }

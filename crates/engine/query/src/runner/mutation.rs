@@ -797,7 +797,8 @@ where
         let mut context = self
             .context()
             .into_owned()
-            .with_encryption(mutation.encryption());
+            .with_encryption(mutation.encryption())
+            .with_async_embeddings(mutation.async_embeddings);
 
         if matches!(mutation.mutation_type, MutationType::Add) {
             match context.signing().cloned() {

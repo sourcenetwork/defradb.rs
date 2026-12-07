@@ -67,7 +67,8 @@ pub(crate) async fn write_local_update(
     run: query::update_parts::Run,
     embedding_config: &crate::search::EmbeddingClientConfig,
     prepared_inputs: &query::prepared::PreparedInputMemo,
-) -> query::error::Result<()> {
+    async_embeddings: bool,
+) -> query::error::Result<rapidhash::RapidHashSet<String>> {
     apply_field_ops(datastore, collection, doc, doc_short_id, modified_fields).await?;
     prepare_tagged_writes(
         datastore,
@@ -79,15 +80,38 @@ pub(crate) async fn write_local_update(
         prepared_inputs,
     )
     .await?;
-    let generated = crate::search::embedding::set_embedding_from_inputs(
-        &collection.schema().vector_embeddings,
-        doc,
-        false,
-        modified_fields,
-        embedding_config,
-        prepared_inputs,
-    )?;
-    modified_fields.extend(generated);
+    let deferred_fields = if async_embeddings {
+        let deferred = collection
+            .schema()
+            .vector_embeddings
+            .iter()
+            .filter(|embedding| {
+                !modified_fields.contains(&embedding.field_name)
+                    && embedding
+                        .fields
+                        .iter()
+                        .any(|field| modified_fields.contains(field))
+            })
+            .map(|embedding| embedding.field_name.clone())
+            .collect::<rapidhash::RapidHashSet<_>>();
+        for field in &deferred {
+            modified_fields.insert(field.clone());
+            doc.set(field.clone(), NormalValue::Null)
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        }
+        deferred
+    } else {
+        let generated = crate::search::embedding::set_embedding_from_inputs(
+            &collection.schema().vector_embeddings,
+            doc,
+            false,
+            modified_fields,
+            embedding_config,
+            prepared_inputs,
+        )?;
+        modified_fields.extend(generated);
+        rapidhash::RapidHashSet::default()
+    };
     collection
         .update_with_indexes_parts(
             datastore,
@@ -102,7 +126,8 @@ pub(crate) async fn write_local_update(
                 query::error::QueryError::document_not_found(id)
             }
             other => crate::error::index_write_query_error("update", other),
-        })
+        })?;
+    Ok(deferred_fields)
 }
 
 /// Persist a local CREATE: write the document + maintain indexes. A counter's

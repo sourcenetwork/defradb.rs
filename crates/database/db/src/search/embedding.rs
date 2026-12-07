@@ -166,7 +166,7 @@ pub(crate) async fn prefetch_embeddings(
 }
 
 /// The text an embedding embeds: each source field's value, one per line.
-fn source_text(embedding: &VectorEmbeddingDescription, doc: &Document) -> String {
+pub(crate) fn source_text(embedding: &VectorEmbeddingDescription, doc: &Document) -> String {
     let mut text = String::new();
     for field in &embedding.fields {
         if let Some(value) = doc.get(field) {

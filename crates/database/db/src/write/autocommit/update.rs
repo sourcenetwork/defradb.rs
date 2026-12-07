@@ -406,6 +406,7 @@ where
                     &heads,
                     run,
                     &inputs,
+                    &attempt.context,
                 )
                 .await?;
                 let updated = pipeline::write_blocks(

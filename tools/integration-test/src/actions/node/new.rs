@@ -104,6 +104,10 @@ pub struct NewNode {
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_timeout_ms: Option<u64>,
+    /// A Rust node that refuses async embedding writes once this many
+    /// deferred embeddings wait for the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_embedding_cap: Option<usize>,
     /// A node in a process of its own, which `Kill` and `CrashCommit` end:
     /// a plain Rust node under rust-http and cli, Go's node under go-http.
     /// It keeps its data in `databaseDir`, which it needs.
@@ -174,9 +178,9 @@ pub struct NewNode {
     pub commit_fault: bool,
     /// A Rust node whose embedder's write validator refuses the writes this
     /// describes. Access hooks need a transport, so it runs pinc even when
-    /// it is not networked.
+    /// it is not networked. Boxed to keep the action near the others' size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write_validator: Option<RefuseWrites>,
+    pub write_validator: Option<Box<RefuseWrites>>,
     /// A Rust node whose embedder's replication filter refuses the
     /// replicated documents this describes. Boxed to keep `Actions` within
     /// clippy's `large_enum_variant` bound.
@@ -243,6 +247,7 @@ impl Op for NewNode {
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
+        probe.async_embedding_cap = None;
         probe.deferred_index_sweep_ms = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
@@ -273,6 +278,13 @@ impl Op for NewNode {
             return Err(Failure::unsupported(format!(
                 "{} arguments commitGate and commitTimeoutMs under {:?}: they need a Rust \
                  node's HTTP server in this process",
+                Self::name(),
+                state.client_type()
+            )));
+        }
+        if self.async_embedding_cap.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument asyncEmbeddingCap under {:?}: Go has no async embeddings",
                 Self::name(),
                 state.client_type()
             )));
@@ -381,6 +393,7 @@ impl Op for NewNode {
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
+            async_embedding_cap: self.async_embedding_cap,
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_memory_budget,
@@ -390,7 +403,7 @@ impl Op for NewNode {
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
-                Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+                Arc::new(*validator) as Arc<dyn query::access_hooks::WriteValidator>
             }),
             replication_filter: self.replication_filter.clone().map(|filter| {
                 Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>

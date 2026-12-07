@@ -26,6 +26,61 @@ Omitted fields take their `@default(value: ...)` for Boolean, DateTime, String, 
 
 Creating a document whose content matches an existing one (including two all-default documents, or JSON objects whose keys differ only in order) fails with `a document with the given ID already exists`, because the docID is derived deterministically from content.
 
+# `defra.mutation.embeddings.async`: Embeddings can be generated after a write commits
+
+- **Parents:** ["go.mutation.embeddings"]
+
+An add, update or upsert mutation takes optional `asyncEmbeddings: Boolean`; collection document adds and single-document updates (`PATCH /api/v0/collections/{name}/document/{docID}`) take `asyncEmbeddings` as an HTTP query parameter, and `defradb client document add` takes `--async-embeddings`. Without it, embedding generation remains synchronous and a provider failure fails the mutation.
+
+# `defra.mutation.embeddings.async.default`: Synchronous embedding generation is the default
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.a_provider_failure_fails_a_write_without_the_async_option"]
+
+An add without `asyncEmbeddings` still asks the provider before committing; when the provider fails with `embedding provider returned 500 Internal Server Error`, the add fails with `embedding error: embedding provider returned 500 Internal Server Error` and stores no document.
+
+# `defra.mutation.embeddings.async.deferred`: A deferred embedding lands after the write
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.a_document_written_with_async_embeddings_becomes_searchable", "mutation.add.embeddings.asynchronous.an_async_add_in_an_explicit_transaction_commits_without_the_provider", "mutation.add.embeddings.asynchronous.async_embeddings_can_come_from_a_variable", "mutation.add.embeddings.asynchronous.a_later_explicit_vector_is_not_overwritten_by_the_deferred_answer"]
+
+With `asyncEmbeddings: true`, the document write commits without calling the embedding provider and the add returns its `_docID`; selecting the embedding field before the provider answers can see it absent. Once the provider answers, the node writes the vector in a later transaction and the document's similarity query returns it. The vector is written only if the source fields and the vector the write left in place are still the current ones, so a later explicit vector or update is never overwritten by an older embedding answer. The same holds for an add inside an explicit transaction, whose embeddings are owed when the transaction commits. `asyncEmbeddings` may be a variable; a value that is not a Boolean fails with `Argument 'asyncEmbeddings' of add mutation on 'User' must be a Boolean` (for an add on `User`).
+
+# `defra.mutation.embeddings.async.retry`: A provider failure does not fail the committed write
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.a_provider_failure_leaves_the_write_committed_and_is_retried"]
+
+When an async write commits and its provider then returns `embedding provider returned 500 Internal Server Error`, the write stays committed and queryable, the entry stays pending, and the node logs a warning (on the entry's first failure and then each time its failure count doubles). A failed entry counts its failures and is not asked again until its retry delay has passed: 1 second after the first failure, doubling with each failure up to 128 seconds, and 128 seconds for every failure after that. Nothing is dropped and there is no dead-letter set: an entry the provider keeps refusing is asked again every 128 seconds. Once the provider answers successfully, a later sweep writes the vector and makes the document searchable, without another document write.
+
+# `defra.mutation.embeddings.async.bound`: The pending log is bounded
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.async_backlog.a_full_backlog_refuses_async_writes_until_the_provider_catches_up"]
+
+A node holds at most 10,000 pending embedding entries by default (`DEFAULT_PENDING_EMBEDDING_CAP`; the node builder's `with_async_embedding_cap` sets another cap). An async write reserves room for every record it will append, including records still awaiting its transaction outcome; a write that would take the pending count past its cap fails with `deferred embeddings are at their cap of <cap>: async embedding writes are refused until the embedding provider catches up` and stores nothing. A reservation is released when its write does not commit, and writes without `asyncEmbeddings` are not affected. Once the provider answers and the log drains below the cap, async writes are accepted again. The number of pending entries, the cap, the refused writes and the retried entries are exposed by `DB::embedding_backlog`; every open path counts the entries its log holds.
+
+# `defra.mutation.embeddings.async.upsert`: An async upsert creates before embedding
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.an_async_upsert_creates_the_document_before_the_vector"]
+
+An upsert with no matching document and `asyncEmbeddings: true` creates the document without waiting for the provider. A provider failure leaves the document committed and queryable, and a successful retry writes the vector after the provider recovers.
+
+# `defra.mutation.embeddings.async.restart`: Pending embeddings survive a restart
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.add.embeddings.asynchronous.pending_embedding_survives_a_restart"]
+
+An async write whose provider has not answered remains in the durable pending log when the node stops and starts again with the same data directory, and a successful provider answer after the restart writes its vector.
+
+# `defra.mutation.embeddings.async.update`: An async update replaces the old vector later
+
+- **Parents:** ["defra.mutation.embeddings.async"]
+- **Scenarios:** ["mutation.update.embeddings.asynchronous.an_update_clears_the_old_vector_and_embeds_after_commit", "mutation.update.embeddings.asynchronous.a_save_with_a_signing_choice_defers_its_update"]
+
+An update naming a source field with `asyncEmbeddings: true` commits with the embedding field set to null before the provider is called. A save over an existing document that makes a signing choice reaches the node over HTTP as a document PATCH, which carries `asyncEmbeddings` the same way. Once the provider answers for the updated source text, the vector is written in a later transaction and the document scores with the new vector.
+
 # `go.mutation.unknown_field`: Writing a field the collection does not have
 
 - **Parents:** ["go.mutation"]

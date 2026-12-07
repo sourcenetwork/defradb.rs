@@ -333,6 +333,17 @@ where
         index_manager,
     )
     .await?;
+    crate::search::async_embedding::owe_pending(
+        db,
+        stores.datastore,
+        collection,
+        &doc,
+        context,
+        &rapidhash::RapidHashSet::default(),
+        &rapidhash::RapidHashSet::default(),
+        true,
+    )
+    .await?;
     let collection_block = write_branchable_collection_block(
         db,
         collection_name,

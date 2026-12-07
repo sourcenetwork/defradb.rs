@@ -296,6 +296,18 @@ fn encryption_is_asked_for_in_the_mutation() {
 }
 
 #[test]
+fn async_embeddings_are_asked_for_in_the_mutation() {
+    let options = AddOptions {
+        async_embeddings: true,
+        ..AddOptions::default()
+    };
+    assert_eq!(
+        add("Users", &[json!({"name": "Alice"})], &options).unwrap(),
+        r#"mutation { add_Users(input: [{name: "Alice"}], asyncEmbeddings: true) { _docID } }"#
+    );
+}
+
+#[test]
 fn a_filter_that_is_neither_an_object_nor_text_is_refused_with_go_text() {
     let error = delete_with_filter("Users", &Filter::from(json!(1))).unwrap_err();
     assert_eq!(error.to_string(), "unsupported filter type");

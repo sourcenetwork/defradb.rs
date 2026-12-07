@@ -21,6 +21,7 @@ pub(super) struct ServerSetup {
     pub downsample_task: Option<db::Background>,
     pub vector_rebuild_task: Option<db::Background>,
     pub deferred_index_task: Option<db::Background>,
+    pub async_embedding_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub refused_create_cleanup: Option<db::Background>,
     pub txn_cleanup_task: Option<db::Background>,
@@ -48,6 +49,7 @@ pub struct Node {
     pub(super) downsample_task: Option<db::Background>,
     pub(super) vector_rebuild_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<db::Background>,
+    pub(super) async_embedding_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub(super) refused_create_cleanup: Option<db::Background>,
     pub(super) txn_cleanup_task: Option<db::Background>,
@@ -360,6 +362,7 @@ impl Node {
             downsample_task: servers.downsample_task,
             vector_rebuild_task: servers.vector_rebuild_task,
             deferred_index_task: servers.deferred_index_task,
+            async_embedding_task: servers.async_embedding_task,
             #[cfg(feature = "vera")]
             refused_create_cleanup: servers.refused_create_cleanup,
             txn_cleanup_task: servers.txn_cleanup_task,

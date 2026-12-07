@@ -344,6 +344,15 @@ pub enum QueryError {
     #[error("fulltext search error: {0}")]
     FullTextAnalyzerUnavailable(storage::corekv::Error),
 
+    /// An async embedding write met a backlog of deferred embeddings at its
+    /// cap: the provider is that far behind, so the write is refused, and
+    /// nothing is stored, until the drain catches up.
+    #[error(
+        "deferred embeddings are at their cap of {cap}: async embedding writes are refused \
+         until the embedding provider catches up"
+    )]
+    EmbeddingBacklogFull { cap: usize },
+
     /// Schema validation error
     #[error("schema error: {0}")]
     Schema(#[from] schema::SchemaError),
@@ -474,6 +483,7 @@ impl QueryError {
             | Self::AccessCheckUnavailable { .. }
             | Self::NeedsInput(_)
             | Self::IndexOwed(_)
+            | Self::EmbeddingBacklogFull { .. }
             | Self::FullTextIndexNotReady { .. }
             | Self::Execution(_)
             | Self::UniqueViolation(_)

@@ -369,7 +369,10 @@ where
             crate::chunk::sync::plan_chunks(collection.schema(), &doc, None, context.encryption())?;
 
         let inputs = Some(&self.prepared_inputs);
-        pipeline::embed(&self.db, &collection, &mut doc, inputs).await?;
+        // An async write leaves its embeddings to the drain after commit.
+        if !context.async_embeddings() {
+            pipeline::embed(&self.db, &collection, &mut doc, inputs).await?;
+        }
         // The short ID comes from the memo, so a statement run again keeps
         // it. Keys are never minted here: the builder asks the memo for them.
         let identity = self.create_identity(&collection, ordinal).await?;
@@ -576,6 +579,7 @@ where
             &heads,
             query::update_parts::Run::First,
             &self.prepared_inputs,
+            context,
         )
         .await?;
         let update_pipeline::Updated {

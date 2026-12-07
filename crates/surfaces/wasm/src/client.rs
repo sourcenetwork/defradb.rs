@@ -297,6 +297,9 @@ impl DefraClient {
         db.load_collections()
             .await
             .map_err(|e| WasmError::Storage(format!("Failed to load collections: {}", e)))?;
+        db.count_embedding_backlog().await.map_err(|e| {
+            WasmError::Storage(format!("Failed to count pending embeddings: {}", e))
+        })?;
 
         let db = Arc::new(db);
         let (deferred_drain, registration) = futures::future::AbortHandle::new_pair();
@@ -308,6 +311,16 @@ impl DefraClient {
             });
             async move {
                 let _ = futures::future::Abortable::new(drain, registration).await;
+            }
+        });
+        wasm_bindgen_futures::spawn_local({
+            let drain = DB::run_embedding_drain(Arc::downgrade(&db), |every| {
+                gloo_timers::future::TimeoutFuture::new(
+                    u32::try_from(every.as_millis()).unwrap_or(u32::MAX),
+                )
+            });
+            async move {
+                drain.await;
             }
         });
         let document_acp: Arc<dyn acp::DocumentACP> =

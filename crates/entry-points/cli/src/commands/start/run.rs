@@ -241,6 +241,11 @@ impl Node {
             let _ = timeout(std::time::Duration::from_secs(1), task).await;
         }
 
+        if let Some(task) = self.async_embedding_task.take() {
+            task.abort();
+            let _ = timeout(std::time::Duration::from_secs(1), task).await;
+        }
+
         #[cfg(feature = "vera")]
         if let Some(task) = self.refused_create_cleanup.take() {
             task.abort();

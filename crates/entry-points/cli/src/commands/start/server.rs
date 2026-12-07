@@ -145,6 +145,7 @@ impl Node {
         info!("Vector index rebuild worker enabled");
 
         let deferred_index_task = Some(database.clone().start_owed_work());
+        let async_embedding_task = Some(database.clone().start_async_embedding_task().into());
         database.start_resumed_index_backfills();
 
         let acp_setup = Self::setup_document_acp(
@@ -383,6 +384,7 @@ impl Node {
             downsample_task,
             vector_rebuild_task,
             deferred_index_task,
+            async_embedding_task,
             #[cfg(feature = "vera")]
             refused_create_cleanup,
             txn_cleanup_task,

@@ -91,6 +91,8 @@ pub struct Mutation {
     pub encrypt_doc: bool,
     /// Specific field names to encrypt (field-level encryption)
     pub encrypt_fields: Vec<String>,
+    /// Whether generated embeddings are deferred until after the write commits.
+    pub async_embeddings: bool,
 }
 
 impl Mutation {
@@ -118,6 +120,7 @@ impl Mutation {
             document_mapping: DocumentMapping::new(),
             encrypt_doc: false,
             encrypt_fields: Vec::new(),
+            async_embeddings: false,
         }
     }
 
@@ -135,6 +138,7 @@ impl Mutation {
             document_mapping: DocumentMapping::new(),
             encrypt_doc: false,
             encrypt_fields: Vec::new(),
+            async_embeddings: false,
         }
     }
 
@@ -152,6 +156,7 @@ impl Mutation {
             document_mapping: DocumentMapping::new(),
             encrypt_doc: false,
             encrypt_fields: Vec::new(),
+            async_embeddings: false,
         }
     }
 
@@ -169,6 +174,7 @@ impl Mutation {
             document_mapping: DocumentMapping::new(),
             encrypt_doc: false,
             encrypt_fields: Vec::new(),
+            async_embeddings: false,
         }
     }
 
@@ -186,6 +192,7 @@ impl Mutation {
             document_mapping: DocumentMapping::new(),
             encrypt_doc: false,
             encrypt_fields: Vec::new(),
+            async_embeddings: false,
         }
     }
 
