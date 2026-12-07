@@ -4,6 +4,8 @@ import {
   ASK_DEFAULTS,
   BOOKS_MAX,
   PASSAGES_MAX,
+  PLAIN_DEFAULT,
+  PLAIN_MAX,
   askCounts,
   groupedPassages,
   groupedQuery,
@@ -11,6 +13,9 @@ import {
   groupedUsable,
   passageQuery,
   passageRows,
+  plainCount,
+  plainQuery,
+  plainRows,
   trimPerBook,
   vecLiteral,
 } from "../lib/grouped.ts";
@@ -130,4 +135,53 @@ test("the flat reply is trimmed to the same books and passages a grouped one giv
 test("vecLiteral writes every value the node is given", () => {
   assert.equal(vecLiteral(VEC), SHOWN);
   assert.equal(vecLiteral([]), "[]");
+});
+
+test("plainCount keeps the library-wide passage count inside what the page offers", () => {
+  assert.equal(plainCount(), PLAIN_DEFAULT);
+  assert.equal(plainCount("7"), 7);
+  assert.equal(plainCount(0), 1);
+  assert.equal(plainCount(PLAIN_MAX + 20), PLAIN_MAX);
+  assert.equal(plainCount(4.6), 5);
+  assert.equal(plainCount(""), PLAIN_DEFAULT);
+  assert.equal(plainCount(null), PLAIN_DEFAULT);
+  assert.equal(plainCount("nonsense"), PLAIN_DEFAULT);
+});
+
+test("the ungrouped query ranks the whole library by similarity under one limit", () => {
+  const q = plainQuery(vecLiteral(VEC), 12);
+  assert.match(q, /Book__body_chunk\(order: \{_alias: \{sim: DESC\}\}, limit: 12\)/);
+  assert.match(q, /sim: SIMILARITY\(body_v: \{vector: \[0\.125000, -0\.500000, 1\.000000\]\}\)/);
+  // the book each passage belongs to comes from the chunk's source relation
+  assert.match(q, /source \{ _docID title author \}/);
+  assert.match(q, /_docID text _sourceID/);
+  // one query over every book, so nothing narrows it and nothing groups it
+  assert.doesNotMatch(q, /groupBy/);
+  assert.doesNotMatch(q, /GROUP/);
+  assert.doesNotMatch(q, /filter/);
+  assert.doesNotMatch(q, /\$id/);
+  // the wide read a book-less fallback uses is this same query
+  assert.equal(passageQuery(vecLiteral(VEC), 12), q);
+});
+
+test("an ungrouped reply keeps the library order and names each passage's book", () => {
+  const rows = plainRows({
+    Book__body_chunk: [
+      { _docID: "c9", text: "closest", _sourceID: "b2", sim: 0.91, source: { title: "Two", author: "Bo" } },
+      { _docID: "c1", text: "next", _sourceID: "b1", sim: 0.72, source: { title: "One", author: "Ann" } },
+      // the same book can hold neighbouring passages
+      { _docID: "c2", text: "again", _sourceID: "b1", sim: 0.4, source: { title: "One", author: "Ann" } },
+      // an unembedded passage keeps its place with a null score
+      { _docID: "c5", text: "last", _sourceID: "b3", sim: null, source: { title: "Three", author: "Cy" } },
+      { _docID: "c6", text: "", _sourceID: "b4", sim: 0.3, source: null },
+    ],
+  });
+  assert.deepEqual(rows, [
+    { chunkID: "c9", bookID: "b2", title: "Two", author: "Bo", sim: 0.91, text: "closest" },
+    { chunkID: "c1", bookID: "b1", title: "One", author: "Ann", sim: 0.72, text: "next" },
+    { chunkID: "c2", bookID: "b1", title: "One", author: "Ann", sim: 0.4, text: "again" },
+    { chunkID: "c5", bookID: "b3", title: "Three", author: "Cy", sim: null, text: "last" },
+  ]);
+  assert.deepEqual(plainRows({}), []);
+  assert.deepEqual(plainRows({ Book__body_chunk: [] }), []);
 });

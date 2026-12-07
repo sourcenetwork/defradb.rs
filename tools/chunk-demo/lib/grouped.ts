@@ -8,6 +8,9 @@ export const PASSAGES_MAX = 10;
 
 export const ASK_DEFAULTS: AskCounts = { books: 5, passages: 3 };
 
+export const PLAIN_MAX = 50;
+export const PLAIN_DEFAULT = 10;
+
 const whole = (raw: unknown, fallback: number, max: number): number => {
   if (raw === undefined || raw === null || raw === "") return fallback;
   const n = Math.round(Number(raw));
@@ -20,6 +23,9 @@ export const askCounts = (books?: unknown, passages?: unknown): AskCounts => ({
   books: whole(books, ASK_DEFAULTS.books, BOOKS_MAX),
   passages: whole(passages, ASK_DEFAULTS.passages, PASSAGES_MAX),
 });
+
+/** How many passages one ungrouped read returns, across the whole library. */
+export const plainCount = (raw?: unknown): number => whole(raw, PLAIN_DEFAULT, PLAIN_MAX);
 
 export const vecLiteral = (v: number[]) => `[${v.map((x) => x.toFixed(6)).join(", ")}]`;
 
@@ -38,17 +44,27 @@ export const groupedQuery = (vec: string, counts: AskCounts) =>
   }
 }`;
 
-/** The per-passage read, for one book or for the fallback path on a node without a grouped plan. */
-export const passageQuery = (vec: string, limit: number, bookID = "") => {
-  const filter = bookID ? `, filter: {_sourceID: {_eq: $id}}` : "";
-  return `query${bookID ? " ($id: String)" : ""} {
-  Book__body_chunk(order: {_alias: {sim: DESC}}, limit: ${limit}${filter}) {
+/** The ungrouped read: the closest passages in the library, best first, whatever book they came from. */
+export const plainQuery = (vec: string, limit: number) =>
+  `query {
+  Book__body_chunk(order: {_alias: {sim: DESC}}, limit: ${limit}) {
     _docID text _sourceID
     sim: SIMILARITY(body_v: {vector: ${vec}})
     source { _docID title author }
   }
 }`;
-};
+
+/** The per-passage read, for one book or for the fallback path on a node without a grouped plan. */
+export const passageQuery = (vec: string, limit: number, bookID = "") =>
+  bookID
+    ? `query ($id: String) {
+  Book__body_chunk(order: {_alias: {sim: DESC}}, limit: ${limit}, filter: {_sourceID: {_eq: $id}}) {
+    _docID text _sourceID
+    sim: SIMILARITY(body_v: {vector: ${vec}})
+    source { _docID title author }
+  }
+}`
+    : plainQuery(vec, limit);
 
 export interface Passage {
   chunkID: string;
@@ -94,6 +110,9 @@ export function passageRows(data: any): Passage[] {
     text: r.text,
   }));
 }
+
+/** The ungrouped reply flattened in the node's own order, with the book each passage came from. */
+export const plainRows = (data: any): Passage[] => passageRows(data);
 
 /** True when every row carries a passage list, which only the grouped plan renders. */
 export function groupedUsable(data: any): boolean {

@@ -9,6 +9,9 @@ import {
   groupedRefused,
   passageQuery,
   passageRows,
+  plainCount,
+  plainQuery,
+  plainRows,
   trimPerBook,
   vecLiteral,
   vecShort,
@@ -388,31 +391,47 @@ export interface AskResult {
 const ungrouped = new Set<string>();
 
 /** Passage search that answers a reader's question with where in the book to read. */
-export async function ask(url: string, text: string, counts: AskCounts = ASK_DEFAULTS, bookID = "") {
+export async function ask(
+  url: string,
+  text: string,
+  counts: AskCounts = ASK_DEFAULTS,
+  bookID = "",
+  grouped = true,
+  plain: unknown = undefined,
+) {
   const howMany = askCounts(counts.books, counts.passages);
   const t0 = performance.now();
   const v = await embed(text);
   const embedMs = Math.round(performance.now() - t0);
   const t1 = performance.now();
-  // The old path is read wide enough that a book with many near passages cannot fill every slot itself.
   const wide = Math.min(200, howMany.books * howMany.passages * 4);
   let rows: Passage[] = [];
-  let sent = groupedQuery(vecShort(v), howMany);
-  // A single-book read would group to one book, so it goes straight to the per-passage path.
-  let fellBack = Boolean(bookID) || ungrouped.has(url);
-  if (!fellBack) {
-    const res = await gql(url, groupedQuery(vecLiteral(v), howMany));
-    if (!groupedRefused(res)) rows = groupedPassages(res.data);
-    else {
-      ungrouped.add(url);
-      fellBack = true;
+  let sent: string;
+  let plainLimit: number | null = null;
+  let fellBack = false;
+  if (!grouped) {
+    plainLimit = plainCount(plain);
+    rows = plainRows(await gqlData(url, plainQuery(vecLiteral(v), plainLimit)));
+    sent = plainQuery(vecShort(v), plainLimit);
+  } else {
+    sent = groupedQuery(vecShort(v), howMany);
+    // The old path is read wide enough that a book with many near passages cannot fill every slot itself.
+    // A single-book read would group to one book, so it goes straight to the per-passage path.
+    fellBack = Boolean(bookID) || ungrouped.has(url);
+    if (!fellBack) {
+      const res = await gql(url, groupedQuery(vecLiteral(v), howMany));
+      if (!groupedRefused(res)) rows = groupedPassages(res.data);
+      else {
+        ungrouped.add(url);
+        fellBack = true;
+      }
     }
-  }
-  if (fellBack) {
-    const query = passageQuery(vecLiteral(v), wide, bookID);
-    const d = await gqlData(url, query, bookID ? { id: bookID } : undefined);
-    rows = trimPerBook(passageRows(d), bookID ? { books: 1, passages: howMany.passages } : howMany);
-    sent = passageQuery(vecShort(v), wide, bookID);
+    if (fellBack) {
+      const query = passageQuery(vecLiteral(v), wide, bookID);
+      const d = await gqlData(url, query, bookID ? { id: bookID } : undefined);
+      rows = trimPerBook(passageRows(d), bookID ? { books: 1, passages: howMany.passages } : howMany);
+      sent = passageQuery(vecShort(v), wide, bookID);
+    }
   }
   const ms = Math.round(performance.now() - t1);
 
@@ -439,5 +458,14 @@ export async function ask(url: string, text: string, counts: AskCounts = ASK_DEF
       page: page?.index ?? 0,
     };
   });
-  return { embedMs, ms, results, books: howMany.books, passages: howMany.passages, sent, grouped: !fellBack };
+  return {
+    embedMs,
+    ms,
+    results,
+    books: howMany.books,
+    passages: howMany.passages,
+    plain: plainLimit,
+    sent,
+    grouped: !fellBack && grouped,
+  };
 }

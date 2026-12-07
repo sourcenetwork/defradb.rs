@@ -370,7 +370,8 @@ route("POST", "/api/:n/ask", async ([n], req) => {
   const b = await body(req);
   const text = String(b.text ?? "").trim();
   if (!text) throw new HttpError(400, "send a question in text");
-  return ask(nodes.get(n).url, text, askCounts(b.books, b.passages), String(b.bookID ?? ""));
+  const grouped = !(b.grouped === false || b.grouped === "false" || b.grouped === 0);
+  return ask(nodes.get(n).url, text, askCounts(b.books, b.passages), String(b.bookID ?? ""), grouped, b.plain);
 });
 
 route("GET", "/api/:n/collections", async ([n], _req, url) => {

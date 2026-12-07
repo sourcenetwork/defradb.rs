@@ -7,6 +7,8 @@ const THEME_KEY = "folio-theme";
 const FONT_KEY = "folio-font";
 const BOOKS_KEY = "folio-books";
 const PASSAGES_KEY = "folio-passages";
+const GROUPED_KEY = "folio-grouped";
+const PLAIN_KEY = "folio-passages-plain";
 
 const read = (k, d) => {
   try {
@@ -53,10 +55,11 @@ export const getFont = () => {
 };
 export const setFontPref = (f) => write(FONT_KEY, f);
 
-// How much an ask returns: books on the page, and passages shown from each.
+// How much an ask returns: books on the page, and passages shown from each, or passages across the library.
 export const BOOKS_MAX = 20;
 export const PASSAGES_MAX = 10;
-const ASK_DEFAULTS = { books: 5, passages: 3 };
+export const PLAIN_MAX = 50;
+const ASK_DEFAULTS = { books: 5, passages: 3, plain: 10 };
 
 const askCount = (raw, fallback, max) => {
   if (raw === undefined || raw === null || raw === "") return fallback;
@@ -64,13 +67,19 @@ const askCount = (raw, fallback, max) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(1, n)) : fallback;
 };
 
+// "off" is the only value that turns grouping off, so a fresh reader sees the grouped answer.
+export const getGrouped = () => read(GROUPED_KEY, "on") !== "off";
+export const setGroupedPref = (on) => write(GROUPED_KEY, on ? "on" : "off");
+
 export const getAskCounts = () => ({
   books: askCount(read(BOOKS_KEY, ""), ASK_DEFAULTS.books, BOOKS_MAX),
   passages: askCount(read(PASSAGES_KEY, ""), ASK_DEFAULTS.passages, PASSAGES_MAX),
+  plain: askCount(read(PLAIN_KEY, ""), ASK_DEFAULTS.plain, PLAIN_MAX),
 });
 export function setAskCounts(counts) {
   write(BOOKS_KEY, String(askCount(counts?.books, ASK_DEFAULTS.books, BOOKS_MAX)));
   write(PASSAGES_KEY, String(askCount(counts?.passages, ASK_DEFAULTS.passages, PASSAGES_MAX)));
+  write(PLAIN_KEY, String(askCount(counts?.plain, ASK_DEFAULTS.plain, PLAIN_MAX)));
 }
 
 export const getTheme = () => read(THEME_KEY, "");
