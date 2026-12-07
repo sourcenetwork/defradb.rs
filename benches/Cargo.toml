@@ -271,5 +271,9 @@ harness = false
 name = "historical_relation"
 harness = false
 
+[[bench]]
+name = "update_filter"
+harness = false
+
 [lints]
 workspace = true
