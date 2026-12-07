@@ -118,7 +118,7 @@ mimalloc.workspace = true
 # libc reads `kern.maxfilesperproc` there on the BSDs and macOS, and sends the
 # wizard's health-check node its interrupt (commands::wizard::health_check).
 [target.'cfg(unix)'.dependencies]
-rlimit = "0.11"
+rlimit = "0.12"
 libc = "0.2"
 
 [features]
