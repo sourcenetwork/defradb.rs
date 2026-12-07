@@ -359,7 +359,7 @@ A node takes at most `--max-merge-depth` blocks of one document's history at onc
 - **Parents:** ["defra.chunk.replicate"]
 - **Scenarios:** ["chunk::write_text_crdt::concurrent_text_edits_rebuild_the_merged_chunks"]
 
-Two nodes add the same `Note` with `body: String @chunk @crdt(type: text)`, edit different parts of its text apart, and replicate. Both nodes end with the merged text and one `Note__body_chunk` with the same `_docID` and text. A later edit replicates with its new chunk, and deleting the note removes the note and its chunks on both nodes.
+Two nodes add the same `Note` with `body: String @chunk @crdt(type: text)`, edit different parts of its text apart, and replicate. Both nodes end with the merged text and one `Note__body_chunk` with the same `_docID`, `sourceCID`, and text. For a merge with multiple Text heads, the source names the head with the highest priority, breaking ties by the greatest CID string. Rebuilt chunks have no vectors, since the schema refuses embeddings over a chunked Text field. A third node that joins after the merge reads the same text, `sourceCID`, and chunk ID. A later edit replicates with a fresh `sourceCID` and chunk ID, and deleting the note removes the note and its chunks from all three nodes.
 
 # `defra.chunk.replicate.signed`: Signing peers that write the same unprotected text show each chunk once
 
