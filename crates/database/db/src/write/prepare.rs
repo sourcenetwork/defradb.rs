@@ -546,7 +546,7 @@ where
         let authority = acp::outbox::prepare_relationship(provider, &stage)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        memo.insert_projection_authority(request, Arc::new(authority));
+        memo.insert_relationship_authority(request, Arc::new(authority));
         answers[index] = Some(Arc::from(b"true".as_slice()));
     }
     let ordinary_answers = resolve_inputs(db, context, ordinary).await?;
@@ -814,6 +814,7 @@ where
         };
         if modified_fields.is_none() {
             if let Some(signing_config) = signing_config {
+                let no_owner = self.db.states_no_owner(collection.schema(), context);
                 let blocks = if signing_config.remote_signer.is_some() {
                     let inputs = query::prepared::PreparedInputMemo::default();
                     loop {
@@ -825,6 +826,7 @@ where
                             context.encryption(),
                             Some(signing_config),
                             Some(&inputs),
+                            no_owner,
                         ) {
                             Ok(blocks) => break blocks,
                             Err(crate::block::builder::BuildError::NeedsInput(request)) => {
@@ -841,13 +843,15 @@ where
                         }
                     }
                 } else {
-                    crate::block::builder::compute_document_blocks(
+                    crate::block::builder::compute_document_blocks_with_inputs(
                         collection.crdts(),
                         &doc,
                         collection.schema(),
                         identity,
                         context.encryption(),
                         Some(signing_config),
+                        None,
+                        no_owner,
                     )
                     .map_err(|error| {
                         query::error::QueryError::execution(format!(

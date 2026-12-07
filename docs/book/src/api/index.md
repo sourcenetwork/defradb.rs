@@ -7,8 +7,9 @@ pool, the engine, the query pipeline.
 
 An axum server on the edge, with data-path routes moved onto the pool:
 
-- **GraphQL** at `POST/GET /api/v0/graphql`, subscriptions over the WebSocket
-  `/graphql/ws`; Go-compatible API prefixes mounted beside the Rust ones.
+- **GraphQL** at `POST/GET /api/v0/graphql` (GET runs queries only and refuses a
+  mutation), subscriptions over the WebSocket `/graphql/ws`; Go-compatible API
+  prefixes mounted beside the Rust ones.
 - **Transaction routes** (`/tx`): begin, commit, discard, in-transaction schema and
   document work (see [Explicit transactions](../txn/explicit.md)).
 - **Collections REST**: documents by DocID, describe, exists, versions, truncate;

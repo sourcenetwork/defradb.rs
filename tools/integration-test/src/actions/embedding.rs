@@ -17,7 +17,12 @@ use crate::test_case::State;
 pub const EMBEDDING_CAPTURE: &str = "embedding";
 /// The words the model's vectors count, one dimension each.
 pub const EMBEDDING_WORDS: [&str; 3] = ["rivers", "engines", "music"];
-const MODEL_CAPTURE: &str = "embeddingModel";
+/// The capture holding the test model's name, for an `@embedding` that names
+/// its model but takes its URL from the node.
+pub const MODEL_CAPTURE: &str = "embeddingModel";
+/// The path under which the model answers every vector moved by the number
+/// after it in each dimension, as another model would answer the same text.
+const SHIFT_PATH: &str = "/shift/";
 const SEEN_CAPTURE: &str = "embeddingSeen";
 
 /// What the model answers for `text`: how often each of [`EMBEDDING_WORDS`]
@@ -40,6 +45,12 @@ struct Model {
     /// The model names that answer each request only after this many ms.
     delays: Atom<Vec<(String, u64)>>,
     runs: AtomicU64,
+}
+
+/// The URL of the test model that answers each vector moved by `shift`, for
+/// a node whose `@embedding` gives no URL of its own.
+pub fn shifted_model_url(shift: u32) -> String {
+    format!("{}{SHIFT_PATH}{shift}", model().url)
 }
 
 fn model() -> &'static Model {
@@ -68,6 +79,17 @@ fn answer(mut stream: TcpStream) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone the stream"));
     let mut length = 0;
     let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return;
+    }
+    let shift = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|path| path.strip_prefix(SHIFT_PATH))
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|shift| shift.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    line.clear();
     while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
         let header = line.trim().to_ascii_lowercase();
         if header.is_empty() {
@@ -111,7 +133,10 @@ fn answer(mut stream: TcpStream) {
     let data: Vec<Value> = texts
         .iter()
         .enumerate()
-        .map(|(index, text)| json!({ "index": index, "embedding": embedding_of(text) }))
+        .map(|(index, text)| {
+            let embedding: Vec<f64> = embedding_of(text).iter().map(|v| v + shift).collect();
+            json!({ "index": index, "embedding": embedding })
+        })
         .collect();
     if let Some((_, ms)) = model()
         .delays

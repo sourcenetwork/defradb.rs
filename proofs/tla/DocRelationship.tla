@@ -33,7 +33,7 @@
 \*   crates/database/db/src/access/dac/client/checks.rs DocumentRelationships::requestor,
 \*     requestor_in_txn, collection_policy, relationship_target
 \*   crates/database/db/src/access/dac/client/in_txn.rs DocumentRelationships::autocommit,
-\*     in_txn and AutocommitTxn
+\*     in_txn; crates/database/db/src/access/dac/client/write.rs RelationshipWrite::run
 \*   crates/database/db/src/access/dac/client/settle.rs publish_document_update
 \*   crates/entry-points/defra-node/src/acp_ops.rs DbAcpOps and
 \*     crates/database/db/src/client/db_client.rs DbClient

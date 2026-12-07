@@ -67,10 +67,11 @@ fn test_net_config_defaults() {
     assert_eq!(config.pinc_bind_addr, None);
     assert_eq!(config.pinc_bind_port, None);
     assert!(config.pinc_public_addrs.is_empty());
-    // Unset, the endpoint binds loopback, as Go's default does.
+    // Unset, the endpoint binds loopback, as Go's default does, on Go's
+    // default port.
     assert_eq!(
         config.pinc_bind(),
-        std::net::SocketAddr::from(([127, 0, 0, 1], 0))
+        std::net::SocketAddr::from(([127, 0, 0, 1], 9171))
     );
     assert!(config.pinc_allowed_peers.is_empty());
     assert!(config.pinc_hubs.is_empty());

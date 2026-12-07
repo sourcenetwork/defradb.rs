@@ -825,7 +825,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacStatus"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/document/is-owner": {
@@ -848,7 +848,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DocumentRead"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/document/policy": {
@@ -1014,7 +1014,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacRelationAdd"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/node/disable": {
@@ -1185,7 +1185,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "NacRelationAdd"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/node/source-permission": {
@@ -1256,7 +1256,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacStatus"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/policy/{id}": {
@@ -1290,7 +1290,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacStatus"
+        "x-defra-permission": "dynamic"
       }
     },
     "/acp/status": {
@@ -1314,7 +1314,7 @@
         "tags": [
           "acp"
         ],
-        "x-defra-permission": "DacStatus"
+        "x-defra-permission": "dynamic"
       }
     },
     "/actions": {
@@ -1493,7 +1493,7 @@
         "tags": [
           "block"
         ],
-        "x-defra-permission": "SignatureVerify"
+        "x-defra-permission": "dynamic"
       }
     },
     "/block/verify-signature": {
@@ -1893,7 +1893,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionPatch"
+        "x-defra-permission": "dynamic"
       }
     },
     "/collections/{name}": {
@@ -1970,7 +1970,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionGet"
+        "x-defra-permission": "dynamic"
       },
       "patch": {
         "description": "Update document(s) in a collection",
@@ -2226,7 +2226,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionTruncate"
+        "x-defra-permission": "dynamic"
       }
     },
     "/collections/{name}/encrypted-indexes": {
@@ -2384,7 +2384,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionGet"
+        "x-defra-permission": "dynamic"
       }
     },
     "/collections/{name}/history/prune": {
@@ -2418,7 +2418,7 @@
         "tags": [
           "collection"
         ],
-        "x-defra-permission": "CollectionTruncate"
+        "x-defra-permission": "dynamic"
       }
     },
     "/collections/{name}/indexes": {
@@ -2913,7 +2913,7 @@
         "tags": [
           "graphql"
         ],
-        "x-defra-permission": "DocumentUpdate"
+        "x-defra-permission": "dynamic"
       }
     },
     "/graphql/ws": {
@@ -3518,7 +3518,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerConnect"
+        "x-defra-permission": "dynamic"
       }
     },
     "/p2p/manage/query": {
@@ -3542,7 +3542,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerConnect"
+        "x-defra-permission": "dynamic"
       }
     },
     "/p2p/peers/{peer_id}": {
@@ -3576,7 +3576,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerInfo"
+        "x-defra-permission": "dynamic"
       }
     },
     "/p2p/replicators": {
@@ -3677,7 +3677,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerInfo"
+        "x-defra-permission": "dynamic"
       }
     },
     "/p2p/sync/status": {
@@ -3701,7 +3701,7 @@
         "tags": [
           "p2p"
         ],
-        "x-defra-permission": "P2pPeerInfo"
+        "x-defra-permission": "dynamic"
       }
     },
     "/purge": {
@@ -3739,7 +3739,7 @@
         "tags": [
           "schema"
         ],
-        "x-defra-permission": "CollectionGet"
+        "x-defra-permission": "dynamic"
       }
     },
     "/storage/stats": {
@@ -3774,7 +3774,7 @@
         "tags": [
           "storage"
         ],
-        "x-defra-permission": "DocumentRead"
+        "x-defra-permission": "dynamic"
       }
     },
     "/tx": {
@@ -4049,7 +4049,7 @@
         "tags": [
           "view"
         ],
-        "x-defra-permission": "ViewGc"
+        "x-defra-permission": "dynamic"
       }
     }
   },
