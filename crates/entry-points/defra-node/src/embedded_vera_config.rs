@@ -25,6 +25,13 @@ pub enum EmbeddedVeraTransport {
         /// Finality pins provisioned with the verified deployment anchor.
         finality: Option<crate::Mldsa65FinalityConfig>,
     },
+    /// Reopen a retired voter using the local committee archive and its certified follow route.
+    RetiredBackup {
+        /// Protected device credentials and the certified successor's RPC route.
+        transport: vera_embedded::HostTransport,
+        /// Finality pins matching the original installed deployment.
+        finality: crate::Mldsa65FinalityConfig,
+    },
     /// Serve as a switchable active device and retain its authenticated follow route.
     PairedActive {
         /// Admitted device credentials. A recovered promotion supplies the certified

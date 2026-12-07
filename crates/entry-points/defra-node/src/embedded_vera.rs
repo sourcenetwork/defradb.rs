@@ -25,7 +25,8 @@ pub(crate) async fn start(
 ) -> Result<DocumentAcpSetup> {
     let transport = match &config.transport {
         EmbeddedVeraTransport::Provided(transport)
-        | EmbeddedVeraTransport::PairedBackup { transport, .. } => transport.clone(),
+        | EmbeddedVeraTransport::PairedBackup { transport, .. }
+        | EmbeddedVeraTransport::RetiredBackup { transport, .. } => transport.clone(),
         EmbeddedVeraTransport::PairedActive { transport, .. } => {
             if !matches!(
                 &config.device,
@@ -73,26 +74,28 @@ pub(crate) async fn start(
             }
         }
     };
-    let (mut route, pins) = match &config.transport {
-        EmbeddedVeraTransport::PairedBackup {
-            transport,
-            finality,
-        } => {
-            let url = transport.proof_rpc.clone().ok_or_else(|| {
+    let (pins, use_remote_archive) = match &config.transport {
+        EmbeddedVeraTransport::PairedBackup { finality, .. } => (finality.as_ref(), true),
+        EmbeddedVeraTransport::RetiredBackup { finality, .. }
+        | EmbeddedVeraTransport::PairedActive { finality, .. } => (Some(finality), false),
+        _ => (None, false),
+    };
+    let mut route = match &config.transport {
+        EmbeddedVeraTransport::PairedBackup { .. } | EmbeddedVeraTransport::RetiredBackup { .. } => {
+            Some(transport.proof_rpc.clone().ok_or_else(|| {
                 Error::VeraProvider(vera::ProviderError::Config(
                     "a paired backup requires an RPC route to the active device".into(),
                 ))
-            })?;
-            (Some(url), finality.as_ref())
+            })?)
         }
-        EmbeddedVeraTransport::PairedActive { finality, .. } => (None, Some(finality)),
-        _ => (None, None),
+        _ => None,
     };
     let finality_pin = pins.map(|pins| vera_embedded::Mldsa65ActivationPin {
         epoch: pins.activation_epoch,
         commitment: pins.activation_commitment.into(),
         archive: route
             .as_ref()
+            .filter(|_| use_remote_archive)
             .map(|url| vera_embedded::Mldsa65EvidenceArchive {
                 url: url.clone(),
                 through_epoch: pins.required_through,
