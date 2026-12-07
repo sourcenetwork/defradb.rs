@@ -20,7 +20,9 @@ use vera_client::administration::{
     Mldsa65EvidenceStore, Mldsa65LiveFinality, Mldsa65ScheduleAnchor,
 };
 use vera_client::VeraClient;
-use vera_domain::{BlockId, ConsensusPublicKey, Mldsa65TransitionTrust, ModuleId};
+use vera_domain::{
+    BlockId, ConsensusPublicKey, FinalityTrust as _, Mldsa65TransitionTrust, ModuleId,
+};
 use vera_modules::acp::types::PolicyRecord;
 use vera_modules::vera::command_keys::{command_key_record_key, CommandKeyRecord};
 
@@ -90,6 +92,23 @@ pub struct VeraRsProvider {
     light_client_observability: Arc<AtomicU64>,
     _light_client_observer: edge::Service,
     edge: edge::Edge,
+}
+
+fn check_worker_binding_revision(
+    holder: (u64, u64, BlockId),
+    record: (u64, u64, BlockId),
+) -> crate::Result<()> {
+    let (holder_height, holder_term, holder_id) = holder;
+    let (record_height, record_term, record_id) = record;
+    if record_height < holder_height
+        || record_term != holder_term
+        || (record_height == holder_height && record_id != holder_id)
+    {
+        return Err(ProviderError::Unavailable(
+            "Vera worker binding is not from the holder's finalized branch".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn derive_ws_url(rpc_url: &str) -> String {
@@ -569,10 +588,30 @@ impl VeraRsProvider {
                     "hybrid signing requires an authenticated Vera genesis".into(),
                 )
             })?;
+            // A backup can serve a certified absence from before the enrollment.
+            // Require its binding proof to reach the holder's certified revision.
+            let unavailable =
+                |error: String| ProviderError::Unavailable(format!("Vera worker binding: {error}"));
+            let head = client.holder_finalized_head(deployment).await?;
+            let holder = light_client
+                .proof_client()
+                .finalized_block(&head)
+                .map_err(|error| unavailable(error.to_string()))?;
+            edge::compat(light_client.wait_for_height(holder.height, tuning.receipt_timeout))
+                .await
+                .map_err(|error| unavailable(error.to_string()))?;
             let key = command_key_record_key(worker.public_key());
             let response = edge::compat(light_client.read_current_record(ModuleId::Vera, &key))
                 .await
-                .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
+                .map_err(|error| unavailable(error.to_string()))?;
+            let record = light_client
+                .proof_client()
+                .finalized_block(&response.revision)
+                .map_err(|error| unavailable(error.to_string()))?;
+            check_worker_binding_revision(
+                (holder.height, holder.term, holder.id()),
+                (record.height, record.term, record.id()),
+            )?;
             if let Some(record) = response.record.value {
                 let binding = CommandKeyRecord::decode(&record)
                     .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
@@ -1676,6 +1715,25 @@ mod tests {
     use crypto::PrivateKey;
     use identity::Identity;
     use vera_client::Secp256k1SigningKey as SigningKey;
+
+    #[test]
+    fn staged_worker_requires_a_binding_proof_at_the_certified_holder_advance() {
+        let holder = (56, 2, BlockId(B256::repeat_byte(1)));
+        let other = BlockId(B256::repeat_byte(2));
+        for record in [
+            (55, 2, other),
+            (56, 2, other),
+            (57, 1, other),
+            (57, 3, other),
+        ] {
+            assert!(matches!(
+                check_worker_binding_revision(holder, record),
+                Err(ProviderError::Unavailable(_))
+            ));
+        }
+        check_worker_binding_revision(holder, holder).unwrap();
+        check_worker_binding_revision(holder, (57, 2, other)).unwrap();
+    }
 
     #[nuclei::test]
     async fn trusted_consensus_key_is_required_before_connecting() {
