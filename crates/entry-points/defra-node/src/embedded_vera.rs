@@ -43,7 +43,7 @@ pub(crate) async fn start(
             }
         }
     };
-    let (relay, finality) = match &config.transport {
+    let (route, finality) = match &config.transport {
         EmbeddedVeraTransport::PairedBackup {
             transport,
             finality,
@@ -53,13 +53,7 @@ pub(crate) async fn start(
                     "a paired backup requires an RPC route to the active device".into(),
                 ))
             })?;
-            let relay = vera::vera_rs::VeraRsClient::http_transport(
-                url.clone(),
-                config.tuning.request_timeout,
-                edge,
-            )
-            .map_err(Error::VeraProvider)?;
-            (Some(relay), finality.as_ref().map(|pins| (url, pins)))
+            (Some(url.clone()), finality.as_ref().map(|pins| (url, pins)))
         }
         _ => (None, None),
     };
@@ -89,6 +83,14 @@ pub(crate) async fn start(
         edge,
     )
     .await?;
+    let node = if let Some((url, _)) = &finality {
+        let endpoint = vera::vera_rs::HybridRpcEndpoint::new(url, node.genesis_id().into())
+            .map_err(|error| vera::ProviderError::Config(error.to_string()))
+            .map_err(Error::VeraProvider)?;
+        node.with_hybrid_rpc(endpoint)
+    } else {
+        node
+    };
     let threads = node.threads();
     tracing::info!(
         chain_id = node.chain_id(),
@@ -110,9 +112,28 @@ pub(crate) async fn start(
         .map_err(Error::VeraProvider)?
     };
     let transport = Arc::new(node.transport(config.tuning.request_timeout));
-    let rpc: Arc<dyn vera::vera_rs::RpcTransport> = match relay {
-        Some(active) => Arc::new(transport.with_submission_relay(active)),
-        None => transport.clone(),
+    let rpc: Arc<dyn vera::vera_rs::RpcTransport> = match (route, node.hybrid_rpc()) {
+        (_, Some(endpoint)) => Arc::new(
+            transport.with_submission_relay(
+                vera::vera_rs::VeraRsClient::hybrid_http_transport(
+                    endpoint.clone(),
+                    config.tuning.request_timeout,
+                    edge,
+                )
+                .map_err(Error::VeraProvider)?,
+            ),
+        ),
+        (Some(url), None) => Arc::new(
+            transport.with_submission_relay(
+                vera::vera_rs::VeraRsClient::http_transport(
+                    url,
+                    config.tuning.request_timeout,
+                    edge,
+                )
+                .map_err(Error::VeraProvider)?,
+            ),
+        ),
+        (None, None) => transport.clone(),
     };
     let consensus_key = node.consensus_key();
     let tuning = &config.tuning;
@@ -127,10 +148,19 @@ pub(crate) async fn start(
     let provider = match (finality, local_finality, &config.actor) {
         (Some((url, pins)), None, actor) => {
             let signer = embedded_signer(actor)?;
-            vera::VeraRsProvider::with_live_transition(
+            let endpoint = node
+                .hybrid_rpc()
+                .expect("transitioned backup has a shared endpoint");
+            let archive = Arc::new(
+                vera_embedded::VeraClient::new(url)
+                    .with_hybrid_endpoint(endpoint.clone())
+                    .map_err(|error| vera::ProviderError::Config(error.to_string()))
+                    .map_err(Error::VeraProvider)?,
+            );
+            vera::VeraRsProvider::with_live_transition_archive(
                 rpc,
                 transport,
-                &url,
+                archive,
                 consensus_key,
                 node.genesis_id(),
                 pins,

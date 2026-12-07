@@ -17,9 +17,14 @@ pub struct VeraRsClient {
 
 /// JSON-RPC over HTTP to the node at `url`.
 pub(super) struct HttpTransport {
-    url: String,
+    target: Target,
     http: http_client::Client,
     next_id: AtomicU64,
+}
+
+enum Target {
+    Fixed(String),
+    Hybrid(vera_client::HybridRpcEndpoint),
 }
 
 impl HttpTransport {
@@ -28,9 +33,20 @@ impl HttpTransport {
         request_timeout: Duration,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
-        let http = http_client::Client::builder(edge.clone());
+        Self::with_target(Target::Fixed(url), request_timeout, edge)
+    }
+
+    fn with_target(
+        target: Target,
+        request_timeout: Duration,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
+        let mut http = http_client::Client::builder(edge.clone());
+        if matches!(target, Target::Hybrid(_)) {
+            http = http.no_proxy().no_redirect();
+        }
         Ok(Self {
-            url,
+            target,
             http: http
                 .timeout(request_timeout)
                 .build()
@@ -46,9 +62,17 @@ impl HttpTransport {
         maximum: usize,
     ) -> crate::Result<serde_json::Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let endpoint;
+        let url = match &self.target {
+            Target::Fixed(url) => url.as_str(),
+            Target::Hybrid(route) => {
+                endpoint = route.url();
+                endpoint.as_str()
+            }
+        };
         let mut response = self
             .http
-            .post(&self.url)
+            .post(url)
             .json(&serde_json::json!({
                 "jsonrpc": "2.0", "id": id, "method": method, "params": params,
             }))
@@ -122,6 +146,19 @@ impl VeraRsClient {
         edge: &edge::Edge,
     ) -> crate::Result<Arc<dyn RpcTransport>> {
         Ok(Arc::new(HttpTransport::new(url, request_timeout, edge)?))
+    }
+
+    /// Build a submission transport that shares a verified route with the archive client.
+    pub fn hybrid_http_transport(
+        endpoint: vera_client::HybridRpcEndpoint,
+        request_timeout: Duration,
+        edge: &edge::Edge,
+    ) -> crate::Result<Arc<dyn RpcTransport>> {
+        Ok(Arc::new(HttpTransport::with_target(
+            Target::Hybrid(endpoint),
+            request_timeout,
+            edge,
+        )?))
     }
 
     /// A client that reaches the node through `transport`.

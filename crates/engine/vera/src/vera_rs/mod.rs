@@ -52,3 +52,6 @@ pub use vera_delegation::signer::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use worker::NativeWorker;
+
+/// Shared authenticated RPC routing for embedded backup clients.
+pub use vera_client::HybridRpcEndpoint;

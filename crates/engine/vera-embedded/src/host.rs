@@ -326,6 +326,7 @@ pub struct HostedNode {
     /// The device the node runs as is the slot's.
     config: HostConfig,
     finality_pin: Option<vera_node::Mldsa65ActivationPin>,
+    hybrid_rpc: Option<vera_client::HybridRpcEndpoint>,
     link: Link,
     consensus_key: String,
     /// The same key, which receipts and blocks the host reads are verified
@@ -358,6 +359,19 @@ trait ConfigureTestNode: FnOnce(&mut EmbeddedConfig) {}
 impl<Callback> ConfigureTestNode for Callback where Callback: FnOnce(&mut EmbeddedConfig) {}
 
 impl HostedNode {
+    /// Share the verified endpoint with backup submission and archived proofs.
+    #[must_use]
+    pub fn with_hybrid_rpc(mut self, endpoint: vera_client::HybridRpcEndpoint) -> Self {
+        self.hybrid_rpc = Some(endpoint);
+        self
+    }
+
+    /// The route used by the backup’s submission and evidence clients.
+    #[must_use]
+    pub fn hybrid_rpc(&self) -> Option<&vera_client::HybridRpcEndpoint> {
+        self.hybrid_rpc.as_ref()
+    }
+
     /// Creates or reopens the deployment and returns once the node serves
     /// requests. Its threads run on `edge`'s CPUs when `edge` holds cores of
     /// its own; a refused pin fails the start before the node builds its
@@ -446,6 +460,7 @@ impl HostedNode {
             stop_deadline: config.stop_deadline,
             config,
             finality_pin,
+            hybrid_rpc: None,
         })
     }
 

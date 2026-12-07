@@ -253,6 +253,37 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
+        Self::with_live_transition_archive(
+            rpc,
+            acp,
+            Arc::new(VeraClient::new(archive_url)),
+            historical_key,
+            genesis,
+            config,
+            signer,
+            worker,
+            tuning,
+            event_bus,
+            edge,
+        )
+        .await
+    }
+
+    /// Use the caller’s archive client for committee proof recovery and refresh.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn with_live_transition_archive(
+        rpc: Arc<dyn RpcTransport>,
+        acp: Arc<dyn AcpTransport>,
+        archive: Arc<VeraClient>,
+        historical_key: &str,
+        genesis: [u8; 32],
+        config: &Mldsa65FinalityConfig,
+        signer: Arc<dyn DelegationSigner>,
+        worker: NativeWorker,
+        tuning: &AcpTuning,
+        event_bus: Option<Arc<dyn Bus>>,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
         if config.required_through < config.activation_epoch {
             return Err(ProviderError::Config(
                 "required ML-DSA epoch precedes activation".into(),
@@ -275,7 +306,6 @@ impl VeraRsProvider {
             activation_commitment: config.activation_commitment.into(),
         };
         let evidence = Mldsa65EvidenceStore::new(config.evidence_dir.clone());
-        let archive = Arc::new(VeraClient::new(archive_url));
         let recovery = edge::compat(async {
             archive
                 .restore_mldsa65_from_archive(
