@@ -116,6 +116,7 @@ pub struct SyncDiagnostics {
     pending_dag_capacity_shed: AtomicU64,
     gossip_heads_deferred: AtomicU64,
     gossip_heads_shed: AtomicU64,
+    unsigned_documents_refused: AtomicU64,
     pending_dag_retry_dispatched: AtomicU64,
     pending_dag_retry_suppressed: AtomicU64,
     pending_dag_fetch_deferred_unavailable: AtomicU64,
@@ -166,6 +167,9 @@ pub struct SyncDiagnosticsSnapshot {
     pub gossip_heads_deferred: u64,
     /// Gossip heads refused with the durable store full: counted losses (#2489).
     pub gossip_heads_shed: u64,
+    /// Pushed unsigned documents of a collection under a policy, refused as
+    /// they arrived on this node in Vera mode.
+    pub unsigned_documents_refused: u64,
     pub pending_dag_retry_dispatched: u64,
     pub pending_dag_retry_suppressed: u64,
     pub pending_dag_fetch_deferred_unavailable: u64,
@@ -231,6 +235,7 @@ impl SyncDiagnostics {
             pending_dag_capacity_shed: self.pending_dag_capacity_shed.load(Ordering::Relaxed),
             gossip_heads_deferred: self.gossip_heads_deferred.load(Ordering::Relaxed),
             gossip_heads_shed: self.gossip_heads_shed.load(Ordering::Relaxed),
+            unsigned_documents_refused: self.unsigned_documents_refused.load(Ordering::Relaxed),
             pending_dag_retry_dispatched: self.pending_dag_retry_dispatched.load(Ordering::Relaxed),
             pending_dag_retry_suppressed: self.pending_dag_retry_suppressed.load(Ordering::Relaxed),
             pending_dag_fetch_deferred_unavailable: self
@@ -375,6 +380,11 @@ impl SyncDiagnostics {
 
     pub fn record_receive_gate_refusal(&self) {
         self.receive_gate_refusals.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_unsigned_document_refused(&self) {
+        self.unsigned_documents_refused
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn record_pending_dag_retry_dispatched(&self) {

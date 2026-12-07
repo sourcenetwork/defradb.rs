@@ -1,9 +1,7 @@
-//! What every store call starts with: its handles resolved, the caller
-//! admitted by node access control, and the context the call acts in.
+//! What every store call starts with: its handles resolved and the context
+//! the call acts in. The core decides the caller's node access.
 
 use std::sync::Arc;
-
-use acp::nac::NodePermission;
 
 use crate::state::{FfiDatabase, NODES};
 use crate::target::{resolve_caller, resolve_target, Caller, Target, ERR_INVALID_HANDLE};
@@ -52,20 +50,8 @@ macro_rules! on_scope {
 pub(crate) use on_scope;
 
 impl Request {
-    /// Resolves `node_ptr` (a node or a transaction) and `identity_ptr`, and
-    /// admits the caller for `permission`.
-    pub(crate) fn begin(
-        node_ptr: usize,
-        identity_ptr: usize,
-        permission: NodePermission,
-    ) -> Result<Self, DefraResult> {
-        let request = Self::resolve(node_ptr, identity_ptr)?;
-        crate::nac_check::check(request.node(), request.identity.as_deref(), permission)?;
-        Ok(request)
-    }
-
-    /// Resolves `node_ptr` and `identity_ptr`, for a call that decides node
-    /// access itself (the node access control calls).
+    /// Resolves `node_ptr` (a node or a transaction) and `identity_ptr`. The
+    /// operation the call runs checks the caller's node access in the core.
     pub(crate) fn resolve(node_ptr: usize, identity_ptr: usize) -> Result<Self, DefraResult> {
         let target = resolve_target(node_ptr)?;
         let caller = resolve_caller(identity_ptr)?;
@@ -97,12 +83,11 @@ impl Request {
         })
     }
 
-    /// `context` presenting the caller's bearer token, if it has one.
-    pub(crate) fn present(
-        &self,
-        context: defra_core::RequestContext,
-    ) -> defra_core::RequestContext {
-        self.caller.present(context)
+    /// The context a call by the caller acts in, before its transaction and
+    /// anything the call adds: its identity, its bearer token and that
+    /// token's expiry.
+    pub(crate) fn caller_context(&self) -> defra_core::RequestContext {
+        self.caller.context()
     }
 
     /// The node the call runs on.
@@ -135,11 +120,7 @@ impl Request {
     /// access checks resolve the caller instead of the wildcard, and the
     /// transaction the call runs in, if any, and the caller's bearer token.
     pub(crate) fn context(&self) -> defra_core::RequestContext {
-        self.present(
-            defra_core::RequestContext::default()
-                .with_identity(self.identity.clone())
-                .with_txn(self.target.txn_id()),
-        )
+        self.caller_context().with_txn(self.target.txn_id())
     }
 
     /// The caller's DID, parsed.

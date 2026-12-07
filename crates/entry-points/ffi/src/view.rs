@@ -2,8 +2,6 @@
 
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use crate::request::{on_scope, Request};
 use crate::target::{go_string, non_empty, CollectionArgs};
 use crate::types::{CollectionOptions, DefraResult};
@@ -26,7 +24,7 @@ pub unsafe fn defra_view_add(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::ViewAdd));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let query = go_string(query);
         let sdl = go_string(sdl);
         let transform = non_empty(transform_cid);
@@ -55,7 +53,7 @@ pub unsafe fn defra_view_refresh(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::ViewRefresh));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let selector = CollectionArgs::read(&opts).selector();
         let node = try_ffi!(request.node_handle());
         let scope = try_ffi!(request.node_scope());

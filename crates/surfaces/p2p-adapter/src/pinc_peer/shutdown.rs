@@ -16,6 +16,9 @@ pub struct PincPeerShutdown {
     /// One slot: popping hands back an owned `Parts`, so every handle is
     /// stopped here instead of at a deferred drop.
     parts: Arc<SegQueue<Parts>>,
+    /// The sweeps over the peer's database, each stopped and awaited at
+    /// shutdown: one still in a transaction would hold the store's close.
+    sweeps: Arc<SegQueue<db::Background>>,
 }
 
 struct Parts {
@@ -24,8 +27,17 @@ struct Parts {
     endpoint_task: p2p::Completion<edge::Task<()>>,
     retry_loop_task: crate::RetryTask,
     tasks: Vec<edge::Service>,
+    /// The merges the replication loop handed to the database's pool.
+    merges: workers::StopGroup,
     failure_recorder_task: crate::FailureRecorder,
     edge: edge::Edge,
+}
+
+/// The tasks that only consume what the transport and the coordinator
+/// produce, and the merges they handed to the database's pool.
+pub(super) struct Consumers {
+    pub(super) services: Vec<edge::Service>,
+    pub(super) merges: workers::StopGroup,
 }
 
 impl PincPeerShutdown {
@@ -34,10 +46,14 @@ impl PincPeerShutdown {
         coordinator: p2p::sync::SyncShutdownHandle,
         endpoint_task: p2p::Completion<edge::Task<()>>,
         retry_loop_task: crate::RetryTask,
-        tasks: Vec<edge::Service>,
+        consumers: Consumers,
         failure_recorder_task: crate::FailureRecorder,
         edge: edge::Edge,
     ) -> Self {
+        let Consumers {
+            services: tasks,
+            merges,
+        } = consumers;
         let parts = SegQueue::new();
         parts.push(Parts {
             transport,
@@ -45,16 +61,26 @@ impl PincPeerShutdown {
             endpoint_task,
             retry_loop_task,
             tasks,
+            merges,
             failure_recorder_task,
             edge,
         });
         Self {
             parts: Arc::new(parts),
+            sweeps: Arc::new(SegQueue::new()),
         }
     }
 
-    /// No new retries, then the coordinator's own work, then the endpoint,
-    /// then the tasks that only consumed what those produced.
+    /// Holds a sweep started beside the peer, so [`shutdown`](Self::shutdown)
+    /// stops it with the peer's own.
+    pub fn hold_sweep(&self, sweep: db::Background) {
+        self.sweeps.push(sweep);
+    }
+
+    /// No new retries, sweeps or merges on the pool, then the coordinator's
+    /// own work, then the endpoint, then the tasks that only consumed what
+    /// those produced, then the wait for the stopped merges to end, so none
+    /// runs on into the database's close.
     pub async fn shutdown(&self) {
         let Some(Parts {
             transport,
@@ -62,6 +88,7 @@ impl PincPeerShutdown {
             endpoint_task,
             retry_loop_task,
             tasks,
+            merges,
             failure_recorder_task,
             edge,
         }) = self.parts.pop()
@@ -70,6 +97,10 @@ impl PincPeerShutdown {
         };
 
         stop_task(&edge, retry_loop_task, crate::RetryTask::abort).await;
+        while let Some(sweep) = self.sweeps.pop() {
+            stop_task(&edge, sweep, db::Background::abort).await;
+        }
+        merges.stop();
         coordinator.shutdown().await;
         if let Err(error) = transport.shutdown().await {
             tracing::debug!(%error, "pinc transport shutdown returned an error");
@@ -78,6 +109,13 @@ impl PincPeerShutdown {
 
         for task in tasks {
             let _ = edge.timeout(TASK_STOP_TIMEOUT, task.stopped()).await;
+        }
+        if edge
+            .timeout(TASK_STOP_TIMEOUT, merges.stopped())
+            .await
+            .is_err()
+        {
+            tracing::warn!("a merge P2P started did not stop in time; the pool's stop ends it");
         }
         stop_task(&edge, failure_recorder_task, crate::FailureRecorder::abort).await;
 

@@ -14,8 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 
 /// Response for adding a policy.
 #[derive(Debug, Clone, Serialize)]
@@ -357,8 +356,6 @@ pub async fn decide_doc_access(
     identity: ExtractIdentity,
     Json(body): Json<DocDecisionRequest>,
 ) -> crate::Result<Json<DocDecisionResponse>> {
-    require_permission(&state, &identity, NodePermission::DacStatus).await?;
-
     if body.actor.is_empty()
         || body.permission.is_empty()
         || body.policy_id.is_empty()
@@ -423,8 +420,6 @@ pub async fn add_doc_relationships(
     headers: HeaderMap,
     Json(bodies): Json<Vec<DocRelationshipRequest>>,
 ) -> crate::Result<Json<Vec<DocRelationshipResponse>>> {
-    require_permission(&state, &identity, NodePermission::DacRelationAdd).await?;
-
     for body in &bodies {
         validate_add_doc_relationship(body)?;
     }
@@ -552,7 +547,7 @@ pub async fn remove_doc_relationship(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mock::{MockClient, MockNodeAcpOperations, MockQueryExecutor};
+    use crate::mock::{MockClient, MockQueryExecutor};
     use crate::router::AppStateBuilder;
     use query::executor::QueryExecutor;
     use std::sync::Arc;
@@ -725,27 +720,6 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(|result| !result.existed_already));
         assert_eq!(client.add_count(), 2);
-    }
-
-    #[nuclei::test]
-    async fn add_doc_relationships_checks_permission_before_validation() {
-        let owner = identity::Did::new("did:key:owner").unwrap();
-        let state = AppStateBuilder::new(
-            Arc::new(MockQueryExecutor::new()) as Arc<dyn QueryExecutor>,
-            edge::testing::edge(),
-        )
-        .with_nac(Arc::new(MockNodeAcpOperations::enabled_with_owner(owner)))
-        .build();
-        let identity =
-            ExtractIdentity::from_did(Some(identity::Did::new("did:key:requestor").unwrap()));
-        let result = add_doc_relationships(
-            State(state),
-            identity,
-            HeaderMap::new(),
-            Json(vec![doc_relationship("owner", "did:key:second")]),
-        )
-        .await;
-        assert!(matches!(result, Err(HttpError::Unauthorized(_))));
     }
 
     #[nuclei::test]

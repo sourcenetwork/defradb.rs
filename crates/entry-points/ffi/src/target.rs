@@ -135,17 +135,21 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
-    /// `context` presenting this caller's bearer token, so a remote ACP
-    /// provider acts with the token of the handle that made the call. A
-    /// caller without one leaves `context` unchanged.
-    pub(crate) fn present(
-        &self,
-        context: defra_core::RequestContext,
-    ) -> defra_core::RequestContext {
-        match &self.bearer {
-            Some(token) => context.with_bearer(self.did.clone(), Some(token.to_string())),
-            None => context,
-        }
+    /// The context a call by this caller acts in: its DID, the bearer token
+    /// it acts by and that token's expiry, built as every surface builds its
+    /// caller's context. The host vouches for the token, so it is not
+    /// checked here; the provider it is presented to checks it.
+    pub(crate) fn context(&self) -> defra_core::RequestContext {
+        let did = self
+            .did
+            .as_ref()
+            .map(|did| identity::Did::new_unchecked(did.clone()));
+        let bearer = self.bearer.as_deref().map(String::as_str);
+        identity::auth::request_context(
+            did.as_ref(),
+            bearer,
+            bearer.and_then(identity::auth::unverified_expiry),
+        )
     }
 }
 
