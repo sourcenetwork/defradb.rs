@@ -12,8 +12,7 @@
 //! A clean read-write transaction succeeds first, distinguishing the expected
 //! conflict from a broken setup or transaction endpoint.
 
-use crate::support;
-use defra_harness::TestCluster;
+use crate::support::{self, TestCluster};
 
 #[nuclei::test]
 async fn ssi_write_skew_prevented() {
