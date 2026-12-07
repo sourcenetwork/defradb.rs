@@ -131,6 +131,21 @@ fn same_switching(ours: Option<&Switching>, theirs: Option<&Switching>) -> bool 
 }
 
 impl HostConfig {
+    /// Install the authenticated device proof for a stopped backup's planned cut.
+    pub fn install_stopped_backup_device_transport_proof(
+        &self,
+        finality: Mldsa65ActivationPin,
+        change: &vera_domain::TermChange,
+        evidence: &[u8],
+    ) -> crate::Result<()> {
+        let mut settings = settings(self)?;
+        settings.finality_pin = Some(finality);
+        settings
+            .install_stopped_backup_device_transport_proof(change, evidence)
+            .map_err(|error| HostError::DeviceTransportProof(error.into_boxed_dyn_error()))?;
+        Ok(())
+    }
+
     /// Recover an enrolled retired incumbent as the certified replacement's backup.
     ///
     /// Returns the verified backup configuration and its authenticated RPC URL.
