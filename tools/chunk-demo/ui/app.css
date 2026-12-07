@@ -635,16 +635,22 @@ a.rd-title:hover{text-decoration:underline}
   .book-title{font-size:13px}
   .cont-card{width:min(270px,calc(100vw - 52px))}
   .dev-grid{grid-template-columns:1fr}
-  .rd-stage{padding-top:52px;padding-bottom:70px}
+  /* Two header rows and the taller scrubber are fixed, so the stage pays for their heights. */
+  .rd-stage{padding-top:116px;padding-bottom:calc(92px + env(safe-area-inset-bottom))}
   .rd-page{padding:0 18px}
-  .rd-tools button{padding:6px 10px;font-size:12px}
+  .rd-bar{flex-wrap:wrap;row-gap:6px}
+  .rd-tools{width:100%;justify-content:flex-end;gap:4px}
+  .rd-tools button{padding:6px 8px;font-size:12px}
+  .rd-tools button span.lbl{display:none}
+  .rd-tools #btn-say{min-width:0}
+  .rd-tools #say-rate-btn{min-width:3em}
+  .rd-dev{max-width:34vw;overflow:hidden;text-overflow:ellipsis}
   /* A phone line cannot hold the chapter and the time together, so the time keeps the room it needs. */
   .rd-chap{max-width:38vw}
   .cast{max-width:calc(100vw - 20px);font-size:12px}
 }
 @media (max-width:400px){
   .head-actions{gap:8px}
-  .rd-tools button span.lbl{display:none}
 }
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
@@ -749,10 +755,37 @@ a.quote-text:focus-visible{outline:2px solid var(--accent);outline-offset:3px;bo
 .rd-tools .say-name{display:inline-block;max-width:9.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:-2px}
 .rd-tools #say-rate-btn{font-variant-numeric:tabular-nums;min-width:4.1em}
 .rd-tools #btn-say{min-width:7.4em;text-align:center}
-/* On a phone the words go and the icons stay, so the button shrinks to its icon. */
-@media (max-width:400px){.rd-tools #btn-say{min-width:0}}
 .pop .rate-row{display:flex;gap:6px}
 .pop .rate-row button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--panel)}
 .pop select{border:1px solid var(--line);border-radius:9px;padding:7px 9px;font-size:13px;background:var(--paper);
   color:var(--paper-ink);max-width:100%}
 .pop select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* ---------- the phone panel: the address to open and the code to scan ---------- */
+.phone-card{display:grid;grid-template-columns:auto minmax(0,1fr);gap:22px;align-items:center;padding:18px 20px;
+  background:var(--panel);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+.phone-qr svg{display:block;width:auto;height:auto;max-width:200px;border-radius:8px}
+.phone-say h2{font-size:17px;margin-bottom:6px}
+.phone-say p{margin:0 0 10px}
+.phone-urls{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:4px}
+.phone-urls a{font:500 13.5px var(--f-ui);color:var(--accent);overflow-wrap:anywhere}
+.phone-urls a:hover{text-decoration:underline}
+@media (max-width:640px){
+  .phone-card{grid-template-columns:1fr;gap:14px;justify-items:center;text-align:center;padding:16px}
+  .phone-qr svg{max-width:min(64vw,240px)}
+  .phone-urls{justify-items:center}
+}
+/* A thumb needs the whole 44px, and nothing on a phone should be smaller than the thumb that taps it. */
+@media (max-width:720px){
+  button,.pill,.link,.rd-tools button,.hl-chip,.tab,.tabs button,.head-actions>*,.quote-go,.up-head-btns button,
+  .quote-colors .dot,.tools .dot,.shelf-tools select,#node-sel,select{min-height:44px}
+  .quote-colors .dot,.tools .dot{width:44px;height:44px;border-radius:50%}
+  .tools{flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 16px)}
+  .shelf-tools select,#node-sel,select{padding-top:0;padding-bottom:0}
+  a.back,.rd-bar .back{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
+  #ask,#shelf-filter,#shelf-name,.tab-new input,.ask-counts input,.hl-find input,.findbar input{min-height:44px}
+  .rd-scrub input[type=range]{height:44px}
+  .rd-scrub input[type=range]::-webkit-slider-thumb{width:22px;height:22px;margin-top:-9px}
+  .rd-scrub input[type=range]::-moz-range-thumb{width:20px;height:20px}
+  .phone-urls a{display:flex;align-items:center;min-height:44px}
+}

@@ -5,6 +5,7 @@ import { TextSource, layoutPage } from "./layout.js";
 import { Pager, alignLeft, forgetMap, layoutKey, readMap, writeMap } from "./pager.js";
 import { beat, counter, localDay, markSent, pending, STEP_SECONDS, STEP_MS, touch, turnPage } from "./activity.js";
 import { mountSimilar } from "./similar.js";
+import { gestureOf, isSingleTouch, tapZone } from "./gesture.js";
 
 const COLORS = ["yellow", "green", "blue", "pink"];
 // More book text than the widest page this app can draw holds, so one read fills a page.
@@ -1550,13 +1551,17 @@ export async function renderReader(host, params = {}) {
   };
   const onScrubChange = () => ((backStack.length = 0), void goTo(Math.round((Number(scrub.value) / 1000) * total())));
 
+  // A lift after a swipe still sends a click, so the swipe would also be read as a tap on one of the turn columns.
+  let swiped = false;
+
   const onStageClick = (e) => {
+    if (swiped) return;
     if (e.target.closest("mark.hl")) return;
     if (window.getSelection()?.toString().trim()) return;
     if (e.target.closest(".pop,.tools,.drawer")) return;
-    const x = e.clientX / window.innerWidth;
-    if (x > 0.75) return void next();
-    if (x < 0.25) return void prev();
+    const zone = tapZone(e.clientX, window.innerWidth);
+    if (zone === "next") return void next();
+    if (zone === "prev") return void prev();
     showBar();
   };
 
@@ -1567,19 +1572,24 @@ export async function renderReader(host, params = {}) {
     }, 10);
   };
 
-  let touch = null;
+  // Named apart from the imported `touch` that marks a reader active, which a local of that name would shadow.
+  let touchAt = null;
   const onTouchStart = (e) => {
-    touch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() } : null;
+    swiped = false;
+    touchAt = isSingleTouch(e.touches.length) ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() } : null;
   };
   const onTouchEnd = (e) => {
-    if (!touch) return;
+    if (!touchAt) return;
     const t = e.changedTouches[0];
-    const dx = t.clientX - touch.x;
-    const dy = t.clientY - touch.y;
-    const quick = Date.now() - touch.t < 700;
-    touch = null;
-    if (!quick || Math.abs(dx) < 55 || Math.abs(dy) > 70) return;
-    if (dx < 0) void next();
+    const from = touchAt;
+    const quick = Date.now() - from.t < 700;
+    touchAt = null;
+    if (!quick) return;
+    const moved = gestureOf(from, t);
+    if (moved !== "left" && moved !== "right") return;
+    swiped = true;
+    setTimeout(() => (swiped = false), 400);
+    if (moved === "left") void next();
     else void prev();
   };
 

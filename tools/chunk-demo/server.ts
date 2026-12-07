@@ -31,8 +31,14 @@ import { askCounts } from "./lib/grouped.ts";
 import { askMode, needsEmbedding } from "./lib/modes.ts";
 import { SimilarError, explainFacts, moreLikeThis, similarLimit, withExplain } from "./lib/similar.ts";
 import { addToShelf, createShelf, deleteShelf, forgetShelfEntries, listShelves, removeFromShelf } from "./lib/shelves.ts";
+import { authorized, exposed, localAddresses, makeToken, presented, shareUrls, tokenCookie, TOKEN_PARAM } from "./lib/auth.ts";
+import { qrLines, qrMatrix, qrSvg } from "./lib/qr.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
+// Loopback keeps the demo to this machine; 0.0.0.0 puts it on the Wi-Fi, where the token below guards it.
+// An empty value would listen everywhere with no token, so it falls back to loopback.
+const HOST = process.env.CHUNK_DEMO_HOST?.trim() || "127.0.0.1";
+const TOKEN = exposed(HOST) ? makeToken() : "";
 const UI = join(import.meta.dirname, "ui");
 const MAX_NODES = 4;
 const MAX_UPLOAD = 64 * 1024 * 1024;
@@ -144,6 +150,23 @@ function send(res: ServerResponse, status: number, data: unknown) {
   res.end(JSON.stringify(data));
 }
 
+/** A phone that opened the bare address gets one field for the token its terminal printed; nothing else is served. */
+function deny(res: ServerResponse, api: boolean) {
+  if (api) return send(res, 401, { error: "this server wants the token its terminal printed" });
+  res.writeHead(401, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  res.end(`<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Folio · token</title>
+<body style="margin:0;display:grid;place-items:center;min-height:100vh;font:16px/1.6 Georgia,serif;background:#faf7f2;color:#221e19">
+<form style="display:grid;gap:12px;width:min(320px,86vw)">
+<h1 style="margin:0;font-size:22px">Folio is private</h1>
+<p style="margin:0;color:#6b635a">Type the token this server printed, or open the link it printed.</p>
+<input name="${TOKEN_PARAM}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="token"
+ style="font:16px/1 inherit;padding:12px 14px;border:1px solid #d9d2c7;border-radius:10px;background:#fff">
+<button style="font:600 16px/1 inherit;padding:12px 14px;border:0;border-radius:10px;background:#0a6f8f;color:#fff">Open</button>
+</form></body></html>`);
+}
+
 /** The upload route takes raw bytes, so it may not share `body`, which parses JSON. */
 async function rawBody(req: IncomingMessage): Promise<Buffer> {
   const declared = Number(req.headers["content-length"] ?? 0);
@@ -182,6 +205,13 @@ route("GET", "/api/state", async () => ({
   binary: BINARY, embedding, articleID, schemas, maxChars: BOOK_MAX_CHARS, articleMaxChars: ARTICLE_MAX_CHARS,
   replicated: REPLICATED, catalog: CATALOG, nodes: nodes.nodes.map(nodeView),
 }));
+
+/** How a phone reaches this server: the URLs the terminal printed, and the QR of the first one to scan. */
+route("GET", "/api/share", async () => {
+  const urls = exposed(HOST) ? shareUrls(HOST, PORT, localAddresses(), TOKEN) : [];
+  // The code carries the token, so scanning it is the whole of the visit and nothing is typed on the phone.
+  return { urls, qr: urls.length ? qrSvg(qrMatrix(urls[0]), "Open Folio on your phone") : "" };
+});
 
 route("POST", "/api/nodes", async () => nodeView(await addNode()));
 route("POST", "/api/nodes/:n/stop", async ([n]) => {
@@ -487,7 +517,11 @@ route("POST", "/api/article/reset", async () => saveArticle(nodes.get("db0"), ar
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://x");
-  if (!url.pathname.startsWith("/api/")) return serveStatic(url.pathname, res);
+  const api = url.pathname.startsWith("/api/");
+  if (TOKEN && !authorized(presented(url.searchParams, req.headers.cookie), TOKEN)) return deny(res, api);
+  // The first visit carries the token in the URL and leaves it in a cookie, so the share link above is not needed again.
+  if (TOKEN && url.searchParams.get(TOKEN_PARAM) === TOKEN) res.setHeader("set-cookie", tokenCookie(TOKEN));
+  if (!api) return serveStatic(url.pathname, res);
   for (const [method, re, h] of routes) {
     const m = url.pathname.match(re);
     if (!m || method !== req.method) continue;
@@ -513,8 +547,19 @@ async function boot() {
   schemas = `${ARTICLE_SDL}\n\n${READING_SDL}\n\n${PLACE_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}\n\n${SHELF_SDL}\n\n${SHELF_ENTRY_SDL}\n\n${READING_DAY_SDL}`;
   const db0 = await addNode(true);
   articleID = (await articleOn(db0)).docID ?? (await createArticle(db0));
-  await new Promise<void>((ok) => server.listen(PORT, "127.0.0.1", ok));
-  console.log(`chunk demo on http://127.0.0.1:${PORT}  (db0 at ${db0.url}, search ${embedding.ok ? "on" : `off: ${embedding.reason}`})`);
+  await new Promise<void>((ok) => server.listen(PORT, HOST, ok));
+  const search = embedding.ok ? "on" : `off: ${embedding.reason}`;
+  const urls = shareUrls(HOST, PORT, localAddresses(), TOKEN);
+  // A wildcard host names no address of its own, so the URL it prints is the first real one.
+  const shown = exposed(HOST) ? (urls[0] ?? `http://${HOST}:${PORT}`) : `http://${HOST}:${PORT}`;
+  console.log(`chunk demo on ${shown}  (db0 at ${db0.url}, search ${search})`);
+  if (exposed(HOST)) {
+    if (!urls.length) console.log("no IPv4 address on this machine, so there is no phone URL to print");
+    else {
+      for (const u of urls) console.log(`  phone: ${u}`);
+      for (const line of qrLines(qrMatrix(urls[0]))) console.log(line);
+    }
+  }
 }
 
 let stopping = false;

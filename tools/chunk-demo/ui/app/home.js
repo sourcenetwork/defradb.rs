@@ -6,6 +6,7 @@ import { recentOrder } from "./order.js";
 import { addDialog, initUpload, openAddDialog } from "./upload.js";
 import { confirmDelete } from "./confirm.js";
 import { activityLine, localDay, minutesLabel, weekBars } from "./activity.js";
+import { wireShare } from "./share.js";
 
 const logo = `<svg class="mark" viewBox="0 0 34 34" aria-hidden="true">
   <rect x="2" y="4" width="9" height="26" rx="2" fill="var(--accent)"/>
@@ -102,6 +103,8 @@ export async function renderHome(host) {
       <p class="act-line" id="act-line"></p>
       <div class="act-bars" id="act-bars" aria-hidden="true"></div>
     </section>
+
+    <section class="band" id="phone-panel" hidden></section>
 
     <section class="hero">
       <form class="askbar" id="askform">
@@ -380,6 +383,8 @@ export async function renderHome(host) {
     shelf.innerHTML = `<div class="err">${esc(calm(e))}</div>`;
   }
   if (stopped) return () => {};
+  // The panel asks the server how a phone reaches it, so it says nothing on a loopback-only run.
+  wireShare(host);
 
   /* the shelf and the reading row */
   async function refresh() {
