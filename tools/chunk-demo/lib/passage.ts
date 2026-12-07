@@ -51,6 +51,16 @@ const commitsQ = (docID: string) =>
 export const chunkListQuery = (docID: string) => chunksQ(docID);
 export const chunkVectorQuery = (docID: string) => waitingQ(docID);
 
+/** How long an edit waits for the node to embed the chunks it cut, since a vector is written after the text. */
+export const VECTOR_POLL_TRIES = 6;
+export const VECTOR_POLL_MS = 250;
+
+/** The chunks a snapshot still holds without a vector, which is what an edit waits a moment for. */
+export function vectorsAwaited(chunks: ChunkDoc[], withVector: Set<string> | null): string[] {
+  if (!withVector) return [];
+  return chunks.filter((c) => !withVector.has(c._docID)).map((c) => c._docID);
+}
+
 /** The chunk documents of a book and which of them already carry a vector. */
 export async function snapshotOf(url: string, docID: string, embeds: boolean): Promise<ChunkSnapshot> {
   const chunks: ChunkDoc[] = (await gqlData(url, chunksQ(docID))).Book__body_chunk ?? [];
@@ -86,6 +96,18 @@ export function diffSnapshot(before: ChunkSnapshot, after: ChunkSnapshot): Chunk
     createdChunks,
     deletedChunks,
   };
+}
+
+/** A book's chunks read again until the ones the write cut have their vectors, since a vector follows its text. */
+async function settledAfter(url: string, docID: string, embeds: boolean, before: ChunkSnapshot): Promise<ChunkSnapshot> {
+  const wasHash = new Set(before.chunks.map((c) => c.hash));
+  let after = await snapshotOf(url, docID, embeds);
+  for (let tries = 0; embeds && tries < VECTOR_POLL_TRIES; tries++) {
+    if (!vectorsAwaited(after.chunks.filter((c) => !wasHash.has(c.hash)), after.withVector).length) break;
+    await new Promise((r) => setTimeout(r, VECTOR_POLL_MS));
+    after = await snapshotOf(url, docID, embeds);
+  }
+  return after;
 }
 
 /** The paragraphs a reader can pick, at the offset their text really starts at; a heading is not one. */
@@ -163,7 +185,7 @@ export async function editPassage(url: string, docID: string, ask: PassageAsk, e
   await gqlData(url, mutation, { body: change.body });
   const writeMs = Math.round(performance.now() - tw);
 
-  const [after, commitsAfter] = await Promise.all([snapshotOf(url, docID, embeds), commitsOf(url, docID)]);
+  const [after, commitsAfter] = await Promise.all([settledAfter(url, docID, embeds, before), commitsOf(url, docID)]);
   const chunks = diffSnapshot(before, after);
   const newest = commitsAfter[0] ?? null;
 

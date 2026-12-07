@@ -54,7 +54,7 @@ export const plainQuery = (vec: string, limit: number) =>
 /** The per-passage read, for one book or for the fallback path on a node without a grouped plan. */
 export const passageQuery = (vec: string, limit: number, bookID = "") =>
   bookID
-    ? `query ($id: String) {
+    ? `query ($id: ID) {
   Book__body_chunk(order: {_alias: {sim: DESC}}, limit: ${limit}, filter: {_sourceID: {_eq: $id}}) {
     _docID text _sourceID
     sim: SIMILARITY(body_v: {vector: ${vec}})

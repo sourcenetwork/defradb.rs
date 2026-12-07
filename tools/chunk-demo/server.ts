@@ -29,7 +29,7 @@ import {
 import { activitySummaryOf, dayOf, isDay, readToday, recordActivity } from "./lib/activity.ts";
 import { askCounts } from "./lib/grouped.ts";
 import { askMode, needsEmbedding } from "./lib/modes.ts";
-import { SimilarError, explainFacts, moreLikeThis, similarLimit, withExplain } from "./lib/similar.ts";
+import { SimilarError, explainFacts, moreLikeThis, similarLimit, similarOtherBooks, withExplain } from "./lib/similar.ts";
 import { addToShelf, createShelf, deleteShelf, forgetShelfEntries, listShelves, removeFromShelf } from "./lib/shelves.ts";
 import { authorized, exposed, localAddresses, makeToken, presented, shareUrls, tokenCookie, TOKEN_PARAM } from "./lib/auth.ts";
 import { qrLines, qrMatrix, qrSvg } from "./lib/qr.ts";
@@ -265,7 +265,13 @@ route("GET", "/api/:n/books/:id/chunks", async ([n, id], _req, _url) => {
     docID: id,
     total: snap.chunks.length,
     embedded: snap.withVector ? snap.chunks.filter((c) => snap.withVector?.has(c._docID)).length : null,
-    chunks: snap.chunks.map((c) => ({ _docID: c._docID, hash: c.hash, text: c.text, chars: (c.text ?? "").length })),
+    chunks: snap.chunks.map((c) => ({
+      _docID: c._docID,
+      hash: c.hash,
+      text: c.text,
+      chars: (c.text ?? "").length,
+      hasVector: snap.withVector ? snap.withVector.has(c._docID) : null,
+    })),
     query: chunkListQuery(id),
     vectorsQuery: embedding.ok ? chunkVectorQuery(id) : "",
   };
@@ -485,13 +491,14 @@ route("POST", "/api/:n/explain", async ([n], req) => {
   return { query: explained, ms: res.ms, facts, explain: res.data ?? null, errors: res.errors ?? [], warnings: res.extensions ?? null };
 });
 
-// One stored passage's neighbours, across every book, from the vector the node already holds.
+// One stored passage's neighbours, across every book unless the reader asked for other books only.
 route("POST", "/api/:n/similar", async ([n], req) => {
   const b = await body(req);
   return moreLikeThis(
     nodes.get(n).url,
     { chunkID: b.chunkID ? String(b.chunkID) : "", highlightID: b.highlightID ? String(b.highlightID) : "" },
     similarLimit(b.limit),
+    similarOtherBooks(b.otherBooksOnly),
   );
 });
 

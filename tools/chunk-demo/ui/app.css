@@ -446,6 +446,12 @@ mark.c-pink{--c:rgb(242 160 199/.6)}
 .sim-score{flex:none;margin-left:auto;font:500 11px ui-monospace,Menlo,monospace;color:var(--mute)}
 .sim-author{font-size:12px;color:var(--mute)}
 .sim-text{font:13.5px/1.5 var(--f-read);color:var(--ink)}
+/* The switch scopes the panel it sits in, under the passages rather than above them. */
+.sim-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-top:2px}
+.sim-other{display:inline-flex;align-items:center;gap:7px;font:500 12px var(--f-ui);color:var(--mute);cursor:pointer}
+.sim-other:hover{color:var(--ink)}
+.sim-other input[type=checkbox]{width:15px;height:15px;flex:none;margin:0;accent-color:var(--accent)}
+.hood-holder{display:grid;gap:8px;min-width:0}
 .hood-list{display:grid;gap:10px}
 .hood{font-size:12.5px;color:var(--mute)}
 .hood summary{cursor:pointer;font:500 12px var(--f-ui);width:fit-content}
@@ -590,6 +596,7 @@ a.rd-title:hover{text-decoration:underline}
 .bk-ed-pick select:focus-visible,.bk-ed-field textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .bk-ed-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
 .bk-ed-out{display:grid;gap:14px;margin-top:6px;padding-top:16px;border-top:1px solid var(--line)}
+.bk-ed-said{margin:0;font:500 13px/1.5 var(--f-ui);color:var(--ink)}
 .bk-ed-stats{display:flex;flex-wrap:wrap;gap:8px 26px}
 .bk-ed-diff{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px}
 .bk-ed-lbl{font:600 11px var(--f-ui);text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin-bottom:6px}
@@ -639,11 +646,10 @@ a.rd-title:hover{text-decoration:underline}
   .rd-stage{padding-top:116px;padding-bottom:calc(92px + env(safe-area-inset-bottom))}
   .rd-page{padding:0 18px}
   .rd-bar{flex-wrap:wrap;row-gap:6px}
-  .rd-tools{width:100%;justify-content:flex-end;gap:4px}
-  .rd-tools button{padding:6px 8px;font-size:12px}
+  /* A phone holds fewer buttons in a row, so the tools wrap rather than shrink under a thumb. */
+  .rd-tools{width:100%;justify-content:flex-end;gap:4px;flex-wrap:wrap}
+  .rd-tools button{padding:6px 8px;font-size:12px;min-width:44px;min-height:44px}
   .rd-tools button span.lbl{display:none}
-  .rd-tools #btn-say{min-width:0}
-  .rd-tools #say-rate-btn{min-width:3em}
   .rd-dev{max-width:34vw;overflow:hidden;text-overflow:ellipsis}
   /* A phone line cannot hold the chapter and the time together, so the time keeps the room it needs. */
   .rd-chap{max-width:38vw}
@@ -783,7 +789,14 @@ a.quote-text:focus-visible{outline:2px solid var(--accent);outline-offset:3px;bo
   .tools{flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 16px)}
   .shelf-tools select,#node-sel,select{padding-top:0;padding-bottom:0}
   a.back,.rd-bar .back{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
+  /* The say buttons name a width of their own further down the file, so this block has the last word. */
+  .rd-tools #btn-say,.rd-tools #say-rate-btn{min-width:44px}
   #ask,#shelf-filter,#shelf-name,.tab-new input,.ask-counts input,.hl-find input,.findbar input{min-height:44px}
+  /* A checkbox is 13px of ink; the label around it is the target a thumb has to hit. */
+  .ask-counts label{min-height:44px;padding:0 4px}
+  .ask-counts input[type=checkbox]{min-height:0;width:18px;height:18px;flex:none}
+  .sim-other{min-height:44px}
+  .sim-other input[type=checkbox]{min-height:0;width:18px;height:18px}
   .rd-scrub input[type=range]{height:44px}
   .rd-scrub input[type=range]::-webkit-slider-thumb{width:22px;height:22px;margin-top:-9px}
   .rd-scrub input[type=range]::-moz-range-thumb{width:20px;height:20px}

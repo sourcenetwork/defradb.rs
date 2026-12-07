@@ -170,10 +170,10 @@ export async function renderAsk(host, params = {}) {
       if (mine === run && !dead) out.innerHTML = `<p class="err">${esc(failure(e))}</p>`;
       return;
     }
-    if (mine === run && !dead) paint(res);
+    if (mine === run && !dead) paint(res, text);
   }
 
-  function paint(res) {
+  function paint(res, text) {
     const rows = Array.isArray(res?.results) ? res.results : [];
     const when = timeLine(res);
     if (!rows.length) {
@@ -184,10 +184,10 @@ export async function renderAsk(host, params = {}) {
     const scores = rows.map((r) => Number(r.score) || 0);
     const lo = Math.min(...scores);
     const hi = Math.max(...scores);
-    const words = wordsOf(q);
+    const mark = (r) => markedWords(mode, text, r.foundBy);
     out.innerHTML = countLine(res, mode, grouped);
     if (!grouped) {
-      for (const r of rows.slice(0, counts.plain)) out.append(plainPassage(r, lo, hi, words));
+      for (const r of rows.slice(0, counts.plain)) out.append(plainPassage(r, lo, hi, mark));
       out.insertAdjacentHTML("beforeend", when);
       out.append(hood(res));
       return;
@@ -195,7 +195,7 @@ export async function renderAsk(host, params = {}) {
     // A keyword search has no vector groups, so its books are cut from the ranked list here, the same way.
     const groups = [...groupByBook(rows)];
     for (const [bookID, list] of groups.slice(0, counts.books)) {
-      out.append(bookGroup(bookID, list.slice(0, counts.passages), lo, hi, words));
+      out.append(bookGroup(bookID, list.slice(0, counts.passages), lo, hi, mark));
     }
     out.insertAdjacentHTML("beforeend", when);
     out.append(hood(res));
@@ -269,6 +269,15 @@ function wordsOf(text) {
   return [...new Set(String(text).toLowerCase().match(/[a-z0-9']{3,}/g) ?? [])];
 }
 
+/**
+ * The words to mark in a passage: only a passage a word search found holds the query's literal words,
+ * so a meaning result is never marked as if a keyword look had found it.
+ */
+export function markedWords(mode, text, foundBy = []) {
+  const byWords = mode === "keyword" || (mode === "blended" && (Array.isArray(foundBy) ? foundBy : []).includes("keyword"));
+  return byWords ? wordsOf(text) : [];
+}
+
 function emphasise(text, words) {
   if (!words.length) return esc(text);
   const alts = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
@@ -291,10 +300,10 @@ function matchBar(score, lo, hi) {
   return Math.round(8 + 92 * Math.max(0, Math.min(1, t)));
 }
 
-const passageBody = (r, lo, hi, words) =>
+const passageBody = (r, lo, hi, mark) =>
   `<div class="passage-top"><span class="passage-ch">${esc(r.chapter || "Opening")}</span>
       <span class="match" aria-hidden="true"><i style="width:${matchBar(r.score, lo, hi)}%"></i></span></div>
-    <div class="passage-text">${emphasise(String(r.text ?? ""), words)}</div>`;
+    <div class="passage-text">${emphasise(String(r.text ?? ""), mark(r))}</div>`;
 
 /** The search that found a passage and the score it was ranked by, on both layouts. */
 function passageFoot(r) {
@@ -304,7 +313,7 @@ function passageFoot(r) {
       <span class="passage-score">score ${esc(score)}</span></div>`;
 }
 
-function bookGroup(bookID, list, lo, hi, words) {
+function bookGroup(bookID, list, lo, hi, mark) {
   const first = list[0];
   const sec = document.createElement("section");
   sec.className = "group";
@@ -322,23 +331,23 @@ function bookGroup(bookID, list, lo, hi, words) {
   head.append(cover({ title: first.title, author: first.author }, "sm"), meta, open);
   sec.append(head);
 
-  for (const r of list) sec.append(passage(r, lo, hi, words));
+  for (const r of list) sec.append(passage(r, lo, hi, mark));
   return sec;
 }
 
-function passage(r, lo, hi, words) {
+function passage(r, lo, hi, mark) {
   const box = document.createElement("div");
   box.className = "passage-box";
-  box.append(passageLink(r, lo, hi, words), similarActs(r));
+  box.append(passageLink(r, lo, hi, mark), similarActs(r));
   return box;
 }
 
 /** The passage itself, which opens the book at that offset, with the search that found it and its score. */
-function passageLink(r, lo, hi, words) {
+function passageLink(r, lo, hi, mark) {
   const a = document.createElement("a");
   a.className = "passage";
   a.href = `#/read/${encodeURIComponent(String(r.bookID ?? ""))}?at=${Number(r.offset) || 0}`;
-  a.innerHTML = `${passageBody(r, lo, hi, words)}${passageFoot(r)}`;
+  a.innerHTML = `${passageBody(r, lo, hi, mark)}${passageFoot(r)}`;
   return a;
 }
 
@@ -351,7 +360,7 @@ function similarActs(r) {
 }
 
 /** One ungrouped result: its book above the passage, then the same jump into the page. */
-function plainPassage(r, lo, hi, words) {
+function plainPassage(r, lo, hi, mark) {
   const bookID = String(r.bookID ?? "");
   const sec = document.createElement("section");
   sec.className = "group";
@@ -364,6 +373,6 @@ function plainPassage(r, lo, hi, words) {
   meta.innerHTML = `<div class="group-title">${esc(r.title || "Untitled")}</div>
     <div class="group-author">${esc(r.author || "")}</div>`;
   head.append(cover({ title: r.title, author: r.author }, "sm"), meta);
-  sec.append(head, passage(r, lo, hi, words));
+  sec.append(head, passage(r, lo, hi, mark));
   return sec;
 }

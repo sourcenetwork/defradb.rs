@@ -1,6 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chunksInSpan, diffSnapshot, passagesOf, replacePassage, type ChunkSnapshot } from "../lib/passage.ts";
+import {
+  VECTOR_POLL_MS,
+  VECTOR_POLL_TRIES,
+  chunksInSpan,
+  diffSnapshot,
+  passagesOf,
+  replacePassage,
+  vectorsAwaited,
+  type ChunkSnapshot,
+} from "../lib/passage.ts";
 
 const chunk = (text: string, id = `bae-${text}`) => ({ _docID: id, hash: `h-${text}`, sourceCID: "cid", text });
 
@@ -122,4 +131,24 @@ test("a chunk whose text only nearly matches is not claimed for the span", () =>
   const chunks = [chunk("slow green", "1"), chunk("brown", "2")];
   assert.deepEqual(chunksInSpan(chunks, body, 0, 9), []);
   assert.deepEqual(chunksInSpan(chunks, body, 10, 5), ["2"]);
+});
+
+/* ---------- the vectors an edit waits a moment for ---------- */
+
+test("the chunks an edit still waits on are the ones without a vector", () => {
+  const chunks = [chunk("a", "1"), chunk("b", "2"), chunk("c", "3")];
+  assert.deepEqual(vectorsAwaited(chunks, new Set(["1", "3"])), ["2"]);
+  assert.deepEqual(vectorsAwaited(chunks, new Set(["1", "2", "3"])), []);
+  assert.deepEqual(vectorsAwaited(chunks, new Set()), ["1", "2", "3"]);
+});
+
+test("a node without an embedding model waits for nothing at all", () => {
+  // withVector is null there, so no count of vectors is known and nothing is polled for.
+  assert.deepEqual(vectorsAwaited([chunk("a", "1")], null), []);
+  assert.deepEqual(vectorsAwaited([], new Set()), []);
+});
+
+test("an edit waits a bounded while, so a node that never embeds still answers", () => {
+  assert.ok(VECTOR_POLL_TRIES > 0 && VECTOR_POLL_TRIES <= 20);
+  assert.ok(VECTOR_POLL_MS > 0 && VECTOR_POLL_TRIES * VECTOR_POLL_MS <= 5000);
 });

@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { TextSource, splitWords } from "../ui/app/layout.js";
 
 const SIZE = 8000; // the page size the module asks the app server for
+const PHONE = 390; // a narrow phone, the width the tap targets have to hold at
+const CSS = readFileSync(new URL("../ui/app.css", import.meta.url), "utf8");
 
 interface Page {
   index: number;
@@ -312,4 +315,87 @@ test("ensure keeps at most twelve server pages, dropping the farthest", async ()
   const front = source.blocksFrom(0, 60);
   assert.equal(front.blocks[0].start, big.pages[0].offsets[0]);
   assert.equal(big.body.slice(front.blocks[0].start, front.blocks[0].start + front.blocks[0].text.length), front.blocks[0].text);
+});
+
+/* ---------- a phone's tap targets ---------- */
+
+/** True when a media prelude still holds at `width`; every other at-rule is taken to apply. */
+function holds(prelude: string, width: number) {
+  const max = prelude.match(/max-width:\s*(\d+)px/);
+  const min = prelude.match(/min-width:\s*(\d+)px/);
+  if (max && width > Number(max[1])) return false;
+  if (min && width < Number(min[1])) return false;
+  return true;
+}
+
+/** The style rules that still apply at `width`, in source order, so the last one to set a property wins. */
+function rulesAt(width: number) {
+  const css = CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules: { selectors: string[]; decls: Map<string, string> }[] = [];
+  const open: boolean[] = [true];
+  let from = 0;
+  for (let i = 0; i < css.length; i++) {
+    if (css[i] === "}") {
+      open.pop();
+      from = i + 1;
+      continue;
+    }
+    if (css[i] !== "{") continue;
+    const prelude = css.slice(from, i).trim();
+    from = i + 1;
+    const here = open[open.length - 1];
+    if (prelude.startsWith("@")) {
+      open.push(here && holds(prelude, width));
+      continue;
+    }
+    const end = css.indexOf("}", i);
+    if (here) {
+      const decls = new Map<string, string>();
+      for (const part of css.slice(i + 1, end).split(";")) {
+        const at = part.indexOf(":");
+        if (at > 0) decls.set(part.slice(0, at).trim(), part.slice(at + 1).trim());
+      }
+      rules.push({ selectors: prelude.split(",").map((s) => s.trim().replace(/\s+/g, " ")), decls });
+    }
+    i = end;
+    from = end + 1;
+  }
+  return rules;
+}
+
+/** What a selector's property settles to at `width`, as the cascade would leave it. */
+function styleAt(selector: string, property: string, width = PHONE) {
+  let value = "";
+  for (const rule of rulesAt(width)) {
+    if (!rule.selectors.includes(selector)) continue;
+    const said = rule.decls.get(property);
+    if (said !== undefined) value = said;
+  }
+  return value;
+}
+
+test("a 390 px phone still has the CSS the tap targets are read from", () => {
+  assert.equal(styleAt(".rd-tools button", "padding"), "6px 8px");
+});
+
+test("a reader's toolbar buttons hold 44 by 44 on a phone, and wrap rather than shrink", () => {
+  assert.equal(styleAt(".rd-tools button", "min-width"), "44px");
+  assert.equal(styleAt(".rd-tools button", "min-height"), "44px");
+  assert.equal(styleAt(".rd-tools", "flex-wrap"), "wrap");
+});
+
+test("the two toolbar buttons whose base rule names a width keep the 44 px minimum", () => {
+  assert.equal(styleAt(".rd-tools #btn-say", "min-width"), "44px");
+  assert.equal(styleAt(".rd-tools #say-rate-btn", "min-width"), "44px");
+});
+
+test("the Ask checkbox control is 44 px tall, and the box inside it stays a box", () => {
+  assert.equal(styleAt(".ask-counts label", "min-height"), "44px");
+  assert.equal(styleAt(".ask-counts input[type=checkbox]", "min-height"), "0");
+  assert.equal(styleAt(".ask-counts input[type=checkbox]", "height"), "18px");
+});
+
+test("the other-books switch is a thumb-sized target too", () => {
+  assert.equal(styleAt(".sim-other", "min-height"), "44px");
+  assert.equal(styleAt(".sim-other input[type=checkbox]", "height"), "18px");
 });

@@ -57,7 +57,7 @@ test("the passage query reads one book only when it is named", () => {
   assert.doesNotMatch(wide, /filter/);
   assert.doesNotMatch(wide, /\(\$id: String\)/);
   const one = passageQuery(vecLiteral(VEC), 10, "b1");
-  assert.match(one, /query \(\$id: String\)/);
+  assert.match(one, /query \(\$id: ID\)/);
   assert.match(one, /filter: \{_sourceID: \{_eq: \$id\}\}/);
   assert.match(one, /limit: 10/);
 });

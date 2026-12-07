@@ -3,13 +3,26 @@ import { esc, hl } from "../js/core.js";
 
 export const SIMILAR_LIMIT = 5;
 
-/** The body of a similar-passage request: the passage id when there is one, else the highlight's. */
-export function similarBody(source = {}, limit = SIMILAR_LIMIT) {
+/** The body of a similar-passage request: the passage id when there is one, else the highlight's, and the other-books choice. */
+export function similarBody(source = {}, limit = SIMILAR_LIMIT, otherBooksOnly = false) {
   const body = { limit };
   if (source.chunkID) body.chunkID = String(source.chunkID);
   else if (source.highlightID) body.highlightID = String(source.highlightID);
+  if (otherBooksOnly === true) body.otherBooksOnly = true;
   return body;
 }
+
+/** The switch that holds the passages to the other books, off unless the reader turns it on. */
+export const similarSwitchHTML = (on = false) =>
+  `<label class="sim-other"><input type="checkbox" data-sim-other${on ? " checked" : ""}> Other books only</label>`;
+
+/** What the disclosure explains for a similar reply: the query the node answered, its variables and its time. */
+export const similarHoodRun = (reply = {}) => ({
+  query: String(reply.query ?? ""),
+  variables: reply.variables,
+  searchMs: reply.ms,
+  what: reply.otherBooksOnly ? "in other books" : "",
+});
 
 /** True when the result or highlight carries something the node can look a passage up by. */
 export const canFindSimilar = (source = {}) => Boolean(source.chunkID || source.highlightID);
@@ -28,17 +41,20 @@ export function similarRowHTML(row = {}) {
   </a>`;
 }
 
-/** What the panel shows: a wait, the passages, or why there are none. */
-export function similarPanelHTML(reply = null, error = "") {
-  if (error) return `<div class="sim-panel"><p class="err">${esc(error)}</p></div>`;
-  if (!reply) return `<div class="sim-panel"><p class="note">Looking for passages like this…</p></div>`;
+/** What the panel shows: a wait, the passages, or why there are none, with the switch that scopes it. */
+export function similarPanelHTML(reply = null, error = "", otherBooksOnly = false) {
+  const control = `<div class="sim-tools">${similarSwitchHTML(otherBooksOnly)}</div>`;
+  if (error) return `<div class="sim-panel"><p class="err">${esc(error)}</p>${control}</div>`;
+  if (!reply) return `<div class="sim-panel"><p class="note">Looking for passages like this…</p>${control}</div>`;
   const rows = Array.isArray(reply.rows) ? reply.rows : [];
   const book = String(reply.title ?? "");
   const where = book ? `“${esc(book)}”` : "this passage";
-  if (!rows.length) return `<div class="sim-panel"><p class="note">Nothing else reads like ${where}.</p></div>`;
+  const scope = otherBooksOnly ? " in another book" : "";
+  if (!rows.length) return `<div class="sim-panel"><p class="note">Nothing${scope || " else"} reads like ${where}.</p>${control}</div>`;
   return `<div class="sim-panel">
-      <p class="sim-said">${rows.length} passage${rows.length === 1 ? "" : "s"} like ${where}, in ${Number(reply.ms) || 0} ms</p>
+      <p class="sim-said">${rows.length} passage${rows.length === 1 ? "" : "s"}${scope} like ${where}, in ${Number(reply.ms) || 0} ms</p>
       ${rows.map(similarRowHTML).join("")}
+      ${control}
     </div>`;
 }
 
@@ -95,19 +111,38 @@ export function hoodHTML(run = {}) {
     </details>`;
 }
 
-/** Fills a panel with the nearest passages once; a second click on the same one costs nothing. */
-export async function fillSimilar(panel, call, source, limit = SIMILAR_LIMIT) {
-  if (!panel || panel.dataset.state === "loading" || panel.dataset.state === "done") return;
+/** Fills a panel with the nearest passages, again whenever the other-books switch changes. */
+export async function fillSimilar(panel, call, source, limit = SIMILAR_LIMIT, otherBooksOnly = false) {
+  if (!panel) return;
+  // Only the newest request may write the panel, so a switch turned mid-flight is not overwritten by the reply it replaced.
+  const mine = (Number(panel.dataset.run) || 0) + 1;
+  panel.dataset.run = String(mine);
   panel.dataset.state = "loading";
-  panel.innerHTML = similarPanelHTML();
+  panel.innerHTML = similarPanelHTML(null, "", otherBooksOnly);
   try {
-    const reply = await call("/similar", { body: similarBody(source, limit) });
+    const reply = await call("/similar", { body: similarBody(source, limit, otherBooksOnly) });
+    if (panel.dataset.run !== String(mine)) return;
     panel.dataset.state = "done";
-    panel.innerHTML = similarPanelHTML(reply);
+    panel.innerHTML = similarPanelHTML(reply, "", otherBooksOnly);
+    // A "more like this" costs a query of its own, so it gets its own counters rather than the search's.
+    panel.append(hoodFor(call, reply));
   } catch (e) {
+    if (panel.dataset.run !== String(mine)) return;
     panel.dataset.state = "error";
-    panel.innerHTML = similarPanelHTML(null, String(e?.message ?? e));
+    panel.innerHTML = similarPanelHTML(null, String(e?.message ?? e), otherBooksOnly);
   }
+}
+
+/** The disclosure a similar reply earns: this query's own panel, explained again only when a reader opens it. */
+function hoodFor(call, reply = {}) {
+  const box = document.createElement("div");
+  box.className = "hood-holder";
+  const run = similarHoodRun(reply);
+  box.innerHTML = hoodHTML(run);
+  box.querySelector("details")?.addEventListener("toggle", (e) => {
+    if (e.target.open) void fillHood(box, call, run);
+  });
+  return box;
 }
 
 /** Runs the exact search query again under execute explain, the first time the reader opens it. */
@@ -126,7 +161,7 @@ export async function fillHood(box, call, run = {}) {
   }
 }
 
-/** The button that opens this passage's neighbours, and the panel it fills in place. */
+/** The button that opens this passage's neighbours, the switch that scopes them, and the panel it fills in place. */
 export function mountSimilar(host, call, source) {
   if (!host || !canFindSimilar(source)) return null;
   const button = document.createElement("button");
@@ -137,12 +172,19 @@ export function mountSimilar(host, call, source) {
   const panel = document.createElement("div");
   panel.className = "sim-holder";
   panel.hidden = true;
+  let otherBooksOnly = false;
   button.addEventListener("click", () => {
     panel.hidden = !panel.hidden;
     const open = !panel.hidden;
     button.setAttribute("aria-expanded", String(open));
     button.textContent = open ? "Hide similar passages" : "More like this";
-    if (open) void fillSimilar(panel, call, source);
+    if (open) void fillSimilar(panel, call, source, SIMILAR_LIMIT, otherBooksOnly);
+  });
+  // The switch lives inside the panel, which is rewritten on every fill, so it is read off the panel.
+  panel.addEventListener("change", (e) => {
+    if (!e.target.closest("[data-sim-other]")) return;
+    otherBooksOnly = e.target.checked;
+    void fillSimilar(panel, call, source, SIMILAR_LIMIT, otherBooksOnly);
   });
   host.append(button, panel);
   return { button, panel };

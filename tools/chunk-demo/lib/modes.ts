@@ -72,7 +72,7 @@ export function keywordFilter(terms: string[], bookID = ""): string {
 }
 
 export function keywordQuery(terms: string[], limit: number, bookID = ""): string {
-  const head = bookID ? "query ($id: String)" : "query";
+  const head = bookID ? "query ($id: ID)" : "query";
   const filter = keywordFilter(terms, bookID);
   return `${head} {
   Book__body_chunk(${filter ? `${filter}, ` : ""}limit: ${limit}) {

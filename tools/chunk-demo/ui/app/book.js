@@ -44,6 +44,27 @@ const newestFirst = (a, b) =>
   (Number(new Date(b.createdAt ?? 0)) || 0) - (Number(new Date(a.createdAt ?? 0)) || 0) ||
   (Number(b.start ?? 0) || 0) - (Number(a.start ?? 0) || 0);
 
+/** A count with its noun, singular only for one, since a save reporting "1 chunks" reads as a bug. */
+export const counted = (n, one, many) => `${fmt(Number(n) || 0)} ${Number(n) === 1 ? one : many}`;
+
+/** What a save leaves behind: what the edit cut, what the book holds now, what it cost, and how long it took. */
+export function saveLine(out = {}) {
+  const c = out.chunks ?? {};
+  const vectors =
+    c.vectorsRecomputed === null || c.vectorsRecomputed === undefined
+      ? "no embedding on this node"
+      : `${counted(c.vectorsRecomputed, "vector recomputed", "vectors recomputed")}${
+          c.vectorsPending ? `, ${fmt(c.vectorsPending)} still waiting` : ""
+        }`;
+  return [
+    counted(c.created, "chunk cut anew", "chunks cut anew"),
+    counted(c.kept, "kept", "kept"),
+    counted(c.total, "chunk in the book", "chunks in the book"),
+    vectors,
+    `${fmt(Number(out.totalMs) || 0)} ms`,
+  ].join(", ");
+}
+
 export async function renderBook(host, params = {}) {
   const id = String(params.id ?? "").trim();
 
@@ -294,21 +315,25 @@ export async function renderBook(host, params = {}) {
 
   function paintResult(out) {
     const c = out.chunks;
-    const vec = c.vectorsRecomputed === null
+    const vec = c.vectorsRecomputed === null || c.vectorsRecomputed === undefined
       ? "no embedding on this node, so no vectors were written"
       : `${fmt(c.vectorsRecomputed)} recomputed${c.vectorsPending ? `, ${fmt(c.vectorsPending)} still waiting` : ""}`;
+    const slot = host.querySelector("#bk-ed-out");
+    if (!slot) return;
     const tiles = (c.createdChunks ?? [])
       .map((k) => `<li><span class="pill new">new</span> <code>${esc(k.hash.slice(0, 18))}…</code> ${esc(clip(k.text, 90))}</li>`)
       .join("");
     const gone = (c.deletedChunks ?? [])
       .map((k) => `<li><span class="pill gone">gone</span> <code>${esc(k.hash.slice(0, 18))}…</code> ${esc(clip(k.text, 90))}</li>`)
       .join("");
-    host.querySelector("#bk-ed-out").innerHTML = `<div class="bk-ed-out">
+    slot.innerHTML = `<div class="bk-ed-out">
+      <p class="bk-ed-said">${esc(saveLine(out))}</p>
       <div class="bk-ed-stats">
         <div class="stat"><b>${fmt(c.total)}</b><span>chunks in the book</span></div>
         <div class="stat"><b>${fmt(c.before)}</b><span>before the edit</span></div>
         <div class="stat"><b>${fmt(c.created)}</b><span>cut anew</span></div>
         <div class="stat"><b>${fmt(c.kept)}</b><span>kept their text, by hash</span></div>
+        <div class="stat"><b>${fmt(c.vectorsRecomputed ?? 0)}</b><span>vectors recomputed</span></div>
         <div class="stat"><b>${fmt(c.sameDocIDs)}</b><span>kept their _docID too</span></div>
         <div class="stat"><b>${fmt(c.deleted)}</b><span>no longer used</span></div>
         <div class="stat"><b>${fmt(out.totalMs)}</b><span>ms for the whole edit</span></div>
@@ -340,13 +365,16 @@ export async function renderBook(host, params = {}) {
     try {
       const out = await call(bookPath(id, "/passage"), { method: "POST", body: { at: p.at, old: p.text, text } });
       if (dead) return;
-      paintResult(out);
-      toast(`${fmt(out.chunks.created)} chunks cut anew, ${fmt(out.chunks.kept)} kept, ${fmt(out.totalMs)} ms`, 8000);
-      // The page's own facts and counts came from the body as it was, so they are reread after the write.
+      toast(saveLine(out), 8000);
+      // The page's own facts and counts came from the body as it was, so they are reread after the write,
+      // and the result is painted after that reload since a repainted editor is a new, empty slot.
       await loadPassages();
+      if (dead) return;
+      paintResult(out);
     } catch (e) {
       if (dead) return;
-      host.querySelector("#bk-ed-out").innerHTML = `<p class="err">${esc(calm(e))}</p>`;
+      const slot = host.querySelector("#bk-ed-out");
+      if (slot) slot.innerHTML = `<p class="err">${esc(calm(e))}</p>`;
       toast(calm(e), 8000);
     } finally {
       saving = false;

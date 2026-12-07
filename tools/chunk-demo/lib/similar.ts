@@ -134,17 +134,52 @@ export function chunkForHighlight(chunks: { _docID: string; text: string }[], te
   return held.reduce((best, c) => (String(c.text).length < String(best.text).length ? c : best))._docID;
 }
 
+/** A highlight's book is a relation, so its id is read through `book`, not from a `bookID` field. */
+export const highlightBookQuery = `query ($id: [ID!]) {
+  Highlight(docID: $id) {
+    book { _docID }
+    text
+  }
+}`;
+
+/** The book a highlight points at, empty when the mark's book is gone. */
+export const highlightBookID = (h: any): string => String(h?.book?._docID ?? "");
+
 /** A highlight keeps no chunk id, so the passage is the shortest one whose text holds the highlighted words. */
 export async function chunkOfHighlight(url: string, highlightID: string): Promise<StoredChunk> {
-  const d = await gqlData(url, `query ($id: [ID!]) { Highlight(docID: $id) { bookID text } }`, { id: [highlightID] });
+  const d = await gqlData(url, highlightBookQuery, { id: [highlightID] });
   const h = d.Highlight?.[0];
   if (!h) throw new SimilarError(404, `no highlight ${highlightID} on this node`);
-  const c = await gqlData(url, `query ($id: String) { Book__body_chunk(filter: {_sourceID: {_eq: $id}}) { _docID text } }`, {
-    id: String(h.bookID ?? ""),
+  const bookID = highlightBookID(h);
+  if (!bookID) throw new SimilarError(409, "that highlight's book is gone");
+  const c = await gqlData(url, `query ($id: ID) { Book__body_chunk(filter: {_sourceID: {_eq: $id}}) { _docID text } }`, {
+    id: bookID,
   });
   const chunk = chunkForHighlight(c.Book__body_chunk ?? [], String(h.text ?? ""));
   if (!chunk) throw new SimilarError(409, "no passage of that book holds this highlight");
   return storedChunk(url, chunk);
+}
+
+/** The passages nearest one passage, held to the other books when the reader asks for that. */
+export const similarQuery = (vec: string, limit: number, otherBooksOnly = false) =>
+  otherBooksOnly
+    ? `query ($id: ID) {
+  Book__body_chunk(order: {_alias: {sim: DESC}}, limit: ${limit}, filter: {_sourceID: {_ne: $id}}) {
+    _docID text _sourceID
+    sim: SIMILARITY(body_v: {vector: ${vec}})
+    source { _docID title author }
+  }
+}`
+    : passageQuery(vec, limit);
+
+/** The variables a similar query needs: the source book's id, only when that book is being left out. */
+export const similarVariables = (otherBooksOnly: boolean, bookID: string): Record<string, unknown> | undefined =>
+  otherBooksOnly ? { id: bookID } : undefined;
+
+/** Whether a request asked for other books only, read the way every other switch on this app is. */
+export function similarOtherBooks(raw?: unknown): boolean {
+  if (raw === undefined || raw === null || raw === "") return false;
+  return raw === true || raw === 1 || raw === "1" || raw === "true" || raw === "on" || raw === "yes";
 }
 
 /** The reply's passages with the one being asked about left out; the request over-fetches by one for this. */
@@ -167,21 +202,28 @@ export interface SimilarReply {
   text: string;
   ms: number;
   rows: Passage[];
+  otherBooksOnly: boolean;
+  query: string;
+  variables?: Record<string, unknown>;
 }
 
-/** The passages nearest this one, from any book; the source passage is never in its own reply. */
+/** The passages nearest this one, from any book unless the reader asked for other books only. */
 export async function moreLikeThis(
   url: string,
   want: { chunkID?: string; highlightID?: string },
   limit = SIMILAR_DEFAULT,
+  otherBooksOnly = false,
 ): Promise<SimilarReply> {
   const howMany = similarLimit(limit);
+  const only = otherBooksOnly === true;
   const source = want.highlightID ? await chunkOfHighlight(url, want.highlightID) : await storedChunk(url, want.chunkID ?? "");
   if (!source.vector?.length) throw new SimilarError(409, "this passage has no stored vector yet, so there is nothing to compare");
+  const query = similarQuery(vecLiteral(source.vector), howMany + 1, only);
+  const variables = similarVariables(only, source.bookID);
   const [meta, res] = await Promise.all([
     bookMeta(url, source.bookID),
-    // No book filter, so the node may answer from the vector index and the panel spans every book.
-    gql(url, passageQuery(vecLiteral(source.vector), howMany + 1)),
+    // Without a filter the node may answer from the vector index and the panel spans every book.
+    gql(url, query, variables),
   ]);
   if (res.errors?.length) throw new SimilarError(500, res.errors.map((e) => e.message).join("; "));
   return {
@@ -192,5 +234,8 @@ export async function moreLikeThis(
     text: source.text,
     ms: res.ms,
     rows: similarPassages(res.data, source.chunkID).slice(0, howMany),
+    otherBooksOnly: only,
+    query,
+    variables,
   };
 }

@@ -21,6 +21,7 @@ import {
   scoreLabel,
   shownRanking,
 } from "../lib/modes.ts";
+import { markedWords } from "../ui/app/ask.js";
 
 const passage = (chunkID: string, bookID: string, sim: number | null, text = `text ${chunkID}`) => ({
   chunkID,
@@ -97,7 +98,7 @@ test("keywordQuery asks the chunk collection and keeps the book scope as a varia
   assert.match(one, /limit: 20/);
   assert.doesNotMatch(one, /\$id/);
   const scoped = keywordQuery(["river"], 5, "b1");
-  assert.match(scoped, /^query \(\$id: String\)/);
+  assert.match(scoped, /^query \(\$id: ID\)/);
   assert.match(scoped, /_sourceID: \{_eq: \$id\}/);
 });
 
@@ -313,4 +314,25 @@ test("a blended search ran two queries, so both are explained", () => {
   ]);
   assert.equal(runs.length, 2);
   assert.deepEqual(runs.map((r) => r.mode), ["meaning", "keyword"]);
+});
+
+/* ---------- the words a result is allowed to mark ---------- */
+
+test("only a word search's own result marks the query's words", () => {
+  // A meaning result is never marked: its passage need not hold the words typed at all.
+  assert.deepEqual(markedWords("meaning", "the whale and the sea", ["meaning"]), []);
+  assert.deepEqual(markedWords("keyword", "the whale and the sea", ["keyword"]), ["the", "whale", "and", "sea"]);
+});
+
+test("a blended result marks words only when the word search found that passage", () => {
+  const text = "Rivers carry sand";
+  assert.deepEqual(markedWords("blended", text, ["meaning"]), []);
+  assert.deepEqual(markedWords("blended", text, ["meaning", "keyword"]), ["rivers", "carry", "sand"]);
+  assert.deepEqual(markedWords("blended", text, ["keyword"]), ["rivers", "carry", "sand"]);
+});
+
+test("markedWords is untroubled by a missing foundBy and repeats each word once", () => {
+  assert.deepEqual(markedWords("keyword", "Sea sea SEA", undefined), ["sea"]);
+  assert.deepEqual(markedWords("blended", "sea", null), []);
+  assert.deepEqual(markedWords("keyword", "a of", ["keyword"]), []);
 });
