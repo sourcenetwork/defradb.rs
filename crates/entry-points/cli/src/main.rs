@@ -4,6 +4,7 @@
 //! It supports starting nodes, managing schemas, querying data, and more.
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Parser;
 use tracing::error;
@@ -78,7 +79,7 @@ fn main() -> ExitCode {
 /// Must run before anything builds a TLS client or server. An `Err` means a
 /// provider is already installed, which is equally fine.
 fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = Arc::unwrap_or_clone(net::tls::provider()).install_default();
 }
 
 async fn run(edge: edge::Edge) -> Result<()> {

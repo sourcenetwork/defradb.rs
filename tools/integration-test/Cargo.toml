@@ -99,6 +99,8 @@ required-features = ["generator"]
 
 [dev-dependencies]
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
+rcgen = "0.14"
+rustls.workspace = true
 query = { path = "../../crates/engine/query", features = ["testing"] }
 vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
 mantra-macros = "0.9"

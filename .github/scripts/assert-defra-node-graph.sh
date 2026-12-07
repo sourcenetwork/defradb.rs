@@ -56,11 +56,11 @@ assert_present cli pinc
 assert_absent defra-node pinc
 assert_absent db pinc --no-default-features --features native
 
-# Lean local-ACP + native host. No Vera, no Wasmtime, no transport.
+# Lean local-ACP + native host. No Vera, no Wasmtime, no transport. Its TLS
+# stack runs on AWS-LC, which offers the hybrid key exchange.
 assert_absent defra-node vera --no-default-features --features native
 assert_absent defra-node acp-light-client --no-default-features --features native
 assert_absent defra-node commonware-cryptography --no-default-features --features native
-assert_absent defra-node aws-lc-rs --no-default-features --features native
 assert_absent defra-node cosmrs --no-default-features --features native
 assert_absent defra-node wasmtime --no-default-features --features native
 assert_absent defra-node cranelift-codegen --no-default-features --features native

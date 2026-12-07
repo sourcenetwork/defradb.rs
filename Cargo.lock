@@ -5193,7 +5193,9 @@ dependencies = [
  "paste",
  "query",
  "rapidhash",
+ "rcgen",
  "regolith",
+ "rustls",
  "schema",
  "serde",
  "serde_json",
@@ -7087,6 +7089,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "24bd4e6b1bfddc5c6420dee6602ec80946700b4c31ddcb64ee190ad6d979c210"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "chrono",
@@ -7098,7 +7101,6 @@ dependencies = [
  "pg_interval_2",
  "postgres-types",
  "rand 0.10.3",
- "ring",
  "rust_decimal",
  "rustls-pki-types",
  "ryu",
@@ -8473,6 +8475,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "aws-lc-rs",
  "log",
  "once_cell",
  "ring",
@@ -8536,6 +8539,7 @@ version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted 0.9.0",
