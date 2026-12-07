@@ -55,6 +55,10 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
+    /// The most blocks of one history a merge takes in one go; `None` keeps the default.
+    pub max_merge_depth: Option<usize>,
+    /// The model URL the node embeds with when an `@embedding` gives none.
+    pub embedding_url: Option<String>,
     pub accept_truncate: Option<bool>,
     pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
@@ -619,6 +623,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
     }
+    if let Some(url) = &spec.embedding_url {
+        builder = builder.with_embedding_url(url.clone());
+    }
     if let Some(every) = spec.deferred_index_sweep {
         builder = builder.with_deferred_index_sweep(every);
     }
@@ -734,6 +741,9 @@ fn pinc_transport(
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };
+    if let Some(depth) = spec.max_merge_depth {
+        config.max_merge_depth = depth;
+    }
     if let Some(limits) = &spec.admission {
         config.sync.max_pending_dags = limits.max_pending_dags;
         config.sync.rate_limit_burst = limits.rate_limit_burst;

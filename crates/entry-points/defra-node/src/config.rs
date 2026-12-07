@@ -248,6 +248,10 @@ pub struct PincConfig {
     /// When the sweep of blocks fetched from peers and never merged runs. A
     /// store that does not persist never sweeps.
     pub orphan_sweep: db::block::orphan_gc::OrphanSweepConfig,
+    /// The most blocks of one document history a merge takes in one go, at
+    /// least 1; a longer one merges in turns, as `defradb start
+    /// --max-merge-depth` sets.
+    pub max_merge_depth: usize,
     /// Reload collection subscriptions persisted in the local store.
     pub load_persisted_collections: bool,
     /// Sync limits and the replicator retry ladder.
@@ -269,6 +273,7 @@ impl Default for PincConfig {
             bootstrap_peers: Vec::new(),
             rebroadcast_on_merge: false,
             orphan_sweep: db::block::orphan_gc::OrphanSweepConfig::default(),
+            max_merge_depth: db::merge::DEFAULT_MAX_MERGE_DEPTH,
             load_persisted_collections: true,
             sync: SyncTuning::default(),
         }

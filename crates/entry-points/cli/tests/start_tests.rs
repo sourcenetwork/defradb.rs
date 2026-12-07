@@ -117,6 +117,27 @@ fn test_apply_to_config_rejects_zero_transaction_cleanup_interval_when_enabled()
     );
 }
 
+/// A file's merge depth of 0 is judged after the flags, so a flag can fix it.
+#[test]
+fn test_apply_to_config_overrides_a_zero_max_merge_depth() {
+    let mut config = Config::default();
+    config.datastore.max_merge_depth = 0;
+    let mut args = default_start_args();
+    args.max_merge_depth = Some(1);
+    args.apply_to_config(&mut config)
+        .expect("an override of 1 must be accepted");
+    assert_eq!(config.datastore.max_merge_depth, 1);
+
+    let mut config = Config::default();
+    let mut args = default_start_args();
+    args.max_merge_depth = Some(0);
+    let result = args.apply_to_config(&mut config);
+    assert!(
+        matches!(result, Err(Error::InvalidConfig(ref message)) if message.contains("max merge depth must be at least 1")),
+        "{result:?}"
+    );
+}
+
 /// `--store` naming a removed backend is refused rather than quietly resolving
 /// to regolith. Such a flag comes from a setup written against a version whose
 /// on-disk format this binary cannot read, so accepting it and opening the

@@ -129,6 +129,10 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// A Rust node that embeds with the test's model when an `@embedding`
+    /// gives no URL, every vector moved by this much in each dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_shift: Option<u32>,
     /// Install an in-process validator that accepts (`true`) or refuses (`false`)
     /// truncate requests. `None` leaves truncate without a validator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,6 +238,7 @@ impl Op for NewNode {
         probe.admission = None;
         probe.replay_pacing = None;
         probe.refuse_reads = None;
+        probe.embedding_shift = None;
         probe.accept_truncate = None;
         probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
@@ -314,6 +319,7 @@ impl Op for NewNode {
                 Self::name()
             )));
         }
+        let embedding_url = self.embedding_url(client)?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         if self.deferred_index_sweep_ms.is_some()
             && (self.own_process || state.client_type() == ClientType::GoHttp)
@@ -373,6 +379,7 @@ impl Op for NewNode {
                 bootstrap_peers: Vec::new(),
                 development: None,
                 node_acp_owner: None,
+                max_merge_depth: None,
             },
         };
         let spec = NodeSpec {
@@ -382,6 +389,7 @@ impl Op for NewNode {
             pinc_public_addrs: start.pinc_public_addrs,
             go_config: cli_config,
             bootstrap_peers: start.bootstrap_peers,
+            max_merge_depth: start.max_merge_depth,
             development: self.development.or(start.development),
             node_acp_owner: start.node_acp_owner,
             relay_hub: self.relay_hub,
@@ -389,6 +397,7 @@ impl Op for NewNode {
             admission: self.admission.clone(),
             replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
+            embedding_url,
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
@@ -460,6 +469,8 @@ struct CliStart {
     pinc_public_addrs: Vec<std::net::SocketAddr>,
     /// The peers it dials at start.
     bootstrap_peers: Vec<String>,
+    /// How many blocks it merges in one go; `None` keeps the harness's default.
+    max_merge_depth: Option<usize>,
     /// `--development`; `None` keeps the harness's default.
     development: Option<bool>,
     /// `--node-acp-owner`: node ACP on at start, owned by this DID.
@@ -506,6 +517,7 @@ fn cli_config_start(body: Option<&str>, start_args: &[&str]) -> Result<CliStart,
         pinc_bind: Some(config.net.pinc_bind()),
         pinc_public_addrs: config.net.pinc_public_addrs.clone(),
         bootstrap_peers: config.net.peers.clone(),
+        max_merge_depth: Some(config.datastore.max_merge_depth),
         development: Some(config.development),
         node_acp_owner: config.acp.node_owner.clone(),
     })
@@ -615,6 +627,19 @@ impl NewNode {
                 format!("{} argument refuseReads under {client:?}", Self::name()),
             )),
             _ => Ok(()),
+        }
+    }
+
+    /// The model URL the node embeds with when an `@embedding` gives none.
+    /// Go has no chunk vectors to compare.
+    fn embedding_url(&self, client: ClientType) -> Result<Option<String>, Failure> {
+        match (self.embedding_shift, client) {
+            (None, _) => Ok(None),
+            (Some(_), ClientType::GoHttp) => Err(Failure::unsupported(format!(
+                "{} argument embeddingShift under {client:?}",
+                Self::name()
+            ))),
+            (Some(shift), _) => Ok(Some(crate::actions::shifted_model_url(shift))),
         }
     }
 

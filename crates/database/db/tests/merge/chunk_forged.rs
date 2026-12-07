@@ -31,7 +31,7 @@ pub(super) struct Node {
 }
 
 /// Chunks that carry a vector; merges never call the model, so its URL is never used.
-const EMBEDDED_SDL: &str = r#"
+pub(super) const EMBEDDED_SDL: &str = r#"
     type Article {
         title: String
         body: String @chunk(maxChars: 64)
