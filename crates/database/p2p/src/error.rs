@@ -120,6 +120,11 @@ pub enum Error {
     #[error("response timeout")]
     ResponseTimeout,
 
+    /// A request reached `peer_id`, which did not answer it: no reply came in
+    /// time, or the stream or connection ended before one was read.
+    #[error("no reply from peer {peer_id}: {reason}")]
+    NoReply { peer_id: String, reason: String },
+
     /// I/O error.
     #[error("io error: {0}")]
     Io(#[from] io::Error),

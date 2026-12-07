@@ -22,7 +22,14 @@ use defra_pinc::{
 use p2p::topics::DefraTopic;
 use p2p::P2PTransport;
 
-const DOC_SYNC_DISPATCH_PARALLELISM: usize = 16;
+mod branchable_sync;
+
+use branchable_sync::{BranchableSyncError, PeerAnswer};
+
+/// The most peers a sync asks at once, each with its reply's handling: the
+/// event dispatcher's completion bound (`MAX_ACTIVE_COMPLETIONS` in
+/// `crates/database/p2p/src/sync/event_dispatcher.rs`).
+const SYNC_DISPATCH_PARALLELISM: usize = 16;
 
 /// Wait for `collection_id`'s merges until none came for `idle_timeout`, or
 /// `overall_timeout` from `start` passed.
@@ -57,6 +64,53 @@ async fn wait_for_branchable_merges(
             }
         }
     }
+}
+
+/// Ask `peer` for its heads of the request's collection and hand its reply
+/// to the coordinator, which fetches the heads this node lacks. Returns
+/// what the peer did with the request; a reply to another request or
+/// collection answers nothing and is not handed on.
+async fn ask_branchable_peer<B>(
+    transport: &PincTransport,
+    coordinator: &PincSyncCoordinator<B>,
+    peer: p2p::transport::PeerId,
+    request: &p2p::message::BranchableSyncRequest,
+) -> PeerAnswer
+where
+    B: Blockstore + 'static,
+{
+    let reply = match transport.ask_branchable_sync(&peer, request).await {
+        Ok(reply) => reply,
+        Err(error @ p2p::error::Error::NoReply { .. }) => {
+            tracing::warn!(peer_id = %peer, error = %error, "no BranchableSync reply");
+            return PeerAnswer::NoReply;
+        }
+        Err(error) => {
+            tracing::warn!(peer_id = %peer, error = %error, "failed to send BranchableSyncRequest");
+            return PeerAnswer::NotSent;
+        }
+    };
+    let answer = branchable_sync::classify(request, &reply);
+    if answer == PeerAnswer::NoReply {
+        tracing::warn!(
+            peer_id = %peer,
+            reply_message_id = %reply.message_id,
+            reply_collection_id = %reply.collection_id,
+            "BranchableSync reply answers another request"
+        );
+        return answer;
+    }
+    // An error reply is logged by the handler, which returns it as its error.
+    if let Err(error) = coordinator
+        .handle_transport_event(p2p::transport::TransportEvent::BranchableSyncReply {
+            peer_id: peer,
+            reply,
+        })
+        .await
+    {
+        tracing::debug!(error = %error, "BranchableSync reply not handled");
+    }
+    answer
 }
 
 /// P2P operations implementation for the pinc transport.
@@ -1113,7 +1167,7 @@ where
             &self.network,
             doc_ids,
             timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
-            DOC_SYNC_DISPATCH_PARALLELISM,
+            SYNC_DISPATCH_PARALLELISM,
             Arc::new(move |peer, request| {
                 if let Some(coordinator) = coordinator.as_ref() {
                     coordinator.track_doc_sync_request(peer, request);
@@ -1136,43 +1190,78 @@ where
             P2PError::transport(format!("failed to get connected peers: {error}"))
         })?;
         if connected_peers.is_empty() {
-            return Ok(());
+            return Err(P2PError::transport(
+                BranchableSyncError::NoPeerConnected.to_string(),
+            ));
         }
+        let coordinator = self
+            .sync_coordinator
+            .as_ref()
+            .ok_or_else(|| P2PError::unsupported("no sync coordinator for sync"))?;
 
         let mut request = p2p::message::BranchableSyncRequest::new(collection_id.to_string());
         p2p::signing::sign_with_transport(&self.transport, &mut request).map_err(|error| {
             P2PError::internal(format!("failed to sign BranchableSync request: {error}"))
         })?;
+        let request = Arc::new(request);
 
-        // The call returns once the merges the replies started
-        // have gone quiet, so a read right after it sees the synced documents.
+        // Subscribed before any request goes, so no merge a reply starts is
+        // missed; the call returns once they have gone quiet, so a read right
+        // after it sees the synced documents.
         let mut merges = self.event_bus.as_ref().map(|bus| {
             (
                 Arc::clone(bus),
                 bus.subscribe(&[events::EventName::MergeComplete]),
             )
         });
-        let start = web_time::Instant::now();
-        // Each request runs on its own, so a silent peer cannot
-        // hold the others back or use up the merge window before they are asked.
-        for peer in connected_peers {
+        // Each peer is asked on its own, at most SYNC_DISPATCH_PARALLELISM at
+        // a time, and the answers are taken as they come, so a silent peer
+        // holds neither the others' replies nor a free slot back; each
+        // request ends on pinc's dial, stream-open, request-write and reply
+        // timeouts. `conclude` reads the answers in that order.
+        let asks = connected_peers.into_iter().map(|peer| {
             let transport = self.transport.clone();
-            let request = request.clone();
-            self.network.spawn(async move {
-                if let Err(error) = transport.send_branchable_sync_request(&peer, request).await {
-                    tracing::warn!(peer_id = %peer, error = %error, "failed to send BranchableSyncRequest");
-                }
+            let coordinator = Arc::clone(coordinator);
+            let request = Arc::clone(&request);
+            let asked = self.network.run(async move {
+                ask_branchable_peer(&transport, &coordinator, peer, &request).await
             });
+            async move { asked.await.unwrap_or(PeerAnswer::NotSent) }
+        });
+        let answers = branchable_sync::gather(asks, SYNC_DISPATCH_PARALLELISM).await;
+
+        let tally = match branchable_sync::conclude(&answers) {
+            Ok(tally) => tally,
+            Err(error) => {
+                if let Some((bus, sub)) = merges.as_ref() {
+                    bus.unsubscribe(sub.id());
+                }
+                return Err(P2PError::transport(error.to_string()));
+            }
+        };
+        if tally.is_partial() {
+            tracing::info!(
+                collection_id = %collection_id,
+                sent_heads = tally.sent_heads,
+                no_heads = tally.no_heads,
+                refused = tally.refused,
+                no_reply = tally.no_reply,
+                not_sent = tally.not_sent,
+                "branchable collection sync: not every connected peer answered"
+            );
         }
         if let Some((bus, sub)) = merges.as_mut() {
-            wait_for_branchable_merges(
-                sub,
-                collection_id,
-                start,
-                std::time::Duration::from_secs(30),
-                std::time::Duration::from_secs(3),
-            )
-            .await;
+            // Only a peer that sent heads can have started a merge.
+            if tally.sent_heads > 0 {
+                wait_for_branchable_merges(
+                    sub,
+                    collection_id,
+                    web_time::Instant::now(),
+                    std::time::Duration::from_secs(30),
+                    std::time::Duration::from_secs(3),
+                )
+                .await;
+            }
             bus.unsubscribe(sub.id());
         }
         Ok(())
