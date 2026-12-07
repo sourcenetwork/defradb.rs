@@ -154,9 +154,12 @@ impl HttpConfig {
     /// Serve collection management (`/actions`, deleting collections and
     /// versions, purge), as `defradb start` and Go's server do. Off by
     /// default: an application embedding a node exposes collection
-    /// observation only, unless it opts in. `/purge` also needs
-    /// [`crate::NodeBuilder::with_development`]; without it the route
-    /// answers 403.
+    /// observation only, unless it opts in. `/purge` also needs development
+    /// mode, without which it answers 403: [`crate::NodeBuilder::with_development`]
+    /// turns it on, and opens the other development routes too. It needs a
+    /// purge handler as well (`NodeBuilder::with_purge_handler`), without
+    /// which it answers 501: the application wipes the store and restarts
+    /// the node.
     pub fn with_collection_management(mut self, enabled: bool) -> Self {
         self.collection_management = enabled;
         self
@@ -282,6 +285,10 @@ pub struct SyncTuning {
     /// Maximum concurrent push tasks for sending blocks to replicators.
     /// Default: 8.
     pub max_concurrent_push_tasks: usize,
+    /// Maximum CAR serves run at once for peers catching up from this node; a
+    /// request past it waits briefly, then is answered busy. Each serve holds
+    /// up to 32 MiB. Default: 16.
+    pub max_active_car_serves: usize,
     /// Maximum document IDs accepted in a single DocSync request. Default: 1000.
     pub max_doc_sync_request_doc_ids: usize,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
@@ -315,6 +322,7 @@ impl Default for SyncTuning {
         Self {
             max_concurrent_dag_fetches: defaults.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: defaults.max_concurrent_push_tasks,
+            max_active_car_serves: defaults.max_active_car_serves,
             max_doc_sync_request_doc_ids: defaults.max_doc_sync_request_doc_ids,
             rate_limit_burst: defaults.rate_limit_burst,
             rate_limit_rate: defaults.rate_limit_rate,
@@ -334,6 +342,7 @@ impl SyncTuning {
         p2p::sync::SyncConfig {
             max_concurrent_dag_fetches: self.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: self.max_concurrent_push_tasks,
+            max_active_car_serves: self.max_active_car_serves,
             max_doc_sync_request_doc_ids: self.max_doc_sync_request_doc_ids,
             rate_limit_burst: self.rate_limit_burst,
             rate_limit_rate: self.rate_limit_rate,

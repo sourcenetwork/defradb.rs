@@ -16,3 +16,4 @@ testo acp::dac::p2p::update::acp_p2_p_update_private_documents_on_different_node
 testo acp::dac::p2p::delete::acp_p2_p_delete_private_documents_on_different_nodes_remote_dac #3553
 testo acp::dac::p2p::subscribe_grant_race::acp_p2_p_subscribe_multi_block_doc_non_creator_reads_after_grants_land_remote_dac #3553
 testo acp::dac::p2p::subscribe_with_doc_actor_relationship::acp_p2_p_subscribe_add_get_single_with_permissioned_collection_add_doc_actor_relationship_remote_dac #3553
+testo node::identity::node_identity_node_identity_succeed #3908
