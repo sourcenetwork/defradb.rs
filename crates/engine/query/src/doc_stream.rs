@@ -21,6 +21,18 @@ pub trait DocStream: MaybeSend {
     /// returning `Ok(None)`.
     async fn next(&mut self) -> Result<Option<(Document, bool)>>;
 
+    /// Advance the stream within a cooperative work budget.
+    ///
+    /// Streams that inspect entries before yielding one spend the budget for
+    /// every inspected entry. The default accounts for one pull.
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> Result<Option<(Document, bool)>> {
+        budget.spend(1).await;
+        self.next().await
+    }
+
     /// Number of index entries consumed by this stream, before filtering.
     fn index_fetches(&self) -> u64 {
         0

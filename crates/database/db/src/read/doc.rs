@@ -20,6 +20,8 @@ use crate::read::versioned::VersionedFetcher;
 use crate::txn::held::Held;
 use crate::txn::{DbTxn, LentTxn};
 
+pub(crate) const INDEX_SCAN_BUDGET: u32 = 64;
+
 /// Document fetcher that uses a database transaction.
 ///
 /// This fetcher holds a reference to an active transaction and uses the
@@ -401,12 +403,17 @@ where
             let mut entries = Vec::new();
             let mut skipped = 0u64;
             let mut total_iterated = 0u64;
+            let mut budget = workers::Budget::new(INDEX_SCAN_BUDGET);
 
-            while let Some(entry) = iter
-                .next()
-                .await
-                .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
-            {
+            loop {
+                budget.spend(1).await;
+                let Some(entry) = iter
+                    .next()
+                    .await
+                    .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
+                else {
+                    break;
+                };
                 total_iterated += 1;
 
                 // Apply scan-level value filter (matches Go's indexLikeMatcher)
@@ -478,25 +485,31 @@ where
                             .get(&datastore, &key_values)
                             .await
                             .map_err(|e| index_read_query_error(e, Some("index error")))?;
-                        iter.collect_all().await.map_err(|e| {
-                            index_read_query_error(e.into(), Some("index iteration error"))
-                        })?
+                        iter.collect_all_with_budget(&mut workers::Budget::new(INDEX_SCAN_BUDGET))
+                            .await
+                            .map_err(|e| {
+                                index_read_query_error(e.into(), Some("index iteration error"))
+                            })?
                     } else if is_composite {
                         let mut iter = index
                             .scan_prefix(&datastore, std::slice::from_ref(value), false)
                             .await
                             .map_err(|e| index_read_query_error(e, Some("index error")))?;
-                        iter.collect_all().await.map_err(|e| {
-                            index_read_query_error(e.into(), Some("index iteration error"))
-                        })?
+                        iter.collect_all_with_budget(&mut workers::Budget::new(INDEX_SCAN_BUDGET))
+                            .await
+                            .map_err(|e| {
+                                index_read_query_error(e.into(), Some("index iteration error"))
+                            })?
                     } else {
                         let mut iter = index
                             .get(&datastore, std::slice::from_ref(value))
                             .await
                             .map_err(|e| index_read_query_error(e, Some("index error")))?;
-                        iter.collect_all().await.map_err(|e| {
-                            index_read_query_error(e.into(), Some("index iteration error"))
-                        })?
+                        iter.collect_all_with_budget(&mut workers::Budget::new(INDEX_SCAN_BUDGET))
+                            .await
+                            .map_err(|e| {
+                                index_read_query_error(e.into(), Some("index iteration error"))
+                            })?
                     };
                     raw_count += entries.len() as u64;
                     crate::read::index_order::extend_unique(

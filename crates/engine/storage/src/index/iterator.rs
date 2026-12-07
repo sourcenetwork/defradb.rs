@@ -133,6 +133,22 @@ pub trait IndexIterator: MaybeSend {
         Ok(results)
     }
 
+    /// Collect all remaining entries, yielding whenever the budget is spent.
+    async fn collect_all_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> Result<Vec<IndexEntry>> {
+        let mut results = Vec::new();
+        loop {
+            budget.spend(1).await;
+            let Some(entry) = self.next().await? else {
+                break;
+            };
+            results.push(entry);
+        }
+        Ok(results)
+    }
+
     /// Count the remaining entries without collecting them.
     async fn count(&mut self) -> Result<usize> {
         let mut count = 0;
@@ -219,5 +235,42 @@ mod tests {
         let bound = Bound::Unbounded;
         assert!(bound.is_unbounded());
         assert_eq!(bound.value(), None);
+    }
+
+    struct Entries(std::vec::IntoIter<IndexEntry>);
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+    impl IndexIterator for Entries {
+        async fn next(&mut self) -> Result<Option<IndexEntry>> {
+            Ok(self.0.next())
+        }
+
+        async fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn reset(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn collect_all_with_budget_yields_after_a_full_slice() {
+        workers::block_on(async {
+            let mut iter = Entries(
+                vec![
+                    IndexEntry::single(1, NormalValue::Int(1)),
+                    IndexEntry::single(2, NormalValue::Int(2)),
+                    IndexEntry::single(3, NormalValue::Int(3)),
+                ]
+                .into_iter(),
+            );
+            let mut budget = workers::Budget::new(2);
+            let mut collect = std::pin::pin!(iter.collect_all_with_budget(&mut budget));
+            assert!(futures::poll!(collect.as_mut()).is_pending());
+            assert_eq!(collect.await.unwrap().len(), 3);
+        })
+        .unwrap()
     }
 }

@@ -1,11 +1,15 @@
 use crate::common::fixture::fixture_with_docs;
+use crate::common::schema::{test_schema, USERS_SDL};
 use crate::common::stream::FailingCloseStream;
 use crate::common::stream::RecordingStream;
 use db::read::lensed::autocommit::stream::LensedAutoCommitDocStream;
-use db::Collection;
 use db::LensedAutoCommitFetcher;
 use db::DB;
+use db::{AutoCommitMutator, Collection};
+use defra_core::RequestContext;
+use document::{Document, NormalValue};
 use query::doc_stream::DocStream;
+use query::mutator::DocMutator;
 use query::runner::DocFetcher;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -95,6 +99,41 @@ fn close_propagates_inner_error_and_is_idempotent() {
             .unwrap_err()
             .to_string()
             .contains("boom-close"));
+        stream.close().await.unwrap();
+    })
+    .unwrap()
+}
+
+/// The scan budget reaches the collection stream through the auto-commit and
+/// lens wrappers, so skipped entries spend the caller's slice.
+#[test]
+fn next_with_budget_reaches_the_collection_stream() {
+    workers::block_on(async {
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(&RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let mutator = AutoCommitMutator::new(db.clone());
+        let mut ids = Vec::new();
+        for index in 0..5 {
+            let mut doc = Document::new(test_schema());
+            doc.set("name", NormalValue::String(format!("user-{index}")))
+                .unwrap();
+            ids.push(mutator.create("Users", doc).await.unwrap().doc_id);
+        }
+        for id in &ids {
+            mutator.delete("Users", id).await.unwrap();
+        }
+
+        let mut stream = LensedAutoCommitFetcher::new(db)
+            .stream_all_with_deleted("Users", false)
+            .await
+            .unwrap();
+        let mut budget = workers::Budget::new(2);
+        {
+            let mut next = std::pin::pin!(stream.next_with_budget(&mut budget));
+            assert!(futures::poll!(next.as_mut()).is_pending());
+        }
         stream.close().await.unwrap();
     })
     .unwrap()

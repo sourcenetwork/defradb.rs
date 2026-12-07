@@ -151,12 +151,17 @@ where
             let mut entries = Vec::new();
             let mut skipped = 0u64;
             let mut total_iterated = 0u64;
+            let mut budget = workers::Budget::new(crate::read::doc::INDEX_SCAN_BUDGET);
 
-            while let Some(entry) = iter
-                .next()
-                .await
-                .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
-            {
+            loop {
+                budget.spend(1).await;
+                let Some(entry) = iter
+                    .next()
+                    .await
+                    .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
+                else {
+                    break;
+                };
                 total_iterated += 1;
 
                 if let Some(filter) = value_filter {
@@ -217,7 +222,11 @@ where
                             .get(&datastore, &key_values)
                             .await
                             .map_err(|e| index_read_query_error(e, Some("index error")))?;
-                        iter.collect_all().await.map_err(|e| {
+                        iter.collect_all_with_budget(&mut workers::Budget::new(
+                            crate::read::doc::INDEX_SCAN_BUDGET,
+                        ))
+                        .await
+                        .map_err(|e| {
                             index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else if is_composite {
@@ -225,7 +234,11 @@ where
                             .scan_prefix(&datastore, std::slice::from_ref(value), false)
                             .await
                             .map_err(|e| index_read_query_error(e, Some("index error")))?;
-                        iter.collect_all().await.map_err(|e| {
+                        iter.collect_all_with_budget(&mut workers::Budget::new(
+                            crate::read::doc::INDEX_SCAN_BUDGET,
+                        ))
+                        .await
+                        .map_err(|e| {
                             index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     } else {
@@ -233,7 +246,11 @@ where
                             .get(&datastore, std::slice::from_ref(value))
                             .await
                             .map_err(|e| index_read_query_error(e, Some("index error")))?;
-                        iter.collect_all().await.map_err(|e| {
+                        iter.collect_all_with_budget(&mut workers::Budget::new(
+                            crate::read::doc::INDEX_SCAN_BUDGET,
+                        ))
+                        .await
+                        .map_err(|e| {
                             index_read_query_error(e.into(), Some("index iteration error"))
                         })?
                     };
