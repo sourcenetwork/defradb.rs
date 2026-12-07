@@ -207,7 +207,7 @@ where
                 )
             });
         }
-        let runner = runner.for_caller(runner.resolve_identity(request.identity.clone()).as_ref());
+        let runner = runner.for_caller(request.identity.as_ref());
         prepared
             .inputs
             .answer_wave(input, |wave| runner.resolve_wave(&prepared.inputs, wave))
@@ -672,14 +672,11 @@ where
             );
         }
 
-        // NAC check uses the raw request identity (not default fallback).
-        // The default_identity is for document ACP, not node access control.
         if let Some(denial) = check_nac(self, &request.identity, &parsed).await {
             return denial;
         }
 
-        // Resolve effective identity: request identity takes precedence over default
-        let identity = self.resolve_identity(request.identity);
+        let identity = request.identity.clone();
         // What this request writes is created by its caller.
         let runner = self.for_caller(identity.as_ref());
 
@@ -966,12 +963,12 @@ where
         let bearer_did = did.as_ref().map(ToString::to_string);
         let acp_identity = did.map(Identity::from).unwrap_or(Identity::Anonymous);
         let response = acp::with_request_bearer(&self.acp, bearer_did, bearer, |acp| async move {
-            let response = if field(1)? == "registered" {
-                let registered = acp
-                    .is_doc_registered(field(2)?, field(3)?, field(4)?)
+            let response = if field(1)? == "registration" {
+                let registration = acp
+                    .document_registration(field(2)?, field(3)?, field(4)?)
                     .await
                     .map_err(crate::error::QueryError::from_acp)?;
-                serde_json::to_vec(&registered)
+                serde_json::to_vec(&registration)
             } else if field(1)? == "owner" {
                 let owner = acp
                     .get_doc_owner(field(2)?, field(3)?, field(4)?)

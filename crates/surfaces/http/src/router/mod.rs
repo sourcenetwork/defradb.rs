@@ -27,4 +27,5 @@ pub use state::{AppState, AppStateBuilder};
 pub use traits::{
     CollectionLookup, CollectionManagementOperations, EncryptedIndexInfo, IndexFieldInfo,
     IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission, PermissionCheck,
+    PurgeOperations, PurgeRefusal,
 };

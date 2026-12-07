@@ -7,7 +7,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{
         sse::{Event, Sse},
-        IntoResponse,
+        IntoResponse, Response,
     },
     Json,
 };
@@ -39,6 +39,7 @@ use crate::query_context::{
 };
 use crate::router::{AppState, NodePermission};
 
+use super::streamed::json_response;
 use super::TX_HEADER_NAME;
 
 fn record_response_metrics(response: &QueryResponse) {
@@ -211,7 +212,7 @@ pub async fn graphql(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(mut request): Json<QueryRequest>,
-) -> crate::Result<Json<QueryResponse>> {
+) -> crate::Result<Response> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
@@ -236,7 +237,7 @@ pub async fn graphql(
     if response.has_errors() {
         tracing::warn!(errors = ?response.errors, "GraphQL POST query returned errors");
     }
-    Ok(Json(response))
+    Ok(json_response(response))
 }
 
 /// GraphQL GET request query parameters.
@@ -258,7 +259,7 @@ pub async fn graphql_get(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<GraphqlQueryParams>,
-) -> crate::Result<Json<QueryResponse>> {
+) -> crate::Result<Response> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &params.query)?;
 
@@ -270,7 +271,7 @@ pub async fn graphql_get(
             Ok(parsed) => Some(parsed),
             Err(e) => {
                 tracing::warn!(error = %e, "Invalid JSON in variables query parameter");
-                return Ok(Json(QueryResponse::error(format!(
+                return Ok(json_response(QueryResponse::error(format!(
                     "invalid JSON in 'variables' parameter: {}",
                     e
                 ))));
@@ -295,7 +296,7 @@ pub async fn graphql_get(
     if response.has_errors() {
         tracing::warn!(errors = ?response.errors, "GraphQL GET query returned errors");
     }
-    Ok(Json(response))
+    Ok(json_response(response))
 }
 
 /// Extended GraphQL request with optional transaction ID.
@@ -342,7 +343,7 @@ pub async fn graphql_transactional(
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(request): Json<TransactionalQueryRequest>,
-) -> crate::Result<axum::response::Response> {
+) -> crate::Result<Response> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
@@ -419,7 +420,7 @@ pub async fn graphql_transactional(
                         false => error,
                     };
                     let response = QueryResponse::error(error);
-                    return Ok(Json(response).into_response());
+                    return Ok(json_response(response));
                 }
             };
             execute_in_txn_with_context(&state, &identity, query_request, handle).await
@@ -454,7 +455,7 @@ pub async fn graphql_transactional(
     if response.has_errors() {
         tracing::warn!(errors = ?response.errors, "GraphQL query returned errors");
     }
-    Ok(Json(response).into_response())
+    Ok(json_response(response))
 }
 
 /// SSE subscription handler.

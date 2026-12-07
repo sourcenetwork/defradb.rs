@@ -323,30 +323,19 @@ impl PincTransport {
                 Error::Transport(format!("peer identity challenge failed: {error}")).into(),
             );
         }
-        let token_identity = identity::from_token(&response.identity_token).map_err(|source| {
-            PincError::PeerIdentity {
-                context: "invalid peer identity token",
-                source,
-            }
-        })?;
-        identity::refuse_verify_only_key(&token_identity).map_err(|source| {
-            PincError::PeerIdentity {
-                context: "invalid peer identity token",
-                source,
-            }
-        })?;
-        identity::verify_auth_token(&token_identity, self.local_peer_id.as_str()).map_err(
-            |source| PincError::PeerIdentity {
-                context: "peer identity token verification failed",
-                source,
-            },
-        )?;
-        let did =
-            identity::Identity::did(&token_identity).map_err(|source| PincError::PeerIdentity {
-                context: "peer identity DID failed",
+        let caller = std::str::from_utf8(&response.identity_token)
+            .map_err(|_| identity::Error::from(identity::auth::Rejection::InvalidToken))
+            .and_then(|token| {
+                identity::auth::verify_bearer_signing_key_only(
+                    token,
+                    &[self.local_peer_id.as_str()],
+                )
+            })
+            .map_err(|source| PincError::PeerIdentity {
+                context: "peer identity token rejected",
                 source,
             })?;
-        Ok(Some(did))
+        Ok(Some(caller.did))
     }
 }
 

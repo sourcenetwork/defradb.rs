@@ -1,3 +1,4 @@
+use identity::auth::Caller;
 use pgwire::api::results::Response;
 use pgwire::error::PgWireResult;
 use tracing::debug;
@@ -12,7 +13,7 @@ impl DefraQueryHandler {
         graphql: &str,
         table_name: &str,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         let (filter_field, filter_value) = extract_filter_from_graphql(graphql);
 
@@ -21,7 +22,7 @@ impl DefraQueryHandler {
             &filter_field,
             &filter_value,
             txn_id,
-            identity_did,
+            caller,
         ))
         .await?;
 
@@ -32,7 +33,7 @@ impl DefraQueryHandler {
             &mutation_name,
             MutationKind::Delete,
             txn_id,
-            identity_did,
+            caller,
         )
         .await
     }
@@ -43,7 +44,7 @@ impl DefraQueryHandler {
         filter_field: &str,
         filter_value: &str,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<()> {
         let children = self.ddl_metadata.peek(|meta| {
             meta.cascade_children_of(parent_table)
@@ -61,9 +62,7 @@ impl DefraQueryHandler {
                     "query {{ {}(filter: {{{}: {{_eq: \"{}\"}}}}) {{ {} }} }}",
                     parent_table, filter_field, escaped, fk.to_column
                 );
-                let response = self
-                    .execute_graphql(&query_gql, txn_id, identity_did)
-                    .await?;
+                let response = self.execute_graphql(&query_gql, txn_id, caller).await?;
                 let values = response
                     .data
                     .as_ref()
@@ -92,7 +91,7 @@ impl DefraQueryHandler {
                 &fk.from_column,
                 &child_filter_value,
                 txn_id,
-                identity_did,
+                caller,
             ))
             .await?;
 
@@ -103,9 +102,7 @@ impl DefraQueryHandler {
                 child_mutation_name, fk.from_column, escaped_child
             );
             debug!(child_gql, "CASCADE delete child");
-            let response = self
-                .execute_graphql(&child_gql, txn_id, identity_did)
-                .await?;
+            let response = self.execute_graphql(&child_gql, txn_id, caller).await?;
             if response.has_errors() {
                 debug!(errors = ?response.errors, "CASCADE delete child errors (non-fatal)");
             }

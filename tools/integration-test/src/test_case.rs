@@ -34,11 +34,14 @@ pub struct State {
     /// `defradb hub` processes by name, with the rootdir each keeps across
     /// a stop.
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
+    /// Root-only pushers kept connected for the rest of the test.
+    pub pushers: crate::actions::KeptPushers,
     /// How many nodes the test has started, Go's next node index.
     pub go_nodes_started: u64,
     /// The Vera node the test's nodes share for document ACP, once a
     /// `NewNode { isDocumentAcpTest }` started it.
     pub vera: Option<Arc<crate::shared_vera::SharedVera>>,
+    pub vera_name: Option<String>,
 }
 
 /// The transactions a test has begun. Shared by every clone of the state, and
@@ -221,6 +224,19 @@ impl State {
                  and libp2p do not reach each other"
             ))),
             false => Ok(()),
+        }
+    }
+
+    /// Takes running node `name` out of the test without stopping it; its
+    /// spec stays, so it can be started again.
+    pub fn take_running(&mut self, name: &str) -> Option<Arc<TestNode>> {
+        self.nodes.0.get_mut(name)?.node.take()
+    }
+
+    /// Running node `name` is now `node`, as when a process node restarts.
+    pub fn replace_running(&mut self, name: &str, node: TestNode) {
+        if let Some(slot) = self.nodes.0.get_mut(name) {
+            slot.node = Some(Arc::new(node));
         }
     }
 
@@ -587,7 +603,13 @@ impl TestCase {
                 _ => None,
             })
             .collect();
+        let process = self.actions().iter().any(starts_process);
         for client_type in clients {
+            // A node in a process of its own is reached over HTTP.
+            let client_type = match (process, client_type) {
+                (true, ClientType::InProcess) => ClientType::RustHttp,
+                (_, other) => other,
+            };
             let actions = client_type.apply(&actions);
             let state = State {
                 action_gate_nodes: action_gate_nodes.clone(),
@@ -595,6 +617,16 @@ impl TestCase {
             };
             drop(testo::action::execute(state, &actions));
         }
+    }
+}
+
+/// Whether `action` starts a node in a process of its own, looking inside
+/// `Parallel` groups too.
+fn starts_process(action: &Actions) -> bool {
+    match action {
+        Actions::NewNode(node) => node.process.is_some(),
+        Actions::Parallel(group) => group.actions.iter().any(starts_process),
+        _ => false,
     }
 }
 

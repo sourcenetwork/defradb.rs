@@ -30,7 +30,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         // refused, saves exactly what one document at a time saves: never a
         // file ID twice, and every document before the one refused.
         family: "Backup import write path",
-        name: "BackupImportSigner.import_request_is_create_request / signing_node_signs_every_import / creator_law / cli_start_actor_falls_back_to_its_identity / saveBatch_eq_saveEach / no_duplicate_alias / keeps_prefix_until_refused / dropped_batch_loses_the_prefix / no_flush_saves_a_duplicate",
+        name: "BackupImportSigner.import_request_is_create_request / signing_node_signs_every_import / creator_law / cli_start_anonymous_actor_is_no_one / saveBatch_eq_saveEach / no_duplicate_alias / keeps_prefix_until_refused / dropped_batch_loses_the_prefix / no_flush_saves_a_duplicate",
         axis: Lean,
         anchor: "crates/database/db/src/backup/import.rs import_database_as, save, create; crates/database/db/src/backup/batch.rs Batch::must_save_before; crates/entry-points/defra-node/src/lib.rs execute_prepared_request",
         model_ref: "BackupImportSigner (lake build)",

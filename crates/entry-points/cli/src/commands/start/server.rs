@@ -295,7 +295,6 @@ impl Node {
         let query_setup = Self::setup_query_runner(
             database.clone(),
             config,
-            user_did.as_ref(),
             acp_setup.document_acp.clone(),
             nac.configured.then(|| Arc::clone(&nac.adapter)),
             p2p_setup.mutator.clone(),

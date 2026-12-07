@@ -187,9 +187,14 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+# Go's HNSW misses the only matching vector inserted after 100 identical vectors.
+testo query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth
+
 # Go has no origin tag: it ignores the x-defradb-origin header, so a tagged subscription also receives the updates its own
 # tagged requests made. Rust skips them before running the subscription's query.
 testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made
+# A Rust node embedded without a purge handler refuses a store purge with 501; Go's node always runs under its CLI and purges.
+testo node::purge::purge_without_a_handler_is_refused
 # Go's NAC policy has only owner and admin, so it cannot grant `patch-collection` or `set-migration` alone, and it checks
 # NAC outside an explicit transaction. Rust decides a definition change's permission at the transaction's snapshot, so a
 # revocation committed after the transaction began makes its commit conflict.
@@ -217,3 +222,9 @@ testo query::general_join::pages_each_parents_matches_once
 testo query::general_join::a_null_join_field_matches_nothing
 testo query::general_join::refuses_joins_it_cannot_render
 testo query::general_join::refuses_a_join_in_a_mutation_selection
+# Rust validates an indexed filter update against the fields it writes, so a concurrent write of another field commits beside it; Go reports a transaction conflict.
+testo index::update_filter::a_concurrent_write_of_another_field_commits_beside_an_indexed_filter_update
+# Rust's indexed filter update reads the earlier statements of its own request; Go's second update finds nothing the first one moved into its filter.
+testo index::update_filter::an_indexed_filter_update_sees_an_earlier_statement_of_its_request
+# Rust returns an indexed `_or` filter update's documents in collection order, as an unindexed one; Go returns them in the order the index branches match.
+testo index::update_filter::an_indexed_or_filter_update_returns_its_documents_in_collection_order

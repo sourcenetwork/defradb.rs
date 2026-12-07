@@ -26,7 +26,7 @@ use crate::error::Result;
 use crate::router::{
     create_router_with_state_and_body_limits, AppState, AppStateBuilder, BodyLimits,
     CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
-    NodeAcpOperations, P2POperations,
+    NodeAcpOperations, P2POperations, PurgeOperations,
 };
 
 /// Default cap on an inline backup import body (100 MiB).
@@ -156,6 +156,7 @@ pub struct Server {
     nac: Option<Arc<dyn NodeAcpOperations>>,
     collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
+    purge: Option<Arc<dyn PurgeOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
@@ -219,6 +220,7 @@ impl Server {
             nac: None,
             collection_mgmt: None,
             collection_lookup: None,
+            purge: None,
             event_bus: None,
             node_options: None,
             node_identity_did: None,
@@ -358,6 +360,13 @@ impl Server {
         self
     }
 
+    /// Set what `/purge` asks to wipe and restart the node. Without it the
+    /// route answers 501.
+    pub fn with_purge_arc(mut self, purge: Arc<dyn PurgeOperations>) -> Self {
+        self.purge = Some(purge);
+        self
+    }
+
     /// Set event bus for GraphQL subscriptions.
     ///
     /// When an event bus is configured, the server enables WebSocket
@@ -443,6 +452,9 @@ impl Server {
         if let Some(ref collection_lookup) = self.collection_lookup {
             builder = builder.with_collection_lookup(Arc::clone(collection_lookup));
         }
+        if let Some(ref purge) = self.purge {
+            builder = builder.with_purge(Arc::clone(purge));
+        }
         if let Some(ref event_bus) = self.event_bus {
             builder = builder.with_event_bus(Arc::clone(event_bus));
         }
@@ -455,6 +467,7 @@ impl Server {
         }
         builder = builder.with_dev_mode(self.dev_mode);
         builder = builder.with_query_limits(self.config.query_limits);
+        builder = builder.with_allowed_origins(&self.config.allowed_origins);
         builder.build()
     }
 

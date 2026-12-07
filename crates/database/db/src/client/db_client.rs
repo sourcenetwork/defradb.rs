@@ -275,7 +275,7 @@ where
         self.relationships.is_some()
     }
 
-    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<identity::auth::Caller>> {
         self.relationships.as_ref()?.caller_of_delegation(token)
     }
 
