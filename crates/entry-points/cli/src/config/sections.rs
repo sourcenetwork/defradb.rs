@@ -331,6 +331,45 @@ impl Default for DatastoreConfig {
     }
 }
 
+impl DatastoreConfig {
+    /// Validate the datastore configuration.
+    pub fn validate(&self) -> Result<()> {
+        // A merge takes at least the collection root, so 0 fails every one.
+        if self.max_merge_depth == 0 {
+            return Err(Error::InvalidConfig(
+                "max merge depth must be at least 1".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_max_merge_depth_of_zero_is_refused() {
+        let config = DatastoreConfig {
+            max_merge_depth: 0,
+            ..DatastoreConfig::default()
+        };
+        let error = config.validate().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("max merge depth must be at least 1"),
+            "{error}"
+        );
+        assert!(DatastoreConfig {
+            max_merge_depth: 1,
+            ..DatastoreConfig::default()
+        }
+        .validate()
+        .is_ok());
+    }
+}
+
 /// Network configuration. An unknown key fails the load, naming it: a stale
 /// `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` would
 /// otherwise leave the node accepting every peer without a word.
