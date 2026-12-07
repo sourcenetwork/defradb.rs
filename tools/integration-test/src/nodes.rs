@@ -733,6 +733,9 @@ fn pinc_transport(
         config.sync.max_pending_dags = limits.max_pending_dags;
         config.sync.rate_limit_burst = limits.rate_limit_burst;
         config.sync.rate_limit_rate = limits.rate_limit_rate;
+        if let Some(max) = limits.max_active_car_serves {
+            config.sync.max_active_car_serves = max;
+        }
         if let Some(bytes) = limits.deferral_peer_bytes {
             config.sync.gossip_deferral_peer_bytes = bytes;
         }
