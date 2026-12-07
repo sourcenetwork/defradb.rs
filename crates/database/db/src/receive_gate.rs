@@ -1,37 +1,40 @@
-//! The database's side of the receive gate: the replication filter, asked
-//! about a pushed document before its blocks are fetched or stored, on
-//! whatever blocks are at hand. A field the gate cannot read is left out of
-//! what the filter sees; the merge asks again as the backstop
-//! (`replication_filter`).
+//! The database's side of the receive gate, asked about a pushed document
+//! before its blocks are fetched or stored. A node in Vera mode refuses an
+//! unsigned document of a collection under a policy on its head alone
+//! (`merge::unsigned`). The replication filter is asked on whatever blocks
+//! are at hand; a field the gate cannot read is left out of what the filter
+//! sees. The merge asks both again as the backstop (`replication_filter`).
 
 use std::sync::Arc;
 
 use defra_core::block::CrdtDelta;
 use defra_core::Block;
-use p2p::sync::receive_gate::{GateBlocks, ReceiveGate};
+use p2p::sync::receive_gate::{ArrivalRefusal, GateBlocks, ReceiveGate};
 use storage::Store;
 
+use crate::merge::unsigned::refuses_unsigned;
 use crate::replication_filter::{add_field_values, FieldValues};
 
-/// Asks a database's replication filter about pushed documents.
+/// Asks a database about pushed documents: its replication filter, and in
+/// Vera mode whether an unsigned document may enter its collection.
 pub struct DbReceiveGate<S>
 where
     S: Store,
 {
     db: Arc<crate::database::DB<S>>,
+    signed_only: bool,
 }
 
 impl<S> DbReceiveGate<S>
 where
     S: Store,
 {
-    /// A gate for `db`, or `None` when it has no replication filter, so
-    /// there is nothing to ask and the receive path stays as it was.
-    pub fn new(db: Arc<crate::database::DB<S>>) -> Option<Self> {
-        db.options()
-            .replication_filter
-            .is_some()
-            .then_some(Self { db })
+    /// A gate for `db`. `signed_only` says the node is in Vera mode. `None`
+    /// when it is not and `db` has no replication filter, so there is
+    /// nothing to ask and the receive path stays as it was.
+    pub fn new(db: Arc<crate::database::DB<S>>, signed_only: bool) -> Option<Self> {
+        (signed_only || db.options().replication_filter.is_some())
+            .then_some(Self { db, signed_only })
     }
 }
 
@@ -75,5 +78,20 @@ where
             }
         }
         filter.allow_replication(collection_id, collection.name(), doc_id, &fields)
+    }
+
+    async fn refusal(
+        &self,
+        collection_id: &str,
+        _doc_id: &str,
+        head: &[u8],
+    ) -> Option<ArrivalRefusal> {
+        if !self.signed_only {
+            return None;
+        }
+        let collection = self.db.find_collection_by_id(collection_id).ok()??;
+        let head = Block::from_dag_cbor(head).ok()?;
+        refuses_unsigned(self.signed_only, collection.schema(), &head)
+            .then_some(ArrivalRefusal::UnsignedUnderPolicy)
     }
 }

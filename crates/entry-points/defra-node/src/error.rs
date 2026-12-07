@@ -204,6 +204,10 @@ pub enum Error {
     /// to keep.
     #[error("an identity-only node needs a node identity")]
     IdentityOnlyNeedsIdentity,
+    /// [`crate::NodeBuilder::with_identity_only`] on a node whose document
+    /// access control is Vera.
+    #[error(transparent)]
+    SigningOffInVeraMode(#[from] defra_core::signing_mode::SigningOffInVeraMode),
     /// Node ACP needs a node identity.
     #[error("can not start nac without identity")]
     NodeAcpNeedsIdentity,

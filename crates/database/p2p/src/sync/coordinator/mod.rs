@@ -230,6 +230,9 @@ pub struct SyncStatus {
     pub gossip_heads_deferred: u64,
     /// Gossip heads refused with the durable store full: counted losses (#2489).
     pub gossip_heads_shed: u64,
+    /// Pushed unsigned documents of a collection under a policy, refused as
+    /// they arrived on this node in Vera mode.
+    pub unsigned_documents_refused: u64,
     /// Retry-clock ticks that dispatched a due pending-DAG fetch (#1116 stage 2).
     pub pending_dag_retry_dispatched: u64,
     /// Retry-clock/claim attempts that found no due entry (#1116 stage 2).
@@ -1260,7 +1263,9 @@ where
             non_authoritative_broadcast_high_water,
             non_authoritative_broadcast_rejected_total,
         ) = self.runtime.shutdown.non_authoritative_broadcast_stats();
-        let push_backlog = self.runtime.push_backlog.snapshot().await;
+        let mut push_backlog = self.runtime.push_backlog.snapshot().await;
+        push_backlog.replays_refused_unsigned =
+            self.runtime.selective_car_access.replays_refused_unsigned();
         let inbound_budget = self.transport().inbound_budget().await.unwrap_or_default();
         let disconnect_gate = self.transport().disconnect_gate().await.ok().flatten();
         let peer_fetches = self.transport().fetch_stats().await.unwrap_or_default();
@@ -1320,6 +1325,7 @@ where
             pending_dag_capacity_shed: diagnostics.pending_dag_capacity_shed,
             gossip_heads_deferred: diagnostics.gossip_heads_deferred,
             gossip_heads_shed: diagnostics.gossip_heads_shed,
+            unsigned_documents_refused: diagnostics.unsigned_documents_refused,
             pending_dag_retry_dispatched: diagnostics.pending_dag_retry_dispatched,
             pending_dag_retry_suppressed: diagnostics.pending_dag_retry_suppressed,
             pending_dag_fetch_deferred_unavailable: diagnostics

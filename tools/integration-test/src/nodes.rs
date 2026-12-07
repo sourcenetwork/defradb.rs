@@ -656,9 +656,14 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         builder = builder.with_signing_key(signing_key(spec));
     }
     // Go keeps the identity and the signing apart: a node with an identity
-    // signs only when the scenario turns signing on.
+    // signs only when the scenario turns signing on, and its requests act as
+    // their callers either way. A node on Vera signs with its identity
+    // whatever the scenario says.
     if spec.node_identity.is_some() && spec.signing.is_none() {
-        builder = builder.with_identity_only();
+        builder = match spec.vera {
+            Some(_) => builder.with_requests_as_callers(),
+            None => builder.with_identity_only(),
+        };
     }
     if let Some((vera, home)) = &spec.vera {
         // The node acts on Vera as its own identity, Go's `NodeIdentity(i)`,

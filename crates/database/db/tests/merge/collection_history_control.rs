@@ -35,8 +35,9 @@ impl CompositeMergeHook for DriverFailure {
         argument_0: &str,
         argument_1: &CollectionVersion,
         argument_2: &BlockMetadata<'_>,
+        argument_3: bool,
     ) -> crate::Result<Option<MergeOutcome>> {
-        self.on_protected_composite_merge(argument_0, argument_1, argument_2)
+        self.on_protected_composite_merge(argument_0, argument_1, argument_2, argument_3)
             .await
             .map_err(crate::Error::from)
     }
@@ -47,6 +48,7 @@ impl DriverFailure {
         _: &str,
         _: &CollectionVersion,
         _: &BlockMetadata<'_>,
+        _: bool,
     ) -> Result<Option<MergeOutcome>, MergeError> {
         Err(match self.kind {
             0 => MergeError::HistoryRequired,

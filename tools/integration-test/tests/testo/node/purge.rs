@@ -377,6 +377,8 @@ fn purge_removes_the_embedded_vera_state() {
             process: Some(ProcessBinary::Rust),
             development: Some(true),
             keyring: true,
+            // A node in Vera mode signs every block it writes.
+            enable_signing: true,
             // An embedded Vera node needs a node identity and a deployment.
             // It submits ACP changes only as an identity it holds the key
             // of, so the node identity is identity 1, the documents' owner.
@@ -408,6 +410,8 @@ fn defradb_start_refuses_a_keyring_climbing_into_the_vera_state() {
             process: Some(ProcessBinary::Rust),
             development: Some(true),
             keyring: true,
+            // A node in Vera mode signs every block it writes.
+            enable_signing: true,
             start_args: vec![
                 "--document-acp-type".into(),
                 "vera-embedded".into(),

@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use defra_core::signing_mode::{effective_block_signing, SigningChoice, SigningSettings};
+
 #[cfg(feature = "http")]
 use db::{DEFAULT_TRANSACTION_CLEANUP_INTERVAL, DEFAULT_TRANSACTION_IDLE_TIMEOUT};
 
@@ -21,6 +23,27 @@ pub enum DocumentAcpConfig {
     /// Document ACP via a Vera node this node runs in its own process.
     #[cfg(feature = "embedded-vera")]
     EmbeddedVera(Box<crate::EmbeddedVeraConfig>),
+}
+
+impl DocumentAcpConfig {
+    /// Whether document access control is Vera, which makes the node sign
+    /// every block it writes ([`NodeConfig::effective_signing`]).
+    pub fn is_vera(&self) -> bool {
+        !matches!(self, Self::Local)
+    }
+
+    /// The builder method that selects this configuration.
+    fn setting(&self) -> &'static str {
+        match self {
+            Self::Local => "the default document access control",
+            #[cfg(feature = "vera")]
+            Self::Vera(_) => "NodeBuilder::with_vera",
+            #[cfg(feature = "vera")]
+            Self::Provider(_) => "NodeBuilder::with_document_acp_provider",
+            #[cfg(feature = "embedded-vera")]
+            Self::EmbeddedVera(_) => "NodeBuilder::with_embedded_vera",
+        }
+    }
 }
 
 /// Configuration for the optional HTTP GraphQL server.
@@ -370,10 +393,18 @@ pub struct NodeConfig {
     /// with a transport that names none runs them on the process's own
     /// ([`edge::on_demand`]); a node without networking starts none.
     pub edge: Option<edge::Edge>,
+    /// Where the node's signing identity comes from. A node whose
+    /// `document_acp` is Vera signs even when this is
+    /// [`NodeSigning::Disabled`] ([`Self::effective_signing`]).
     pub signing: NodeSigning,
     /// Keep the identity `signing` configures but write unsigned blocks, as a
-    /// Go node with a `NodeIdentity` and `EnableSigning` off.
+    /// Go node with a `NodeIdentity` and `EnableSigning` off. Refused when
+    /// `document_acp` is Vera.
     pub identity_only: bool,
+    /// Run each request as its caller, never as the node, while the node
+    /// still signs with its identity: a request that names nobody acts as
+    /// no one. `identity_only` implies it.
+    pub requests_as_callers: bool,
     pub document_acp: DocumentAcpConfig,
     pub query_limits: query::QueryLimits,
     /// Retries of a conflicting transaction; `None` keeps the database default.
@@ -411,6 +442,34 @@ pub struct NodeConfig {
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner.
     pub commit_gate: Option<CommitGateHandle>,
+}
+
+impl NodeConfig {
+    /// The signing the node runs with. A node whose document access control
+    /// is Vera signs every block it writes: with no signing configured it
+    /// generates an identity to sign with, which requests that name nobody
+    /// do not act as, and `identity_only` is refused.
+    pub fn effective_signing(&self) -> crate::Result<NodeSigning> {
+        let choice = if self.identity_only {
+            SigningChoice::Off
+        } else if self.signing == NodeSigning::Disabled {
+            SigningChoice::Unset
+        } else {
+            SigningChoice::On
+        };
+        let signs = effective_block_signing(
+            choice,
+            self.document_acp.is_vera(),
+            SigningSettings {
+                signing: "NodeBuilder::with_identity_only",
+                access_control: self.document_acp.setting(),
+            },
+        )?;
+        Ok(match &self.signing {
+            NodeSigning::Disabled if signs => NodeSigning::Enabled { key: None },
+            configured => configured.clone(),
+        })
+    }
 }
 
 /// An embedder's [`db::index::build_gate::IndexBuildGate`], compared by
