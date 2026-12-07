@@ -21,7 +21,7 @@ A `config.yaml` whose `net` section holds a key the node has no setting for (onc
 - **Parents:** ["defra"]
 - **Scenarios:** ["hub::nodes_replicate_a_subscribed_collection_through_a_cli_hub", "node::go_config::a_go_config_runs_p2p_on_pinc", "net::cli_hub::a_node_started_with_peers_dials_them"]
 
-A node started with `defradb start` binds its pinc endpoint on `net.pinc_bind_addr` (`--pinc-bind-addr`, `127.0.0.1` when unset, as Go's CLI listens on loopback by default) and `net.pinc_bind_port` (`--pinc-bind-port`, a port the OS picks when unset), runs topics through the hubs `net.pinc_hubs` names (`--pinc-hubs`), admits inbound connections only from the peer ids `net.pinc_allowed_peers` lists (`--pinc-allowed-peers`, every peer when empty), and dials each of `net.peers` (`--peers`) once started, without waiting for it. A node bound where other hosts can reach it with an empty `net.pinc_allowed_peers` starts and logs one warning that any peer may connect. A hub or peer address is `<peer id>@<udp address>`; any other fails the start with `invalid config: invalid pinc address <address>: …`.
+A node started with `defradb start` binds its pinc endpoint on `net.pinc_bind_addr` (`--pinc-bind-addr`, `127.0.0.1` when unset, as Go's CLI listens on loopback by default) and `net.pinc_bind_port` (`--pinc-bind-port`, 9171 when unset, `defra.cli.pinc.default_port`), runs topics through the hubs `net.pinc_hubs` names (`--pinc-hubs`), admits inbound connections only from the peer ids `net.pinc_allowed_peers` lists (`--pinc-allowed-peers`, every peer when empty), and dials each of `net.peers` (`--peers`) once started, without waiting for it. A node bound where other hosts can reach it with an empty `net.pinc_allowed_peers` starts and logs one warning that any peer may connect. A hub or peer address is `<peer id>@<udp address>`; any other fails the start with `invalid config: invalid pinc address <address>: …`.
 
 The FFI and `defra-node` embedders bind loopback the same way when they name no bind, `defra.cli.pinc.embedder_bind`.
 
@@ -30,7 +30,14 @@ The FFI and `defra-node` embedders bind loopback the same way when they name no 
 - **Parents:** ["defra.cli.pinc"]
 - **Scenarios:** ["net::pinc_bind::a_node_that_names_no_bind_binds_loopback"]
 
-A `defra-node` embedder whose `PincConfig` keeps its default `bind`, and an FFI host whose `listening_addresses` is empty, bind the pinc endpoint on `127.0.0.1` on a port the OS picks, as `defradb start` does, so only this host can connect: the node's peer info lists a loopback address. An embedder that names a bind, `0.0.0.0:<port>` included, binds it.
+A `defra-node` embedder whose `PincConfig` keeps its default `bind`, and an FFI host whose `listening_addresses` is empty, bind the pinc endpoint on `127.0.0.1`, as `defradb start` does, so only this host can connect: the node's peer info lists a loopback address. Unlike `defradb start` they bind a port the OS picks, since one process may run several nodes. An embedder that names a bind, `0.0.0.0:<port>` included, binds it.
+
+# `defra.cli.pinc.default_port`: A CLI node keeps its pinc port across restarts
+
+- **Parents:** ["defra.cli.pinc"]
+- **Scenarios:** ["net::pinc_bind::a_cli_node_restarted_on_the_default_port_is_reached_by_its_replicator"]
+
+A node started with `defradb start` and no `net.pinc_bind_port` (`--pinc-bind-port`) binds UDP port 9171, the port Go DefraDB listens on by default, and lists `<peer id>@<ip>:9171` in its peer info. Restarted the same way on the same rootdir, it binds 9171 again under the same peer id, so a peer holding its address, such as a node replicating to it, reaches it again without being told a new one. `--pinc-bind-port 0` lets the OS pick a port, which may change on each start.
 
 # `defra.cli.pinc.public_addrs`: A node lists the addresses peers can reach
 

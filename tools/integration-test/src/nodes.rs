@@ -74,6 +74,10 @@ pub struct NodeSpec {
     /// The addresses a node started from a Go config lists first, from its
     /// `net.pinc_public_addrs`.
     pub pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// A node configured through the CLI's loader keeps `defradb start`'s
+    /// default pinc port, and binds `pinc_bind` on every start as the CLI
+    /// does, not the address it had.
+    pub cli_default_port: bool,
     /// The node names `RELAY_HUB` in place of `PINC_HUB`: a Rust node
     /// under every client.
     pub relay_hub: bool,
@@ -347,6 +351,19 @@ impl TestNode {
             (ProcessBinary::Go, None) => go_binary().unwrap_or_else(|error| panic!("{error}")),
             (ProcessBinary::Rust, _) => crate::rust_binary(),
         };
+        // `defradb start` binds pinc's default port, 9171, which holds one
+        // node; tests run side by side, so a Rust node the test names no
+        // port for binds one the OS picks.
+        let mut extra_args = spec.start_args.clone();
+        if binary == ProcessBinary::Rust
+            && spec.network
+            && !spec.cli_default_port
+            && !extra_args
+                .iter()
+                .any(|arg| arg.starts_with("--pinc-bind-port"))
+        {
+            extra_args.extend(["--pinc-bind-port".to_owned(), "0".to_owned()]);
+        }
         let options = GoOptions {
             p2p: spec.network,
             // Go listens for libp2p there; the Rust binary's pinc endpoint
@@ -363,7 +380,7 @@ impl TestNode {
             se_key: spec.se_key,
             development: spec.development.unwrap_or(false),
             keyring: spec.keyring,
-            extra_args: spec.start_args.clone(),
+            extra_args,
             action_gate_dir: spec
                 .action_gate
                 .as_deref()
@@ -710,17 +727,25 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
 /// Run `builder`'s node over pinc, on loopback unless `spec.pinc_bind`
 /// says otherwise. A node restarted on its old address binds the port that
 /// address names; its key lives in its store, so a restart keeps its peer id.
+/// A node the CLI's loader configured with no pinc port arrives here on a
+/// port the OS picks unless the test keeps `defradb start`'s default
+/// (`cli_default_port`): such a node binds its configured address on every
+/// start, as `defradb start` does.
 fn pinc_transport(
     builder: defra_node::NodeBuilder,
     spec: &NodeSpec,
     listen: &str,
 ) -> defra_node::NodeBuilder {
-    let bind = listen
+    let configured = spec.pinc_bind;
+    let held = listen
         .split_once('@')
         .and_then(|(_, addrs)| addrs.split(',').next())
-        .and_then(|addr| addr.parse().ok())
-        .or(spec.pinc_bind)
-        .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
+        .and_then(|addr| addr.parse().ok());
+    let bind = match spec.cli_default_port {
+        true => configured.or(held),
+        false => held.or(configured),
+    }
+    .unwrap_or_else(|| std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
     let hub = match spec.relay_hub {
         true => RELAY_HUB.clone(),
         false => PINC_HUB.clone(),
