@@ -15,6 +15,19 @@ fn user_count(v: &Value) -> usize {
     v["User"].as_array().map(|a| a.len()).unwrap_or(0)
 }
 
+/// A client that never reads the developer's config in $HOME.
+fn client(binary: &Path, url: &str) -> Command {
+    // One fixed empty root, as the integration tests use, so no run leaves a directory behind.
+    let rootdir = std::env::temp_dir().join("defra-cli-rootdir");
+    std::fs::create_dir_all(&rootdir).expect("create the CLI root directory");
+    let mut command = Command::new(binary);
+    command
+        .arg("--rootdir")
+        .arg(&rootdir)
+        .args(["--url", url, "client"]);
+    command
+}
+
 /// Run a GraphQL query through the CLI inside a transaction *and* under a
 /// specific identity. The harness exposes `query_with_tx` (no identity) and
 /// `query_with_identity` (no tx) but not the composition; both `--tx` and `-i`
@@ -27,10 +40,8 @@ fn query_with_tx_and_identity(
     tx_id: &str,
     hex_key: &str,
 ) -> Value {
-    let output = Command::new(binary)
-        .args([
-            "--url", url, "client", "-i", hex_key, "--tx", tx_id, "query", gql,
-        ])
+    let output = client(binary, url)
+        .args(["-i", hex_key, "--tx", tx_id, "query", gql])
         .output()
         .expect("spawn tx+identity query");
     assert!(
@@ -47,8 +58,8 @@ fn query_with_tx_and_identity(
 }
 
 fn transaction_command(binary: &Path, url: &str, key: &str, args: &[&str]) -> String {
-    let output = Command::new(binary)
-        .args(["--url", url, "client", "-i", key, "tx"])
+    let output = client(binary, url)
+        .args(["-i", key, "tx"])
         .args(args)
         .output()
         .expect("spawn transaction command");
@@ -61,8 +72,7 @@ fn transaction_command(binary: &Path, url: &str, key: &str, args: &[&str]) -> St
 }
 
 fn assert_transaction_denied(binary: &Path, url: &str, query: &str, tx: &str, key: Option<&str>) {
-    let mut command = Command::new(binary);
-    command.args(["--url", url, "client"]);
+    let mut command = client(binary, url);
     if let Some(key) = key {
         command.args(["-i", key]);
     }

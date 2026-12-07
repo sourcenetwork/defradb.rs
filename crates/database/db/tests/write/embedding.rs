@@ -67,19 +67,18 @@ async fn fixture() -> Fixture {
     }
 }
 
-/// The embedding `doc` holds, whatever float width carries it: a document
-/// just embedded holds the provider's f64 values, and one read back from the
-/// store holds its `[Float32!]` field's f32 values.
-fn vector(doc: &Document) -> Option<Vec<f64>> {
+/// The `[Float32!]` field holds float32 values, just embedded or read back.
+fn vector(doc: &Document) -> Option<Vec<f32>> {
     match doc.get("vector")? {
-        NormalValue::Float64Array(values) => Some(values.clone()),
-        NormalValue::Float32Array(values) => Some(values.iter().copied().map(f64::from).collect()),
+        NormalValue::Float32Array(values) => Some(values.clone()),
         _ => None,
     }
 }
 
-fn assert_vector(doc: &Document, values: Vec<f64>) {
-    assert_eq!(vector(doc), Some(values));
+/// The field narrowed the provider's float64 values to float32.
+fn assert_vector(doc: &Document, values: &[f64]) {
+    let narrowed: Vec<f32> = values.iter().map(|&v| v as f32).collect();
+    assert_eq!(vector(doc), Some(narrowed));
 }
 
 #[test]
@@ -91,13 +90,13 @@ fn autocommit_create_generates_embedding() {
             .create("Texts", fixture.document("first"))
             .await
             .unwrap();
-        assert_vector(&created.document, vec![1.0, 2.0]);
+        assert_vector(&created.document, &[1.0, 2.0]);
         let stored = mutator
             .get_for_update("Texts", &created.doc_id)
             .await
             .unwrap()
             .unwrap();
-        assert_vector(&stored, vec![1.0, 2.0]);
+        assert_vector(&stored, &[1.0, 2.0]);
     })
     .unwrap()
 }
@@ -132,14 +131,14 @@ fn explicit_txn_create_generates_embedding() {
             .await
             .unwrap();
         assert_eq!(fixture.calls(), 1);
-        assert_vector(&created.document, vec![1.0, 2.0]);
+        assert_vector(&created.document, &[1.0, 2.0]);
         mutator.take_txn().await.unwrap().commit().await.unwrap();
         let stored = AutoCommitMutator::new(Arc::clone(&fixture.db))
             .get_for_update("Texts", &created.doc_id)
             .await
             .unwrap()
             .unwrap();
-        assert_vector(&stored, vec![1.0, 2.0]);
+        assert_vector(&stored, &[1.0, 2.0]);
     })
     .unwrap()
 }
@@ -192,14 +191,14 @@ fn explicit_txn_update_regenerates_embedding() {
             .await
             .unwrap();
         assert_eq!(fixture.calls(), calls_before + 1);
-        assert_vector(&updated.document, vec![3.0, 4.0]);
+        assert_vector(&updated.document, &[3.0, 4.0]);
         mutator.take_txn().await.unwrap().commit().await.unwrap();
         let stored = autocommit
             .get_for_update("Texts", &created.doc_id)
             .await
             .unwrap()
             .unwrap();
-        assert_vector(&stored, vec![3.0, 4.0]);
+        assert_vector(&stored, &[3.0, 4.0]);
     })
     .unwrap()
 }
@@ -239,7 +238,7 @@ fn explicit_txn_graphql_update_regenerates_embedding() {
         .await
         .unwrap()
         .unwrap();
-    assert_vector(&stored, vec![3.0, 4.0]);
+    assert_vector(&stored, &[3.0, 4.0]);
 })
     .unwrap()
 }
@@ -276,7 +275,7 @@ fn explicit_txn_graphql_create_generates_embedding() {
         .await
         .unwrap();
         assert_eq!(stored.len(), 1);
-        assert_vector(&stored[0], vec![1.0, 2.0]);
+        assert_vector(&stored[0], &[1.0, 2.0]);
     })
     .unwrap()
 }

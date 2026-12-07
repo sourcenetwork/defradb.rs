@@ -355,14 +355,14 @@ pub fn widen_f32(value: f32) -> f64 {
     value.to_string().parse().unwrap_or(f64::from(value))
 }
 
-/// Re-type a stored `Float32` field against its declared kind.
+/// Narrow the values of a `Float32` field to `f32`, on write and on read.
 ///
-/// CBOR decodes every float as `f64`, so a `Float32` field reads back from
-/// storage as `Float64`, `Float64Array`, `NillableFloat64ElementArray`, or (when
-/// its first element is null) a `JsonArray`, each holding exact `f32` values.
-/// Narrowing them back makes a read document carry the same values as a live
-/// write, and renders them as `f32`. Other kinds and values pass unchanged.
-pub fn retype_stored_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
+/// A write arrives with `f64` values (`Float64`, `Float64Array`,
+/// `NillableFloat64ElementArray`, or a `JsonArray`), and CBOR decodes every
+/// stored float as `f64`, so a `Float32` field reads back the same way. Narrowing
+/// them makes a write store, and a read document carry, exact `f32` values, and
+/// renders them as `f32`. Other kinds and values pass unchanged.
+pub fn retype_float32(value: NormalValue, kind: &schema::FieldKind) -> NormalValue {
     use schema::{FieldKind, ScalarArrayKind, ScalarKind};
     let narrow = |value: f64| value as f32;
     match (kind, value) {

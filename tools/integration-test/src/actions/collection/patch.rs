@@ -46,6 +46,31 @@ impl Op for PatchCollection {
     }
 
     fn run(&self, state: &State) -> crate::Result<Value> {
+        if !self.r#async {
+            return self.run_now(state);
+        }
+        self.spawn(state, |action, state| action.run_now(state));
+        Ok(json!({}))
+    }
+}
+
+impl PatchCollection {
+    /// Runs the patch on its own thread, leaving its result for the `Await`.
+    fn spawn<F>(&self, state: &State, run: F)
+    where
+        F: Fn(&Self, &State) -> crate::Result<Value> + Send + 'static,
+    {
+        let outcome = state.pending_patch.start();
+        let action = self.clone();
+        let child = state.clone();
+        std::thread::spawn(move || {
+            let result = run(&action, &child).map_err(|e| e.to_string());
+            let _ = outcome.set(result);
+        });
+    }
+
+    /// The patch, in-process, once the thread an `async` patch started runs it.
+    fn run_now(&self, state: &State) -> crate::Result<Value> {
         self.check_arguments()?;
         let migration = self.lens.as_ref().map(Lens::to_wire);
         let (node, scope) = (
@@ -62,14 +87,35 @@ impl Op for PatchCollection {
             .map(|()| json!({}))
             .map_err(|e| Failure::operation(e.to_string()))
     }
-}
 
-impl PatchCollection {
+    /// The patch over HTTP, once the thread an `async` patch started runs it.
+    fn run_http_now(&self, state: &State) -> crate::Result<Value> {
+        self.check_arguments()?;
+        let txn = state.txn_id(self.txn);
+        let patch = self.patch.as_str().to_owned();
+        let migration = self.lens.as_ref().map(Lens::to_wire);
+        let in_txn = txn.is_some();
+        state
+            .http_as(
+                self.common.node(),
+                self.common.identity_seed,
+                |client| async move {
+                    client
+                        .patch_collection(txn.as_deref(), &patch, migration.as_ref())
+                        .await
+                },
+            )?
+            .map_err(|e| Failure::operation(e.to_string()))?;
+        if !in_txn {
+            state.wait_for_indexes_built(self.common.node())?;
+        }
+        Ok(json!({}))
+    }
+
     /// Fails on the arguments no client supports yet.
     fn check_arguments(&self) -> crate::Result<()> {
         self.common.client_identity(Self::name())?;
         let unsupported = [
-            ("async", self.r#async),
             ("collection", self.collection.is_some()),
             ("document", self.doc_map.is_some()),
         ];
@@ -94,25 +140,10 @@ impl Action for PatchCollection {
 impl HttpRun for PatchCollection {
     fn execute_http(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
-            action.check_arguments()?;
-            let txn = state.txn_id(action.txn);
-            let patch = action.patch.as_str().to_owned();
-            let migration = action.lens.as_ref().map(Lens::to_wire);
-            let in_txn = txn.is_some();
-            state
-                .http_as(
-                    action.common.node(),
-                    action.common.identity_seed,
-                    |client| async move {
-                        client
-                            .patch_collection(txn.as_deref(), &patch, migration.as_ref())
-                            .await
-                    },
-                )?
-                .map_err(|e| Failure::operation(e.to_string()))?;
-            if !in_txn {
-                state.wait_for_indexes_built(action.common.node())?;
+            if !action.r#async {
+                return action.run_http_now(state);
             }
+            action.spawn(state, Self::run_http_now);
             Ok(json!({}))
         });
     }
@@ -122,6 +153,12 @@ impl CliRun for PatchCollection {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             action.check_arguments()?;
+            if action.r#async {
+                return Err(Failure::unsupported(format!(
+                    "{} argument async",
+                    Self::name()
+                )));
+            }
             let migration = action.lens.as_ref().map(|lens| lens.to_wire().to_string());
             let mut args = vec!["collection", "patch", action.patch.as_str()];
             args.extend(migration.as_deref());
