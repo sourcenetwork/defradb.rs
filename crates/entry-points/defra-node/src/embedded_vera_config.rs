@@ -24,6 +24,8 @@ pub enum EmbeddedVeraTransport {
     KeyringValidator {
         /// Create the seed if it is absent when initializing a deployment.
         create: bool,
+        /// Start discovery with capacity for subsequent backup admissions.
+        allow_backups: bool,
     },
 }
 

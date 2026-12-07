@@ -26,7 +26,10 @@ pub(crate) async fn start(
     let transport = match &config.transport {
         EmbeddedVeraTransport::Provided(transport)
         | EmbeddedVeraTransport::PairedBackup(transport) => transport.clone(),
-        EmbeddedVeraTransport::KeyringValidator { create } => {
+        EmbeddedVeraTransport::KeyringValidator {
+            create,
+            allow_backups,
+        } => {
             let keyring = Arc::clone(&config.keyring);
             let create = *create;
             let validator = edge
@@ -35,6 +38,7 @@ pub(crate) async fn start(
                 .map_err(Error::EdgeRuntime)??;
             vera_embedded::HostTransport {
                 validator: Some(validator),
+                allow_backups: *allow_backups,
                 ..Default::default()
             }
         }

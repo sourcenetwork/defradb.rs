@@ -36,7 +36,11 @@ pub use vera_node::{DeviceTransportAnchor, HostTransport, TransportSeed};
 #[cfg(feature = "node")]
 pub use vera_domain::{ConsensusPublicKey, FinalityTrust};
 #[cfg(feature = "node")]
-pub use vera_client::{administration::DeviceTransportEnrollment, devices::DeviceTransportEvidence};
+pub use vera_client::{
+    administration::{AdministrationState, DeviceTransportEnrollment, external_approval},
+    devices::DeviceTransportEvidence,
+    BlsSigner, VeraClient,
+};
 
 pub use error::{EmbeddedError, Error, Result};
 #[cfg(feature = "node")]
