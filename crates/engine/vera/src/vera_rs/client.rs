@@ -6,8 +6,8 @@ use alloy_primitives::{Bytes, B256};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use serde::de::DeserializeOwned;
 use vera_domain::{
-    FinalityTrust, LightBlock, NativeRequest, ReceiptResponse, LIGHT_BLOCK_RESPONSE_BYTES,
-    RECEIPT_RESPONSE_BYTES,
+    AncestryProof, FinalityTrust, LightBlock, NativeRequest, ReceiptResponse,
+    LIGHT_BLOCK_RESPONSE_BYTES, RECEIPT_RESPONSE_BYTES,
 };
 
 use super::transport::RpcTransport;
@@ -215,6 +215,19 @@ impl VeraRsClient {
             );
         }
         Ok(head)
+    }
+
+    pub(super) async fn ancestry_proof(
+        &self,
+        ancestor: u64,
+        height: u64,
+    ) -> crate::Result<AncestryProof> {
+        self.rpc(
+            "vera_getAncestryProof",
+            serde_json::json!([format!("0x{ancestor:x}"), format!("0x{height:x}")]),
+            2 * vera_domain::MAX_ANCESTRY_PROOF_BYTES + 1024,
+        )
+        .await
     }
 
     pub async fn send(&self, wire: &[u8]) -> crate::Result<B256> {

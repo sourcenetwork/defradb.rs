@@ -311,6 +311,30 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn prepare_sealed_bulletin_after(
+        &self,
+        _namespace: &str,
+        _publisher: &str,
+        _devices: &[[u8; 32]],
+        _plaintext: &[u8],
+        _fence: &crate::vera_rs::SealedBulletinFence,
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin branch fence".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn open_sealed_bulletin_after(
+        &self,
+        _namespace: &str,
+        _post_id: &str,
+        _device: &[u8; 32],
+        _key: &crate::vera_rs::DeviceEncryptionKey,
+        _fence: &crate::vera_rs::SealedBulletinFence,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin branch fence".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     async fn open_sealed_bulletin_post(
         &self,
         _namespace: &str,

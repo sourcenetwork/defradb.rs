@@ -65,7 +65,7 @@ mod verified;
 
 pub use genesis::GenesisSource;
 pub use sealed_bulletin::{
-    SealedBulletinCommand, SealedBulletinConfirmation, SealedBulletinError,
+    SealedBulletinCommand, SealedBulletinConfirmation, SealedBulletinError, SealedBulletinFence,
     SealedBulletinPublication,
 };
 use terms::Follower;
@@ -927,6 +927,29 @@ impl VeraProvider for VeraRsProvider {
             minimum_revision,
         )
         .await
+    }
+
+    async fn prepare_sealed_bulletin_after(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        fence: &super::SealedBulletinFence,
+    ) -> Result<super::SealedPost, super::SealedBulletinError> {
+        Self::prepare_sealed_bulletin_after(self, namespace, publisher, devices, plaintext, fence)
+            .await
+    }
+
+    async fn open_sealed_bulletin_after(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &super::DeviceEncryptionKey,
+        fence: &super::SealedBulletinFence,
+    ) -> Result<Option<Vec<u8>>, super::SealedBulletinError> {
+        Self::open_sealed_bulletin_after(self, namespace, post_id, device, key, fence).await
     }
 
     async fn open_sealed_bulletin_post(

@@ -8,7 +8,9 @@ use vera_client::bulletin::sealed::{
     RegisteredKey, SealedPost, SealedPostError,
 };
 use vera_client::BULLETIN_ADDRESS;
-use vera_domain::{ExecutionReceipt, FinalityTrust as _, RefusalKind, RefusingModule};
+use vera_domain::{
+    Block, BlockId, ExecutionReceipt, FinalityTrust as _, LightBlock, RefusalKind, RefusingModule,
+};
 use vera_modules::bulletin::{abi::IBulletin, keys, sealed::MAX_RECIPIENTS, types::Post};
 use vera_modules::vera::devices::{device_key, DeviceRecord};
 use zeroize::Zeroizing;
@@ -45,6 +47,32 @@ pub enum SealedBulletinError {
     FreshState(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("Vera state changed during the sealed bulletin operation")]
     StateChanged,
+    #[error("the sealed bulletin fence names an invalid revision or a different Vera genesis")]
+    InvalidFence,
+    #[error("sealed bulletin revision {0} was discarded from the active Vera branch")]
+    DiscardedFence(u64),
+    #[error(
+        "cannot verify sealed bulletin revision {revision} on the active Vera branch: {reason}"
+    )]
+    FenceEvidence { revision: u64, reason: String },
+}
+
+/// An exact certified revision to check against the current Vera branch.
+/// Share it with the intended reader or publisher over an authenticated channel.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SealedBulletinFence {
+    pub genesis_id: B256,
+    pub revision: u64,
+    pub block_hash: B256,
+}
+
+impl SealedBulletinFence {
+    fn unavailable(&self, reason: impl std::fmt::Display) -> SealedBulletinError {
+        SealedBulletinError::FenceEvidence {
+            revision: self.revision,
+            reason: reason.to_string(),
+        }
+    }
 }
 
 /// The post ID and a certified revision at which the publication exists.
@@ -52,8 +80,10 @@ pub enum SealedBulletinError {
 pub struct SealedBulletinPublication {
     /// Content-addressed ID of the published envelope.
     pub id: String,
-    /// Readers can require this revision to avoid a stale absence on a backup.
+    /// Height readers can use to wait for the backup to catch up.
     pub revision: u64,
+    /// The verified block that proves where the publication exists.
+    pub fence: SealedBulletinFence,
 }
 
 /// The verified receipt and its revision on the admitted Vera term.
@@ -61,6 +91,7 @@ pub struct SealedBulletinPublication {
 pub struct SealedBulletinConfirmation {
     pub receipt: ExecutionReceipt,
     pub revision: u64,
+    pub fence: SealedBulletinFence,
 }
 
 /// An operation signed by the provider's native worker. Vera authorizes the
@@ -123,6 +154,7 @@ impl VeraRsProvider {
         Ok(SealedBulletinConfirmation {
             receipt: confirmed.receipt,
             revision: confirmed.revision,
+            fence: self.sealed_fence(confirmed.revision, confirmed.block_hash)?,
         })
     }
 
@@ -144,8 +176,12 @@ impl VeraRsProvider {
         let payload = post.encode().map_err(SealedPostError::from)?;
         let namespace = &post.header.namespace;
         let id = keys::generate_post_id(namespace, &payload);
-        if let Some(revision) = self.publication_revision(namespace, &id, &payload).await? {
-            return Ok(SealedBulletinPublication { id, revision });
+        if let Some(fence) = self.publication_fence(namespace, &id, &payload).await? {
+            return Ok(SealedBulletinPublication {
+                id,
+                revision: fence.revision,
+                fence,
+            });
         }
 
         let command = encode_publish(post).map_err(SealedPostError::from)?;
@@ -156,14 +192,19 @@ impl VeraRsProvider {
             return Ok(SealedBulletinPublication {
                 id,
                 revision: confirmed.revision,
+                fence: self.sealed_fence(confirmed.revision, confirmed.block_hash)?,
             });
         }
         // Another call may have submitted these bytes after the absence proof.
         if confirmed.receipt.refusal.as_ref().is_some_and(|refusal| {
             refusal.module == RefusingModule::Bulletin && refusal.kind == RefusalKind::AlreadyExists
         }) {
-            if let Some(revision) = self.publication_revision(namespace, &id, &payload).await? {
-                return Ok(SealedBulletinPublication { id, revision });
+            if let Some(fence) = self.publication_fence(namespace, &id, &payload).await? {
+                return Ok(SealedBulletinPublication {
+                    id,
+                    revision: fence.revision,
+                    fence,
+                });
             }
         }
         Err(submission::rejected(&confirmed).into())
@@ -180,19 +221,23 @@ impl VeraRsProvider {
         Ok(())
     }
 
-    async fn publication_revision(
+    async fn publication_fence(
         &self,
         namespace: &str,
         id: &str,
         payload: &[u8],
-    ) -> Result<Option<u64>, SealedBulletinError> {
+    ) -> Result<Option<SealedBulletinFence>, SealedBulletinError> {
         let epoch = self.admitted().await?;
         let (root, revision, committed) = self.certified_sealed_post(namespace, id).await?;
         self.check_sealed_bulletin_revision(root, epoch)?;
         match committed {
             None => Ok(None),
             Some(post) if post.payload == payload && post.creator_did == self.worker_did => {
-                Ok(Some(revision))
+                let hash = revision
+                    .block_hash
+                    .parse()
+                    .map_err(|_| SealedBulletinError::StateChanged)?;
+                Ok(Some(self.sealed_fence(revision.height, hash)?))
             }
             Some(_) => Err(SealedBulletinError::InvalidPublication),
         }
@@ -225,6 +270,47 @@ impl VeraRsProvider {
         plaintext: &[u8],
         minimum_revision: u64,
     ) -> Result<SealedPost, SealedBulletinError> {
+        self.prepare_sealed_bulletin_with_floor(
+            namespace,
+            publisher,
+            devices,
+            plaintext,
+            minimum_revision,
+            None,
+        )
+        .await
+    }
+
+    /// Encrypt only after proving the reader-policy revision remains on the active branch.
+    pub async fn prepare_sealed_bulletin_after(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        fence: &SealedBulletinFence,
+    ) -> Result<SealedPost, SealedBulletinError> {
+        self.check_fence_context(fence)?;
+        self.prepare_sealed_bulletin_with_floor(
+            namespace,
+            publisher,
+            devices,
+            plaintext,
+            fence.revision,
+            Some(fence),
+        )
+        .await
+    }
+
+    async fn prepare_sealed_bulletin_with_floor(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        minimum_revision: u64,
+        fence: Option<&SealedBulletinFence>,
+    ) -> Result<SealedPost, SealedBulletinError> {
         let namespace = namespace_id(namespace)?;
         let genesis_id = self.sealed_bulletin_genesis()?;
         let epoch = self.admitted().await?;
@@ -249,34 +335,18 @@ impl VeraRsProvider {
                 (ModuleId::Vera, device_key(device)),
             ]
         }));
-        let head = self.client.holder_finalized_head(self.deployment).await?;
-        let holder_revision = self
-            .light_client
-            .proof_client()
-            .finalized_block(&head)
-            .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
-        let minimum_revision = reader_revision_floor(
-            epoch,
-            holder_revision.term,
-            holder_revision.height,
-            minimum_revision,
-        )?;
-        self.wait_for_sealed_bulletin_revision(minimum_revision)
+        let minimum_revision = self
+            .wait_for_holder_revision(epoch, minimum_revision, fence)
             .await?;
-        self.follower.still(epoch)?;
-        let state = self.sealed_bulletin_state()?;
-        if state.term != holder_revision.term
-            || (state.height == holder_revision.height
-                && state.block_hash != holder_revision.id().0)
-        {
-            return Err(SealedBulletinError::StateChanged);
-        }
         let (root, records) = self.sealed_bulletin_records(&selection).await?;
         if records
             .iter()
             .any(|record| record.revision.height < minimum_revision)
         {
             return Err(SealedBulletinError::StateChanged);
+        }
+        if let Some(fence) = fence {
+            self.verify_fence(fence, root, epoch).await?;
         }
         let policy = records[0]
             .record
@@ -344,6 +414,47 @@ impl VeraRsProvider {
         key: &DeviceEncryptionKey,
         minimum_revision: u64,
     ) -> Result<Option<Vec<u8>>, SealedBulletinError> {
+        self.open_sealed_bulletin_with_floor(
+            namespace,
+            post_id,
+            device,
+            key,
+            minimum_revision,
+            None,
+        )
+        .await
+    }
+
+    /// Open only after proving the publication revision remains on the active branch.
+    pub async fn open_sealed_bulletin_after(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &DeviceEncryptionKey,
+        fence: &SealedBulletinFence,
+    ) -> Result<Option<Vec<u8>>, SealedBulletinError> {
+        self.check_fence_context(fence)?;
+        self.open_sealed_bulletin_with_floor(
+            namespace,
+            post_id,
+            device,
+            key,
+            fence.revision,
+            Some(fence),
+        )
+        .await
+    }
+
+    async fn open_sealed_bulletin_with_floor(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &DeviceEncryptionKey,
+        minimum_revision: u64,
+        fence: Option<&SealedBulletinFence>,
+    ) -> Result<Option<Vec<u8>>, SealedBulletinError> {
         let namespace = namespace_id(namespace)?;
         let genesis_id = self.sealed_bulletin_genesis()?;
         if post_id.len() != 64
@@ -354,12 +465,21 @@ impl VeraRsProvider {
             return Err(SealedBulletinError::InvalidSelection);
         }
         let epoch = self.admitted().await?;
-        self.wait_for_sealed_bulletin_revision(minimum_revision)
-            .await?;
-        self.follower.still(epoch)?;
+        let minimum_revision = if fence.is_some() {
+            self.wait_for_holder_revision(epoch, minimum_revision, fence)
+                .await?
+        } else {
+            self.wait_for_sealed_bulletin_revision(minimum_revision)
+                .await?;
+            self.follower.still(epoch)?;
+            minimum_revision
+        };
         let (root, revision, committed) = self.certified_sealed_post(&namespace, post_id).await?;
-        if revision < minimum_revision {
+        if revision.height < minimum_revision {
             return Err(SealedBulletinError::StateChanged);
+        }
+        if let Some(fence) = fence {
+            self.verify_fence(fence, root, epoch).await?;
         }
         let plaintext = if let Some(committed) = committed {
             let post = SealedPost::decode(&committed.payload).map_err(SealedPostError::from)?;
@@ -384,6 +504,120 @@ impl VeraRsProvider {
         Ok(plaintext.map(|mut body| std::mem::take(&mut *body)))
     }
 
+    async fn wait_for_holder_revision(
+        &self,
+        epoch: u64,
+        minimum_revision: u64,
+        fence: Option<&SealedBulletinFence>,
+    ) -> Result<u64, SealedBulletinError> {
+        let head = self.client.holder_finalized_head(self.deployment).await?;
+        let holder_revision = self
+            .light_client
+            .proof_client()
+            .finalized_block(&head)
+            .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
+        let floor = reader_revision_floor(
+            epoch,
+            holder_revision.term,
+            holder_revision.height,
+            minimum_revision,
+        )?;
+        self.wait_for_sealed_bulletin_revision(floor)
+            .await
+            .map_err(|error| match fence {
+                Some(fence) => fence.unavailable(error),
+                None => error,
+            })?;
+        self.follower.still(epoch)?;
+        let state = self.sealed_bulletin_state()?;
+        if state.term != holder_revision.term
+            || (state.height == holder_revision.height
+                && state.block_hash != holder_revision.id().0)
+        {
+            return Err(SealedBulletinError::StateChanged);
+        }
+        Ok(floor)
+    }
+
+    fn sealed_fence(
+        &self,
+        revision: u64,
+        block_hash: B256,
+    ) -> Result<SealedBulletinFence, SealedBulletinError> {
+        Ok(SealedBulletinFence {
+            genesis_id: self.sealed_bulletin_genesis()?.into(),
+            revision,
+            block_hash,
+        })
+    }
+
+    fn check_fence_context(&self, fence: &SealedBulletinFence) -> Result<(), SealedBulletinError> {
+        if fence.revision == 0
+            || fence.block_hash == B256::ZERO
+            || fence.genesis_id.0 != self.sealed_bulletin_genesis()?
+        {
+            return Err(SealedBulletinError::InvalidFence);
+        }
+        Ok(())
+    }
+
+    async fn certified_fence_block(
+        &self,
+        height: u64,
+        fence: &SealedBulletinFence,
+    ) -> Result<Block, SealedBulletinError> {
+        let trust = self.light_client.proof_client();
+        let light = edge::compat(trust.get_light_block(height))
+            .await
+            .map_err(|error| fence.unavailable(error))?;
+        let block = trust
+            .finalized_block(&light)
+            .map_err(|error| fence.unavailable(error))?;
+        if block.height != height {
+            return Err(fence.unavailable("finalized proof differs from the requested height"));
+        }
+        Ok(block)
+    }
+
+    async fn verify_fence(
+        &self,
+        fence: &SealedBulletinFence,
+        root: B256,
+        epoch: u64,
+    ) -> Result<(), SealedBulletinError> {
+        let state = self.sealed_bulletin_state()?;
+        if state.term != epoch || state.module_state_root != root || state.height < fence.revision {
+            return Err(SealedBulletinError::StateChanged);
+        }
+        if state.height == fence.revision {
+            return if state.block_hash == fence.block_hash {
+                Ok(())
+            } else {
+                Err(SealedBulletinError::DiscardedFence(fence.revision))
+            };
+        }
+
+        let current = self.certified_fence_block(state.height, fence).await?;
+        if current.id().0 != state.block_hash {
+            return Err(SealedBulletinError::StateChanged);
+        }
+        let proof = self
+            .client
+            .ancestry_proof(fence.revision, state.height)
+            .await
+            .map_err(|error| fence.unavailable(error))?;
+        if current.has_ancestor(fence.revision, &BlockId(fence.block_hash), &proof) {
+            return Ok(());
+        }
+
+        // Distinguish a verified replacement from missing or invalid evidence.
+        let observed = self.certified_fence_block(fence.revision, fence).await?;
+        if current.has_ancestor(fence.revision, &observed.id(), &proof) {
+            return Err(SealedBulletinError::DiscardedFence(fence.revision));
+        }
+        Err(fence.unavailable("ancestry proof does not match the verified active block"))
+    }
+
     async fn wait_for_sealed_bulletin_revision(
         &self,
         minimum_revision: u64,
@@ -403,15 +637,18 @@ impl VeraRsProvider {
         &self,
         namespace: &str,
         id: &str,
-    ) -> Result<(B256, u64, Option<Post>), SealedBulletinError> {
+    ) -> Result<(B256, LightBlock, Option<Post>), SealedBulletinError> {
         let selection = [
             (ModuleId::Bulletin, keys::post_key(namespace, id)),
             (ModuleId::Bulletin, keys::sealed_post_key(namespace, id)),
         ];
         let (root, records) = self.sealed_bulletin_records(&selection).await?;
-        let wire = records[0].record.value.as_deref();
-        let marker = records[1].record.value.as_ref().map(AsRef::as_ref);
-        let revision = records[0].revision.height;
+        let [record, marker]: [RecordResponse; 2] = records
+            .try_into()
+            .map_err(|_| SealedBulletinError::StateChanged)?;
+        let wire = record.record.value.as_deref();
+        let marker = marker.record.value.as_ref().map(AsRef::as_ref);
+        let revision = record.revision;
         match (wire, marker) {
             (None, None) => Ok((root, revision, None)),
             (Some(wire), Some([1])) => {

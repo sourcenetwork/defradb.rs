@@ -40,7 +40,7 @@ pub use policy_id::predict_policy_id;
 #[cfg(not(target_arch = "wasm32"))]
 pub use provider::{
     GenesisSource, Mldsa65FinalityConfig, SealedBulletinCommand, SealedBulletinConfirmation,
-    SealedBulletinError, SealedBulletinPublication, VeraRsProvider,
+    SealedBulletinError, SealedBulletinFence, SealedBulletinPublication, VeraRsProvider,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::RpcTransport;

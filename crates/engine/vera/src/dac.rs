@@ -189,6 +189,36 @@ impl VeraDocumentACP {
             .await
     }
 
+    /// Prove the exact reader-policy revision is retained before sealing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn prepare_sealed_bulletin_after(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        fence: &crate::vera_rs::SealedBulletinFence,
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .prepare_sealed_bulletin_after(namespace, publisher, devices, plaintext, fence)
+            .await
+    }
+
+    /// Prove the exact publication revision is retained before opening.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_sealed_bulletin_after(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &crate::vera_rs::DeviceEncryptionKey,
+        fence: &crate::vera_rs::SealedBulletinFence,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .open_sealed_bulletin_after(namespace, post_id, device, key, fence)
+            .await
+    }
+
     /// Authenticate and open a sealed bulletin publication for a local device.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn open_sealed_bulletin_post(

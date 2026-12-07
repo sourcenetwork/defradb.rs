@@ -1,5 +1,5 @@
 use crate::vera_rs::client::ClientError;
-use alloy_primitives::{Address, Bytes};
+use alloy_primitives::{Address, Bytes, B256};
 use regolith::sync::OwnedMutexGuard;
 use vera_domain::{ExecutionReceipt, NativeRequest};
 use vera_modules::acp::types::PolicyCmd;
@@ -21,6 +21,7 @@ pub(super) enum Note {
 pub(super) struct ConfirmedSubmission {
     pub receipt: ExecutionReceipt,
     pub revision: u64,
+    pub block_hash: B256,
     pub sequence: u64,
 }
 
@@ -226,6 +227,7 @@ impl VeraRsProvider {
             ))
         })??;
         let revision = response.revision.height;
+        let block_hash = response.revision.block_hash.parse().map_err(unavailable)?;
         edge::compat(
             self.light_client
                 .wait_for_height(revision, self.sync_timeout),
@@ -258,6 +260,7 @@ impl VeraRsProvider {
                     ConfirmedSubmission {
                         receipt,
                         revision,
+                        block_hash,
                         sequence: tx.nonce,
                     },
                 ))
