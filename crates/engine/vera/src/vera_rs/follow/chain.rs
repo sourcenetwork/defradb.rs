@@ -50,7 +50,7 @@ impl ProviderChain {
 
     async fn receipt(&self, submission: B256) -> crate::Result<Option<ReceiptResponse>> {
         self.client
-            .receipt(submission, self.light_client.proof_client())
+            .receipt_with_live_finality(submission, self.light_client.proof_client())
             .await
             .map_err(unavailable)
     }

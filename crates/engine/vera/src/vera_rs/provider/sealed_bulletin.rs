@@ -8,9 +8,7 @@ use vera_client::bulletin::sealed::{
     RegisteredKey, SealedPost, SealedPostError,
 };
 use vera_client::BULLETIN_ADDRESS;
-use vera_domain::{
-    Block, BlockId, ExecutionReceipt, FinalityTrust as _, LightBlock, RefusalKind, RefusingModule,
-};
+use vera_domain::{Block, BlockId, ExecutionReceipt, LightBlock, RefusalKind, RefusingModule};
 use vera_modules::bulletin::{abi::IBulletin, keys, sealed::MAX_RECIPIENTS, types::Post};
 use vera_modules::vera::devices::{device_key, DeviceRecord};
 use zeroize::Zeroizing;
@@ -511,11 +509,13 @@ impl VeraRsProvider {
         fence: Option<&SealedBulletinFence>,
     ) -> Result<u64, SealedBulletinError> {
         let head = self.client.holder_finalized_head(self.deployment).await?;
-        let holder_revision = self
-            .light_client
-            .proof_client()
-            .finalized_block(&head)
-            .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
+        let holder_revision = edge::compat(
+            self.light_client
+                .proof_client()
+                .verify_finalized_block(&head),
+        )
+        .await
+        .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
         let floor = reader_revision_floor(
             epoch,
             holder_revision.term,
@@ -570,8 +570,8 @@ impl VeraRsProvider {
         let light = edge::compat(trust.get_light_block(height))
             .await
             .map_err(|error| fence.unavailable(error))?;
-        let block = trust
-            .finalized_block(&light)
+        let block = edge::compat(trust.verify_finalized_block(&light))
+            .await
             .map_err(|error| fence.unavailable(error))?;
         if block.height != height {
             return Err(fence.unavailable("finalized proof differs from the requested height"));

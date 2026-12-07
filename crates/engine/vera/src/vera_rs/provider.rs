@@ -593,9 +593,8 @@ impl VeraRsProvider {
             let unavailable =
                 |error: String| ProviderError::Unavailable(format!("Vera worker binding: {error}"));
             let head = client.holder_finalized_head(deployment).await?;
-            let holder = light_client
-                .proof_client()
-                .finalized_block(&head)
+            let holder = edge::compat(light_client.proof_client().verify_finalized_block(&head))
+                .await
                 .map_err(|error| unavailable(error.to_string()))?;
             edge::compat(light_client.wait_for_height(holder.height, tuning.receipt_timeout))
                 .await

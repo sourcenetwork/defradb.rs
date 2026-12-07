@@ -2,11 +2,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use acp_light_client::ProofClient;
 use alloy_primitives::{Bytes, B256};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use serde::de::DeserializeOwned;
 use vera_domain::{
-    AncestryProof, FinalityTrust, LightBlock, NativeRequest, ReceiptResponse,
+    AncestryProof, FinalityTrust, LightBlock, NativeRequest, ReceiptResponse, ReceiptResponseError,
     LIGHT_BLOCK_RESPONSE_BYTES, RECEIPT_RESPONSE_BYTES,
 };
 
@@ -255,19 +256,41 @@ impl VeraRsClient {
         hash: B256,
         trusted: &(impl FinalityTrust + Sync),
     ) -> crate::Result<Option<ReceiptResponse>> {
-        let response: Option<ReceiptResponse> = self
-            .rpc(
-                "vera_getReceiptProof",
-                serde_json::json!([hash]),
-                RECEIPT_RESPONSE_BYTES,
-            )
-            .await?;
+        let response = self.fetch_receipt(hash).await?;
         if let Some(response) = &response {
             response
                 .verify_with_finality(hash, trusted)
                 .map_err(ClientError::from)?;
         }
         Ok(response)
+    }
+
+    pub(crate) async fn receipt_with_live_finality(
+        &self,
+        hash: B256,
+        trusted: &ProofClient,
+    ) -> crate::Result<Option<ReceiptResponse>> {
+        let response = self.fetch_receipt(hash).await?;
+        if let Some(response) = &response {
+            edge::compat(trusted.verify_receipt_response(hash, response))
+                .await
+                .map_err(|error| match error.downcast::<ReceiptResponseError>() {
+                    Ok(receipt) => crate::ProviderError::from(ClientError::from(receipt)),
+                    Err(error) => {
+                        crate::ProviderError::Unavailable(format!("receipt finality: {error}"))
+                    }
+                })?;
+        }
+        Ok(response)
+    }
+
+    async fn fetch_receipt(&self, hash: B256) -> crate::Result<Option<ReceiptResponse>> {
+        self.rpc(
+            "vera_getReceiptProof",
+            serde_json::json!([hash]),
+            RECEIPT_RESPONSE_BYTES,
+        )
+        .await
     }
 }
 

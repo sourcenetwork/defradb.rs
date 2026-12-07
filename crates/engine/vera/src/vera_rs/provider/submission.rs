@@ -190,7 +190,7 @@ impl VeraRsProvider {
                 &self.receipt_fallback,
                 start,
                 move || async move {
-                    match client.receipt(hash, trusted).await {
+                    match client.receipt_with_live_finality(hash, trusted).await {
                         Ok(Some(response))
                             if check_module_term && !chain.admitted(&response)? =>
                         {

@@ -146,7 +146,7 @@ impl VeraRsProvider {
         drop(worker);
         if let Some(hash) = hash {
             let trust = self.light_client.proof_client();
-            match self.client.receipt(hash, trust).await {
+            match self.client.receipt_with_live_finality(hash, trust).await {
                 // A receipt from blocks the newest term voided is no
                 // outcome: the request is not on the deployment's history.
                 Ok(Some(response)) if self.follower.chain.admitted(&response)? => {
