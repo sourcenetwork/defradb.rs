@@ -15,9 +15,9 @@ use crate::error::{QueryError, Result};
 
 use super::chunk::parse_chunk_directive;
 use super::directives::{
-    default_type_error, get_directive_arg, get_directive_string, get_directive_string_list,
-    known_directive_arguments, IndexConfig, IndexDirection, ParsedDirectives,
-    KNOWN_FIELD_DIRECTIVES, KNOWN_TYPE_DIRECTIVES,
+    default_type_error, directive_u32, get_directive_arg, get_directive_string,
+    get_directive_string_list, known_directive_arguments, IndexConfig, IndexDirection,
+    ParsedDirectives, KNOWN_FIELD_DIRECTIVES, KNOWN_TYPE_DIRECTIVES,
 };
 use super::field_type_refusal::refusal;
 use super::helpers::{
@@ -141,6 +141,21 @@ impl<'a> SdlParser<'a> {
                     let url = get_directive_string(directive, "url").unwrap_or_default();
                     let fields = get_directive_string_list(directive, "fields");
                     let template = get_directive_string(directive, "template").unwrap_or_default();
+                    let max_tokens = get_directive_arg(directive, "maxTokens")
+                        .map(|value| {
+                            directive_u32("maxTokens", value).map_err(|error| {
+                                QueryError::parse(format!(
+                                    "@embedding {error}. Field: {type_name}.{field_name}"
+                                ))
+                            })
+                        })
+                        .transpose()?
+                        .filter(|tokens| *tokens > 0);
+                    if get_directive_arg(directive, "maxTokens").is_some() && max_tokens.is_none() {
+                        return Err(QueryError::parse(format!(
+                            "@embedding maxTokens must be at least 1. Field: {type_name}.{field_name}"
+                        )));
+                    }
 
                     result.embedding = Some(super::directives::EmbeddingConfig {
                         provider,
@@ -148,6 +163,7 @@ impl<'a> SdlParser<'a> {
                         url,
                         fields,
                         template,
+                        max_tokens,
                     });
                 }
                 "policy" => {

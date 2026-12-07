@@ -174,9 +174,10 @@ pub struct NewNode {
     pub commit_fault: bool,
     /// A Rust node whose embedder's write validator refuses the writes this
     /// describes. Access hooks need a transport, so it runs pinc even when
-    /// it is not networked.
+    /// it is not networked. Boxed to keep `Actions` within clippy's
+    /// `large_enum_variant` bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write_validator: Option<RefuseWrites>,
+    pub write_validator: Option<Box<RefuseWrites>>,
     /// A Rust node whose embedder's replication filter refuses the
     /// replicated documents this describes. Boxed to keep `Actions` within
     /// clippy's `large_enum_variant` bound.
@@ -390,7 +391,7 @@ impl Op for NewNode {
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
-                Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+                Arc::new(*validator) as Arc<dyn query::access_hooks::WriteValidator>
             }),
             replication_filter: self.replication_filter.clone().map(|filter| {
                 Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>
