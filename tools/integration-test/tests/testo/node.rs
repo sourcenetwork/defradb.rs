@@ -6,6 +6,7 @@ mod go_datastore;
 mod graphql_get;
 mod identity;
 mod identity_only;
+mod legacy_rust_config;
 mod node_acp_owner;
 mod openapi_document;
 mod purge;
