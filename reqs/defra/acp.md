@@ -300,7 +300,7 @@ When two authorized autocommit requests on a Rust node with local document ACP a
 - **Parents:** ["defra.acp"]
 - **Scenarios:** ["acp::dac::bls_identity::a_bls_identity_token_reads_its_own_document"]
 
-An HTTP request accepts an identity token whose JWT header algorithm is `BLS_AUG_V1` and whose `key_type` claim is `bls12381`, and the node acts as the `did:key` of the public key the `sub` claim names. On a collection with a document access policy, that identity can add a document and then read it; another identity reads nothing. A token whose signature does not verify is refused before the request runs, and reads and writes nothing: a signature whose bytes were altered, and a signature made by a different key from the one `sub` names. Over HTTP that refusal is 403 `Invalid token: token decoding failed: …`.
+An HTTP request accepts an identity token whose JWT header algorithm is `BLS_AUG_V1` and whose `key_type` claim is `bls12381`, and the node acts as the `did:key` of the public key the `sub` claim names. On a collection with a document access policy, that identity can add a document and then read it; another identity reads nothing. A token whose signature does not verify is refused before the request runs, and reads and writes nothing: a signature whose bytes were altered, and a signature made by a different key from the one `sub` names. Over HTTP that refusal is 403 `invalid auth token`, as Go answers it.
 
 # `defra.acp.bls_identity.other_verifiers`: A BLS12-381 token is refused outside HTTP
 

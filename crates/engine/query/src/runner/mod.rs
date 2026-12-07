@@ -204,11 +204,6 @@ where
     pub(crate) acp: Arc<dyn DocumentACP>,
     /// Explicit transaction/request projection for external ACP registrations.
     pub(crate) acp_registration_projection: Option<Arc<AcpRegistrationProjection>>,
-    /// Default identity for ACP permission checks.
-    ///
-    /// Used when a request doesn't include an explicit identity (e.g., no bearer token).
-    /// Typically set from the `--identity` CLI flag.
-    pub(crate) default_identity: Option<Did>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
     /// NAC checker for query-level enforcement.
@@ -262,7 +257,6 @@ where
             collection_truncator: self.collection_truncator.clone(),
             acp: self.acp.clone(),
             acp_registration_projection: self.acp_registration_projection.clone(),
-            default_identity: self.default_identity.clone(),
             lens_store: self.lens_store.clone(),
             nac: self.nac.clone(),
             query_timeout: self.query_timeout,
@@ -298,7 +292,6 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
             nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
@@ -329,7 +322,6 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
             nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
@@ -366,7 +358,6 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
             nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
@@ -402,7 +393,6 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
             nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
@@ -437,7 +427,6 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
             nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
@@ -668,19 +657,6 @@ where
         self
     }
 
-    /// Set the default identity for ACP permission checks.
-    ///
-    /// This identity is used when a request doesn't include an explicit identity
-    /// (e.g., no `Authorization: Bearer <token>` header). Typically set from
-    /// the `--identity` CLI flag.
-    ///
-    /// When a request DOES include an identity, that identity takes precedence
-    /// over the default.
-    pub fn with_default_identity(mut self, identity: Did) -> Self {
-        self.default_identity = Some(identity);
-        self
-    }
-
     /// Set the limit on preparing a request, and on each attempt at running
     /// it, in seconds (0 = no limit).
     pub fn with_query_timeout(mut self, timeout_secs: u64) -> Self {
@@ -711,16 +687,6 @@ where
     #[cfg(test)]
     pub(crate) fn introspection_build_count(&self) -> u64 {
         self.introspection_cache.build_count()
-    }
-
-    /// Resolve the effective identity for a request.
-    ///
-    /// Priority:
-    /// 1. Request-provided identity (from bearer token)
-    /// 2. Default identity (from --identity CLI flag)
-    /// 3. Anonymous (None)
-    pub(crate) fn resolve_identity(&self, request_identity: Option<Did>) -> Option<Did> {
-        request_identity.or_else(|| self.default_identity.clone())
     }
 
     /// The provider this runner resolves collections through: a transaction's

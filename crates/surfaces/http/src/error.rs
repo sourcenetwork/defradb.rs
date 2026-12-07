@@ -691,8 +691,15 @@ mod tests {
         use axum::response::IntoResponse;
         use std::sync::Arc;
         let source = Arc::new(db::Error::DatabaseClosed);
-        let legacy =
-            IdentityExtractionError::TokenVerificationFailed(source.to_string()).into_response();
+        let legacy = (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(super::ErrorResponse {
+                error: format!("Token verification failed: {source}"),
+                code: None,
+                outcome: None,
+            }),
+        )
+            .into_response();
         let error = super::HttpError::from(IdentityExtractionError::Delegation(
             super::HttpError::Database(Arc::clone(&source)),
         ));

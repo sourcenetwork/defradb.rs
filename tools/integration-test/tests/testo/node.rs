@@ -1,3 +1,4 @@
+mod auth;
 mod crash_host;
 mod development;
 mod go_config;

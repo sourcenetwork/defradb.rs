@@ -46,6 +46,9 @@ pub struct AppStateFields {
     pub signing_enabled: bool,
     pub dev_mode: bool,
     pub query_limits: QueryLimits,
+    /// The hosts of the node's allowed origins, which a bearer token may
+    /// name as its audience besides the request's `Host`.
+    pub origin_audiences: Vec<String>,
 }
 
 impl std::ops::Deref for AppState {
@@ -219,6 +222,7 @@ pub struct AppStateBuilder {
     signing_enabled: bool,
     dev_mode: bool,
     query_limits: QueryLimits,
+    origin_audiences: Vec<String>,
 }
 
 impl AppStateBuilder {
@@ -245,6 +249,7 @@ impl AppStateBuilder {
             signing_enabled: false,
             dev_mode: false,
             query_limits: QueryLimits::default(),
+            origin_audiences: Vec::new(),
         }
     }
 
@@ -352,6 +357,16 @@ impl AppStateBuilder {
         self
     }
 
+    /// Accept bearer tokens minted for the hosts of `origins`, the node's
+    /// allowed origins, as Go does for a node behind a proxy.
+    pub fn with_allowed_origins(mut self, origins: &[String]) -> Self {
+        self.origin_audiences = origins
+            .iter()
+            .filter_map(|origin| crate::identity_extractor::audience_for_url(origin))
+            .collect();
+        self
+    }
+
     /// Build the AppState.
     pub fn build(self) -> AppState {
         AppState(Arc::new(AppStateFields {
@@ -379,6 +394,7 @@ impl AppStateBuilder {
             signing_enabled: self.signing_enabled,
             dev_mode: self.dev_mode,
             query_limits: self.query_limits,
+            origin_audiences: self.origin_audiences,
         }))
     }
 }
