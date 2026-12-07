@@ -5,6 +5,8 @@
 //! tags. pinc reads and writes the tag frame itself (`open_bi_tagged`,
 //! `accept_bi_tagged`), at most [`pinc::MAX_TAG`] bytes.
 
+use pinc_crypto::IdentityAlg;
+
 /// The one ALPN every Defra protocol is multiplexed over.
 pub const ALPN_MUX: &[u8] = b"/defra-pinc/mux/0.1";
 
@@ -30,8 +32,19 @@ pub const MAX_CAR_SIZE: usize = 64 * 1024 * 1024;
 pub const MAX_MANAGE_MSG_SIZE: usize = 4 * 1024 * 1024;
 /// An identity request or reply is a peer ID or a token.
 const MAX_IDENTITY_MSG_SIZE: usize = 64 * 1024;
+/// The fixed part of pinc's signed-record wire format, before the identity key
+/// and signature: magic, publisher and home node ids, sequence, reachability,
+/// address count, the most addresses, the hint length, and the most hints.
+const RECORD_HEADER_LEN: usize = 8 + 2 * 33 + 8 + 2 + 8 * 19 + 1 + pinc::MAX_HINTS;
+
+/// The largest signed record this node accepts, sized for its hybrid identity.
+const fn max_record_msg_size(alg: IdentityAlg) -> usize {
+    RECORD_HEADER_LEN + alg.public_key_len() + alg.signature_len()
+}
+
 /// A signed pinc node record.
-const MAX_RECORD_MSG_SIZE: usize = 4 * 1024;
+pub(crate) const MAX_RECORD_MSG_SIZE: usize = max_record_msg_size(IdentityAlg::Hybrid);
+const _: () = assert!(MAX_RECORD_MSG_SIZE > 4 * 1024);
 /// The records one peer exchange carries, at most.
 pub const MAX_SHARED_PEERS: usize = 16;
 const MAX_PEERS_MSG_SIZE: usize = MAX_SHARED_PEERS * 2 * MAX_RECORD_MSG_SIZE;
@@ -130,9 +143,22 @@ pub fn urgency_of(tag: &[u8]) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use pinc_crypto::IdentityAlg;
     use rapidhash::HashSetExt;
 
     use super::*;
+
+    #[test]
+    fn the_record_limits_are_sized_for_the_hybrid_identity() {
+        assert_eq!(
+            MAX_RECORD_MSG_SIZE,
+            max_record_msg_size(IdentityAlg::Hybrid)
+        );
+        assert_eq!(
+            MAX_PEERS_MSG_SIZE,
+            MAX_SHARED_PEERS * 2 * MAX_RECORD_MSG_SIZE
+        );
+    }
 
     #[test]
     fn every_tag_fits_a_pinc_tag_frame() {

@@ -1,8 +1,9 @@
 //! Peer ids and addresses as text.
 //!
-//! A pinc node id is the lowercase hex of its Ed25519 public key. An
-//! address is pinc's one-line form, `<id>` or `<id>@<ip:port>,<ip:port>`,
-//! optionally behind `pinc://`.
+//! A pinc node id is the lowercase hex of its Ed25519 public key, or its
+//! algorithm's two-digit tag, a dot and 64 lowercase hex digits. An address is
+//! pinc's one-line form, `<id>` or `<id>@<ip:port>,<ip:port>`, optionally
+//! behind `pinc://`.
 
 use std::net::{IpAddr, SocketAddr};
 

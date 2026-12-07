@@ -27,7 +27,7 @@ workers = { path = "../../foundation/workers" }
 telemetry = { path = "../../building-blocks/telemetry" }
 pinc = { workspace = true }
 # The identity algorithm of a local link's proven peer.
-pinc-crypto = "0.1.0"
+pinc-crypto = { workspace = true }
 nuclei = { workspace = true }
 # Tells a session pinc carries through a relay from a direct one.
 pinc-core = { workspace = true }

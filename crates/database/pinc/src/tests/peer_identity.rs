@@ -26,7 +26,8 @@ fn a_bls_identity_token_is_a_transport_error() {
             Arc::new(ReplicatorRegistry::new()),
             Arc::new(crate::topics::PublishCounters::default()),
             Arc::new(FetchStats::default()),
-        );
+        )
+        .unwrap();
         let token = identity::testing::token(transport.local_peer_id().as_str());
         let body = crate::wire::encode(&IdentityResponse::success("challenge", token.into_bytes()))
             .unwrap();

@@ -2,13 +2,13 @@
 
 ## Purpose
 DefraDB's one P2P transport: `P2PTransport` over a pinc endpoint (the crates.io `pinc`
-library). It carries identity from the node's Ed25519 seed, dials by address or by a peer
-id seen before, every request service with its reply on the request's own stream, CAR
-fetches, urgency by service class, admission and revocation, peer exchange, and topic
-pubsub (gossip head hints and the raw KMS topics) through the hubs the node names.
-`PincTransport` is the `Send` facade the engine holds; one endpoint task owns the
-`!Send` endpoint on one edge thread and is reached over a bounded command queue. The
-adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapter`.
+library). It derives a hybrid Ed25519 + ML-DSA-65 identity from the node's Ed25519 seed,
+dials by address or by a peer id seen before, every request service with its reply on the request's own stream, CAR
+fetches, urgency by service class, admission and revocation,
+peer exchange, and topic pubsub (gossip head hints and the raw KMS topics) through the
+hubs the node names. `PincTransport` is the `Send` facade the engine holds; one endpoint
+task owns the `!Send` endpoint on one edge thread and is reached over a bounded command
+queue. The adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapter`.
 
 ## State machines
 - **Reply bridge** (`token.rs`, `reply_table.rs`, `endpoint.rs`): an inbound request
@@ -27,6 +27,10 @@ adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapter`.
   both ways until an explicit connect lifts it; the gate is a bounded FIFO. (modeled)
 - **Fetch stats** (`fetch_stats.rs`): per-peer rolling CAR-fetch speed and reliability
   that DAG fetches rank providers by. (modeled, Lean)
+- **Hybrid peer identity** (`identity.rs`, `serve.rs`, `topics.rs`): a stored seed
+  deterministically names a tagged hybrid node ID; hybrid request and relayed-origin
+  signatures are accepted only when both halves and the key binding verify, while a
+  relayed legacy Ed25519 origin uses its untagged node ID as the key. (modeled, Lean)
 - **Admission gate** (`admission.rs`): allowlist as pinc's access hook, revocation
   (`Endpoint::revoke`) checked first in both directions. NOT modeled.
 - **Direct push** (`direct_push.rs`): an update too large for a topic message goes to
@@ -40,6 +44,7 @@ adapter side (`PincP2PAdapter`, `PincPeer`) lives in `defra-p2p-adapter`.
 | name | kind | property | already-modeled | priority |
 |---|---|---|---|---|
 | reply bridge | TLA+ + Lean | one answer per stream, bounded table, dropped token resets | yes — `PincReplyBridge.tla`, `PincReplyTable` | n/a |
+| hybrid peer identity | TLA+ + Lean | hybrid needs both halves and a bound key, legacy Ed25519 uses its id, seed-to-identity deterministic | yes — `PincHybridIdentity.tla`, `PincHybridIdentity` | n/a |
 | inbound admission | TLA+ + Lean | resident bytes within budget, per-peer share, waits end | yes — `InboundAdmission.tla`, `EmbedderStream.tla`, `EmbedderStreamOpen.tla`, `StreamProtocols`, `ByteBudget` | n/a |
 | topic delivery and join | TLA+ | only mesh members get a message, raw topics never decoded, subscribe answers only while a hub holds the join | yes — `PincTopicDelivery.tla`, `PincJoinConfirm.tla`, `MissedTopicResync.tla` | n/a |
 | dial answered / peer exchange | TLA+ | no push to an unanswered peer; peers of a node meet and keep records | yes — `PincDialAnswered.tla`, `PincPeerExchange.tla` | n/a |

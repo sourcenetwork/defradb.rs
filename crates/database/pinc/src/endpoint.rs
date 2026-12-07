@@ -33,6 +33,7 @@ use super::directory::PeerDirectory;
 use super::disconnect_gate::{DisconnectGate, PincAdmission};
 use super::fetch_stats::FetchStats;
 use super::hub::{hubs, limits};
+use super::identity::pinc_identity;
 use super::inbound_budget::InboundBudget;
 use super::local_link::bridge::LinkBridge;
 use super::local_link::io::RoutedIo;
@@ -59,6 +60,8 @@ pub(super) const REPLY_DEADLINE: Duration = Duration::from_secs(60);
 /// How often owed replies past their deadline are reset.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an explicit dial waits for a peer's access check to reject it.
+const EXPLICIT_DIAL_ADMISSION_GRACE: Duration = Duration::from_millis(50);
 /// The close code of a `DisconnectPeers`: the peer reads the hang-up as
 /// deliberate and keeps this node quiet (#3510). Distinct from pinc's DENIED
 /// (3) and BUSY (0x42), and from 0, which every other close and a drop carry.
@@ -141,7 +144,7 @@ pub async fn spawn_endpoint(
         Arc::clone(&replicators),
         publishes,
         fetch_stats,
-    );
+    )?;
     Ok((transport, event_rx, replicators, task))
 }
 
@@ -223,8 +226,7 @@ async fn run(
         let directory = PeerDirectory::default();
         let hubs = hubs(&config.hubs)?;
         let ep = pinc::Pinc::builder()
-            .seed(&config.seed)
-            .map_err(|source| PincError::protocol("pinc identity", source))?
+            .identity(pinc_identity(&config.seed)?)
             .alpn(ALPN_MUX)
             .local_addr(local)
             .limits(limits(config.max_connections))
@@ -634,6 +636,12 @@ where
         peer: &NodeId,
         direct: Vec<SocketAddr>,
     ) -> Result<Connection<H>> {
+        if !self.gate.may_dial(peer) {
+            return Err(Error::Transport(format!(
+                "peer {} was explicitly disconnected",
+                node_to_peer_id(peer)
+            )));
+        }
         if let Some(connection) = self.link(peer) {
             return Ok(connection);
         }
@@ -700,6 +708,7 @@ where
                         if dialer.gate.lift(&peer) {
                             // The gate's answer changed: pinc drops the
                             // answer it cached for the peer.
+                            dialer.ep.unrevoke(&peer);
                             dialer.ep.admission_changed(&peer);
                         }
                     } else if !dialer.gate.may_dial(&peer) {
@@ -707,10 +716,17 @@ where
                             "peer {peer_id} was explicitly disconnected"
                         )));
                     }
-                    dialer
-                        .connection(&peer, socket_addrs(&addrs))
-                        .await
-                        .map(drop)
+                    let connection = dialer.connection(&peer, socket_addrs(&addrs)).await?;
+                    if explicit {
+                        p2p::rt::time::sleep(EXPLICIT_DIAL_ADMISSION_GRACE).await;
+                        if connection.close_reason().is_some() {
+                            return Err(Error::Transport(
+                                "dial: connection closed: the peer closed during the handshake"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                    Ok(())
                 });
             }
             Command::Disconnect { peer_id, reply } => {
@@ -966,6 +982,7 @@ where
     /// Idempotent, and blocks the peer with no link up too.
     async fn hang_up(&self, peer: &NodeId) {
         if let Some(evicted) = self.gate.block(*peer) {
+            self.ep.unrevoke(&evicted);
             self.ep.admission_changed(&evicted);
         }
         let links: Vec<Connection<H>> = self
@@ -978,6 +995,9 @@ where
             connection.close(CLOSE_DISCONNECTED).await;
         }
         self.close_links(peer).await;
+        if let Err(error) = self.ep.revoke(peer).await {
+            warn!(peer_id = %node_to_peer_id(peer), %error, "pinc disconnect could not bar the peer in pinc");
+        }
         // The gate's answer changed: pinc drops the answer it cached, so a
         // dial decided before the hang-up and landing after it is refused.
         self.ep.admission_changed(peer);

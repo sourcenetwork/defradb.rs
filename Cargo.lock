@@ -5211,6 +5211,7 @@ dependencies = [
  "base64 0.23.1",
  "blockstore",
  "bs58",
+ "bytes",
  "chrono",
  "chunk-split",
  "ciborium",
@@ -5246,6 +5247,7 @@ dependencies = [
  "nuclei",
  "p2p",
  "paste",
+ "pinc-crypto",
  "query",
  "rapidhash",
  "rcgen",
@@ -7201,8 +7203,6 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 [[package]]
 name = "pinc"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "834a6c5b08540ab2b3a536d85d5175fbfff168ad1f8d49a7ab7d566cc3953d0c"
 dependencies = [
  "hashbrown 0.17.1",
  "once_cell",

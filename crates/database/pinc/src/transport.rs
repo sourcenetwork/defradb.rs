@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use cid::Cid;
-use ed25519_dalek::Signer as _;
 use futures::FutureExt;
+use pinc_crypto::IdentityAlg;
 
 use p2p::access::ReplicatorRegistry;
 use p2p::error::{Error, Result};
@@ -32,6 +32,7 @@ use super::admission::AdmissionAuthority;
 use super::command::{Command, CommandSender, EndpointStopped, Outbound, ReplyBody};
 use super::fetch_stats::FetchStats;
 use super::hub::MAX_TOPIC_MESSAGE;
+use super::identity::PincIdentity;
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
 use super::services;
 use super::stream_protocols::StreamProtocol;
@@ -53,9 +54,7 @@ pub struct PincTransport {
     // must already see that no transport is left.
     stopped: EndpointStopped,
     commands: mpsc::Sender<Command>,
-    local_peer_id: PeerId,
-    public_key: Vec<u8>,
-    signing_key: Arc<ed25519_dalek::SigningKey>,
+    identity: PincIdentity,
     replicators: Arc<ReplicatorRegistry>,
     explicit_replay_capabilities: ExplicitReplayCapabilityCache,
     publishes: Arc<PublishCounters>,
@@ -69,21 +68,18 @@ impl PincTransport {
         replicators: Arc<ReplicatorRegistry>,
         publishes: Arc<PublishCounters>,
         fetch_stats: Arc<FetchStats>,
-    ) -> Self {
+    ) -> PincResult<Self> {
         let (commands, stopped) = commands;
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(seed);
-        let public_key = signing_key.verifying_key().to_bytes().to_vec();
-        Self {
+        let identity = PincIdentity::from_ed_seed(seed)?;
+        Ok(Self {
             stopped,
             commands,
-            local_peer_id: PeerId::new(hex::encode(&public_key)),
-            public_key,
-            signing_key: Arc::new(signing_key),
+            identity,
             replicators,
             explicit_replay_capabilities: ExplicitReplayCapabilityCache::default(),
             publishes,
             fetch_stats,
-        }
+        })
     }
 
     /// The record this node holds for `peer_id`, as that peer's record
@@ -181,7 +177,7 @@ impl PincTransport {
     ) -> PincResult<()> {
         self.explicit_replay_capabilities
             .set(
-                self.local_peer_id.as_str(),
+                self.local_peer_id().as_str(),
                 peer_id.as_str(),
                 collection_id,
                 capability,
@@ -294,7 +290,7 @@ impl PincTransport {
     /// Resolve a peer's Defra identity: it signs a token whose audience is
     /// this node, over the connection pinc authenticated.
     pub async fn get_peer_identity(&self, peer_id: &PeerId) -> PincResult<Option<identity::Did>> {
-        let request = p2p::message::IdentityRequest::new(self.local_peer_id.to_string());
+        let request = p2p::message::IdentityRequest::new(self.local_peer_id().to_string());
         let bytes = self
             .request(
                 peer_id,
@@ -317,7 +313,7 @@ impl PincTransport {
             .and_then(|token| {
                 identity::auth::verify_bearer_signing_key_only(
                     token,
-                    &[self.local_peer_id.as_str()],
+                    &[self.local_peer_id().as_str()],
                 )
             })
             .map_err(|source| PincError::PeerIdentity {
@@ -333,15 +329,22 @@ impl P2PTransport for PincTransport {
     type ResponseToken = PincResponseToken;
 
     fn local_peer_id(&self) -> &PeerId {
-        &self.local_peer_id
+        self.identity.peer_id()
     }
 
     fn local_public_key_proto(&self) -> &[u8] {
-        &self.public_key
+        self.identity.public_key()
     }
 
     fn sign(&self, data: &[u8]) -> Result<Vec<u8>> {
-        Ok(self.signing_key.sign(data).to_bytes().to_vec())
+        let mut signature = vec![0; IdentityAlg::Hybrid.signature_len()];
+        let len = self
+            .identity
+            .keypair()
+            .sign(data, &mut signature)
+            .map_err(|error| Error::Transport(format!("pinc signing failed: {error}")))?;
+        signature.truncate(len);
+        Ok(signature)
     }
 
     async fn dial(&self, peer_id: &PeerId, addrs: Vec<PeerAddr>) -> Result<()> {
