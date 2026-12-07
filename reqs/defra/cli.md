@@ -14,7 +14,7 @@ A Rust key that is present in the same section wins over its Go spelling. Keys o
 - **Parents:** ["defra.cli.config.go_layout"]
 - **Scenarios:** ["node::go_config::an_unknown_net_key_fails_the_load"]
 
-A `config.yaml` whose `net` section holds a key the node has no setting for (once Go's own keys are read or ignored as above) fails to load with `failed to parse config file <path>: unknown field `<key>`, expected one of …`, naming the key and every key the section takes. A stale `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` therefore stops the start rather than leave the node accepting every peer.
+A `config.yaml` whose `net` section holds a key the node has no setting for (after the Go and legacy Rust compatibility rules are applied) fails to load with `failed to parse config file <path>: unknown field `<key>`, expected one of …`, naming the key and every key the section takes. A nonempty or malformed `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` therefore stops the start rather than leave the node accepting every peer.
 
 # `defra.cli.pinc`: A CLI node's pinc settings
 
@@ -121,3 +121,10 @@ defradb <release> (<commit> <commit date>)
 where Go prints `* Go: <go version> <os>/<arch>` in place of the `* Rust:` line and stops there. `, <GO_COMPAT_TAG>` is left out when the tag is empty.
 
 `defradb version --format json` prints, and `GET /api/v1/version` answers, every key Go's `version --format json` prints except `go`, with Go's values for the ones Go fixes and in Go's order: `release`, `commit` (the full hash), `commitDate`, `httpAPI` (`v1`), `docIDVersions` (`1`) and `netProtocol` (`/defra/0.0.1`). After them come defradb.rs's own keys: `version` and `docIdVersions` (the same values as `release` and `docIDVersions`, under the names defradb.rs printed before), `rust` (the `* Rust:` value) and `goCompat` (`{commit, branch, tag}`).
+
+# `defra.cli.config.legacy_rust_p2p`: A Rust config written before the switch to pinc still loads
+
+- **Parents:** ["defra.cli.config.go_layout"]
+- **Scenarios:** ["node::legacy_rust_config::a_legacy_rust_config_starts_on_pinc"]
+
+The CLI accepts the retired network settings `p2p_addresses`, `pubsub_enabled`, `relay_enabled`, `max_msg_size`, `max_car_size`, `stream_timeout`, `max_p2p_tasks`, `connection_manager_low_water`, `connection_manager_high_water`, `connection_manager_grace_period_ms`, `max_connections_per_peer`, `transport`, `iroh_relay_url`, `iroh_relay_mode`, `iroh_relay_urls`, `iroh_discovery`, `iroh_discovery_origin_domain`, `iroh_pkarr_relay_url`, `iroh_bind_port`, `iroh_bind_addr`, `iroh_relay_server`, `iroh_max_concurrent_multipath_paths`, and an empty `iroh_allowed_peers: []`. For each present retired setting it logs `net.<key> is ignored: libp2p and iroh were removed; configure pinc using net.pinc_* settings`. The node uses its pinc configuration and keeps the current settings in the file, including `p2p_disabled`. With no pinc bind configured it listens on loopback on an OS-assigned UDP port.
