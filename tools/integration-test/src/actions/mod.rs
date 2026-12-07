@@ -195,6 +195,7 @@ client_actions! {
         DenyStreamPeer,
         NewStreamNode,
         OpenStream,
+        PushCommit,
         ReadKeptStream,
         UnblockStreamHandlers,
         Await,
