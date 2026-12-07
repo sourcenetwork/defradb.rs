@@ -87,6 +87,7 @@ pub(crate) async fn start(
         let endpoint = vera::vera_rs::HybridRpcEndpoint::new(url, node.genesis_id().into())
             .map_err(|error| vera::ProviderError::Config(error.to_string()))
             .map_err(Error::VeraProvider)?;
+        node.restore_hybrid_rpc(endpoint.clone()).await?;
         node.with_hybrid_rpc(endpoint)
     } else {
         node

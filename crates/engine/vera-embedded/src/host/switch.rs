@@ -140,6 +140,50 @@ impl HostedNode {
             .await?)
     }
 
+    /// Follow a hybrid holder and rebind the document provider before reopening its link.
+    pub async fn follow_hybrid(
+        &self,
+        authorization: vera_node::HybridTermAuthorization,
+    ) -> crate::Result<Vec<DiscardedSubmission>> {
+        let endpoint = self.hybrid_rpc().cloned().ok_or_else(|| {
+            HostError::refused(
+                vera_node::TermRefusal::Policy("hybrid follower has no shared RPC endpoint".into())
+                    .into(),
+            )
+        })?;
+        let change = authorization.certificate.change;
+        let heading = move |device: &HostDevice| following(device, change.holder.as_slice());
+        Ok(self
+            .switch(
+                heading,
+                change,
+                (authorization, endpoint),
+                |(authorization, endpoint), node| {
+                    Box::pin(node.follow_hybrid_routed(authorization, endpoint))
+                },
+            )
+            .await?)
+    }
+
+    /// Promote the embedded device using a hybrid authorization.
+    pub async fn take_over_hybrid(
+        &self,
+        keys: SoloKeys,
+        authorization: vera_node::HybridTermAuthorization,
+    ) -> crate::Result<()> {
+        let kept = keys.clone();
+        let heading = move |device: &HostDevice| activated(device, &kept);
+        let change = authorization.certificate.change;
+        Ok(self
+            .switch(
+                heading,
+                change,
+                (keys, authorization),
+                |(keys, authorization), node| Box::pin(node.take_over_hybrid(keys, authorization)),
+            )
+            .await?)
+    }
+
     /// Follow the device that holds the term `certificate` starts. The node
     /// restarts in place as its backup, within the start deadline, and the
     /// host's transports reach the new node. Returns the submissions this
@@ -298,7 +342,7 @@ impl<'held> Settling<'held> {
         if !self.switched {
             self.switched = self.slot.node.as_ref().is_some_and(|node| {
                 committed(
-                    node.term_certificate().as_ref(),
+                    node.accepted_term_change().as_ref(),
                     node.export().is_ok(),
                     &self.committed,
                     &self.target,
@@ -343,12 +387,12 @@ impl Drop for Settling<'_> {
 /// is at or below the node's (proofs/tla/EmbeddedVeraSwitch.tla,
 /// MatchesHeld).
 fn committed(
-    held: Option<&TermCertificate>,
+    held: Option<&TermChange>,
     exports: bool,
     change: &TermChange,
     target: &HostDevice,
 ) -> bool {
-    held.is_some_and(|held| held.change == *change)
+    held == Some(change)
         && match target {
             HostDevice::Active { .. } => exports,
             HostDevice::Backup { .. } => !exports,

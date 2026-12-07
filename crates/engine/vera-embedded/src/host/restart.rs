@@ -78,6 +78,12 @@ impl HostedNode {
                 stop,
             });
         }
+        if let Some(endpoint) = self.hybrid_rpc() {
+            if let Err(error) = node.restore_hybrid_rpc(endpoint.clone()).await {
+                let _ = self.stop_foreign(node).await;
+                return Err(HostError::Start(error));
+            }
+        }
         self.bound.store(node.p2p_addr());
         self.link.open(node.rpc());
         held.node = Some(node);

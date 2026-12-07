@@ -15,6 +15,20 @@ use vera_domain::TermCertificate;
 use super::{HostError, HostedNode};
 
 impl HostedNode {
+    /// Restore the accepted route before exposing the provider.
+    pub async fn restore_hybrid_rpc(
+        &self,
+        endpoint: vera_client::HybridRpcEndpoint,
+    ) -> crate::Result<()> {
+        let slot = self.held.read().await;
+        slot.node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .restore_hybrid_rpc(endpoint)
+            .await
+            .map_err(|error| HostError::refused(error).into())
+    }
+
     /// Approve the certified cut with this device's enrolled hybrid keys.
     pub async fn approve_hybrid_term(
         &self,

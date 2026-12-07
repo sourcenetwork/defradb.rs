@@ -33,6 +33,29 @@ impl Node {
         Ok(())
     }
 
+    /// Promote this device under a verified hybrid term and send pending ACP work.
+    pub async fn take_over_hybrid_embedded_vera(
+        &self,
+        keys: SoloKeys,
+        authorization: vera_embedded::HybridTermAuthorization,
+    ) -> Result<()> {
+        self.hosted_vera()?
+            .take_over_hybrid(keys, authorization)
+            .await?;
+        if let Err(error) = self.core().send_all_owed_acp().await {
+            tracing::warn!(%error, "the Vera take-over completed; owed ACP work remains");
+        }
+        Ok(())
+    }
+
+    /// Follow the hybrid term holder and rebind this node’s Vera provider.
+    pub async fn follow_hybrid_embedded_vera(
+        &self,
+        authorization: vera_embedded::HybridTermAuthorization,
+    ) -> Result<Vec<vera_embedded::DiscardedSubmission>> {
+        Ok(self.hosted_vera()?.follow_hybrid(authorization).await?)
+    }
+
     /// Start the Vera node again in the role the last switch was heading to
     /// ([`vera_embedded::HostedNode::complete_switch`]), and send what the
     /// node owes once it is the active device. A failure to send it is logged

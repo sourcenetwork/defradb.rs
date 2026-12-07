@@ -1,6 +1,6 @@
 //! Which switch the node a switch did not return has made.
 
-use vera_domain::{TermCertificate, TermChange, TermCut};
+use vera_domain::{TermChange, TermCut};
 
 use super::super::{Deployment, HostDevice};
 use super::committed;
@@ -14,14 +14,6 @@ fn change(term: u64) -> TermChange {
             height: 7,
             block: [3; 32].into(),
         },
-    }
-}
-
-fn held(term: u64) -> TermCertificate {
-    TermCertificate {
-        change: change(term),
-        approvals: Vec::new(),
-        devices: Vec::new(),
     }
 }
 
@@ -61,16 +53,16 @@ fn a_refused_certificate_of_an_earlier_term_is_no_commit() {
     // A device active in term 2 refuses a take-over certificate of term 1:
     // its term is above the certificate's and its role is the one the
     // take-over heads to, yet the slot must not record the take-over's keys.
-    assert!(!committed(Some(&held(2)), true, &change(1), &active()));
-    assert!(!committed(Some(&held(2)), false, &change(1), &backup()));
+    assert!(!committed(Some(&change(2)), true, &change(1), &active()));
+    assert!(!committed(Some(&change(2)), false, &change(1), &backup()));
 }
 
 #[test]
 fn the_accepted_certificate_in_the_role_it_names_is_a_commit() {
-    assert!(committed(Some(&held(2)), true, &change(2), &active()));
-    assert!(committed(Some(&held(2)), false, &change(2), &backup()));
+    assert!(committed(Some(&change(2)), true, &change(2), &active()));
+    assert!(committed(Some(&change(2)), false, &change(2), &backup()));
     assert!(committed(
-        Some(&held(2)),
+        Some(&change(2)),
         true,
         &change(2),
         &HostDevice::Alone
@@ -79,8 +71,8 @@ fn the_accepted_certificate_in_the_role_it_names_is_a_commit() {
 
 #[test]
 fn the_accepted_certificate_in_the_other_role_is_no_commit() {
-    assert!(!committed(Some(&held(2)), false, &change(2), &active()));
-    assert!(!committed(Some(&held(2)), true, &change(2), &backup()));
+    assert!(!committed(Some(&change(2)), false, &change(2), &active()));
+    assert!(!committed(Some(&change(2)), true, &change(2), &backup()));
 }
 
 #[test]
