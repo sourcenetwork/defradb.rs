@@ -87,6 +87,11 @@ impl Node {
         Ok(())
     }
 
+    /// Complete a locally accepted follow without starting an active role.
+    pub async fn complete_embedded_vera_follow(&self) -> Result<()> {
+        Ok(self.hosted_vera()?.complete_follow().await?)
+    }
+
     pub(crate) fn hosted_vera(&self) -> Result<&vera_embedded::HostedNode> {
         self.embedded_vera()
             .ok_or_else(|| vera_embedded::Error::from(vera_embedded::HostError::NotRunning).into())

@@ -73,6 +73,28 @@ async fn a_retired_target_is_unroutable_and_cannot_restart_as_active() {
     host.stop().await.expect("stop");
 }
 
+#[nuclei::test]
+async fn follow_recovery_refuses_a_stopped_active_slot() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    let node = host.held.replace().await.node.take().expect("active slot");
+    node.stop().await.expect("stop");
+
+    let error = host
+        .complete_follow()
+        .await
+        .expect_err("backup-only restart");
+    assert!(
+        error.to_string().contains("no accepted backup role"),
+        "{error}"
+    );
+    assert!(host.held.read().await.node.is_none());
+    host.stop().await.expect("stop");
+}
+
 /// A cancelled `Node::shutdown` drops the stop while a call still reads
 /// the node. The node it never reached is told to stop all the same, and
 /// the directory is free once that call lets go.

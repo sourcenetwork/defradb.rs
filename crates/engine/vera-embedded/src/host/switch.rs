@@ -24,7 +24,7 @@ use vera_node::{Contest, DiscardedSubmission, EmbedError, EmbeddedNode, SoloDepl
 use crate::link::Link;
 
 use super::held::{Replacing, Slot};
-use super::{Bounded, HostConfig, HostDevice, HostError, HostedNode, device};
+use super::{device, Bounded, HostConfig, HostDevice, HostError, HostedNode};
 
 /// A switch made on the node: a future that borrows it to replace it.
 type Switch<'node, T> = Pin<Box<dyn Future<Output = Result<T, EmbedError>> + Send + 'node>>;
@@ -189,13 +189,16 @@ impl HostedNode {
         let change = authorization.certificate.change;
         let heading = move |device: &HostDevice| following(device, change.holder.as_slice());
         Ok(self
-            .switch(
+            .switch_from_retirement(
                 heading,
                 change,
                 (authorization, endpoint),
                 |(authorization, endpoint), node| {
                     Box::pin(node.follow_hybrid_routed(authorization, endpoint))
                 },
+                Some(|(authorization, endpoint), node| {
+                    Box::pin(node.follow_retired_hybrid_routed(authorization, endpoint))
+                }),
             )
             .await?)
     }
@@ -329,15 +332,48 @@ impl HostedNode {
     where
         H: DeviceHeading,
     {
+        self.switch_from_retirement(heading, committed, state, switch, None)
+            .await
+    }
+
+    async fn switch_from_retirement<T, H, State>(
+        &self,
+        heading: H,
+        committed: TermChange,
+        state: State,
+        switch: SwitchNode<State, T>,
+        follow_retired: Option<SwitchNode<State, T>>,
+    ) -> Result<T, HostError>
+    where
+        H: DeviceHeading,
+    {
         if self.stopping.is_set() {
             return Err(HostError::NotRunning);
         }
         let replaced = self.held.replace().await;
-        // An empty slot has no node to switch, and keeps the device a failed
-        // switch recorded for `complete_switch`.
-        running(&replaced)?;
+        let node = replaced.node.as_ref().ok_or(HostError::NotRunning)?;
+        let retirement = node.retirement_watch().current();
+        let switch = match retirement {
+            Some(retired) => follow_retired.ok_or(HostError::Retired(retired))?,
+            None => switch,
+        };
         let target = heading(&replaced.device);
-        let mut held = Settling::new(replaced, target, committed, &self.link, &self.bound);
+        if retirement.is_some() && !target.is_backup() {
+            return Err(HostError::refused(
+                vera_node::TermRefusal::Policy(
+                    "retired voter has no configured route to the replacement".into(),
+                )
+                .into(),
+            ));
+        }
+        let mut held = Settling::new(
+            replaced,
+            target,
+            committed,
+            &self.link,
+            &self.bound,
+            retirement.is_some(),
+        );
         let node = held.node.as_mut().ok_or(HostError::NotRunning)?;
         // A stop that began, also before the slot was free, drops the switch
         // where it stands, as Vera recovers an interruption: the stop, or
@@ -346,8 +382,8 @@ impl HostedNode {
         let ended = self.unless_stopped(switch(state, node)).await;
         held.switched = matches!(ended, Bounded::Done(Ok(_)));
         let running = held.settle();
-        if let Some(retirement) = self.planned_retirement() {
-            return Err(HostError::Retired(retirement));
+        if let Some(retired) = self.planned_retirement().filter(|_| retirement.is_none()) {
+            return Err(HostError::Retired(retired));
         }
         match ended {
             Bounded::Done(Ok(value)) => Ok(value),
@@ -370,6 +406,7 @@ struct Settling<'held> {
     link: &'held Link,
     bound: &'held Atom<SocketAddr>,
     switched: bool,
+    retired_follow: bool,
     settled: bool,
 }
 
@@ -380,6 +417,7 @@ impl<'held> Settling<'held> {
         committed: TermChange,
         link: &'held Link,
         bound: &'held Atom<SocketAddr>,
+        retired_follow: bool,
     ) -> Self {
         Self {
             slot,
@@ -388,6 +426,7 @@ impl<'held> Settling<'held> {
             link,
             bound,
             switched: false,
+            retired_follow,
             settled: false,
         }
     }
@@ -396,8 +435,12 @@ impl<'held> Settling<'held> {
         self.settled = true;
         if !self.switched {
             self.switched = self.slot.node.as_ref().is_some_and(|node| {
+                let accepted = node.accepted_term_change();
+                if self.retired_follow {
+                    return self.target.is_backup() && accepted == Some(self.committed);
+                }
                 committed(
-                    node.accepted_term_change().as_ref(),
+                    accepted.as_ref(),
                     node.export().is_ok(),
                     &self.committed,
                     &self.target,
@@ -481,7 +524,10 @@ pub(super) fn settle(slot: &mut Slot, target: HostDevice, switched: bool) -> boo
         .and_then(|node| node.retirement_watch().current())
         .is_some()
     {
-        // A retiring thread is never an interrupted switch to the target role.
+        if switched && target.is_backup() {
+            slot.node = None;
+            slot.device = target;
+        }
         return false;
     }
     if !running {

@@ -20,7 +20,13 @@ impl HostedNode {
     /// switch that failed with the node stopped ([`HostError::node_runs`]
     /// is `false`). See [`restart`](Self::restart).
     pub async fn complete_switch(&self) -> crate::Result<()> {
-        Ok(self.start_again(None).await?)
+        Ok(self.start_again(None, false).await?)
+    }
+
+    /// Complete an interrupted follow using the backup role already selected in
+    /// this slot. An active role cannot be started through this method.
+    pub async fn complete_follow(&self) -> crate::Result<()> {
+        Ok(self.start_again(None, true).await?)
     }
 
     /// Start the node again as `device`, of this deployment, in the slot a
@@ -37,19 +43,32 @@ impl HostedNode {
     /// why if it did not stop. A start that fails or elapses leaves
     /// the slot empty, and may be asked again.
     pub async fn restart(&self, device: HostDevice) -> crate::Result<()> {
-        Ok(self.start_again(Some(device)).await?)
+        Ok(self.start_again(Some(device), false).await?)
     }
 
-    async fn start_again(&self, device: Option<HostDevice>) -> Result<(), HostError> {
+    async fn start_again(
+        &self,
+        device: Option<HostDevice>,
+        backup_only: bool,
+    ) -> Result<(), HostError> {
         if self.stopping.is_set() {
             return Err(HostError::NotRunning);
         }
         let mut held = self.held.replace().await;
-        if let Some(retirement) = self.planned_retirement() {
+        if let Some(retirement) = self
+            .planned_retirement()
+            .filter(|_| held.node.is_some() || device.is_some() || !held.device.is_backup())
+        {
             return Err(HostError::Retired(retirement));
         }
         if held.node.is_some() {
             return Err(HostError::Running);
+        }
+        if backup_only && !held.device.is_backup() {
+            return Err(HostError::refused(
+                vera_node::TermRefusal::Policy("there is no accepted backup role to reopen".into())
+                    .into(),
+            ));
         }
         let device = device.unwrap_or_else(|| held.device.clone());
         // The node listens where the first one bound, so the other devices
@@ -68,7 +87,7 @@ impl HostedNode {
                 return Err(HostError::StartElapsed {
                     directory: config.data_dir,
                     deadline: self.start_deadline,
-                })
+                });
             }
             Bounded::Stopped => return Err(HostError::NotRunning),
             Bounded::Runtime(error) => return Err(HostError::Runtime(error)),
