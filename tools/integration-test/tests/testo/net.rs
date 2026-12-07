@@ -1,3 +1,4 @@
+mod car_serve_admission;
 mod cli_hub;
 mod disjoint_groups;
 mod gossip_admission;
