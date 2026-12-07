@@ -138,6 +138,19 @@ pub enum Error {
     #[error(transparent)]
     EmbeddedVera(#[from] vera_embedded::Error),
 
+    /// The configured keyring could not supply the validator's transport seed.
+    #[cfg(feature = "embedded-vera")]
+    #[error("failed to open the embedded Vera validator transport key: {0}")]
+    EmbeddedVeraTransportKey(#[source] keyring::Error),
+    /// The validator transport seed stored by the host is malformed.
+    #[cfg(feature = "embedded-vera")]
+    #[error("the embedded Vera validator transport seed must contain 32 bytes")]
+    EmbeddedVeraTransportSeed,
+    /// The host could not generate a validator transport seed.
+    #[cfg(feature = "embedded-vera")]
+    #[error("failed to generate an embedded Vera validator transport seed")]
+    EmbeddedVeraTransportEntropy,
+
     /// A call did not run on the worker pool.
     #[error("{}", .0.caller_message())]
     WorkerPoolCall(#[source] workers::Error),

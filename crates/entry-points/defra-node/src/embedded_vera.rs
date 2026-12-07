@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::node_acp::{verified_acp_setup, DocumentAcpSetup};
-use crate::{EmbeddedVeraConfig, Error, Result};
+use crate::{EmbeddedVeraConfig, EmbeddedVeraTransport, Error, Result};
 
 /// Starts the Vera node, then builds document ACP on its in-process
 /// transport. The node is returned with the setup and stopped by
@@ -23,9 +23,24 @@ pub(crate) async fn start(
     edge: &edge::Edge,
     store: Arc<storage::RegolithStore>,
 ) -> Result<DocumentAcpSetup> {
+    let transport = match &config.transport {
+        EmbeddedVeraTransport::Provided(transport) => transport.clone(),
+        EmbeddedVeraTransport::KeyringValidator { create } => {
+            let keyring = Arc::clone(&config.keyring);
+            let create = *create;
+            let validator = edge
+                .spawn_blocking(move || validator_transport_seed(keyring.as_ref(), create))
+                .await
+                .map_err(Error::EdgeRuntime)??;
+            vera_embedded::HostTransport {
+                validator: Some(validator),
+                ..Default::default()
+            }
+        }
+    };
     let node = vera_embedded::HostedNode::start_serving(
         vera_embedded::HostConfig {
-            transport: config.transport.clone(),
+            transport,
             data_dir: config.data_dir.clone(),
             deployment: config.deployment.clone(),
             device: config.device.clone(),
@@ -95,4 +110,31 @@ pub(crate) async fn start(
     let mut setup = verified_acp_setup(provider, edge, config.tuning.request_timeout, store);
     setup.embedded_vera = Some(node);
     Ok(setup)
+}
+
+fn validator_transport_seed(
+    keyring: &dyn keyring::Keyring,
+    create: bool,
+) -> Result<vera_embedded::TransportSeed> {
+    const NAME: &str = "vera-validator-transport-v1";
+    let seed = match keyring.get(NAME) {
+        Err(keyring::Error::NotFound(_)) if create => {
+            let seed = vera_embedded::TransportSeed::generate()
+                .map_err(|_| Error::EmbeddedVeraTransportEntropy)?;
+            match keyring.create(NAME, seed.encode().as_ref()) {
+                Ok(()) => return Ok(seed),
+                Err(keyring::Error::AlreadyExists(_)) => keyring.get(NAME),
+                Err(error) => Err(error),
+            }
+        }
+        other => other,
+    }
+    .map_err(Error::EmbeddedVeraTransportKey)?;
+    let bytes = seed
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error::EmbeddedVeraTransportSeed)?;
+    Ok(vera_embedded::TransportSeed::new(zeroize::Zeroizing::new(
+        bytes,
+    )))
 }

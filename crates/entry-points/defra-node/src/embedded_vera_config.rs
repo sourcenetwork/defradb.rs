@@ -13,6 +13,24 @@ pub use vera_embedded::SeededPolicy as EmbeddedVeraPolicy;
 
 pub use crate::vera_config::VeraActor as EmbeddedVeraActor;
 
+/// Custody of the embedded node's post-quantum transport keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmbeddedVeraTransport {
+    /// Use the supplied seeds and proof endpoint.
+    Provided(vera_embedded::HostTransport),
+    /// Use a validator seed in the configured keyring.
+    KeyringValidator {
+        /// Create the seed if it is absent when initializing a deployment.
+        create: bool,
+    },
+}
+
+impl Default for EmbeddedVeraTransport {
+    fn default() -> Self {
+        Self::Provided(vera_embedded::HostTransport::default())
+    }
+}
+
 /// vera.rs document ACP from a single-validator Vera node the DefraDB node
 /// starts before document ACP and stops on shutdown. The node is reached
 /// in-process; every read is still verified against the deployment's
@@ -30,7 +48,7 @@ pub struct EmbeddedVeraConfig {
     /// backup of the active one.
     pub device: EmbeddedVeraDevice,
     /// Host-held hybrid transport keys and the proof refresh endpoint.
-    pub transport: vera_embedded::HostTransport,
+    pub transport: EmbeddedVeraTransport,
     /// The Vera node's consensus listener. `127.0.0.1:0` keeps it on
     /// loopback with a port the system picks, which
     /// [`Node::embedded_vera_consensus_addr`](crate::Node::embedded_vera_consensus_addr)

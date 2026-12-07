@@ -154,7 +154,7 @@ pub use embedded_signer::{EmbeddedSigner, EmbeddedSignerError};
 #[cfg(feature = "embedded-vera")]
 pub use embedded_vera_config::{
     EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraDevice,
-    EmbeddedVeraNode, EmbeddedVeraPolicy, EmbeddedVeraTrust,
+    EmbeddedVeraNode, EmbeddedVeraPolicy, EmbeddedVeraTransport, EmbeddedVeraTrust,
 };
 pub use error::{Error, Result};
 pub use events::EventName;
