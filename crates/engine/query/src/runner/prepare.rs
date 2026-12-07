@@ -285,6 +285,8 @@ where
                     .collect();
                 if !chunk_requests.is_empty() {
                     let answers = mutator
+                        .with_prepared_inputs(prepared.inputs.clone())
+                        .unwrap_or_else(|| mutator.clone())
                         .resolve_prepared_inputs_as(&context, chunk_requests.clone())
                         .await?;
                     for (request, answer) in chunk_requests.into_iter().zip(answers) {

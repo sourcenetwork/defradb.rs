@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use regolith::sync::{Atom, OnceCell};
 use serde::{Deserialize, Serialize};
@@ -34,12 +34,19 @@ pub fn embedding_of(text: &str) -> Vec<f64> {
 struct Model {
     url: String,
     embedded: Atom<Vec<(String, Vec<String>)>>,
-    reject_text: Atom<Vec<(String, String)>>,
+    reject_text: Atom<Vec<RejectedText>>,
     /// The model names that answer every request with a server error.
     failing: Atom<Vec<String>>,
     /// The model names that answer each request only after this many ms.
     delays: Atom<Vec<(String, u64)>>,
     runs: AtomicU64,
+}
+
+#[derive(Clone)]
+struct RejectedText {
+    model: String,
+    needle: String,
+    remaining: Option<u32>,
 }
 
 fn model() -> &'static Model {
@@ -88,15 +95,25 @@ fn answer(mut stream: TcpStream) {
         Value::String(text) => vec![text.clone()],
         other => serde_json::from_value(other.clone()).unwrap_or_default(),
     };
-    if model().failing.load_clone().contains(&name)
-        || model()
-            .reject_text
-            .load_clone()
-            .iter()
-            .any(|(target, needle)| {
-                *target == name && texts.iter().any(|text| text.contains(needle))
-            })
-    {
+    let rejected = AtomicBool::new(false);
+    model().reject_text.rcu(|rules| {
+        let mut rules = rules.clone();
+        for rule in &mut rules {
+            if rule.model == name
+                && rule.remaining != Some(0)
+                && texts.iter().any(|text| text.contains(&rule.needle))
+            {
+                rejected.store(true, Ordering::Relaxed);
+                if let Some(left) = &mut rule.remaining {
+                    *left -= 1;
+                }
+                break;
+            }
+        }
+        rules.retain(|rule| rule.remaining != Some(0));
+        rules
+    });
+    if model().failing.load_clone().contains(&name) || rejected.load(Ordering::Relaxed) {
         let _ = write!(
             stream,
             "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -138,6 +155,9 @@ pub struct EmbeddingModel {
     pub failing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reject_text: Option<String>,
+    /// Reject this many requests that contain `reject_text` before answering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject_text_times: Option<u32>,
     /// Answer each request of this model only after this many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_ms: Option<u64>,
@@ -204,7 +224,11 @@ impl Op for EmbeddingModel {
         if let Some(needle) = &self.reject_text {
             model.reject_text.rcu(|rules| {
                 let mut rules = rules.clone();
-                rules.push((name.clone(), needle.clone()));
+                rules.push(RejectedText {
+                    model: name.clone(),
+                    needle: needle.clone(),
+                    remaining: self.reject_text_times,
+                });
                 rules
             });
         }

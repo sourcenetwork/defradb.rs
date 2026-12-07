@@ -235,7 +235,7 @@ where
     S: Store + 'static,
 {
     match request.kind() {
-        query::prepared::PreparedInputKind::Embedding => resolve_embeddings(db, &[request])
+        query::prepared::PreparedInputKind::Embedding => resolve_embeddings(db, None, &[request])
             .await?
             .pop()
             .ok_or_else(|| {
@@ -549,7 +549,7 @@ where
         memo.insert_projection_authority(request, Arc::new(authority));
         answers[index] = Some(Arc::from(b"true".as_slice()));
     }
-    let ordinary_answers = resolve_inputs(db, context, ordinary).await?;
+    let ordinary_answers = resolve_inputs(db, context, Some(memo), ordinary).await?;
     for (index, answer) in ordinary_indices.into_iter().zip(ordinary_answers) {
         answers[index] = Some(answer);
     }
@@ -569,6 +569,7 @@ where
 pub(crate) async fn resolve_inputs<S>(
     db: &DB<S>,
     context: &defra_core::RequestContext,
+    memo: Option<&query::prepared::PreparedInputMemo>,
     requests: Vec<query::prepared::PreparedInputRequest>,
 ) -> query::error::Result<Vec<Arc<[u8]>>>
 where
@@ -600,7 +601,7 @@ where
     let (signature_requests, embedding_requests) = (picked(&signatures), picked(&embeddings));
     let (signed, embedded, fetched) = futures::future::try_join3(
         resolve_signatures(db, context, &signature_requests),
-        resolve_embeddings(db, &embedding_requests),
+        resolve_embeddings(db, memo, &embedding_requests),
         futures::future::try_join_all(
             others
                 .iter()
@@ -830,7 +831,7 @@ where
                             Err(crate::block::builder::BuildError::NeedsInput(request)) => {
                                 inputs
                                     .answer_wave(&request, |wave| {
-                                        resolve_inputs(&self.db, context, wave)
+                                        resolve_inputs(&self.db, context, Some(&inputs), wave)
                                     })
                                     .await?;
                             }

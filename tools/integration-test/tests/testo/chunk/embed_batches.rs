@@ -77,6 +77,30 @@ fn a_failed_batch_leaves_the_article_and_chunks_unchanged() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.batches")]
+fn a_retry_after_a_failed_window_embeds_the_unanswered_chunks() {
+    let initial = chunks_of(1, "music");
+    let edited = chunks_of(1025, "rivers");
+    let expected: Vec<_> = edited.iter().map(|chunk| embedding_input(chunk)).collect();
+    TestCase::from_actions(vec![
+        model_embedded(&[]),
+        add_embedded_collection(None),
+        add_article(&initial.concat(), "article"),
+        model_embedded(&[embedding_input(&initial[0])]),
+        EmbeddingModel {
+            reject_text: Some("Paragraph 1024 ".into()),
+            reject_text_times: Some(3),
+            ..Default::default()
+        }
+        .into(),
+        update_article("article", &edited.concat()),
+        model_embedded(&expected),
+        chunks_have_vectors(&edited, None),
+    ])
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.batches")]
 fn each_window_of_a_slow_edit_gets_its_own_deadline() {
     // 13 batches of 256: four rounds of the endpoint's four requests at 25 s
     // each, 100 s in all, past one 75 s deadline but 25 s per window.
