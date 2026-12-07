@@ -25,9 +25,10 @@ pub enum EmbeddedVeraTransport {
         /// Finality pins provisioned with the verified deployment anchor.
         finality: Option<crate::Mldsa65FinalityConfig>,
     },
-    /// Serve as a switchable incumbent and retain its authenticated follow route.
+    /// Serve as a switchable active device and retain its authenticated follow route.
     PairedActive {
-        /// Admitted device credentials kept separate from the protected validator seed.
+        /// Admitted device credentials. A recovered promotion supplies the certified
+        /// validator seed from its own keyring. Otherwise the incumbent's keyring slot is used.
         transport: vera_embedded::HostTransport,
         /// Pinned finality of this deployment.
         finality: crate::Mldsa65FinalityConfig,

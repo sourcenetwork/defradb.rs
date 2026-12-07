@@ -41,11 +41,15 @@ pub(crate) async fn start(
                     "a paired active Vera node requires switching, device credentials, and an RPC listener".into(),
                 )));
             }
-            let keyring = Arc::clone(&config.keyring);
-            let validator = edge
-                .spawn_blocking(move || validator_transport_seed(keyring.as_ref(), false))
-                .await
-                .map_err(Error::EdgeRuntime)??;
+            let validator = match &transport.validator {
+                Some(seed) => seed.clone(),
+                None => {
+                    let keyring = Arc::clone(&config.keyring);
+                    edge.spawn_blocking(move || validator_transport_seed(keyring.as_ref(), false))
+                        .await
+                        .map_err(Error::EdgeRuntime)??
+                }
+            };
             vera_embedded::HostTransport {
                 validator: Some(validator),
                 allow_backups: true,
