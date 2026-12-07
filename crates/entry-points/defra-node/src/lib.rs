@@ -161,7 +161,9 @@ pub use embedded_vera_config::{
     EmbeddedVeraNode, EmbeddedVeraPolicy, EmbeddedVeraTransport, EmbeddedVeraTrust,
 };
 #[cfg(feature = "embedded-vera")]
-pub use embedded_voter_staging::stage_embedded_backup_voter;
+pub use embedded_voter_staging::{
+    embedded_backup_validator_enrollment, stage_embedded_backup_voter,
+};
 pub use error::{Error, Result};
 pub use events::EventName;
 pub use keyring;

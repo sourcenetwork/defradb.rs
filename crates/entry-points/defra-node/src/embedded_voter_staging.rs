@@ -1,12 +1,41 @@
-//! Read-only startup for staging a finality key on a paired Vera backup.
+//! Read-only startup for validator enrollment on a paired Vera backup.
+
+use std::{future::Future, pin::Pin};
 
 use crate::{EmbeddedVeraConfig, EmbeddedVeraDevice, EmbeddedVeraTransport, Error, Result};
+
+type EnrollmentCall<'a, T> = Pin<Box<dyn Future<Output = vera_embedded::Result<T>> + 'a>>;
 
 /// Start only the configured Vera backup, verify enrollment inputs, and stage its local key.
 pub async fn stage_embedded_backup_voter(
     config: EmbeddedVeraConfig,
     key_id: Option<[u8; 32]>,
 ) -> Result<vera_embedded::StagedVoterKey> {
+    with_backup(config, |backup, holder, finality, tuning| {
+        Box::pin(backup.stage_voter_key(holder, finality, tuning, key_id))
+    })
+    .await
+}
+
+/// Read the enrollment inputs for the stable registry identity using a paired backup.
+pub async fn embedded_backup_validator_enrollment(
+    config: EmbeddedVeraConfig,
+) -> Result<vera_embedded::ValidatorEnrollmentContext> {
+    with_backup(config, |backup, holder, finality, tuning| {
+        Box::pin(backup.validator_enrollment_context(holder, finality, tuning))
+    })
+    .await
+}
+
+async fn with_backup<T>(
+    config: EmbeddedVeraConfig,
+    operation: impl for<'a> FnOnce(
+        &'a vera_embedded::HostedNode,
+        &'a str,
+        Option<&'a crate::Mldsa65FinalityConfig>,
+        &'a vera::AcpTuning,
+    ) -> EnrollmentCall<'a, T>,
+) -> Result<T> {
     let EmbeddedVeraTransport::PairedBackup {
         transport,
         finality,
@@ -54,9 +83,7 @@ pub async fn stage_embedded_backup_voter(
             network.edge(),
         )
         .await?;
-        let staged = backup
-            .stage_voter_key(&holder, finality.as_ref(), &config.tuning, key_id)
-            .await;
+        let staged = operation(&backup, &holder, finality.as_ref(), &config.tuning).await;
         let stopped = backup.stop().await;
         Ok(staged.and_then(|staged| stopped.map(|_| staged))?)
     }

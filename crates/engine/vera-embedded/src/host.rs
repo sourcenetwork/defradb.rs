@@ -24,6 +24,7 @@ mod switch;
 #[cfg(test)]
 mod tests;
 mod voter_staging;
+pub use voter_staging::ValidatorEnrollmentContext;
 
 use std::future::Future;
 use std::net::SocketAddr;

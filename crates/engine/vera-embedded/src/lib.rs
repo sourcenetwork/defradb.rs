@@ -58,6 +58,8 @@ pub use vera_client::{
 
 pub use error::{EmbeddedError, Error, Result};
 #[cfg(feature = "node")]
+pub use host::ValidatorEnrollmentContext;
+#[cfg(feature = "node")]
 pub use host::{
     Deployment, DeviceChange, DeviceTransportEnrollmentContext, HostConfig, HostDevice, HostError, HostedNode, SeededPolicy,
     ThreadBudget,

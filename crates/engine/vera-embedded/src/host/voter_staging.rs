@@ -3,19 +3,29 @@
 use std::fmt::Display;
 use std::sync::Arc;
 
-use alloy_primitives::B256;
+use alloy_primitives::{Address, B256};
 use commonware_codec::{Copying, DecodeExt as _};
 use vera::vera_rs::{
     voter_enrollment_context, AcpLightClient, FreshnessPolicy, HybridRpcEndpoint,
     Mldsa65FinalityConfig, VeraRsClient,
 };
 use vera_domain::{FinalityTrust as _, PublicKey};
-use vera_node::StagedVoterKey;
+use vera_node::{EmbeddedNode, StagedVoterKey};
 
 use super::{HostError, HostedNode};
 
 fn unavailable(error: impl Display) -> HostError {
     HostError::VoterStaging(error.to_string())
+}
+
+/// Stable registry identity and current certified operator sequence for a backup's enrollment.
+#[derive(Debug)]
+pub struct ValidatorEnrollmentContext {
+    pub genesis: B256,
+    pub address: Address,
+    pub identity: PublicKey,
+    pub admission: u64,
+    pub sequence: u64,
 }
 
 impl HostedNode {
@@ -32,6 +42,57 @@ impl HostedNode {
         if !slot.device.is_backup() {
             return Err(unavailable("the destination must be an embedded backup").into());
         }
+        let context = self
+            .validator_enrollment_at(node, holder_url, finality, tuning)
+            .await?;
+        let directory = self.config.data_dir.clone();
+        let staged = self
+            .edge
+            .spawn_blocking(move || {
+                vera_node::stage_voter_key(
+                    &directory,
+                    context.genesis,
+                    &context.identity,
+                    context.admission,
+                    context.sequence,
+                    key_id.map(B256::from),
+                )
+            })
+            .await
+            .map_err(HostError::Runtime)?
+            .map_err(unavailable)?;
+        Ok(staged)
+    }
+
+    /// Read the certified admission from a backup caught up with its holder.
+    pub async fn validator_enrollment_context(
+        &self,
+        holder_url: &str,
+        finality: Option<&Mldsa65FinalityConfig>,
+        tuning: &vera::AcpTuning,
+    ) -> crate::Result<ValidatorEnrollmentContext> {
+        let slot = self.held.read().await;
+        let node = slot.node.as_ref().ok_or(HostError::NotRunning)?;
+        if !slot.device.is_backup() {
+            return Err(unavailable("the destination must be an embedded backup").into());
+        }
+        if node
+            .accepted_term_change()
+            .is_some_and(|change| change.holder.as_slice() == node.identity().as_ref())
+        {
+            return Err(unavailable("the destination is the certified active holder").into());
+        }
+        self.validator_enrollment_at(node, holder_url, finality, tuning)
+            .await
+    }
+
+    async fn validator_enrollment_at(
+        &self,
+        node: &EmbeddedNode,
+        holder_url: &str,
+        finality: Option<&Mldsa65FinalityConfig>,
+        tuning: &vera::AcpTuning,
+    ) -> crate::Result<ValidatorEnrollmentContext> {
         let members = node.genesis().registry_members().map_err(unavailable)?;
         let [(address, identity, _)] = members.as_slice() else {
             return Err(unavailable(
@@ -129,22 +190,12 @@ impl HostedNode {
                 unavailable("the active term changed during the enrollment read; retry").into(),
             );
         }
-        let directory = self.config.data_dir.clone();
-        let staged = self
-            .edge
-            .spawn_blocking(move || {
-                vera_node::stage_voter_key(
-                    &directory,
-                    genesis,
-                    &public,
-                    admission,
-                    sequence,
-                    key_id.map(B256::from),
-                )
-            })
-            .await
-            .map_err(HostError::Runtime)?
-            .map_err(unavailable)?;
-        Ok(staged)
+        Ok(ValidatorEnrollmentContext {
+            genesis,
+            address: *address,
+            identity: public,
+            admission,
+            sequence,
+        })
     }
 }
