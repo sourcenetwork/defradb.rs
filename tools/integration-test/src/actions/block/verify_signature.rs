@@ -40,7 +40,7 @@ impl Op for VerifyBlockSignature {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let (public_key, key_type) = self.signer(state)?;
         let key_type = match key_type {
@@ -62,7 +62,7 @@ impl Op for VerifyBlockSignature {
 impl VerifyBlockSignature {
     /// The public key (hex) and key type of the signer the action names: a
     /// node's signing key, or client identity `signer_seed`'s.
-    fn signer(&self, state: &State) -> Result<(String, KeyType), Failure> {
+    fn signer(&self, state: &State) -> crate::Result<(String, KeyType)> {
         match (&self.signer_node, self.signer_seed) {
             (Some(node), _) => state.signer_of(node).ok_or_else(|| {
                 Failure::operation(format!("node {node} was started with no signing key"))
@@ -79,7 +79,7 @@ impl VerifyBlockSignature {
     }
 
     /// Fails on a transaction: the HTTP API and the CLI verify outside one.
-    fn unsupported_txn(&self) -> Result<(), Failure> {
+    fn unsupported_txn(&self) -> crate::Result<()> {
         match self.txn {
             Some(_) => Err(Failure::unsupported(format!(
                 "{} argument txn over HTTP or the CLI",
@@ -140,7 +140,7 @@ impl CliRun for VerifyBlockSignature {
                 action.cid.as_str(),
             ];
             state
-                .defra_client_as(action.common.node(), None, identity, &args)
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map(|_| json!({}))
                 .map_err(Failure::operation)
         });

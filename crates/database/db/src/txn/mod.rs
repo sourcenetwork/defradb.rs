@@ -36,7 +36,7 @@ pub(crate) fn bind_projection(
     context: &defra_core::RequestContext,
     inputs: Option<&query::prepared::PreparedInputMemo>,
 ) -> NamespaceView {
-    if !view.has_document_projector() {
+    if !crate::document_projection::has_document_projector(&view) {
         return view;
     }
     view.with_projection_context(context)
@@ -71,7 +71,7 @@ impl datastore::multistore::ProjectionAcpInputs for ProjectionInputs {
             query::prepared::PreparedInputKind::ProjectionAcp,
             bytes.to_vec(),
         );
-        self.0.projection_authority(&request).map(|authority| {
+        self.0.relationship_authority(&request).map(|authority| {
             Arc::new(ProjectionAuthority(authority))
                 as Arc<dyn datastore::multistore::ProjectionAuthority>
         })
@@ -126,7 +126,7 @@ impl OwedAcpRegistration {
                         }
                         continue;
                     }
-                    if let Some(object) = crate::collection::acp::collection_to_register(
+                    if let Some(object) = crate::collection::acp::collection_to_register_acp(
                         acp.as_ref(),
                         Some(&creator),
                         schema,
@@ -140,7 +140,10 @@ impl OwedAcpRegistration {
                 }
                 acp.register_objects(&creator, &owed)
                     .await
-                    .map_err(|failure| failure.error)
+                    .map_err(|error| match error {
+                        acp::Error::Registration(failure) => failure.error,
+                        other => other,
+                    })
             },
         )
         .await
@@ -173,7 +176,10 @@ impl OwedAcpRegistration {
 /// handles of one request (its fetcher, mutator and collection provider)
 /// share it with no lock. What needs it held alone (a statement savepoint, the
 /// commit, a discard) takes `&mut self` or `self`.
-pub struct DbTxn<S: Store> {
+pub struct DbTxn<S>
+where
+    S: Store,
+{
     /// The underlying BasicTxn. `None` after commit/discard.
     txn: Option<BasicTxn>,
     /// Whether this is an explicit transaction.
@@ -254,7 +260,10 @@ where
     shareable::<DbTxn<S>>();
 }
 
-impl<S: Store> DbTxn<S> {
+impl<S> DbTxn<S>
+where
+    S: Store,
+{
     /// Create a new implicit DbTxn.
     pub fn new(txn: BasicTxn) -> Self {
         Self::with_codes(txn, false, Arc::default())
@@ -309,7 +318,7 @@ impl<S: Store> DbTxn<S> {
         let id = self.txn.as_ref().map_or(0, BasicTxn::id);
         let txn = BasicTxn::new(&**store, id, true)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         Ok(Some(Self::of_database(txn, self.vector_codes.clone())))
     }
 
@@ -346,6 +355,13 @@ impl<S: Store> DbTxn<S> {
             .peek(|map| map.get(name).cloned())
     }
 
+    /// The database's cached current handle for `version_id`, if it has one.
+    pub(crate) fn shared_collection_by_version_id(&self, version_id: &str) -> Option<Collection> {
+        self.shared_collections
+            .as_ref()?
+            .peek(|map| map.by_version(version_id).cloned())
+    }
+
     /// Create a new explicit DbTxn.
     pub fn new_explicit(txn: BasicTxn) -> Self {
         Self::with_codes(txn, true, Arc::default())
@@ -356,14 +372,15 @@ impl<S: Store> DbTxn<S> {
     /// is held by storage until the winning commit receipt is available.
     pub fn into_retry_attempt(
         mut self,
-    ) -> storage::corekv::Result<(
+    ) -> crate::Result<(
         Box<dyn storage::corekv::RetryAttemptIO>,
         storage::corekv::TxnCallbacks,
     )> {
         if self.catalog.owes() {
             return Err(storage::corekv::Error::Other(
                 "retry attempts cannot carry pending collection ACP registrations".into(),
-            ));
+            )
+            .into());
         }
         let txn = self
             .txn
@@ -494,7 +511,7 @@ impl<S: Store> DbTxn<S> {
             .as_ref()
             .map(|t| {
                 let view = t.datastore();
-                if view.has_document_projector() {
+                if crate::document_projection::has_document_projector(&view) {
                     view.with_projection_staged(self.owed_staged().shared())
                 } else {
                     view
@@ -680,7 +697,7 @@ impl<S: Store> DbTxn<S> {
         let maybe_version_id = systemstore
             .get(&name_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         let version_id = match maybe_version_id {
             Some(data) => {
@@ -720,7 +737,7 @@ impl<S: Store> DbTxn<S> {
         let maybe_data = systemstore
             .get(&collection_key.bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
 
         // Process result and update cache
         if let Some(data) = maybe_data {
@@ -772,7 +789,7 @@ impl<S: Store> DbTxn<S> {
 
         let mut iter = systemstore.iterator(opts).await.map_err(|e| {
             tracing::error!(error = ?e, "Failed to create iterator during collection load");
-            Error::Storage(e)
+            Error::from(e)
         })?;
 
         // Collect version_ids first (to avoid holding iterator across lookups)
@@ -869,7 +886,7 @@ impl<S: Store> DbTxn<S> {
                     );
                 }
                 Err(e) => {
-                    return Err(Error::Storage(e));
+                    return Err(Error::from(e));
                 }
             }
         }
@@ -972,7 +989,7 @@ impl<S: Store> DbTxn<S> {
         let version_id = systemstore
             .get(&CollectionNameKey::new(collection.name()).bytes())
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .and_then(|bytes| String::from_utf8(bytes.into()).ok());
         if version_id.as_deref() != Some(collection.version_id()) {
             return Err(Error::CollectionNotFound(collection.name().to_string()));
@@ -991,7 +1008,7 @@ impl<S: Store> DbTxn<S> {
         let schema_bytes = systemstore
             .get(&CollectionKey::new(collection.version_id()).bytes())
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::CollectionNotFound(collection.name().to_string()))?;
         // The definition this handle was serialized from, byte for byte, with
         // the root ID stored apart the same, is the handle's definition: it is

@@ -38,6 +38,14 @@ use super::stream_protocols::StreamProtocol;
 use super::token::PincResponseToken;
 use super::topics::{PublishCounters, PublishStats};
 use super::wire;
+use super::{Error as PincError, Result as PincResult};
+
+trait CommandFactory<T, E>: FnOnce(oneshot::Sender<PincResult<T, E>>) -> Command {}
+
+impl<T, E, F> CommandFactory<T, E> for F where
+    F: FnOnce(oneshot::Sender<PincResult<T, E>>) -> Command
+{
+}
 
 #[derive(Clone)]
 pub struct PincTransport {
@@ -92,7 +100,7 @@ impl PincTransport {
         addrs: Vec<PeerAddr>,
         protocol: &StreamProtocol,
         request: Vec<u8>,
-    ) -> Result<(ProtocolSendStream, ProtocolRecvStream)> {
+    ) -> PincResult<(ProtocolSendStream, ProtocolRecvStream)> {
         self.send_command(|reply| Command::OpenStream {
             peer_id: peer_id.clone(),
             addrs,
@@ -103,16 +111,16 @@ impl PincTransport {
         .await
     }
 
-    async fn send_command<T>(
-        &self,
-        make: impl FnOnce(oneshot::Sender<Result<T>>) -> Command,
-    ) -> Result<T> {
+    async fn send_command<T, E>(&self, make: impl CommandFactory<T, E>) -> PincResult<T, E>
+    where
+        E: From<Error>,
+    {
         let (tx, rx) = oneshot::channel();
         self.commands
             .send(make(tx))
             .await
             .map_err(|_| Error::ChannelSend)?;
-        rx.await.map_err(|_| Error::ChannelReceive)?
+        rx.await.map_err(|_| E::from(Error::ChannelReceive))?
     }
 
     pub(super) async fn request(
@@ -159,13 +167,15 @@ impl PincTransport {
         peer_id: &PeerId,
         collection_id: &str,
         capability: &str,
-    ) -> Result<()> {
-        self.explicit_replay_capabilities.set(
-            self.local_peer_id.as_str(),
-            peer_id.as_str(),
-            collection_id,
-            capability,
-        )
+    ) -> PincResult<()> {
+        self.explicit_replay_capabilities
+            .set(
+                self.local_peer_id.as_str(),
+                peer_id.as_str(),
+                collection_id,
+                capability,
+            )
+            .map_err(PincError::P2p)
     }
 
     pub fn clear_explicit_replay_capabilities(&self, peer_id: &PeerId, collections: &[String]) {
@@ -184,15 +194,46 @@ impl PincTransport {
     }
 
     /// Tell the endpoint the network may have changed: it probes its paths.
-    pub async fn network_change(&self) -> Result<()> {
+    pub async fn network_change(&self) -> PincResult<()> {
         self.send_command(|reply| Command::NetworkChange { reply })
             .await
+            .map_err(PincError::P2p)
+    }
+
+    /// Ask `peer_id` for its heads of a branchable collection and return its
+    /// reply to the caller instead of queuing it as a transport event. A
+    /// request the peer took and did not answer fails with
+    /// [`Error::NoReply`]; any other error means it was not sent.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "the p2p transport's error, which its caller reports"
+        )
+    )]
+    pub async fn ask_branchable_sync(
+        &self,
+        peer_id: &PeerId,
+        req: &BranchableSyncRequest,
+    ) -> Result<BranchableSyncReply> {
+        let bytes = self
+            .request(
+                peer_id,
+                services::STREAM_BRANCHABLE,
+                wire::encode(req)?,
+                Outbound::AskAnswered,
+            )
+            .await?;
+        wire::decode(bytes).map_err(|error| Error::NoReply {
+            peer_id: peer_id.to_string(),
+            reason: error.to_string(),
+        })
     }
 
     /// Dial `peer_id` for a caller that named it (`ConnectPeers`,
     /// `AddReplicator`): lifts a `DisconnectPeers` of it on this node. A
     /// plain [`P2PTransport::dial`] is refused while one holds.
-    pub async fn dial_explicit(&self, peer_id: &PeerId, addrs: Vec<PeerAddr>) -> Result<()> {
+    pub async fn dial_explicit(&self, peer_id: &PeerId, addrs: Vec<PeerAddr>) -> PincResult<()> {
         self.send_command(|reply| Command::Dial {
             peer_id: peer_id.clone(),
             addrs,
@@ -200,35 +241,43 @@ impl PincTransport {
             reply,
         })
         .await
+        .map_err(PincError::P2p)
     }
 
     /// Admit `peer_id`: add it to an explicit allowlist and, with the
     /// authority to revoke, lift a revocation of it.
-    pub async fn allow_peer(&self, peer_id: &PeerId, authority: AdmissionAuthority) -> Result<()> {
+    pub async fn allow_peer(
+        &self,
+        peer_id: &PeerId,
+        authority: AdmissionAuthority,
+    ) -> PincResult<()> {
         self.send_command(|reply| Command::AllowPeer {
             peer_id: peer_id.clone(),
             authority,
             reply,
         })
         .await
+        .map_err(PincError::P2p)
     }
 
     /// Bar `peer_id` in both directions: every session with it ends within
     /// the call, and no new one comes up until it is allowed again.
-    pub async fn deny_peer(&self, peer_id: &PeerId) -> Result<()> {
+    pub async fn deny_peer(&self, peer_id: &PeerId) -> PincResult<()> {
         self.send_command(|reply| Command::DenyPeer {
             peer_id: peer_id.clone(),
             reply,
         })
         .await
+        .map_err(PincError::P2p)
     }
 
-    pub async fn is_peer_revoked(&self, peer_id: &PeerId) -> Result<bool> {
+    pub async fn is_peer_revoked(&self, peer_id: &PeerId) -> PincResult<bool> {
         self.send_command(|reply| Command::IsPeerRevoked {
             peer_id: peer_id.clone(),
             reply,
         })
         .await
+        .map_err(PincError::P2p)
     }
 
     /// Publish `pointer` (the service-record pointer) in this node's record,
@@ -236,24 +285,26 @@ impl PincTransport {
     pub async fn set_service_pointer(
         &self,
         pointer: [u8; services::SERVICE_POINTER_LEN],
-    ) -> Result<()> {
+    ) -> PincResult<()> {
         self.send_command(|reply| Command::SetServicePointer { pointer, reply })
             .await
+            .map_err(PincError::P2p)
     }
 
     /// The service-record pointer `peer_id`'s record carries, if this node
     /// has its record and it carries one.
-    pub async fn service_pointer(&self, peer_id: &PeerId) -> Result<Option<Vec<u8>>> {
+    pub async fn service_pointer(&self, peer_id: &PeerId) -> PincResult<Option<Vec<u8>>> {
         self.send_command(|reply| Command::ServicePointer {
             peer_id: peer_id.clone(),
             reply,
         })
         .await
+        .map_err(PincError::P2p)
     }
 
     /// Resolve a peer's Defra identity: it signs a token whose audience is
     /// this node, over the connection pinc authenticated.
-    pub async fn get_peer_identity(&self, peer_id: &PeerId) -> Result<Option<identity::Did>> {
+    pub async fn get_peer_identity(&self, peer_id: &PeerId) -> PincResult<Option<identity::Did>> {
         let request = p2p::message::IdentityRequest::new(self.local_peer_id.to_string());
         let bytes = self
             .request(
@@ -268,20 +319,23 @@ impl PincTransport {
             if error == p2p::message::IDENTITY_UNCONFIGURED_ERROR {
                 return Ok(None);
             }
-            return Err(Error::Transport(format!(
-                "peer identity challenge failed: {error}"
-            )));
+            return Err(
+                Error::Transport(format!("peer identity challenge failed: {error}")).into(),
+            );
         }
-        let token_identity = identity::from_token(&response.identity_token)
-            .map_err(|error| Error::Transport(format!("invalid peer identity token: {error}")))?;
-        identity::refuse_verify_only_key(&token_identity)
-            .map_err(|error| Error::Transport(format!("invalid peer identity token: {error}")))?;
-        identity::verify_auth_token(&token_identity, self.local_peer_id.as_str()).map_err(
-            |error| Error::Transport(format!("peer identity token verification failed: {error}")),
-        )?;
-        let did = identity::Identity::did(&token_identity)
-            .map_err(|error| Error::Transport(format!("peer identity DID failed: {error}")))?;
-        Ok(Some(did))
+        let caller = std::str::from_utf8(&response.identity_token)
+            .map_err(|_| identity::Error::from(identity::auth::Rejection::InvalidToken))
+            .and_then(|token| {
+                identity::auth::verify_bearer_signing_key_only(
+                    token,
+                    &[self.local_peer_id.as_str()],
+                )
+            })
+            .map_err(|source| PincError::PeerIdentity {
+                context: "peer identity token rejected",
+                source,
+            })?;
+        Ok(Some(caller.did))
     }
 }
 
@@ -320,7 +374,14 @@ impl P2PTransport for PincTransport {
     }
 
     fn parse_dial_addr(&self, addr: &str) -> Result<(PeerId, Vec<PeerAddr>)> {
-        super::addr::parse_public_peer_addr(addr)
+        super::addr::parse_public_peer_addr(addr).map_err(|error| match error {
+            crate::Error::EmptyAddress => Error::InvalidPeerId("empty pinc address".into()),
+            crate::Error::InvalidAddress { address, source } => {
+                Error::InvalidPeerId(format!("invalid pinc address {address:?}: {source}"))
+            }
+            crate::Error::P2p(source) => source,
+            error => Error::InvalidPeerId(error.to_string()),
+        })
     }
 
     async fn connected_peers(&self) -> Result<Vec<PeerId>> {

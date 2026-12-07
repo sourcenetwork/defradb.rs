@@ -17,7 +17,11 @@ use crate::access::AccessMode;
 use crate::error::{Error, Result};
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     /// Returns true when this node has joined the collection's sync topic.
     pub(super) fn is_locally_subscribed_collection(&self, collection_id: &str) -> bool {
         self.subscriptions.collections.is_live(collection_id)

@@ -3,7 +3,7 @@
 use regolith::sync::OnceCell;
 use std::time::Duration;
 
-use net::http::{Client, RequestBuilder, Response, StatusCode};
+use net::http::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value as JsonValue;
 use url::Url;
@@ -61,19 +61,20 @@ pub const RETRYABLE_STATUS_CODES: &[u16] = &[408, 429, 500, 502, 503, 504];
 static SHARED_CLIENT: OnceCell<std::result::Result<Client, String>> = OnceCell::new();
 
 fn get_shared_client(edge: &edge::Edge) -> Result<&'static Client> {
-    let result = SHARED_CLIENT.get_or_init_racy(|| {
-        Client::builder(edge.clone())
-            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-            .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
-            .pool_max_idle_per_host(5)
-            .build()
-            .map_err(|e| format!("{}", e))
-    });
+    let result = SHARED_CLIENT.get_or_init_racy(|| build_client(edge).map_err(|e| e.to_string()));
 
     match result {
         Ok(client) => Ok(client),
         Err(msg) => Err(Error::HttpClientInit(msg.clone())),
     }
+}
+
+fn build_client(edge: &edge::Edge) -> net::Result<Client> {
+    Client::builder(edge.clone())
+        .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS))
+        .pool_max_idle_per_host(5)
+        .build()
 }
 
 /// Declares a simple endpoint method with no parameters.
@@ -100,7 +101,7 @@ macro_rules! endpoint {
 
 /// HTTP client for DefraDB server communication
 pub struct HttpClient {
-    client: &'static Client,
+    client: Client,
     base_url: String,
     auth_token: Option<String>,
     origin: Option<String>,
@@ -121,7 +122,10 @@ impl Answer {
         self.response.status()
     }
 
-    async fn json<T: DeserializeOwned>(self) -> Result<T> {
+    async fn json<T>(self) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let Self { response, commits } = self;
         response
             .json()
@@ -152,12 +156,18 @@ impl HttpClient {
             .map_err(|e| Error::InvalidUrl(normalized_url.to_string(), e.to_string()))?;
 
         Ok(Self {
-            client: get_shared_client(edge)?,
+            client: get_shared_client(edge)?.clone(),
             base_url: normalized_url.to_string(),
             auth_token: None,
             origin: None,
             verbose: false,
         })
+    }
+
+    pub fn with_fresh_connection_pool(mut self, edge: &edge::Edge) -> Result<Self> {
+        self.client =
+            build_client(edge).map_err(|error| Error::HttpClientInit(error.to_string()))?;
+        Ok(self)
     }
 
     /// Set the authentication token (JWT Bearer token) for ACP-protected operations
@@ -232,7 +242,7 @@ impl HttpClient {
     }
 
     /// Check if an error is retryable (connection errors, timeouts)
-    fn is_retryable_error(error: &net::http::Error) -> bool {
+    fn is_retryable_error(error: &net::Error) -> bool {
         error.is_connect() || error.is_timeout()
     }
 
@@ -249,7 +259,7 @@ impl HttpClient {
     /// the server may have committed (`defra.txn.commit_outcome.indeterminate`).
     /// A request that never connected, or that the client could not build,
     /// never reached it.
-    fn send_error(is_write: bool, error: net::http::Error) -> Error {
+    fn send_error(is_write: bool, error: net::Error) -> Error {
         match !is_write || error.is_connect() || error.is_builder() {
             true => Error::HttpRequest(error),
             false => Error::Unanswered(error),
@@ -260,10 +270,11 @@ impl HttpClient {
     /// request that commits was sent is a lost answer, as in
     /// [`Self::send_error`]; a body that arrived whole but does not decode
     /// says nothing of the commit.
-    fn body_error(commits: bool, error: net::http::Error) -> Error {
-        match error {
-            error @ net::http::Error::Decode { .. } => Error::HttpRequest(error),
-            error => Self::send_error(commits, error),
+    fn body_error(commits: bool, error: net::Error) -> Error {
+        if matches!(error.http(), Some(net::http::Error::Decode { .. })) {
+            Error::HttpRequest(error)
+        } else {
+            Self::send_error(commits, error)
         }
     }
 
@@ -448,7 +459,7 @@ impl HttpClient {
     /// status, a 503's included, as in [`Self::body_error`]; a body that
     /// arrived but does not decode is classified by its status alone, as
     /// [`Self::reply_error`] does (`defra.txn.commit_outcome.indeterminate`).
-    fn unread_body(commits: bool, status: StatusCode, error: net::http::Error) -> Error {
+    fn unread_body(commits: bool, status: StatusCode, error: net::Error) -> Error {
         let body = format!("[failed to read body: {error}]");
         match Self::body_error(commits, error) {
             Error::Unanswered(_) => {
@@ -513,7 +524,10 @@ impl HttpClient {
     }
 
     /// Helper for POST requests with JSON body
-    async fn post_json<T: DeserializeOwned>(&self, url: &str, body: &impl Serialize) -> Result<T> {
+    async fn post_json<T>(&self, url: &str, body: &impl Serialize) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let body_str = serde_json::to_string(body)?;
         let response = self.send_with_retry("POST", url, Some(&body_str)).await?;
 
@@ -524,18 +538,24 @@ impl HttpClient {
         response.json().await
     }
 
-    /// Helper for POST requests with a pre-serialized JSON body in
+    /// Helper for requests with a pre-serialized JSON body in
     /// transaction `txn_id`: a statement there commits nothing, so a lost
     /// answer is not a commit's.
-    async fn post_json_text(&self, url: &str, text: &str, txn_id: &str) -> Result<Answer> {
+    async fn txn_json_text(
+        &self,
+        method: Method,
+        url: &str,
+        text: &str,
+        txn_id: &str,
+    ) -> Result<Answer> {
         let request = self
-            .add_auth_header(self.client.post(url))
+            .add_auth_header(self.client.request(method.clone(), url))
             .header("Content-Type", "application/json")
             .header("x-defradb-tx", txn_id)
             .body(text.to_string());
 
         if self.verbose {
-            eprintln!(">>> POST {}", url);
+            eprintln!(">>> {method} {url}");
             eprintln!(">>> Body: {}", text);
         }
 
@@ -587,12 +607,10 @@ impl HttpClient {
         answer.json().await
     }
 
-    async fn request_json<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        url: &str,
-        body: Option<&str>,
-    ) -> Result<T> {
+    async fn request_json<T>(&self, method: &str, url: &str, body: Option<&str>) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
         let response = self.send_with_retry(method, url, body).await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);

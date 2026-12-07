@@ -5,11 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use db::backup::{BackupError, ImportHost, ImportStats};
-use db::block::BlockError;
-use db::{
-    AddCollectionError, DocAcpError, DocRelationship, EncryptedIndexError, RelationshipChange,
-    ViewError,
-};
+use db::{DocRelationship, RelationshipChange, Result};
 use defra_core::RequestContext;
 use identity::Did;
 use kovan::Atom;
@@ -126,14 +122,14 @@ impl MockClient {
 }
 
 /// The JSON `data` holds, pretty when asked.
-fn exported(data: String, pretty: bool) -> Result<String, BackupError> {
+fn exported(data: String, pretty: bool) -> Result<String> {
     if !pretty {
         return Ok(data);
     }
     let parsed: serde_json::Value = serde_json::from_str(&data)
         .map_err(|error| BackupError::Export(format!("invalid JSON: {error}")))?;
     serde_json::to_string_pretty(&parsed)
-        .map_err(|error| BackupError::Export(format!("failed to serialize: {error}")))
+        .map_err(|error| BackupError::Export(format!("failed to serialize: {error}")).into())
 }
 
 #[async_trait]
@@ -143,7 +139,7 @@ impl db::Client for MockClient {
         context: &RequestContext,
         sdl: &str,
         _if_exists: schema::IfExists,
-    ) -> Result<Vec<CollectionVersion>, AddCollectionError> {
+    ) -> Result<Vec<CollectionVersion>> {
         self.record("add_collection", context, &[Some(sdl)]);
         Ok(Vec::new())
     }
@@ -154,7 +150,7 @@ impl db::Client for MockClient {
         query: &str,
         sdl: &str,
         transform: Option<&str>,
-    ) -> Result<Vec<CollectionVersion>, ViewError> {
+    ) -> Result<Vec<CollectionVersion>> {
         self.record("add_view", context, &[Some(query), Some(sdl), transform]);
         Ok(Vec::new())
     }
@@ -163,7 +159,7 @@ impl db::Client for MockClient {
         &self,
         context: &RequestContext,
         selector: CollectionSelector,
-    ) -> Result<(), ViewError> {
+    ) -> Result<()> {
         self.record("refresh_views", context, &[]);
         update_vec(&self.refreshes, |refreshes| {
             refreshes.push(selector.clone())
@@ -175,7 +171,7 @@ impl db::Client for MockClient {
         &self,
         context: &RequestContext,
         names: Option<Vec<String>>,
-    ) -> Result<(), ViewError> {
+    ) -> Result<()> {
         let names = names.unwrap_or_default();
         let names: Vec<_> = names.iter().map(|name| Some(name.as_str())).collect();
         self.record("gc_downsample_histories", context, &names);
@@ -187,7 +183,7 @@ impl db::Client for MockClient {
         context: &RequestContext,
         collections: &[String],
         pretty: bool,
-    ) -> Result<String, BackupError> {
+    ) -> Result<String> {
         let names: Vec<_> = collections.iter().map(|name| Some(name.as_str())).collect();
         self.record("export_backup", context, &names);
         exported(self.backup.load_clone(), pretty)
@@ -200,7 +196,7 @@ impl db::Client for MockClient {
         context: &RequestContext,
         host: &dyn ImportHost,
         data: &str,
-    ) -> Result<ImportStats, BackupError> {
+    ) -> Result<ImportStats> {
         self.record("import_backup", context, &[]);
         self.imported_on_worker
             .store(workers::on_worker(), Ordering::SeqCst);
@@ -216,7 +212,7 @@ impl db::Client for MockClient {
         Ok(stats)
     }
 
-    async fn print_dump(&self, context: &RequestContext) -> Result<Vec<String>, BackupError> {
+    async fn print_dump(&self, context: &RequestContext) -> Result<Vec<String>> {
         self.record("print_dump", context, &[]);
         Ok(Vec::new())
     }
@@ -226,7 +222,7 @@ impl db::Client for MockClient {
         context: &RequestContext,
         collection: &str,
         field: &str,
-    ) -> Result<(), EncryptedIndexError> {
+    ) -> Result<()> {
         self.record(
             "add_encrypted_index",
             context,
@@ -239,7 +235,7 @@ impl db::Client for MockClient {
         &self,
         context: &RequestContext,
         collection: &str,
-    ) -> Result<Vec<String>, EncryptedIndexError> {
+    ) -> Result<Vec<String>> {
         self.record("encrypted_indexes", context, &[Some(collection)]);
         Ok(Vec::new())
     }
@@ -247,7 +243,7 @@ impl db::Client for MockClient {
     async fn all_encrypted_indexes(
         &self,
         context: &RequestContext,
-    ) -> Result<Vec<(String, Vec<String>)>, EncryptedIndexError> {
+    ) -> Result<Vec<(String, Vec<String>)>> {
         self.record("all_encrypted_indexes", context, &[]);
         Ok(Vec::new())
     }
@@ -257,7 +253,7 @@ impl db::Client for MockClient {
         context: &RequestContext,
         collection: &str,
         field: &str,
-    ) -> Result<(), EncryptedIndexError> {
+    ) -> Result<()> {
         self.record(
             "delete_encrypted_index",
             context,
@@ -270,7 +266,7 @@ impl db::Client for MockClient {
         &self,
         context: &RequestContext,
         cid: &str,
-    ) -> Result<(Vec<u8>, Vec<u8>), BlockError> {
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
         self.record("signed_block_bytes", context, &[Some(cid)]);
         Ok((MOCK_BLOCK.to_vec(), MOCK_SIGNATURE.to_vec()))
     }
@@ -281,7 +277,7 @@ impl db::Client for MockClient {
         cid: &str,
         public_key: &str,
         _key_type: crypto::KeyType,
-    ) -> Result<(), BlockError> {
+    ) -> Result<()> {
         self.record(
             "verify_block_signature",
             context,
@@ -294,10 +290,7 @@ impl db::Client for MockClient {
         self.document_acp
     }
 
-    fn caller_of_delegation(
-        &self,
-        _token: &str,
-    ) -> Option<Result<acp::AuthenticatedCaller, String>> {
+    fn caller_of_delegation(&self, _token: &str) -> Option<Result<identity::auth::Caller>> {
         None
     }
 
@@ -311,7 +304,7 @@ impl db::Client for MockClient {
         context: &RequestContext,
         relationship: DocRelationship<'_>,
         delete: bool,
-    ) -> Result<RelationshipChange, DocAcpError> {
+    ) -> Result<RelationshipChange> {
         let operation = if delete {
             "delete_doc_relationship"
         } else {
@@ -335,7 +328,7 @@ impl db::Client for MockClient {
         &self,
         context: &RequestContext,
         relationship: DocRelationship<'_>,
-    ) -> Result<bool, DocAcpError> {
+    ) -> Result<bool> {
         self.record(
             "observe_doc_relationship",
             context,
@@ -349,7 +342,7 @@ impl db::Client for MockClient {
         context: &RequestContext,
         collection: &str,
         doc_id: &str,
-    ) -> Result<Vec<acp::DocumentRelationship>, DocAcpError> {
+    ) -> Result<Vec<acp::DocumentRelationship>> {
         self.record(
             "list_doc_relationships",
             context,
@@ -366,7 +359,7 @@ impl db::Client for MockClient {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
-    ) -> Result<bool, DocAcpError> {
+    ) -> Result<bool> {
         self.record(
             "check_doc_access",
             context,

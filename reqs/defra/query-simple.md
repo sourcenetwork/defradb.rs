@@ -268,6 +268,13 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 
 With a document whose `Age` is `9223372036854775807`, `MAX(Users: {field: Age})` returns exactly `9223372036854775807` with no float precision loss.
 
+# `defra.query.simple.aggregate.min-max-exact-int`: `MIN` and `MAX` of an Int beyond 2^53
+
+- **Parents:** ["go.query.simple.aggregate"]
+- **Scenarios:** ["query::simple::with_min_max_large_int::query_simple_with_min_and_max_of_large_scalar_int_succeeds", "query::simple::with_min_max_large_int::query_simple_with_top_level_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_simple_with_filtered_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_simple_with_group_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_inline_int_array_with_min_and_max_of_large_int_succeeds", "query::simple::with_min_max_large_int::query_one_to_many_with_min_and_max_of_large_int_succeeds"]
+
+`MIN` and `MAX` over Int values return the smallest or largest value exactly, as it was stored, however large it is. With documents whose `Age` is `9007199254740993` and `9007199254740995`, `MIN(Users: {field: Age})` returns `9007199254740993` and `MAX(...)` returns `9007199254740995`, never a value rounded to the nearest float such as `9007199254740992` or `9007199254740996`. This holds for a document's own scalar field (`Users { MIN(Age: {}) }`), a top-level aggregate with or without a filter, `GROUP`, an inline `[Int]` array, and a one-to-many relation.
+
 # `go.query.simple.aggregate.non-nillable`: Aggregates over non-nullable fields
 
 - **Parents:** ["go.query.simple.aggregate"]
@@ -494,6 +501,13 @@ Within `_version`, `links` and `heads` can be selected several times under diffe
 - **Scenarios:** ["query.simple.query-simple-with-similarity-on-vector-index-excludes-deleted-doc", "query.simple.query-simple-with-similarity-on-vector-index-is-magnitude-invariant", "query.simple.query-simple-with-similarity-on-vector-index-reflects-updated-vector", "query.simple.query-simple-with-similarity-on-vector-index-respects-offset", "query.simple.query-simple-with-similarity-on-vector-index-returns-k-nearest"]
 
 On a field with `@index(vector: {dimensions: 3, hnsw: {metric: COSINE}})`, `User(order: {_alias: {sim: DESC}}, limit: k, offset: m)` with `sim: SIMILARITY(vector: {...})` returns the k nearest documents after skipping m, reading only those through the index (`@explain(type: execute)` shows a positive index-fetch count and k doc fetches; Go reports 1, defradb.rs the index entries the search read, see `defra.explain.execute.vector_index_fetches`). Updated vectors are re-ranked, deleted documents are excluded, and similarity ignores magnitude (`[10,0,0]` and `[1,0,0]` both score 1).
+
+# `defra.query.simple.similarity.hnsw_repeated_vectors`: HNSW keeps routes beyond the search breadth
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth"]
+
+With default HNSW settings, inserting 100 copies of `[0, 1, 0]` followed by one `[1, 0, 0]` returns the latter at similarity 1 for a `[1, 0, 0]` query with `limit: 1`.
 
 # `defra.query.simple.similarity.filtered_vector_warning`: Exact scoring for top-level filtered similarity
 

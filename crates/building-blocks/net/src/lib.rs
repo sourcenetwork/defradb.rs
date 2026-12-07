@@ -18,6 +18,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod connect;
+mod error;
 pub mod grpc;
 pub mod http;
 pub mod rt;
@@ -26,7 +27,16 @@ mod stream;
 pub mod tls;
 
 pub use connect::connect;
+pub use connect::error::ConnectError;
+pub use error::{Error, Result};
 pub use stream::ClientStream;
 
 /// An error of any kind a connector or a body may give.
+#[cfg_attr(
+    dylint_lib = "defra_code_shape",
+    expect(
+        erased_error_signature,
+        reason = "hyper and tonic require Into<BoxError> conversion bounds; our error values stay typed"
+    )
+)]
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

@@ -125,7 +125,7 @@ fn retry(node_ptr: usize, identity_ptr: usize) -> Result<(), DefraResult> {
         .ok_or_else(|| DefraResult::error(ERR_NO_P2P))?;
     let rt = crate::helpers::get_rt()?;
     match rt.block_on(system.retry_replicators()) {
-        Ok(result) => result.map_err(DefraResult::error),
+        Ok(result) => result.map_err(|error| DefraResult::error(error.to_string())),
         Err(error) => Err(DefraResult::error(error.to_string())),
     }
 }

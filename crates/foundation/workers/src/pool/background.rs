@@ -27,7 +27,7 @@ pub struct Background {
 
 enum State {
     /// Its worker has not started it yet.
-    Starting(Completion<Result<Completion<()>, Error>>),
+    Starting(Completion<crate::Result<Completion<()>>>),
     Running(Completion<()>),
     /// It never started, for this reason.
     Refused(Error),
@@ -55,7 +55,7 @@ enum State {
 /// ```
 pub fn spawn_background<F, Fut>(pool: Option<&Pool>, name: &'static str, make: F) -> Background
 where
-    F: FnOnce() -> Fut + Send + 'static,
+    F: crate::TaskFactory<Future = Fut> + Send + 'static,
     Fut: Future<Output = ()> + 'static,
 {
     let stop = Arc::new(Event::new());
@@ -107,7 +107,7 @@ impl Background {
 impl Future for Background {
     /// `Ok` once the work ended or was aborted; [`Error::ShutDown`] when its
     /// worker stopped first, or why it never started.
-    type Output = Result<(), Error>;
+    type Output = crate::Result<()>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();

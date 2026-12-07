@@ -226,7 +226,7 @@ where
 /// none. A lane looked at before an event arrived in it is looked at again
 /// after any later event is found, so an event sent before a head is a head
 /// too.
-fn fill_heads<T>(heads: &mut [Option<T>; LANES], mut poll: impl FnMut(usize) -> Option<T>) {
+fn fill_heads<T>(heads: &mut [Option<T>; LANES], mut poll: impl FillHeadsCallback<T>) {
     loop {
         let mut found = false;
         for (lane, head) in heads.iter_mut().enumerate() {
@@ -285,6 +285,13 @@ where
     }
 }
 
+trait FillHeadsCallback<T>: FnMut(usize) -> Option<T> {}
+
+impl<CallbackImplementation, T> FillHeadsCallback<T> for CallbackImplementation where
+    CallbackImplementation: FnMut(usize) -> Option<T> + ?Sized
+{
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -298,6 +305,8 @@ mod tests {
     }
 
     impl DispatchEvent for TestEvent {
+        type ServePeer = ();
+
         fn dispatch_class(&self) -> DispatchClass {
             match self {
                 Self::Request(_) => DispatchClass::Admission,

@@ -8,7 +8,7 @@ use crate::collection::Collection;
 use datastore::NamespaceView;
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_branchable_collection_block<S: storage::corekv::Store + 'static>(
+pub(crate) async fn write_branchable_collection_block<S>(
     _db: &crate::database::DB<S>,
     collection_name: &str,
     collection: &Collection,
@@ -18,7 +18,10 @@ pub(crate) async fn write_branchable_collection_block<S: storage::corekv::Store 
     _doc_short_id: u64,
     context: &RequestContext,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
-) -> query::error::Result<Option<(Cid, Bytes)>> {
+) -> query::error::Result<Option<(Cid, Bytes)>>
+where
+    S: storage::corekv::Store + 'static,
+{
     if !collection.schema().is_branchable {
         return Ok(None);
     }
@@ -199,6 +202,33 @@ pub(crate) async fn register_created_doc(
     )
     .await
     .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+
+    // A document added without an identity on a node in Vera mode says so
+    // in its signed first block. The statement is recorded with the block,
+    // so the document is public here from this commit on. A block that
+    // makes the statement for a document somebody creates would tell every
+    // peer a document with an owner is public: it is never committed.
+    if let (Some(provider), Some(policy)) = (acp, collection.schema().policy.as_ref()) {
+        if provider.vera_mode()
+            && defra_core::Block::from_dag_cbor(&block_result.block)
+                .is_ok_and(|block| block.states_no_owner())
+        {
+            if let Some(creator) = context.creator() {
+                return Err(query::error::QueryError::execution(format!(
+                    "the first block of document {doc_id_str} states it has no owner, but {creator} creates it"
+                )));
+            }
+            provider
+                .record_unowned(
+                    &systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                    &policy.id,
+                    &policy.resource_name,
+                    doc_id_str,
+                )
+                .await
+                .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+        }
+    }
 
     // Registration happens only here, on the create branch. A local provider
     // registers in this transaction; an external one cannot join it, so the
@@ -542,11 +572,14 @@ async fn prepare_tagged_writes(
     Ok(())
 }
 
-pub(crate) fn ensure_collection_is_active<S: Store>(
+pub(crate) fn ensure_collection_is_active<S>(
     db: &DB<S>,
     collection_name: &str,
     collection: &Collection,
-) -> query::error::Result<()> {
+) -> query::error::Result<()>
+where
+    S: Store,
+{
     let is_active = db
         .find_collection_by_id(collection.collection_id())
         .map_err(|e| query::error::QueryError::execution(format!("db error: {}", e)))?
@@ -561,7 +594,10 @@ pub(crate) fn ensure_collection_is_active<S: Store>(
     }
 }
 
-impl<S: Store + 'static> AutoCommitMutator<S> {
+impl<S> AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     /// The collection's read guard, then its definition: resolved after the
     /// guard, so a patch or an index committed under the write guard is the
     /// definition this write uses.
@@ -641,6 +677,13 @@ pub(crate) async fn archive_deleted_doc(
         return Ok(());
     }
     let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
+    if acp::UnownedDocuments::new(&acpstore)
+        .contains(&policy.id, &policy.resource_name, &doc_id.to_string())
+        .await
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?
+    {
+        return Ok(());
+    }
     let refused =
         |error: acp::Error| query::error::QueryError::permission_denied(error.to_string());
     let actor = context

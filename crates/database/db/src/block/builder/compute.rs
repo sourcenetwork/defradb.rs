@@ -35,8 +35,8 @@ pub fn compute_document_blocks(
     identity: DocRef,
     encryption_config: Option<&EncryptionConfig>,
     signing_config: Option<&SigningConfig>,
-) -> Result<ComputedBlocks, String> {
-    compute_document_blocks_with_inputs(
+) -> crate::Result<ComputedBlocks> {
+    Ok(compute_document_blocks_with_inputs(
         crdts,
         doc,
         schema,
@@ -44,10 +44,15 @@ pub fn compute_document_blocks(
         encryption_config,
         signing_config,
         None,
+        false,
     )
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?)
 }
 
+/// `no_owner` asks for the statement that the document has no owner in its
+/// first block ([`Block::no_owner`]); it is made only in a block that is
+/// signed.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_document_blocks_with_inputs(
     crdts: &crdt::Crdts,
     doc: &Document,
@@ -56,6 +61,7 @@ pub(crate) fn compute_document_blocks_with_inputs(
     encryption_config: Option<&EncryptionConfig>,
     signing_config: Option<&SigningConfig>,
     prepared_inputs: Option<&query::prepared::PreparedInputMemo>,
+    no_owner: bool,
 ) -> Result<ComputedBlocks, BuildError> {
     let collection_version_id = schema.version_id.as_str();
     let doc_ref_bytes = identity.encode();
@@ -285,11 +291,15 @@ pub(crate) fn compute_document_blocks_with_inputs(
     );
 
     if let Some(signer) = signing_config {
+        // The statement is part of what is signed.
+        composite_block.no_owner = no_owner;
         if let Some((sig_cid, sig_cbor)) =
             compute_signature_prepared(&composite_block, signer, prepared_inputs)?
         {
             blockstore_entries.push((cid_bytes(&sig_cid), sig_cbor));
             composite_block.signature = Some(sig_cid);
+        } else {
+            composite_block.no_owner = false;
         }
     }
 
@@ -336,7 +346,7 @@ pub async fn insert_computed_blocks(
     headstore: &NamespaceView,
     blocks: &ComputedBlocks,
     batch_session: Option<&str>,
-) -> Result<(), String> {
+) -> crate::Result<()> {
     for (key, value) in &blocks.blockstore_entries {
         blockstore
             .set(key, value)
@@ -351,7 +361,10 @@ pub async fn insert_computed_blocks(
     }
     crate::block::heads::document::commit(headstore, blocks.doc_short_id, &blocks.head_write)
         .await
-        .map_err(|e| format!("Failed to write heads: {}", e))?;
+        .map_err(|e| {
+            let e = crate::error::storage_detail(&e);
+            format!("Failed to write heads: {}", e)
+        })?;
     collect_on_commit(
         blockstore,
         batch_session,

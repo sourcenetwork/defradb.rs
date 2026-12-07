@@ -158,7 +158,7 @@ impl DocumentChangeSubscription {
         }
     }
 
-    pub fn try_recv(&mut self) -> Result<DocumentChangeBatch, TryRecvError> {
+    pub fn try_recv(&mut self) -> crate::Result<DocumentChangeBatch> {
         loop {
             self.wake.try_recv().map_err(|error| match error {
                 async_channel::TryRecvError::Empty => TryRecvError::Empty,

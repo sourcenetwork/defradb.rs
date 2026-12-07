@@ -47,7 +47,7 @@ impl HttpRun for IntrospectionRequest {
         let request = self.request.clone();
         let response = state
             .http_on(crate::scenario::DEFAULT_NODE, |client| async move {
-                client.graphql(&request, None, None).await
+                client.graphql(&request, None, None, None).await
             })
             .expect("default node")
             .expect("run request");
@@ -61,7 +61,7 @@ impl HttpRun for IntrospectionRequest {
 impl CliRun for IntrospectionRequest {
     fn execute_cli(&self, state: &mut State) {
         assert!(self.txn.is_none(), "transactions are not supported yet");
-        let result = state.defra_client_on(
+        let result = state.defra_client_on_harness(
             crate::scenario::DEFAULT_NODE,
             None,
             &["query", &self.request],

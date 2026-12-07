@@ -1,24 +1,28 @@
-//! Identity extractor tests.
+//! Identity extractor tests: the caller a route served without the auth
+//! middleware sees, checked against the request's `Host`.
 
 use std::time::Duration;
 
 use axum::{
     extract::FromRequestParts,
-    http::{header::AUTHORIZATION, header::HOST, Request},
+    http::{header::AUTHORIZATION, header::HOST, Request, StatusCode},
+    response::IntoResponse,
 };
+use crypto::keys::PrivateKey;
+use identity::auth::Rejection;
 use identity::{new_token, Did, Identity, RawIdentity};
 
-use defra_http::{ExtractIdentity, ExtractTokenIdentity, IdentityExtractionError};
+use defra_http::{ExtractIdentity, IdentityExtractionError};
 
 /// Test host used for audience validation
 const TEST_HOST: &str = "localhost:9181";
 
-fn create_test_token() -> (String, Did) {
-    let private_key = crypto::generate_ed25519().unwrap();
+fn bearer_for<P>(private_key: P) -> (String, Did)
+where
+    P: PrivateKey + 'static,
+{
     let identity = RawIdentity::from_private_key(private_key).unwrap();
     let did = identity.did().unwrap();
-
-    // Create token with audience matching TEST_HOST (lowercased as per Go behavior)
     let token = new_token(
         &identity,
         Duration::from_secs(3600),
@@ -26,332 +30,174 @@ fn create_test_token() -> (String, Did) {
         None,
     )
     .unwrap();
-    let token_str = String::from_utf8(token).unwrap();
-
-    (token_str, did)
+    (String::from_utf8(token).unwrap(), did)
 }
 
-async fn extract_from_request(
+fn create_test_token() -> (String, Did) {
+    bearer_for(crypto::generate_ed25519().unwrap())
+}
+
+async fn extract(
+    host: Option<&str>,
     auth_header: Option<&str>,
 ) -> Result<ExtractIdentity, IdentityExtractionError> {
-    let mut builder = Request::builder().uri("/test").header(HOST, TEST_HOST); // Add Host header for audience validation
+    let mut builder = Request::builder().uri("/test");
+    if let Some(host) = host {
+        builder = builder.header(HOST, host);
+    }
     if let Some(header) = auth_header {
         builder = builder.header(AUTHORIZATION, header);
     }
-    let request = builder.body(()).unwrap();
-    let (mut parts, _body) = request.into_parts();
+    let (mut parts, _body) = builder.body(()).unwrap().into_parts();
     ExtractIdentity::from_request_parts(&mut parts, &()).await
 }
 
-#[test]
-fn test_no_auth_header_returns_anonymous() {
-    edge::testing::edge()
-        .block_on(async {
-            let result = extract_from_request(None).await;
-            assert!(result.is_ok());
-            assert!(result.unwrap().is_anonymous());
-        })
-        .unwrap();
+fn run<F>(test: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    edge::testing::edge().block_on(test).unwrap();
 }
 
 #[test]
-fn test_empty_bearer_returns_anonymous() {
-    edge::testing::edge()
-        .block_on(async {
-            let result = extract_from_request(Some("Bearer ")).await;
-            assert!(result.is_ok());
-            assert!(result.unwrap().is_anonymous());
-        })
-        .unwrap();
+fn no_token_is_anonymous_with_or_without_host() {
+    run(async {
+        for (host, header) in [
+            (Some(TEST_HOST), None),
+            (Some(TEST_HOST), Some("Bearer ")),
+            (None, None),
+            (None, Some("Bearer ")),
+        ] {
+            let identity = extract(host, header).await.unwrap();
+            assert!(identity.is_anonymous(), "{host:?} {header:?}");
+            assert_eq!(identity.context().identity(), None);
+        }
+    });
 }
 
 #[test]
-fn test_non_bearer_auth_returns_error() {
-    edge::testing::edge()
-        .block_on(async {
-            // Go DefraDB behavior: non-Bearer auth returns 403 Forbidden
-            let result = extract_from_request(Some("Basic dXNlcjpwYXNz")).await;
-            assert!(result.is_err());
-            assert!(matches!(
-                result.unwrap_err(),
-                IdentityExtractionError::InvalidToken(_)
-            ));
-        })
-        .unwrap();
+fn a_valid_token_acts_as_its_signer_with_its_token_and_expiry() {
+    run(async {
+        let (token, did) = create_test_token();
+        for header in [
+            format!("Bearer {token}"),
+            format!("bearer {token}"),
+            format!("Bearer   {token}  "),
+        ] {
+            let identity = extract(Some("LOCALHOST:9181"), Some(&header))
+                .await
+                .unwrap();
+            assert_eq!(identity.did(), Some(&did));
+            let context = identity.context();
+            assert_eq!(context.identity(), Some(did.as_str()));
+            assert_eq!(context.bearer_token_for(did.as_str()), Some(token.clone()));
+            assert!(context.authorization_expiration().is_some());
+        }
+    });
 }
 
 #[test]
-fn test_valid_bearer_token_extracts_did() {
-    edge::testing::edge()
-        .block_on(async {
-            let (token, expected_did) = create_test_token();
-            let auth_header = format!("Bearer {}", token);
-
-            let result = extract_from_request(Some(&auth_header)).await;
-            assert!(result.is_ok());
-            let extracted = result.unwrap();
-            assert!(!extracted.is_anonymous());
-            assert_eq!(extracted.into_did().unwrap(), expected_did);
-        })
-        .unwrap();
-}
-
-#[test]
-fn test_lowercase_bearer_works() {
-    edge::testing::edge()
-        .block_on(async {
-            let (token, expected_did) = create_test_token();
-            let auth_header = format!("bearer {}", token);
-
-            let result = extract_from_request(Some(&auth_header)).await;
-            assert!(result.is_ok());
-            let extracted = result.unwrap();
-            assert!(!extracted.is_anonymous());
-            assert_eq!(extracted.into_did().unwrap(), expected_did);
-        })
-        .unwrap();
-}
-
-#[test]
-fn test_invalid_token_returns_error() {
-    edge::testing::edge()
-        .block_on(async {
-            let result = extract_from_request(Some("Bearer invalid-token")).await;
-            assert!(result.is_err());
-            assert!(matches!(
-                result.unwrap_err(),
-                IdentityExtractionError::InvalidToken(_)
-            ));
-        })
-        .unwrap();
-}
-
-#[test]
-fn test_extract_token_identity_full() {
-    edge::testing::edge()
-        .block_on(async {
-            let (token, expected_did) = create_test_token();
-            let auth_header = format!("Bearer {}", token);
-
-            let builder = Request::builder()
-                .uri("/test")
-                .header(HOST, TEST_HOST) // Add Host header for audience validation
-                .header(AUTHORIZATION, auth_header);
-            let request = builder.body(()).unwrap();
-            let (mut parts, _body) = request.into_parts();
-
-            let result = ExtractTokenIdentity::from_request_parts(&mut parts, &()).await;
-            assert!(result.is_ok());
-            let extracted = result.unwrap();
-            assert!(extracted.identity().is_some());
-            assert_eq!(extracted.did().unwrap(), expected_did);
-        })
-        .unwrap();
-}
-
-// === Host Header Security Tests ===
-// These tests verify that authenticated requests require a valid Host header
-// to prevent token bypass via missing/malformed Host header attacks.
-
-#[test]
-fn test_missing_host_header_with_token_returns_error() {
-    edge::testing::edge()
-        .block_on(async {
-            // Create a valid token
-            let private_key = crypto::generate_ed25519().unwrap();
-            let identity = RawIdentity::from_private_key(private_key).unwrap();
-            let token = new_token(
-                &identity,
-                Duration::from_secs(3600),
-                Some(TEST_HOST.to_lowercase()),
-                None,
-            )
+fn test_secp256r1_bearer_token_extracts_did() {
+    run(async {
+        let (token, did) = bearer_for(crypto::generate_secp256r1().unwrap());
+        let identity = extract(Some(TEST_HOST), Some(&format!("Bearer {token}")))
+            .await
             .unwrap();
-            let token_str = String::from_utf8(token).unwrap();
-            let auth_header = format!("Bearer {}", token_str);
-
-            // Build request WITHOUT Host header but WITH Authorization
-            let builder = Request::builder()
-                .uri("/test")
-                .header(AUTHORIZATION, auth_header);
-            let request = builder.body(()).unwrap();
-            let (mut parts, _body) = request.into_parts();
-
-            let result = ExtractIdentity::from_request_parts(&mut parts, &()).await;
-            assert!(result.is_err());
-            match result.unwrap_err() {
-                IdentityExtractionError::MissingHost(msg) => {
-                    assert!(msg.contains("Host header required"));
-                }
-                other => panic!("Expected MissingHost error, got {:?}", other),
-            }
-        })
-        .unwrap();
+        assert!(!identity.is_anonymous());
+        assert_eq!(identity.did(), Some(&did));
+    });
 }
 
+/// A request that already carries a context keeps every restriction it set:
+/// only who it acts as, its bearer and its expiry come from the header, and
+/// an anonymous request drops an identity the context carried.
 #[test]
-fn test_missing_host_header_anonymous_request_succeeds() {
-    edge::testing::edge()
-        .block_on(async {
-            // Build request WITHOUT Host header and WITHOUT Authorization (anonymous)
-            let builder = Request::builder().uri("/test");
-            let request = builder.body(()).unwrap();
-            let (mut parts, _body) = request.into_parts();
-
-            let result = ExtractIdentity::from_request_parts(&mut parts, &()).await;
-            assert!(result.is_ok());
-            assert!(result.unwrap().is_anonymous());
-        })
-        .unwrap();
-}
-
-#[test]
-fn test_empty_bearer_with_missing_host_succeeds() {
-    edge::testing::edge()
-        .block_on(async {
-            // Build request WITHOUT Host header but with empty Bearer token
-            // Empty bearer = anonymous, so this should succeed
-            let builder = Request::builder()
-                .uri("/test")
-                .header(AUTHORIZATION, "Bearer ");
-            let request = builder.body(()).unwrap();
-            let (mut parts, _body) = request.into_parts();
-
-            let result = ExtractIdentity::from_request_parts(&mut parts, &()).await;
-            assert!(result.is_ok());
-            assert!(result.unwrap().is_anonymous());
-        })
-        .unwrap();
-}
-
-#[test]
-fn test_extract_token_identity_missing_host_returns_error() {
-    edge::testing::edge()
-        .block_on(async {
-            // Create a valid token
-            let private_key = crypto::generate_ed25519().unwrap();
-            let identity = RawIdentity::from_private_key(private_key).unwrap();
-            let token = new_token(
-                &identity,
-                Duration::from_secs(3600),
-                Some(TEST_HOST.to_lowercase()),
-                None,
+fn the_request_context_keeps_its_restrictions_and_takes_the_headers_caller() {
+    run(async {
+        let (token, did) = create_test_token();
+        let inherited = defra_core::RequestContext::default()
+            .with_identity(Some("did:key:inherited".to_owned()))
+            .with_bearer(
+                Some("did:key:inherited".to_owned()),
+                Some("inherited-token".to_owned()),
             )
-            .unwrap();
-            let token_str = String::from_utf8(token).unwrap();
-            let auth_header = format!("Bearer {}", token_str);
-
-            // Build request WITHOUT Host header but WITH Authorization
-            let builder = Request::builder()
+            .with_authorization_expiration(Some(1))
+            .with_dac_bypass_denied();
+        let bearer = format!("Bearer {token}");
+        for header in [Some(bearer.as_str()), None] {
+            let (mut parts, _body) = Request::builder()
                 .uri("/test")
-                .header(AUTHORIZATION, auth_header);
-            let request = builder.body(()).unwrap();
-            let (mut parts, _body) = request.into_parts();
-
-            // ExtractTokenIdentity should also reject missing Host with token
-            let result = ExtractTokenIdentity::from_request_parts(&mut parts, &()).await;
-            assert!(result.is_err());
-            match result.unwrap_err() {
-                IdentityExtractionError::MissingHost(msg) => {
-                    assert!(msg.contains("Host header required"));
-                }
-                other => panic!("Expected MissingHost error, got {:?}", other),
+                .header(HOST, TEST_HOST)
+                .body(())
+                .unwrap()
+                .into_parts();
+            if let Some(header) = header {
+                parts.headers.insert(AUTHORIZATION, header.parse().unwrap());
             }
-        })
-        .unwrap();
-}
+            parts.extensions.insert(inherited.clone());
+            let context = ExtractIdentity::from_request_parts(&mut parts, &())
+                .await
+                .unwrap()
+                .context();
 
-// === Additional Edge Case Tests ===
-
-#[test]
-fn test_wrong_host_header_with_valid_token_returns_error() {
-    edge::testing::edge()
-        .block_on(async {
-            // Create a token for one host (localhost:9181)
-            let private_key = crypto::generate_ed25519().unwrap();
-            let identity = RawIdentity::from_private_key(private_key).unwrap();
-            let token = new_token(
-                &identity,
-                Duration::from_secs(3600),
-                Some("localhost:9181".to_lowercase()),
-                None,
-            )
-            .unwrap();
-            let token_str = String::from_utf8(token).unwrap();
-            let auth_header = format!("Bearer {}", token_str);
-
-            // Build request WITH a DIFFERENT Host header
-            let builder = Request::builder()
-                .uri("/test")
-                .header(HOST, "different-host:8080")
-                .header(AUTHORIZATION, auth_header);
-            let request = builder.body(()).unwrap();
-            let (mut parts, _body) = request.into_parts();
-
-            // Should reject because audience doesn't match
-            let result = ExtractIdentity::from_request_parts(&mut parts, &()).await;
-            assert!(result.is_err());
-            match result.unwrap_err() {
-                IdentityExtractionError::TokenVerificationFailed(msg) => {
-                    assert!(
-                        msg.contains("audience mismatch"),
-                        "Expected audience mismatch error, got: {}",
-                        msg
-                    );
+            assert!(context.dac_bypass_denied(), "{header:?}");
+            assert_eq!(context.bearer_token_for("did:key:inherited"), None);
+            match header {
+                Some(_) => {
+                    assert_eq!(context.identity(), Some(did.as_str()));
+                    assert_eq!(context.bearer_token_for(did.as_str()), Some(token.clone()));
+                    assert_ne!(context.authorization_expiration(), Some(1));
+                    assert!(context.authorization_expiration().is_some());
                 }
-                other => panic!("Expected TokenVerificationFailed error, got {:?}", other),
+                None => {
+                    assert_eq!(context.identity(), None);
+                    assert_eq!(context.authorization_expiration(), None);
+                }
             }
-        })
-        .unwrap();
+        }
+    });
 }
 
 #[test]
-fn test_bearer_token_with_leading_whitespace() {
-    edge::testing::edge()
-        .block_on(async {
-            let (token, expected_did) = create_test_token();
-            // Token with leading spaces after "Bearer "
-            let auth_header = format!("Bearer   {}", token);
-
-            let result = extract_from_request(Some(&auth_header)).await;
-            // Should still work because token is trimmed
-            assert!(result.is_ok());
-            let extracted = result.unwrap();
-            assert!(!extracted.is_anonymous());
-            assert_eq!(extracted.into_did().unwrap(), expected_did);
-        })
-        .unwrap();
-}
-
-#[test]
-fn test_bearer_token_with_trailing_whitespace() {
-    edge::testing::edge()
-        .block_on(async {
-            let (token, expected_did) = create_test_token();
-            // Token with trailing spaces
-            let auth_header = format!("Bearer {}   ", token);
-
-            let result = extract_from_request(Some(&auth_header)).await;
-            // Should still work because token is trimmed
-            assert!(result.is_ok());
-            let extracted = result.unwrap();
-            assert!(!extracted.is_anonymous());
-            assert_eq!(extracted.into_did().unwrap(), expected_did);
-        })
-        .unwrap();
-}
-
-#[test]
-fn test_uppercase_bearer_returns_error() {
-    edge::testing::edge()
-        .block_on(async {
-            // "BEARER" (uppercase) should be rejected - only "Bearer" and "bearer" are valid
-            let (token, _) = create_test_token();
-            let auth_header = format!("BEARER {}", token);
-
-            let result = extract_from_request(Some(&auth_header)).await;
-            // Should fail - not a valid Bearer prefix
-            assert!(result.is_err());
-        })
-        .unwrap();
+fn a_refused_token_answers_403_with_gos_reason() {
+    run(async {
+        let (token, _) = create_test_token();
+        let cases = [
+            (
+                Some(TEST_HOST),
+                "Basic abc".to_owned(),
+                Rejection::InvalidToken,
+            ),
+            (
+                Some(TEST_HOST),
+                format!("BEARER {token}"),
+                Rejection::InvalidToken,
+            ),
+            (
+                Some(TEST_HOST),
+                "Bearer not-a-jwt".to_owned(),
+                Rejection::InvalidToken,
+            ),
+            (
+                Some("other-host:9181"),
+                format!("Bearer {token}"),
+                Rejection::AudienceMismatch,
+            ),
+            (None, format!("Bearer {token}"), Rejection::AudienceMismatch),
+        ];
+        for (host, header, rejection) in cases {
+            let error = extract(host, Some(&header)).await.unwrap_err();
+            assert!(
+                matches!(&error, IdentityExtractionError::Rejected(refused) if *refused == rejection),
+                "{header}: {error}"
+            );
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"], rejection.to_string());
+        }
+    });
 }

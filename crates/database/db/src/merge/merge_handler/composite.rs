@@ -150,7 +150,11 @@ enum CompositeMergeFrame {
     },
 }
 
-impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
+impl<S, B> DbMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     /// Process a Composite delta from a block.
     ///
     /// Composite deltas contain links to the actual field blocks.
@@ -162,6 +166,20 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
     /// handles collection headstore updates, so we skip creating local collection blocks
     /// to avoid race conditions with _commits queries.
     pub async fn process_composite_delta(
+        &self,
+        cid: &Cid,
+        block: &Block,
+        payload: &defra_core::block::CompositeDeltaPayload,
+        metadata: &BlockMetadata<'_>,
+        from_collection: bool,
+        depth: usize,
+    ) -> crate::Result<MergeOutcome> {
+        self.process_composite_delta_merge(cid, block, payload, metadata, from_collection, depth)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    pub(crate) async fn process_composite_delta_merge(
         &self,
         cid: &Cid,
         block: &Block,
@@ -192,7 +210,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
         }
 
-        let doc_id_str = match self.resolve_composite_doc_id(cid, block, depth).await {
+        let doc_id_str = match self.resolve_composite_doc_id_merge(cid, block, depth).await {
             Ok(doc_id) => doc_id,
             Err(error) => {
                 return self
@@ -272,6 +290,24 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 ));
             }
 
+            if self.composite_merge_hook().is_some_and(|hook| {
+                crate::merge::unsigned::refuses_unsigned(
+                    hook.refuses_unsigned(collection.schema()),
+                    collection.schema(),
+                    block,
+                )
+            }) {
+                tracing::warn!(
+                    %cid,
+                    %doc_id,
+                    collection = %collection.name(),
+                    "Refusing an unsigned document of a collection under a policy"
+                );
+                return Ok(CompositeMergePreparation::Complete(MergeOutcome::rejected(
+                    MergeOutcome::UNSIGNED_UNDER_POLICY,
+                )));
+            }
+
             if let Some(reason) = self
                 .db
                 .replicated_downsample_source_skip_reason(collection.schema())?
@@ -298,14 +334,20 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 .await?
             {
                 Judgement::Ungoverned => {
+                    // The genesis that states its document has no owner.
+                    // Its signature, which covers the statement, is verified
+                    // before the statement is recorded
+                    // (`persist_merged_document`): a block it was added to
+                    // or removed from is admitted here and fails there.
+                    let no_owner = collection.schema().policy.is_some() && block.states_no_owner();
                     replica_step = self
-                        .plan_replica_frame(cid, block, doc_id, collection.schema())
+                        .plan_replica_frame(cid, block, doc_id, collection.schema(), no_owner)
                         .await?;
                     let gated =
                         matches!(replica_step, ReplicaStep::Gate | ReplicaStep::Adopt { .. });
                     if let Some(hook) = self.composite_merge_hook().filter(|_| gated) {
                         if let Some(outcome) = hook
-                            .on_protected_composite(doc_id, collection.schema(), metadata)
+                            .on_protected_composite(doc_id, collection.schema(), metadata, no_owner)
                             .await?
                         {
                             return Ok(CompositeMergePreparation::Complete(outcome));
@@ -416,7 +458,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             match frame {
                 CompositeMergeFrame::Enter { cid, source, depth } => {
                     let is_root = source.is_root();
-                    self.ensure_merge_depth(&cid, depth)?;
+                    self.ensure_merge_depth_merge(&cid, depth)?;
                     if self.has_merged_composite(&cid) {
                         if is_root {
                             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
@@ -882,7 +924,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
                 )
                 .await;
         }
-        self.ensure_merge_depth(cid, depth)?;
+        self.ensure_merge_depth_merge(cid, depth)?;
         if systemstore
             .has(&super::history::state_key(cid))
             .await
@@ -929,7 +971,7 @@ impl<S: Store, B: blockstore::Blockstore> DbMergeHandler<S, B> {
             match frame {
                 CompositeMergeFrame::Enter { cid, source, depth } => {
                     let is_root = source.is_root();
-                    self.ensure_merge_depth(&cid, depth)?;
+                    self.ensure_merge_depth_merge(&cid, depth)?;
                     if self.has_merged_composite(&cid)
                         || Self::has_batch_merged_composite(batch_merged, &cid)
                     {

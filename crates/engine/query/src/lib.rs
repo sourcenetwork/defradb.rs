@@ -77,8 +77,8 @@ pub use planner::{Doc, DocStatus, ExecInfo, PlanNode, Planner};
 pub use prepared::KnownInputs;
 pub use query_parse::{
     parse_filter_string, parse_mutations, parse_mutations_with_limits, parse_query,
-    parse_query_with_limits, parse_request, parse_request_with_limits, ExplainType,
-    ParsedOperation,
+    parse_query_with_limits, parse_request, parse_request_with_limits,
+    selected_operation_is_mutation, ExplainType, ParsedOperation,
 };
 pub use rest::{
     CollectionDocIdsPage, CollectionDocIdsPagination, RestError, RestOperations,

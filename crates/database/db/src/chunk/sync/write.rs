@@ -149,7 +149,7 @@ where
         // again, so one stored without its vector would stay without one.
         for embedding in embeddings {
             if let Err(missing) =
-                crate::search::embedding::resolve_embedding_config(embedding, &config)
+                crate::search::embedding::resolve_embedding_config_checked(embedding, &config)
             {
                 let missing = match missing {
                     crate::search::embedding::MissingEmbeddingConfig::Url => "URL",
@@ -225,6 +225,9 @@ where
                 collection.name()
             ))
         };
+        // An unprotected parent's chunks are unsigned, so every node builds
+        // the same blocks and DocID for a chunk.
+        let signing = sign.then(|| self.context.signing()).flatten();
         let built = build_document_blocks(
             &blockstore,
             &headstore,
@@ -233,9 +236,7 @@ where
             identity,
             None,
             encryption.as_ref(),
-            // An unprotected parent's chunks are unsigned, so every node builds
-            // the same blocks and DocID for a chunk.
-            sign.then(|| self.context.signing()).flatten(),
+            signing,
             self.db.kms().as_ref(),
             self.prepared_inputs,
             None,
@@ -244,8 +245,24 @@ where
         .map_err(failed)?;
         insert_computed_blocks(&blockstore, &headstore, &built, None)
             .await
-            .map_err(|error| failed(BuildError::Message(error)))?;
-        let block = built.block_result;
+            .map_err(|error| {
+                crate::error::storage_query_error(
+                    error,
+                    &format!(
+                        "failed to write chunk blocks on collection {}",
+                        collection.name()
+                    ),
+                )
+            })?;
+        let mut block = built.block_result;
+        // A peer can't read an encrypted chunk's fields and a signed chunk's
+        // first block names its writer, so their IDs stay their first block's,
+        // as the merge reads them.
+        if !encrypt && signing.is_none() {
+            block.doc_id = crate::chunk::id::of_document(collection.collection_id(), &doc)
+                .map_err(|e| QueryError::execution(e.to_string()))?
+                .to_string();
+        }
         let doc_id = register_created_doc(
             None,
             self.context,

@@ -18,12 +18,12 @@ pub(super) struct ServerSetup {
     /// Closed last: it stops the worker pool, then closes the store.
     pub database: Arc<db::DB<storage::DynStore>>,
     pub p2p_tasks: Option<P2PTasks>,
-    pub downsample_task: Option<workers::Background>,
-    pub vector_rebuild_task: Option<workers::Background>,
-    pub deferred_index_task: Option<workers::Background>,
+    pub downsample_task: Option<db::Background>,
+    pub vector_rebuild_task: Option<db::Background>,
+    pub deferred_index_task: Option<db::Background>,
     #[cfg(feature = "vera")]
-    pub refused_create_cleanup: Option<workers::Background>,
-    pub txn_cleanup_task: Option<workers::Background>,
+    pub refused_create_cleanup: Option<db::Background>,
+    pub txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub owed_drainer: Option<workers::Background>,
     pub http_server: defra_http::Server,
@@ -45,12 +45,12 @@ pub struct Node {
     /// The database, whose close stops the worker pool and then the store.
     pub(super) database: Arc<db::DB<storage::DynStore>>,
     pub(super) p2p_tasks: Option<P2PTasks>,
-    pub(super) downsample_task: Option<workers::Background>,
-    pub(super) vector_rebuild_task: Option<workers::Background>,
-    pub(super) deferred_index_task: Option<workers::Background>,
+    pub(super) downsample_task: Option<db::Background>,
+    pub(super) vector_rebuild_task: Option<db::Background>,
+    pub(super) deferred_index_task: Option<db::Background>,
     #[cfg(feature = "vera")]
-    pub(super) refused_create_cleanup: Option<workers::Background>,
-    pub(super) txn_cleanup_task: Option<workers::Background>,
+    pub(super) refused_create_cleanup: Option<db::Background>,
+    pub(super) txn_cleanup_task: Option<db::Background>,
     /// Redrives registrations and submits relationship changes owed to remote ACP.
     pub(super) owed_drainer: Option<workers::Background>,
     pub(super) http_server: Option<defra_http::Server>,
@@ -76,7 +76,12 @@ pub struct Node {
     /// Stored for future use in request context injection.
     #[allow(dead_code)]
     user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
+    /// Takes `POST /purge` to the run loop.
+    pub(super) purge: Arc<super::purge::CliPurge>,
+    /// What a purge wipes once the node has closed.
+    pub(super) wipe_target: storage::WipeTarget,
     /// The network runtime the node's servers and listeners run on.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(super) edge: edge::Edge,
 }
 
@@ -352,8 +357,16 @@ impl Node {
         }
 
         let (shutdown_tx, shutdown_rx) = mpsc::channel(1);
+        let wipe_target = super::purge::wipe_target(&config)?;
+        let purge = Arc::new(super::purge::CliPurge::new(
+            shutdown_tx.clone(),
+            config.development,
+        ));
+        servers.http_server = servers.http_server.with_purge_arc(purge.clone());
 
         Ok(Self {
+            purge,
+            wipe_target,
             config,
             database: servers.database,
             p2p_tasks: servers.p2p_tasks,
@@ -387,7 +400,7 @@ impl Node {
 /// Go wires `--valuelogfilesize` to Badger's `ValueLogFileSize`. regolith's
 /// nearest equivalent is the compaction output target, so that is where it
 /// lands.
-fn regolith_options(config: &Config) -> storage::RegolithStoreOptions {
+pub(super) fn regolith_options(config: &Config) -> storage::RegolithStoreOptions {
     let mut opts =
         storage::RegolithStoreOptions::default().with_durability(config.datastore.durability);
     if let Some(bytes) = config.datastore.valuelogfilesize {

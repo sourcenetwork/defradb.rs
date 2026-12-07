@@ -10,6 +10,7 @@ mod go_layout;
 mod removed_keys;
 mod secret_file;
 mod sections;
+mod signing;
 mod types;
 mod workers;
 
@@ -138,7 +139,7 @@ impl Config {
                 .map(u64::from)
                 .collect(),
         )
-        .map_err(Error::InvalidConfig)
+        .map_err(Error::InvalidRetrySchedule)
     }
 
     /// Resolve the rootdir path

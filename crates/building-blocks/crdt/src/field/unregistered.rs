@@ -38,11 +38,11 @@ impl FieldCrdt for UnregisteredField {
         false
     }
 
-    fn op(&self, _input: NormalValue, _creating: bool) -> Result<FieldOp, FieldCrdtError> {
+    fn op(&self, _input: NormalValue, _creating: bool) -> crate::Result<FieldOp> {
         Err(self.refused())
     }
 
-    fn named_op(&self, _op: FieldOp) -> Result<FieldOp, FieldCrdtError> {
+    fn named_op(&self, _op: FieldOp) -> crate::Result<FieldOp> {
         Err(self.refused())
     }
 
@@ -51,7 +51,7 @@ impl FieldCrdt for UnregisteredField {
         _field: &FieldDescription,
         _current: Option<&NormalValue>,
         _op: &FieldOp,
-    ) -> Result<NormalValue, FieldCrdtError> {
+    ) -> crate::Result<NormalValue> {
         Err(self.refused())
     }
 
@@ -70,19 +70,15 @@ impl FieldCrdt for UnregisteredField {
         &self,
         _value: &NormalValue,
         _op: Option<&FieldOp>,
-    ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
+    ) -> crate::Result<Option<Vec<u8>>> {
         Err(self.refused())
     }
 
-    fn encode(&self, _data: &NormalValue) -> Result<Vec<u8>, FieldCrdtError> {
+    fn encode(&self, _data: &NormalValue) -> crate::Result<Vec<u8>> {
         Err(self.refused())
     }
 
-    fn decode(
-        &self,
-        _field: &FieldDescription,
-        _data: &[u8],
-    ) -> Result<NormalValue, FieldCrdtError> {
+    fn decode(&self, _field: &FieldDescription, _data: &[u8]) -> crate::Result<NormalValue> {
         Err(self.refused())
     }
 
@@ -102,7 +98,7 @@ impl FieldCrdt for UnregisteredField {
         _field: &FieldDescription,
         _priority: u64,
         _value: &NormalValue,
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         Err(self.refused())
     }
 
@@ -111,7 +107,7 @@ impl FieldCrdt for UnregisteredField {
         _field: &FieldDescription,
         _priority: u64,
         _data: &[u8],
-    ) -> Result<StoredField, FieldCrdtError> {
+    ) -> crate::Result<StoredField> {
         Err(self.refused())
     }
 

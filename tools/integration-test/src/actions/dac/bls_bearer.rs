@@ -41,7 +41,7 @@ impl Op for BlsBearer {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let node = self.common.node();
         let audience = audience(state, node)?;
         let owner = identity::testing::BlsKey::from_ikm(&[42; 32]);
@@ -181,7 +181,7 @@ fn http(state: &State, node: &str, token: &str, request: &str) -> Result<Value, 
     let request = request.to_owned();
     let response = state
         .http_bearer(node, token.to_owned(), |client| async move {
-            client.graphql(&request, None, None).await
+            client.graphql(&request, None, None, None).await
         })?
         .map_err(|error| Failure::operation(error.to_string()))?;
     match response.errors.first() {
@@ -192,10 +192,11 @@ fn http(state: &State, node: &str, token: &str, request: &str) -> Result<Value, 
 
 fn refused(result: Result<Value, Failure>, kind: &str) -> Result<(), Failure> {
     match result {
-        Err(failure) if failure.message.contains("token decoding failed") => Ok(()),
+        Err(Failure::Operation(failure)) if failure.message.contains("invalid auth token") => {
+            Ok(())
+        }
         Err(failure) => Err(Failure::operation(format!(
-            "a {kind} BLS token was refused for another reason: {}",
-            failure.message
+            "a {kind} BLS token was refused for another reason: {failure}"
         ))),
         Ok(value) => Err(Failure::operation(format!(
             "a {kind} BLS token was accepted: {value}"

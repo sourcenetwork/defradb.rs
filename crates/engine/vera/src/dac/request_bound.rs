@@ -110,11 +110,15 @@ pub(super) fn delegation_refused(actor: &str, error: ProviderError) -> acp::Erro
     }
 }
 
+pub(super) trait PolicyCommandCallback<T>: FnOnce(Option<&PolicyCommand<'_>>) -> T {}
+
+impl<T, F> PolicyCommandCallback<T> for F where F: FnOnce(Option<&PolicyCommand<'_>>) -> T {}
+
 /// `command` as a provider is sent it, handed to `then`; `None` for a
 /// relationship whose subject no provider command carries.
 pub(super) fn with_policy_command<T>(
     command: ProviderCommand<'_>,
-    then: impl FnOnce(Option<&PolicyCommand<'_>>) -> T,
+    then: impl PolicyCommandCallback<T>,
 ) -> T {
     match command {
         ProviderCommand::RegisterObject {

@@ -56,15 +56,18 @@ struct StoreInner {
 
 impl RegolithStore {
     /// Open at `path` with the profile for this target.
-    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+    pub fn open<P>(path: P) -> Result<Self>
+    where
+        P: AsRef<Path>,
+    {
         Self::open_with_options(path, RegolithStoreOptions::default())
     }
 
     /// Open at `path` with explicit options.
-    pub fn open_with_options<P: AsRef<Path>>(
-        path: P,
-        options: RegolithStoreOptions,
-    ) -> Result<Self> {
+    pub fn open_with_options<P>(path: P, options: RegolithStoreOptions) -> Result<Self>
+    where
+        P: AsRef<Path>,
+    {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -340,6 +343,22 @@ impl Store for RegolithStore {
             .db
             .db()
             .close()
+            .map_err(|error| Error::Backend(format!("failed to close regolith: {error}")))
+    }
+}
+
+impl RegolithStore {
+    /// Drops every key and closes the database, without waiting: only for a
+    /// store just opened by [`crate::wipe`], so no transaction holds a slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn drop_all_and_close(&self) -> Result<()> {
+        if !self.inner.slots.begin_close() {
+            return Ok(());
+        }
+        let db = self.inner.db.db();
+        db.drop_all()
+            .map_err(|error| Error::Backend(format!("drop_all failed: {error}")))?;
+        db.close()
             .map_err(|error| Error::Backend(format!("failed to close regolith: {error}")))
     }
 }

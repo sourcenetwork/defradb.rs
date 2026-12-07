@@ -180,7 +180,10 @@ fn malformed_v015_store_rolls_back_the_entire_migration() -> Result<()> {
             let database = db::DB::from_arc(Arc::clone(&store))?;
             let txn = database.new_txn(false).await?;
             let cid = LAST_LEGACY_COMPOSITE_HEAD.parse::<Cid>()?;
-            txn.blockstore()?.delete(&cid.to_bytes()).await?;
+            txn.blockstore()?
+                .delete(&cid.to_bytes())
+                .await
+                .map_err(db::Error::from)?;
             txn.commit().await?;
         }
 
@@ -201,20 +204,32 @@ fn malformed_v015_store_rolls_back_the_entire_migration() -> Result<()> {
         {
             let systemstore = txn.systemstore()?;
             assert!(
-                !systemstore.has(MIGRATION_MARKER).await?,
+                !systemstore
+                    .has(MIGRATION_MARKER)
+                    .await
+                    .map_err(db::Error::from)?,
                 "failed migration published its completion marker"
             );
             assert!(
-                !systemstore.has(b"/d/s/\x01").await?,
+                !systemstore
+                    .has(b"/d/s/\x01")
+                    .await
+                    .map_err(db::Error::from)?,
                 "failed migration leaked a short-ID mapping"
             );
             assert!(
-                !systemstore.has(b"/seq/doc").await?,
+                !systemstore
+                    .has(b"/seq/doc")
+                    .await
+                    .map_err(db::Error::from)?,
                 "failed migration advanced the short-ID sequence"
             );
             let legacy_key = format!("/d/{TASK_COLLECTION_ID}/{LAST_LEGACY_TASK_ID}");
             assert!(
-                txn.datastore()?.has(legacy_key.as_bytes()).await?,
+                txn.datastore()?
+                    .has(legacy_key.as_bytes())
+                    .await
+                    .map_err(db::Error::from)?,
                 "failed migration deleted a legacy document"
             );
         }
@@ -286,7 +301,10 @@ fn rekeys_legacy_doc_ids_to_their_genesis_id_with_an_alias() -> Result<()> {
                 for (task_id, old_doc_id, canonical_doc_id) in REKEYED_TASKS {
                     assert_ne!(old_doc_id, canonical_doc_id, "{task_id} needs no re-key");
                     assert!(
-                        datastore.has(&legacy_doc_key(old_doc_id)).await?,
+                        datastore
+                            .has(&legacy_doc_key(old_doc_id))
+                            .await
+                            .map_err(db::Error::from)?,
                         "fixture does not store {task_id} under its v0.15 ID {old_doc_id}"
                     );
                 }
@@ -318,7 +336,10 @@ fn rekeys_legacy_doc_ids_to_their_genesis_id_with_an_alias() -> Result<()> {
                     "{task_id}: the primary ID is not the genesis ID"
                 );
                 assert!(
-                    !datastore.has(&legacy_doc_key(old_doc_id)).await?,
+                    !datastore
+                        .has(&legacy_doc_key(old_doc_id))
+                        .await
+                        .map_err(db::Error::from)?,
                     "{task_id}: the v0.15 document key survived the upgrade"
                 );
             }

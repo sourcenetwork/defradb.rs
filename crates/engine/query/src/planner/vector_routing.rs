@@ -41,7 +41,8 @@ pub struct VectorRoute {
 
 /// Why a query was not routed. Diagnostic only, but it is what an explain
 /// output needs in order to say something more useful than "no".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.reason())]
 pub enum NotRouted {
     /// No limit, so there is no `k` to ask for.
     NoLimit,
@@ -174,7 +175,11 @@ pub fn similarity_query(select: &Select) -> SimilarityQuery {
 }
 
 /// Decides whether `query` can be answered by one of `indexes`.
-pub fn route(
+pub fn route(query: &SimilarityQuery, indexes: &[IndexDescription]) -> crate::Result<VectorRoute> {
+    route_raw(query, indexes).map_err(crate::error::QueryError::from)
+}
+
+pub(crate) fn route_raw(
     query: &SimilarityQuery,
     indexes: &[IndexDescription],
 ) -> Result<VectorRoute, NotRouted> {
@@ -200,7 +205,7 @@ pub fn route(
     }
 
     let (index_id, vector) =
-        vector_index_for(indexes, &similarity.target_field, similarity.metric)?;
+        vector_index_for_raw(indexes, &similarity.target_field, similarity.metric)?;
 
     // A wrong-length query would be scored on its shared leading elements
     // only, which is silently wrong rather than merely approximate. Zero
@@ -307,6 +312,14 @@ pub fn scoring_metric(
 /// results rather than just the cost. With one named, the index built with that
 /// metric answers, and no such index is a mismatch rather than a fallback.
 pub fn vector_index_for(
+    indexes: &[IndexDescription],
+    field_name: &str,
+    requested: Option<DistanceMetric>,
+) -> crate::Result<(u32, VectorIndexDescription)> {
+    vector_index_for_raw(indexes, field_name, requested).map_err(crate::error::QueryError::from)
+}
+
+fn vector_index_for_raw(
     indexes: &[IndexDescription],
     field_name: &str,
     requested: Option<DistanceMetric>,

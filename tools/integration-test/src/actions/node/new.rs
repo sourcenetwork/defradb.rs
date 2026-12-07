@@ -3,7 +3,7 @@ use crate::client_type::ClientType;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::nodes::NodeSpec;
+use crate::nodes::{NodeSpec, ProcessBinary};
 use crate::scenario::{Common, Failure, Op, Text};
 use crate::test_case::State;
 use serde::{Deserialize, Serialize};
@@ -14,14 +14,17 @@ use testo::prelude::*;
 /// first batch, so the corpus sizes its collections against this batch.
 const GO_BACKFILL_BATCH_DOCS: usize = 100;
 
-/// A Rust receiver's admission limits: its pending-DAG map and its per-peer
-/// rate bucket (tokens, and tokens refilled per second).
+/// A Rust node's admission limits: its pending-DAG map, per-peer rate bucket
+/// (tokens, and tokens refilled per second), and CAR-serve lane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdmissionSpec {
     pub max_pending_dags: usize,
     pub rate_limit_burst: u32,
     pub rate_limit_rate: f64,
+    /// CAR serves this node runs at once; `None` keeps the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_active_car_serves: Option<usize>,
     /// The byte budget for one peer's deferred gossip heads; `None` keeps
     /// the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,9 +55,6 @@ pub struct NewNode {
     pub network: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_identity_seed: Option<u64>,
-    /// The identity the query runner uses when a request carries none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_identity_seed: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enable_signing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,6 +65,9 @@ pub struct NewNode {
     pub tick_millis: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_millis: Option<u64>,
+    /// Whether the direct Rust client acts as a trusted host for transaction IDs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embedder_transactions: bool,
     /// A Rust node that re-runs a transaction that lost a race at most this
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +126,10 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// A Rust node that embeds with the test's model when an `@embedding`
+    /// gives no URL, every vector moved by this much in each dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_shift: Option<u32>,
     /// Install an in-process validator that accepts (`true`) or refuses (`false`)
     /// truncate requests. `None` leaves truncate without a validator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,10 +172,10 @@ pub struct NewNode {
     /// 9171 holds one node, so at most one test may set this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cli_default_port: bool,
-    /// `defradb start` flags (`--peers <addr>`, `--pinc-bind-addr ..`) the
-    /// CLI's loader reads into the node's config, over `go_config` when that
-    /// is set: a Rust node under every client, configured as `defradb start`
-    /// with those flags would be.
+    /// `defradb start` flags (`--peers <addr>`, `--pinc-bind-addr ..`). A
+    /// `process` node starts with them; any other node is a Rust node under
+    /// every client, whose config the CLI's loader reads from them, over
+    /// `go_config` when that is set, as `defradb start` with those flags would.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_args: Vec<Text>,
     /// A Rust node on a directory of its own whose store opens its files
@@ -178,9 +185,24 @@ pub struct NewNode {
     pub commit_fault: bool,
     /// A Rust node whose embedder's write validator refuses the writes this
     /// describes. Access hooks need a transport, so it runs pinc even when
-    /// it is not networked.
+    /// it is not networked. Boxed to keep `Actions` within clippy's
+    /// `large_enum_variant` bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub write_validator: Option<RefuseWrites>,
+    pub write_validator: Option<Box<RefuseWrites>>,
+    /// `defradb start` of this binary in a process of its own, whatever the
+    /// client; the test then runs over HTTP under the in-process client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessBinary>,
+    /// A Rust node built without a purge handler.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_purge_handler: bool,
+    /// Development mode, which a purge needs; unset, a Rust node's HTTP
+    /// server has it and a process node's config decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub development: Option<bool>,
+    /// A process node keeps its keyring on, so its peer key lives there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keyring: bool,
     /// A Rust node whose embedder's replication filter refuses the
     /// replicated documents this describes. Boxed to keep `Actions` within
     /// clippy's `large_enum_variant` bound.
@@ -207,7 +229,7 @@ impl Op for NewNode {
         self.expected_error.as_deref()
     }
 
-    fn run_mut(&self, state: &mut State) -> Result<Value, Failure> {
+    fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
         if self.is_document_acp_test {
             return self.start_shared_vera(state);
@@ -221,6 +243,7 @@ impl Op for NewNode {
         probe.admission = None;
         probe.replay_pacing = None;
         probe.refuse_reads = None;
+        probe.embedding_shift = None;
         probe.accept_truncate = None;
         probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
@@ -229,11 +252,14 @@ impl Op for NewNode {
         probe.go_datastore = false;
         probe.relay_hub = false;
         probe.default_pinc_bind = false;
+        probe.process = None;
+        probe.no_purge_handler = false;
+        probe.development = None;
+        probe.keyring = false;
         probe.cli_default_port = false;
         probe.start_args = Vec::new();
         probe.commit_fault = false;
         probe.node_identity_seed = None;
-        probe.default_identity_seed = None;
         probe.enable_signing = false;
         probe.key_type = None;
         probe.with_identity = false;
@@ -243,6 +269,7 @@ impl Op for NewNode {
         // harness sets up for them.
         probe.kms = false;
         (probe.ttl_millis, probe.tick_millis, probe.buckets) = (None, None, None);
+        probe.embedder_transactions = false;
         probe.index_gate = None;
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
@@ -281,13 +308,6 @@ impl Op for NewNode {
                 state.client_type()
             )));
         }
-        if self.default_identity_seed.is_some() && state.client_type() == ClientType::GoHttp {
-            return Err(Failure::unsupported(format!(
-                "{} argument defaultIdentitySeed under {:?}",
-                Self::name(),
-                state.client_type()
-            )));
-        }
         self.check_own_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
         let client = state.client_type();
@@ -297,6 +317,7 @@ impl Op for NewNode {
                 Self::name()
             )));
         }
+        let embedding_url = self.embedding_url(client)?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
         if self.deferred_index_sweep_ms.is_some()
             && (self.own_process || state.client_type() == ClientType::GoHttp)
@@ -325,7 +346,12 @@ impl Op for NewNode {
                 Failure::operation(format!("could not write the Go datastore's MANIFEST: {e}"))
             })?;
         }
-        let cli_config = self.go_config.is_some() || !self.start_args.is_empty();
+        // A process node's `defradb start` reads its flags itself.
+        let loaded_args: &[Text] = match self.process {
+            Some(_) => &[],
+            None => &self.start_args,
+        };
+        let cli_config = self.go_config.is_some() || !loaded_args.is_empty();
         if cli_config {
             // A node the CLI's loader configures is a Rust node under
             // go-http, and its flags may name a Go node's libp2p address,
@@ -339,7 +365,7 @@ impl Op for NewNode {
         }
         let start = match cli_config {
             true => {
-                let args: Vec<&str> = self.start_args.iter().map(Text::as_str).collect();
+                let args: Vec<&str> = loaded_args.iter().map(Text::as_str).collect();
                 cli_config_start(self.go_config.as_deref(), &args, self.cli_default_port)?
             }
             false => CliStart {
@@ -351,6 +377,7 @@ impl Op for NewNode {
                 bootstrap_peers: Vec::new(),
                 development: None,
                 node_acp_owner: None,
+                max_merge_depth: None,
             },
         };
         let spec = NodeSpec {
@@ -361,21 +388,23 @@ impl Op for NewNode {
             cli_default_port: self.cli_default_port,
             go_config: cli_config,
             bootstrap_peers: start.bootstrap_peers,
-            development: start.development,
+            max_merge_depth: start.max_merge_depth,
+            development: self.development.or(start.development),
             node_acp_owner: start.node_acp_owner,
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.clone(),
             replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
+            embedding_url,
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
-            default_identity: self.default_identity_seed,
             registered_identity,
             go_index: Some(go_index),
             signing,
             txn_ttl,
+            embedder_transactions: self.embedder_transactions,
             se_key: self.searchable_encryption_key()?,
             index_gate,
             backfill_batch_docs: (self.index_gate == Some(IndexGate::Watermark))
@@ -394,8 +423,19 @@ impl Op for NewNode {
             own_process: self.own_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
-                Arc::new(validator) as Arc<dyn query::access_hooks::WriteValidator>
+                Arc::new(*validator) as Arc<dyn query::access_hooks::WriteValidator>
             }),
+            process: self.process,
+            no_purge_handler: self.no_purge_handler,
+            keyring: self.keyring,
+            start_args: match self.process {
+                Some(_) => self
+                    .start_args
+                    .iter()
+                    .map(|arg| arg.as_str().to_owned())
+                    .collect(),
+                None => Vec::new(),
+            },
             replication_filter: self.replication_filter.clone().map(|filter| {
                 Arc::new(*filter) as Arc<dyn db::replication_filter::ReplicationFilter>
             }),
@@ -427,6 +467,8 @@ struct CliStart {
     pinc_public_addrs: Vec<std::net::SocketAddr>,
     /// The peers it dials at start.
     bootstrap_peers: Vec<String>,
+    /// How many blocks it merges in one go; `None` keeps the harness's default.
+    max_merge_depth: Option<usize>,
     /// `--development`; `None` keeps the harness's default.
     development: Option<bool>,
     /// `--node-acp-owner`: node ACP on at start, owned by this DID.
@@ -484,6 +526,7 @@ fn cli_config_start(
         pinc_bind: Some(bind),
         pinc_public_addrs: config.net.pinc_public_addrs.clone(),
         bootstrap_peers: config.net.peers.clone(),
+        max_merge_depth: Some(config.datastore.max_merge_depth),
         development: Some(config.development),
         node_acp_owner: config.acp.node_owner.clone(),
     })
@@ -519,9 +562,9 @@ impl NewNode {
                 Self::name()
             )));
         }
-        let vera = crate::shared_vera::SharedVera::start(&crate::client_type::network_edge())
-            .map_err(Failure::operation)?;
+        let vera = crate::shared_vera::SharedVera::start(&crate::client_type::network_edge())?;
         state.vera = Some(Arc::new(vera));
+        state.vera_name.clone_from(&self.common.node);
         Ok(json!({}))
     }
 
@@ -557,7 +600,7 @@ impl NewNode {
 
     /// A key of the node's own when the scenario turns searchable encryption
     /// on, as Go's harness generates one per node.
-    fn searchable_encryption_key(&self) -> Result<Option<[u8; 32]>, Failure> {
+    fn searchable_encryption_key(&self) -> crate::Result<Option<[u8; 32]>> {
         if !self.enable_searchable_encryption {
             return Ok(None);
         }
@@ -573,7 +616,7 @@ impl NewNode {
     fn index_gate(
         &self,
         client: ClientType,
-    ) -> Result<Option<Arc<crate::index_gate::TestIndexGate>>, Failure> {
+    ) -> crate::Result<Option<Arc<crate::index_gate::TestIndexGate>>> {
         let Some(kind) = self.index_gate else {
             return Ok(None);
         };
@@ -594,6 +637,19 @@ impl NewNode {
                 format!("{} argument refuseReads under {client:?}", Self::name()),
             )),
             _ => Ok(()),
+        }
+    }
+
+    /// The model URL the node embeds with when an `@embedding` gives none.
+    /// Go has no chunk vectors to compare.
+    fn embedding_url(&self, client: ClientType) -> Result<Option<String>, Failure> {
+        match (self.embedding_shift, client) {
+            (None, _) => Ok(None),
+            (Some(_), ClientType::GoHttp) => Err(Failure::unsupported(format!(
+                "{} argument embeddingShift under {client:?}",
+                Self::name()
+            ))),
+            (Some(shift), _) => Ok(Some(crate::actions::shifted_model_url(shift))),
         }
     }
 
@@ -718,7 +774,7 @@ impl NewNode {
     /// sweeps for idle ones, Go's `TxnTTL` and `TxnTTLTick`. Rust sweeps on
     /// its tick, so Go's bucket count has nothing to set. Every Rust node
     /// sweeps, with or without an HTTP server.
-    fn txn_ttl(&self, client: ClientType) -> Result<Option<(Duration, Duration)>, Failure> {
+    fn txn_ttl(&self, client: ClientType) -> crate::Result<Option<(Duration, Duration)>> {
         let Some(ttl) = self.ttl_millis else {
             return Ok(None);
         };
@@ -737,7 +793,7 @@ impl NewNode {
 
     /// A scenario pinned to one client runs only under that client, as Go's
     /// harness skips it under the others.
-    fn check_client(&self, running: ClientType) -> Result<(), Failure> {
+    fn check_client(&self, running: ClientType) -> crate::Result<()> {
         let fits = match self.client_type {
             None => true,
             Some(NodeClient::Http) => matches!(running, ClientType::RustHttp | ClientType::GoHttp),
@@ -781,7 +837,7 @@ mod tests {
             ..Default::default()
         };
         let failure = NewNode::check_own_process_node(ClientType::GoHttp, &rust).unwrap_err();
-        assert_eq!(failure.kind, FailureKind::Unsupported);
+        assert_eq!(failure.failure_kind(), FailureKind::Unsupported);
         let go = NodeSpec {
             own_process: true,
             ..Default::default()

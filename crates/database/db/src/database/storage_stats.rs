@@ -53,7 +53,10 @@ pub struct StorageStats {
     pub unattributed_blocks: ByteCounts,
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Inspect one consistent read snapshot. Returns aggregates, never values.
     pub async fn storage_stats(&self, count_versions: bool) -> Result<StorageStats> {
         let txn = self.store().new_txn(true).await?;

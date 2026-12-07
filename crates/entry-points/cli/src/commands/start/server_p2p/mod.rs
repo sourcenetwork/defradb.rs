@@ -9,6 +9,7 @@ use crate::error::Result;
 mod pinc;
 
 type WireKms = Option<Box<dyn FnOnce(Arc<dyn kms::KmsService>) + Send>>;
+type ConnectBootstrap = Box<dyn FnOnce() + Send>;
 
 pub(super) struct P2PSetup {
     pub(super) p2p_tasks: Option<P2PTasks>,
@@ -53,7 +54,7 @@ pub(super) struct P2PSetup {
     pub(super) manage_requester: Option<Arc<dyn defra_p2p_adapter::ManageRequester>>,
     /// Dials `net.peers` in the background. Called once node access control
     /// is wired, so no peer connects before it.
-    pub(super) connect_bootstrap: Option<Box<dyn FnOnce() + Send>>,
+    pub(super) connect_bootstrap: Option<ConnectBootstrap>,
 }
 
 impl Node {
@@ -120,6 +121,7 @@ impl Node {
             max_doc_sync_request_doc_ids: config.net.p2p_max_doc_sync_request_doc_ids,
             max_pending_dags: config.net.p2p_max_pending_dags,
             max_concurrent_dag_fetches: config.net.p2p_max_concurrent_dag_fetches,
+            max_active_car_serves: config.net.p2p_max_active_car_serves,
             pending_dag_ttl: std::time::Duration::from_secs(config.net.p2p_pending_dag_ttl_secs),
             push_queue_capacity: config.net.p2p_push_queue_capacity,
             push_queue_byte_capacity: config.net.p2p_push_queue_byte_capacity,
@@ -141,6 +143,7 @@ mod tests {
             sync.max_concurrent_dag_fetches,
             defaults.max_concurrent_dag_fetches
         );
+        assert_eq!(sync.max_active_car_serves, defaults.max_active_car_serves);
         assert_eq!(sync.pending_dag_ttl, defaults.pending_dag_ttl);
     }
 }

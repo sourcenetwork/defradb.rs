@@ -86,11 +86,9 @@ impl ImportHost for FfiHost {
         Box::pin(self.call.execute(request))
     }
 
-    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, Result<(), String>> {
+    fn on_db(&self, job: DbJob) -> MaybeBoxFuture<'_, db::Result<()>> {
         Box::pin(async move {
-            workers::run_on(self.pool.as_ref(), workers::Target::LeastLoaded, job)
-                .await
-                .unwrap_or_else(|error| Err(error.to_string()))
+            workers::run_on(self.pool.as_ref(), workers::Target::LeastLoaded, job).await?
         })
     }
 }

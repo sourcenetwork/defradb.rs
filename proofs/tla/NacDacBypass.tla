@@ -63,7 +63,7 @@
 \*     caller, never the default identity
 \*   - the caller's denial, kept by every copy      crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied, RequestContext::with_dac_bypass
 \*   - NAC on and the grant, read in that view      crates/database/db/src/read/lensed/fetcher/mod.rs LensedDocFetcher::dac_bypass
-\*   - where the bypass is honoured                 crates/database/db/src/collection/acp.rs check_doc_permission_as
+\*   - where the bypass is honoured                 crates/database/db/src/collection/acp.rs check_doc_permission_as_acp
 \*   - every runner document check (aggregates,     crates/engine/query/src/runner/dac_bypass.rs QueryRunner::dac_bypassed,
 \*     version and subscription reads, writes)        crates/engine/query/src/runner/mutation.rs QueryRunner::check_doc_access_for_read, QueryRunner::check_doc_access_prepared
 \*   - plan reads (queries, explain)                crates/engine/query/src/plan/permission_filter.rs AcpReadCheck::allows

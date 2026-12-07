@@ -145,6 +145,8 @@ where
                     {
                         if error.is_rate_limited() {
                             tracing::debug!(event_kind, %error, "P2P rate-limited");
+                        } else if error.is_arrival_refusal() {
+                            tracing::debug!(event_kind, %error, "P2P push refused");
                         } else if error.is_retriable() {
                             tracing::warn!(event_kind, %error, "P2P transport event lost a transaction conflict");
                         } else {
@@ -157,11 +159,13 @@ where
     })
 }
 
-async fn publish_peer_lifecycle<T, S: Store + 'static>(
+async fn publish_peer_lifecycle<T, S>(
     event: &TransportEvent<T>,
     event_bus: &dyn events::Bus,
     retry_peers: &storage::stores::Peerstore<S>,
-) {
+) where
+    S: Store + 'static,
+{
     match event {
         TransportEvent::PeerConnected(peer_id) => {
             tracing::info!("Peer connected (pinc): {peer_id}");

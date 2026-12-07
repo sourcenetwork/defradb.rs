@@ -125,19 +125,19 @@ impl VeraOwedJournal {
     }
 }
 
-fn unsent(error: ProviderError) -> Submission {
-    match error {
+fn unsent(error: ProviderError) -> acp::Error {
+    acp::Error::OwedSubmission(match error {
         ProviderError::Unavailable(reason) => Submission::Unavailable { reason },
         other => Submission::NotSent {
             reason: other.to_string(),
         },
-    }
+    })
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl OwedJournal for VeraOwedJournal {
-    async fn prepare(&self, changes: &[OwedChange]) -> Result<PreparedRequest, Submission> {
+    async fn prepare(&self, changes: &[OwedChange]) -> acp::Result<PreparedRequest> {
         // Taken before the request exists: whatever the worker journals for
         // it is signed with this sequence or a later one.
         let floor = self
@@ -155,7 +155,9 @@ impl OwedJournal for VeraOwedJournal {
                     token,
                     subject,
                 },
-                (Err(answer), _) | (_, Err(answer)) if first => return Err(answer),
+                (Err(answer), _) | (_, Err(answer)) if first => {
+                    return Err(acp::Error::OwedSubmission(answer));
+                }
                 _ => break,
             };
             calls.push(call);
@@ -180,7 +182,7 @@ impl OwedJournal for VeraOwedJournal {
         })
     }
 
-    async fn journal(&self, request: &PreparedRequest) -> Result<String, Submission> {
+    async fn journal(&self, request: &PreparedRequest) -> acp::Result<String> {
         let bytes = request.bytes.clone();
         self.acp
             .remote(move |provider| async move { provider.journal_owed_request(&bytes).await })

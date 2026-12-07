@@ -21,11 +21,14 @@ pub enum ChunkMergeError {
 /// Refuses a change to any stored field of a chunk, its vector included, a
 /// chunk whose text and hash aren't a matching pair, or one without its vector.
 /// Only an `encrypted` merge may leave them out, as fields this node can't read.
+/// A `first_block` of a chunk stored here may carry another vector: another
+/// node's model made the same chunk, and the vector's register keeps one on every node.
 pub fn check_chunk_merge(
     old: Option<&Document>,
     merged: &Document,
     encrypted: bool,
-) -> Result<(), ChunkMergeError> {
+    first_block: bool,
+) -> crate::Result<()> {
     let vectors = merged
         .collection()
         .vector_embeddings
@@ -40,19 +43,21 @@ pub fn check_chunk_merge(
             CHUNK_HASH_FIELD,
             CHUNK_SOURCE_CID_FIELD,
         ];
+        let is_vector = |field: &str| vectors.clone().any(|vector| vector == field);
         if let Some(field) = fixed
             .into_iter()
             .chain(vectors.clone())
             .chain(old.field_names())
+            .filter(|field| !(first_block && is_vector(field)))
             .find(|field| old.get(field) != merged.get(field))
         {
-            return Err(ChunkMergeError::Changed(field.to_string()));
+            return Err(ChunkMergeError::Changed(field.to_string()).into());
         }
     }
     match (merged.get(CHUNK_TEXT_FIELD), merged.get(CHUNK_HASH_FIELD)) {
         (Some(NormalValue::String(text)), Some(NormalValue::String(hash))) => {
             if text_hash(text) != *hash {
-                return Err(ChunkMergeError::HashMismatch);
+                return Err(ChunkMergeError::HashMismatch.into());
             }
             // A later write of the same text reuses this chunk, so its text would have no vector.
             let mut missing = vectors.filter(|field| {
@@ -61,12 +66,14 @@ pub fn check_chunk_merge(
                     .is_none_or(|value| matches!(value, NormalValue::Null))
             });
             match missing.next() {
-                Some(field) if !encrypted => Err(ChunkMergeError::NoVector(field.to_string())),
+                Some(field) if !encrypted => {
+                    Err(ChunkMergeError::NoVector(field.to_string()).into())
+                }
                 _ => Ok(()),
             }
         }
         // The read path checks the hash once this node can read the text.
         (None, None) if encrypted => Ok(()),
-        _ => Err(ChunkMergeError::NotText),
+        _ => Err(ChunkMergeError::NotText.into()),
     }
 }

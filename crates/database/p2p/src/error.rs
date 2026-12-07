@@ -45,6 +45,28 @@ pub const TRANSPORT_UNAVAILABLE_PREFIX: &str = "transport became unavailable";
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error(transparent)]
+    Edge(#[from] edge::EdgeError),
+    #[error(transparent)]
+    Elapsed(#[from] crate::network::Elapsed),
+    #[error(transparent)]
+    EventReceive(#[from] crate::rt::mpsc::error::TryRecvError),
+    #[error(transparent)]
+    Oneshot(#[from] crate::rt::oneshot::error::RecvError),
+    #[cfg(feature = "kms")]
+    #[error("{0}")]
+    Kms(#[source] kms::Error),
+    #[error("{0}")]
+    GossipPayload(#[source] postcard::Error),
+    #[cfg(feature = "kms")]
+    #[error(transparent)]
+    Envelope(#[from] crate::pubsub_rpc::envelope::EnvelopeError),
+    #[error(transparent)]
+    Replicator(#[from] crate::replicator::ReplicatorError),
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+    #[error(transparent)]
+    Core(defra_core::Error),
     /// Transport error during network communication.
     #[error("transport error: {0}")]
     Transport(String),
@@ -97,6 +119,11 @@ pub enum Error {
     /// Response timeout.
     #[error("response timeout")]
     ResponseTimeout,
+
+    /// A request reached `peer_id`, which did not answer it: no reply came in
+    /// time, or the stream or connection ended before one was read.
+    #[error("no reply from peer {peer_id}: {reason}")]
+    NoReply { peer_id: String, reason: String },
 
     /// I/O error.
     #[error("io error: {0}")]
@@ -237,6 +264,15 @@ pub enum Error {
     /// A gossip head refused at admission could not be kept durably and was
     /// dropped; the node reported it with a `p2p-gossip-head-dropped` event
     /// (#2489).
+    /// An unsigned document of a collection under a policy was pushed to
+    /// this node in Vera mode. Its sender is answered and the refusal is
+    /// counted, so it is not a fault.
+    #[error("unsigned document {doc_id} of collection {collection_id} refused: the collection is under an access policy and this node, in Vera mode, takes only signed blocks")]
+    UnsignedDocumentRefused {
+        collection_id: String,
+        doc_id: String,
+    },
+
     #[error("gossip head {cid} dropped: {reason}")]
     GossipHeadDropped {
         /// The dropped root.
@@ -396,6 +432,13 @@ impl Error {
         )
     }
 
+    /// Returns true for a push refused for good as it arrived: its sender is
+    /// answered and the refusal counted where it happens, so it is not a
+    /// fault.
+    pub fn is_arrival_refusal(&self) -> bool {
+        matches!(self, Error::UnsignedDocumentRefused { .. })
+    }
+
     /// Reply text for hub-side backpressure rejections (rate limit or
     /// pending-DAG capacity overflow, or same-CID single-flight suppression),
     /// or `None` for every other error.
@@ -429,6 +472,13 @@ pub fn is_at_capacity_message(message: &str) -> bool {
     message == AT_CAPACITY_MESSAGE
 }
 
+/// Returns true when a peer reply says it refused an unsigned document of a
+/// collection under a policy.
+pub fn is_unsigned_refusal_message(message: &str) -> bool {
+    crate::sync::receive_gate::ArrivalRefusal::from_reply(message)
+        == Some(crate::sync::receive_gate::ArrivalRefusal::UnsignedUnderPolicy)
+}
+
 /// Returns true when a peer reply carries the coordinator's explicit rate-limit signal.
 pub fn is_rate_limited_message(message: &str) -> bool {
     message == RATE_LIMITED_MESSAGE
@@ -450,6 +500,15 @@ pub fn blockstore_verify_to_p2p(e: blockstore::Error, cid: &cid::Cid) -> Error {
             }
         }
         other => Error::BlockstoreError(other.to_string()),
+    }
+}
+
+impl From<defra_core::Error> for Error {
+    fn from(error: defra_core::Error) -> Self {
+        match error {
+            defra_core::Error::Cbor(error) => error.into(),
+            error => Self::Core(error),
+        }
     }
 }
 

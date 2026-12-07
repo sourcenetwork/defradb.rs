@@ -73,6 +73,9 @@ impl PushGrant {
 pub(in crate::sync) struct SelectiveCarAccess {
     durable: OnceCell<Arc<dyn SelectedCarStore>>,
     next_id: AtomicU64,
+    /// Replayed heads a receiver in Vera mode refused for being unsigned
+    /// documents of a collection under a policy.
+    replays_refused_unsigned: AtomicU64,
     recovery_window: Duration,
     /// A peer's map is never removed once created: removing it races with a
     /// grant registering into that same map. A departed peer leaves one empty
@@ -91,9 +94,15 @@ impl SelectiveCarAccess {
         Self {
             durable: OnceCell::new(),
             next_id: AtomicU64::new(0),
+            replays_refused_unsigned: AtomicU64::new(0),
             recovery_window,
             grants: rapid_map(),
         }
+    }
+
+    /// Replayed heads counted by [`HeadHintCarAuthority::record_reply`].
+    pub(super) fn replays_refused_unsigned(&self) -> u64 {
+        self.replays_refused_unsigned.load(Ordering::Relaxed)
     }
 
     pub(super) fn register(
@@ -165,7 +174,7 @@ impl SelectiveCarAccess {
 
     fn reclaim_completed_while<F>(peer_grants: &PeerGrants, over_capacity: F)
     where
-        F: Fn() -> bool,
+        F: ReclaimCompletedWhileCallback,
     {
         for (grant_id, grant) in peer_grants.iter() {
             if !over_capacity() {
@@ -256,6 +265,27 @@ impl HeadHintCarAuthority {
         self.access.durable.get_or_init_racy(|| Arc::new(store));
     }
 
+    /// Count `reply` when it says the receiver, in Vera mode, refused the
+    /// replayed head as an unsigned document of a collection under a
+    /// policy: the replay senders' counterpart of the live push's
+    /// `head_hints_refused_unsigned`.
+    pub fn record_reply(&self, reply: &crate::message::PushLogReply) {
+        if reply
+            .err_message
+            .as_deref()
+            .is_some_and(crate::error::is_unsigned_refusal_message)
+        {
+            self.access
+                .replays_refused_unsigned
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Replayed heads counted by [`Self::record_reply`].
+    pub fn replays_refused_unsigned(&self) -> u64 {
+        self.access.replays_refused_unsigned()
+    }
+
     pub(super) fn new(access: Arc<SelectiveCarAccess>) -> Self {
         Self { access }
     }
@@ -280,6 +310,13 @@ impl Drop for SelectiveCarAccessGuard {
     fn drop(&mut self) {
         self.access.finish_push(&self.peer_id, self.grant_id);
     }
+}
+
+trait ReclaimCompletedWhileCallback: Fn() -> bool {}
+
+impl<CallbackImplementation> ReclaimCompletedWhileCallback for CallbackImplementation where
+    CallbackImplementation: Fn() -> bool + ?Sized
+{
 }
 
 #[cfg(test)]

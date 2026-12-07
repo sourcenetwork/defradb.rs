@@ -1,3 +1,4 @@
+mod car_serve_admission;
 mod cli_hub;
 mod disjoint_groups;
 mod gossip_admission;
@@ -94,6 +95,7 @@ mod simple {
     }
 }
 mod sync {
+    mod branchable_answered;
     mod documents_complete;
     mod exact_fetch;
     mod fetch_slots;

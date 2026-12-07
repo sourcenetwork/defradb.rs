@@ -37,13 +37,19 @@ impl<S> Flat<S> {
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-impl<S: VectorNodeStore> VectorIndexEngine for Flat<S> {
+impl<S> VectorIndexEngine for Flat<S>
+where
+    S: VectorNodeStore,
+{
     fn kind(&self) -> EngineKind {
         EngineKind::Flat
     }
 
     /// No graph to maintain, so a node is stored with no layers at all.
-    async fn insert<E: Element>(&mut self, id: NodeId, vector: &[E]) -> Result<()> {
+    async fn insert<E>(&mut self, id: NodeId, vector: &[E]) -> Result<()>
+    where
+        E: Element,
+    {
         let vector = self.metric.prepare(vector);
         self.store
             .put_node(Node {
@@ -69,22 +75,77 @@ impl<S: VectorNodeStore> VectorIndexEngine for Flat<S> {
 
     /// `effort` is ignored: an exhaustive scan has no accuracy to trade. Holds
     /// `k` results rather than scoring the whole corpus and sorting.
-    async fn search_where<E: Element, A: Admit>(
+    async fn search_where<E, A>(
         &self,
         query: &[E],
         k: usize,
         _effort: Option<usize>,
         admit: &A,
-    ) -> Result<Vec<Neighbor>> {
+    ) -> Result<Vec<Neighbor>>
+    where
+        E: Element,
+        A: Admit,
+    {
         if k == 0 {
             return Ok(Vec::new());
         }
         let query = self.metric.prepare(query);
-
-        search_prepared(&self.store, self.metric, &query, k, admit).await
+        Ok(
+            scan_nearest(&self.store, self.metric, &query, k, usize::MAX, admit)
+                .await?
+                .unwrap_or_default(),
+        )
     }
 }
 
+/// Ranks a complete scan, or returns `None` if the store exceeds the budget.
+pub(super) async fn scan_nearest<S, A>(
+    store: &S,
+    metric: Metric,
+    query: &[f32],
+    k: usize,
+    budget: usize,
+    admit: &A,
+) -> Result<Option<Vec<Neighbor>>>
+where
+    S: VectorNodeStore,
+    A: Admit,
+{
+    // The farthest kept candidate is on top, so the heap can discard it
+    // without sorting the entire corpus.
+    let mut best = std::collections::BinaryHeap::new();
+    let exhausted = store
+        .scan_nodes(budget, |node| {
+            if !admit.admits(node.id) {
+                return Ok(());
+            }
+            let candidate = Ranked {
+                id: node.id,
+                distance: metric.distance_stored(query, &node.vector),
+            };
+            if best.len() < k {
+                best.push(candidate);
+            } else if let Some(mut worst) = best.peek_mut() {
+                if candidate < *worst {
+                    *worst = candidate;
+                }
+            }
+            Ok(())
+        })
+        .await?;
+
+    Ok(exhausted.then(|| {
+        best.into_sorted_vec()
+            .into_iter()
+            .map(|r| Neighbor {
+                id: r.id,
+                distance: r.distance,
+            })
+            .collect()
+    }))
+}
+
+/// [`scan_nearest`] over the whole store: the exact ranking, however large.
 pub(super) async fn search_prepared<S, A>(
     store: &S,
     metric: Metric,
@@ -96,35 +157,9 @@ where
     S: VectorNodeStore,
     A: Admit,
 {
-    // The farthest kept candidate is on top, so the heap can discard it
-    // without sorting the entire corpus.
-    let mut best = std::collections::BinaryHeap::new();
-    store
-        .iterate_nodes(|node| {
-            if !admit.admits(node.id) {
-                return Ok(());
-            }
-            let distance = metric.distance_stored(query, &node.vector);
-            best.push(Ranked {
-                id: node.id,
-                distance,
-            });
-            if best.len() > k {
-                best.pop();
-            }
-            Ok(())
-        })
-        .await?;
-
-    let mut out: Vec<Ranked> = best.into_vec();
-    out.sort();
-    Ok(out
-        .into_iter()
-        .map(|r| Neighbor {
-            id: r.id,
-            distance: r.distance,
-        })
-        .collect())
+    Ok(scan_nearest(store, metric, query, k, usize::MAX, admit)
+        .await?
+        .unwrap_or_default())
 }
 
 /// Nearest is least, so the heap's top is the worst kept result.

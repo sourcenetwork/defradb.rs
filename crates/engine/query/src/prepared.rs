@@ -104,6 +104,7 @@ pub enum PreparedInputKind {
     Encryption,
     AcpDecision,
     ProjectionAcp,
+    RelationshipAcp,
     /// Whether an actor may create a document in a collection whose policy
     /// gates creates, decided on the provider's certified state.
     CreateDecision,
@@ -154,15 +155,14 @@ pub struct PreparedInputMemo {
 /// by many requests. A request copies only the ones it reads.
 pub type KnownInputs = Arc<rapidhash::RapidHashMap<PreparedInputRequest, Arc<[u8]>>>;
 
-/// The misses a pass recorded, and the projection authorities prepared for
-/// the request. The authorities' map is made only when a projection asks for
-/// one, so a request without a projector allocates nothing for it.
+/// The misses a pass recorded, and the relationship authorities prepared for
+/// the request. The map is allocated only when a relationship change uses it.
 struct Wanted {
     queue: SegQueue<PreparedInputRequest>,
-    projection_authorities: regolith::sync::OnceCell<ProjectionAuthorities>,
+    relationship_authorities: regolith::sync::OnceCell<RelationshipAuthorities>,
 }
 
-type ProjectionAuthorities =
+type RelationshipAuthorities =
     HopscotchMap<PreparedInputRequest, Arc<acp::outbox::PreparedRelationship>, RandomState>;
 
 impl Default for PreparedInputMemo {
@@ -174,7 +174,7 @@ impl Default for PreparedInputMemo {
             answers: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             wanted: Arc::new(Wanted {
                 queue: SegQueue::new(),
-                projection_authorities: regolith::sync::OnceCell::new(),
+                relationship_authorities: regolith::sync::OnceCell::new(),
             }),
             known: None,
         }
@@ -192,20 +192,20 @@ impl std::fmt::Debug for PreparedInputMemo {
 }
 
 impl PreparedInputMemo {
-    pub fn projection_authority(
+    pub fn relationship_authority(
         &self,
         request: &PreparedInputRequest,
     ) -> Option<Arc<acp::outbox::PreparedRelationship>> {
-        self.wanted.projection_authorities.get()?.get(request)
+        self.wanted.relationship_authorities.get()?.get(request)
     }
 
-    pub fn insert_projection_authority(
+    pub fn insert_relationship_authority(
         &self,
         request: PreparedInputRequest,
         authority: Arc<acp::outbox::PreparedRelationship>,
     ) {
         self.wanted
-            .projection_authorities
+            .relationship_authorities
             .get_or_init_racy(|| HopscotchMap::with_hasher(RandomState::default()))
             .get_or_insert(request, authority);
     }
@@ -259,7 +259,7 @@ impl PreparedInputMemo {
         resolve: F,
     ) -> Result<()>
     where
-        F: FnOnce() -> Fut,
+        F: workers::TaskFactory<Future = Fut>,
         Fut: Future<Output = Result<Arc<[u8]>>>,
     {
         if self.answers.contains_key(request) {
@@ -287,7 +287,7 @@ impl PreparedInputMemo {
         resolve: F,
     ) -> Result<()>
     where
-        F: FnOnce(Vec<PreparedInputRequest>) -> Fut,
+        F: AnswerWaveCallback<Fut>,
         Fut: Future<Output = Result<Vec<Arc<[u8]>>>>,
     {
         if self.answers.contains_key(request) {
@@ -473,6 +473,19 @@ pub(crate) fn prepared_doc_id(write: &WritePreparation) -> document::DocID {
 #[path = "prepared_create.rs"]
 mod create;
 pub use create::CreateDecisionRequest;
+
+pub trait AnswerWaveCallback<Fut>: FnOnce(Vec<PreparedInputRequest>) -> Fut
+where
+    Fut: Future<Output = Result<Vec<Arc<[u8]>>>>,
+{
+}
+
+impl<CallbackImplementation, Fut> AnswerWaveCallback<Fut> for CallbackImplementation
+where
+    Fut: Future<Output = Result<Vec<Arc<[u8]>>>>,
+    CallbackImplementation: FnOnce(Vec<PreparedInputRequest>) -> Fut + ?Sized,
+{
+}
 
 #[cfg(test)]
 mod tests {

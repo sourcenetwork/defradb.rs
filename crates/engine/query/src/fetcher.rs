@@ -141,6 +141,12 @@ impl IndexScanResult {
         self.doc_ids
     }
 
+    /// Take ownership of the document IDs and, when the fetcher has them,
+    /// their storage-local short IDs in the same order.
+    pub fn into_parts(self) -> (Vec<String>, Option<Vec<u64>>) {
+        (self.doc_ids, self.doc_short_ids)
+    }
+
     /// Get the raw number of index entries fetched (before deduplication).
     ///
     /// This is used for explain metrics (indexFetches count).
@@ -175,8 +181,8 @@ pub trait DocFetcher: MaybeSendSync {
         _doc_id: &str,
         _relation: &str,
         _delete: bool,
-    ) -> acp::Result<bool> {
-        Err(acp::Error::UnsupportedAdministrativeRelationship)
+    ) -> crate::Result<bool> {
+        Err(acp::Error::UnsupportedAdministrativeRelationship.into())
     }
 
     /// An active NAC must make its decision in this fetcher's transaction.

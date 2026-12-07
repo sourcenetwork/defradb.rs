@@ -37,7 +37,7 @@ where
 }
 
 /// The four-byte big-endian length of `payload`.
-fn length_prefix(payload: &[u8]) -> Result<[u8; 4]> {
+pub(crate) fn length_prefix(payload: &[u8]) -> Result<[u8; 4]> {
     u32::try_from(payload.len())
         .map(u32::to_be_bytes)
         .map_err(|_| Error::Codec(format!("a {} byte message is too large", payload.len())))
@@ -105,6 +105,10 @@ where
     Ok(Some(payload))
 }
 
+pub trait ChunkObserver: FnMut(usize) {}
+
+impl<F> ChunkObserver for F where F: FnMut(usize) {}
+
 /// Read a stream to its end, at most `limit` bytes, calling `on_chunk` with
 /// each chunk's size.
 pub async fn read_to_end_observed<H, OnChunk>(
@@ -114,7 +118,7 @@ pub async fn read_to_end_observed<H, OnChunk>(
 ) -> Result<Vec<u8>>
 where
     H: Hosted,
-    OnChunk: FnMut(usize),
+    OnChunk: ChunkObserver,
 {
     let mut out = Vec::new();
     let mut buf = vec![0u8; pinc::stream::BLOCK];

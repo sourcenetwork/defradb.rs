@@ -4,6 +4,9 @@
 //! The current API is mounted under `/api/v1`; `/api/v0` remains available for
 //! backwards compatibility.
 //!
+//! The operation traits in [`router`] and their error types are available
+//! without the default `server` feature.
+//!
 //! # Endpoints
 //!
 //! ## Core
@@ -96,7 +99,9 @@ pub mod auth_error;
 pub mod auth_middleware;
 #[cfg(feature = "server")]
 pub mod client_signed_create;
+#[cfg(feature = "server")]
 pub mod client_signed_delete;
+#[cfg(feature = "server")]
 pub mod client_signed_update;
 #[cfg(feature = "server")]
 mod client_signer;
@@ -107,10 +112,10 @@ mod client_signer_tests;
 mod client_signing;
 #[cfg(feature = "server")]
 pub mod client_signing_waves;
+#[cfg(feature = "server")]
 mod client_signing_wire;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod collection_mgmt_adapter;
-#[cfg(feature = "server")]
 pub mod error;
 #[cfg(feature = "server")]
 pub mod go_paths;
@@ -150,17 +155,16 @@ pub mod validation;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod mock;
 
-#[cfg(feature = "server")]
 pub use error::{HttpError, Result};
 #[cfg(feature = "server")]
-pub use identity_extractor::{ExtractIdentity, ExtractTokenIdentity, IdentityExtractionError};
+pub use identity_extractor::{audience_for_url, ExtractIdentity, IdentityExtractionError};
 #[cfg(feature = "server")]
 pub use router::{
     create_router, create_router_with_rest, create_router_with_state, AppState, AppStateBuilder,
 };
 pub use router::{
     IndexFieldInfo, IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission,
-    PermissionCheck,
+    PermissionCheck, PurgeOperations, PurgeRefusal,
 };
 #[cfg(feature = "server")]
 pub use server::{

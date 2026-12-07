@@ -17,6 +17,7 @@ mod peer_identity;
 mod protocol_streams;
 mod redial;
 mod relay;
+mod request_write;
 mod send_ahead;
 mod sticky_disconnect;
 mod topics;
@@ -120,7 +121,7 @@ impl TestNode {
     /// The next event `pick` takes, skipping the others.
     pub(super) async fn next<T, Pick>(&mut self, mut pick: Pick) -> T
     where
-        Pick: FnMut(TransportEvent<PincResponseToken>) -> Option<T>,
+        Pick: EventPicker<T>,
     {
         loop {
             let event = p2p::rt::time::timeout(IO_TIMEOUT, self.events.recv())
@@ -180,3 +181,10 @@ pub(super) async fn next_two_stream_request(
     })
     .await
 }
+
+pub(super) trait EventPicker<T>:
+    FnMut(TransportEvent<PincResponseToken>) -> Option<T>
+{
+}
+
+impl<T, F> EventPicker<T> for F where F: FnMut(TransportEvent<PincResponseToken>) -> Option<T> {}

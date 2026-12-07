@@ -38,6 +38,8 @@ testo issues::t_3044::indexed_collection_query_after_two_lenses_returns_migrated
 testo index::like_nil::like_skips_a_document_without_the_field
 # Go's JSON index never sees a top-level empty array, so `_all` misses it; Rust finds it, as without the index.
 testo index::json_array_filter::all_keeps_an_empty_array
+# Go fails a branchable sync with no connected peer with `timeout while syncing branchable collection`; Rust adds `: no peer is connected`.
+testo net::sync::branchable_answered::a_branchable_sync_with_no_connected_peer_fails
 # Go omits empty arrays from a composite index, so `_none` misses the empty array; Rust retains it.
 testo index::composite_none::composite_index_none_includes_the_empty_array
 # Go's array index writes no entry for an empty array, so `_all` misses it; Rust finds it, as without the index.
@@ -185,9 +187,14 @@ testo explain::execute::vector_index_fetches::ivfflat_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ivfpq_search_counts_its_reads
 testo explain::execute::vector_index_fetches::ssg_search_counts_its_reads
 testo explain::execute::vector_index_fetches::diskann_search_counts_its_reads
+# Go's HNSW misses the only matching vector inserted after 100 identical vectors.
+testo query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth
+
 # Go has no origin tag: it ignores the x-defradb-origin header, so a tagged subscription also receives the updates its own
 # tagged requests made. Rust skips them before running the subscription's query.
 testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made
+# A Rust node embedded without a purge handler refuses a store purge with 501; Go's node always runs under its CLI and purges.
+testo node::purge::purge_without_a_handler_is_refused
 # Go's NAC policy has only owner and admin, so it cannot grant `patch-collection` or `set-migration` alone, and it checks
 # NAC outside an explicit transaction. Rust decides a definition change's permission at the transaction's snapshot, so a
 # revocation committed after the transaction began makes its commit conflict.
@@ -200,6 +207,9 @@ testo txn::definition_nac_scope::txn_set_migration_after_permission_revocation_c
 testo txn::patch_collection_scope::txn_patch_collection_conflicts_with_another_definition_committed_first
 # Go's acp/identity only signs and verifies EdDSA and ES256K, so a BLS_AUG_V1 bearer is refused.
 testo acp::dac::bls_identity::a_bls_identity_token_reads_its_own_document
+# MIN and MAX of a document's own scalar Int: Go converts it with `big.NewFloat(float64(v))`, so
+# 9007199254740993 comes back as 9007199254740992; Rust returns the stored Int exactly (#3866).
+testo query::simple::with_min_max_large_int::query_simple_with_min_and_max_of_large_scalar_int_succeeds
 
 # Go has no `_join` selection (defra.query.general-join): it refuses the field as
 # `Cannot query field "_join"`.
@@ -212,3 +222,9 @@ testo query::general_join::pages_each_parents_matches_once
 testo query::general_join::a_null_join_field_matches_nothing
 testo query::general_join::refuses_joins_it_cannot_render
 testo query::general_join::refuses_a_join_in_a_mutation_selection
+# Rust validates an indexed filter update against the fields it writes, so a concurrent write of another field commits beside it; Go reports a transaction conflict.
+testo index::update_filter::a_concurrent_write_of_another_field_commits_beside_an_indexed_filter_update
+# Rust's indexed filter update reads the earlier statements of its own request; Go's second update finds nothing the first one moved into its filter.
+testo index::update_filter::an_indexed_filter_update_sees_an_earlier_statement_of_its_request
+# Rust returns an indexed `_or` filter update's documents in collection order, as an unindexed one; Go returns them in the order the index branches match.
+testo index::update_filter::an_indexed_or_filter_update_returns_its_documents_in_collection_order

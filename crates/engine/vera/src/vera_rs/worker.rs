@@ -29,7 +29,7 @@ impl NativeWorker {
         directory: &Path,
         keyring: &dyn keyring::Keyring,
         deployment: u64,
-    ) -> Result<Self, ProviderError> {
+    ) -> crate::Result<Self> {
         let journal = vera_client::NativeWorker::open(
             directory,
             deployment,
@@ -60,7 +60,7 @@ impl NativeWorker {
         self.journal.pending()
     }
 
-    pub fn prepare(&mut self, target: Address, calldata: Bytes) -> Result<&[u8], ProviderError> {
+    pub fn prepare(&mut self, target: Address, calldata: Bytes) -> crate::Result<&[u8]> {
         self.journal.prepare(target, calldata).map_err(failure)
     }
 
@@ -71,7 +71,7 @@ impl NativeWorker {
         &mut self,
         response: &ReceiptResponse,
         trusted: &ConsensusPublicKey,
-    ) -> Result<ExecutionReceipt, ProviderError> {
+    ) -> crate::Result<ExecutionReceipt> {
         let wire = self
             .pending()
             .ok_or_else(|| failure("no pending request"))?
@@ -91,7 +91,7 @@ impl NativeWorker {
 
     /// Note, durably, what the pending request came to, before
     /// [`acknowledge`](Self::acknowledge) lets it go. Blocking IO.
-    pub fn note(&mut self, outcome: Noted) -> Result<(), ProviderError> {
+    pub fn note(&mut self, outcome: Noted) -> crate::Result<()> {
         self.note.record(outcome)
     }
 

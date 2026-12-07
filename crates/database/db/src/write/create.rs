@@ -167,13 +167,14 @@ where
 /// Every block of one document, computed without touching storage. Blocks
 /// prepared before the request reached the database are reused while they
 /// name this identity and the complete schema they were built against is
-/// still current.
+/// still current. `no_owner` is `DB::states_no_owner` for the request.
 pub(crate) fn compute(
     collection: &Collection,
     doc: &Document,
     identity: DocRef,
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
+    no_owner: bool,
 ) -> query::error::Result<ComputedBlocks> {
     if let Some(prepared) = doc
         .write_preparation()
@@ -193,6 +194,7 @@ pub(crate) fn compute(
         context.encryption(),
         context.signing(),
         inputs,
+        no_owner,
     )
     .map_err(|error| error.into_query_error_in("failed to compute document blocks"))
 }
@@ -217,7 +219,7 @@ where
         // The database's pool, else the process's default pool; on a worker
         // before the default pool has started (starting it would block the
         // worker), all here.
-        let pool = match db.pool_or_default() {
+        let pool = match db.resolve_pool() {
             Ok(pool) => Some(pool),
             Err(workers::Error::OnWorker) => None,
             Err(error) => {
@@ -233,12 +235,13 @@ where
             &collection.shared_schema(),
             context,
             inputs,
+            db.states_no_owner(collection.schema(), context),
         )
         .await?
     };
     #[cfg(not(feature = "native"))]
     let computed: Vec<_> = {
-        let _ = db;
+        let no_owner = db.states_no_owner(collection.schema(), context);
         docs.into_iter()
             .map(|(doc, identity)| {
                 let blocks = compute_document_blocks_with_inputs(
@@ -249,6 +252,7 @@ where
                     context.encryption(),
                     context.signing(),
                     inputs,
+                    no_owner,
                 );
                 (doc, blocks)
             })

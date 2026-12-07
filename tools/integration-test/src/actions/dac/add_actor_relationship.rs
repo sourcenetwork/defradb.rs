@@ -20,6 +20,9 @@ pub struct AddDACActorRelationship {
     pub target_identity_node: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_identity_seed: Option<u64>,
+    /// Submit two identical requests concurrently and return both replies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub race: bool,
     /// The transaction by the order it began, from the test's transaction list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn: Option<usize>,
@@ -45,12 +48,12 @@ impl Op for AddDACActorRelationship {
     }
 
     fn run(&self, state: &State) -> Result<Value, Failure> {
-        self.relationship(state)?.in_process(state)
+        self.relationship(state)?.in_process(state, self.race)
     }
 }
 
 impl AddDACActorRelationship {
-    fn relationship(&self, state: &State) -> Result<Relationship<'_>, Failure> {
+    fn relationship(&self, state: &State) -> crate::Result<Relationship<'_>> {
         let target = match &self.target_identity_node {
             Some(node) => state
                 .node_identity_of(node)
@@ -75,11 +78,11 @@ impl AddDACActorRelationship {
             change: Change::Add,
             op: Self::name(),
             common: &self.common,
+            txn: self.txn,
             collection: &self.collection,
             doc_id: self.doc_id.as_str(),
             relation: &self.relation,
             target,
-            txn: self.txn,
         })
     }
 }
@@ -95,7 +98,7 @@ impl Action for AddDACActorRelationship {
 impl HttpRun for AddDACActorRelationship {
     fn execute_http(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
-            action.relationship(state)?.http(state)
+            action.relationship(state)?.http(state, action.race)
         });
     }
 }
@@ -103,6 +106,12 @@ impl HttpRun for AddDACActorRelationship {
 impl CliRun for AddDACActorRelationship {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
+            if action.race {
+                return Err(Failure::unsupported(format!(
+                    "{} argument race is unsupported by the CLI client",
+                    Self::name()
+                )));
+            }
             action.relationship(state)?.cli(state)
         });
     }

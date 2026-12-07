@@ -77,7 +77,7 @@ impl ReadValidator for Validator {
         collection.name == self.collection
     }
 
-    async fn may_read(&self, request: &ReadRequest<'_>) -> std::result::Result<bool, String> {
+    async fn may_read(&self, request: &ReadRequest<'_>) -> crate::Result<bool> {
         self.asked.rcu(|asked| {
             let mut asked = asked.clone();
             asked.push(request.doc_id.to_string());

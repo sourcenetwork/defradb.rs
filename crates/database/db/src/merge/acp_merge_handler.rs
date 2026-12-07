@@ -1,7 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use acp::{check_doc_read_access, DirectChecker, DocumentACP, DocumentPermission, Identity};
+use acp::{
+    check_doc_read_access, DirectChecker, DocumentACP, DocumentPermission, DocumentRegistration,
+    Identity,
+};
 use async_trait::async_trait;
 use cid::Cid;
 use defra_core::merge::{
@@ -20,26 +23,99 @@ use crate::merge::replica::{ReplicaRegistration, ReplicaStep};
 
 pub type AcpMergeError = MergeError;
 
-async fn registration_exists(
+fn lookup_failed(error: acp::Error) -> MergeError {
+    MergeError::MergeFailed(format!("ACP registration lookup failed: {error}"))
+}
+
+/// Who decides a replicated change to a document at a strict gate. The
+/// gate that admits a document and the write check on its updates follow
+/// this one rule (`proofs/tla/VeraObjectVisibility.tla`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Governor {
+    /// The document's own live registration.
+    Document,
+    /// The live registration of the document's branchable collection: the
+    /// document has no registration of its own.
+    Collection,
+    /// Nobody: the document has no owner and its collection none either, so
+    /// it is public.
+    Nobody,
+    /// Nothing yet: the provider holds no registration and nothing says the
+    /// document has no owner, so its creator's registration may still be on
+    /// its way.
+    Awaited,
+    /// Nothing ever: the object is archived or its policy retired, and no
+    /// collection reopens it.
+    Closed,
+}
+
+impl Governor {
+    /// Whether the document passes a gate that admits it.
+    fn admits(self) -> bool {
+        matches!(self, Self::Document | Self::Collection | Self::Nobody)
+    }
+}
+
+/// The governor of `doc_id` given its `registration`. A document with a
+/// live registration is decided by it. One without, in a branchable
+/// collection whose own registration is live, is decided by the
+/// collection's. A document that has no owner and no such collection is
+/// public. A document whose registration is awaited waits, and no
+/// collection stands in for the owner it will have.
+async fn governed_by(
     acp: &dyn DocumentACP,
     collection: &CollectionVersion,
     policy: &schema::PolicyDescription,
     doc_id: &str,
-) -> Result<bool, MergeError> {
-    let collection_id = (collection.is_branchable && collection.collection_id != doc_id)
-        .then_some(collection.collection_id.as_str());
-    for object_id in std::iter::once(doc_id).chain(collection_id) {
-        let registered = acp
-            .is_doc_registered(&policy.id, &policy.resource_name, object_id)
-            .await
-            .map_err(|error| {
-                MergeError::MergeFailed(format!("ACP registration lookup failed: {error}"))
-            })?;
-        if registered {
-            return Ok(true);
+    registration: DocumentRegistration,
+) -> Result<Governor, MergeError> {
+    match registration {
+        DocumentRegistration::Live => return Ok(Governor::Document),
+        DocumentRegistration::Awaited => return Ok(Governor::Awaited),
+        DocumentRegistration::Closed if acp.unregistered_documents_are_public() => {
+            return Ok(Governor::Closed)
         }
+        DocumentRegistration::Closed | DocumentRegistration::Public => {}
     }
-    Ok(false)
+    if collection.is_branchable
+        && collection.collection_id != doc_id
+        && acp
+            .is_doc_registered(&policy.id, &policy.resource_name, &collection.collection_id)
+            .await
+            .map_err(lookup_failed)?
+    {
+        return Ok(Governor::Collection);
+    }
+    Ok(if registration == DocumentRegistration::Public {
+        Governor::Nobody
+    } else {
+        Governor::Awaited
+    })
+}
+
+/// The governor of `doc_id` as a strict gate that admits a frame sees it.
+/// `no_owner` says the frame is the document's genesis and states that the
+/// document has no owner: the transaction that merges it verifies its
+/// signature and records the statement, so the provider's answer is read
+/// here as that record will make it read.
+async fn governor(
+    acp: &dyn DocumentACP,
+    collection: &CollectionVersion,
+    policy: &schema::PolicyDescription,
+    doc_id: &str,
+    no_owner: bool,
+) -> Result<Governor, MergeError> {
+    let registration = acp
+        .document_registration(&policy.id, &policy.resource_name, doc_id)
+        .await
+        .map_err(lookup_failed)?;
+    let registration = match registration {
+        DocumentRegistration::Live | DocumentRegistration::Awaited if no_owner => {
+            DocumentRegistration::Public
+        }
+        registration => registration,
+    };
+    governed_by(acp, collection, policy, doc_id, registration).await
 }
 
 struct RegisterReplicatedDocAction {
@@ -57,14 +133,23 @@ struct RegisterReplicatedDocAction {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl CompositePostCommitAction for RegisterReplicatedDocAction {
-    async fn run(self: Box<Self>) -> Result<(), MergeError> {
-        if self
+    async fn run(self: Box<Self>) -> crate::Result<()> {
+        self.run_merge().await.map_err(crate::Error::from)
+    }
+}
+
+impl RegisterReplicatedDocAction {
+    async fn run_merge(self: Box<Self>) -> Result<(), MergeError> {
+        // A registered document has its owner, and one whose first block
+        // states it has no owner, which is what public means on a provider
+        // in Vera mode, is never given one.
+        let registration = self
             .acp
-            .is_doc_registered(&self.policy_id, &self.resource_name, &self.doc_id)
+            .document_registration(&self.policy_id, &self.resource_name, &self.doc_id)
             .await
-            .map_err(|e| {
-                MergeError::MergeFailed(format!("ACP registration lookup failed: {}", e))
-            })?
+            .map_err(lookup_failed)?;
+        if registration == DocumentRegistration::Live
+            || (registration == DocumentRegistration::Public && self.acp.vera_mode())
         {
             return Ok(());
         }
@@ -93,11 +178,13 @@ struct SettleReplicaAction {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl CompositePostCommitAction for SettleReplicaAction {
-    async fn run(self: Box<Self>) -> Result<(), MergeError> {
+    async fn run(self: Box<Self>) -> crate::Result<()> {
         self.acp
             .settle_replica(&self.policy_id, &self.resource_name, &self.doc_id)
             .await
-            .map_err(|e| MergeError::MergeFailed(format!("replica settlement failed: {}", e)))
+            .map_err(|e| {
+                MergeError::MergeFailed(format!("replica settlement failed: {}", e)).into()
+            })
     }
 }
 
@@ -194,7 +281,7 @@ impl AcpCompositeMergeHook {
         signer: identity::Did,
         permission: DocumentPermission,
         policy: &schema::PolicyDescription,
-        doc_id: &str,
+        object: &str,
     ) -> Result<bool, MergeError> {
         let signer = Identity::Authenticated(signer);
         // Keep the local-ACP node-owner shortcut, but never use it for
@@ -209,7 +296,7 @@ impl AcpCompositeMergeHook {
             permission,
             &policy.id,
             &policy.resource_name,
-            doc_id,
+            object,
         )
         .await
         .map_err(|e| MergeError::MergeFailed(format!("ACP access check failed: {}", e)))
@@ -261,6 +348,10 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         Some(Arc::new(hook))
     }
 
+    fn refuses_unsigned(&self, collection: &CollectionVersion) -> bool {
+        self.strict() && collection.policy.is_some() && self.document_acp().is_some()
+    }
+
     fn guards_protected_updates(&self) -> bool {
         self.document_acp().is_some()
     }
@@ -270,86 +361,34 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         doc_id: &str,
         collection: &CollectionVersion,
         frame: CompositeFrame<'_>,
-    ) -> Result<Option<MergeOutcome>, MergeError> {
-        let Some(acp) = self.document_acp() else {
-            return Ok(None);
-        };
-        let Some(policy) = &collection.policy else {
-            return Ok(None);
-        };
-        // Receiver read access (including explicit replay) is independent of
-        // the verified signer's authority to update this particular composite.
-        if frame.is_genesis {
-            return Ok(None);
-        }
-        let is_registered = acp
-            .is_doc_registered(&policy.id, &policy.resource_name, doc_id)
+    ) -> crate::Result<Option<MergeOutcome>> {
+        self.on_protected_update_merge(doc_id, collection, frame)
             .await
-            .map_err(|e| {
-                MergeError::MergeFailed(format!("ACP registration lookup failed: {}", e))
-            })?;
-        if !is_registered {
-            // Local ACP treats unregistered replicas as public. Vera
-            // registration can lag replication; never turn that lag into a
-            // write-authorization bypass, even on an explicit replay path.
-            return Ok(self
-                .strict_replicated_doc_access
-                .load(Ordering::Relaxed)
-                .then(|| {
-                    MergeOutcome::retryable_skip(
-                        "replicated protected document is not yet registered in local ACP",
-                    )
-                }));
-        }
+            .map_err(crate::Error::from)
+    }
 
-        let permission = if frame.status == DELETED_STATUS {
-            DocumentPermission::Delete
-        } else {
-            DocumentPermission::Update
-        };
-        let signer = frame.signer;
-        let owed = if self.replicas_for(collection).is_some() {
-            acp.replica_owed(&policy.id, &policy.resource_name, doc_id)
-                .await
-                .map_err(|e| MergeError::MergeFailed(format!("ACP owed lookup failed: {}", e)))?
-        } else {
-            acp::ReplicaOwed::default()
-        };
-        let canonical = signer.map(|signer| acp.canonical_actor(signer));
-        // The provider has not seen a registration this node still owes, so
-        // its answer about anybody but the DID it names is not the
-        // provider's: the change waits.
-        if let Some(registrant) = &owed.registration {
-            if canonical.as_ref() != Some(&acp.canonical_actor(registrant)) {
-                self.settle_owed_replica(acp.as_ref(), policy, doc_id).await;
-                return Ok(Some(MergeOutcome::retryable_skip(
-                    "a registration of this replicated document is still owed to the ACP provider",
-                )));
-            }
-        }
-        let allowed = match signer {
-            Some(signer) => {
-                self.signer_may(acp.as_ref(), signer.clone(), permission, policy, doc_id)
-                    .await?
-            }
-            None => false,
-        };
-        let is_creator = canonical.is_some() && canonical == owed.creator;
-        if is_creator && (owed.creator_grants || (owed.adopted && !allowed)) {
-            self.settle_owed_replica(acp.as_ref(), policy, doc_id).await;
-            return Ok(Some(MergeOutcome::retryable_skip(
-                "the grants for this replicated document's creator are still owed to the ACP provider",
-            )));
-        }
-        if allowed {
-            return Ok(None);
-        }
-        Ok(Some(MergeOutcome::rejected(format!(
-            "signer {} lacks {} permission on protected document {}",
-            signer.map_or("unsigned", identity::Did::as_str),
-            permission.as_str(),
-            doc_id
-        ))))
+    async fn on_protected_composite(
+        &self,
+        doc_id: &str,
+        collection: &CollectionVersion,
+        metadata: &BlockMetadata<'_>,
+        no_owner: bool,
+    ) -> crate::Result<Option<MergeOutcome>> {
+        self.on_protected_composite_merge(doc_id, collection, metadata, no_owner)
+            .await
+            .map_err(crate::Error::from)
+    }
+
+    async fn on_encrypted_link(
+        &self,
+        doc_id: &str,
+        collection: &CollectionVersion,
+        metadata: &BlockMetadata<'_>,
+        no_owner: bool,
+    ) -> crate::Result<Option<MergeOutcome>> {
+        self.on_encrypted_link_merge(doc_id, collection, metadata, no_owner)
+            .await
+            .map_err(crate::Error::from)
     }
 
     fn parks_refusals(&self, collection: &CollectionVersion) -> bool {
@@ -370,7 +409,7 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         collection: &CollectionVersion,
         is_genesis: bool,
         signer: Option<&str>,
-    ) -> Result<ReplicaStep, MergeError> {
+    ) -> crate::Result<ReplicaStep> {
         let (Some(acp), Some(replicas), Some(policy)) = (
             self.document_acp(),
             self.replicas_for(collection),
@@ -385,7 +424,15 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
                 MergeError::MergeFailed(format!("ACP registration lookup failed: {}", e))
             })?;
         if !is_genesis {
-            return Ok(if registered {
+            // A document with no owner holds no registration and never
+            // will: the gates take it as it is.
+            let settled = registered
+                || acp
+                    .document_registration(&policy.id, &policy.resource_name, doc_id)
+                    .await
+                    .map_err(lookup_failed)?
+                    == DocumentRegistration::Public;
+            return Ok(if settled {
                 ReplicaStep::Gate
             } else {
                 ReplicaStep::AfterGenesis
@@ -475,87 +522,23 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         })
     }
 
-    async fn on_protected_composite(
+    async fn awaits_genesis(
         &self,
         doc_id: &str,
         collection: &CollectionVersion,
-        metadata: &BlockMetadata<'_>,
-    ) -> Result<Option<MergeOutcome>, MergeError> {
-        let Some(acp) = self.document_acp() else {
-            return Ok(None);
+    ) -> Result<bool, MergeError> {
+        let (Some(acp), Some(policy), true) = (
+            self.document_acp(),
+            collection.policy.as_ref(),
+            self.strict(),
+        ) else {
+            return Ok(false);
         };
-        let Some(policy) = &collection.policy else {
-            return Ok(None);
-        };
-        if !self.strict_replicated_doc_access.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-        if metadata.allows_explicit_replay_for(&collection.collection_id) {
-            return Ok(None);
-        }
-        let Some(identity) = self.local_identity.as_ref() else {
-            return Ok(None);
-        };
-
-        let is_registered = registration_exists(acp.as_ref(), collection, policy, doc_id).await?;
-        if !is_registered {
-            return Ok(Some(MergeOutcome::retryable_skip(
-                "replicated protected document is not yet registered in local ACP",
-            )));
-        }
-
-        if self
-            .node_reads(acp.as_ref(), identity, collection, policy, doc_id)
-            .await?
-        {
-            return Ok(None);
-        }
-
-        Ok(Some(MergeOutcome::retryable_skip(
-            "replicated protected document is not yet readable by local node",
-        )))
-    }
-
-    async fn on_encrypted_link(
-        &self,
-        doc_id: &str,
-        collection: &CollectionVersion,
-        metadata: &BlockMetadata<'_>,
-    ) -> Result<Option<MergeOutcome>, MergeError> {
-        let Some(acp) = self.document_acp() else {
-            return Ok(None);
-        };
-        let Some(policy) = &collection.policy else {
-            return Ok(None);
-        };
-        if !self.strict_replicated_doc_access.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-
-        if metadata.allows_explicit_replay_for(&collection.collection_id) {
-            tracing::info!(
-                doc_id = %doc_id,
-                sender_peer = metadata.sender_peer.unwrap_or(""),
-                authorizer = metadata
-                    .explicit_replay_authorization
-                    .as_ref()
-                    .map(|authorization| authorization.authorizer_did.as_str())
-                    .unwrap_or(""),
-                creator = metadata.effective_creator().unwrap_or(""),
-                "Allowing encrypted merge via explicit replicator path"
-            );
-            return Ok(None);
-        }
-
-        let is_registered = registration_exists(acp.as_ref(), collection, policy, doc_id).await?;
-
-        if is_registered {
-            return Ok(None);
-        }
-
-        Ok(Some(MergeOutcome::retryable_skip(
-            "encrypted replicated document is not yet registered in local ACP",
-        )))
+        Ok(acp
+            .document_registration(&policy.id, &policy.resource_name, doc_id)
+            .await
+            .map_err(lookup_failed)?
+            == DocumentRegistration::Awaited)
     }
 
     fn post_commit_action(
@@ -599,13 +582,236 @@ impl CompositeMergeHook for AcpCompositeMergeHook {
         }))
     }
 }
+impl AcpCompositeMergeHook {
+    pub(crate) async fn on_protected_update_merge(
+        &self,
+        doc_id: &str,
+        collection: &CollectionVersion,
+        frame: CompositeFrame<'_>,
+    ) -> Result<Option<MergeOutcome>, MergeError> {
+        let Some(acp) = self.document_acp() else {
+            return Ok(None);
+        };
+        let Some(policy) = &collection.policy else {
+            return Ok(None);
+        };
+        // Receiver read access (including explicit replay) is independent of
+        // the verified signer's authority to update this particular composite.
+        if frame.is_genesis {
+            return Ok(None);
+        }
+        let registration = acp
+            .document_registration(&policy.id, &policy.resource_name, doc_id)
+            .await
+            .map_err(lookup_failed)?;
+        // A node that is not strict judges only registered documents.
+        if registration != DocumentRegistration::Live && !self.strict() {
+            return Ok(None);
+        }
+        let permission = if frame.status == DELETED_STATUS {
+            DocumentPermission::Delete
+        } else {
+            DocumentPermission::Update
+        };
+        match governed_by(acp.as_ref(), collection, policy, doc_id, registration).await? {
+            Governor::Document => {}
+            // A document with no registration of its own is judged by its
+            // signer's permission on its collection.
+            Governor::Collection => {
+                let allowed = match frame.signer {
+                    Some(signer) => {
+                        self.signer_may(
+                            acp.as_ref(),
+                            signer.clone(),
+                            permission,
+                            policy,
+                            &collection.collection_id,
+                        )
+                        .await?
+                    }
+                    None => false,
+                };
+                return Ok((!allowed).then(|| {
+                    MergeOutcome::rejected(format!(
+                        "signer {} lacks {} permission on collection {}, which decides for document {} with no registration of its own",
+                        frame.signer.map_or("unsigned", identity::Did::as_str),
+                        permission.as_str(),
+                        collection.collection_id,
+                        doc_id
+                    ))
+                }));
+            }
+            // A document with no owner in a collection with none is public.
+            Governor::Nobody => return Ok(None),
+            // Never let lag, archive state or a retired policy become a
+            // write-authorization bypass, even on an explicit replay path: a
+            // document whose registration is awaited waits for it.
+            Governor::Awaited | Governor::Closed => {
+                return Ok(Some(MergeOutcome::retryable_skip(
+                    "replicated protected document is not yet registered in local ACP",
+                )));
+            }
+        }
 
-pub struct AcpMergeHandler<S: Store, B: blockstore::Blockstore> {
+        let signer = frame.signer;
+        let owed = if self.replicas_for(collection).is_some() {
+            acp.replica_owed(&policy.id, &policy.resource_name, doc_id)
+                .await
+                .map_err(|e| MergeError::MergeFailed(format!("ACP owed lookup failed: {}", e)))?
+        } else {
+            acp::ReplicaOwed::default()
+        };
+        let canonical = signer.map(|signer| acp.canonical_actor(signer));
+        // The provider has not seen a registration this node still owes, so
+        // its answer about anybody but the DID it names is not the
+        // provider's: the change waits.
+        if let Some(registrant) = &owed.registration {
+            if canonical.as_ref() != Some(&acp.canonical_actor(registrant)) {
+                self.settle_owed_replica(acp.as_ref(), policy, doc_id).await;
+                return Ok(Some(MergeOutcome::retryable_skip(
+                    "a registration of this replicated document is still owed to the ACP provider",
+                )));
+            }
+        }
+        let allowed = match signer {
+            Some(signer) => {
+                self.signer_may(acp.as_ref(), signer.clone(), permission, policy, doc_id)
+                    .await?
+            }
+            None => false,
+        };
+        let is_creator = canonical.is_some() && canonical == owed.creator;
+        if is_creator && (owed.creator_grants || (owed.adopted && !allowed)) {
+            self.settle_owed_replica(acp.as_ref(), policy, doc_id).await;
+            return Ok(Some(MergeOutcome::retryable_skip(
+                "the grants for this replicated document's creator are still owed to the ACP provider",
+            )));
+        }
+        if allowed {
+            return Ok(None);
+        }
+        Ok(Some(MergeOutcome::rejected(format!(
+            "signer {} lacks {} permission on protected document {}",
+            signer.map_or("unsigned", identity::Did::as_str),
+            permission.as_str(),
+            doc_id
+        ))))
+    }
+
+    async fn on_protected_composite_merge(
+        &self,
+        doc_id: &str,
+        collection: &CollectionVersion,
+        metadata: &BlockMetadata<'_>,
+        no_owner: bool,
+    ) -> Result<Option<MergeOutcome>, MergeError> {
+        let Some(acp) = self.document_acp() else {
+            return Ok(None);
+        };
+        let Some(policy) = &collection.policy else {
+            return Ok(None);
+        };
+        if !self.strict_replicated_doc_access.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        if metadata.allows_explicit_replay_for(&collection.collection_id) {
+            return Ok(None);
+        }
+        let Some(identity) = self.local_identity.as_ref() else {
+            return Ok(None);
+        };
+
+        let governor = governor(acp.as_ref(), collection, policy, doc_id, no_owner).await?;
+        if !governor.admits() {
+            return Ok(Some(MergeOutcome::retryable_skip(
+                "replicated protected document is not yet registered in local ACP",
+            )));
+        }
+        // A genesis that states its document has no owner is public before
+        // the transaction that merges it records the statement, unless the
+        // document's collection decides for it.
+        if governor == Governor::Nobody {
+            return Ok(None);
+        }
+
+        // A document its collection decides for is read as the collection
+        // lets this node read: it has no registration of its own to ask.
+        let read_as = if governor == Governor::Collection {
+            ""
+        } else {
+            doc_id
+        };
+        if self
+            .node_reads(acp.as_ref(), identity, collection, policy, read_as)
+            .await?
+        {
+            return Ok(None);
+        }
+
+        Ok(Some(MergeOutcome::retryable_skip(
+            "replicated protected document is not yet readable by local node",
+        )))
+    }
+
+    pub(crate) async fn on_encrypted_link_merge(
+        &self,
+        doc_id: &str,
+        collection: &CollectionVersion,
+        metadata: &BlockMetadata<'_>,
+        no_owner: bool,
+    ) -> Result<Option<MergeOutcome>, MergeError> {
+        let Some(acp) = self.document_acp() else {
+            return Ok(None);
+        };
+        let Some(policy) = &collection.policy else {
+            return Ok(None);
+        };
+        if !self.strict_replicated_doc_access.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+
+        if metadata.allows_explicit_replay_for(&collection.collection_id) {
+            tracing::info!(
+                doc_id = %doc_id,
+                sender_peer = metadata.sender_peer.unwrap_or(""),
+                authorizer = metadata
+                    .explicit_replay_authorization
+                    .as_ref()
+                    .map(|authorization| authorization.authorizer_did.as_str())
+                    .unwrap_or(""),
+                creator = metadata.effective_creator().unwrap_or(""),
+                "Allowing encrypted merge via explicit replicator path"
+            );
+            return Ok(None);
+        }
+
+        if governor(acp.as_ref(), collection, policy, doc_id, no_owner)
+            .await?
+            .admits()
+        {
+            return Ok(None);
+        }
+
+        Ok(Some(MergeOutcome::retryable_skip(
+            "encrypted replicated document is not yet registered in local ACP",
+        )))
+    }
+}
+
+pub struct AcpMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     inner: Arc<DbMergeHandler<S, B>>,
     hook: Arc<AcpCompositeMergeHook>,
 }
 
-impl<S: Store, B: blockstore::Blockstore> AcpMergeHandler<S, B> {
+impl<S, B> AcpMergeHandler<S, B>
+where
+    S: Store,
+    B: blockstore::Blockstore,
+{
     pub fn new(inner: Arc<DbMergeHandler<S, B>>) -> Self {
         let local_identity = inner
             .db

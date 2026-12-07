@@ -3,6 +3,7 @@
 use acp::error::Result as AcpResult;
 use acp::DocumentACP;
 use acp::DocumentPermission;
+use acp::DocumentRegistration;
 use acp::Identity;
 use defra_core::RequestContext;
 use identity::Did;
@@ -81,6 +82,19 @@ impl AcpRegistrationProjection {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
+    ) -> crate::Result<acp::OwedDenial> {
+        self.owed_denial_acp(acp, identity, policy_id, resource_name, doc_id)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+
+    pub(super) async fn owed_denial_acp(
+        &self,
+        acp: &dyn DocumentACP,
+        identity: &Identity,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
     ) -> AcpResult<acp::OwedDenial> {
         match &self.denials {
             Some(denials) => {
@@ -110,6 +124,17 @@ impl AcpRegistrationProjection {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
+    ) -> crate::Result<Option<acp::PendingRegistration>> {
+        Ok(self
+            .owed_registration_acp(policy_id, resource_name, doc_id)
+            .await?)
+    }
+
+    async fn owed_registration_acp(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
     ) -> AcpResult<Option<acp::PendingRegistration>> {
         let Some(pending) = &self.pending else {
             return Ok(None);
@@ -123,14 +148,41 @@ impl AcpRegistrationProjection {
         policy_id: &str,
         resource_name: &str,
         doc_id: &str,
+    ) -> crate::Result<Option<Did>> {
+        self.owed_creator_acp(policy_id, resource_name, doc_id)
+            .await
+            .map_err(crate::error::QueryError::from)
+    }
+
+    pub(super) async fn owed_creator_acp(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
     ) -> AcpResult<Option<Did>> {
-        let Some(pending) = &self.pending else {
-            return Ok(None);
-        };
-        Ok(pending
-            .get(policy_id, resource_name, doc_id)
+        Ok(self
+            .owed_registration_acp(policy_id, resource_name, doc_id)
             .await?
             .map(|owed| owed.creator))
+    }
+
+    /// Whether this transaction sees a record that the document has no
+    /// owner.
+    pub(crate) async fn states_no_owner(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> AcpResult<bool> {
+        match &self.pending {
+            Some(pending) => {
+                pending
+                    .unowned()
+                    .contains(policy_id, resource_name, doc_id)
+                    .await
+            }
+            None => Ok(false),
+        }
     }
 
     /// The actor that staged an archive owed on one object, if it is still
@@ -163,7 +215,7 @@ async fn owed_creator(
     match projection {
         Some(projection) if !acp.supports_transactions() => {
             projection
-                .owed_creator(policy_id, resource_name, doc_id)
+                .owed_creator_acp(policy_id, resource_name, doc_id)
                 .await
         }
         _ => Ok(None),
@@ -183,7 +235,7 @@ async fn owed_reader(
 ) -> AcpResult<Option<Option<Did>>> {
     match projection {
         Some(projection) if !acp.supports_transactions() => Ok(projection
-            .owed_registration(policy_id, resource_name, doc_id)
+            .owed_registration_acp(policy_id, resource_name, doc_id)
             .await?
             .map(|owed| (!owed.hidden()).then_some(owed.creator))),
         _ => Ok(None),
@@ -208,7 +260,7 @@ async fn owed_denial(
     match projection {
         Some(projection) if !acp.supports_transactions() => {
             projection
-                .owed_denial(acp, identity, policy_id, resource_name, doc_id)
+                .owed_denial_acp(acp, identity, policy_id, resource_name, doc_id)
                 .await
         }
         _ => Ok(acp::OwedDenial::None),
@@ -358,27 +410,84 @@ fn is_creator(identity: &Identity, creator: &Did) -> bool {
     matches!(identity, Identity::Authenticated(did) if did == creator)
 }
 
-/// Check document registration using an explicit request/transaction projection.
-pub async fn is_doc_registered_with_projection(
+/// Resolve document registration using an explicit request/transaction projection.
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "the provider's answer, which every caller reads as an ACP result"
+    )
+)]
+pub async fn document_registration_with_projection(
     acp: &dyn DocumentACP,
     projection: Option<&AcpRegistrationProjection>,
     policy_id: &str,
     resource_name: &str,
     doc_id: &str,
-) -> AcpResult<bool> {
+) -> AcpResult<DocumentRegistration> {
     if owed_creator(acp, projection, policy_id, resource_name, doc_id)
         .await?
         .is_some()
     {
-        return Ok(true);
+        return Ok(DocumentRegistration::Live);
     }
-    acp.is_doc_registered(policy_id, resource_name, doc_id)
-        .await
+    let answer = acp
+        .document_registration(policy_id, resource_name, doc_id)
+        .await?;
+    stated_in_transaction(projection, answer, policy_id, resource_name, doc_id).await
+}
+
+/// Whether the transaction behind `projection` sees a record that the
+/// document has no owner: such a document is open to everyone unless it is
+/// closed, before the transaction that stored its first block commits as
+/// after it.
+async fn stated_through(
+    projection: Option<&AcpRegistrationProjection>,
+    policy_id: &str,
+    resource_name: &str,
+    doc_id: &str,
+) -> AcpResult<bool> {
+    match projection {
+        Some(projection) => {
+            projection
+                .states_no_owner(policy_id, resource_name, doc_id)
+                .await
+        }
+        None => Ok(false),
+    }
+}
+
+/// A provider's answer about a document, read with the no-owner records the
+/// transaction sees, its own included: a document whose first block this
+/// transaction stored with the statement that it has no owner is public
+/// before the commit, as it is after it ([`acp::unowned`]).
+async fn stated_in_transaction(
+    projection: Option<&AcpRegistrationProjection>,
+    answer: DocumentRegistration,
+    policy_id: &str,
+    resource_name: &str,
+    doc_id: &str,
+) -> AcpResult<DocumentRegistration> {
+    let waits = matches!(
+        answer,
+        DocumentRegistration::Awaited | DocumentRegistration::Live
+    );
+    match projection {
+        Some(projection)
+            if waits
+                && projection
+                    .states_no_owner(policy_id, resource_name, doc_id)
+                    .await? =>
+        {
+            Ok(DocumentRegistration::Public)
+        }
+        _ => Ok(answer),
+    }
 }
 
 /// Resolve registration state from attempt-local projection, the live
 /// transaction provider, or an exact request memo for external providers.
-pub async fn is_doc_registered_with_prepared_inputs(
+pub async fn document_registration_with_prepared_inputs(
     acp: &dyn DocumentACP,
     projection: Option<&AcpRegistrationProjection>,
     identity: &Identity,
@@ -386,16 +495,16 @@ pub async fn is_doc_registered_with_prepared_inputs(
     resource_name: &str,
     doc_id: &str,
     inputs: Option<&crate::prepared::PreparedInputMemo>,
-) -> crate::error::Result<bool> {
+) -> crate::error::Result<DocumentRegistration> {
     if owed_creator(acp, projection, policy_id, resource_name, doc_id)
         .await
         .map_err(crate::error::QueryError::from_acp)?
         .is_some()
     {
-        return Ok(true);
+        return Ok(DocumentRegistration::Live);
     }
     let Some(inputs) = inputs.filter(|_| !acp.supports_transactions()) else {
-        return is_doc_registered_with_projection(
+        return document_registration_with_projection(
             acp,
             projection,
             policy_id,
@@ -410,7 +519,7 @@ pub async fn is_doc_registered_with_prepared_inputs(
         .and_then(|did| acp.bearer_token_for(did.as_str()));
     let exact_request = serde_json::to_vec(&(
         identity.did().map(Did::as_str).unwrap_or("anonymous"),
-        "registered",
+        "registration",
         policy_id,
         resource_name,
         doc_id,
@@ -424,14 +533,42 @@ pub async fn is_doc_registered_with_prepared_inputs(
     let Some(response) = inputs.get(&request) else {
         return Err(crate::error::QueryError::NeedsInput(request));
     };
-    serde_json::from_slice(&response).map_err(|error| {
+    let answer = serde_json::from_slice(&response).map_err(|error| {
         crate::error::QueryError::execution(format!("cached ACP response is invalid: {error}"))
-    })
+    })?;
+    stated_in_transaction(projection, answer, policy_id, resource_name, doc_id)
+        .await
+        .map_err(crate::error::QueryError::from_acp)
 }
 
 /// Check document access using an explicit request/transaction projection.
 #[allow(clippy::too_many_arguments)]
 pub async fn check_doc_access_with_projection(
+    acp: &dyn DocumentACP,
+    projection: Option<&AcpRegistrationProjection>,
+    identity: &Identity,
+    permission: DocumentPermission,
+    policy_id: &str,
+    resource_name: &str,
+    doc_id: &str,
+    for_commit_history: bool,
+) -> crate::Result<bool> {
+    check_doc_access_with_projection_acp(
+        acp,
+        projection,
+        identity,
+        permission,
+        policy_id,
+        resource_name,
+        doc_id,
+        for_commit_history,
+    )
+    .await
+    .map_err(crate::error::QueryError::from)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn check_doc_access_with_projection_acp(
     acp: &dyn DocumentACP,
     projection: Option<&AcpRegistrationProjection>,
     identity: &Identity,
@@ -456,6 +593,12 @@ pub async fn check_doc_access_with_projection(
     }
     if let Some(reader) = owed_reader(acp, projection, policy_id, resource_name, doc_id).await? {
         return Ok(is_owed_reader(identity, reader));
+    }
+    if stated_through(projection, policy_id, resource_name, doc_id).await? {
+        return Ok(acp
+            .document_registration(policy_id, resource_name, doc_id)
+            .await?
+            != DocumentRegistration::Closed);
     }
     if let Some(decided) = decided_by_owed(
         acp,
@@ -512,7 +655,7 @@ pub async fn check_doc_access_with_prepared_inputs(
         return Ok(is_owed_reader(identity, reader));
     }
     let Some(inputs) = inputs.filter(|_| !acp.supports_transactions()) else {
-        return check_doc_access_with_projection(
+        return check_doc_access_with_projection_acp(
             acp,
             projection,
             identity,
@@ -525,6 +668,22 @@ pub async fn check_doc_access_with_prepared_inputs(
         .await
         .map_err(crate::error::QueryError::from_acp);
     };
+    if stated_through(projection, policy_id, resource_name, doc_id)
+        .await
+        .map_err(crate::error::QueryError::from_acp)?
+    {
+        return Ok(document_registration_with_prepared_inputs(
+            acp,
+            projection,
+            identity,
+            policy_id,
+            resource_name,
+            doc_id,
+            Some(inputs),
+        )
+        .await?
+            != DocumentRegistration::Closed);
+    }
     if let Some(decided) = decided_by_owed_with_inputs(
         acp,
         projection,
@@ -675,7 +834,7 @@ async fn doc_read_access(
             .and_then(|did| acp.bearer_token_for(did.as_str()));
         let request_bytes = serde_json::to_vec(&(
             identity.did().map(Did::as_str).unwrap_or("anonymous"),
-            "registered",
+            "registration",
             policy_id,
             resource_name,
             object_id,
@@ -689,13 +848,36 @@ async fn doc_read_access(
         let Some(response) = inputs.get(&request) else {
             return Err(crate::error::QueryError::NeedsInput(request));
         };
-        let registered = serde_json::from_slice::<bool>(&response)
+        let answer = serde_json::from_slice::<DocumentRegistration>(&response)
             .map_err(|error| crate::error::QueryError::execution(error.to_string()))?;
-        if !registered {
-            return Ok(DocAccess {
-                has_access: acp.unregistered_documents_are_public(),
-                explicit: false,
-            });
+        let registration =
+            stated_in_transaction(projection, answer, policy_id, resource_name, object_id)
+                .await
+                .map_err(crate::error::QueryError::from_acp)?;
+        match registration {
+            DocumentRegistration::Public => {
+                return Ok(DocAccess {
+                    has_access: true,
+                    explicit: false,
+                });
+            }
+            // Its creator's registration is on its way: until it lands
+            // nobody reads the object, and no collection policy opens it.
+            DocumentRegistration::Awaited => {
+                return Ok(DocAccess {
+                    has_access: false,
+                    explicit: true,
+                });
+            }
+            DocumentRegistration::Closed => {
+                return Ok(DocAccess {
+                    has_access: false,
+                    // Where absence is public, closed is an archived object or a
+                    // retired policy, which no collection policy reopens.
+                    explicit: acp.unregistered_documents_are_public(),
+                });
+            }
+            DocumentRegistration::Live => {}
         }
         let allowed = check_doc_access_with_prepared_inputs(
             acp,
@@ -890,7 +1072,7 @@ mod tests {
     fn private_unregistered_doc_denies_overlay_and_shared_reads() {
         workers::block_on(async {
             use acp::read_access::{check_doc_read_access, ObjectAccessChecker};
-            let acp = NoopDocumentAcp(false);
+            let acp = NoopDocumentAcp::public(false);
             let projection = AcpRegistrationProjection::detached();
             let checker = crate::txn::OverlayChecker {
                 acp: &acp,
@@ -927,7 +1109,7 @@ mod tests {
                 crate::prepared::PreparedInputKind::AcpDecision,
                 serde_json::to_vec(&(
                     "anonymous",
-                    "registered",
+                    "registration",
                     "policy",
                     "User",
                     "doc-1",
@@ -935,10 +1117,11 @@ mod tests {
                 ))
                 .unwrap(),
             );
-            assert_eq!(&*memo.insert(doc_request, b"false".as_slice()), b"false");
+            let public = serde_json::to_vec(&DocumentRegistration::Public).unwrap();
+            assert_eq!(&*memo.insert(doc_request, public.as_slice()), public);
             let request_bytes = serde_json::to_vec(&(
                 "anonymous",
-                "registered",
+                "registration",
                 "policy",
                 "User",
                 "collection-1",
@@ -949,7 +1132,8 @@ mod tests {
                 crate::prepared::PreparedInputKind::AcpDecision,
                 request_bytes,
             );
-            memo.insert(request, std::sync::Arc::<[u8]>::from(b"true".as_slice()));
+            let live = serde_json::to_vec(&DocumentRegistration::Live).unwrap();
+            memo.insert(request, std::sync::Arc::<[u8]>::from(live));
             let permission_request = crate::prepared::PreparedInputRequest::new(
                 crate::prepared::PreparedInputKind::AcpDecision,
                 serde_json::to_vec(&(
@@ -968,7 +1152,7 @@ mod tests {
             );
 
             let allowed = check_doc_read_access_with_prepared_inputs(
-                &NoopDocumentAcp(true),
+                &NoopDocumentAcp::public(true),
                 Some(&projection),
                 &Identity::Anonymous,
                 "policy",
@@ -988,11 +1172,272 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn archived_document_is_closed_before_collection_policy() {
+        workers::block_on(async {
+            use acp::read_access::{check_doc_read_access, ObjectAccessChecker};
+
+            let acp = NoopDocumentAcp::archived_in_readable("collection-1");
+            let checker = crate::txn::OverlayChecker {
+                acp: &acp,
+                projection: None,
+                identity: &Identity::Anonymous,
+                for_commit_history: false,
+            };
+            assert!(
+                checker
+                    .object_access("policy", "User", "collection-1")
+                    .await
+                    .unwrap()
+                    .has_access,
+                "the collection policy grants the read"
+            );
+            let allowed =
+                check_doc_read_access(&checker, "policy", "User", "collection-1", true, "doc-1")
+                    .await
+                    .unwrap();
+            assert!(
+                !allowed,
+                "an archived object must not fall back to its collection policy"
+            );
+        })
+        .unwrap()
+    }
+
+    /// The direct checker, which the p2p read gate, block verification and
+    /// KMS key release use, keeps an archived object of a branchable
+    /// collection closed although the collection policy grants the read.
+    #[test]
+    fn archived_document_is_closed_to_the_direct_checker_before_collection_policy() {
+        workers::block_on(async {
+            use acp::read_access::{check_doc_read_access, DirectChecker, ObjectAccessChecker};
+
+            let acp = NoopDocumentAcp::archived_in_readable("collection-1");
+            let checker = DirectChecker {
+                acp: &acp,
+                identity: &Identity::Anonymous,
+            };
+            assert!(
+                checker
+                    .object_access("policy", "User", "collection-1")
+                    .await
+                    .unwrap()
+                    .has_access,
+                "the collection policy grants the read"
+            );
+            assert!(
+                !check_doc_read_access(&checker, "policy", "User", "collection-1", true, "doc-1")
+                    .await
+                    .unwrap(),
+                "an archived object must not fall back to its collection policy"
+            );
+        })
+        .unwrap()
+    }
+
+    /// The prepared-input read of an external provider keeps an archived
+    /// object of a branchable collection closed although the collection
+    /// policy grants the read.
+    #[test]
+    fn archived_document_is_closed_to_prepared_inputs_before_collection_policy() {
+        workers::block_on(async {
+            let memo = crate::prepared::PreparedInputMemo::default();
+            let answer = |kind: &str, object: &str, response: Vec<u8>| {
+                let request = crate::prepared::PreparedInputRequest::new(
+                    crate::prepared::PreparedInputKind::AcpDecision,
+                    serde_json::to_vec(&(
+                        "anonymous",
+                        kind,
+                        "policy",
+                        "User",
+                        object,
+                        None::<String>,
+                    ))
+                    .unwrap(),
+                );
+                memo.insert(request, std::sync::Arc::<[u8]>::from(response));
+            };
+            let encode = |registration| serde_json::to_vec(&registration).unwrap();
+            answer(
+                "registration",
+                "doc-1",
+                encode(DocumentRegistration::Closed),
+            );
+            answer(
+                "registration",
+                "collection-1",
+                encode(DocumentRegistration::Live),
+            );
+            answer("read", "collection-1", b"true".to_vec());
+
+            let acp = NoopDocumentAcp::public(true);
+            assert!(
+                check_doc_read_access_with_prepared_inputs(
+                    &acp,
+                    None,
+                    &Identity::Anonymous,
+                    "policy",
+                    "User",
+                    "collection-1",
+                    true,
+                    "collection-1",
+                    Some(&memo),
+                )
+                .await
+                .unwrap(),
+                "the collection policy grants the read"
+            );
+            assert!(
+                !check_doc_read_access_with_prepared_inputs(
+                    &acp,
+                    None,
+                    &Identity::Anonymous,
+                    "policy",
+                    "User",
+                    "collection-1",
+                    true,
+                    "doc-1",
+                    Some(&memo),
+                )
+                .await
+                .unwrap(),
+                "an archived object must not fall back to its collection policy"
+            );
+        })
+        .unwrap()
+    }
+
+    /// The direct checker and the transaction overlay keep a document whose
+    /// registration is awaited closed although the policy of its branchable
+    /// collection grants the read.
+    #[test]
+    fn awaited_document_is_closed_to_the_direct_checker_and_the_overlay() {
+        workers::block_on(async {
+            use acp::read_access::{check_doc_read_access, DirectChecker, ObjectAccessChecker};
+
+            let acp = NoopDocumentAcp::awaiting_in_readable("collection-1");
+            let direct = DirectChecker {
+                acp: &acp,
+                identity: &Identity::Anonymous,
+            };
+            let projection = AcpRegistrationProjection::detached();
+            let overlay = crate::txn::OverlayChecker {
+                acp: &acp,
+                projection: Some(&projection),
+                identity: &Identity::Anonymous,
+                for_commit_history: false,
+            };
+            let checkers: [&dyn ObjectAccessChecker; 2] = [&direct, &overlay];
+            for checker in checkers {
+                assert!(
+                    checker
+                        .object_access("policy", "User", "collection-1")
+                        .await
+                        .unwrap()
+                        .has_access,
+                    "the collection policy grants the read"
+                );
+                let awaited = checker
+                    .object_access("policy", "User", "doc-1")
+                    .await
+                    .unwrap();
+                assert!(!awaited.has_access && awaited.explicit);
+                assert!(
+                    !check_doc_read_access(
+                        checker,
+                        "policy",
+                        "User",
+                        "collection-1",
+                        true,
+                        "doc-1"
+                    )
+                    .await
+                    .unwrap(),
+                    "an awaited document must not fall back to its collection policy"
+                );
+            }
+        })
+        .unwrap()
+    }
+
+    /// A document whose creator's registration is awaited is read by
+    /// nobody, and the policy of its branchable collection, which grants the
+    /// read, does not open it: the document will have an owner.
+    #[test]
+    fn awaited_document_is_closed_to_prepared_inputs_before_collection_policy() {
+        workers::block_on(async {
+            let memo = crate::prepared::PreparedInputMemo::default();
+            let answer = |kind: &str, object: &str, response: Vec<u8>| {
+                let request = crate::prepared::PreparedInputRequest::new(
+                    crate::prepared::PreparedInputKind::AcpDecision,
+                    serde_json::to_vec(&(
+                        "anonymous",
+                        kind,
+                        "policy",
+                        "User",
+                        object,
+                        None::<String>,
+                    ))
+                    .unwrap(),
+                );
+                memo.insert(request, std::sync::Arc::<[u8]>::from(response));
+            };
+            let encode = |registration| serde_json::to_vec(&registration).unwrap();
+            answer(
+                "registration",
+                "doc-1",
+                encode(DocumentRegistration::Awaited),
+            );
+            answer(
+                "registration",
+                "doc-2",
+                encode(DocumentRegistration::Public),
+            );
+            answer(
+                "registration",
+                "collection-1",
+                encode(DocumentRegistration::Live),
+            );
+            answer("read", "collection-1", b"true".to_vec());
+
+            let acp = NoopDocumentAcp::public(true);
+            let reads = |branchable: bool, doc: &'static str| {
+                let (acp, memo) = (&acp, &memo);
+                async move {
+                    check_doc_read_access_with_prepared_inputs(
+                        acp,
+                        None,
+                        &Identity::Anonymous,
+                        "policy",
+                        "User",
+                        "collection-1",
+                        branchable,
+                        doc,
+                        Some(memo),
+                    )
+                    .await
+                    .unwrap()
+                }
+            };
+            assert!(!reads(false, "doc-1").await, "awaited is not public");
+            assert!(
+                !reads(true, "doc-1").await,
+                "an awaited document must not fall back to its collection policy"
+            );
+            assert!(reads(false, "doc-2").await, "no owner is public");
+            assert!(
+                reads(true, "doc-2").await,
+                "a document with no owner is read as its collection is"
+            );
+        })
+        .unwrap()
+    }
+
     #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
     #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
     impl DocumentACP for NoopDocumentAcp {
         fn unregistered_documents_are_public(&self) -> bool {
-            self.0
+            self.public
         }
 
         async fn register_doc_object(
@@ -1010,9 +1455,35 @@ mod tests {
             &self,
             _policy_id: &str,
             _resource_name: &str,
-            _doc_id: &str,
+            doc_id: &str,
         ) -> AcpResult<bool> {
-            Ok(false)
+            Ok(self.readable_object == Some(doc_id))
+        }
+
+        async fn is_doc_unregistered(
+            &self,
+            _policy_id: &str,
+            _resource_name: &str,
+            doc_id: &str,
+        ) -> AcpResult<bool> {
+            Ok(self.unregistered && self.readable_object != Some(doc_id))
+        }
+
+        async fn document_registration(
+            &self,
+            _policy_id: &str,
+            _resource_name: &str,
+            doc_id: &str,
+        ) -> AcpResult<DocumentRegistration> {
+            Ok(if self.readable_object == Some(doc_id) {
+                DocumentRegistration::Live
+            } else if self.awaited {
+                DocumentRegistration::Awaited
+            } else if self.public && self.unregistered {
+                DocumentRegistration::Public
+            } else {
+                DocumentRegistration::Closed
+            })
         }
 
         async fn get_doc_owner(
@@ -1030,9 +1501,9 @@ mod tests {
             _permission: DocumentPermission,
             _policy_id: &str,
             _resource_name: &str,
-            _doc_id: &str,
+            doc_id: &str,
         ) -> AcpResult<bool> {
-            Ok(false)
+            Ok(self.readable_object == Some(doc_id))
         }
 
         async fn add_actor_relationship(
@@ -1071,5 +1542,42 @@ mod tests {
         }
     }
 
-    struct NoopDocumentAcp(bool);
+    struct NoopDocumentAcp {
+        public: bool,
+        unregistered: bool,
+        /// The one object that is registered and readable by everyone.
+        readable_object: Option<&'static str>,
+        /// Every other object awaits its creator's registration.
+        awaited: bool,
+    }
+
+    impl NoopDocumentAcp {
+        fn public(public: bool) -> Self {
+            Self {
+                public,
+                unregistered: true,
+                readable_object: None,
+                awaited: false,
+            }
+        }
+
+        /// Every object archived but `collection`, whose policy grants reads.
+        fn archived_in_readable(collection: &'static str) -> Self {
+            Self {
+                public: true,
+                unregistered: false,
+                readable_object: Some(collection),
+                awaited: false,
+            }
+        }
+
+        /// Every object awaiting its registration but `collection`, whose
+        /// policy grants reads.
+        fn awaiting_in_readable(collection: &'static str) -> Self {
+            Self {
+                awaited: true,
+                ..Self::archived_in_readable(collection)
+            }
+        }
+    }
 }

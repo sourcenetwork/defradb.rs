@@ -38,7 +38,7 @@ const WILDCARD_EVENT_PERMISSIONS: &[NodePermission] = &[
     NodePermission::DacStatus,
 ];
 
-fn parse_event_filter(event: Option<&str>) -> Result<EventSubscriptionFilter, HttpError> {
+fn parse_event_filter(event: Option<&str>) -> crate::Result<EventSubscriptionFilter> {
     match event {
         None => Ok(EventSubscriptionFilter {
             permissions: WILDCARD_EVENT_PERMISSIONS,
@@ -92,7 +92,7 @@ impl EventAccessContext {
         &self,
         collection_id: &str,
         doc_id: &str,
-    ) -> Result<bool, HttpError> {
+    ) -> crate::Result<bool> {
         let dac_bypass = resolve_dac_bypass(&self.state, &self.identity).await;
         let Some(collections) = &self.collections else {
             // Without collection metadata we cannot safely prove visibility.
@@ -104,13 +104,13 @@ impl EventAccessContext {
         let collection = match collections
             .find_collection_by_id(collection_id)
             .await
-            .map_err(HttpError::Internal)?
+            .map_err(crate::error::internal_operation)?
         {
             Some(collection) => Some(collection),
             None => collections
                 .get_collection_by_version_id(collection_id)
                 .await
-                .map_err(HttpError::Internal)?,
+                .map_err(crate::error::internal_operation)?,
         };
 
         // An unknown collection could be a chunk one, which is gated even without ACP.
@@ -184,7 +184,7 @@ pub async fn events_sse(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<EventsQuery>,
-) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, HttpError> {
+) -> crate::Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
     let filter = parse_event_filter(params.event.as_deref())?;
     for permission in filter.permissions {
         require_permission(&state, &identity, *permission).await?;

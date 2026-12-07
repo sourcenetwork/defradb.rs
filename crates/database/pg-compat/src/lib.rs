@@ -17,6 +17,7 @@ use tracing::{error, info};
 
 use handler::{DefraHandlerFactory, DefraQueryHandler};
 
+pub use error::{PgCompatError, Result};
 pub use handler::SchemaManager;
 
 /// Postgres wire protocol compatibility server for DefraDB.
@@ -59,7 +60,7 @@ impl PgServer {
     /// edge stops accepting. Each connection finishes the message in
     /// progress and closes, an idle one at once, and the server returns once
     /// they have.
-    pub async fn run(self) -> Result<(), Box<dyn std::error::Error>> {
+    pub async fn run(self) -> Result<()> {
         let listener = TcpListener::bind(self.address).await?;
         info!(
             "Postgres wire protocol server listening on {}",

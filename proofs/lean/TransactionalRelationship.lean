@@ -8,7 +8,13 @@ as owed, to be sent after the commit (owed staging). A provider that does
 neither is refused. Either way the native NAC and DAC owners still decide
 authority, the request must still be fresh and the server able to stage it.
 The caller owns commit or discard: a discarded transaction takes an owed
-change with it. -/
+change with it.
+
+HTTP operation implementations keep their behavior in private `_message`
+helpers. Their trait methods wrap the existing message in `HttpError::Operation`;
+the route unwraps it before the existing status classifier. Caller selection,
+transaction binding, authority checks, and side effects are unchanged.
+-/
 namespace TransactionalRelationship
 open Lean
 
@@ -100,6 +106,28 @@ theorem http_rejects_embedder : compatibleServer true true = false := by rfl
 
 /-- An embedded node without HTTP may keep its embedder ownership mode. -/
 theorem local_embedder_allowed : compatibleServer false true = true := by rfl
+
+/-- A remote lookup either establishes authority, refuses it, or fails to answer. -/
+inductive RemoteAnswer where
+  | allowed
+  | refused
+  | unavailable
+
+/-- A remote statement adds its owed change only after authorization.
+Earlier statements are already in the transaction when this statement begins. -/
+def finishRemoteStatement (earlier : List Change) (change : Change)
+    (answer : RemoteAnswer) : List Change :=
+  match answer with
+  | .allowed => earlier ++ [change]
+  | .refused | .unavailable => earlier
+
+/-- A failed lookup preserves all earlier writes and adds no owed change. -/
+theorem unavailable_preserves_earlier_writes (earlier : List Change) (change : Change) :
+    finishRemoteStatement earlier change .unavailable = earlier := by rfl
+
+/-- A refusal also preserves earlier writes and adds no owed change. -/
+theorem refused_preserves_earlier_writes (earlier : List Change) (change : Change) :
+    finishRemoteStatement earlier change .refused = earlier := by rfl
 
 /-- The model emits its decisions for native conformance tests. -/
 def evaluate (json : Json) : Except String Json := do

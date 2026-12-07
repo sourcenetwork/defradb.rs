@@ -74,18 +74,21 @@ pub(crate) struct PreparedCreateBlocks {
     pub computed: crate::block::builder::ComputedBlocks,
 }
 
-pub(crate) async fn prepare_keys<S: Store + 'static>(
+pub(crate) async fn prepare_keys<S>(
     db: &DB<S>,
     doc: &mut Document,
     identity: DocRef,
     modified_fields: Option<&RapidHashSet<String>>,
     config: Option<&EncryptionConfig>,
-) -> query::error::Result<()> {
+) -> query::error::Result<()>
+where
+    S: Store + 'static,
+{
     prepare_keys_with_stores(db, doc, identity, modified_fields, config, None, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
+pub(crate) async fn prepare_keys_with_stores<S>(
     db: &DB<S>,
     doc: &mut Document,
     identity: DocRef,
@@ -93,7 +96,10 @@ pub(crate) async fn prepare_keys_with_stores<S: Store + 'static>(
     config: Option<&EncryptionConfig>,
     stores: Option<(&datastore::NamespaceView, &datastore::NamespaceView)>,
     prior: Option<&WritePreparation>,
-) -> query::error::Result<()> {
+) -> query::error::Result<()>
+where
+    S: Store + 'static,
+{
     if let Some(prepared) = doc.write_preparation() {
         if prepared.collection_short_id != identity.collection_short_id
             || prepared.doc_short_id != identity.doc_short_id
@@ -540,7 +546,7 @@ where
         let authority = acp::outbox::prepare_relationship(provider, &stage)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        memo.insert_projection_authority(request, Arc::new(authority));
+        memo.insert_relationship_authority(request, Arc::new(authority));
         answers[index] = Some(Arc::from(b"true".as_slice()));
     }
     let ordinary_answers = resolve_inputs(db, context, ordinary).await?;
@@ -642,10 +648,10 @@ where
         .iter()
         .map(|request| {
             let input = defra_core::signing::RemoteSignatureInput::decode(request.exact_request())
-                .map_err(query::error::QueryError::execution)?;
+                .map_err(query::error::QueryError::Core)?;
             let remote = input
                 .remote_signer(config)
-                .map_err(query::error::QueryError::execution)?;
+                .map_err(query::error::QueryError::Core)?;
             Ok(crate::remote_inputs::Signature {
                 signer: crate::remote_inputs::Signer {
                     remote,
@@ -671,7 +677,10 @@ pub(crate) fn prepared_identity(doc: &Document) -> Option<DocRef> {
         .map(|prepared| DocRef::new(prepared.collection_short_id, prepared.doc_short_id))
 }
 
-impl<S: Store + 'static> crate::AutoCommitMutator<S> {
+impl<S> crate::AutoCommitMutator<S>
+where
+    S: Store + 'static,
+{
     pub(super) async fn prepare_request_write(
         &self,
         context: &defra_core::RequestContext,
@@ -805,6 +814,7 @@ impl<S: Store + 'static> crate::AutoCommitMutator<S> {
         };
         if modified_fields.is_none() {
             if let Some(signing_config) = signing_config {
+                let no_owner = self.db.states_no_owner(collection.schema(), context);
                 let blocks = if signing_config.remote_signer.is_some() {
                     let inputs = query::prepared::PreparedInputMemo::default();
                     loop {
@@ -816,6 +826,7 @@ impl<S: Store + 'static> crate::AutoCommitMutator<S> {
                             context.encryption(),
                             Some(signing_config),
                             Some(&inputs),
+                            no_owner,
                         ) {
                             Ok(blocks) => break blocks,
                             Err(crate::block::builder::BuildError::NeedsInput(request)) => {
@@ -832,13 +843,15 @@ impl<S: Store + 'static> crate::AutoCommitMutator<S> {
                         }
                     }
                 } else {
-                    crate::block::builder::compute_document_blocks(
+                    crate::block::builder::compute_document_blocks_with_inputs(
                         collection.crdts(),
                         &doc,
                         collection.schema(),
                         identity,
                         context.encryption(),
                         Some(signing_config),
+                        None,
+                        no_owner,
                     )
                     .map_err(|error| {
                         query::error::QueryError::execution(format!(

@@ -14,6 +14,12 @@
 \*     AcpRegistrationProjection in crates/engine/query/src/txn/context.rs reads it back
 \*     (owed_creator), built per transaction by DbTxn::acp_registration_projection in
 \*     crates/database/db/src/txn/mod.rs.
+\* Public query helpers wrap errors in QueryError and delegate the decisions
+\* below to owed_creator_acp, is_doc_registered_with_projection_acp and
+\* check_doc_access_with_projection_acp in the same context.rs module. The
+\* required ObjectAccessChecker signature calls these same narrow helpers.
+\* No actor, snapshot, registration or permission decision moved across a
+\* transaction boundary; only the public error constructor changes.
 \* What happens to an owed registration after the commit is AcpOutbox.tla, not this model.
 \*
 \* THE MECHANISM.  An explicit DefraDB transaction writes ACP registrations and
@@ -256,7 +262,7 @@ INV_FailClosedActive ==
 
 \* ---- (1) ISOLATION -------------------------------------------------------------------
 \* When a txn had NO projection of its own for the doc, the overlay must fall through to the
-\* committed ACP state (is_doc_registered_with_projection and
+\* committed ACP state (document_registration_with_projection and
 \* check_doc_access_with_projection return the projected entry ONLY if present, else defer
 \* to acp.*). So any read GRANTED with
 \* ownHadProj=FALSE must be granted by the BARE committed state -- it can never be justified by

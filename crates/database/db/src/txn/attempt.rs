@@ -20,18 +20,19 @@ where
     ends: std::marker::PhantomData<fn() -> E>,
 }
 
-struct DbAttemptWithTxn<S, F>
+struct DbAttemptWithTxn<S, F, E>
 where
     S: Store,
 {
     db: Arc<crate::database::DB<S>>,
     run: F,
+    ends: std::marker::PhantomData<fn() -> E>,
 }
 
 impl<S, F, T, E> RetryAttemptFn for DbAttempt<S, F, E>
 where
     S: Store + 'static,
-    F: MaybeSend + for<'t> FnMut(&'t DbTxn<S>) -> MaybeBoxFuture<'t, std::result::Result<T, E>>,
+    F: MaybeSend + DbAttemptCallback<DbTxn<S>, E, Value = T>,
     T: Send + 'static,
     E: MaybeSend + 'static,
 {
@@ -48,17 +49,20 @@ where
             let value = (self.run)(&txn)
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(value) as RetryAttemptValue)
         })
     }
 }
 
-impl<S, F, T> RetryAttemptFn for DbAttemptWithTxn<S, F>
+impl<S, F, T, E> RetryAttemptFn for DbAttemptWithTxn<S, F, E>
 where
     S: Store + 'static,
-    F: MaybeSend + for<'t> FnMut(&'t LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+    F: MaybeSend + DbAttemptCallback<LentTxn<S>, E, Value = T>,
+    E: Send + 'static,
     T: Send + 'static,
 {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
@@ -75,7 +79,9 @@ where
                     "an attempt transaction was still lent when its work ended".into(),
                 )))
             })?;
-            let (io, callbacks) = txn.into_retry_attempt()?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(crate::error::retry_io_error)?;
             retry.finish_attempt_io(io, callbacks)?;
             Ok(Box::new(value) as RetryAttemptValue)
         })
@@ -90,7 +96,7 @@ where
     /// policy, and return what the attempt that committed returned.
     pub(crate) async fn transact_db<T, F>(self: &Arc<Self>, run: F) -> Result<T>
     where
-        F: MaybeSend + 'static + for<'t> FnMut(&'t DbTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+        F: MaybeSend + 'static + DbAttemptCallback<DbTxn<S>, Error, Value = T>,
         T: Send + 'static,
     {
         self.transact_db_or_end(run).await
@@ -103,9 +109,7 @@ where
         run: F,
     ) -> std::result::Result<T, E>
     where
-        F: MaybeSend
-            + 'static
-            + for<'t> FnMut(&'t DbTxn<S>) -> MaybeBoxFuture<'t, std::result::Result<T, E>>,
+        F: MaybeSend + 'static + DbAttemptCallback<DbTxn<S>, E, Value = T>,
         T: Send + 'static,
         E: From<Error> + MaybeSend + 'static,
     {
@@ -131,26 +135,51 @@ where
     /// Run `run` in an engine-retried transaction, lending that transaction
     /// to the closure for reads. Once the closure returns, every handle is
     /// gone, so the engine can commit the attempt it read and wrote in.
-    pub(crate) async fn transact_db_with_txn<T, F>(self: &Arc<Self>, run: F) -> Result<T>
+    pub(crate) async fn transact_db_with_txn<T, F, E>(
+        self: &Arc<Self>,
+        run: F,
+    ) -> std::result::Result<T, E>
     where
-        F: MaybeSend + 'static + for<'t> FnMut(&'t LentTxn<S>) -> MaybeBoxFuture<'t, Result<T>>,
+        F: MaybeSend + 'static + DbAttemptCallback<LentTxn<S>, E, Value = T>,
+        E: From<Error> + Send + 'static,
         T: Send + 'static,
     {
         let attempt = DbAttemptWithTxn {
             db: Arc::clone(self),
             run,
+            ends: std::marker::PhantomData,
         };
         let value = self
             .store()
             .transact_retry(self.options().retry_options(), Box::new(attempt))
             .await
-            .map_err(|error| match error.downcast_abort::<Error>() {
+            .map_err(|error| match error.downcast_abort::<E>() {
                 Ok(error) => error,
-                Err(error) => Error::Storage(error.into_storage()),
+                Err(error) => Error::Storage(error.into_storage()).into(),
             })?;
         value
             .downcast::<T>()
             .map(|value| *value)
-            .map_err(|_| Error::Other("invalid retried attempt result".into()))
+            .map_err(|_| Error::Other("invalid retried attempt result".into()).into())
     }
+}
+
+pub(crate) trait DbAttemptCallback<Txn, E>:
+    for<'transaction> FnMut(
+    &'transaction Txn,
+) -> MaybeBoxFuture<'transaction, std::result::Result<Self::Value, E>>
+{
+    type Value: Send + 'static;
+}
+
+impl<Callback, Txn, Value, E> DbAttemptCallback<Txn, E> for Callback
+where
+    Value: Send + 'static,
+    Callback: for<'transaction> FnMut(
+            &'transaction Txn,
+        )
+            -> MaybeBoxFuture<'transaction, std::result::Result<Value, E>>
+        + ?Sized,
+{
+    type Value = Value;
 }

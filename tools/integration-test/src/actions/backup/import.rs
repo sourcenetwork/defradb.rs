@@ -34,7 +34,7 @@ impl Op for ImportBackup {
         self.expected_error.as_deref()
     }
 
-    fn run(&self, state: &State) -> Result<Value, Failure> {
+    fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
         let content = self.through_file()?;
         // The import signs with the acting client's own key, as Go's import
@@ -61,7 +61,7 @@ impl Action for ImportBackup {
 
 impl ImportBackup {
     /// The backup as the node reads it back from its file.
-    fn through_file(&self) -> Result<String, Failure> {
+    fn through_file(&self) -> crate::Result<String> {
         let file = BackupFile::new(false)?;
         if !self.missing_file {
             file.write(self.import_content.as_str())?;
@@ -96,7 +96,7 @@ impl CliRun for ImportBackup {
             }
             let args = ["--development", "backup", "import", file.as_str()];
             state
-                .defra_client_as(action.common.node(), None, identity, &args)
+                .defra_client_as_harness(action.common.node(), None, identity, &args)
                 .map(|_| json!({}))
                 .map_err(Failure::operation)
         });

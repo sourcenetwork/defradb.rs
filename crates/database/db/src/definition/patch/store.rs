@@ -2,7 +2,10 @@ use super::*;
 use std::sync::Arc;
 use storage::corekv::{OnAbort, OnCommit};
 
-impl<S: Store> crate::database::DB<S> {
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Create and store a new schema version from a validated patched schema.
     ///
     /// Handles unique index creation, CID generation, placeholder/pending
@@ -104,7 +107,7 @@ impl<S: Store> crate::database::DB<S> {
                         }) {
                             Ok(Some(index)) => indexes_to_add.push(index),
                             Ok(None) => {}
-                            Err(e) => return Err(Error::InvalidPatch(e.to_string())),
+                            Err(e) => return Err(Error::InvalidSchemaPatch(e)),
                         }
                     }
                 }
@@ -191,7 +194,7 @@ impl<S: Store> crate::database::DB<S> {
             match systemstore
                 .get(&placeholder_key.bytes())
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
             {
                 Some(data) => {
                     let placeholder: CollectionVersion =
@@ -415,13 +418,13 @@ impl<S: Store> crate::database::DB<S> {
             systemstore
                 .set(&old_version_key.bytes(), &old_version_data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 2. Store new version at /collection/id/{new_version_id}
             systemstore
                 .set(&new_version_key.bytes(), &new_version_data)
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 3. Update /collection/name/{name} - only point to new version if it's active.
             // If new version is inactive, keep name pointing to old version (which stays active).
@@ -429,7 +432,7 @@ impl<S: Store> crate::database::DB<S> {
                 systemstore
                     .set(&name_key.bytes(), new_version_id.as_bytes())
                     .await
-                    .map_err(Error::Storage)?;
+                    .map_err(Error::from)?;
                 crate::definition::migration::owe_reindex(
                     &systemstore,
                     &self.collections,
@@ -443,13 +446,13 @@ impl<S: Store> crate::database::DB<S> {
             systemstore
                 .set(&version_index_key.bytes(), b"1")
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             // 5. Also ensure old version is in the version index (may already exist)
             systemstore
                 .set(&old_version_index_key.bytes(), b"1")
                 .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
 
             if let Some(lens) = &committed_migration {
                 lens.write(&txn.blockstore()?, &systemstore).await?;
@@ -476,7 +479,7 @@ impl<S: Store> crate::database::DB<S> {
                         blockstore
                             .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
                             .await
-                            .map_err(Error::Storage)?;
+                            .map_err(Error::from)?;
                         field_cids.push(block_with_cid.cid);
                     }
                     Err(e) => {
@@ -509,7 +512,7 @@ impl<S: Store> crate::database::DB<S> {
                     blockstore
                         .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -556,13 +559,9 @@ impl<S: Store> crate::database::DB<S> {
         })))?;
         if new_schema.is_active {
             let view = txn.datastore()?;
-            view.project_document(actual_name, "")
-                .await
-                .map_err(Error::Storage)?;
+            crate::document_projection::project_document(&(view), actual_name, "").await?;
             if new_schema.name != actual_name {
-                view.project_document(&new_schema.name, "")
-                    .await
-                    .map_err(Error::Storage)?;
+                crate::document_projection::project_document(&(view), &new_schema.name, "").await?;
             }
         }
         // Cross-collection one-to-one index creation.
@@ -758,7 +757,7 @@ impl<S: Store> crate::database::DB<S> {
                         updated_schema.indexes.push(index);
                     }
                     Ok(None) => {}
-                    Err(e) => return Err(Error::InvalidPatch(e.to_string())),
+                    Err(e) => return Err(Error::InvalidSchemaPatch(e)),
                 }
             }
 
@@ -779,7 +778,7 @@ impl<S: Store> crate::database::DB<S> {
                     systemstore
                         .set(&key.bytes(), &data)
                         .await
-                        .map_err(Error::Storage)?;
+                        .map_err(Error::from)?;
                 }
                 let cached_collection =
                     Collection::load_index_actions(updated_schema.clone(), &txn.systemstore()?)

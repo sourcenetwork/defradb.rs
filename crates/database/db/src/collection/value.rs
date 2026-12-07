@@ -1,6 +1,6 @@
 //! Materialized document puts and field operands. Block CBOR stays unchanged.
 use super::*;
-use crdt::stored::{StoredDocument, StoredField};
+use crdt::stored::{Part, StoredDocument, StoredField, StoredParts};
 use document::FieldOp;
 use rapidhash::RapidHashMap;
 use storage::namespace::Namespace;
@@ -97,7 +97,7 @@ impl Collection {
             return datastore
                 .set(&self.doc_key(doc_short_id), &doc.to_cbor()?)
                 .await
-                .map_err(Error::Storage);
+                .map_err(Error::from);
         };
         let heads = if creating {
             None
@@ -108,7 +108,7 @@ impl Collection {
                     doc_short_id,
                 )
                 .await
-                .map_err(Error::InvalidDocument)?,
+                .map_err(|error| Error::InvalidDocument(error.to_string()))?,
             )
         };
         let previous = if !creating
@@ -120,7 +120,7 @@ impl Collection {
             datastore
                 .get_parts(&self.doc_key(doc_short_id), &[])
                 .await
-                .map_err(Error::Storage)?
+                .map_err(Error::from)?
                 .as_deref()
                 .and_then(StoredDocument::decode)
         } else {
@@ -175,11 +175,11 @@ impl Collection {
             crate::database::stored_crdts::custom(stored.fields.values().map(|field| field.kind));
         crate::database::stored_crdts::record(datastore, crdts)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         datastore
             .set(&self.doc_key(doc_short_id), &bytes)
             .await
-            .map_err(Error::Storage)
+            .map_err(Error::from)
     }
 
     /// Materialize CRDT-resolved values through operands when the schema is
@@ -203,14 +203,10 @@ impl Collection {
         // document never restates them and this read decides nothing: it only
         // checks part identities.
         let key = self.doc_key(doc_short_id);
-        let Some(bytes) = datastore
-            .get_parts(&key, &[])
-            .await
-            .map_err(Error::Storage)?
-        else {
+        let Some(bytes) = datastore.get_parts(&key, &[]).await.map_err(Error::from)? else {
             return Ok(false);
         };
-        let Some(stored) = StoredDocument::decode(&bytes) else {
+        let Some(stored) = StoredParts::decode(&bytes) else {
             return Ok(false);
         };
         let mut parts = StoredDocument::default();
@@ -253,11 +249,8 @@ impl Collection {
             );
             crate::database::stored_crdts::record(datastore, crdts)
                 .await
-                .map_err(Error::Storage)?;
-            datastore
-                .merge(&key, &operand)
-                .await
-                .map_err(Error::Storage)?;
+                .map_err(Error::from)?;
+            datastore.merge(&key, &operand).await.map_err(Error::from)?;
         }
         Ok(true)
     }
@@ -273,7 +266,7 @@ impl Collection {
         datastore
             .get_parts(&self.doc_key(doc_short_id), &[])
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .map(|bytes| {
                 crdt::stored::document_from_storage(&bytes, self.schema_arc(), &self.crdts)
                     .map_err(Error::from)
@@ -292,10 +285,11 @@ impl Collection {
         Ok(datastore
             .get_parts(&self.doc_key(doc_short_id), &[])
             .await
-            .map_err(Error::Storage)?
+            .map_err(Error::from)?
             .as_deref()
-            .and_then(StoredDocument::decode)
-            .and_then(|stored| stored.fields.into_values().find(|part| part.name == field)))
+            .and_then(StoredParts::decode)
+            .and_then(|stored| stored.fields.into_values().find(|part| part.name == field))
+            .map(Part::to_field))
     }
 
     /// Write a local update's changed fields as one operand, each at the
@@ -311,11 +305,8 @@ impl Collection {
     ) -> Result<()> {
         let key = self.doc_key(doc_short_id);
         let ids = self.part_ids(datastore).await?;
-        let bytes = datastore
-            .get_parts(&key, &[])
-            .await
-            .map_err(Error::Storage)?;
-        let stored = bytes.as_deref().and_then(StoredDocument::decode);
+        let bytes = datastore.get_parts(&key, &[]).await.map_err(Error::from)?;
+        let stored = bytes.as_deref().and_then(StoredParts::decode);
         let priorities: Priorities = modified
             .iter()
             .map(|name| {
@@ -371,27 +362,48 @@ impl Collection {
             );
         }
         // An operand must name each part as the stored value does; a schema
-        // transition is a put above, never an operand.
-        let mut projected = stored;
-        projected.apply(parts.clone(), &self.crdts).ok_or_else(|| {
+        // transition is a put above, never an operand. Each part's merge must
+        // also take it on the stored value: the store stages and commits an
+        // operand unchecked, so one the merge refuses would fail every read
+        // that folds it. Each part is tried on a copy of its own stored state,
+        // not of the whole document.
+        let refused = || {
             Error::InvalidDocument(
                 "document part identity changed without a schema transition".into(),
             )
-        })?;
-        if !parts.fields.is_empty() {
-            let operand = storage::merge::document_parts(&parts)
-                .ok_or_else(|| Error::InvalidDocument("invalid document operand".into()))?;
-            let crdts = crate::database::stored_crdts::custom(
-                parts.fields.values().map(|field| field.kind),
-            );
-            crate::database::stored_crdts::record(datastore, crdts)
-                .await
-                .map_err(Error::Storage)?;
-            datastore
-                .merge(&key, &operand)
-                .await
-                .map_err(Error::Storage)?;
+        };
+        if !parts
+            .fields
+            .iter()
+            .all(|(id, part)| stored.admits(*id, part.part()))
+        {
+            return Err(refused());
         }
+        if parts.fields.is_empty() {
+            return Ok(());
+        }
+        let operand = storage::merge::document_parts(&parts)
+            .ok_or_else(|| Error::InvalidDocument("invalid document operand".into()))?;
+        let crdts =
+            crate::database::stored_crdts::custom(parts.fields.values().map(|field| field.kind));
+        for (id, part) in parts.fields {
+            let mut projected = StoredDocument {
+                fields: stored
+                    .fields
+                    .get(&id)
+                    .map(|stored| (id, stored.to_merge_state(part.value.len())))
+                    .into_iter()
+                    .collect(),
+            };
+            let operand = StoredDocument {
+                fields: [(id, part)].into(),
+            };
+            projected.apply(operand, &self.crdts).ok_or_else(refused)?;
+        }
+        crate::database::stored_crdts::record(datastore, crdts)
+            .await
+            .map_err(Error::from)?;
+        datastore.merge(&key, &operand).await.map_err(Error::from)?;
         Ok(())
     }
 }

@@ -26,7 +26,7 @@ impl CpuSet {
 
     /// Parses the kernel's list format: comma-separated ids and inclusive
     /// ranges, surrounding whitespace ignored. An empty string is an empty set.
-    pub fn parse(list: &str) -> Result<Self, Error> {
+    pub fn parse(list: &str) -> crate::Result<Self> {
         let mut set = Self::new();
         for part in list
             .trim()
@@ -132,7 +132,7 @@ impl CpuSet {
     }
 }
 
-fn parse_id(text: &str, list: &str) -> Result<usize, Error> {
+fn parse_id(text: &str, list: &str) -> crate::Result<usize> {
     let id: usize = text
         .trim()
         .parse()

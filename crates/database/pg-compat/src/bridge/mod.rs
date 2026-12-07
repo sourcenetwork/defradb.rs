@@ -170,7 +170,7 @@ pub enum SqlStatement {
 
 /// Parse a SQL string and translate it to a structured statement (no type coercion).
 #[cfg(test)]
-pub fn sql_to_graphql(sql: &str) -> Result<SqlStatement, PgCompatError> {
+pub fn sql_to_graphql(sql: &str) -> crate::Result<SqlStatement> {
     sql_to_graphql_typed(sql, None)
 }
 
@@ -181,7 +181,7 @@ pub fn sql_to_graphql(sql: &str) -> Result<SqlStatement, PgCompatError> {
 pub fn sql_to_graphql_typed(
     sql: &str,
     field_types: Option<&FieldTypeMap>,
-) -> Result<SqlStatement, PgCompatError> {
+) -> crate::Result<SqlStatement> {
     let dialect = PostgreSqlDialect {};
     let statements =
         Parser::parse_sql(&dialect, sql).map_err(|e| PgCompatError::SqlParse(e.to_string()))?;

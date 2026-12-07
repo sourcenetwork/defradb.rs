@@ -6,6 +6,7 @@ mod document;
 mod embedding;
 mod encrypted_index;
 mod expect;
+mod http_auth;
 mod hub;
 mod index;
 mod lens;
@@ -31,6 +32,7 @@ pub use dac::*;
 pub use document::*;
 pub use embedding::*;
 pub use encrypted_index::*;
+pub use http_auth::HttpAuth;
 pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub};
 pub use index::*;
 pub use lens::*;
@@ -149,6 +151,7 @@ client_actions! {
         ExportBackup,
         GetCollections,
         GetNACStatus,
+        HttpAuth,
         ImportBackup,
         IntrospectionRequest,
         ListActions,
@@ -195,6 +198,7 @@ client_actions! {
         DenyStreamPeer,
         NewStreamNode,
         OpenStream,
+        PushCommit,
         ReadKeptStream,
         UnblockStreamHandlers,
         Await,
@@ -212,6 +216,7 @@ client_actions! {
         HoldCommit,
         Kill,
         ReleaseCommit,
+        Purge,
         SaveDocs,
         Restart,
         Start,

@@ -11,7 +11,7 @@ mod query_set_ops;
 use std::sync::Arc;
 
 use futures::Sink;
-use identity::Did;
+use identity::auth::{request_context, Caller};
 use kovan::Atom;
 use pgwire::api::results::{Response, Tag};
 use pgwire::api::ClientInfo;
@@ -33,7 +33,7 @@ const TXN_ID_KEY: &str = "txn_id";
 #[async_trait::async_trait]
 pub trait SchemaManager: Send + Sync {
     /// Add a schema from a GraphQL SDL string.
-    async fn add_collection(&self, sdl: &str) -> Result<(), String>;
+    async fn add_collection(&self, sdl: &str) -> crate::Result<()>;
 }
 
 /// Handler for Postgres wire protocol queries.
@@ -68,11 +68,19 @@ impl DefraQueryHandler {
         &self,
         graphql: &str,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<query::QueryResponse> {
         let mut request = QueryRequest::new(graphql);
-        if let Some(did_str) = identity_did {
-            request = request.with_identity(Did::new(did_str).ok());
+        if let Some(caller) = caller {
+            // The statement acts as the session's caller, and only before its
+            // login token's exp: the runner refuses it at dispatch after that.
+            request = request
+                .with_identity(Some(caller.did.clone()))
+                .with_context(request_context(
+                    Some(&caller.did),
+                    None,
+                    Some(caller.expires_at),
+                ));
         }
         match txn_id {
             Some(id) => {
@@ -93,12 +101,12 @@ impl DefraQueryHandler {
         &self,
         graphql: &str,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         debug!(graphql, "Translated to GraphQL query");
 
         let table_name = extract_table_name_from_graphql(graphql);
-        let response = self.execute_graphql(graphql, txn_id, identity_did).await?;
+        let response = self.execute_graphql(graphql, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(pg_error("XX000", format_errors(&response.errors)));
@@ -140,11 +148,11 @@ impl DefraQueryHandler {
         mutation_name: &str,
         kind: MutationKind,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         debug!(graphql, "Translated to GraphQL mutation");
 
-        let response = self.execute_graphql(graphql, txn_id, identity_did).await?;
+        let response = self.execute_graphql(graphql, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(pg_error("XX000", format_errors(&response.errors)));
@@ -249,6 +257,20 @@ impl DefraQueryHandler {
         client.metadata_mut().remove(TXN_ID_KEY);
 
         Ok(Response::TransactionEnd(Tag::new("ROLLBACK")))
+    }
+
+    /// Drops the session's open transaction, if any, without committing it:
+    /// a session ending without a ROLLBACK leaves nothing registered.
+    fn abandon_open_txn<C>(&self, client: &mut C)
+    where
+        C: ClientInfo,
+    {
+        let Some(txn_id) = client.metadata_mut().remove(TXN_ID_KEY) else {
+            return;
+        };
+        if let Ok(handle) = txn_id.parse::<TransactionHandle>() {
+            self.executor.abandon_txn(&handle);
+        }
     }
 }
 

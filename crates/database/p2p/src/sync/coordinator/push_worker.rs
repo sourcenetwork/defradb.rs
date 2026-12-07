@@ -433,7 +433,10 @@ where
     }
 }
 
-fn build_request<T: P2PTransport>(transport: &T, job: &PushJobSpec) -> Option<PushLogRequest> {
+fn build_request<T>(transport: &T, job: &PushJobSpec) -> Option<PushLogRequest>
+where
+    T: P2PTransport,
+{
     let mut request = PushLogRequest::new(
         job.doc_id.clone(),
         Bytes::from(job.root_cid.to_bytes()),
@@ -465,13 +468,16 @@ pub(super) struct PushSendOutcome {
     pub error: Option<String>,
 }
 
-pub(super) async fn send_head_hint_via_transport<T: P2PTransport>(
+pub(super) async fn send_head_hint_via_transport<T>(
     transport: &T,
     peer_id: &crate::transport::PeerId,
     (cid, request): (Cid, PushLogRequest),
     send_timeout: Duration,
-) -> PushSendOutcome {
-    use crate::error::is_at_capacity_message;
+) -> PushSendOutcome
+where
+    T: P2PTransport,
+{
+    use crate::error::{is_at_capacity_message, is_unsigned_refusal_message};
 
     match crate::rt::time::timeout(
         send_timeout,
@@ -549,6 +555,11 @@ pub(super) async fn send_head_hint_via_transport<T: P2PTransport>(
                     error: Some(format!("rejected by peer: {error_message}")),
                 };
             }
+            let failure_reason = if is_unsigned_refusal_message(error_message) {
+                HeadHintFailureReason::UnsignedRefused
+            } else {
+                HeadHintFailureReason::OtherNack
+            };
             tracing::warn!(
                 peer_id = %peer_id,
                 cid = %cid,
@@ -558,7 +569,7 @@ pub(super) async fn send_head_hint_via_transport<T: P2PTransport>(
             PushSendOutcome {
                 failed: true,
                 at_capacity: false,
-                failure_reason: Some(HeadHintFailureReason::OtherNack),
+                failure_reason: Some(failure_reason),
                 retry_after: reply.retry_after(),
                 error: Some(format!("rejected by peer: {error_message}")),
             }

@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use super::super::node::{Node, P2PTasks};
 use super::P2PSetup;
 use crate::config::Config;
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 impl Node {
     #[allow(clippy::too_many_arguments)]
@@ -33,7 +33,7 @@ impl Node {
         }
         let seed = match peer_seed {
             Some(seed) => seed,
-            None => defra_pinc::generate_seed().map_err(Error::P2P)?,
+            None => defra_pinc::generate_seed()?,
         };
         let mut endpoint = defra_pinc::PincEndpointConfig::new(seed, bind);
         endpoint.public_addrs = config.net.pinc_public_addrs.clone();
@@ -57,12 +57,17 @@ impl Node {
             defra_p2p_adapter::PincPeerConfig::new(endpoint, document_acp, edge.clone());
         peer_config.sync = Self::sync_config(config);
         peer_config.access_mode = Self::access_mode(config);
+        // A node in Vera mode holds replicated documents to the registrations
+        // Vera certifies, refuses unsigned ones and registers what it owes.
+        peer_config.strict_replicated_doc_access = config.acp.document_type.is_vera();
+        if peer_config.strict_replicated_doc_access {
+            info!("Replicated documents are held to Vera's registrations (strict access)");
+        }
         peer_config.max_merge_depth = config.datastore.max_merge_depth;
         peer_config.retry_schedule = config.retry_schedule()?;
         peer_config.rebroadcast_on_merge = config.net.p2p_rebroadcast_on_merge;
-        let peer = defra_p2p_adapter::PincPeer::start(store, database, event_bus, peer_config)
-            .await
-            .map_err(Error::P2P)?;
+        let peer =
+            defra_p2p_adapter::PincPeer::start(store, database, event_bus, peer_config).await?;
         info!(
             "pinc transport initialized, peer ID: {}",
             peer.local_peer_id

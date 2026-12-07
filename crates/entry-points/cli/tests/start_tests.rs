@@ -58,6 +58,7 @@ fn default_start_args() -> StartArgs {
         p2p_max_doc_sync_request_doc_ids: None,
         p2p_max_pending_dags: None,
         p2p_max_concurrent_dag_fetches: None,
+        p2p_max_active_car_serves: None,
         p2p_pending_dag_ttl_secs: None,
         p2p_rebroadcast_on_merge: None,
         p2p_push_queue_capacity: None,
@@ -113,6 +114,27 @@ fn test_apply_to_config_rejects_zero_transaction_cleanup_interval_when_enabled()
     let result = args.apply_to_config(&mut config);
     assert!(
         matches!(result, Err(Error::InvalidConfig(message)) if message.contains("transaction_cleanup_interval"))
+    );
+}
+
+/// A file's merge depth of 0 is judged after the flags, so a flag can fix it.
+#[test]
+fn test_apply_to_config_overrides_a_zero_max_merge_depth() {
+    let mut config = Config::default();
+    config.datastore.max_merge_depth = 0;
+    let mut args = default_start_args();
+    args.max_merge_depth = Some(1);
+    args.apply_to_config(&mut config)
+        .expect("an override of 1 must be accepted");
+    assert_eq!(config.datastore.max_merge_depth, 1);
+
+    let mut config = Config::default();
+    let mut args = default_start_args();
+    args.max_merge_depth = Some(0);
+    let result = args.apply_to_config(&mut config);
+    assert!(
+        matches!(result, Err(Error::InvalidConfig(ref message)) if message.contains("max merge depth must be at least 1")),
+        "{result:?}"
     );
 }
 
@@ -191,6 +213,7 @@ fn test_apply_to_config_all_flags() {
         p2p_max_doc_sync_request_doc_ids: Some(64),
         p2p_max_pending_dags: Some(7),
         p2p_max_concurrent_dag_fetches: Some(2),
+        p2p_max_active_car_serves: Some(3),
         p2p_pending_dag_ttl_secs: Some(20),
         p2p_rebroadcast_on_merge: Some(true),
         p2p_push_queue_capacity: Some(48),
@@ -222,6 +245,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.net.p2p_max_doc_sync_request_doc_ids, 64);
     assert_eq!(config.net.p2p_max_pending_dags, 7);
     assert_eq!(config.net.p2p_max_concurrent_dag_fetches, 2);
+    assert_eq!(config.net.p2p_max_active_car_serves, 3);
     assert_eq!(config.net.p2p_pending_dag_ttl_secs, 20);
     assert!(config.net.p2p_rebroadcast_on_merge);
     assert_eq!(config.net.p2p_push_queue_capacity, 48);
@@ -386,6 +410,7 @@ const P2P_START_FLAGS: &[&str] = &[
     "p2p-max-doc-sync-request-doc-ids",
     "p2p-max-pending-dags",
     "p2p-max-concurrent-dag-fetches",
+    "p2p-max-active-car-serves",
     "p2p-pending-dag-ttl-secs",
     "p2p-rebroadcast-on-merge",
     "p2p-push-queue-capacity",
@@ -442,7 +467,7 @@ const CONFIG_BACKED_START_FLAG_GROUPS: &[&[&str]] = &[
     EMBEDDING_START_FLAGS,
 ];
 
-const DIRECT_START_FLAGS: &[(&str, fn())] = &[
+const DIRECT_START_FLAGS: &[(&str, LocalCallback)] = &[
     ("identity", identity_flag_selects_signing_key),
     #[cfg(feature = "orbis")]
     (
@@ -525,3 +550,5 @@ fn every_start_flag_has_a_check_or_explicit_runtime_exemption() {
         "classify every start flag by its assertion or explicit runtime exemption"
     );
 }
+
+type LocalCallback = fn();

@@ -16,7 +16,7 @@ pub fn predict_policy_id(
     policy: &str,
     nonce: acp::PolicyNonce,
     creator: &str,
-) -> Result<String, ProviderError> {
+) -> crate::Result<String> {
     vera_client::predict_policy_id(
         policy,
         &PolicyMarshalingType::ShortYaml,

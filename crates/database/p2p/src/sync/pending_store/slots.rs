@@ -16,7 +16,8 @@
 
 use cid::Cid;
 use datastore::NamespaceView;
-use storage::corekv::{Result, Store};
+use datastore::Result;
+use storage::corekv::Store;
 
 /// The counter tickets are allocated from.
 const TICKET_KEY: &[u8] = b"/p2p/pending_dag_slot_ticket";
@@ -26,7 +27,11 @@ pub(super) async fn ticket<S>(systemstore: &S) -> Result<u64>
 where
     S: Store + ?Sized,
 {
-    Ok(systemstore.allocate(TICKET_KEY, 1).await?.start)
+    Ok(systemstore
+        .allocate(TICKET_KEY, 1)
+        .await
+        .map_err(datastore::Error::Engine)?
+        .start)
 }
 
 /// Claims a free slot for `root`, probing from `ticket`; `None` when every

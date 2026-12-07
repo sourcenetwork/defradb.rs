@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 
 use regolith::sync::OnceCell;
 
-use crate::{Edge, EdgeConfig, EdgeError, EdgeRuntime};
+use crate::{Edge, EdgeConfig, EdgeRuntime};
 
 /// Threads of the on-demand runtime: network I/O waits, it does not compute.
 const THREADS: usize = 2;
@@ -19,7 +19,7 @@ static RUNTIME: OnceCell<EdgeRuntime> = OnceCell::new();
 /// waits: callers racing the first start each start one, one is kept and
 /// the others stop at once. A start that fails is returned, and the next
 /// caller tries again.
-pub fn on_demand() -> Result<&'static Edge, EdgeError> {
+pub fn on_demand() -> crate::Result<&'static Edge> {
     if let Some(runtime) = RUNTIME.get() {
         return Ok(runtime.edge());
     }

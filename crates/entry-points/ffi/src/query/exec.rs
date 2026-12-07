@@ -172,7 +172,7 @@ fn run_in_turn(prepared: Prepared, reply: Reply) {
         Ok(rt) => drop(rt.spawn(async move {
             reply.send(DefraResult::from(respond(prepared.run().await)));
         })),
-        Err(error) => reply.send(error),
+        Err(error) => reply.send(error.into()),
     }
 }
 
@@ -216,13 +216,11 @@ async fn prepare(args: ExecArgs) -> Result<Prepared, DefraResult> {
     );
     // The caller acts in the request's context, so DB-layer NAC checks
     // resolve it; a NAC admin/owner can read all documents.
-    let context = caller.present(
-        defra_core::RequestContext::default()
-            .with_txn(target.txn_id())
-            .with_identity(identity_str.clone())
-            .with_dac_bypass(dac_bypass(node_ptr, identity_str.as_deref()).await)
-            .with_signing_session(signing),
-    );
+    let context = caller
+        .context()
+        .with_txn(target.txn_id())
+        .with_dac_bypass(dac_bypass(node_ptr, identity_str.as_deref()).await)
+        .with_signing_session(signing);
 
     let variables = match vars_str {
         Some(vars) => Some(

@@ -2,8 +2,10 @@
 //!
 //! Security order is invariant: verify the actor JWT (bound to this node's
 //! peer-id for replay protection), then check the actor's DID against the NAC
-//! engine for the op's permission, and only THEN dispatch to the controller.
-//! On any auth failure, no mutating `P2POperations` method is called.
+//! engine for the op's permission, then that the token has not expired since
+//! (it is accepted within the clock skew, but acts only before its `exp`),
+//! and only THEN dispatch to the controller. On any auth failure, no mutating
+//! `P2POperations` method is called.
 //!
 //! Replies are returned UNSIGNED; the runtime signs them before sending.
 
@@ -16,7 +18,7 @@ use p2p::message::{
 use p2p::transport::PeerId;
 use p2p::P2PTransport;
 
-use super::auth::verify_actor_token;
+use super::auth::{ensure_live, verify_actor_token};
 use super::hooks::ManageHooks;
 
 /// Serve an inbound manage MUTATE request: authorize+dispatch (unsigned reply),
@@ -24,13 +26,15 @@ use super::hooks::ManageHooks;
 /// sign-then-send ordering is security-sensitive and lives only here. Logs and
 /// drops on send failure; silently drops if signing fails (mirrors the SE serve
 /// pattern in `db::merge::se::serve`).
-pub async fn serve_manage_request<T: P2PTransport>(
+pub async fn serve_manage_request<T>(
     hooks: &ManageHooks,
     transport: &T,
     peer_id: &PeerId,
     request: ManageRequest,
     token: Option<T::ResponseToken>,
-) {
+) where
+    T: P2PTransport,
+{
     let mut reply = build_manage_reply(hooks.ops.as_ref(), hooks.nac.as_ref(), request).await;
     if p2p::signing::sign_with_transport(transport, &mut reply).is_ok() {
         if let Err(error) = transport.send_manage_response(peer_id, token, reply).await {
@@ -42,13 +46,15 @@ pub async fn serve_manage_request<T: P2PTransport>(
 /// Serve an inbound manage QUERY request: authorize+dispatch (unsigned reply),
 /// sign once with this node's transport, then send the response. Same
 /// sign-then-send invariant and failure handling as [`serve_manage_request`].
-pub async fn serve_manage_query_request<T: P2PTransport>(
+pub async fn serve_manage_query_request<T>(
     hooks: &ManageHooks,
     transport: &T,
     peer_id: &PeerId,
     request: ManageQueryRequest,
     token: Option<T::ResponseToken>,
-) {
+) where
+    T: P2PTransport,
+{
     let mut reply = build_manage_query_reply(hooks.ops.as_ref(), hooks.nac.as_ref(), request).await;
     if p2p::signing::sign_with_transport(transport, &mut reply).is_ok() {
         if let Err(error) = transport
@@ -79,19 +85,21 @@ async fn authorize_and_apply(
     request: &ManageRequest,
 ) -> Result<(), String> {
     let audience = ops.local_peer_id().await.map_err(|e| e.to_string())?;
-    let actor = verify_actor_token(&request.auth_token, &audience)?;
+    let (actor, context) =
+        verify_actor_token(&request.auth_token, &audience).map_err(|error| error.to_string())?;
     if !nac
-        .check_permission(&actor, request.op.permission())
+        .check_permission(&actor.did, request.op.permission())
         .await
         .map_err(|e| e.to_string())?
     {
         return Err(MANAGE_UNAUTHORIZED.into());
     }
-    let did_str = actor.to_string();
+    // Accepted within the clock skew, the token still acts only before exp.
+    ensure_live(&context)?;
+    let did_str = actor.did.to_string();
     // The manage-authorized actor acts in the request, so the P2P adapter's
     // DB-layer NAC check (`check_nac`) resolves this same, already authorized
     // actor instead of the wildcard.
-    let context = defra_core::RequestContext::default().with_identity(Some(did_str.clone()));
     let bound = ops.bind_request(&context);
     let ops = bound.as_deref().unwrap_or(ops);
     context
@@ -198,19 +206,19 @@ pub async fn build_manage_query_reply(
     let mid = request.message_id.clone();
     let run = async {
         let audience = ops.local_peer_id().await.map_err(|e| e.to_string())?;
-        let actor = verify_actor_token(&request.auth_token, &audience)?;
+        let (actor, context) = verify_actor_token(&request.auth_token, &audience)
+            .map_err(|error| error.to_string())?;
         if !nac
-            .check_permission(&actor, request.op.permission())
+            .check_permission(&actor.did, request.op.permission())
             .await
             .map_err(|e| e.to_string())?
         {
             return Err(MANAGE_UNAUTHORIZED.to_string());
         }
-        let did_str = actor.to_string();
+        ensure_live(&context)?;
         // The manage-authorized actor acts in the request, so the P2P adapter's
         // read-side NAC check resolves this actor instead of the wildcard (as
         // the mutate serve path in `authorize_and_apply` does).
-        let context = defra_core::RequestContext::default().with_identity(Some(did_str));
         let bound = ops.bind_request(&context);
         let ops = bound.as_deref().unwrap_or(ops);
         context
@@ -635,6 +643,47 @@ mod tests {
         let reply = build_manage_reply(&ops, &BoolNac(true), req).await;
         assert_eq!(reply.err_message(), None);
         assert_eq!(ops.added_collections(), vec!["c1".to_string()]);
+    }
+
+    /// A token that expired 30 seconds ago is accepted within the clock
+    /// skew, but acts only before its `exp`: neither a mutation nor a query
+    /// is dispatched for it, even when node ACP allows its actor.
+    #[nuclei::test]
+    async fn a_token_expired_within_the_skew_dispatches_nothing() {
+        let this = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let ops = MockOps::with_documents(
+            this,
+            vec![P2pDocumentInfo {
+                collection: "User".into(),
+                doc_id: "bae-doc-1".into(),
+            }],
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = crate::manage::auth::mint_token_expiring_at(this, now - 30);
+
+        let req = ManageRequest::new(
+            ManageMutateOp::CollectionAdd {
+                collection_ids: vec!["c1".into()],
+            },
+            token.clone(),
+        );
+        let reply = build_manage_reply(&ops, &BoolNac(true), req).await;
+        assert_eq!(
+            reply.err_message(),
+            Some("request authorization expired before dispatch")
+        );
+        assert!(ops.added_collections().is_empty(), "nothing was added");
+
+        let req = ManageQueryRequest::new(ManageQueryOp::DocumentList, token);
+        let reply = build_manage_query_reply(&ops, &BoolNac(true), req).await;
+        assert_eq!(
+            reply.err_message(),
+            Some("request authorization expired before dispatch")
+        );
+        assert!(reply.result.is_none(), "no documents were listed");
     }
 
     #[nuclei::test]

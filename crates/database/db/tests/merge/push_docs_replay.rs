@@ -140,7 +140,8 @@ fn replay_hint_defers_following_sends_without_polling_transport() {
         let result = gate
             .send_pushlog(&peer, async { panic!("must defer to durable owner") })
             .await;
-        let Err(ReplayPushSendError::Backpressure { retry_after }) = result else {
+        let Err(db::Error::ReplayPush(ReplayPushSendError::Backpressure { retry_after })) = result
+        else {
             panic!("expected backpressure, got {result:?}");
         };
         assert!(retry_after > Duration::from_secs(44));
@@ -292,7 +293,9 @@ fn durable_hint_arriving_while_waiting_for_send_permit_prevents_dispatch() {
         first.await.unwrap();
         assert!(matches!(
             waiting.await.unwrap(),
-            Err(ReplayPushSendError::Backpressure { .. })
+            Err(db::Error::ReplayPush(
+                ReplayPushSendError::Backpressure { .. }
+            ))
         ));
     })
     .unwrap()
@@ -722,6 +725,112 @@ fn a_live_write_overlapping_initial_replay_is_not_deferred_after_ack() {
     .unwrap()
 }
 
+/// A document the receiver refuses as unsigned is counted on the authority
+/// the replay senders hold, when it is replayed to a new replicator and
+/// again when its retry is sent.
+#[test]
+fn a_replayed_and_a_retried_head_refused_as_unsigned_are_counted() {
+    workers::block_on(async {
+        const COLLECTION: &str = "RefusedNote";
+        let db = Arc::new(
+            db::DB::from_arc(Arc::new(storage::RegolithStore::in_memory().unwrap())).unwrap(),
+        );
+        db.set_network(edge::testing::edge());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type RefusedNote { body: String }",
+        )
+        .await
+        .unwrap();
+        let schema = db.get_collection(COLLECTION).unwrap().unwrap().schema_arc();
+        let collection_id = schema.collection_id.clone();
+        let mut doc = document::Document::new(schema);
+        doc.set("body", "unsigned".to_owned()).unwrap();
+        let doc_id = DocMutator::create(&db::AutoCommitMutator::new(db.clone()), COLLECTION, doc)
+            .await
+            .unwrap()
+            .doc_id
+            .to_string();
+
+        let peer = PeerId::new("peer-refusing-unsigned".to_owned());
+        let peerstore = db.peerstore();
+        let info = p2p::ReplicatorInfo::from_raw(
+            peer.to_string(),
+            vec![collection_id.clone()],
+            Vec::new(),
+        );
+        peerstore
+            .create_replicator(peer.as_str(), &info.to_bytes().unwrap())
+            .await
+            .unwrap();
+        let incarnation = peerstore
+            .get_replicator_incarnation(peer.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let refusing: ReplyScript = Arc::new(|_| {
+            Box::pin(async {
+                Some(Ok(PushLogReply::error(
+                    "refused",
+                    defra_core::merge::MergeOutcome::UNSIGNED_UNDER_POLICY,
+                )))
+            })
+        });
+        let (sent, _received) = regolith::sync::bounded(64);
+        let transport = ConnectedPeerTransport::new("local", peer.as_str())
+            .with_replies(true, sent)
+            .with_reply_script(refusing);
+        let authority = p2p::sync::HeadHintCarAuthority::default();
+
+        let _ = db::merge::push_existing_docs_with_config(
+            &transport,
+            &db,
+            None,
+            &peer,
+            &[COLLECTION.to_owned()],
+            &info,
+            db::merge::PushExistingDocsSeOptions::default(),
+            ReplayPushConfig {
+                install_incarnation: Some(incarnation),
+                ..Default::default()
+            },
+            &p2p::EqOnlyFilterMatcher,
+            &authority,
+        )
+        .await;
+        assert_eq!(
+            authority.replays_refused_unsigned(),
+            1,
+            "the replayed head was refused as unsigned"
+        );
+
+        let marker = peerstore
+            .get_retry_documents(peer.as_str())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|marker| marker.doc_id == doc_id)
+            .expect("the refused document is owed a retry");
+        let retried = db::merge::retry_doc(
+            &transport,
+            &db,
+            None,
+            &peer,
+            &doc_id,
+            &collection_id,
+            marker.generation,
+            &info,
+            &p2p::EqOnlyFilterMatcher,
+            &authority,
+        )
+        .await;
+        assert!(retried.is_err(), "the retry is refused too: {retried:?}");
+        assert_eq!(authority.replays_refused_unsigned(), 2);
+    })
+    .unwrap()
+}
+
 /// A live push can commit a newer marker for one failed document between this
 /// replay's generation allocation and its transaction. That leaves the install
 /// current: the replay must still record the documents after it and mark the
@@ -916,7 +1025,7 @@ fn a_replay_outlived_by_a_collection_removal_registers_nothing_for_it() {
             Some(install_incarnation)
         );
         let error = result.expect_err("a replay outlived by its install must report it");
-        assert!(error.contains("reconfigured"), "{error}");
+        assert!(error.to_string().contains("reconfigured"), "{error}");
         assert_eq!(removed_docs.len(), 3);
         while let Some(request) = received.try_recv() {
             assert!(
@@ -1095,8 +1204,7 @@ pub(super) struct ConnectedPeerTransport {
     replies: Option<(bool, regolith::sync::BoundedSender<p2p::PushLogRequest>)>,
     remove_on_reply: Option<Arc<storage::stores::Peerstore<storage::RegolithStore>>>,
     require_selected_authority: Option<Arc<storage::stores::Peerstore<storage::RegolithStore>>>,
-    before_reply:
-        Option<Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>>,
+    before_reply: Option<Arc<dyn BeforeReplyCallback + Send + Sync>>,
     retry_after_ms: Option<u64>,
     replicators: Option<Vec<p2p::ReplicatorInfo>>,
     script: Option<ReplyScript>,
@@ -1185,7 +1293,7 @@ impl ConnectedPeerTransport {
 
     pub(super) fn with_reply_hook(
         mut self,
-        hook: Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>,
+        hook: Arc<dyn BeforeReplyCallback + Send + Sync>,
     ) -> Self {
         self.before_reply = Some(hook);
         self
@@ -1450,7 +1558,9 @@ fn replay_without_a_replicator_row_is_an_error_not_a_completion() {
         .unwrap_err();
 
         assert!(
-            error.contains("removed before existing-document replay"),
+            error
+                .to_string()
+                .contains("removed before existing-document replay"),
             "unexpected error: {error}"
         );
     })
@@ -1581,4 +1691,14 @@ fn a_same_incarnation_rewrite_does_not_skip_the_inactive_flip() {
         );
     })
     .unwrap()
+}
+
+pub(super) trait BeforeReplyCallback:
+    Fn(String) -> futures::future::BoxFuture<'static, ()>
+{
+}
+
+impl<CallbackImplementation> BeforeReplyCallback for CallbackImplementation where
+    CallbackImplementation: Fn(String) -> futures::future::BoxFuture<'static, ()> + ?Sized
+{
 }

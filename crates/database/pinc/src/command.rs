@@ -32,6 +32,9 @@ pub enum ReplyBody {
 pub enum Outbound {
     /// The decoded reply is the answer.
     Ask,
+    /// As `Ask`, but a request written and then not answered fails with
+    /// `Error::NoReply`, so the caller can tell it from one never sent.
+    AskAnswered,
     /// The request is all; the peer only finishes its side.
     Tell,
     /// The reply becomes a transport event, made from the reply's bytes. The
@@ -57,7 +60,7 @@ pub enum Command {
         addrs: Vec<PeerAddr>,
         protocol: StreamProtocol,
         request: Vec<u8>,
-        reply: Reply<(ProtocolSendStream, ProtocolRecvStream)>,
+        reply: oneshot::Sender<super::Result<(ProtocolSendStream, ProtocolRecvStream)>>,
     },
     Dial {
         peer_id: PeerId,

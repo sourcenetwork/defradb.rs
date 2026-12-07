@@ -118,15 +118,15 @@ where
         request: &QueryRequest,
         mut parsed: Option<ParsedOperation>,
         submit: Submit,
-    ) -> std::result::Result<QueryResponse, TransactionError>
+    ) -> crate::Result<QueryResponse>
     where
-        Submit: Fn(TxnJob<Turned>) -> Fut,
-        Fut: std::future::Future<Output = std::result::Result<Turned, TransactionError>>,
+        Submit: DriveCallback<Fut>,
+        Fut: std::future::Future<Output = crate::Result<Turned>>,
     {
         let inputs = PreparedInputMemo::default();
         // Inputs are fetched as the identity acting in the request, the one
         // its runs act as, not the transaction's.
-        let acting = self.for_caller(self.resolve_identity(request.identity.clone()).as_ref());
+        let acting = self.for_caller(request.identity.as_ref());
         let context = acting.context();
         loop {
             if !request.context.authorization_valid_now() {
@@ -297,7 +297,7 @@ where
         variables: Option<rapidhash::RapidHashMap<String, serde_json::Value>>,
         inputs: PreparedInputMemo,
         delegation: Option<DelegatedAuthority>,
-    ) -> std::result::Result<Turned, TransactionError> {
+    ) -> crate::Result<Turned> {
         let txn_ctx = turn.context()?;
         let require_authority = request.context.transactional_authority_required();
         // The transaction's own provider, so its uncommitted schemas are visible.
@@ -445,7 +445,7 @@ where
         };
         let this = bypassed.as_ref().unwrap_or(self);
 
-        let identity = self.resolve_identity(request.identity);
+        let identity = request.identity.clone();
         let mut warnings: Vec<GqlWarning> = Vec::new();
 
         let scoped_acp =
@@ -600,28 +600,26 @@ where
 }
 
 /// A registry's answer to a run, as the response its caller gets.
-pub(super) fn answered(
-    outcome: std::result::Result<QueryResponse, TransactionError>,
-) -> QueryResponse {
+pub(super) fn answered(outcome: crate::Result<QueryResponse>) -> QueryResponse {
     match outcome {
         Ok(response) => response,
-        Err(TransactionError::NotFound(missing)) => {
+        Err(QueryError::Transaction(TransactionError::NotFound(missing))) => {
             let error = QueryResponseError::new("transaction not found");
             QueryResponse::error(with_commit_outcome(error, missing.outcome))
         }
-        Err(TransactionError::Execution(message) | TransactionError::CommitRefused(message)) => {
-            QueryResponse::error(QueryResponseError::from_query_error(QueryError::execution(
-                message,
-            )))
-        }
-        Err(TransactionError::CommitUncertain(message)) => {
+        Err(QueryError::Transaction(
+            TransactionError::Execution(message) | TransactionError::CommitRefused(message),
+        )) => QueryResponse::error(QueryResponseError::from_query_error(QueryError::execution(
+            message,
+        ))),
+        Err(QueryError::Transaction(TransactionError::CommitUncertain(message))) => {
             let error = QueryResponseError::from_query_error(QueryError::execution(message));
             QueryResponse::error(with_commit_outcome(
                 error,
                 Some(defra_core::CommitOutcome::Indeterminate),
             ))
         }
-        Err(TransactionError::Storage(cause)) => {
+        Err(QueryError::Transaction(TransactionError::Storage(cause))) => {
             let commit_outcome = cause.commit_outcome();
             let error = QueryResponseError::from_query_error(QueryError::Storage(cause));
             QueryResponse::error(with_commit_outcome(error, commit_outcome))
@@ -643,6 +641,19 @@ fn with_commit_outcome(
     }
 }
 
+pub(super) trait DriveCallback<Fut>: Fn(TxnJob<Turned>) -> Fut
+where
+    Fut: std::future::Future<Output = crate::Result<Turned>>,
+{
+}
+
+impl<CallbackImplementation, Fut> DriveCallback<Fut> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = crate::Result<Turned>>,
+    CallbackImplementation: Fn(TxnJob<Turned>) -> Fut + ?Sized,
+{
+}
+
 #[cfg(test)]
 mod storage_failure_tests {
     use super::*;
@@ -654,7 +665,7 @@ mod storage_failure_tests {
             "localized storage failure",
         )));
         assert!(!error.is_retryable());
-        let response = answered(Err(error));
+        let response = answered(Err(error.into()));
         assert_eq!(
             response.errors[0].code(),
             Some(crate::executor::STORAGE_FULL_ERROR_CODE)

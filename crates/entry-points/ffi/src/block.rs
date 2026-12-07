@@ -65,7 +65,7 @@ pub unsafe fn defra_block_verify(
                     crypto_key_type,
                     &caller_identity,
                 )
-                .await?;
+                .await.map_err(|error| error.to_string())?;
                 Ok(VERIFIED.to_string())
             }),
             Some(_) => {

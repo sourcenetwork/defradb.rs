@@ -21,7 +21,7 @@ pub struct SourcePermission {
 pub fn source_permission_job(
     actor_context: RequestContext,
     edge: SourcePermission,
-) -> Result<TxnJob<Result<bool, TransactionError>>, TransactionError> {
+) -> crate::Result<TxnJob<crate::Result<bool>>> {
     let requestor = authenticated_actor(&actor_context)?;
     source_permission_job_for(
         actor_context,
@@ -45,7 +45,7 @@ pub fn embedded_source_permission_job(
     actor_context: RequestContext,
     edge: SourcePermission,
     inputs: PreparedInputMemo,
-) -> Result<TxnJob<Result<bool, TransactionError>>, TransactionError> {
+) -> crate::Result<TxnJob<crate::Result<bool>>> {
     let requestor = authenticated_actor(&actor_context)?;
     source_permission_job_for(
         actor_context,
@@ -56,16 +56,14 @@ pub fn embedded_source_permission_job(
     )
 }
 
-fn authenticated_actor(actor_context: &RequestContext) -> Result<Did, TransactionError> {
+fn authenticated_actor(actor_context: &RequestContext) -> crate::Result<Did> {
     if !actor_context.authorization_valid_now() {
-        return Err(TransactionError::operation(
-            "request authorization has expired",
-        ));
+        return Err(TransactionError::operation("request authorization has expired").into());
     }
     let requestor = actor_context
         .identity()
         .ok_or_else(|| TransactionError::operation("authenticated identity required"))?;
-    Did::new(requestor).map_err(|error| TransactionError::operation(error.to_string()))
+    Ok(Did::new(requestor).map_err(|error| TransactionError::operation(error.to_string()))?)
 }
 
 /// Prepare a source-only host transaction turn. The caller must be the trusted
@@ -76,11 +74,11 @@ pub fn host_source_permission_job(
     owner_context: RequestContext,
     edge: SourcePermission,
     inputs: PreparedInputMemo,
-) -> Result<TxnJob<Result<bool, TransactionError>>, TransactionError> {
+) -> crate::Result<TxnJob<crate::Result<bool>>> {
     if !owner_context.authorization_valid_now() || owner_context.identity().is_none() {
-        return Err(TransactionError::operation(
-            "fresh authenticated transaction owner required",
-        ));
+        return Err(
+            TransactionError::operation("fresh authenticated transaction owner required").into(),
+        );
     }
     let actor = Did::new(owner_context.identity().expect("identity checked above"))
         .map_err(|error| TransactionError::operation(error.to_string()))?;
@@ -110,7 +108,7 @@ fn source_permission_job_for(
     edge: SourcePermission,
     caller: SourceCaller,
     inputs: PreparedInputMemo,
-) -> Result<TxnJob<Result<bool, TransactionError>>, TransactionError> {
+) -> crate::Result<TxnJob<crate::Result<bool>>> {
     let permission = acp::NodePermission::parse(&edge.permission)
         .ok_or_else(|| TransactionError::operation("invalid node permission"))?;
     Ok(txn_job(move |turn| {
@@ -118,7 +116,8 @@ fn source_permission_job_for(
             if !actor_context.authorization_valid_now() || turn.is_readonly() {
                 return Err(TransactionError::operation(
                     "a fresh writable transaction is required",
-                ));
+                )
+                .into());
             }
             turn.begin_statement()?;
             let result = async {

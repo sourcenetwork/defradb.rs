@@ -26,7 +26,7 @@ impl NodeOps {
     /// Runs `make` on the database's worker pool.
     pub(crate) async fn on_pool<F, Fut, T>(&self, make: F) -> Result<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: OnPoolCallback<Fut, T> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -39,7 +39,7 @@ impl NodeOps {
     /// store, where it is made when the ACP is a remote provider.
     pub(crate) async fn on_acp<F, Fut, T>(&self, make: F) -> Result<T>
     where
-        F: FnOnce() -> Fut + Send + 'static,
+        F: OnPoolCallback<Fut, T> + Send + 'static,
         Fut: std::future::Future<Output = Result<T>> + 'static,
         T: Send + 'static,
     {
@@ -64,4 +64,19 @@ impl Node {
             remote_acp: self.remote_acp,
         }
     }
+}
+
+pub(crate) trait OnPoolCallback<Fut, T>: FnOnce() -> Fut
+where
+    Fut: std::future::Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+{
+}
+
+impl<CallbackImplementation, Fut, T> OnPoolCallback<Fut, T> for CallbackImplementation
+where
+    Fut: std::future::Future<Output = Result<T>> + 'static,
+    T: Send + 'static,
+    CallbackImplementation: FnOnce() -> Fut + ?Sized,
+{
 }

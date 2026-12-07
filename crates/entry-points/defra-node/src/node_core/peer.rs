@@ -219,13 +219,13 @@ impl NodeCore<'_> {
         self.node
             .p2p_system()
             .map(|system| system.ops_for(context))
-            .ok_or(Error::Peer(peer::Error::NoP2P))
+            .ok_or(Error::Peer(peer::Error::NoP2P.into()))
     }
 
     /// Run `work` on the node's network edge.
     async fn at_edge<F, T>(&self, work: F) -> Result<T>
     where
-        F: std::future::Future<Output = peer::Result<T>> + Send + 'static,
+        F: std::future::Future<Output = defra_p2p_adapter::Result<T>> + Send + 'static,
         T: Send + 'static,
     {
         let Some(network) = &self.node.network else {

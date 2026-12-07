@@ -44,7 +44,7 @@ impl HttpServer {
     /// handler that panics answers 500.
     pub fn start<H>(paths: &[&str], handler: H) -> Self
     where
-        H: Fn(Request) -> Value + Send + Sync + 'static,
+        H: StartCallback + Send + Sync + 'static,
     {
         let paths: Arc<Vec<String>> = Arc::new(paths.iter().map(|path| path.to_string()).collect());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -90,7 +90,7 @@ impl Drop for HttpServer {
 
 fn serve_connection<H>(stream: TcpStream, paths: &[String], handler: &H)
 where
-    H: Fn(Request) -> Value,
+    H: StartCallback,
 {
     let Ok(mut writer) = stream.try_clone() else {
         return;
@@ -162,4 +162,11 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<RawRequest> {
         headers,
         body: serde_json::from_slice(&body).ok(),
     })
+}
+
+pub trait StartCallback: Fn(Request) -> Value {}
+
+impl<CallbackImplementation> StartCallback for CallbackImplementation where
+    CallbackImplementation: Fn(Request) -> Value + ?Sized
+{
 }

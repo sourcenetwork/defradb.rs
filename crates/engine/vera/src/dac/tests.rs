@@ -18,6 +18,7 @@ struct MockProvider {
     archive_on_document_delete: bool,
     archive_error: bool,
     registered: bool,
+    registration: Option<ObjectRegistration>,
     owner_error: bool,
     decisions: SegQueue<bool>,
     created_decision: AtomOption<String>,
@@ -44,6 +45,7 @@ impl MockProvider {
             archive_on_document_delete: true,
             archive_error: false,
             registered: true,
+            registration: None,
             owner_error: false,
             decisions: queue,
             created_decision: AtomOption::none(),
@@ -89,7 +91,7 @@ impl VeraProvider for MockProvider {
         "0x0".to_string()
     }
 
-    async fn create_bearer_token(&self, did: &str) -> std::result::Result<String, ProviderError> {
+    async fn create_bearer_token(&self, did: &str) -> crate::Result<String> {
         Ok(format!("mock.bearer.token.{did}"))
     }
 
@@ -101,7 +103,7 @@ impl VeraProvider for MockProvider {
         &self,
         _policy_yaml: &str,
         _nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         unreachable!("create_policy is not used in this test")
     }
 
@@ -112,7 +114,7 @@ impl VeraProvider for MockProvider {
         _resource: &str,
         _object_id: &str,
         _relationships: &[acp::DerivedRelationship],
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         Ok(())
     }
 
@@ -122,7 +124,7 @@ impl VeraProvider for MockProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         self.archive_calls.fetch_add(1, Ordering::Relaxed);
         if self.archive_error {
             return Err(ProviderError::Transaction("archive rejected".into()));
@@ -138,7 +140,7 @@ impl VeraProvider for MockProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.set_relationship_called.store(true, Ordering::Relaxed);
         Ok(true)
     }
@@ -151,7 +153,7 @@ impl VeraProvider for MockProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.delete_relationship_called
             .store(true, Ordering::Relaxed);
         Ok(true)
@@ -168,7 +170,7 @@ impl VeraProvider for MockProvider {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.subject_token.store_some(bearer_token.to_string());
         self.set_subject_call.store_some((
             kind,
@@ -190,7 +192,7 @@ impl VeraProvider for MockProvider {
         subject_resource: &str,
         subject_object_id: &str,
         subject_relation: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         self.subject_token.store_some(bearer_token.to_string());
         self.delete_subject_call.store_some((
             kind,
@@ -204,7 +206,7 @@ impl VeraProvider for MockProvider {
     async fn query_policy(
         &self,
         _policy_id: &str,
-    ) -> std::result::Result<Option<crate::provider::ProviderPolicyInfo>, ProviderError> {
+    ) -> crate::Result<Option<crate::provider::ProviderPolicyInfo>> {
         unreachable!("query_policy is not used in this test")
     }
 
@@ -213,7 +215,7 @@ impl VeraProvider for MockProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(bool, String), ProviderError> {
+    ) -> crate::Result<(bool, String)> {
         self.owner_queries.fetch_add(1, Ordering::Relaxed);
         if self.owner_error {
             return Err(ProviderError::Query("invalid owner proof".into()));
@@ -224,6 +226,26 @@ impl VeraProvider for MockProvider {
         ))
     }
 
+    async fn query_object_registration(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+    ) -> std::result::Result<ObjectRegistration, ProviderError> {
+        if let Some(registration) = &self.registration {
+            self.owner_queries.fetch_add(1, Ordering::Relaxed);
+            return Ok(registration.clone());
+        }
+        let (registered, owner) = self
+            .query_object_owner(policy_id, resource, object_id)
+            .await?;
+        Ok(if registered {
+            ObjectRegistration::Live(owner)
+        } else {
+            ObjectRegistration::Absent
+        })
+    }
+
     async fn verify_access(
         &self,
         _policy_id: &str,
@@ -231,7 +253,7 @@ impl VeraProvider for MockProvider {
         _object_id: &str,
         _permission: &str,
         _actor_did: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         let call = self.verify_calls.fetch_add(1, Ordering::Relaxed);
         let decision = self.decisions.pop().expect("mock verify_access decision");
         if call == 0 {
@@ -250,7 +272,7 @@ impl VeraProvider for MockProvider {
         _object_id: &str,
         _permission: &str,
         actor_did: &str,
-    ) -> std::result::Result<Option<String>, ProviderError> {
+    ) -> crate::Result<Option<String>> {
         let decision_id = format!("decision-for-{actor_did}");
         self.created_decision.store_some(decision_id.clone());
         Ok(Some(decision_id))
@@ -489,7 +511,7 @@ impl VeraProvider for NoSubjectProvider {
     fn authorized_account(&self) -> String {
         "0x0".to_string()
     }
-    async fn create_bearer_token(&self, _did: &str) -> std::result::Result<String, ProviderError> {
+    async fn create_bearer_token(&self, _did: &str) -> crate::Result<String> {
         Ok("mock.bearer.token".to_string())
     }
     fn self_did(&self) -> Option<String> {
@@ -499,7 +521,7 @@ impl VeraProvider for NoSubjectProvider {
         &self,
         _policy_yaml: &str,
         _nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         unreachable!()
     }
     async fn register_object(
@@ -509,7 +531,7 @@ impl VeraProvider for NoSubjectProvider {
         _resource: &str,
         _object_id: &str,
         _relationships: &[acp::DerivedRelationship],
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         unreachable!()
     }
     async fn archive_object(
@@ -518,7 +540,7 @@ impl VeraProvider for NoSubjectProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(), ProviderError> {
+    ) -> crate::Result<()> {
         unreachable!()
     }
     async fn set_relationship(
@@ -529,7 +551,7 @@ impl VeraProvider for NoSubjectProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         unreachable!()
     }
     async fn delete_relationship(
@@ -540,13 +562,13 @@ impl VeraProvider for NoSubjectProvider {
         _object_id: &str,
         _relation: &str,
         _subject: &SubjectRef,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         unreachable!()
     }
     async fn query_policy(
         &self,
         _policy_id: &str,
-    ) -> std::result::Result<Option<crate::provider::ProviderPolicyInfo>, ProviderError> {
+    ) -> crate::Result<Option<crate::provider::ProviderPolicyInfo>> {
         unreachable!()
     }
     async fn query_object_owner(
@@ -554,7 +576,7 @@ impl VeraProvider for NoSubjectProvider {
         _policy_id: &str,
         _resource: &str,
         _object_id: &str,
-    ) -> std::result::Result<(bool, String), ProviderError> {
+    ) -> crate::Result<(bool, String)> {
         unreachable!()
     }
     async fn verify_access(
@@ -564,7 +586,7 @@ impl VeraProvider for NoSubjectProvider {
         _object_id: &str,
         _permission: &str,
         _actor_did: &str,
-    ) -> std::result::Result<bool, ProviderError> {
+    ) -> crate::Result<bool> {
         unreachable!()
     }
 }
@@ -611,13 +633,15 @@ async fn unregistered_read_rules_follow_provider_and_preserve_proof_errors() {
             .object_access("policy", "users", "doc")
             .await
             .unwrap();
-        assert_eq!(access.has_access, public);
-        assert!(!access.explicit);
-        assert_eq!(
-            check_doc_read_access(&checker, "policy", "users", "collection", false, "doc")
+        // Vera alone never opens an absent object. Where it tells absence
+        // from a closed object the registration is awaited, and no
+        // collection opens it; elsewhere the collection still may.
+        assert!(!access.has_access);
+        assert_eq!(access.explicit, public);
+        assert!(
+            !check_doc_read_access(&checker, "policy", "users", "collection", false, "doc")
                 .await
-                .unwrap(),
-            public
+                .unwrap()
         );
     }
     let mut provider = MockProvider::new(vec![]);
@@ -632,4 +656,185 @@ async fn unregistered_read_rules_follow_provider_and_preserve_proof_errors() {
             .await
             .is_err()
     );
+}
+
+/// Vera alone never says an absent object is public: a creator's
+/// registration may be on its way. Only a live object is decided by its
+/// grants, and an archived object or a retired policy is closed.
+#[nuclei::test]
+async fn vera_alone_reads_an_absent_object_as_awaited() {
+    use acp::read_access::{check_doc_read_access, DirectChecker, ObjectAccessChecker};
+
+    for (registration, expected) in [
+        (
+            ObjectRegistration::Live("did:key:owner".into()),
+            acp::DocumentRegistration::Live,
+        ),
+        (
+            ObjectRegistration::Archived,
+            acp::DocumentRegistration::Closed,
+        ),
+        (
+            ObjectRegistration::Absent,
+            acp::DocumentRegistration::Awaited,
+        ),
+        (
+            ObjectRegistration::RetiredPolicy,
+            acp::DocumentRegistration::Closed,
+        ),
+    ] {
+        let mut provider = MockProvider::new(vec![false; 3]);
+        provider.public_unregistered = true;
+        provider.registered = matches!(registration, ObjectRegistration::Live(_));
+        provider.registration = Some(registration.clone());
+        let acp = VeraDocumentACP::new(Arc::new(provider));
+        assert!(acp.vera_mode());
+        let checker = DirectChecker {
+            acp: &acp,
+            identity: &Identity::Anonymous,
+        };
+
+        assert!(
+            !checker
+                .object_access("policy", "users", "doc")
+                .await
+                .unwrap()
+                .has_access,
+            "{registration:?}"
+        );
+        assert!(
+            !check_doc_read_access(&checker, "policy", "users", "collection", true, "doc")
+                .await
+                .unwrap()
+                || expected == acp::DocumentRegistration::Live,
+            "{registration:?}: no collection opens an object that is not live"
+        );
+        assert!(
+            !acp.check_doc_access(
+                &Identity::Anonymous,
+                acp::DocumentPermission::Read,
+                "policy",
+                "users",
+                "doc",
+            )
+            .await
+            .unwrap(),
+            "{registration:?}: absence grants nothing"
+        );
+        assert_eq!(
+            acp.is_doc_registered_or_public("policy", "users", "doc")
+                .await
+                .unwrap(),
+            expected == acp::DocumentRegistration::Live,
+            "{registration:?}"
+        );
+        assert_eq!(
+            acp.document_registration("policy", "users", "doc")
+                .await
+                .unwrap(),
+            expected,
+            "{registration:?}"
+        );
+    }
+}
+
+/// The node puts `ExternalDocumentAcp` in front of Vera, so the registration
+/// state has to reach every caller through it: an archive of a registration
+/// this node ignores does not close a recorded public document, a retired
+/// policy still does, and an absent object is public only once the node
+/// recorded that the document's signed first block states it has no owner.
+#[nuclei::test]
+async fn the_owed_gate_opens_only_an_absent_object_that_states_no_owner() {
+    use acp::read_access::{check_doc_read_access, DirectChecker, ObjectAccessChecker};
+
+    for (registration, stated, expected) in [
+        (
+            ObjectRegistration::Live("did:key:owner".into()),
+            false,
+            acp::DocumentRegistration::Live,
+        ),
+        (
+            ObjectRegistration::Live("did:key:claimant".into()),
+            true,
+            acp::DocumentRegistration::Public,
+        ),
+        (
+            ObjectRegistration::Archived,
+            true,
+            acp::DocumentRegistration::Public,
+        ),
+        (
+            ObjectRegistration::Absent,
+            false,
+            acp::DocumentRegistration::Awaited,
+        ),
+        (
+            ObjectRegistration::Absent,
+            true,
+            acp::DocumentRegistration::Public,
+        ),
+        (
+            ObjectRegistration::RetiredPolicy,
+            true,
+            acp::DocumentRegistration::Closed,
+        ),
+    ] {
+        let readable = expected == acp::DocumentRegistration::Public;
+        let mut provider = MockProvider::new(vec![false; 3]);
+        provider.public_unregistered = true;
+        provider.registered = matches!(registration, ObjectRegistration::Live(_));
+        provider.registration = Some(registration.clone());
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let gate = acp::ExternalDocumentAcp::new(
+            Arc::new(VeraDocumentACP::new(Arc::new(provider))),
+            store.clone(),
+        );
+        if stated {
+            let txn = datastore::BasicTxn::new(&*store, 0, false).await.unwrap();
+            let view = txn.acpstore();
+            gate.record_unowned(&view, "policy", "users", "doc")
+                .await
+                .unwrap();
+            drop(view);
+            txn.commit().await.unwrap();
+        }
+        let checker = DirectChecker {
+            acp: &gate,
+            identity: &Identity::Anonymous,
+        };
+
+        assert_eq!(
+            gate.document_registration("policy", "users", "doc")
+                .await
+                .unwrap(),
+            expected,
+            "{registration:?} stated {stated}"
+        );
+        assert_eq!(
+            gate.is_doc_registered_or_public("policy", "users", "doc")
+                .await
+                .unwrap(),
+            matches!(
+                expected,
+                acp::DocumentRegistration::Live | acp::DocumentRegistration::Public
+            ),
+            "{registration:?} stated {stated}"
+        );
+        assert_eq!(
+            checker
+                .object_access("policy", "users", "doc")
+                .await
+                .unwrap()
+                .has_access,
+            readable,
+            "{registration:?} stated {stated}"
+        );
+        assert_eq!(
+            check_doc_read_access(&checker, "policy", "users", "collection", false, "doc")
+                .await
+                .unwrap(),
+            readable,
+            "{registration:?} stated {stated}"
+        );
+    }
 }

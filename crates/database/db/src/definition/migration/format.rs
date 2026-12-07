@@ -52,7 +52,7 @@ pub(crate) async fn ensure_index_format_for_collection_creation(
     let raw = systemstore
         .get(INDEX_FORMAT_KEY)
         .await
-        .map_err(Error::Storage)?;
+        .map_err(Error::from)?;
     let stored = raw
         .and_then(|bytes| <[u8; 4]>::try_from(bytes.as_ref()).ok())
         .map(u32::from_be_bytes);
@@ -65,9 +65,9 @@ pub(crate) async fn ensure_index_format_for_collection_creation(
     let mut existing = systemstore
         .iterator(IterOptions::new().with_prefix(CollectionKey::collection_prefix()))
         .await
-        .map_err(Error::Storage)?;
-    let has_collections = existing.next().await.map_err(Error::Storage)?.is_some();
-    existing.close().await.map_err(Error::Storage)?;
+        .map_err(Error::from)?;
+    let has_collections = existing.next().await.map_err(Error::from)?.is_some();
+    existing.close().await.map_err(Error::from)?;
     if has_collections {
         return Err(index_format_error(stored));
     }
@@ -75,7 +75,7 @@ pub(crate) async fn ensure_index_format_for_collection_creation(
     systemstore
         .set(INDEX_FORMAT_KEY, &CURRENT_INDEX_FORMAT.to_be_bytes())
         .await
-        .map_err(Error::Storage)
+        .map_err(Error::from)
 }
 
 /// Whether `index` covers a JSON field, whose entries changed in version 6.
@@ -91,7 +91,10 @@ fn has_json_field(index: &IndexDescription, schema: &CollectionVersion) -> bool 
     })
 }
 
-impl<S: Store> DB<S> {
+impl<S> DB<S>
+where
+    S: Store,
+{
     /// Refuse a newer index layout before any startup migration writes.
     pub(crate) async fn check_index_format(&self) -> Result<()>
     where
@@ -218,7 +221,7 @@ impl<S: Store> DB<S> {
         let raw = systemstore
             .get(INDEX_FORMAT_KEY)
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         let _ = txn.discard();
 
         Ok(raw
@@ -231,7 +234,7 @@ impl<S: Store> DB<S> {
         txn.systemstore()?
             .set(INDEX_FORMAT_KEY, &CURRENT_INDEX_FORMAT.to_be_bytes())
             .await
-            .map_err(Error::Storage)?;
+            .map_err(Error::from)?;
         txn.commit().await
     }
 }

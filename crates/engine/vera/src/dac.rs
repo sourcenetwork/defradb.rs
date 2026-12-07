@@ -15,7 +15,8 @@ use acp::{DocumentACP, DocumentPermission, Identity, Result, Subject};
 
 use crate::decisions::{DecisionKey, RemoteDecisions};
 use crate::provider::{
-    AcpLightClientStatus, ActorRelationshipQuery, ProviderError, SubjectRef, VeraProvider,
+    AcpLightClientStatus, ActorRelationshipQuery, ObjectRegistration, ProviderError, SubjectRef,
+    VeraProvider,
 };
 use crate::{PolicyAction, PolicyCommand, PolicySubject};
 
@@ -95,7 +96,7 @@ impl VeraDocumentACP {
         creator_did: &str,
         policy_yaml: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, ProviderError> {
+    ) -> crate::Result<String> {
         if let (Some(_), Some(actor)) = (nonce, self.provider.self_did()) {
             if !crate::vera_rs::did_spelling::same_actor(creator_did, &actor) {
                 return Err(ProviderError::Config(format!(
@@ -109,10 +110,7 @@ impl VeraDocumentACP {
             .await
     }
 
-    pub async fn get_policy(
-        &self,
-        policy_id: &str,
-    ) -> std::result::Result<Option<acp::Policy>, ProviderError> {
+    pub async fn get_policy(&self, policy_id: &str) -> crate::Result<Option<acp::Policy>> {
         let id = policy_id.to_owned();
         let Some(info) = self
             .remote(move |provider| async move { provider.query_policy(&id).await })
@@ -136,17 +134,6 @@ impl VeraDocumentACP {
             .map_err(|e| ProviderError::Query(format!("policy parse: {}", e)))?;
         policy.id = info.id;
         Ok(Some(policy))
-    }
-
-    /// Whether the document is registered, as its provider answers.
-    async fn is_registered(
-        &self,
-        policy_id: &str,
-        resource_name: &str,
-        doc_id: &str,
-    ) -> std::result::Result<bool, acp::Error> {
-        let (is_registered, _owner) = self.object_owner(policy_id, resource_name, doc_id).await?;
-        Ok(is_registered)
     }
 
     async fn create_bearer_token(&self, did: &str) -> std::result::Result<String, acp::Error> {
@@ -174,13 +161,29 @@ impl VeraDocumentACP {
         .map_err(provider_err)
     }
 
+    async fn object_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> std::result::Result<ObjectRegistration, acp::Error> {
+        let [policy, resource, doc] = owned([policy_id, resource_name, doc_id]);
+        self.remote(move |provider| async move {
+            provider
+                .query_object_registration(&policy, &resource, &doc)
+                .await
+        })
+        .await
+        .map_err(provider_err)
+    }
+
     /// The provider round trip `call` makes, run where round trips run: a
     /// call on a pool worker crosses to the network, whose reactor the
     /// provider's client needs ([`inputs::Runtime::hand_off`]).
-    async fn remote<T, F, Fut>(&self, call: F) -> std::result::Result<T, ProviderError>
+    async fn remote<T, F, Fut>(&self, call: F) -> crate::Result<T>
     where
-        F: FnOnce(Arc<dyn VeraProvider>) -> Fut + MaybeSend + 'static,
-        Fut: Future<Output = std::result::Result<T, ProviderError>> + MaybeSend + 'static,
+        F: RemoteCallback<T, Fut> + MaybeSend + 'static,
+        Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
         T: MaybeSend + 'static,
     {
         let provider = Arc::clone(&self.provider);
@@ -195,9 +198,7 @@ impl VeraDocumentACP {
             })
     }
 
-    pub fn acp_light_client_status(
-        &self,
-    ) -> std::result::Result<AcpLightClientStatus, ProviderError> {
+    pub fn acp_light_client_status(&self) -> crate::Result<AcpLightClientStatus> {
         self.provider.acp_light_client_status()
     }
 
@@ -336,7 +337,7 @@ impl acp::RemotePolicies for VeraDocumentACP {
     async fn verify_transport_sentinel(
         &self,
         query: &acp::TransportSentinelQuery,
-    ) -> std::result::Result<bool, acp::AssignmentReadError> {
+    ) -> acp::Result<bool> {
         self.provider
             .verify_transport_sentinel(query)
             .await
@@ -347,11 +348,12 @@ impl acp::RemotePolicies for VeraDocumentACP {
                 ProviderError::Unsupported(_) => acp::AssignmentReadError::Unsupported,
                 _ => acp::AssignmentReadError::Invalid(error.to_string()),
             })
+            .map_err(Into::into)
     }
     async fn certified_assignments(
         &self,
         query: &acp::AssignmentQuery,
-    ) -> std::result::Result<acp::CertifiedAssignments, acp::AssignmentReadError> {
+    ) -> acp::Result<acp::CertifiedAssignments> {
         let floor = query
             .not_before
             .as_ref()
@@ -394,23 +396,22 @@ impl acp::RemotePolicies for VeraDocumentACP {
         creator: &str,
         policy: &str,
         nonce: Option<acp::PolicyNonce>,
-    ) -> std::result::Result<String, String> {
+    ) -> acp::Result<String> {
         VeraDocumentACP::add_policy(self, creator, policy, nonce)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|error| acp::Error::RemotePolicy(Box::new(error)))
     }
 
-    async fn get_policy(
-        &self,
-        policy_id: &str,
-    ) -> std::result::Result<Option<acp::Policy>, String> {
+    async fn get_policy(&self, policy_id: &str) -> acp::Result<Option<acp::Policy>> {
         VeraDocumentACP::get_policy(self, policy_id)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|error| acp::Error::RemotePolicy(Box::new(error)))
     }
 
-    fn light_client_status(&self) -> std::result::Result<acp::LightClientStatus, String> {
-        let status = self.acp_light_client_status().map_err(|e| e.to_string())?;
+    fn light_client_status(&self) -> acp::Result<acp::LightClientStatus> {
+        let status = self
+            .acp_light_client_status()
+            .map_err(|error| acp::Error::RemotePolicy(Box::new(error)))?;
         Ok(acp::LightClientStatus {
             height: status.height,
             chain_time: status.chain_time,
@@ -432,14 +433,11 @@ impl DocumentACP for VeraDocumentACP {
             .await
             .map_err(provider_err)
     }
-    fn caller_of_delegation(
-        &self,
-        token: &str,
-    ) -> Option<std::result::Result<acp::AuthenticatedCaller, String>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<acp::Result<identity::auth::Caller>> {
         Some(
             self.provider
                 .caller_of_delegation(token)?
-                .map_err(|error| error.to_string()),
+                .map_err(|error| acp::Error::Delegation(Box::new(error))),
         )
     }
 
@@ -605,6 +603,10 @@ impl DocumentACP for VeraDocumentACP {
         self.provider.unregistered_documents_are_public()
     }
 
+    fn vera_mode(&self) -> bool {
+        true
+    }
+
     fn proves_decisions(&self) -> bool {
         self.provider.proves_decisions()
     }
@@ -644,8 +646,8 @@ impl DocumentACP for VeraDocumentACP {
         &self,
         identity: &Did,
         objects: &[acp::AcpObject<'_>],
-    ) -> std::result::Result<(), acp::RegistrationFailure> {
-        self.register_listed(identity, objects).await
+    ) -> acp::Result<()> {
+        Ok(self.register_listed(identity, objects).await?)
     }
 
     async fn is_doc_registered(
@@ -656,6 +658,70 @@ impl DocumentACP for VeraDocumentACP {
     ) -> Result<bool> {
         let (is_registered, _owner) = self.object_owner(policy_id, resource_name, doc_id).await?;
         Ok(is_registered)
+    }
+
+    async fn is_doc_unregistered(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(matches!(
+            self.object_registration(policy_id, resource_name, doc_id)
+                .await?,
+            ObjectRegistration::Absent
+        ))
+    }
+
+    async fn is_doc_archived(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(matches!(
+            self.object_registration(policy_id, resource_name, doc_id)
+                .await?,
+            ObjectRegistration::Archived
+        ))
+    }
+
+    async fn is_doc_registered_or_public(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .document_registration(policy_id, resource_name, doc_id)
+            .await?
+            == acp::DocumentRegistration::Live)
+    }
+
+    /// One certified registration read decides the state. Vera alone never
+    /// says an absent object is public: its creator's registration may be
+    /// on its way, and only the node's record of the document's signed
+    /// first block tells the two apart (`acp::unowned`).
+    async fn document_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        doc_id: &str,
+    ) -> Result<acp::DocumentRegistration> {
+        Ok(
+            match self
+                .object_registration(policy_id, resource_name, doc_id)
+                .await?
+            {
+                ObjectRegistration::Live(_) => acp::DocumentRegistration::Live,
+                ObjectRegistration::Absent if self.provider.unregistered_documents_are_public() => {
+                    acp::DocumentRegistration::Awaited
+                }
+                ObjectRegistration::Absent
+                | ObjectRegistration::Archived
+                | ObjectRegistration::RetiredPolicy => acp::DocumentRegistration::Closed,
+            },
+        )
     }
 
     async fn get_doc_owner(
@@ -683,12 +749,6 @@ impl DocumentACP for VeraDocumentACP {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<bool> {
-        if self.provider.unregistered_documents_are_public()
-            && !self.is_registered(policy_id, resource_name, doc_id).await?
-        {
-            return Ok(true);
-        }
-
         let actor_did = match identity.did() {
             Some(did) => did.as_str().to_string(),
             None => "did:key:anonymous".to_string(),
@@ -1081,19 +1141,33 @@ mod owed_journal;
 mod registration_batch;
 mod request_bound;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use owed_journal::MAX_OWED_REQUEST_BYTES;
 
-#[cfg(test)]
-mod tests;
-
-#[async_trait::async_trait]
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl acp::PolicyLookup for VeraDocumentACP {
-    async fn get_policy(
-        &self,
-        policy_id: &str,
-    ) -> std::result::Result<Option<acp::Policy>, String> {
+    async fn get_policy(&self, policy_id: &str) -> acp::Result<Option<acp::Policy>> {
         VeraDocumentACP::get_policy(self, policy_id)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|error| acp::Error::RemotePolicy(Box::new(error)))
     }
 }
+
+trait RemoteCallback<T, Fut>: FnOnce(Arc<dyn VeraProvider>) -> Fut
+where
+    Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
+    T: MaybeSend + 'static,
+{
+}
+
+impl<CallbackImplementation, T, Fut> RemoteCallback<T, Fut> for CallbackImplementation
+where
+    Fut: Future<Output = crate::Result<T>> + MaybeSend + 'static,
+    T: MaybeSend + 'static,
+    CallbackImplementation: FnOnce(Arc<dyn VeraProvider>) -> Fut + ?Sized,
+{
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

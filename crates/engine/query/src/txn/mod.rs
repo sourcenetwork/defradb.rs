@@ -22,8 +22,8 @@ pub use collections::TxnCollections;
 pub use context::{
     check_commit_read_access_as, check_doc_access_with_prepared_inputs,
     check_doc_access_with_projection, check_doc_read_access_as,
-    check_doc_read_access_with_prepared_inputs, is_doc_registered_with_prepared_inputs,
-    is_doc_registered_with_projection, AcpRegistrationProjection, TransactionContext,
+    check_doc_read_access_with_prepared_inputs, document_registration_with_prepared_inputs,
+    document_registration_with_projection, AcpRegistrationProjection, TransactionContext,
 };
 pub use guard::TransactionGuard;
 pub use handle::TransactionHandle;
@@ -36,4 +36,4 @@ pub use source_nac::{
     embedded_source_permission_job, host_source_permission_job, source_permission_job,
     SourcePermission,
 };
-pub use turn::{txn_job, SharedTurn, TxnJob, TxnTurn};
+pub use turn::{txn_job, SharedTurn, TxnJob, TxnOperation, TxnTurn};

@@ -115,7 +115,10 @@ impl<S> Counting<S> {
 }
 
 #[async_trait::async_trait]
-impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
+impl<S> VectorNodeStore for Counting<S>
+where
+    S: VectorNodeStore,
+{
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.inner.get_node(id).await
@@ -133,11 +136,11 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
         self.inner.put_meta(meta).await
     }
 
-    async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
+    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
     where
-        F: FnMut(Node) -> Result<()> + MaybeSend,
+        F: db::index::vector::store::IterateNodesCallback + MaybeSend,
     {
-        self.inner.iterate_nodes(visit).await
+        self.inner.scan_nodes(limit, visit).await
     }
 
     async fn clear(&mut self) -> Result<()> {
@@ -154,7 +157,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
 
     async fn write_aux_from_nodes<F>(&mut self, kind: u8, encode: F) -> Result<u64>
     where
-        F: FnMut(Node) -> Result<(Vec<u8>, Vec<u8>)> + MaybeSend,
+        F: db::index::vector::store::WriteAuxFromNodesCallback + MaybeSend,
     {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
@@ -177,7 +180,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
     }
     async fn iterate_pending_log<F>(&self, visit: F) -> db::index::error::Result<()>
     where
-        F: FnMut(u64, &[u8]) -> db::index::error::Result<std::ops::ControlFlow<()>> + Send,
+        F: db::index::vector::store::IteratePendingLogCallback + Send,
     {
         self.inner.iterate_pending_log(visit).await
     }
@@ -193,7 +196,7 @@ impl<S: VectorNodeStore> VectorNodeStore for Counting<S> {
     }
     async fn iterate_aux<F>(&self, kind: u8, key_prefix: &[u8], visit: F) -> Result<()>
     where
-        F: FnMut(&[u8], &[u8]) -> Result<()> + MaybeSend,
+        F: db::index::vector::store::IterateAuxCallback + MaybeSend,
     {
         self.inner.iterate_aux(kind, key_prefix, visit).await
     }

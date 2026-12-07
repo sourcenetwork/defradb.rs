@@ -175,7 +175,7 @@ where
         datastore
             .merge(&collection.doc_key(doc_short_id), &operand)
             .await
-            .map_err(storage)?;
+            .map_err(|error| MergeError::Storage(error.to_string()))?;
         Ok(true)
     }
 
@@ -363,7 +363,7 @@ where
             .delta
             .field()
             .ok_or_else(|| MergeError::UnsupportedDelta("not a field delta".into()))?;
-        self.decrypt_block_data(stored.data, block.encryption.as_ref(), metadata)
+        self.decrypt_block_data_merge(stored.data, block.encryption.as_ref(), metadata)
             .await
     }
 }

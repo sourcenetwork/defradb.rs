@@ -113,32 +113,12 @@ fn request(query: &str, caller: Option<Did>) -> QueryRequest {
     request
 }
 
-#[test]
-fn an_anonymous_write_gets_no_bypass_from_the_default_identity() {
-    workers::block_on(async {
-        let node = Node::new().await;
-        let runner = || node.runner().with_default_identity(owner());
+trait BetweenPreparationAndWrite<Fut>: FnOnce() -> Fut {}
 
-        assert_eq!(
-            node.run(runner(), UPDATE, None).await,
-            json!({ "update_Users": [] }),
-            "an anonymous write acts as the default identity under DAC, without its bypass"
-        );
-        assert_eq!(
-            node.run(runner(), "{ Users { name } }", Some(writer()))
-                .await,
-            json!({ "Users": [{ "name": "private" }] }),
-            "the anonymous write changed nothing"
-        );
-        assert_eq!(
-            node.run(runner(), UPDATE, Some(owner())).await,
-            json!({ "update_Users": [{ "name": "changed" }] }),
-            "the owner making the request gets its bypass"
-        );
-    })
-    .unwrap();
+impl<Callback, Fut> BetweenPreparationAndWrite<Fut> for Callback where
+    Callback: FnOnce() -> Fut + ?Sized
+{
 }
-
 /// Run `query` as `caller`, prepared before `between` runs and attempted
 /// after it, as the node's boundary does: each attempt that asks for an
 /// input gets it before the next. Returns what the write answered and the
@@ -150,7 +130,7 @@ async fn prepared_then<B, Fut>(
     between: B,
 ) -> (Value, Vec<PreparedInputKind>)
 where
-    B: FnOnce() -> Fut,
+    B: BetweenPreparationAndWrite<Fut>,
     Fut: std::future::Future<Output = ()>,
 {
     let runner = node.runner();

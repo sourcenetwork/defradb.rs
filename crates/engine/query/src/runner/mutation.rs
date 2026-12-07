@@ -46,7 +46,11 @@ fn preserve_acp_input_error(action: &str, doc_id: &str, error: QueryError) -> Qu
     }
 }
 
-impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R> {
+impl<F, R> QueryRunner<F, R>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry + 'static,
+{
     pub(crate) async fn check_doc_access_for_read(
         &self,
         identity: &Identity,
@@ -198,6 +202,11 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
         fetcher_override: Option<Arc<dyn crate::fetcher::DocFetcher>>,
         prepared: Option<&crate::prepared::PreparedMutations>,
     ) -> Result<JsonValue> {
+        // A node in Vera mode signs every block it writes, so a write that
+        // asks for none is refused before it changes anything.
+        if self.context().signing_override() == Some(false) && self.acp.vera_mode() {
+            return Err(defra_core::signing_mode::UnsignedWriteInVeraMode.into());
+        }
         if mutations
             .iter()
             .any(|mutation| mutation.mutation_type == MutationType::Truncate)
@@ -409,7 +418,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
         let Some(validator) = &self.write_validator else {
             return Ok(());
         };
-        let identity = identity.as_ref().or(self.default_identity.as_ref());
+        let identity = identity.as_ref();
         let collection = self.get_collection(&mutation.collection_name).await?;
         let input = crate::access_hooks::write::WriteValidationInput {
             validator: Arc::as_ptr(validator) as *const () as usize,
@@ -440,8 +449,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
                     update_input: &RapidHashMap::default(),
                     update_ops: &RapidHashMap::default(),
                 })
-                .await
-                .map_err(QueryError::execution)?;
+                .await?;
             if let Some(inputs) = inputs {
                 inputs.insert(input, Arc::<[u8]>::from(b"ok".as_slice()));
             }
@@ -548,10 +556,7 @@ impl<F: DocFetcher + 'static, R: TransactionRegistry + 'static> QueryRunner<F, R
                     return Err(QueryError::NeedsInput(prepared_request));
                 }
             } else {
-                validator
-                    .validate_write(&request)
-                    .await
-                    .map_err(QueryError::execution)?;
+                validator.validate_write(&request).await?;
                 // The attempts look the approval up under this exact request.
                 if let Some(inputs) = prepared_inputs {
                     inputs.insert(prepared_request()?, Arc::<[u8]>::from(b"ok".as_slice()));
@@ -1452,7 +1457,7 @@ mod tests {
         async fn validate_write(
             &self,
             request: &crate::access_hooks::WriteRequest<'_>,
-        ) -> std::result::Result<(), String> {
+        ) -> crate::Result<()> {
             assert_eq!(request.kind, MutationType::Truncate);
             assert_eq!(request.collection.name, "User");
             assert!(request.doc_ids.is_empty());
@@ -1540,24 +1545,21 @@ mod tests {
         .unwrap();
     }
 
+    /// An anonymous truncate is validated once, as no one: no identity the
+    /// node was started with stands in for its caller.
     #[test]
-    fn anonymous_truncate_validates_once_with_default_identity() {
+    fn anonymous_truncate_validates_once_as_no_one() {
         workers::block_on(async {
             let validator = Arc::new(CapturingTruncateValidator::default());
-            let identity = Did::new("did:key:validator-default").unwrap();
             let runner = truncate_validation_runner(
                 validator.clone(),
                 Arc::new(CapturingTruncator::default()),
-            )
-            .with_default_identity(identity.clone());
+            );
             runner
                 .execute_mutation("mutation { truncate_User }")
                 .await
                 .unwrap();
-            assert_eq!(
-                validator.requests.pop(),
-                Some((Some(identity.to_string()), None))
-            );
+            assert_eq!(validator.requests.pop(), Some((None, None)));
             assert!(validator.requests.pop().is_none());
         })
         .unwrap();

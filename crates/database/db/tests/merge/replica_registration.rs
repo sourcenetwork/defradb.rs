@@ -431,11 +431,11 @@ fn an_unavailable_membership_lookup_never_authorizes_replica_registration() {
             _: &schema::CollectionVersion,
             actor: &identity::Did,
             _: &dyn acp::DocumentACP,
-        ) -> acp::Result<bool> {
+        ) -> db::Result<bool> {
             if !self.available.load(Ordering::SeqCst) {
-                return Err(acp::Error::ProviderUnavailable(
+                return Err(db::Error::DocumentAcp(acp::Error::ProviderUnavailable(
                     "membership is offline".into(),
-                ));
+                )));
             }
             Ok(actor != &self.local)
         }

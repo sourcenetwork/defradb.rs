@@ -19,6 +19,7 @@ fn test_block() -> Block {
         links: None,
         encryption: None,
         signature: None,
+        no_owner: false,
     }
 }
 
@@ -60,7 +61,10 @@ fn verified_signer_rejects_tampered_block() {
 
     let error = verified_signature_signer_did(&tampered, &signature)
         .expect_err("tampered block must fail verification");
-    assert!(error.contains("signature verification"), "{error}");
+    assert!(
+        error.to_string().contains("signature verification"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -71,7 +75,10 @@ fn verified_signer_rejects_invalid_identity() {
 
     let error = verified_signature_signer_did(&block, &signature)
         .expect_err("invalid identity must fail verification");
-    assert!(error.contains("invalid signature identity"), "{error}");
+    assert!(
+        error.to_string().contains("invalid signature identity"),
+        "{error}"
+    );
 }
 
 #[test]

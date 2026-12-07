@@ -26,7 +26,7 @@ use crate::error::Result;
 use crate::router::{
     create_router_with_state_and_body_limits, AppState, AppStateBuilder, BodyLimits,
     CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
-    NodeAcpOperations, P2POperations,
+    NodeAcpOperations, P2POperations, PurgeOperations,
 };
 
 /// Default cap on an inline backup import body (100 MiB).
@@ -156,6 +156,7 @@ pub struct Server {
     nac: Option<Arc<dyn NodeAcpOperations>>,
     collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
+    purge: Option<Arc<dyn PurgeOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
@@ -171,8 +172,8 @@ pub async fn serve_router(
     listener: std::net::TcpListener,
     router: Router,
     edge: Edge,
-) -> std::io::Result<()> {
-    net::server::serve(TcpListener::new(listener)?, None, router, edge).await
+) -> crate::Result<()> {
+    Ok(net::server::serve(TcpListener::new(listener)?, None, router, edge).await?)
 }
 
 impl Server {
@@ -219,6 +220,7 @@ impl Server {
             nac: None,
             collection_mgmt: None,
             collection_lookup: None,
+            purge: None,
             event_bus: None,
             node_options: None,
             node_identity_did: None,
@@ -265,7 +267,10 @@ impl Server {
     /// - `GET /api/v1/collections/{name}/document/{docID}` - Get document
     /// - `PATCH /api/v1/collections/{name}/document/{docID}` - Update document
     /// - `DELETE /api/v1/collections/{name}/document/{docID}` - Delete document
-    pub fn with_rest<R: RestOperations + 'static>(mut self, rest: R) -> Self {
+    pub fn with_rest<R>(mut self, rest: R) -> Self
+    where
+        R: RestOperations + 'static,
+    {
         self.rest = Some(Arc::new(rest));
         self
     }
@@ -284,7 +289,10 @@ impl Server {
     /// - `GET /api/v0/p2p/active-peers` - List connected peers
     /// - `POST /api/v0/p2p/connect` - Connect to peers
     /// - And other P2P management endpoints
-    pub fn with_p2p<P: P2POperations + 'static>(mut self, p2p: P) -> Self {
+    pub fn with_p2p<P>(mut self, p2p: P) -> Self
+    where
+        P: P2POperations + 'static,
+    {
         self.p2p = Some(Arc::new(p2p));
         self
     }
@@ -349,6 +357,13 @@ impl Server {
         collection_lookup: Arc<dyn CollectionLookup>,
     ) -> Self {
         self.collection_lookup = Some(collection_lookup);
+        self
+    }
+
+    /// Set what `/purge` asks to wipe and restart the node. Without it the
+    /// route answers 501.
+    pub fn with_purge_arc(mut self, purge: Arc<dyn PurgeOperations>) -> Self {
+        self.purge = Some(purge);
         self
     }
 
@@ -437,6 +452,9 @@ impl Server {
         if let Some(ref collection_lookup) = self.collection_lookup {
             builder = builder.with_collection_lookup(Arc::clone(collection_lookup));
         }
+        if let Some(ref purge) = self.purge {
+            builder = builder.with_purge(Arc::clone(purge));
+        }
         if let Some(ref event_bus) = self.event_bus {
             builder = builder.with_event_bus(Arc::clone(event_bus));
         }
@@ -449,6 +467,7 @@ impl Server {
         }
         builder = builder.with_dev_mode(self.dev_mode);
         builder = builder.with_query_limits(self.config.query_limits);
+        builder = builder.with_allowed_origins(&self.config.allowed_origins);
         builder.build()
     }
 

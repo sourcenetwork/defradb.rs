@@ -76,9 +76,66 @@ impl CarOutcome {
     }
 }
 
-impl<H: Hosted + 'static> Node<H> {
+/// How much of a request body one write hands the stream: each one the peer
+/// takes renews the request's write deadline.
+const WRITE_CHUNK: usize = 64 * 1024;
+
+/// A request write the peer took none of within its deadline.
+struct Stalled;
+
+/// One step of a request's write, given `idle` to make progress.
+async fn step<T>(
+    idle: Duration,
+    what: &'static str,
+    step: impl std::future::Future<Output = std::result::Result<T, pinc::Error>>,
+) -> std::result::Result<Result<T>, Stalled> {
+    match p2p::rt::time::timeout(idle, step).await {
+        Ok(done) => Ok(done.map_err(|e| pinc_error(what, e))),
+        Err(_) => Err(Stalled),
+    }
+}
+
+/// Writes `body`, framed, in [`WRITE_CHUNK`] pieces and ends the stream.
+/// Each piece, and each other step, has `idle` to be taken, so a peer that
+/// takes nothing for that long stalls the write, and one that keeps taking
+/// bytes does not, however long the whole body takes.
+async fn write_request<H>(
+    send: &mut SendStream<H>,
+    urgency: u8,
+    body: &[u8],
+    idle: Duration,
+) -> std::result::Result<Result<()>, Stalled>
+where
+    H: Hosted,
+{
+    if let Err(error) = step(idle, "stream urgency", send.set_urgency(urgency)).await? {
+        return Ok(Err(error));
+    }
+    let length = match wire::length_prefix(body) {
+        Ok(length) => length,
+        Err(error) => return Ok(Err(error)),
+    };
+    if let Err(error) = step(idle, "write length", send.write_all(&length)).await? {
+        return Ok(Err(error));
+    }
+    for chunk in body.chunks(WRITE_CHUNK) {
+        if let Err(error) = step(idle, "write payload", send.write_all(chunk)).await? {
+            return Ok(Err(error));
+        }
+    }
+    step(idle, "finish request", send.finish()).await
+}
+
+impl<H> Node<H>
+where
+    H: Hosted + 'static,
+{
     /// Open a `tag` stream to `peer_id`, dialing it if no connection is held,
-    /// write `body` and end the request.
+    /// write `body` and end the request. A peer that takes none of the
+    /// request's bytes for
+    /// [`PincEndpointConfig::request_write_timeout`](super::PincEndpointConfig)
+    /// gets the stream reset, so every phase of a request ends on a
+    /// deadline; a slow peer that keeps taking bytes renews it.
     async fn open_request(
         self: &Rc<Self>,
         peer_id: &PeerId,
@@ -96,13 +153,22 @@ impl<H: Hosted + 'static> Node<H> {
                     reason: "timed out opening a pinc stream".to_owned(),
                 })?
                 .map_err(|e| pinc_error("open stream", e))?;
-        send.set_urgency(services::urgency_of(tag))
-            .await
-            .map_err(|e| pinc_error("stream urgency", e))?;
-        wire::write_payload(&mut send, body).await?;
-        send.finish()
-            .await
-            .map_err(|e| pinc_error("finish request", e))?;
+        let written = write_request(
+            &mut send,
+            services::urgency_of(tag),
+            body,
+            self.request_write_timeout,
+        )
+        .await;
+        let Ok(written) = written else {
+            send.reset(super::serve::RESET_STALLED).await;
+            return Err(Error::Transport(format!(
+                "peer {peer_id} took no more of its {} request for {:?}",
+                String::from_utf8_lossy(tag),
+                self.request_write_timeout
+            )));
+        };
+        written?;
         Ok((connection, send, recv))
     }
 
@@ -133,6 +199,15 @@ impl<H: Hosted + 'static> Node<H> {
             }
             Outbound::Ask => {
                 let _ = reply.send(read_reply_bytes(&connection, &mut recv, max_reply).await);
+            }
+            Outbound::AskAnswered => {
+                let answer = read_reply_bytes(&connection, &mut recv, max_reply)
+                    .await
+                    .map_err(|error| Error::NoReply {
+                        peer_id: peer_id.to_string(),
+                        reason: error.to_string(),
+                    });
+                let _ = reply.send(answer);
             }
             Outbound::Event {
                 to_event,

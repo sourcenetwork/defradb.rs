@@ -33,9 +33,14 @@ pub(crate) struct Extras {
     pub txn_ownership: db::TxnOwnership,
     pub document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     pub replica_registration: Option<db::merge::ReplicaRegistration>,
-    pub default_identity: Option<identity::Did>,
     #[cfg(all(test, feature = "p2p"))]
     pub kms_transport_wrapper: Option<TestKmsTransportWrapper>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub purge_handler: Option<Arc<dyn crate::PurgeHandler>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub development: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub wipe_target: storage::WipeTarget,
     #[cfg(not(target_arch = "wasm32"))]
     pub transaction_cleanup: Option<TransactionCleanupConfig>,
     #[cfg(feature = "http")]
@@ -78,16 +83,25 @@ pub(crate) async fn assemble<O>(
     extras: Extras,
 ) -> Result<Node>
 where
-    O: FnOnce(&workers::Pool) -> Result<Arc<storage::RegolithStore>>,
+    O: AssembleCallback,
 {
+    // Everything the config can refuse is checked before anything opens, so a
+    // refusal has nothing to close.
+    let signing = config.effective_signing()?;
+    // An identity the node generated only because Vera mode signs is a
+    // signature, not a principal: requests that name nobody still act as
+    // no one.
+    let signs_only =
+        config.signing == crate::NodeSigning::Disabled && signing != crate::NodeSigning::Disabled;
     let NodeConfig {
         peer_keyring,
         start_peer_key,
         persistence,
         transport,
         edge: given_edge,
-        signing,
+        signing: _,
         identity_only,
+        requests_as_callers,
         document_acp: document_acp_config,
         query_limits,
         max_txn_retries,
@@ -99,6 +113,7 @@ where
         // Read by the builder's HTTP server, which `assemble` does not start.
         development: _,
         query_timeout,
+        relationship_lookup_timeout,
         introspection_cache,
         replication_filter,
         index_build_gate,
@@ -126,11 +141,12 @@ where
         .transpose()
         .map_err(Error::InvalidNodeIdentityDid)?;
     // The identity a request without its own acts as: the node's, when it
-    // signs with it. An identity-only node's requests act as their caller.
-    let node_query_identity = node_did.clone().filter(|_| !identity_only);
+    // signs with it. An identity-only node's requests act as their caller,
+    // and so do those of a node told to run requests as their callers.
+    let node_query_identity = node_did
+        .clone()
+        .filter(|_| !identity_only && !signs_only && !requests_as_callers);
 
-    // Everything the config can refuse is checked before anything opens, so a
-    // refusal has nothing to close.
     let nac_owner = nac_owner(
         node_acp_enabled,
         node_acp_owner.as_deref(),
@@ -506,10 +522,6 @@ where
     } else {
         query_runner
     };
-    let query_runner = match extras.default_identity.clone() {
-        Some(identity) => query_runner.with_default_identity(identity),
-        None => query_runner,
-    };
     // Wire the SE remote query transport so this node can act as an SE query
     // OWNER, fanning encrypted_<Collection> queries to replicators (#976).
     #[cfg(feature = "p2p")]
@@ -558,20 +570,21 @@ where
     let embedded_vera = acp_setup.embedded_vera;
     database.set_dac_policies(acp_setup.dac_policies);
     let schema_ops = db_impls::DbSchemaOps::new(database.clone(), query_limits, registry.clone());
-    let acp_ops: Arc<dyn acp_ops::AcpOps> = Arc::new(acp_ops::DbAcpOps::new(
-        database.clone(),
-        registry.clone(),
-        document_acp.clone(),
-    ));
+    let acp_ops = acp_ops::DbAcpOps::new(database.clone(), registry.clone(), document_acp.clone());
+    let acp_ops = match relationship_lookup_timeout {
+        Some(timeout) => acp_ops.with_relationship_lookup_timeout(timeout),
+        None => acp_ops,
+    };
+    let acp_ops: Arc<dyn acp_ops::AcpOps> = Arc::new(acp_ops);
     // Started last: nothing after this point fails, so a failed build
     // never leaves a task holding the store open. The vector sweep rebuilds
     // HNSW graphs and merges DiskANN pending inserts; without it a DiskANN
     // index never merges.
     #[cfg(not(target_arch = "wasm32"))]
     let background_tasks = Arc::new(BackgroundTasks::new([
-        database.clone().start_vector_rebuild_task(),
-        database.clone().start_downsample_task(),
-        database.clone().start_owed_work(),
+        crate::background_tasks::Background::from(database.clone().start_vector_rebuild_task()),
+        crate::background_tasks::Background::from(database.clone().start_downsample_task()),
+        crate::background_tasks::Background::from(database.clone().start_owed_work()),
     ]));
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -665,6 +678,10 @@ where
         background_tasks,
         #[cfg(feature = "managed-p2p")]
         p2p,
+        #[cfg(not(target_arch = "wasm32"))]
+        purge: crate::purge::PurgeGate::new(extras.purge_handler, extras.development),
+        #[cfg(not(target_arch = "wasm32"))]
+        wipe_target: extras.wipe_target,
         shutdown_started: AtomicBool::new(false),
         shutdown_finished: AtomicBool::new(false),
         shutdown_notify: Notify::new(),
@@ -715,6 +732,16 @@ where
         }
     }
     result
+}
+
+pub(crate) trait AssembleCallback:
+    FnOnce(&workers::Pool) -> Result<Arc<storage::RegolithStore>>
+{
+}
+
+impl<CallbackImplementation> AssembleCallback for CallbackImplementation where
+    CallbackImplementation: FnOnce(&workers::Pool) -> Result<Arc<storage::RegolithStore>> + ?Sized
+{
 }
 
 #[cfg(test)]

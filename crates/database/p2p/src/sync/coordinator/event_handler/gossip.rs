@@ -10,7 +10,11 @@ use crate::error::{Error, Result};
 use crate::message::PushLogBroadcast;
 use crate::transport::{P2PTransport, PeerId};
 
-impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
+impl<B, T> SyncCoordinator<B, T>
+where
+    B: Blockstore + 'static,
+    T: P2PTransport,
+{
     pub(super) async fn handle_gossip_message(
         &self,
         propagation_source: PeerId,
@@ -44,7 +48,8 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         // it is not the explicit-replicator handshake. In particular, a
         // configured relay must not confer its merge authorization on a
         // different origin principal carried by the envelope.
-        if !self.gate_arrival(&message).await {
+        // Gossip has no reply: a head refused for good is dropped and counted.
+        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
             return Ok(());
         }
         let outcome = if recovery_source.as_str() == propagation_source.as_str() {
@@ -87,7 +92,12 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
         let kept = match self.authorize_gossip_hint(&propagation_source, &message, &topic) {
             // A head the receive gate refuses is not stored, kept or counted.
             Ok(None) => Ok(()),
-            Ok(Some(_)) if !self.gate_arrival(&message).await => Ok(()),
+            Ok(Some(_))
+                if self.arrival_refusal(&message).await.is_some()
+                    || !self.gate_arrival(&message).await =>
+            {
+                Ok(())
+            }
             Ok(Some(recovery_source)) => {
                 self.manager
                     .defer_gossip_head(&message, recovery_source.as_str())
@@ -120,7 +130,7 @@ impl<B: Blockstore + 'static, T: P2PTransport> SyncCoordinator<B, T> {
             return;
         };
         // A head the receive gate refuses was never owed, so it is no drop.
-        if !self.gate_arrival(&message).await {
+        if self.arrival_refusal(&message).await.is_some() || !self.gate_arrival(&message).await {
             return;
         }
         let _ = self
