@@ -243,6 +243,9 @@ pub struct NodeInitOptions {
     /// Reserved, so the struct has no padding: leave it zero. Short of a C API
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved5: u32,
+    /// Maximum CAR serves run at once for peers catching up from this node.
+    /// Zero means use the default (16).
+    pub max_active_car_serves: usize,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -313,6 +316,7 @@ impl Default for NodeInitOptions {
             node_acp_owner: ptr::null(),
             enable_development: 0,
             _reserved5: 0,
+            max_active_car_serves: 0,
         }
     }
 }

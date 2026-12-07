@@ -47,6 +47,7 @@ mod dac {
     }
     mod delete_with_index;
     mod deleted_history;
+    mod deleted_history_remote;
     mod index {
         mod new;
         mod query;
@@ -76,6 +77,7 @@ mod dac {
     mod p2p {
         mod add;
         mod delete;
+        mod public_update;
         mod replicator;
         mod replicator_with_doc_actor_relationship;
         mod subscribe;

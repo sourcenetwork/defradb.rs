@@ -57,11 +57,11 @@ pub(super) struct Relationship<'a> {
     pub change: Change,
     pub op: &'static str,
     pub common: &'a Common,
+    pub txn: Option<usize>,
     pub collection: &'a str,
     pub doc_id: &'a str,
     pub relation: &'a str,
     pub target: String,
-    pub txn: Option<usize>,
 }
 
 impl Relationship<'_> {
@@ -140,9 +140,9 @@ impl Relationship<'_> {
     pub fn http(&self, state: &State, race: bool) -> Result<Value, Failure> {
         let identity = self.common.acting_identity(self.op, state)?;
         let change = self.change;
-        let txn = self.txn(state)?;
         let (collection, doc_id) = (self.collection.to_owned(), self.doc_id.to_owned());
         let (relation, target) = (self.relation.to_owned(), self.target.clone());
+        let txn = state.txn_id(self.txn);
         state.http_as(self.common.node(), identity, |client| async move {
             let client = if race {
                 client
@@ -184,6 +184,11 @@ impl Relationship<'_> {
     }
 
     pub fn cli(&self, state: &State) -> crate::Result<Value> {
+        if self.txn.is_some() {
+            return Err(Failure::unsupported(
+                "document relationship transaction through the CLI",
+            ));
+        }
         let identity = self.common.acting_identity(self.op, state)?;
         let txn = self.txn(state)?;
         let mut args = vec![
@@ -207,20 +212,6 @@ impl Relationship<'_> {
             .defra_client_as_harness(self.common.node(), None, identity, &args)
             .map_err(Failure::operation)?;
         self.change.printed(&printed)
-    }
-
-    /// Go's flag as the HTTP API and the CLI print it.
-    fn printed(&self, printed: &Value) -> crate::Result<Value> {
-        match printed
-            .get(self.change.printed_key())
-            .and_then(Value::as_bool)
-        {
-            Some(found) => Ok(json!({ self.change.key(): found })),
-            None => Err(Failure::operation(format!(
-                "no {} in {printed}",
-                self.change.printed_key()
-            ))),
-        }
     }
 }
 
