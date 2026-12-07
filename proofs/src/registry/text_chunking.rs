@@ -96,9 +96,9 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Text chunking",
-        name: "no_chunks_keeps_its_identity / different_settings_different_identity / field_order_does_not_change_identity / peer_holds_the_same_settings_as_the_author / buggy_identity_ignores_settings / decode_encode / default_splitter_keeps_the_old_bytes / old_bytes_read_as_the_default / encode_injective / splitter_reaches_the_identity",
+        name: "no_chunks_keeps_its_identity / different_settings_different_identity / field_order_does_not_change_identity / peer_holds_the_same_settings_as_the_author / buggy_identity_ignores_settings / decode_encode / default_splitter_keeps_the_old_bytes / old_bytes_read_as_the_default / encode_injective / splitter_reaches_the_identity / cutter_reaches_the_identity",
         axis: Lean,
-        anchor: "crates/foundation/schema/src/cid.rs build_collection_delta; crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types; crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta_merge; crates/foundation/defra-core/src/block_delta.rs ChunkedFieldDelta, DEFAULT_SPLITTER_VERSION, is_default_splitter_version; crates/foundation/defra-core/src/ipld/to_ipld.rs; crates/foundation/defra-core/src/ipld/from_ipld.rs",
+        anchor: "crates/foundation/schema/src/cid.rs build_collection_delta; crates/engine/query/src/sdl_parse/chunk.rs synthesize_chunk_types; crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta_merge; crates/foundation/defra-core/src/block_delta.rs ChunkedFieldDelta, DEFAULT_SPLITTER_VERSION, is_default_splitter_version, DEFAULT_CUTTER, is_default_cutter; crates/foundation/defra-core/src/ipld/to_ipld.rs; crates/foundation/defra-core/src/ipld/from_ipld.rs",
         model_ref: "ChunkSplit (lake build)",
         tiers: &[Boundary],
         bound_by: "",

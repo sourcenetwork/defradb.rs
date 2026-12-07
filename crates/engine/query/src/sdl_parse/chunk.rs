@@ -5,7 +5,9 @@
 //! moves to the chunk type, embedding each chunk's text. This runs before
 //! relations are resolved, so it is built like any other type.
 
-use graphql_parser::schema::Directive;
+use chunk_split::split::{cutter, ChunkConfig, Cutter, SplitterVersion};
+use defra_core::DEFAULT_CUTTER;
+use graphql_parser::schema::{Directive, Value};
 use schema::{
     chunk_collection_name, template_reads, CType, ChunkSource, ChunkedField, CHUNK_HASH_FIELD,
     CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD,
@@ -27,6 +29,15 @@ struct ChunkSpec {
     config: ChunkDirective,
 }
 
+/// The argument names, written as a list: `a, b and c`.
+fn argument_names(known: &[&str]) -> String {
+    match known.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 /// Reads `@chunk` on the field `owner`, written as `Type.field` for errors.
 pub(super) fn parse_chunk_directive(
     directive: &Directive<'_, String>,
@@ -37,7 +48,7 @@ pub(super) fn parse_chunk_directive(
         if !known.contains(&name.as_str()) {
             return Err(QueryError::parse(format!(
                 "@chunk has no argument {name}. It takes {}. Field: {owner}",
-                known.join(" and ")
+                argument_names(known)
             )));
         }
         if directive.arguments[..i]
@@ -60,9 +71,31 @@ pub(super) fn parse_chunk_directive(
     let max_chars = read("maxChars", DEFAULT_CHUNK_MAX_CHARS)?;
     schema::ensure_chunk_max_chars(owner, max_chars)
         .map_err(|error| QueryError::parse(error.to_string()))?;
+    let overlap = read("overlap", 0)?;
+    // Resolved here, where the definition is written, so a name this node lacks
+    // is a parse error rather than a field it silently never cuts. A definition
+    // learned from a peer is kept as written, and fails its first cut or check.
+    let named = match get_directive_arg(directive, "cutter") {
+        None => DEFAULT_CUTTER.to_string(),
+        Some(Value::String(name)) | Some(Value::Enum(name)) => name.clone(),
+        Some(_) => {
+            return Err(QueryError::parse(format!(
+                "@chunk cutter must be a string. Field: {owner}"
+            )))
+        }
+    };
+    let config = ChunkConfig::new(
+        SplitterVersion::CURRENT.number(),
+        max_chars as usize,
+        overlap as usize,
+    )
+    .map_err(|error| QueryError::parse(format!("@chunk {error}. Field: {owner}")))?;
+    let provided = cutter(&named, config)
+        .map_err(|error| QueryError::parse(format!("{error}. Field: {owner}")))?;
     Ok(ChunkDirective {
         max_chars,
-        overlap: read("overlap", 0)?,
+        overlap,
+        cutter: provided.name().to_string(),
     })
 }
 
@@ -125,7 +158,7 @@ impl SdlParser<'_> {
                 continue;
             };
             for f in &type_def.fields {
-                let Some(config) = f.directives.chunk else {
+                let Some(config) = f.directives.chunk.clone() else {
                     continue;
                 };
                 let chunkable = matches!(
@@ -190,6 +223,7 @@ impl SdlParser<'_> {
                 max_chars: spec.config.max_chars,
                 overlap: spec.config.overlap,
                 splitter_version: chunk_split::split::SplitterVersion::CURRENT.number(),
+                cutter: spec.config.cutter.clone(),
             });
 
             // One index on `_sourceID`, `hash` and `sourceCID` lists a parent's

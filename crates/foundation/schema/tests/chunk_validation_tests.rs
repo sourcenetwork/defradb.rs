@@ -1,6 +1,6 @@
 //! Patches may not change `@chunk` settings or a generated chunk collection.
 
-use defra_core::DEFAULT_SPLITTER_VERSION;
+use defra_core::{DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION};
 use schema::definition_validation::{
     validate_collection_changes, validate_new_collections_with_existing,
 };
@@ -24,6 +24,7 @@ fn article() -> CollectionVersion {
         max_chars: 1600,
         overlap: 0,
         splitter_version: DEFAULT_SPLITTER_VERSION,
+        cutter: DEFAULT_CUTTER.into(),
     });
     article
 }
@@ -203,6 +204,7 @@ fn reordered_chunk_fields_pass() {
         max_chars: 800,
         overlap: 1,
         splitter_version: DEFAULT_SPLITTER_VERSION,
+        cutter: DEFAULT_CUTTER.into(),
     };
     let with_summary = || {
         let mut article = article();
@@ -317,6 +319,51 @@ fn the_stored_record_omits_the_default_splitter_version() {
     assert_eq!(versioned["SplitterVersion"], OTHER_SPLITTER);
     let read: ChunkedField = serde_json::from_value(versioned).unwrap();
     assert_eq!(read, on_splitter(OTHER_SPLITTER).chunked_fields[0]);
+}
+
+/// Any cutter other than the default.
+const OTHER_CUTTER: &str = "sentence";
+
+fn on_cutter(cutter: &str) -> CollectionVersion {
+    let mut article = article();
+    article.chunked_fields[0].cutter = cutter.into();
+    article
+}
+
+#[test]
+fn changing_the_cutter_is_refused() {
+    assert_eq!(
+        schema::chunk_settings_change(&article(), &on_cutter(OTHER_CUTTER)),
+        Some(ChunkSettingsChange::Cutter)
+    );
+    let err = schema::ensure_chunk_settings_kept(&article(), &on_cutter(OTHER_CUTTER)).unwrap_err();
+    assert!(
+        err.to_string().ends_with("Changed: the @chunk cutter"),
+        "{err}"
+    );
+}
+
+/// A version naming no other cutter keeps the identity it had before cutters existed.
+#[test]
+fn the_cutter_is_part_of_the_identity() {
+    assert_eq!(identity(&article()), identity(&on_cutter(DEFAULT_CUTTER)));
+    assert_ne!(identity(&article()), identity(&on_cutter(OTHER_CUTTER)));
+}
+
+/// The stored record omits the default, so records stored before cutters read the same.
+#[test]
+fn the_stored_record_omits_the_default_cutter() {
+    let stored = serde_json::to_value(&article().chunked_fields[0]).unwrap();
+    assert_eq!(
+        stored,
+        serde_json::json!({ "Field": "body", "MaxChars": 1600, "Overlap": 0 })
+    );
+    let read: ChunkedField = serde_json::from_value(stored).unwrap();
+    assert_eq!(read.cutter, DEFAULT_CUTTER);
+    let named = serde_json::to_value(&on_cutter(OTHER_CUTTER).chunked_fields[0]).unwrap();
+    assert_eq!(named["Cutter"], OTHER_CUTTER);
+    let read: ChunkedField = serde_json::from_value(named).unwrap();
+    assert_eq!(read, on_cutter(OTHER_CUTTER).chunked_fields[0]);
 }
 
 const RENAMED: &str = "Story";

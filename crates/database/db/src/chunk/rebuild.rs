@@ -14,7 +14,7 @@ use storage::namespace::Namespace;
 use crate::block::builder::{compute_document_blocks, write_document_blocks_with_inputs};
 use crate::chunk::hash::distinct;
 use crate::chunk::source::{field_heads, set_source, winning_commit};
-use crate::chunk::split::{split, Chunk};
+use crate::chunk::split::{Chunk, Cutter};
 use crate::chunk::sync::{chunk_document, remove, ChunkCollection};
 use crate::collection::Collection;
 use crate::database::DB;
@@ -95,8 +95,8 @@ where
         let builds = target.collection.schema().vector_embeddings.is_empty();
         let chunks = match text {
             Some(text) => {
-                let config = crate::chunk::chunk_config(&schema.name, chunked).map_err(failed)?;
-                split(text, &config)
+                let cutter = crate::chunk::chunk_cutter(&schema.name, chunked).map_err(failed)?;
+                cutter.cut(text)
             }
             None => Vec::new(),
         };

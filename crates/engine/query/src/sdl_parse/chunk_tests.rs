@@ -70,6 +70,37 @@ fn chunk_takes_max_chars_and_overlap() {
 }
 
 #[test]
+fn chunk_names_the_text_cutter_when_it_names_none() {
+    let collections = parse_sdl("type Note { body: String @chunk(maxChars: 300) }").unwrap();
+    let chunked = collections[0].chunked_field("body").unwrap();
+    assert_eq!(chunked.cutter, defra_core::DEFAULT_CUTTER);
+}
+
+#[test]
+fn chunk_takes_the_cutter_it_names() {
+    let collections =
+        parse_sdl(r#"type Note { body: String @chunk(maxChars: 300, cutter: "text") }"#).unwrap();
+    let chunked = collections[0].chunked_field("body").unwrap();
+    assert_eq!(chunked.cutter, chunk_split::split::TEXT_CUTTER);
+}
+
+#[test]
+fn chunk_refuses_a_cutter_this_node_lacks() {
+    assert_eq!(
+        refusal(r#"type Note { body: String @chunk(cutter: "scenes") }"#),
+        "parse error: @chunk cutter 'scenes' is not provided by this node, which provides 'text'. Upgrade the node to write or check these chunks. Field: Note.body"
+    );
+}
+
+#[test]
+fn chunk_refuses_a_cutter_that_is_not_a_string() {
+    assert_eq!(
+        refusal("type Note { body: String @chunk(cutter: 5) }"),
+        "parse error: @chunk cutter must be a string. Field: Note.body"
+    );
+}
+
+#[test]
 fn chunk_fields_are_sorted_whatever_the_sdl_order() {
     let collections =
         parse_sdl("type Note { summary: String @chunk body: String @chunk }").unwrap();
@@ -202,7 +233,7 @@ fn a_field_whose_name_starts_with_an_underscore_can_be_chunked() {
 fn chunk_refuses_an_unknown_argument() {
     assert_eq!(
         refusal("type R { s: String @chunk(size: 100) }"),
-        "parse error: @chunk has no argument size. It takes maxChars and overlap. Field: R.s"
+        "parse error: @chunk has no argument size. It takes maxChars, overlap and cutter. Field: R.s"
     );
 }
 

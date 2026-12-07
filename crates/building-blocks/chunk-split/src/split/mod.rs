@@ -16,6 +16,7 @@
 //! chunks of its segment.
 
 mod atoms;
+mod cutter;
 mod overlap;
 mod pack;
 mod paragraphs;
@@ -23,6 +24,7 @@ mod segments;
 mod version;
 
 pub use atoms::{cut_sentences, cut_words};
+pub use cutter::{cutter, Cutter, TextCutter, UnknownCutter, TEXT_CUTTER};
 pub use overlap::REPEAT_SHARE;
 pub use paragraphs::{paragraphs, Para};
 pub use segments::{fence_before, segments, units, Unit, SEGMENT_CHUNKS};

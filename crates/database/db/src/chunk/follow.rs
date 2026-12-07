@@ -5,7 +5,7 @@ use storage::corekv::Store;
 
 use crate::chunk::hash::distinct;
 use crate::chunk::owner::ChunkOwner;
-use crate::chunk::split::split;
+use crate::chunk::split::Cutter;
 use crate::chunk::sync::ChunkCollection;
 use crate::database::DB;
 use crate::error::Result;
@@ -61,8 +61,8 @@ where
         {
             continue;
         }
-        let config = crate::chunk::chunk_config(parent.name(), chunked)?;
-        let chunks = split(text, &config);
+        let cutter = crate::chunk::chunk_cutter(parent.name(), chunked)?;
+        let chunks = cutter.cut(text);
         for chunk in distinct(&chunks) {
             let short_ids = target
                 .chunks_with(doc_id, &chunk.hash)

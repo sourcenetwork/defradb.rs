@@ -9,7 +9,7 @@ use crate::block::{
     CollectionDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CrdtDelta,
     CustomDeltaPayload, DAGLink, Encryption, FieldDefinitionDeltaPayload, ImmutableDeltaPayload,
     JsonDeltaPayload, LwwDeltaPayload, Signature, SignatureHeader, SignatureType, TextDeltaPayload,
-    DEFAULT_SPLITTER_VERSION,
+    DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION,
 };
 use crate::{Error, Result};
 
@@ -480,6 +480,10 @@ impl TryFrom<&Ipld> for ChunkedFieldDelta {
             splitter_version: match map.contains_key("splitterVersion") {
                 true => parse_u32(map, "splitterVersion")?,
                 false => DEFAULT_SPLITTER_VERSION,
+            },
+            cutter: match map.contains_key("cutter") {
+                true => parse_string(map, "cutter")?,
+                false => DEFAULT_CUTTER.to_string(),
             },
         })
     }

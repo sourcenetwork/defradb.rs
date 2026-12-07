@@ -24,7 +24,7 @@ use storage::corekv::Store;
 
 use crate::chunk::hash::distinct;
 use crate::chunk::owner::ChunkOwner;
-use crate::chunk::split::split;
+use crate::chunk::split::Cutter;
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::event::emission::{FollowedParent, TxnBroadcaster};
@@ -81,9 +81,9 @@ pub(crate) fn plan_chunks(
         // A text set to null uses no chunk, so its plan deletes them all.
         let chunks = match doc.get(field).and_then(NormalValue::as_str) {
             Some(text) => {
-                let config = crate::chunk::chunk_config(&schema.name, chunked)
+                let cutter = crate::chunk::chunk_cutter(&schema.name, chunked)
                     .map_err(|error| QueryError::execution(error.to_string()))?;
-                distinct(&split(text, &config))
+                distinct(&cutter.cut(text))
                     .into_iter()
                     .map(|chunk| (chunk.text.clone(), chunk.hash.clone()))
                     .collect()

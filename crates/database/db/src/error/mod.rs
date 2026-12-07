@@ -345,6 +345,13 @@ pub enum Error {
         source: chunk_split::Error,
     },
 
+    /// A `@chunk` field's definition names a cutter this node lacks.
+    #[error("cannot cut or check the chunks of {field}: {source}")]
+    UnknownCutter {
+        field: String,
+        source: chunk_split::Error,
+    },
+
     /// A view names a lens transform CID with no committed lens config.
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),

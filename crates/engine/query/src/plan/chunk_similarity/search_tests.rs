@@ -17,6 +17,7 @@ use crate::access_hooks::{AppReadCheck, ReadRequest, ReadValidator};
 use crate::doc_stream::{DocStream, VecStream};
 use crate::error::{QueryError, Result};
 use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexEntryValues, VectorCandidates};
+use crate::plan::chunk_parent::chunk_cutter;
 use crate::plan::chunk_similarity::listed::{best_scores, Wanted, REST_CHUNKS};
 use crate::plan::chunk_similarity::target::{ChunkTarget, Reads};
 use crate::plan::chunk_similarity::widen::GaveUp;
@@ -386,14 +387,17 @@ impl DocStream for FailsAfterOne {
 }
 
 fn target(lookup: Lookup) -> ChunkTarget {
+    let chunked = ChunkedField {
+        field_name: "body".into(),
+        max_chars: 64,
+        overlap: 0,
+        splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
+        cutter: defra_core::DEFAULT_CUTTER.into(),
+    };
     ChunkTarget {
         parent: PARENTS.into(),
-        chunked: ChunkedField {
-            field_name: "body".into(),
-            max_chars: 64,
-            overlap: 0,
-            splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
-        },
+        cutter: chunk_cutter(&chunked).ok(),
+        chunked,
         chunks: CHUNKS.into(),
         source_index: (lookup != Lookup::FieldValue).then(|| "source".to_string()),
         vector_indexes: Vec::new(),
@@ -401,7 +405,6 @@ fn target(lookup: Lookup) -> ChunkTarget {
         vector: vec![1.0, 0.0],
         metric: Metric::NegativeDot,
         app: None,
-        splitter: ChunkConfig::new(defra_core::DEFAULT_SPLITTER_VERSION, 64, 0).ok(),
     }
 }
 

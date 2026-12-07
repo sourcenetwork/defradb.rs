@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use ipld_core::ipld::Ipld;
 
 use crate::block::{
-    is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
+    is_default_cutter, is_default_splitter_version, Block, ChunkOfDelta, ChunkedFieldDelta,
     CollectionDefinitionDeltaPayload, CollectionDeltaPayload, CompositeDeltaPayload,
     CounterDeltaPayload, CrdtDelta, CustomDeltaPayload, DAGLink, Encryption,
     FieldDefinitionDeltaPayload, ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload,
@@ -372,6 +372,9 @@ impl From<&ChunkedFieldDelta> for Ipld {
                 "splitterVersion".to_string(),
                 Ipld::Integer(chunked.splitter_version as i128),
             );
+        }
+        if !is_default_cutter(&chunked.cutter) {
+            map.insert("cutter".to_string(), Ipld::String(chunked.cutter.clone()));
         }
         Ipld::Map(map)
     }
