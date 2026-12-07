@@ -3,6 +3,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use defra_core::signing_mode::{effective_block_signing, SigningChoice, SigningSettings};
+
 #[cfg(feature = "http")]
 use db::{DEFAULT_TRANSACTION_CLEANUP_INTERVAL, DEFAULT_TRANSACTION_IDLE_TIMEOUT};
 
@@ -21,6 +23,27 @@ pub enum DocumentAcpConfig {
     /// Document ACP via a Vera node this node runs in its own process.
     #[cfg(feature = "embedded-vera")]
     EmbeddedVera(Box<crate::EmbeddedVeraConfig>),
+}
+
+impl DocumentAcpConfig {
+    /// Whether document access control is Vera, which makes the node sign
+    /// every block it writes ([`NodeConfig::effective_signing`]).
+    pub fn is_vera(&self) -> bool {
+        !matches!(self, Self::Local)
+    }
+
+    /// The builder method that selects this configuration.
+    fn setting(&self) -> &'static str {
+        match self {
+            Self::Local => "the default document access control",
+            #[cfg(feature = "vera")]
+            Self::Vera(_) => "NodeBuilder::with_vera",
+            #[cfg(feature = "vera")]
+            Self::Provider(_) => "NodeBuilder::with_document_acp_provider",
+            #[cfg(feature = "embedded-vera")]
+            Self::EmbeddedVera(_) => "NodeBuilder::with_embedded_vera",
+        }
+    }
 }
 
 /// Configuration for the optional HTTP GraphQL server.
@@ -131,9 +154,12 @@ impl HttpConfig {
     /// Serve collection management (`/actions`, deleting collections and
     /// versions, purge), as `defradb start` and Go's server do. Off by
     /// default: an application embedding a node exposes collection
-    /// observation only, unless it opts in. `/purge` also needs
-    /// [`crate::NodeBuilder::with_development`]; without it the route
-    /// answers 403.
+    /// observation only, unless it opts in. `/purge` also needs development
+    /// mode, without which it answers 403: [`crate::NodeBuilder::with_development`]
+    /// turns it on, and opens the other development routes too. It needs a
+    /// purge handler as well (`NodeBuilder::with_purge_handler`), without
+    /// which it answers 501: the application wipes the store and restarts
+    /// the node.
     pub fn with_collection_management(mut self, enabled: bool) -> Self {
         self.collection_management = enabled;
         self
@@ -222,6 +248,10 @@ pub struct PincConfig {
     /// When the sweep of blocks fetched from peers and never merged runs. A
     /// store that does not persist never sweeps.
     pub orphan_sweep: db::block::orphan_gc::OrphanSweepConfig,
+    /// The most blocks of one document history a merge takes in one go, at
+    /// least 1; a longer one merges in turns, as `defradb start
+    /// --max-merge-depth` sets.
+    pub max_merge_depth: usize,
     /// Reload collection subscriptions persisted in the local store.
     pub load_persisted_collections: bool,
     /// Sync limits and the replicator retry ladder.
@@ -243,6 +273,7 @@ impl Default for PincConfig {
             bootstrap_peers: Vec::new(),
             rebroadcast_on_merge: false,
             orphan_sweep: db::block::orphan_gc::OrphanSweepConfig::default(),
+            max_merge_depth: db::merge::DEFAULT_MAX_MERGE_DEPTH,
             load_persisted_collections: true,
             sync: SyncTuning::default(),
         }
@@ -259,6 +290,10 @@ pub struct SyncTuning {
     /// Maximum concurrent push tasks for sending blocks to replicators.
     /// Default: 8.
     pub max_concurrent_push_tasks: usize,
+    /// Maximum CAR serves run at once for peers catching up from this node; a
+    /// request past it waits briefly, then is answered busy. Each serve holds
+    /// up to 32 MiB. Default: 16.
+    pub max_active_car_serves: usize,
     /// Maximum document IDs accepted in a single DocSync request. Default: 1000.
     pub max_doc_sync_request_doc_ids: usize,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
@@ -292,6 +327,7 @@ impl Default for SyncTuning {
         Self {
             max_concurrent_dag_fetches: defaults.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: defaults.max_concurrent_push_tasks,
+            max_active_car_serves: defaults.max_active_car_serves,
             max_doc_sync_request_doc_ids: defaults.max_doc_sync_request_doc_ids,
             rate_limit_burst: defaults.rate_limit_burst,
             rate_limit_rate: defaults.rate_limit_rate,
@@ -311,6 +347,7 @@ impl SyncTuning {
         p2p::sync::SyncConfig {
             max_concurrent_dag_fetches: self.max_concurrent_dag_fetches,
             max_concurrent_push_tasks: self.max_concurrent_push_tasks,
+            max_active_car_serves: self.max_active_car_serves,
             max_doc_sync_request_doc_ids: self.max_doc_sync_request_doc_ids,
             rate_limit_burst: self.rate_limit_burst,
             rate_limit_rate: self.rate_limit_rate,
@@ -361,10 +398,18 @@ pub struct NodeConfig {
     /// with a transport that names none runs them on the process's own
     /// ([`edge::on_demand`]); a node without networking starts none.
     pub edge: Option<edge::Edge>,
+    /// Where the node's signing identity comes from. A node whose
+    /// `document_acp` is Vera signs even when this is
+    /// [`NodeSigning::Disabled`] ([`Self::effective_signing`]).
     pub signing: NodeSigning,
     /// Keep the identity `signing` configures but write unsigned blocks, as a
-    /// Go node with a `NodeIdentity` and `EnableSigning` off.
+    /// Go node with a `NodeIdentity` and `EnableSigning` off. Refused when
+    /// `document_acp` is Vera.
     pub identity_only: bool,
+    /// Run each request as its caller, never as the node, while the node
+    /// still signs with its identity: a request that names nobody acts as
+    /// no one. `identity_only` implies it.
+    pub requests_as_callers: bool,
     pub document_acp: DocumentAcpConfig,
     pub query_limits: query::QueryLimits,
     /// Retries of a conflicting transaction; `None` keeps the database default.
@@ -402,6 +447,34 @@ pub struct NodeConfig {
     /// The gate explicit transaction commits pass before they are handed to
     /// their owner.
     pub commit_gate: Option<CommitGateHandle>,
+}
+
+impl NodeConfig {
+    /// The signing the node runs with. A node whose document access control
+    /// is Vera signs every block it writes: with no signing configured it
+    /// generates an identity to sign with, which requests that name nobody
+    /// do not act as, and `identity_only` is refused.
+    pub fn effective_signing(&self) -> crate::Result<NodeSigning> {
+        let choice = if self.identity_only {
+            SigningChoice::Off
+        } else if self.signing == NodeSigning::Disabled {
+            SigningChoice::Unset
+        } else {
+            SigningChoice::On
+        };
+        let signs = effective_block_signing(
+            choice,
+            self.document_acp.is_vera(),
+            SigningSettings {
+                signing: "NodeBuilder::with_identity_only",
+                access_control: self.document_acp.setting(),
+            },
+        )?;
+        Ok(match &self.signing {
+            NodeSigning::Disabled if signs => NodeSigning::Enabled { key: None },
+            configured => configured.clone(),
+        })
+    }
 }
 
 /// An embedder's [`db::index::build_gate::IndexBuildGate`], compared by

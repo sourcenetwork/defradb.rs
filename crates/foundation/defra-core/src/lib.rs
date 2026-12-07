@@ -33,6 +33,7 @@ pub mod lens_block;
 pub mod merge;
 pub mod request_context;
 pub mod signing;
+pub mod signing_mode;
 pub mod store_backend;
 pub mod text_op;
 pub mod thread_bounds;
