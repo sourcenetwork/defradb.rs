@@ -68,6 +68,9 @@ fn sync_tuning(
     if options.max_concurrent_push_tasks > 0 {
         tuning.max_concurrent_push_tasks = options.max_concurrent_push_tasks;
     }
+    if options.max_active_car_serves > 0 {
+        tuning.max_active_car_serves = options.max_active_car_serves;
+    }
     if options.max_doc_sync_request_doc_ids > 0 {
         tuning.max_doc_sync_request_doc_ids = options.max_doc_sync_request_doc_ids;
     }
@@ -193,6 +196,7 @@ mod tests {
             pinc_hubs: hubs.as_ptr(),
             pinc_allowed_peers: allowed.as_ptr(),
             max_concurrent_dag_fetches: 2,
+            max_active_car_serves: 3,
             ..NodeInitOptions::default()
         })
         .unwrap();
@@ -209,6 +213,7 @@ mod tests {
             _ => panic!("the allowlist was dropped"),
         }
         assert_eq!(config.sync.max_concurrent_dag_fetches, 2);
+        assert_eq!(config.sync.max_active_car_serves, 3);
     }
 
     #[test]

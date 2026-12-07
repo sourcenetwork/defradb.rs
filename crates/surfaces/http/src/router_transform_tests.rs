@@ -57,9 +57,12 @@ fn server(granted: bool, caller: &identity::Did) -> Server {
     if granted {
         nac = nac.with_grant(caller.clone(), NodePermission::CollectionGet);
     }
-    Server::new(MockQueryExecutor::new(), edge::testing::edge())
-        .with_nac_arc(Arc::new(nac))
-        .with_extra_routes(Router::new().route("/application", get(|| async { "application" })))
+    Server::new(
+        MockQueryExecutor::new().with_node_access(nac.clone()),
+        edge::testing::edge(),
+    )
+    .with_nac_arc(Arc::new(nac))
+    .with_extra_routes(Router::new().route("/application", get(|| async { "application" })))
 }
 
 async fn status(router: Router, path: &str, allowed: bool, bearer: &str) -> StatusCode {

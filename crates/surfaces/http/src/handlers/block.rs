@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::http_error_from_backend_message;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 
 /// Query parameters for block verify-signature (Go-compatible).
 #[derive(Debug, Deserialize)]
@@ -38,7 +37,6 @@ pub async fn signed_block(
     identity: ExtractIdentity,
     Query(params): Query<SignedBlockParams>,
 ) -> crate::Result<Json<SignedBlockResponse>> {
-    require_permission(&state, &identity, NodePermission::SignatureVerify).await?;
     let (block_bytes, signature_bytes) = state
         .require_block()?
         .signed_block_bytes(&identity.context(), &params.cid)
@@ -61,8 +59,6 @@ pub async fn verify_signature(
     identity: ExtractIdentity,
     Query(params): Query<VerifySignatureParams>,
 ) -> crate::Result<StatusCode> {
-    require_permission(&state, &identity, NodePermission::SignatureVerify).await?;
-
     let client = state.require_block()?;
     let key_type = key_type(params.key_type.as_deref())?;
     client

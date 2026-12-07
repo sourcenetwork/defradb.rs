@@ -77,6 +77,18 @@ impl Scoped<'_> {
     }
 
     dispatch! {
+        fn add_dac_actor_relationship(
+            collection: &str,
+            doc_id: &str,
+            relation: &str,
+            target: &str,
+        ) -> bool;
+        fn delete_dac_actor_relationship(
+            collection: &str,
+            doc_id: &str,
+            relation: &str,
+            target: &str,
+        ) -> bool;
         fn add_collection(sdl: &str) -> Vec<schema::CollectionVersion>;
         fn add_collection_if_missing(sdl: &str) -> Vec<schema::CollectionVersion>;
         fn add_view(

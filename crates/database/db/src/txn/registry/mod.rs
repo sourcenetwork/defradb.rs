@@ -223,6 +223,28 @@ where
         .await
     }
 
+    /// Go's `checkNodeAccess` for `context`'s caller, read inside transaction
+    /// `txn_id`: the grants it decides on are the transaction's own reads, so
+    /// a revocation that commits first aborts the transaction at its commit,
+    /// as an autocommit operation's check in its own transaction does.
+    pub async fn check_node_access_in_txn_as(
+        &self,
+        context: &RequestContext,
+        txn_id: &str,
+        permission: acp::nac::NodePermission,
+    ) -> Result<()> {
+        let db = self.db.clone();
+        let request = context.clone();
+        self.in_txn(context, txn_id, move |owned| {
+            Box::pin(async move {
+                let view = owned.alone()?.acpstore()?;
+                db.check_node_access_in_txn(&request, view, permission)
+                    .await
+            })
+        })
+        .await
+    }
+
     fn owners(&self) -> std::result::Result<&Owners<OwnedTxn<S>, Caller>, Unavailable> {
         self.owners
             .as_ref()
