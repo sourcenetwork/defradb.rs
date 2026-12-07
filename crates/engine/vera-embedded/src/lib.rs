@@ -32,9 +32,9 @@ mod sent;
 mod submission;
 
 #[cfg(feature = "node")]
-pub use vera_node::{HostTransport, TransportSeed};
+pub use vera_node::{DeviceTransportAnchor, HostTransport, TransportSeed};
 #[cfg(feature = "node")]
-pub use vera_domain::FinalityTrust;
+pub use vera_domain::{ConsensusPublicKey, FinalityTrust};
 #[cfg(feature = "node")]
 pub use vera_client::{administration::DeviceTransportEnrollment, devices::DeviceTransportEvidence};
 

@@ -11,7 +11,7 @@ use alloy_sol_types::SolCall as _;
 use serde_json::json;
 use vera_client::{
     administration::DeviceTransportEnrollment,
-    devices::{DeviceTransportEvidence, device_transport_key},
+    devices::{device_transport_key, DeviceTransportEvidence},
 };
 use vera_domain::{FinalityTrust, ModuleId, PublicKey, ViewCallResult};
 use vera_jsonrpc::LocalRpc;
@@ -92,11 +92,29 @@ impl HostedNode {
         enrollment: &DeviceTransportEnrollment,
         expires_at: u64,
     ) -> crate::Result<AdministrativeRequest> {
-        self.administrative_request(
-            AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode()),
+        let challenge = self.device_transport_context(enrollment.device).await?;
+        if enrollment.key.genesis_id != challenge.genesis_id
+            || enrollment.key.admission != challenge.admission
+        {
+            return Err(HostError::Administration(
+                "transport enrollment does not match the current device admission".into(),
+            )
+            .into());
+        }
+        enrollment
+            .verify_possession(challenge.sequence)
+            .map_err(|error| {
+                HostError::Administration(format!(
+                    "transport enrollment proof rejected for sequence {}: {error}",
+                    challenge.sequence
+                ))
+            })?;
+        Ok(AdministrativeRequest {
+            genesis_id: challenge.genesis_id,
+            sequence: challenge.sequence,
             expires_at,
-        )
-        .await
+            command: AdministrativeCommand::EnrollDeviceTransportKey(enrollment.encode()),
+        })
     }
 
     /// Export a finalized binding suitable for the backup's proof cache.
