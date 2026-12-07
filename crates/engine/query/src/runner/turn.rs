@@ -445,7 +445,7 @@ where
         };
         let this = bypassed.as_ref().unwrap_or(self);
 
-        let identity = request.identity;
+        let identity = request.identity.clone();
         let mut warnings: Vec<GqlWarning> = Vec::new();
 
         let scoped_acp =

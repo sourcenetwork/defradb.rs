@@ -339,7 +339,7 @@ With Remote DAC, a relationship added on one node is visible from another (addin
 - **Go-Tests:** ["acp/dac/p2p/replicator_test.go::TestACP_P2POneToOneReplicatorWithPermissionedCollection_LocalACP", "acp/dac/p2p/subscribe_test.go::TestACP_P2PSubscribeAddGetSingleWithPermissionedCollection_LocalACP", "acp/dac/p2p/subscribe_with_patched_collection_test.go::TestACP_P2PSubscribeUpdateAuthoredOnInactiveCollectionVersion_SyncsUpdate"]
 - **Scope:** "Local DAC only"
 
-With Local DAC a replicator can be added for a policy-linked collection and a subscription to it is listed by `ListP2PCollections`. An update authored against a collection version that is later neither root nor active still syncs to a subscribed peer whose node identity was granted `reader`.
+With Local DAC a replicator can be added for a policy-linked collection and a subscription to it is listed by `ListP2PCollections`. A document added without an identity to such a collection is public, and an update to it made without an identity, so unsigned, reaches the replicator target, which then reads the updated value. An update authored against a collection version that is later neither root nor active still syncs to a subscribed peer whose node identity was granted `reader`.
 
 # `go.acp.dac.p2p.shared-block`: Shared field blocks sync when any owner is readable
 

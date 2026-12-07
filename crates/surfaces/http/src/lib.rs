@@ -164,7 +164,7 @@ pub use router::{
 };
 pub use router::{
     IndexFieldInfo, IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission,
-    PermissionCheck,
+    PermissionCheck, PurgeOperations, PurgeRefusal,
 };
 #[cfg(feature = "server")]
 pub use server::{

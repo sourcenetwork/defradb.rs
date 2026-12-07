@@ -59,6 +59,7 @@ pub mod projection;
 mod provider_command;
 pub mod recovery;
 pub mod replica;
+pub mod unowned;
 // Both persistent stores require `S: Store + Send + Sync`, which the wasm
 // LevelDB store cannot satisfy, so they are native-only.
 #[cfg(not(target_arch = "wasm32"))]
@@ -76,7 +77,7 @@ pub use commit_registrations::{CommitRegistration, CommitRegistrations};
 pub use create_decision::{authorize_create, authorize_create_through, CreateCheck};
 pub use dac::{
     bound_to_request, with_request_bearer, ActorRelationshipObservation, DocumentACP,
-    DocumentRelationship, ObjectChangeListener, OwedRefusalListener,
+    DocumentRegistration, DocumentRelationship, ObjectChangeListener, OwedRefusalListener,
 };
 pub use delegation_audience::DelegationAudience;
 pub use delegation_window::{DelegationWindow, WindowRefusal, CLOCK_SKEW_ALLOWANCE};
@@ -117,6 +118,7 @@ pub use relation::{
 pub use replica::{ReplicaGrant, ReplicaGroup, ReplicaOwed, ReplicaUnit};
 pub use store::AcpStore;
 pub use target_subject::parse_target_subject;
+pub use unowned::UnownedDocuments;
 pub use validation::{
     validate_relation_binding, validate_resource_interface, REQUIRED_DOCUMENT_PERMISSIONS,
 };

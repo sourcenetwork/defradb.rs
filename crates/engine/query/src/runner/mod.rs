@@ -33,6 +33,7 @@ mod encrypted_select_tests;
 mod executor;
 mod explain;
 mod fetcher;
+mod filter_index;
 #[cfg(test)]
 mod general_join_limits_tests;
 pub(crate) mod introspection;

@@ -955,7 +955,7 @@ where
             .await?;
 
         if let Some(ref coordinator) = self.sync_coordinator {
-            let topic_ids = collections
+            let topic_ids = crate::with_chunk_collections(self.doc_pusher.as_ref(), collections)?
                 .into_iter()
                 .map(|collection_name| {
                     if let Some(ref pusher) = self.doc_pusher {
@@ -989,7 +989,7 @@ where
             .await?;
 
         if let Some(ref coordinator) = self.sync_coordinator {
-            let topic_ids = collections
+            let topic_ids = crate::with_chunk_collections(self.doc_pusher.as_ref(), collections)?
                 .into_iter()
                 .map(|collection_name| {
                     if let Some(ref pusher) = self.doc_pusher {

@@ -13,7 +13,7 @@ use query::error::{QueryError, Result as QueryResult};
 use query::fetcher::{CollectionProvider, ViewStamp};
 use schema::{CollectionVersion, PolicyDescription};
 use std::sync::Arc;
-use storage::corekv::{Key, Store};
+use storage::corekv::Store;
 
 use crate::collection;
 use crate::database::DB;
@@ -139,68 +139,19 @@ where
         }
         // A version the request pinned answers for its name, active or not,
         // so validation and planning see the fields the request works with.
-        if let Some(pinned) = self.txn()?.pinned_collection(name) {
+        if let Some(pinned) = txn.pinned_collection(name) {
             return Ok(Some(pinned.schema_for_queries()));
         }
+        let systemstore = txn.systemstore().map_err(snapshot_error)?;
+        let shared = txn.shared_collection(name);
+        if let Some(schema) = collection::loader::load_query_schema_from_systemstore(
+            &systemstore,
+            name,
+            shared.as_ref(),
+        )
+        .await?
         {
-            let systemstore = self
-                .txn()?
-                .systemstore()
-                .map_err(|e| QueryError::execution(e.to_string()))?;
-
-            let name_key = storage::keys::systemstore::CollectionNameKey::new(name);
-            let maybe_version_id = systemstore
-                .get(&name_key.bytes())
-                .await
-                .map_err(|e| QueryError::execution(e.to_string()))?;
-
-            if let Some(data) = maybe_version_id {
-                let version_id = match std::str::from_utf8(&data) {
-                    Ok(vid) if !vid.starts_with('{') => vid.to_string(),
-                    _ => {
-                        let mut schema: CollectionVersion = serde_json::from_slice(&data)
-                            .map_err(|e| QueryError::execution(e.to_string()))?;
-                        collection::populate_collection_root_id(&systemstore, &mut schema)
-                            .await
-                            .map_err(|e| QueryError::execution(e.to_string()))?;
-                        let statuses = collection::IndexStatuses::load_for(&systemstore, &schema)
-                            .await
-                            .map_err(|e| QueryError::execution(e.to_string()))?;
-                        return Ok(Some(
-                            collection::Collection::with_index_actions(
-                                schema,
-                                &statuses,
-                                systemstore.crdts().clone(),
-                            )
-                            .schema_for_queries(),
-                        ));
-                    }
-                };
-
-                let collection_key = storage::keys::systemstore::CollectionKey::new(&version_id);
-                if let Some(data) = systemstore
-                    .get(&collection_key.bytes())
-                    .await
-                    .map_err(|e| QueryError::execution(e.to_string()))?
-                {
-                    let mut schema: CollectionVersion = serde_json::from_slice(&data)
-                        .map_err(|e| QueryError::execution(e.to_string()))?;
-                    collection::populate_collection_root_id(&systemstore, &mut schema)
-                        .await
-                        .map_err(|e| QueryError::execution(e.to_string()))?;
-                    let statuses = collection::IndexStatuses::load_for(&systemstore, &schema)
-                        .await
-                        .map_err(|e| QueryError::execution(e.to_string()))?;
-                    return Ok(Some(
-                        collection::Collection::with_index_actions(
-                            schema,
-                            &statuses,
-                            systemstore.crdts().clone(),
-                        )
-                        .schema_for_queries(),
-                    ));
-                }
-            }
+            return Ok(Some(schema));
         }
 
         Ok(self.db.query_schema(name))
@@ -269,22 +220,13 @@ where
     ) -> QueryResult<Option<Arc<CollectionVersion>>> {
         let txn = self.txn()?;
         let systemstore = txn.systemstore().map_err(snapshot_error)?;
-        let key = storage::keys::systemstore::CollectionKey::new(version_id);
-        let Some(data) = systemstore
-            .get(&key.bytes())
-            .await
-            .map_err(snapshot_error)?
-        else {
-            return Ok(None);
-        };
-        let mut version = serde_json::from_slice(&data).map_err(snapshot_error)?;
-        collection::populate_collection_root_id(&systemstore, &mut version)
-            .await
-            .map_err(snapshot_error)?;
-        let collection = collection::Collection::load_index_actions(version, &systemstore)
-            .await
-            .map_err(snapshot_error)?;
-        Ok(Some(collection.schema_for_queries()))
+        let shared = txn.shared_collection_by_version_id(version_id);
+        collection::loader::load_query_schema_by_version_id(
+            &systemstore,
+            version_id,
+            shared.as_ref(),
+        )
+        .await
     }
 
     async fn effective_policy_for_version(
@@ -300,6 +242,10 @@ where
 fn snapshot_error(error: impl std::fmt::Display) -> QueryError {
     QueryError::execution(error.to_string())
 }
+
+#[cfg(test)]
+#[path = "provider_schema_reuse_tests.rs"]
+mod schema_reuse_tests;
 
 #[cfg(test)]
 #[path = "provider_view_stamp_tests.rs"]
