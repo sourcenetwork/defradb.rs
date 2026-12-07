@@ -264,6 +264,7 @@ async fn run(
         advertised,
         max_tasks: config.max_tasks,
         block_sync_timeout: config.block_sync_timeout,
+        request_write_timeout: config.request_write_timeout,
         publishes,
         fetch_stats,
     });
@@ -332,6 +333,8 @@ where
     max_tasks: usize,
     /// How long a CAR fetch waits for its blocks.
     pub(super) block_sync_timeout: Duration,
+    /// How long writing a request may take once its stream is open.
+    pub(super) request_write_timeout: Duration,
     /// The publishes that failed where no caller hears it.
     pub(super) publishes: Arc<PublishCounters>,
     /// How each peer answered this node's CAR fetches.
