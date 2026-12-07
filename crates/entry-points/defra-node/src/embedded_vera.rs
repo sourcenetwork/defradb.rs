@@ -116,17 +116,17 @@ pub(crate) async fn start(
     };
     let consensus_key = node.consensus_key();
     let tuning = &config.tuning;
-    let provider = match (finality, &config.actor) {
-        (Some((url, pins)), actor) => {
-            let signer = match actor {
-                crate::EmbeddedVeraActor::Secp256k1Key(key) => Arc::new(
-                    vera::vera_rs::Secp256k1Signer::from_slice(key).map_err(|error| {
-                        Error::VeraProvider(vera::ProviderError::Config(error.to_string()))
-                    })?,
-                )
-                    as Arc<dyn vera::vera_rs::DelegationSigner>,
-                crate::EmbeddedVeraActor::Signer(signer) => Arc::clone(signer),
-            };
+    let local_finality = if finality.is_none() {
+        let data = config.data_dir.clone();
+        edge.spawn_blocking(move || local_finality(&data))
+            .await
+            .map_err(Error::EdgeRuntime)??
+    } else {
+        None
+    };
+    let provider = match (finality, local_finality, &config.actor) {
+        (Some((url, pins)), None, actor) => {
+            let signer = embedded_signer(actor)?;
             vera::VeraRsProvider::with_live_transition(
                 rpc,
                 transport,
@@ -142,7 +142,20 @@ pub(crate) async fn start(
             )
             .await
         }
-        (None, crate::EmbeddedVeraActor::Secp256k1Key(key)) => {
+        (None, Some(verifier), actor) => {
+            vera::VeraRsProvider::with_live_verifier(
+                rpc,
+                transport,
+                Arc::new(verifier),
+                embedded_signer(actor)?,
+                worker,
+                tuning,
+                event_bus,
+                edge,
+            )
+            .await
+        }
+        (None, None, crate::EmbeddedVeraActor::Secp256k1Key(key)) => {
             vera::VeraRsProvider::with_transport(
                 rpc,
                 transport,
@@ -156,7 +169,7 @@ pub(crate) async fn start(
             )
             .await
         }
-        (None, crate::EmbeddedVeraActor::Signer(signer)) => {
+        (None, None, crate::EmbeddedVeraActor::Signer(signer)) => {
             vera::VeraRsProvider::with_signer(
                 rpc,
                 transport,
@@ -170,11 +183,58 @@ pub(crate) async fn start(
             )
             .await
         }
+        (Some(_), Some(_), _) => {
+            unreachable!("a paired backup uses its configured remote proof source")
+        }
     };
     let provider = Arc::new(provider.map_err(Error::VeraProvider)?);
     let mut setup = verified_acp_setup(provider, edge, config.tuning.request_timeout, store);
     setup.embedded_vera = Some(node);
     Ok(setup)
+}
+
+fn embedded_signer(
+    actor: &crate::EmbeddedVeraActor,
+) -> Result<Arc<dyn vera::vera_rs::DelegationSigner>> {
+    match actor {
+        crate::EmbeddedVeraActor::Secp256k1Key(key) => {
+            let signer = vera::vera_rs::Secp256k1Signer::from_slice(key).map_err(|error| {
+                Error::VeraProvider(vera::ProviderError::Config(error.to_string()))
+            })?;
+            Ok(Arc::new(signer))
+        }
+        crate::EmbeddedVeraActor::Signer(signer) => Ok(Arc::clone(signer)),
+    }
+}
+
+fn local_finality(
+    directory: &std::path::Path,
+) -> Result<Option<vera_embedded::Mldsa65LiveFinality>> {
+    use vera_embedded::{
+        BlockId, Mldsa65EvidenceStore, Mldsa65LiveFinality, Mldsa65ScheduleAnchor,
+    };
+    let failed = |error: &dyn std::fmt::Display| {
+        Error::VeraProvider(vera::ProviderError::Config(format!(
+            "embedded Vera finality: {error}"
+        )))
+    };
+    let Some(pin) =
+        vera_embedded::read_mldsa65_activation_pin(directory).map_err(|error| failed(&error))?
+    else {
+        return Ok(None);
+    };
+    let genesis =
+        vera_embedded::read_solo_public_genesis(directory).map_err(|error| failed(&error))?;
+    Ok(Some(Mldsa65LiveFinality::from_local_pin(
+        Mldsa65ScheduleAnchor {
+            genesis: BlockId(genesis.genesis_id.into()),
+            historical_key: genesis.consensus_key,
+            epoch_length: genesis.blocks_per_epoch,
+            activation_commitment: pin.commitment,
+        },
+        pin.epoch,
+        Mldsa65EvidenceStore::new(directory.join("committee-evidence")),
+    )))
 }
 
 fn validator_transport_seed(

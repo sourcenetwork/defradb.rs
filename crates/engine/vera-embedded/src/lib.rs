@@ -34,14 +34,14 @@ mod submission;
 #[cfg(feature = "node")]
 pub use vera_node::{
     DeviceTransportAnchor, HostTransport, Mldsa65ActivationPin, Mldsa65EvidenceArchive,
-    TransportSeed,
+    TransportSeed, read_mldsa65_activation_pin, read_solo_public_genesis,
 };
 #[cfg(feature = "node")]
-pub use vera_domain::{BlockId, ConsensusPublicKey, FinalityTrust};
+pub use vera_domain::{Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError};
 #[cfg(feature = "node")]
 pub use vera_client::{
     administration::{
-        AdministrationState, DeviceTransportEnrollment, Mldsa65EvidenceStore,
+        AdministrationState, DeviceTransportEnrollment, Mldsa65EvidenceStore, Mldsa65LiveFinality,
         Mldsa65ScheduleAnchor, external_approval,
     },
     devices::DeviceTransportEvidence,

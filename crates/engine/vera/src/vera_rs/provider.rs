@@ -292,11 +292,37 @@ impl VeraRsProvider {
                 ProviderError::Config("ML-DSA finality evidence recovery timed out".into())
             })?
             .map_err(|error| ProviderError::Config(format!("ML-DSA finality evidence: {error}")))?;
+        Self::with_live_verifier(
+            rpc,
+            acp,
+            Arc::new(Mldsa65LiveFinality::new(trust, archive, evidence)),
+            signer,
+            worker,
+            tuning,
+            event_bus,
+            edge,
+        )
+        .await
+    }
+
+    /// Verify embedded proofs with a live verifier rooted in the deployment's pinned schedule.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn with_live_verifier(
+        rpc: Arc<dyn RpcTransport>,
+        acp: Arc<dyn AcpTransport>,
+        verifier: Arc<Mldsa65LiveFinality>,
+        signer: Arc<dyn DelegationSigner>,
+        worker: NativeWorker,
+        tuning: &AcpTuning,
+        event_bus: Option<Arc<dyn Bus>>,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
+        let genesis = GenesisSource::Configured(verifier.genesis().0 .0);
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Live(Arc::new(Mldsa65LiveFinality::new(trust, archive, evidence))),
-            GenesisSource::Configured(genesis),
+            FinalitySource::Live(verifier),
+            genesis,
             Actor::Signer(signer),
             worker,
             tuning,
