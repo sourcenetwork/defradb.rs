@@ -36,6 +36,18 @@ the answers its network server gives is vera.rs's own property, assumed here.
 -/
 namespace VeraEmbeddedTransport
 
+/-- A local refusal permits forwarding only when the node explicitly says it
+is a backup and the host installed a forwarder. -/
+def forwardAfterRefusal (backupRefusal forwarderInstalled : Bool) : Bool :=
+  backupRefusal && forwarderInstalled
+
+/-- A missing forwarder or any other local failure keeps the request local. -/
+theorem forwarding_requires_backup_and_forwarder (backupRefusal forwarderInstalled : Bool) :
+    forwardAfterRefusal backupRefusal forwarderInstalled = true ↔
+      backupRefusal = true ∧ forwarderInstalled = true := by
+  simp [forwardAfterRefusal]
+
+
 /-- Whether a result of `length` bytes is within the caller's limit of `limit`
 bytes. The in-process transport measures the JSON text of the result. -/
 def within (length limit : Nat) : Bool :=

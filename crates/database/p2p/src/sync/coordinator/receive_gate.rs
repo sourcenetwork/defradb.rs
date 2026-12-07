@@ -1,7 +1,7 @@
-//! The two receive-path checks on pushed documents: one when a push
-//! arrives, before its head is stored or anything fetched, and one on a
-//! fetched CAR, before its blocks are imported. `proofs/tla/ReceiveGate.tla`
-//! models them.
+//! The receive-path checks on pushed documents: when a push arrives, before
+//! its head is stored or anything fetched, a refusal its sender is answered
+//! with and then the silent skip; and one on a fetched CAR, before its
+//! blocks are imported. `proofs/tla/ReceiveGate.tla` models them.
 
 use async_trait::async_trait;
 use blockstore::{verify_block_cid, Blockstore};
@@ -9,8 +9,9 @@ use bytes::Bytes;
 use cid::Cid;
 
 use super::SyncCoordinator;
+use crate::error::Error;
 use crate::message::PushLogBroadcast;
-use crate::sync::receive_gate::{CarBlocks, GateBlocks, SharedReceiveGate};
+use crate::sync::receive_gate::{ArrivalRefusal, CarBlocks, GateBlocks, SharedReceiveGate};
 use crate::transport::P2PTransport;
 
 /// Blocks this node already stores.
@@ -36,6 +37,37 @@ where
     /// or stored. The merge keeps its own check as the backstop.
     pub fn set_receive_gate(&self, gate: SharedReceiveGate) {
         let _ = self.manager.receive_gate.set(gate);
+    }
+
+    /// Why a push is refused for good as it arrives, judged on its head
+    /// alone before `gate_arrival`. A refusal is counted here; nothing of
+    /// the push is stored or fetched, and a direct push is answered with it.
+    /// A head whose bytes do not match its CID is not judged, so the ingest
+    /// refuses it as before.
+    pub(super) async fn arrival_refusal(&self, message: &PushLogBroadcast) -> Option<Error> {
+        let gate = self.manager.receive_gate.get()?;
+        let head = Cid::try_from(message.cid.as_ref()).ok()?;
+        verify_block_cid(&head, &message.block).ok()?;
+        let refusal = gate
+            .refusal(&message.collection_id, &message.doc_id, &message.block)
+            .await?;
+        match refusal {
+            ArrivalRefusal::UnsignedUnderPolicy => {
+                self.manager
+                    .diagnostics()
+                    .record_unsigned_document_refused();
+                tracing::debug!(
+                    head = %head,
+                    doc_id = %message.doc_id,
+                    collection_id = %message.collection_id,
+                    "Pushed unsigned document of a collection under a policy refused"
+                );
+                Some(Error::UnsignedDocumentRefused {
+                    collection_id: message.collection_id.clone(),
+                    doc_id: message.doc_id.clone(),
+                })
+            }
+        }
     }
 
     /// The check on a push as it arrives, on its head and this node's

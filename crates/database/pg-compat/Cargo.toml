@@ -57,6 +57,7 @@ rapidhash.workspace = true
 
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
+crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 

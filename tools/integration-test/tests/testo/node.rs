@@ -1,12 +1,16 @@
+mod auth;
 mod crash_host;
 mod development;
 mod go_config;
 mod go_datastore;
+mod graphql_get;
 mod https_key_exchange;
 mod identity;
 mod identity_only;
+mod legacy_rust_config;
 mod node_acp_owner;
 mod openapi_document;
+mod purge;
 mod query_timeout;
 mod storage_checkpoint;
 mod storage_stats;

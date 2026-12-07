@@ -12,6 +12,15 @@ What the HTTP surface answers beyond what Go's integration suite checks.
 
 Only a Rust node answers this document; a Go node answers with Go's own, so the scenario runs under the in-process, rust-http and cli clients and not under go-http. It fetches both endpoints from the node the scenario already owns: over a socket under rust-http and cli, and from the handler the route serves under in-process, whose node serves no socket. The unit tests above cover the rest of the document inside `defra-http`, which is where it is built.
 
+# `defra.http.graphql_get_read_only`: `GET /graphql` runs no mutation
+
+- **Parents:** ["defra.http"]
+- **Scenarios:** ["node::graphql_get::a_mutation_sent_as_a_get_is_refused_and_writes_nothing", "node::graphql_get::a_mutation_selected_by_operation_name_in_a_get_is_refused_and_writes_nothing", "node::graphql_get::a_query_sent_as_a_get_answers", "handlers::graphql::query::tests::a_get_refuses_every_mutation_it_could_run"]
+
+`GET /graphql`, under each API prefix (`/api/v0`, `/api/v1`, `/api`), runs reads only. A request whose `query` holds a mutation the node could run, the document's mutation when no `operationName` is given or the mutation `operationName` names, is refused before anything runs, whatever the caller's permissions: HTTP 400 with `{"error": "mutations are not allowed over GET /graphql: send them with POST", "outcome": "aborted"}`, and nothing is written. A query that `operationName` selects from a document that also holds a mutation runs as before and answers 200 with its data. Mutations go through `POST /graphql`, which checks write permission (`DocumentUpdate`, `DocumentDelete`) when node ACP is enabled; `GET` checks only `CollectionGet`. Subscriptions over GET are unchanged.
+
+Go runs a mutation sent as a GET, so the refusals diverge under go-http (`.github/testo/divergences.txt`); the query scenario runs under every client.
+
 # `defra.http.hybrid_key_exchange`: HTTPS prefers hybrid TLS key exchange
 
 - **Parents:** ["defra.http"]

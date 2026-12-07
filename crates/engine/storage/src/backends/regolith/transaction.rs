@@ -436,6 +436,9 @@ impl Txn for RegolithTxn {
             return Ok(());
         };
         let work = PostCommit::bind(&self.event_order, &mut txn, callbacks);
+        // From the commit until its post-commit work ended, a stop of the
+        // job this runs in waits (`workers::CommitFence`).
+        let _committing = workers::CommitFence::current().hold();
         // A transaction on a worker's queue commits without waiting: the
         // task awaits the ticket the worker's own queue completes. Anywhere
         // else the commit syncs on the calling thread.

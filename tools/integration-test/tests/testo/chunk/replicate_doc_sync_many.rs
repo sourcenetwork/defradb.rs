@@ -29,6 +29,7 @@ fn a_document_sync_pages_an_article_with_many_chunks() {
                     max_pending_dags: 256,
                     rate_limit_burst: 1_000,
                     rate_limit_rate: 1_000.0,
+                    max_active_car_serves: None,
                     max_doc_sync_request_doc_ids: Some(PAGE_SIZE),
                     deferral_peer_bytes: None,
                 }),
