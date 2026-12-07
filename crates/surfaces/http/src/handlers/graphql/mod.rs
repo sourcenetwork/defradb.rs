@@ -11,6 +11,7 @@
 
 mod meta;
 mod query;
+mod streamed;
 mod transactions;
 
 /// Go DefraDB transaction header name.

@@ -146,6 +146,7 @@ jobs:
           - { family: read_baseline, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: replication_filter, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: retry_markers, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: response_memory, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: schema_validate, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: sift, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: startup, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }

@@ -1223,6 +1223,7 @@ dependencies = [
  "document",
  "edge",
  "events",
+ "futures",
  "hex",
  "identity",
  "lens",
