@@ -256,7 +256,7 @@ async fn a_backup_samples_status_from_its_holder_and_refuses_an_absent_route() {
 
     #[cfg(feature = "node")]
     {
-        transport.rpc.open(&local, false);
+        transport.rpc.open_local_fixture(&local, false);
         assert_eq!(
             relay
                 .call_holder(NODE_STATUS, params(), STATUS_BYTES)

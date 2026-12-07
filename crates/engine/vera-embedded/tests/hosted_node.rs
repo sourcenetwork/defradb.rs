@@ -105,6 +105,32 @@ async fn once_the_node_stops_the_provider_verifies_no_new_decision() {
 }
 
 #[nuclei::test]
+async fn a_retirement_wait_does_not_block_an_ordinary_stop() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let node = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    assert!(node.is_active().await);
+    assert_eq!(node.planned_retirement(), None);
+
+    let thread_watch = node.retirement_watch().expect("watch for the active node");
+    let waiting = node.wait_for_planned_retirement();
+    let (retired, stopped) = edge
+        .timeout(Duration::from_secs(10), async {
+            futures::join!(waiting, node.stop())
+        })
+        .await
+        .expect("ordinary stop must not wait on the retirement watcher");
+    assert_eq!(retired, None);
+    stopped.expect("stop");
+    assert_eq!(thread_watch.wait().await, None);
+    assert!(node.retirement_watch().is_none());
+    assert!(!node.is_active().await);
+    assert!(node.complete_switch().await.is_err());
+}
+
+#[nuclei::test]
 async fn a_stopped_nodes_deployment_is_reopened_by_the_next() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();

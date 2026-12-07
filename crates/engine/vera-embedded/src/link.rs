@@ -28,14 +28,58 @@ pub(crate) struct Link {
 pub(crate) struct LinkedRpc {
     pub rpc: LocalRpc,
     pub backup: bool,
+    #[cfg(feature = "node")]
+    retirement: Option<vera_node::RetirementWatch>,
+    #[cfg(all(feature = "node", test))]
+    retirement_fixture: Option<vera_node::PlannedVoterRetirement>,
 }
 
 impl Link {
     pub(crate) fn new(rpc: LocalRpc, backup: bool) -> Self {
+        Self::with_target(LinkedRpc {
+            rpc,
+            backup,
+            #[cfg(feature = "node")]
+            retirement: None,
+            #[cfg(all(feature = "node", test))]
+            retirement_fixture: None,
+        })
+    }
+
+    fn with_target(target: LinkedRpc) -> Self {
         Self {
-            rpc: Arc::new(Atom::new(Some(Arc::new(LinkedRpc { rpc, backup })))),
+            rpc: Arc::new(Atom::new(Some(Arc::new(target)))),
             sent: Arc::new(Sent::new()),
         }
+    }
+
+    #[cfg(feature = "node")]
+    pub(crate) fn hosted(node: &vera_node::EmbeddedNode, backup: bool) -> Self {
+        Self::with_target(LinkedRpc::hosted(node, backup))
+    }
+
+    #[cfg(feature = "node")]
+    pub(crate) fn retirement_watch(&self) -> Option<vera_node::RetirementWatch> {
+        self.rpc.load_clone()?.retirement.clone()
+    }
+
+    #[cfg(feature = "node")]
+    pub(crate) fn planned_retirement(&self) -> Option<vera_node::PlannedVoterRetirement> {
+        self.rpc.load_clone()?.planned_retirement()
+    }
+
+    #[cfg(all(feature = "node", test))]
+    pub(crate) fn retire_fixture(&self, retirement: vera_node::PlannedVoterRetirement) {
+        self.rpc.rcu(|current| {
+            current.as_ref().map(|target| {
+                Arc::new(LinkedRpc {
+                    rpc: target.rpc.clone(),
+                    backup: target.backup,
+                    retirement: target.retirement.clone(),
+                    retirement_fixture: Some(retirement),
+                })
+            })
+        });
     }
 
     /// The method table, unless the link is closed.
@@ -44,7 +88,12 @@ impl Link {
     }
 
     pub(crate) fn target(&self) -> Option<Arc<LinkedRpc>> {
-        self.rpc.load_clone()
+        let target = self.rpc.load_clone()?;
+        #[cfg(feature = "node")]
+        if target.planned_retirement().is_some() {
+            return None;
+        }
+        Some(target)
     }
 
     /// The node each submission sent through the link went to.
@@ -55,11 +104,23 @@ impl Link {
     /// Points every transport sharing the link at `rpc`, the method table of
     /// the node that replaced this one, unless the link is closed.
     #[cfg(feature = "node")]
-    pub(crate) fn open(&self, rpc: &LocalRpc, backup: bool) {
-        let target = Arc::new(LinkedRpc {
+    pub(crate) fn open(&self, node: &vera_node::EmbeddedNode, backup: bool) {
+        self.replace_target(LinkedRpc::hosted(node, backup));
+    }
+
+    #[cfg(all(feature = "node", test))]
+    pub(crate) fn open_local_fixture(&self, rpc: &LocalRpc, backup: bool) {
+        self.replace_target(LinkedRpc {
             rpc: rpc.clone(),
             backup,
+            retirement: None,
+            retirement_fixture: None,
         });
+    }
+
+    #[cfg(feature = "node")]
+    fn replace_target(&self, target: LinkedRpc) {
+        let target = Arc::new(target);
         self.rpc
             .rcu(|current| current.as_ref().map(|_| target.clone()));
     }
@@ -68,6 +129,27 @@ impl Link {
     pub(crate) fn close(&self) {
         self.rpc.store(None);
         self.sent.clear();
+    }
+}
+
+#[cfg(feature = "node")]
+impl LinkedRpc {
+    fn hosted(node: &vera_node::EmbeddedNode, backup: bool) -> Self {
+        Self {
+            rpc: node.rpc().clone(),
+            backup,
+            retirement: Some(node.retirement_watch()),
+            #[cfg(test)]
+            retirement_fixture: None,
+        }
+    }
+
+    fn planned_retirement(&self) -> Option<vera_node::PlannedVoterRetirement> {
+        #[cfg(test)]
+        if self.retirement_fixture.is_some() {
+            return self.retirement_fixture;
+        }
+        self.retirement.as_ref()?.current()
     }
 }
 

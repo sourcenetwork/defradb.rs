@@ -37,6 +37,42 @@ fn config(directory: &Path) -> HostConfig {
     }
 }
 
+#[nuclei::test]
+async fn a_retired_target_is_unroutable_and_cannot_restart_as_active() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    let retirement = vera_node::PlannedVoterRetirement {
+        term: 3,
+        cut: vera_domain::TermCut {
+            height: 127,
+            block: alloy_primitives::B256::repeat_byte(9),
+        },
+        successor_epoch: 4,
+    };
+
+    // Hold the slot exclusively to check that the status and transport read
+    // the retirement signal without waiting for a switch to release it.
+    let replacing = host.held.replace().await;
+    host.link.retire_fixture(retirement);
+    assert_eq!(host.planned_retirement(), Some(retirement));
+    assert!(host.link.rpc().is_none());
+    assert!(!host.is_active().await);
+    drop(replacing);
+
+    assert!(matches!(
+        host.complete_switch().await,
+        Err(Error::Host(HostError::Retired(record))) if record == retirement
+    ));
+    assert!(matches!(
+        host.restart(HostDevice::Alone).await,
+        Err(Error::Host(HostError::Retired(record))) if record == retirement
+    ));
+    host.stop().await.expect("stop");
+}
+
 /// A cancelled `Node::shutdown` drops the stop while a call still reads
 /// the node. The node it never reached is told to stop all the same, and
 /// the directory is free once that call lets go.

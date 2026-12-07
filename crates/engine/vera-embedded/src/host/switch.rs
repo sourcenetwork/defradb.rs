@@ -54,8 +54,43 @@ impl HostedNode {
     /// Whether the node runs as the deployment's validator: as its only
     /// device or as the active one. `false` for a backup and once stopped.
     pub async fn is_active(&self) -> bool {
+        if self.planned_retirement().is_some() {
+            return false;
+        }
         let slot = self.held.read().await;
-        slot.node.is_some() && !matches!(slot.device, HostDevice::Backup { .. })
+        running(&slot).is_ok() && !matches!(slot.device, HostDevice::Backup { .. })
+    }
+
+    /// Read the currently hosted thread's certified retirement without taking the slot lock.
+    #[must_use]
+    pub fn planned_retirement(&self) -> Option<vera_node::PlannedVoterRetirement> {
+        self.link.planned_retirement()
+    }
+
+    /// Clone the retirement watch of the linked thread without waiting on the slot.
+    ///
+    /// The watch stays attached to that thread across a switch. Poll the hosted
+    /// slot again for the replacement's watch.
+    #[must_use]
+    pub fn retirement_watch(&self) -> Option<vera_node::RetirementWatch> {
+        self.link.retirement_watch()
+    }
+
+    /// Wait for a planned retirement across switches, or `None` on host stop.
+    ///
+    /// A pending wait yields the hosted slot when a switch or stop needs it.
+    pub async fn wait_for_planned_retirement(&self) -> Option<vera_node::PlannedVoterRetirement> {
+        self.held
+            .watch(|node, _| {
+                let watch = node.retirement_watch();
+                Box::pin(async move {
+                    match watch.wait().await {
+                        Some(retirement) => retirement,
+                        None => std::future::pending().await,
+                    }
+                })
+            })
+            .await
     }
 
     /// The term this device holds. A deployment whose active device never
@@ -300,9 +335,7 @@ impl HostedNode {
         let replaced = self.held.replace().await;
         // An empty slot has no node to switch, and keeps the device a failed
         // switch recorded for `complete_switch`.
-        if replaced.node.is_none() {
-            return Err(HostError::NotRunning);
-        }
+        running(&replaced)?;
         let target = heading(&replaced.device);
         let mut held = Settling::new(replaced, target, committed, &self.link, &self.bound);
         let node = held.node.as_mut().ok_or(HostError::NotRunning)?;
@@ -313,6 +346,9 @@ impl HostedNode {
         let ended = self.unless_stopped(switch(state, node)).await;
         held.switched = matches!(ended, Bounded::Done(Ok(_)));
         let running = held.settle();
+        if let Some(retirement) = self.planned_retirement() {
+            return Err(HostError::Retired(retirement));
+        }
         match ended {
             Bounded::Done(Ok(value)) => Ok(value),
             Bounded::Done(Err(source)) => Err(HostError::Switch { source, running }),
@@ -369,9 +405,9 @@ impl<'held> Settling<'held> {
             });
         }
         let running = settle(&mut self.slot, self.target.clone(), self.switched);
-        if let Some(node) = self.slot.node.as_ref() {
+        if let Some(node) = self.slot.node.as_ref().filter(|_| running) {
             self.bound.store(node.p2p_addr());
-            self.link.open(node.rpc(), self.slot.device.is_backup());
+            self.link.open(node, self.slot.device.is_backup());
         }
         running
     }
@@ -439,6 +475,15 @@ pub(super) fn settle(slot: &mut Slot, target: HostDevice, switched: bool) -> boo
         .node
         .as_mut()
         .is_some_and(|node| node.failed().now_or_never().is_none());
+    if slot
+        .node
+        .as_ref()
+        .and_then(|node| node.retirement_watch().current())
+        .is_some()
+    {
+        // A retiring thread is never an interrupted switch to the target role.
+        return false;
+    }
     if !running {
         slot.node = None;
     }
@@ -505,7 +550,11 @@ fn following(device: &HostDevice, holder: &[u8]) -> HostDevice {
 }
 
 fn running(slot: &Slot) -> Result<&EmbeddedNode, HostError> {
-    slot.node.as_ref().ok_or(HostError::NotRunning)
+    let node = slot.node.as_ref().ok_or(HostError::NotRunning)?;
+    if let Some(retirement) = node.retirement_watch().current() {
+        return Err(HostError::Retired(retirement));
+    }
+    Ok(node)
 }
 
 #[cfg(test)]

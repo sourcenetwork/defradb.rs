@@ -239,6 +239,8 @@ pub enum HostError {
     NotRunning,
     #[error("the embedded Vera node is running; only a stopped node is started again")]
     Running,
+    #[error("the embedded Vera voter retired in term {} at block {} before epoch {}", .0.term, .0.cut.height, .0.successor_epoch)]
+    Retired(vera_node::PlannedVoterRetirement),
     #[error(
         "the embedded Vera node started in {} belongs to another deployment; {}",
         directory.display(),
@@ -447,7 +449,7 @@ impl HostedNode {
             Err(error) => return Err(HostError::Runtime(error)),
         };
         Ok(Self {
-            link: Link::new(node.rpc().clone(), config.device.is_backup()),
+            link: Link::hosted(&node, config.device.is_backup()),
             consensus_key: hex::encode(node.consensus_key().encode()),
             trusted: *node.consensus_key(),
             genesis_id: node.genesis_id().0,
@@ -559,7 +561,12 @@ impl HostedNode {
         let stopped = async {
             let mut held = self.held.replace().await;
             let stopped = match held.node.take() {
-                Some(node) => node.stop().await.map_err(HostError::Stopped),
+                Some(node) => match node.stop().await {
+                    Err(vera_node::EmbedError::Term(
+                        vera_node::TermRefusal::PlannedVoterRetirement { .. },
+                    )) => Ok(()),
+                    outcome => outcome.map_err(HostError::Stopped),
+                },
                 None => Ok(()),
             };
             let released = release::released(&self.config.data_dir, &self.edge)

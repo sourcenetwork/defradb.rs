@@ -45,6 +45,9 @@ impl HostedNode {
             return Err(HostError::NotRunning);
         }
         let mut held = self.held.replace().await;
+        if let Some(retirement) = self.planned_retirement() {
+            return Err(HostError::Retired(retirement));
+        }
         if held.node.is_some() {
             return Err(HostError::Running);
         }
@@ -85,7 +88,7 @@ impl HostedNode {
             }
         }
         self.bound.store(node.p2p_addr());
-        self.link.open(node.rpc(), held.device.is_backup());
+        self.link.open(&node, held.device.is_backup());
         held.node = Some(node);
         Ok(())
     }
