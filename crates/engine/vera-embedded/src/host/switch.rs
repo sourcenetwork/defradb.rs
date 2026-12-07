@@ -455,7 +455,7 @@ impl<'held> Settling<'held> {
                 }
                 committed(
                     accepted.as_ref(),
-                    node.export().is_ok(),
+                    node.is_backup(),
                     &self.committed,
                     &self.target,
                 )
@@ -492,24 +492,16 @@ impl Drop for Settling<'_> {
     }
 }
 
-/// Whether a node that holds `held` and can (`exports`) or cannot export
-/// key material runs as the switch to `target` that accepted `change`
-/// left it: it holds that certificate and runs in that role. A refused
-/// certificate of any term or holder records nothing, also one whose term
-/// is at or below the node's (proofs/tla/EmbeddedVeraSwitch.tla,
-/// MatchesHeld).
+/// A switch committed if the node accepted the exact change and runs in
+/// the target role (proofs/tla/EmbeddedVeraSwitch.tla, MatchesHeld).
 fn committed(
     held: Option<&TermChange>,
-    exports: bool,
+    node_is_backup: bool,
     change: &TermChange,
     target: &HostDevice,
 ) -> bool {
     held == Some(change)
-        && match target {
-            HostDevice::Active { .. } => exports,
-            HostDevice::Backup { .. } => !exports,
-            HostDevice::Alone => true,
-        }
+        && (matches!(target, HostDevice::Alone) || node_is_backup == target.is_backup())
 }
 
 /// Whether the slot's node still runs after a switch ended, however it
