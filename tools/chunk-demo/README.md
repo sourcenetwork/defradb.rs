@@ -76,6 +76,7 @@ Settings, all optional:
 |---|---|---|
 | `DEFRADB_BIN` | `target/release-fast/defradb` | the node binary |
 | `CHUNK_DEMO_PORT` | `7700` | the demo server's port |
+| `CHUNK_DEMO_HOST` | `127.0.0.1` | `0.0.0.0` puts Folio on the Wi-Fi, with a token |
 | `CHUNK_DEMO_MAX_CHARS` | `1200` | `@chunk(maxChars)` for `Book` |
 | `OLLAMA_URL` | `http://localhost:11434` | |
 | `CHUNK_DEMO_MODEL` | `nomic-embed-text` | the embedding model |
@@ -83,6 +84,15 @@ Settings, all optional:
 | `CHUNK_DEMO_MEMORY` | unset | `1` keeps db0 in memory too |
 
 Gutenberg downloads are cached in `tools/chunk-demo/.cache/`.
+
+### On a phone
+
+`CHUNK_DEMO_HOST=0.0.0.0 node tools/chunk-demo/server.ts` binds every
+interface. The terminal then prints each LAN address with a token in it, and the
+code for the first, which the home page also shows as "Open on your phone".
+Opening that link once leaves a cookie, so the next visit is the bare address.
+A request without the token gets a page that asks for it. The token is made
+fresh on each start, and the DefraDB nodes stay on `127.0.0.1` either way.
 
 ## Sanity tests
 
