@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
+use crate::query_context::check_node_access;
 use crate::router::{
     AppState, NodePermission, RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult,
 };
@@ -60,7 +60,7 @@ pub async fn manage(
     identity: ExtractIdentity,
     Json(body): Json<ManageRequestBody>,
 ) -> crate::Result<Json<()>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
+    check_node_access(&state, &identity, NodePermission::P2pPeerConnect).await?;
 
     let manage = state.require_manage()?;
 
@@ -84,7 +84,7 @@ pub async fn manage_query(
     identity: ExtractIdentity,
     Json(body): Json<ManageQueryRequestBody>,
 ) -> crate::Result<Json<RemoteManageQueryResult>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
+    check_node_access(&state, &identity, NodePermission::P2pPeerConnect).await?;
 
     let manage = state.require_manage()?;
 

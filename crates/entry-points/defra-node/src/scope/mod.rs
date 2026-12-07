@@ -127,7 +127,8 @@ impl Scope {
                     context.with_request_delegation(presenter, token.clone())
                 }
                 (_, presenter) => context.with_bearer(presenter, Some(token.clone())),
-            };
+            }
+            .with_authorization_expiration(identity::auth::unverified_expiry(token));
         }
         if self.signing.is_some() {
             context = context.with_signing(self.signing.clone());

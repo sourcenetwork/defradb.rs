@@ -549,7 +549,7 @@ where
         let authority = acp::outbox::prepare_relationship(provider, &stage)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        memo.insert_projection_authority(request, Arc::new(authority));
+        memo.insert_relationship_authority(request, Arc::new(authority));
         answers[index] = Some(Arc::from(b"true".as_slice()));
     }
     let ordinary_answers = resolve_inputs(db, context, ordinary).await?;
@@ -704,13 +704,15 @@ where
                 return Ok(docs.remove(0));
             }
             let identity = prepared_identity(&doc).expect("create preparation assigns an identity");
-            let blocks = crate::block::builder::compute_document_blocks(
+            let blocks = crate::block::builder::compute_document_blocks_with_inputs(
                 collection.crdts(),
                 &doc,
                 collection.schema(),
                 identity,
                 context.encryption(),
                 Some(signer),
+                None,
+                self.db.states_no_owner(collection.schema(), context),
             )
             .map_err(|error| {
                 query::error::QueryError::execution(format!(

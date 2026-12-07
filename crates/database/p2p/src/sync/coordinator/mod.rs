@@ -230,6 +230,9 @@ pub struct SyncStatus {
     pub gossip_heads_deferred: u64,
     /// Gossip heads refused with the durable store full: counted losses (#2489).
     pub gossip_heads_shed: u64,
+    /// Pushed unsigned documents of a collection under a policy, refused as
+    /// they arrived on this node in Vera mode.
+    pub unsigned_documents_refused: u64,
     /// Retry-clock ticks that dispatched a due pending-DAG fetch (#1116 stage 2).
     pub pending_dag_retry_dispatched: u64,
     /// Retry-clock/claim attempts that found no due entry (#1116 stage 2).
@@ -356,8 +359,19 @@ fn served_per_requested(served: u64, requested: u64) -> f64 {
     }
 }
 
+/// One held pending-DAG fetch slot: the peer whose root it serves, and the
+/// state holding it.
 #[derive(Clone)]
-enum PendingDagFetchTask {
+struct PendingDagFetchTask {
+    /// The root's source peer, in the peer-id form the sync status reports.
+    /// `None` for a root no caller named an origin for, such as a restored
+    /// durable record without one.
+    peer: Option<Arc<str>>,
+    state: PendingDagFetchState,
+}
+
+#[derive(Clone)]
+enum PendingDagFetchState {
     Scheduled,
     Claimed(std::sync::Weak<()>),
     Running(std::sync::Weak<()>),
@@ -365,13 +379,52 @@ enum PendingDagFetchTask {
 }
 
 impl PendingDagFetchTask {
-    fn is_live(&self) -> bool {
-        match self {
-            Self::Scheduled => true,
-            Self::Claimed(owner) | Self::Running(owner) | Self::Merging(owner) => {
-                owner.strong_count() != 0
-            }
+    fn scheduled(peer: Option<&str>) -> Self {
+        Self {
+            peer: peer.map(Arc::from),
+            state: PendingDagFetchState::Scheduled,
         }
+    }
+
+    /// This slot in `state`, keeping the peer it serves.
+    fn in_state(&self, state: PendingDagFetchState) -> Self {
+        Self {
+            peer: self.peer.clone(),
+            state,
+        }
+    }
+
+    fn is_live(&self) -> bool {
+        match &self.state {
+            PendingDagFetchState::Scheduled => true,
+            PendingDagFetchState::Claimed(owner)
+            | PendingDagFetchState::Running(owner)
+            | PendingDagFetchState::Merging(owner) => owner.strong_count() != 0,
+        }
+    }
+
+    fn is_scheduled(&self) -> bool {
+        matches!(self.state, PendingDagFetchState::Scheduled)
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(self.state, PendingDagFetchState::Running(_))
+    }
+
+    /// Whether this slot is `generation`'s, in any claimed state: a later
+    /// owner's slot must not be released by an earlier owner's drop.
+    fn holds_generation(&self, generation: &std::sync::Weak<()>) -> bool {
+        match &self.state {
+            PendingDagFetchState::Scheduled => false,
+            PendingDagFetchState::Claimed(owner)
+            | PendingDagFetchState::Running(owner)
+            | PendingDagFetchState::Merging(owner) => owner.ptr_eq(generation),
+        }
+    }
+
+    /// Whether this slot is claimed for `generation` and not yet running.
+    fn is_claimed_by(&self, generation: &std::sync::Weak<()>) -> bool {
+        matches!(&self.state, PendingDagFetchState::Claimed(owner) if owner.ptr_eq(generation))
     }
 }
 
@@ -390,10 +443,9 @@ impl Drop for PendingDagWorkOwner {
         let mut released = false;
         self.shutdown.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = current.clone();
-            released = matches!(next.get(&self.root_cid),
-                Some(PendingDagFetchTask::Claimed(owner)
-                    | PendingDagFetchTask::Running(owner)
-                    | PendingDagFetchTask::Merging(owner)) if owner.ptr_eq(&generation));
+            released = next
+                .get(&self.root_cid)
+                .is_some_and(|task| task.holds_generation(&generation));
             if released {
                 next.remove(&self.root_cid);
             }
@@ -782,7 +834,9 @@ impl SyncShutdownHandle {
             .collect()
     }
 
-    fn reserve_pending_dag_fetch(&self, root_cid: Cid) -> bool {
+    /// Reserve a slot for `root_cid`, naming the peer its root came from so
+    /// the sync status can report which peer each held slot serves.
+    fn reserve_pending_dag_fetch(&self, root_cid: Cid, source_peer: Option<&str>) -> bool {
         let mut reserved = false;
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = Self::prune_pending_dag_fetches(current);
@@ -790,7 +844,7 @@ impl SyncShutdownHandle {
                 && !next.contains_key(&root_cid)
                 && next.len() < self.inner.pending_dag_fetch_task_limit;
             if reserved {
-                next.insert(root_cid, PendingDagFetchTask::Scheduled);
+                next.insert(root_cid, PendingDagFetchTask::scheduled(source_peer));
             }
             next
         });
@@ -800,7 +854,10 @@ impl SyncShutdownHandle {
     fn release_pending_dag_fetch_reservation(&self, root_cid: &Cid) {
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = current.clone();
-            if matches!(next.get(root_cid), Some(PendingDagFetchTask::Scheduled)) {
+            if next
+                .get(root_cid)
+                .is_some_and(PendingDagFetchTask::is_scheduled)
+            {
                 next.remove(root_cid);
             }
             next
@@ -816,23 +873,25 @@ impl SyncShutdownHandle {
     }
 
     fn claim_pending_dag_merge(&self, root_cid: Cid) -> Option<Arc<PendingDagWorkOwner>> {
-        if !self
-            .inner
-            .pending_dag_fetch_tasks
-            .peek(|tasks| matches!(tasks.get(&root_cid), Some(PendingDagFetchTask::Scheduled)))
-        {
+        if !self.inner.pending_dag_fetch_tasks.peek(|tasks| {
+            tasks
+                .get(&root_cid)
+                .is_some_and(PendingDagFetchTask::is_scheduled)
+        }) {
             return None;
         }
         let owner = self.pending_dag_work_owner(root_cid);
         let mut claimed = false;
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = current.clone();
-            claimed = matches!(next.get(&root_cid), Some(PendingDagFetchTask::Scheduled));
+            claimed = next
+                .get(&root_cid)
+                .is_some_and(PendingDagFetchTask::is_scheduled);
             if claimed {
-                next.insert(
-                    root_cid,
-                    PendingDagFetchTask::Merging(Arc::downgrade(&owner.generation)),
-                );
+                let slot = next
+                    .get_mut(&root_cid)
+                    .expect("the scheduled slot was just seen");
+                slot.state = PendingDagFetchState::Merging(Arc::downgrade(&owner.generation));
             }
             next
         });
@@ -866,7 +925,12 @@ impl SyncShutdownHandle {
         count
     }
 
-    fn spawn_pending_dag_fetch<F>(&self, root_cid: Cid, future: F) -> Option<TrackedAbort>
+    fn spawn_pending_dag_fetch<F>(
+        &self,
+        root_cid: Cid,
+        source_peer: Option<&str>,
+        future: F,
+    ) -> Option<TrackedAbort>
     where
         F: std::future::Future<Output = ()> + MaybeSend + 'static,
     {
@@ -877,15 +941,21 @@ impl SyncShutdownHandle {
             let mut next = Self::prune_pending_dag_fetches(current);
             claimed = !self.is_shutting_down()
                 && match next.get(&root_cid) {
-                    Some(PendingDagFetchTask::Scheduled) => true,
-                    Some(_) => false,
+                    Some(task) => task.is_scheduled(),
                     None => next.len() < self.inner.pending_dag_fetch_task_limit,
                 };
             if claimed {
-                next.insert(
-                    root_cid,
-                    PendingDagFetchTask::Claimed(Arc::downgrade(&owner.generation)),
-                );
+                let generation = PendingDagFetchState::Claimed(Arc::downgrade(&owner.generation));
+                // A reservation made by the retry clock already names the
+                // peer; a direct spawn names the one it was handed.
+                let slot = match next.get(&root_cid) {
+                    Some(task) => task.in_state(generation),
+                    None => PendingDagFetchTask {
+                        peer: source_peer.map(Arc::from),
+                        state: generation,
+                    },
+                };
+                next.insert(root_cid, slot);
             }
             next
         });
@@ -905,13 +975,13 @@ impl SyncShutdownHandle {
         let abort = task.abort_handle();
         self.inner.pending_dag_fetch_tasks.rcu(|current| {
             let mut next = current.clone();
-            if matches!(next.get(&root_cid), Some(PendingDagFetchTask::Claimed(generation))
-                if generation.ptr_eq(&Arc::downgrade(&owner.generation)))
-            {
-                next.insert(
-                    root_cid,
-                    PendingDagFetchTask::Running(Arc::downgrade(&owner.generation)),
-                );
+            let running = PendingDagFetchState::Running(Arc::downgrade(&owner.generation));
+            let slot = next
+                .get(&root_cid)
+                .filter(|task| task.is_claimed_by(&Arc::downgrade(&owner.generation)))
+                .map(|task| task.in_state(running));
+            if let Some(slot) = slot {
+                next.insert(root_cid, slot);
             }
             next
         });
@@ -932,7 +1002,7 @@ impl SyncShutdownHandle {
         let reservations = self.inner.pending_dag_fetch_tasks.peek(|tasks| {
             tasks
                 .values()
-                .filter(|task| task.is_live() && !matches!(task, PendingDagFetchTask::Running(_)))
+                .filter(|task| task.is_live() && !task.is_running())
                 .count()
         });
         self.inner.background_tasks.len() + reservations
@@ -1193,7 +1263,9 @@ where
             non_authoritative_broadcast_high_water,
             non_authoritative_broadcast_rejected_total,
         ) = self.runtime.shutdown.non_authoritative_broadcast_stats();
-        let push_backlog = self.runtime.push_backlog.snapshot().await;
+        let mut push_backlog = self.runtime.push_backlog.snapshot().await;
+        push_backlog.replays_refused_unsigned =
+            self.runtime.selective_car_access.replays_refused_unsigned();
         let inbound_budget = self.transport().inbound_budget().await.unwrap_or_default();
         let disconnect_gate = self.transport().disconnect_gate().await.ok().flatten();
         let peer_fetches = self.transport().fetch_stats().await.unwrap_or_default();
@@ -1253,6 +1325,7 @@ where
             pending_dag_capacity_shed: diagnostics.pending_dag_capacity_shed,
             gossip_heads_deferred: diagnostics.gossip_heads_deferred,
             gossip_heads_shed: diagnostics.gossip_heads_shed,
+            unsigned_documents_refused: diagnostics.unsigned_documents_refused,
             pending_dag_retry_dispatched: diagnostics.pending_dag_retry_dispatched,
             pending_dag_retry_suppressed: diagnostics.pending_dag_retry_suppressed,
             pending_dag_fetch_deferred_unavailable: diagnostics
@@ -1379,7 +1452,11 @@ where
                 }
                 _ => DagFetchPeerPermit::default(),
             };
-            if !self.runtime.shutdown.reserve_pending_dag_fetch(root_cid) {
+            if !self
+                .runtime
+                .shutdown
+                .reserve_pending_dag_fetch(root_cid, dag.source_peer.as_deref())
+            {
                 continue;
             }
             available -= 1;
@@ -1646,6 +1723,7 @@ where
     pub(crate) fn spawn_pending_dag_fetch_task<F>(
         &self,
         root_cid: Cid,
+        source_peer: Option<&str>,
         task_name: &'static str,
         future: F,
     ) -> bool
@@ -1655,7 +1733,7 @@ where
         if self
             .runtime
             .shutdown
-            .spawn_pending_dag_fetch(root_cid, future)
+            .spawn_pending_dag_fetch(root_cid, source_peer, future)
             .is_some()
         {
             true
@@ -2070,12 +2148,14 @@ mod shutdown_tests {
         let first_release_for_task = Arc::clone(&first_release);
 
         assert!(shutdown
-            .spawn_pending_dag_fetch(root, async move {
+            .spawn_pending_dag_fetch(root, None, async move {
                 first_release_for_task.notified().await;
             })
             .is_some());
         assert!(
-            shutdown.spawn_pending_dag_fetch(root, async {}).is_none(),
+            shutdown
+                .spawn_pending_dag_fetch(root, None, async {})
+                .is_none(),
             "a live fetch must suppress a second task for the same root"
         );
         assert_eq!(shutdown.retained_task_count(), 1);
@@ -2088,7 +2168,9 @@ mod shutdown_tests {
         }
 
         assert!(
-            shutdown.spawn_pending_dag_fetch(root, async {}).is_some(),
+            shutdown
+                .spawn_pending_dag_fetch(root, None, async {})
+                .is_some(),
             "the root must become eligible after its prior fetch finishes"
         );
         shutdown.shutdown().await;
@@ -2101,14 +2183,14 @@ mod shutdown_tests {
         let shutdown = SyncShutdownHandle::new(4, test_network());
         let active_root = Cid::new_v1(0x55, Code::Sha2_256.digest(b"active-root"));
         let active = shutdown
-            .spawn_pending_dag_fetch(active_root, std::future::pending())
+            .spawn_pending_dag_fetch(active_root, None, std::future::pending())
             .expect("the long-running fetch is admitted");
         let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for index in 0..50u32 {
             let root = Cid::new_v1(0x55, Code::Sha2_256.digest(&index.to_be_bytes()));
             let completed_by_task = Arc::clone(&completed);
             let abort = shutdown
-                .spawn_pending_dag_fetch(root, async move {
+                .spawn_pending_dag_fetch(root, None, async move {
                     completed_by_task.fetch_add(1, Ordering::SeqCst);
                 })
                 .expect("the fetch is admitted");
@@ -2122,13 +2204,13 @@ mod shutdown_tests {
         assert_eq!(completed.load(Ordering::SeqCst), 50);
         let root = Cid::new_v1(0x55, Code::Sha2_256.digest(b"last-root"));
         assert!(shutdown
-            .spawn_pending_dag_fetch(root, std::future::pending())
+            .spawn_pending_dag_fetch(root, None, std::future::pending())
             .is_some());
 
         assert_eq!(shutdown.inner.background_tasks.len(), 2);
         assert!(!active.is_finished(), "pruning stopped a live fetch");
         assert!(shutdown
-            .spawn_pending_dag_fetch(active_root, async {})
+            .spawn_pending_dag_fetch(active_root, None, async {})
             .is_none());
         shutdown.shutdown().await;
         assert!(
@@ -2146,22 +2228,22 @@ mod shutdown_tests {
         let release = Arc::new(crate::rt::Notify::new());
         let task_release = Arc::clone(&release);
 
-        assert!(shutdown.reserve_pending_dag_fetch(first));
+        assert!(shutdown.reserve_pending_dag_fetch(first, Some("peer-a")));
         assert!(shutdown
-            .spawn_pending_dag_fetch(first, async move {
+            .spawn_pending_dag_fetch(first, Some("peer-a"), async move {
                 task_release.notified().await;
             })
             .is_some());
-        assert!(shutdown.reserve_pending_dag_fetch(second));
+        assert!(shutdown.reserve_pending_dag_fetch(second, Some("peer-b")));
         assert_eq!(shutdown.available_pending_dag_fetch_slots(), 0);
         assert!(
-            !shutdown.reserve_pending_dag_fetch(third),
+            !shutdown.reserve_pending_dag_fetch(third, None),
             "a scheduled event must consume the same bound as a running task"
         );
         assert_eq!(shutdown.retained_task_count(), 2);
 
         shutdown.release_pending_dag_fetch_reservation(&second);
-        assert!(shutdown.reserve_pending_dag_fetch(third));
+        assert!(shutdown.reserve_pending_dag_fetch(third, None));
         release.notify_one();
         shutdown.shutdown().await;
     }
@@ -2171,7 +2253,7 @@ mod shutdown_tests {
         let shutdown = SyncShutdownHandle::new(1, test_network());
         let root = Cid::new_v1(0x55, Code::Sha2_256.digest(b"pending-root"));
         assert!(shutdown
-            .spawn_pending_dag_fetch(root, std::future::pending())
+            .spawn_pending_dag_fetch(root, None, std::future::pending())
             .is_some());
         crate::rt::yield_now().await;
 

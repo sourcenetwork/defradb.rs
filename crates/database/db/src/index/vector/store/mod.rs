@@ -80,12 +80,21 @@ pub trait VectorNodeStore: MaybeSendSync {
     /// Stores `meta`, replacing any previous value.
     async fn put_meta(&mut self, meta: Meta) -> Result<()>;
 
-    /// Visits every **non-deleted** node, in unspecified order, stopping early
-    /// if `visit` returns an error. Used for brute-force baselines and, later,
-    /// for rebuilding an epoch.
-    async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
+    /// Visits the live nodes among the first `limit` records in unspecified
+    /// order. Returns whether the scan exhausted the store. Tombstones count
+    /// toward the budget because they still cost a read.
+    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
     where
         F: IterateNodesCallback + MaybeSend;
+
+    /// Visits every live node.
+    async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
+    where
+        F: IterateNodesCallback + MaybeSend,
+    {
+        self.scan_nodes(usize::MAX, visit).await?;
+        Ok(())
+    }
 
     /// Removes every key of this build: nodes, meta, and every aux kind
     /// beside them. What a rebuild starts from, and what an index drop
