@@ -40,6 +40,19 @@ pub(crate) fn top_with_ties(best: Vec<(String, f64)>, k: usize) -> Vec<(String, 
         .collect()
 }
 
+/// Whether one of `hits` scores below the `k`-th best parent. A search that
+/// returns chunks nearest first and shows one below that cut has returned
+/// every chunk that could tie with the page's last parent.
+pub(crate) fn passed_kth(best: &[(String, f64)], hits: &[(String, f64)], k: usize) -> bool {
+    if k == 0 || best.len() < k {
+        return false;
+    }
+    let mut scores: Vec<f64> = best.iter().map(|(_, score)| *score).collect();
+    scores.sort_unstable_by(|a, b| b.total_cmp(a));
+    let cut = scores[k - 1];
+    hits.iter().any(|(_, score)| *score < cut)
+}
+
 #[cfg(test)]
 #[path = "best_tests.rs"]
 mod tests;

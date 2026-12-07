@@ -61,3 +61,45 @@ fn an_offset_skips_the_best_articles() {
     ])
     .execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.rank.distinct_candidates")]
+fn many_near_chunks_do_not_hide_the_next_article() {
+    const NEAR: usize = 16;
+    let mut actions = vec![
+        model_embedded(&[]),
+        add_embedded_collection(None),
+        add_article_about("near", &["rivers"; NEAR], None),
+        add_article_about("next", &["rivers and engines"], None),
+    ];
+    for n in 0..8 {
+        actions.push(add_article_about(&format!("far {n}"), &["music"], None));
+    }
+    actions.extend([
+        vectors_written(None),
+        ranked(
+            ", limit: 2",
+            json!([
+                { "title": "near", "sim": score([1.0, 0.0, 0.0]) },
+                { "title": "next", "sim": score([1.0, 1.0, 0.0]) },
+            ]),
+        )
+        .into(),
+        explained(
+            ", limit: 2",
+            json!({
+                "iterations": 3,
+                // The first search reads two of the near chunks and their
+                // article; the scoped second search reads "next" and one far
+                // chunk, which proves no unread chunk ties with "next", and
+                // their articles. None of the other near chunks is read.
+                "docFetches": 7,
+                "fieldFetches": 4 * CHUNK_FIELDS + 3 * ARTICLE_FIELDS,
+                "indexFetches": 3,
+                "vectorIndex": CHUNK_VECTOR_INDEX,
+            }),
+        )
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
