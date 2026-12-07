@@ -23,13 +23,31 @@ impl HostedNode {
         successor_epoch: u64,
         publication_evidence: Vec<u8>,
     ) -> crate::Result<()> {
+        self.arm_planned_voter_retirement_with_transport(
+            destination,
+            successor_epoch,
+            publication_evidence,
+            None,
+        )
+        .await
+    }
+
+    /// Arm retirement after verifying the planned voter and transport successors.
+    pub async fn arm_planned_voter_retirement_with_transport(
+        &self,
+        destination: &vera_domain::PublicKey,
+        successor_epoch: u64,
+        publication_evidence: Vec<u8>,
+        transport_evidence: Option<Vec<u8>>,
+    ) -> crate::Result<()> {
         let mut slot = self.held.replace().await;
         let node = slot.node.as_mut().ok_or(HostError::NotRunning)?;
         let result = self
-            .unless_stopped(node.arm_planned_voter_retirement(
+            .unless_stopped(node.arm_planned_voter_retirement_with_transport(
                 destination,
                 successor_epoch,
                 publication_evidence,
+                transport_evidence,
             ))
             .await;
         match result {

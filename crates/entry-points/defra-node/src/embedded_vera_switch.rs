@@ -57,6 +57,25 @@ impl Node {
             .await?)
     }
 
+    /// Arm an embedded Vera retirement using both certified successor publications.
+    pub async fn arm_embedded_vera_retirement_with_transport(
+        &self,
+        destination: &vera_embedded::PublicKey,
+        successor_epoch: u64,
+        publication_evidence: Vec<u8>,
+        transport_evidence: Vec<u8>,
+    ) -> Result<()> {
+        Ok(self
+            .hosted_vera()?
+            .arm_planned_voter_retirement_with_transport(
+                destination,
+                successor_epoch,
+                publication_evidence,
+                Some(transport_evidence),
+            )
+            .await?)
+    }
+
     /// Promote at a certified successor boundary using the staged local finality key,
     /// then submit pending ACP work.
     pub async fn take_over_planned_hybrid_embedded_vera(
