@@ -1,6 +1,6 @@
 // The home page: search field, continue-reading row, and the shelf of generated covers.
 import { esc, fmt, toast } from "../js/core.js";
-import { call, calm, getState, getNode, minutesFor, setNode, deviceName, timeLabel } from "./store.js";
+import { call, calm, getState, getNode, minutesFor, setNode, deviceName, timeLabel, app } from "./store.js";
 import { cover } from "./covers.js";
 import { recentOrder } from "./order.js";
 import { addDialog, initUpload, openAddDialog } from "./upload.js";
@@ -122,6 +122,7 @@ export async function renderHome(host) {
     <section class="band">
       <div class="band-head"><h2>Your shelf</h2><span class="small muted" id="shelf-count"></span></div>
       <div class="tabs shelves" id="shelf-tabs" role="tablist" aria-label="Shelves" hidden></div>
+      <div class="shelf-share" id="shelf-share" hidden></div>
       <div class="shelf-confirm" id="shelf-confirm" hidden></div>
       <div class="shelf-tools" id="shelf-tools" hidden>
         <label class="sr" for="shelf-filter">Filter by title or author</label>
@@ -149,6 +150,7 @@ export async function renderHome(host) {
   const tools = host.querySelector("#shelf-tools");
   const tabs = host.querySelector("#shelf-tabs");
   const confirmBox = host.querySelector("#shelf-confirm");
+  const sharing = host.querySelector("#shelf-share");
   const filter = host.querySelector("#shelf-filter");
   const sortSel = host.querySelector("#shelf-sort");
   const strip = host.querySelector("#read-strip");
@@ -168,6 +170,9 @@ export async function renderHome(host) {
   let makingShelf = false;
   let shelfName = "";
   let confirmingShelf = false;
+  let devices = [];
+  let sendTo = "";
+  let sendingShare = "";
 
   /* header + node choice */
   const paintDevice = () => {
@@ -315,6 +320,71 @@ export async function renderHome(host) {
 
   let tabsShown = "";
 
+  let sharingShown = "";
+
+  /**
+   * A shelf can be sent to one device on its own, which is the point of the filtered replicator: the
+   * device holds that shelf and nothing else. The row says so, and only appears on a real shelf.
+   */
+  function paintShare() {
+    const targets = devices.filter((d) => d.filtered && !d.exited);
+    const shelfBooks = (shelves.find((s) => s.name === activeShelf)?.books ?? []).length;
+    sharing.hidden = !activeShelf || shelfBooks === 0;
+    if (sharing.hidden) {
+      if (sharingShown) sharing.innerHTML = "";
+      sharingShown = "";
+      return;
+    }
+    if (!sendTo || !targets.some((d) => d.name === sendTo)) sendTo = targets[0]?.name ?? "";
+    const html = targets.length
+      ? `<span class="share-label">Send “${esc(activeShelf)}” to</span>
+        <select id="share-to" aria-label="The device this shelf goes to">
+          ${targets.map((d) => `<option value="${esc(d.name)}"${d.name === sendTo ? " selected" : ""}>${esc(deviceName(d.name))} (${esc(d.name)})</option>`).join("")}
+        </select>
+        <button class="pill" type="button" id="share-go"${sendingShare ? " disabled" : ""}>${sendingShare ? "Sending…" : "Send this shelf"}</button>
+        <span class="small muted">${shelfBooks} ${shelfBooks === 1 ? "book" : "books"} and the passages, highlights and reading in them</span>`
+      // A device that already holds the whole library has no shelf boundary left to show.
+      : `<span class="small muted">Add a device on <a class="link" href="#/devices">Your devices</a> to send a shelf to it on its own.</span>`;
+    if (html === sharingShown) return;
+    sharingShown = html;
+    sharing.innerHTML = html;
+  }
+
+  async function sendShelf() {
+    const name = activeShelf;
+    const device = sendTo;
+    if (!name || !device || sendingShare) return;
+    sendingShare = name;
+    paintShare();
+    try {
+      const sent = await call(`/shelves/${encodeURIComponent(name)}/sync`, { method: "POST", body: { device } });
+      const held = Number(sent?.books ?? 0);
+      const left = Array.isArray(sent?.unshareable) ? sent.unshareable.length : 0;
+      const gone = Number(sent?.removed ?? 0);
+      const books = `${held} ${held === 1 ? "book" : "books"}`;
+      const dropped = gone ? ` ${gone} ${gone === 1 ? "book that left the shelf was" : "books that left the shelf were"} deleted from it.` : "";
+      toast(
+        left
+          ? `“${name}” is going to ${deviceName(device)}: ${books}. ${left} ${left === 1 ? "book was" : "books were"} added before this demo tracked shelves and cannot be sent.${dropped}`
+          : `“${name}” is going to ${deviceName(device)}: ${books} and their passages.${dropped}`,
+      );
+      location.hash = "#/devices";
+    } catch (err) {
+      toast(calm(err));
+    } finally {
+      sendingShare = "";
+      paintShare();
+    }
+  }
+
+  sharing.addEventListener("change", (e) => {
+    if (e.target.id !== "share-to") return;
+    sendTo = e.target.value;
+  });
+  sharing.addEventListener("click", (e) => {
+    if (e.target.closest("#share-go")) void sendShelf();
+  });
+
   function paintTabs() {
     tabs.hidden = false;
     const on = (name) => (name === activeShelf ? ` aria-selected="true"` : ` aria-selected="false"`);
@@ -372,6 +442,7 @@ export async function renderHome(host) {
   try {
     const state = await getState();
     const nodes = state?.nodes ?? [];
+    devices = nodes;
     if (!nodes.some((n) => n.name === getNode())) setNode(nodes[0]?.name ?? "db0");
     select.innerHTML = nodes
       .map((n) => `<option value="${esc(n.name)}"${n.name === getNode() ? " selected" : ""}>${esc(deviceName(n.name))} (${esc(n.name)})</option>`)
@@ -389,13 +460,16 @@ export async function renderHome(host) {
   /* the shelf and the reading row */
   async function refresh() {
     clearTimeout(timer);
-    const [got, reading, shelved, activity] = await Promise.allSettled([
+    const [got, reading, shelved, activity, state] = await Promise.allSettled([
       call("/books"),
       call("/reading"),
       call("/shelves"),
       call(`/activity?days=30&today=${localDay()}`),
+      // A device added or stopped on the other page changes which shelf has somewhere to go.
+      getState(true),
     ]);
     if (stopped) return;
+    if (state.status === "fulfilled") devices = Array.isArray(state.value?.nodes) ? state.value.nodes : [];
     books = got.status === "fulfilled" && Array.isArray(got.value) ? got.value : [];
     failure = got.status === "rejected" ? got.reason : null;
     shelves = shelved.status === "fulfilled" && Array.isArray(shelved.value) ? shelved.value : [];
@@ -482,6 +556,7 @@ export async function renderHome(host) {
   function paintShelf() {
     shelf.innerHTML = "";
     paintTabs();
+    paintShare();
     paintConfirm();
     tools.hidden = books.length === 0;
     if (!books.length) {

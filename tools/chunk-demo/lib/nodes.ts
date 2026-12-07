@@ -24,6 +24,8 @@ export interface DemoNode {
   addresses: string[];
   peerId: string;
   connected: boolean;
+  /** A device that gets nothing until a shelf is synced to it, so a filtered replicator is the only way in. */
+  filtered: boolean;
   log: string[];
   exited: string;
 }
@@ -56,7 +58,7 @@ export class NodeManager {
     return n;
   }
 
-  async start(persist = false): Promise<DemoNode> {
+  async start(persist = false, filtered = false): Promise<DemoNode> {
     if (!existsSync(BINARY)) {
       throw new Error(`defradb binary not found at ${BINARY}. Build it and set DEFRADB_BIN.`);
     }
@@ -77,7 +79,7 @@ export class NodeManager {
     const proc = spawn(BINARY, args, { stdio: ["ignore", "pipe", "pipe"] });
     const node: DemoNode = {
       name, port, url: `http://127.0.0.1:${port}`, root, proc,
-      addresses: [], peerId: "", connected: true, log: [], exited: "",
+      addresses: [], peerId: "", connected: true, filtered, log: [], exited: "",
     };
     const keep = (chunk: Buffer) => {
       for (const line of chunk.toString().split("\n")) {

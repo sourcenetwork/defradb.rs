@@ -1,5 +1,6 @@
 import { gql, gqlData, q } from "./defra.ts";
 import { embed } from "./ollama.ts";
+import { newShareKey } from "./shelf-share.ts";
 
 export interface ChunkDoc {
   _docID: string;
@@ -107,14 +108,15 @@ export async function chunkVector(url: string, chunkID: string): Promise<number[
   return d.Book__body_chunk?.[0]?.body_v ?? null;
 }
 
+/** A book is stamped with its own key at creation, since an @immutable field cannot be set later. */
 export async function addBook(url: string, title: string, author: string, body: string) {
   const t0 = performance.now();
   const d = await gqlData(
     url,
-    `mutation ($title: String, $author: String, $body: String, $addedAt: DateTime) {
-  add_Book(input: {title: $title, author: $author, body: $body, addedAt: $addedAt}) { _docID }
+    `mutation ($title: String, $author: String, $body: String, $addedAt: DateTime, $shareKey: String) {
+  add_Book(input: {title: $title, author: $author, body: $body, addedAt: $addedAt, shareKey: $shareKey}) { _docID }
 }`,
-    { title, author, body, addedAt: new Date().toISOString() },
+    { title, author, body, addedAt: new Date().toISOString(), shareKey: newShareKey() },
   );
   const docID = d.add_Book[0]._docID as string;
   const chunks = await chunksOf(url, "Book", docID);

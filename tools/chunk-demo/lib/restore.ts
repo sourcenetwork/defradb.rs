@@ -5,6 +5,8 @@
  * point at the same docIDs it did before.
  */
 
+import { newShareKey } from "./shelf-share.ts";
+
 /** One document as a dump carries it: `_docID` is what it had, the rest are its fields. */
 export interface DumpDoc {
   _docID?: string;
@@ -29,6 +31,7 @@ export interface DumpDoc {
   seconds?: number | null;
   shelf?: unknown;
   sourceCID?: string | null;
+  shareKey?: string | null;
   start?: number | null;
   text?: string | null;
   title?: string | null;
@@ -69,13 +72,18 @@ const docsOf = (dump: Dump, name: string): DumpDoc[] => {
   return Array.isArray(held) ? held : [];
 };
 
-/** A book's fields, in the shape `add_Book` takes, so the same bytes make the same document ID. */
-function bookInput(doc: DumpDoc): Record<string, unknown> {
+/**
+ * A book's fields, in the shape `add_Book` takes, so the same bytes make the same document ID.
+ * A dump from before the shelf stamp has none, and a book restored without one could never be
+ * replicated (the field is immutable), so it gets one now.
+ */
+function bookInput(doc: DumpDoc, shareKey: string): Record<string, unknown> {
   const input: Record<string, unknown> = {};
   if (doc.title !== undefined) input.title = doc.title;
   if (doc.author !== undefined) input.author = doc.author;
   if (doc.body !== undefined) input.body = doc.body;
   if (doc.addedAt !== undefined) input.addedAt = doc.addedAt;
+  input.shareKey = shareKey;
   return input;
 }
 
@@ -103,6 +111,7 @@ export function restorePlan(dump: Dump, shelfIDs: Map<string, string>): RestoreP
   const books: PlannedRow[] = [];
   const others: PlannedRow[] = [];
   const bookIDs = new Set<string>();
+  const bookShares = new Map<string, string>();
   const seen = new Set<string>();
 
   for (const doc of docsOf(dump, "Book")) {
@@ -111,7 +120,9 @@ export function restorePlan(dump: Dump, shelfIDs: Map<string, string>): RestoreP
       dropped.push({ collection: "Book", docID: "", why: "no docID to reproduce" });
       continue;
     }
-    books.push({ collection: "Book", input: bookInput(doc), docID });
+    const shareKey = String(doc.shareKey ?? "") || newShareKey();
+    bookShares.set(docID, shareKey);
+    books.push({ collection: "Book", input: bookInput(doc, shareKey), docID });
     bookIDs.add(docID);
     seen.add(`Book:${docID}`);
   }
@@ -129,7 +140,9 @@ export function restorePlan(dump: Dump, shelfIDs: Map<string, string>): RestoreP
       dropped.push({ collection, docID, why: `book ${bookID} is not in the dump` });
       return;
     }
-    others.push({ collection, input: { ...fieldsOf(doc, ["bookID"]), book: bookID, ...extra(bookID) }, docID });
+    // A row travels with its book, so the book's key wins over whatever the dump's row carried.
+    const shareKey = bookShares.get(bookID);
+    others.push({ collection, input: { ...fieldsOf(doc, ["bookID"]), book: bookID, shareKey, ...extra(bookID) }, docID });
   };
 
   for (const doc of docsOf(dump, "Cover")) withBook("Cover", doc, () => ({}));

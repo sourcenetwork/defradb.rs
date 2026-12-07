@@ -1,5 +1,6 @@
 import { gql, gqlData } from "./defra.ts";
 import { embed } from "./ollama.ts";
+import { shareKeyOf } from "./shelf-share.ts";
 import { MAX_PAGE, cacheGet, cacheSet, locate, paginate, type PageSize } from "./pages.ts";
 import {
   ASK_DEFAULTS,
@@ -190,8 +191,11 @@ export async function saveProgress(url: string, docID: string, offset: number, d
     url,
     existing
       ? `mutation ($docID: [ID!], $offset: Int, $at: DateTime) {\n  update_Place(docID: $docID, input: {offset: $offset, updatedAt: $at}) { _docID }\n}`
-      : `mutation ($id: ID, $device: String, $offset: Int, $at: DateTime) {\n  add_Place(input: {book: $id, device: $device, offset: $offset, updatedAt: $at}) { _docID }\n}`,
-    existing ? { docID: [existing._docID], offset: at, at: now } : { id: docID, device, offset: at, at: now },
+      : `mutation ($id: ID, $device: String, $offset: Int, $at: DateTime, $shareKey: String) {\n  add_Place(input: {book: $id, device: $device, offset: $offset, updatedAt: $at, shareKey: $shareKey}) { _docID }\n}`,
+    existing
+      ? { docID: [existing._docID], offset: at, at: now }
+      // The row is stamped with its book's key, so it travels to a device that holds that book.
+      : { id: docID, device, offset: at, at: now, shareKey: await shareKeyOf(url, docID) },
   );
   return progressOf(url, docID);
 }
@@ -294,8 +298,8 @@ export async function addHighlight(
 ) {
   const d = await gqlData(
     url,
-    `mutation ($book: ID, $start: Int, $end: Int, $text: String, $note: String, $color: String, $at: DateTime) {
-  add_Highlight(input: {book: $book, start: $start, end: $end, text: $text, note: $note, color: $color, createdAt: $at}) { ${HIGHLIGHT_FIELDS} }
+    `mutation ($book: ID, $start: Int, $end: Int, $text: String, $note: String, $color: String, $at: DateTime, $shareKey: String) {
+  add_Highlight(input: {book: $book, start: $start, end: $end, text: $text, note: $note, color: $color, createdAt: $at, shareKey: $shareKey}) { ${HIGHLIGHT_FIELDS} }
 }`,
     {
       book: docID,
@@ -305,6 +309,8 @@ export async function addHighlight(
       note: h.note ?? "",
       color: h.color ?? "yellow",
       at: new Date().toISOString(),
+      // A highlight travels with its book, so it carries that book's key.
+      shareKey: await shareKeyOf(url, docID),
     },
   );
   return d.add_Highlight[0];

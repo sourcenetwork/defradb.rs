@@ -45,8 +45,30 @@ test("the dump's collections are read whether they are names or objects", () => 
 test("every book is planned first, with the fields it was created with so its ID can come back", () => {
   const plan = restorePlan(dump, shelves);
   assert.deepEqual(plan.books.map((b) => b.docID), ["bae-book-1", "bae-book-2"]);
-  assert.deepEqual(plan.books[0].input, { title: "Alice", author: "Lewis Carroll", body: "Down the rabbit hole", addedAt: null });
+  const { shareKey, ...fields } = plan.books[0].input as Record<string, unknown>;
+  assert.deepEqual(fields, { title: "Alice", author: "Lewis Carroll", body: "Down the rabbit hole", addedAt: null });
+  // A dump from before the stamp carries none, and an immutable field could never be filled in later.
+  assert.match(String(shareKey), /^book-[0-9a-f-]{36}$/);
   assert.equal(plan.counts.Book, 2);
+});
+
+test("a dump's own stamps are kept, so a restored book still shares like it did", () => {
+  const stamped = {
+    collections: ["Book", "Highlight"],
+    docs: {
+      Book: [{ _docID: "bae-book-1", title: "Alice", body: "x", shareKey: "book-kept" }],
+      Highlight: [{ _docID: "bae-mark-1", bookID: "bae-book-1", text: "cats", shareKey: "book-stale" }],
+    },
+  };
+  const plan = restorePlan(stamped, shelves);
+  assert.equal(plan.books[0].input.shareKey, "book-kept");
+  // A row travels with its book, so the book's stamp wins over the one the dump's row carried.
+  assert.equal(plan.others.find((r) => r.collection === "Highlight")!.input.shareKey, "book-kept");
+});
+
+test("two books with no stamp in the dump do not share one", () => {
+  const plan = restorePlan(dump, shelves);
+  assert.notEqual(plan.books[0].input.shareKey, plan.books[1].input.shareKey);
 });
 
 test("a book's rows point at the book's ID, not the old bookID string", () => {

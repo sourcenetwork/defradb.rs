@@ -2,11 +2,17 @@ import { request } from "node:http";
 export const BOOK_MAX_CHARS = Number(process.env.CHUNK_DEMO_MAX_CHARS ?? 1200);
 export const ARTICLE_MAX_CHARS = 240;
 
+/** `shareKey` is how one shelf's books are told apart for replication; see lib/shelf-share.ts. */
+export const SHARE_FIELD = "shareKey";
+
+/** The stamp every replicated row carries, filtered by a replicator and so never updated after creation. */
+const SHARE_SDL = `\n  ${SHARE_FIELD}: String @immutable @index`;
+
 export function bookSdl(dimensions: number, model: string): string {
   const embedding = dimensions
     ? `\n  body_v: [Float32!] @embedding(fields: ["body"], provider: "ollama", model: "${model}") @index(vector: {dimensions: ${dimensions}, alg: DISKANN})`
     : "";
-  return `type Book {
+  return `type Book {${SHARE_SDL}
   title: String
   author: String
   body: String @chunk(maxChars: ${BOOK_MAX_CHARS})${embedding}
@@ -20,14 +26,14 @@ export const ARTICLE_SDL = `type Article {
 }`;
 
 /** One position per book, so the relation to the book is unique; the index sits on its `_bookID`. */
-export const READING_SDL = `type Reading {
+export const READING_SDL = `type Reading {${SHARE_SDL}
   book: Book @index(unique: true)
   offset: Int
   updatedAt: DateTime
 }`;
 
 /** One row per device per book, so two devices never write the same document. */
-export const PLACE_SDL = `type Place {
+export const PLACE_SDL = `type Place {${SHARE_SDL}
   book: Book @index
   device: String
   offset: Int
@@ -44,7 +50,7 @@ export const READING_DAY_SDL = `type ReadingDay {
   updatedAt: DateTime
 }`;
 
-export const HIGHLIGHT_SDL = `type Highlight {
+export const HIGHLIGHT_SDL = `type Highlight {${SHARE_SDL}
   book: Book @index
   start: Int
   end: Int
@@ -65,7 +71,7 @@ export const SHELF_ENTRY_SDL = `type ShelfEntry {
 }`;
 
 /** A book's cover image, base64 in `data`, so it replicates with the book rather than the file system. */
-export const COVER_SDL = `type Cover {
+export const COVER_SDL = `type Cover {${SHARE_SDL}
   book: Book @index
   mime: String
   data: String

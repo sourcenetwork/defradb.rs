@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, DefraError, HIGHLIGHT_SDL, PLACE_SDL, READING_DAY_SDL, READING_SDL, SHELF_ENTRY_SDL, SHELF_SDL, bookSdl, ensureAddedAt, gql, gqlData, isRetiredID, q, rest } from "./lib/defra.ts";
+import { ARTICLE_SDL, BOOK_MAX_CHARS, ARTICLE_MAX_CHARS, COVER_SDL, DefraError, HIGHLIGHT_SDL, PLACE_SDL, READING_DAY_SDL, READING_SDL, SHELF_ENTRY_SDL, SHELF_SDL, SHARE_FIELD, bookSdl, ensureAddedAt, gql, gqlData, isRetiredID, q, rest } from "./lib/defra.ts";
 import { BINARY, NodeManager, type DemoNode } from "./lib/nodes.ts";
 import { checkOllama, type EmbedStatus } from "./lib/ollama.ts";
 import { CATALOG, cleanGutenberg, fetchGutenberg } from "./lib/gutenberg.ts";
@@ -33,6 +33,7 @@ import { SimilarError, explainFacts, moreLikeThis, similarLimit, similarOtherBoo
 import { addToShelf, createShelf, deleteShelf, forgetShelfEntries, listShelves, removeFromShelf } from "./lib/shelves.ts";
 import { authorized, exposed, localAddresses, makeToken, presented, shareUrls, tokenCookie, TOKEN_PARAM } from "./lib/auth.ts";
 import { qrLines, qrMatrix, qrSvg } from "./lib/qr.ts";
+import { ShareError, bookStamps, deviceShare, ensureShareKeys, filteredKeys, leftBehind, replicatorFor, replaceReplicator, shelfShares, shelvesHeld, shareKeyOf, staleBooks, unstampedBooks } from "./lib/shelf-share.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
 // Loopback keeps the demo to this machine; 0.0.0.0 puts it on the Wi-Fi, where the token below guards it.
@@ -80,12 +81,14 @@ async function coveredBooks(url: string): Promise<Set<string>> {
 /** A cover is stored beside its book and follows it to other nodes; a cover write that fails leaves the book usable. */
 async function saveCover(url: string, bookID: string, cover: Upload["cover"]): Promise<boolean> {
   if (!cover) return false;
+  // A book from before the stamp has no key, and its cover simply never travels.
+  const shareKey = await shareKeyOf(url, bookID).catch(() => "");
   const written = await gqlData(
     url,
-    `mutation ($book: ID, $mime: String, $data: String) {
-  add_Cover(input: {book: $book, mime: $mime, data: $data}) { _docID }
+    `mutation ($book: ID, $mime: String, $data: String, $shareKey: String) {
+  add_Cover(input: {book: $book, mime: $mime, data: $data, shareKey: $shareKey}) { _docID }
 }`,
-    { book: bookID, mime: cover.mime, data: cover.bytes.toString("base64") },
+    { book: bookID, mime: cover.mime, data: cover.bytes.toString("base64"), shareKey },
   ).catch(() => null);
   return Boolean(written?.add_Cover?.length);
 }
@@ -98,9 +101,9 @@ async function forgetCover(url: string, bookID: string) {
   return { covers: ids.length };
 }
 
-async function addNode(persist = false): Promise<DemoNode> {
+async function addNode(persist = false, filtered = false): Promise<DemoNode> {
   if (nodes.nodes.length >= MAX_NODES) throw new HttpError(400, `this demo runs at most ${MAX_NODES} nodes`);
-  const node = await nodes.start(persist);
+  const node = await nodes.start(persist, filtered);
   try {
     await rest(node.url, "POST", "/collections?if-missing=true", bookSchema, true);
   } catch (e) {
@@ -109,10 +112,13 @@ async function addNode(persist = false): Promise<DemoNode> {
   }
   await rest(node.url, "POST", "/collections?if-missing=true", schemas, true);
   await ensureAddedAt(node.url);
+  await ensureShareKeys(node.url);
   // Peers from an earlier run are gone; pushing to them would only retry forever.
   for (const r of await nodes.replicators(node)) await rest(node.url, "DELETE", "/p2p/replicators", { ID: r.ID });
+  // A shelf device takes nothing until a shelf is synced to it, so it never joins the blanket links.
+  if (filtered) return node;
   for (const other of nodes.nodes) {
-    if (other === node || !other.connected) continue;
+    if (other === node || !other.connected || other.filtered) continue;
     await nodes.link(other, node, REPLICATED);
     await nodes.link(node, other, REPLICATED);
   }
@@ -120,8 +126,13 @@ async function addNode(persist = false): Promise<DemoNode> {
 }
 
 async function setConnected(node: DemoNode, on: boolean) {
+  // A shelf device carries one filtered replicator, made by the sync route, so nothing here touches it.
+  if (node.filtered) {
+    node.connected = on;
+    return;
+  }
   for (const other of nodes.nodes) {
-    if (other === node) continue;
+    if (other === node || other.filtered) continue;
     if (on && other.connected) {
       await nodes.link(other, node, REPLICATED);
       await nodes.link(node, other, REPLICATED);
@@ -135,8 +146,39 @@ async function setConnected(node: DemoNode, on: boolean) {
 
 const nodeView = (n: DemoNode) => ({
   name: n.name, url: n.url, port: n.port, peerId: n.peerId, addresses: n.addresses,
-  connected: n.connected, exited: n.exited,
+  connected: n.connected, exited: n.exited, filtered: n.filtered,
 });
+
+/** The keys a device's replicator carries, read off whichever node pushes to it. */
+async function carriedKeys(device: DemoNode): Promise<string[]> {
+  for (const from of nodes.nodes) {
+    if (from === device || from.exited) continue;
+    const rep = replicatorFor(await nodes.replicators(from).catch(() => []), device.peerId);
+    if (rep) return filteredKeys(rep.Filters);
+  }
+  return [];
+}
+
+/** Every book a device holds, with the stamp its replicator would filter by. */
+async function deviceBooks(device: DemoNode): Promise<{ _docID?: string; title?: string | null; [SHARE_FIELD]?: string | null }[]> {
+  const d = await gqlData(device.url, `query { Book { _docID title ${SHARE_FIELD} } }`).catch(() => ({ Book: [] }));
+  return (d.Book ?? []) as any[];
+}
+
+/**
+ * A replicator pushes and never retracts, so a book taken off a shelf has to be deleted on the
+ * device. Deleting the book cascades to its chunks, but a Highlight or Reading row is its own
+ * document and would outlive the book as a passage nobody can open, so those go with it.
+ */
+async function pruneDevice(device: DemoNode, keys: string[]): Promise<number> {
+  const stale = staleBooks(await deviceBooks(device), keys);
+  for (const id of stale) {
+    await gqlData(device.url, `mutation { delete_Book(docID: ${q(id)}) { _docID } }`);
+    await forgetBook(device.url, id).catch(() => null);
+    await forgetCover(device.url, id).catch(() => null);
+  }
+  return stale.length;
+}
 
 async function body(req: IncomingMessage): Promise<any> {
   const parts: Buffer[] = [];
@@ -213,7 +255,24 @@ route("GET", "/api/share", async () => {
   return { urls, qr: urls.length ? qrSvg(qrMatrix(urls[0]), "Open Folio on your phone") : "" };
 });
 
-route("POST", "/api/nodes", async () => nodeView(await addNode()));
+route("POST", "/api/nodes", async (_m, req) => nodeView(await addNode(false, Boolean((await body(req)).filtered))));
+/** What a device holds: its own rows, the keys its replicator carries, and which shelves those keys make. */
+route("GET", "/api/nodes/:n/shelf", async ([n]) => {
+  const device = nodes.get(n);
+  const library = nodes.get("db0").url;
+  const keys = await carriedKeys(device);
+  const shelves = await shelfShares(library, await listShelves(library));
+  return {
+    device: n,
+    filtered: device.filtered,
+    keys,
+    shelves: shelvesHeld(shelves, keys),
+    share: await deviceShare(device.url).catch(() => null),
+    // A replicator pushes but never retracts, so a book that left the shelf stays until it is deleted here.
+    heldBack: leftBehind(await deviceBooks(device), keys),
+    unshareable: await unstampedBooks(library).catch(() => []),
+  };
+});
 route("POST", "/api/nodes/:n/stop", async ([n]) => {
   if (n === "db0") throw new HttpError(400, "db0 holds the library; it stays up");
   await nodes.stop(n);
@@ -435,6 +494,21 @@ route("DELETE", "/api/:n/highlights/:hid", async ([n, hid]) => deleteHighlight(n
 route("GET", "/api/:n/highlights", async ([n]) => allHighlights(nodes.get(n).url));
 
 route("GET", "/api/:n/shelves", async ([n]) => listShelves(nodes.get(n).url));
+/** One shelf's books and everything read from them, pushed to one device and to nothing else. */
+route("POST", "/api/:n/shelves/:name/sync", async ([n, name], req) => {
+  const source = nodes.get(n);
+  const named = String((await body(req)).device ?? "");
+  if (!nodes.nodes.some((x) => x.name === named)) throw new HttpError(404, `no device ${named}`);
+  const device = nodes.get(named);
+  if (device === source) throw new HttpError(400, "a shelf is synced to another device");
+  if (!device.filtered) throw new HttpError(400, `${device.name} already holds the whole library, so there is no shelf to send`);
+  const shelf = (await listShelves(source.url)).find((s) => s.name === name);
+  if (!shelf) throw new HttpError(404, `no shelf “${name}” on ${source.name}`);
+  const stamps = await bookStamps(source.url, shelf.books ?? []);
+  const made = await replaceReplicator(source.url, device.peerId, device.addresses, stamps.keys);
+  const removed = await pruneDevice(device, stamps.keys);
+  return { shelf: name, device: device.name, books: (shelf.books ?? []).length, keys: made.keys, removed, unshareable: stamps.unstamped };
+});
 route("POST", "/api/:n/shelves", async ([n], req) => createShelf(nodes.get(n).url, (await body(req)).name));
 route("DELETE", "/api/:n/shelves/:name", async ([n, name]) => deleteShelf(nodes.get(n).url, name));
 route("PUT", "/api/:n/shelves/:name/books/:id", async ([n, name, id]) => addToShelf(nodes.get(n).url, name, id));
@@ -540,7 +614,7 @@ const server = createServer(async (req, res) => {
       }
       return send(res, 200, out);
     } catch (e) {
-      const err = e as (HttpError | SimilarError) & { code?: string };
+      const err = e as (HttpError | ShareError | SimilarError) & { code?: string };
       // A storage error says why in `code`, so the view can explain a missing data folder instead of printing ENOENT.
       return send(res, err.status ?? 500, err.code ? { error: err.message, code: err.code } : { error: err.message });
     }

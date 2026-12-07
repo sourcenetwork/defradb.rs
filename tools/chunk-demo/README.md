@@ -23,7 +23,40 @@ demo, not product code, and not a workspace member.
   reciprocal rank fusion; every passage names the mode that found it and its
   score.
 - **Devices**: every node the app starts replicates `Book`, `Reading` and
-  `Highlight` with the others, so progress and highlights follow the reader.
+  `Highlight` with the others, so progress and highlights follow the reader. A
+  **shelf device** is the exception: it holds one shelf and nothing else.
+
+### One shelf on one device
+
+Add a shelf device on
+[Your devices](http://127.0.0.1:7700/#/devices), then open a shelf and pick
+**Send this shelf**. That shelf's books, their chunks, their highlights, the
+reading positions and the covers travel to that device, and nothing else does;
+the library keeps every book. A shelf device does not join the blanket links, so
+nothing arrives until a shelf is sent to it.
+
+The filter is one `shareKey` per book, minted when the book is written and
+`@immutable` so a replicator may name it. A shelf is the set of its books' keys,
+and sending a shelf again replaces that device's replicator, since a replicator's
+filters are fixed when it is created.
+
+Both ways a shelf can change after a sync behave as follows, and this is what the
+app does rather than what one might hope:
+
+- **A book added to the shelf after the sync waits for the next send.** It does
+  not reach the device on its own; send the shelf again and it appears, along
+  with the earlier books, which are not duplicated.
+- **A book taken off the shelf is deleted from the device on the next send.** The
+  replicator cannot retract it, so the send deletes it there, which takes its
+  chunks and reading data with it. The library is untouched: the book, its
+  chunks and the shelf entry all stay on this side.
+
+A book added before this demo tracked shelves has no key, and an immutable field
+cannot be filled in later, so no shelf can carry it. The send names how many such
+books it left behind instead of failing, and the device's card lists them.
+
+The card for a shelf device reads what that device actually holds, not what was
+sent to it, so a leftover is visible rather than assumed away.
 
 ## The explorer (http://127.0.0.1:7700/explorer.html)
 

@@ -16,6 +16,7 @@ export async function renderDevices(host) {
       </a>
       <div class="head-actions">
         <button class="primary" id="add-dev" type="button">Add a device</button>
+        <button class="pill" id="add-shelf-dev" type="button">Add a shelf device</button>
         <span class="small muted" id="dev-hint" hidden>4 is the most this demo runs</span>
         <a class="pill" href="#/">Your shelf</a>
         <a class="pill" href="#/highlights">Highlights</a>
@@ -30,6 +31,7 @@ export async function renderDevices(host) {
   const note = host.querySelector("#dev-note");
   const hint = host.querySelector("#dev-hint");
   const addBtn = host.querySelector("#add-dev");
+  const addShelfBtn = host.querySelector("#add-shelf-dev");
   const cards = new Map(); // node name → the card and its live text nodes
   const fresh = new Set(); // nodes added on this visit, waiting for their first counts
   const gone = new Set(); // nodes removed on this visit, so a refresh in flight cannot bring one back
@@ -38,7 +40,8 @@ export async function renderDevices(host) {
   let running = false;
   let again = false;
 
-  addBtn.addEventListener("click", () => void addDevice());
+  addBtn.addEventListener("click", () => void addDevice(false));
+  addShelfBtn.addEventListener("click", () => void addDevice(true));
 
   /* ---------- one card per device ---------- */
 
@@ -67,6 +70,7 @@ export async function renderDevices(host) {
         <div class="dev-sync-line" data-sync-text></div>
         <div class="bar dev-bar"><i data-sync-bar style="width:0%"></i></div>
       </div>
+      <div class="dev-share" data-share hidden></div>
       <div class="dev-reading" data-reading></div>
       <div class="dev-today" data-today hidden></div>
       <div class="dev-actions">
@@ -80,7 +84,7 @@ export async function renderDevices(host) {
       el, node, stats: null, error: "", painted: false,
       state: q("[data-state]"), books: q("[data-books]"), passages: q("[data-passages]"),
       highlights: q("[data-highlights]"), sync: q("[data-sync]"), syncText: q("[data-sync-text]"),
-      syncBar: q("[data-sync-bar]"), reading: q("[data-reading]"), cur: q("[data-cur]"), today: q("[data-today]"),
+      syncBar: q("[data-sync-bar]"), share: q("[data-share]"), reading: q("[data-reading]"), cur: q("[data-cur]"), today: q("[data-today]"),
       net: q('[data-act="net"]'), remove: q('[data-act="remove"]'), read: q('[data-act="read"]'),
     };
 
@@ -102,12 +106,51 @@ export async function renderDevices(host) {
     card.el.dataset.online = String(online);
     card.state.textContent = node.exited ? "Stopped" : node.connected ? "Online" : "Offline";
     card.net.textContent = node.connected ? "Go offline" : "Go online";
-    card.net.disabled = Boolean(node.exited);
+    card.net.hidden = Boolean(node.filtered);
+    card.net.disabled = Boolean(node.exited) || Boolean(node.filtered);
     card.read.disabled = Boolean(node.exited);
     card.cur.hidden = getNode() !== node.name;
     // db0 holds the library itself, so it is never removed
     card.remove.hidden = node.name === "db0";
     card.el.querySelector(".dev-port").textContent = node.exited ? "gone" : `:${node.port ?? ""}`;
+    paintShareLine(card);
+  }
+
+  /**
+   * A shelf device holds one shelf and nothing else, so its card says which shelf and what came with
+   * it. A blanket device holds the whole library and needs no such line.
+   */
+  function paintShareLine(card) {
+    const held = card.share_;
+    card.share.hidden = !card.node.filtered;
+    if (card.share.hidden) {
+      card.share.innerHTML = "";
+      return;
+    }
+    if (!held || held.error) {
+      card.share.innerHTML = `<span class="dev-share-label">Shelf device</span><span class="small muted">${held ? esc(held.error) : "Reading what it holds…"}</span>`;
+      return;
+    }
+    const shelves = (held.shelves ?? []).map((s) => `<span class="chip">${esc(s)}</span>`).join(" ");
+    const share = held.share;
+    const counts = share
+      ? `${fmt(share.books)} ${share.books === 1 ? "book" : "books"} · ${fmt(share.chunks)} passages · ${fmt(share.vectors)} vectors`
+      : "—";
+    // A passage whose book never arrived is one the device cannot open, so it is said out loud.
+    const orphans = share?.orphanChunks ? ` · ${fmt(share.orphanChunks)} passages with no book` : "";
+    const left = (held.unshareable ?? []).length;
+    const older = left ? `<div class="dev-share-warn">${fmt(left)} ${left === 1 ? "book was" : "books were"} added before this demo tracked shelves, so no shelf can carry them.</div>` : "";
+    // A replicator pushes and never retracts; a sync deletes what left the shelf, so this is a leftover.
+    const stale = Number(held.heldBack ?? 0);
+    const staleLine = stale
+      ? `<div class="dev-share-warn">${fmt(stale)} ${stale === 1 ? "book is" : "books are"} still here from an earlier shelf; sending the shelf again removes ${stale === 1 ? "it" : "them"}.</div>`
+      : "";
+    const titles = (share?.titles ?? []).slice(0, 3).map((t) => esc(t)).join(", ");
+    card.share.innerHTML = `<span class="dev-share-label">Holds ${shelves || "no shelf yet"}</span>
+      <span class="small muted">${counts}${orphans}</span>
+      ${titles ? `<div class="small muted dev-share-titles">${titles}${(share?.titles ?? []).length > 3 ? "…" : ""}</div>` : ""}
+      ${staleLine}
+      ${older}`;
   }
 
   function patchStats(card, peak) {
@@ -157,6 +200,7 @@ export async function renderDevices(host) {
     note.textContent = CALM;
     hint.hidden = list.length < MAX_DEVICES;
     addBtn.disabled = list.length >= MAX_DEVICES;
+    addShelfBtn.disabled = list.length >= MAX_DEVICES;
 
     for (const node of list) {
       if (gone.has(node.name)) continue;
@@ -178,6 +222,24 @@ export async function renderDevices(host) {
     const mine = list.map((node) => {
       if (gone.has(node.name)) return Promise.resolve();
       const card = cardFor(node);
+      // A shelf device is asked what it holds; a blanket one is asked for counts like any other.
+      if (node.filtered) {
+        return app(`/api/nodes/${encodeURIComponent(node.name)}/shelf`)
+          .then((held) => {
+            card.share_ = held && typeof held === "object" ? held : null;
+            // The same three counts a blanket device shows, read off what arrived here.
+            card.stats = held?.share
+              ? { books: held.share.books, passages: held.share.chunks, highlights: held.share.highlights ?? 0, reading: null }
+              : null;
+            card.error = "";
+            if (card.share_) fresh.delete(node.name);
+          })
+          .catch((e) => {
+            card.share_ = { error: node.exited ? "Stopped" : calm(e) };
+            card.stats = null;
+            card.error = "";
+          });
+      }
       return app(`/api/${encodeURIComponent(node.name)}/stats?today=${localDay()}`)
         .then((s) => {
           card.stats = s && typeof s === "object" ? s : null;
@@ -223,18 +285,20 @@ export async function renderDevices(host) {
 
   /* ---------- actions ---------- */
 
-  async function addDevice() {
+  /** A shelf device is one a shelf is sent to, so it starts empty instead of taking the whole library. */
+  async function addDevice(filtered) {
     addBtn.disabled = true;
+    addShelfBtn.disabled = true;
     // The node takes seconds to boot, so a card stands in for it right away.
     const holder = document.createElement("article");
     holder.className = "dev dev-wait";
     holder.innerHTML = `<div class="dev-head"><div class="dev-who">
-        <div class="dev-name">A new device <span class="dev-key">starting</span></div>
+        <div class="dev-name">${filtered ? "A new shelf device" : "A new device"} <span class="dev-key">starting</span></div>
         <div class="dev-line"><span class="dev-dot" aria-hidden="true"></span><span>Setting up…</span></div>
       </div></div>`;
     grid.append(holder);
     try {
-      const node = await app("/api/nodes", { method: "POST" });
+      const node = await app("/api/nodes", { method: "POST", body: { filtered } });
       if (node?.name) fresh.add(node.name);
       holder.remove();
       await refresh();
@@ -242,6 +306,7 @@ export async function renderDevices(host) {
       holder.remove();
       if (dead) return;
       addBtn.disabled = false;
+      addShelfBtn.disabled = false;
       toast(calm(e));
     }
   }
