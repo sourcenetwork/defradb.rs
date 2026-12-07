@@ -130,6 +130,18 @@ impl VeraDocumentACP {
         self.provider.publish_sealed_bulletin_post(post).await
     }
 
+    /// Publish ciphertext and return its certified revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn publish_sealed_bulletin_with_revision(
+        &self,
+        post: &crate::vera_rs::SealedPost,
+    ) -> Result<crate::vera_rs::SealedBulletinPublication, crate::vera_rs::SealedBulletinError>
+    {
+        self.provider
+            .publish_sealed_bulletin_with_revision(post)
+            .await
+    }
+
     /// Encrypt a native bulletin publication for currently certified keys.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn prepare_sealed_bulletin_post(
@@ -155,6 +167,21 @@ impl VeraDocumentACP {
     ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
         self.provider
             .open_sealed_bulletin_post(namespace, post_id, device, key)
+            .await
+    }
+
+    /// Open a publication at or above the specified verified revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &crate::vera_rs::DeviceEncryptionKey,
+        minimum_revision: u64,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .open_sealed_bulletin_at_least(namespace, post_id, device, key, minimum_revision)
             .await
     }
 

@@ -64,7 +64,7 @@ mod transport_tests;
 mod verified;
 
 pub use genesis::GenesisSource;
-pub use sealed_bulletin::{SealedBulletinCommand, SealedBulletinError};
+pub use sealed_bulletin::{SealedBulletinCommand, SealedBulletinError, SealedBulletinPublication};
 use terms::Follower;
 use verified::{verified, ProofReadError};
 
@@ -883,6 +883,13 @@ impl VeraProvider for VeraRsProvider {
         Self::publish_sealed_bulletin_post(self, post).await
     }
 
+    async fn publish_sealed_bulletin_with_revision(
+        &self,
+        post: &super::SealedPost,
+    ) -> Result<super::SealedBulletinPublication, super::SealedBulletinError> {
+        Self::publish_sealed_bulletin_with_revision(self, post).await
+    }
+
     async fn prepare_sealed_bulletin_post(
         &self,
         namespace: &str,
@@ -901,6 +908,18 @@ impl VeraProvider for VeraRsProvider {
         key: &super::DeviceEncryptionKey,
     ) -> Result<Option<Vec<u8>>, SealedBulletinError> {
         Self::open_sealed_bulletin_post(self, namespace, post_id, device, key).await
+    }
+
+    async fn open_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &super::DeviceEncryptionKey,
+        minimum_revision: u64,
+    ) -> Result<Option<Vec<u8>>, super::SealedBulletinError> {
+        Self::open_sealed_bulletin_at_least(self, namespace, post_id, device, key, minimum_revision)
+            .await
     }
 
     async fn create_bearer_token(&self, did: &str) -> crate::Result<String> {

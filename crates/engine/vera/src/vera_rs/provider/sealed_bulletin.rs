@@ -47,6 +47,15 @@ pub enum SealedBulletinError {
     StateChanged,
 }
 
+/// The post ID and a certified revision at which the publication exists.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SealedBulletinPublication {
+    /// Content-addressed ID of the published envelope.
+    pub id: String,
+    /// Readers can require this revision to avoid a stale absence on a backup.
+    pub revision: u64,
+}
+
 /// An operation signed by the provider's native worker. Vera authorizes the
 /// worker as the namespace owner or publisher at execution.
 pub enum SealedBulletinCommand<'a> {
@@ -102,12 +111,20 @@ impl VeraRsProvider {
         &self,
         post: &SealedPost,
     ) -> Result<String, SealedBulletinError> {
+        Ok(self.publish_sealed_bulletin_with_revision(post).await?.id)
+    }
+
+    /// Publish the exact envelope and return a certified read fence.
+    pub async fn publish_sealed_bulletin_with_revision(
+        &self,
+        post: &SealedPost,
+    ) -> Result<SealedBulletinPublication, SealedBulletinError> {
         self.check_worker_publication(post)?;
         let payload = post.encode().map_err(SealedPostError::from)?;
         let namespace = &post.header.namespace;
         let id = keys::generate_post_id(namespace, &payload);
-        if self.publication_present(namespace, &id, &payload).await? {
-            return Ok(id);
+        if let Some(revision) = self.publication_revision(namespace, &id, &payload).await? {
+            return Ok(SealedBulletinPublication { id, revision });
         }
 
         let command = encode_publish(post).map_err(SealedPostError::from)?;
@@ -115,14 +132,18 @@ impl VeraRsProvider {
             .confirm_module_tx(BULLETIN_ADDRESS, command.into())
             .await?;
         if confirmed.receipt.success() {
-            return Ok(id);
+            return Ok(SealedBulletinPublication {
+                id,
+                revision: confirmed.revision,
+            });
         }
         // Another call may have submitted these bytes after the absence proof.
         if confirmed.receipt.refusal.as_ref().is_some_and(|refusal| {
             refusal.module == RefusingModule::Bulletin && refusal.kind == RefusalKind::AlreadyExists
-        }) && self.publication_present(namespace, &id, &payload).await?
-        {
-            return Ok(id);
+        }) {
+            if let Some(revision) = self.publication_revision(namespace, &id, &payload).await? {
+                return Ok(SealedBulletinPublication { id, revision });
+            }
         }
         Err(submission::rejected(&confirmed).into())
     }
@@ -138,19 +159,19 @@ impl VeraRsProvider {
         Ok(())
     }
 
-    async fn publication_present(
+    async fn publication_revision(
         &self,
         namespace: &str,
         id: &str,
         payload: &[u8],
-    ) -> Result<bool, SealedBulletinError> {
+    ) -> Result<Option<u64>, SealedBulletinError> {
         let epoch = self.admitted().await?;
-        let (root, committed) = self.certified_sealed_post(namespace, id).await?;
+        let (root, revision, committed) = self.certified_sealed_post(namespace, id).await?;
         self.check_sealed_bulletin_revision(root, epoch)?;
         match committed {
-            None => Ok(false),
+            None => Ok(None),
             Some(post) if post.payload == payload && post.creator_did == self.worker_did => {
-                Ok(true)
+                Ok(Some(revision))
             }
             Some(_) => Err(SealedBulletinError::InvalidPublication),
         }
@@ -243,9 +264,21 @@ impl VeraRsProvider {
         device: &[u8; 32],
         key: &DeviceEncryptionKey,
     ) -> Result<Option<Vec<u8>>, SealedBulletinError> {
+        self.open_sealed_bulletin_at_least(namespace, post_id, device, key, 0)
+            .await
+    }
+
+    /// Open only once the verified replica has reached the supplied publication revision.
+    pub async fn open_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        post_id: &str,
+        device: &[u8; 32],
+        key: &DeviceEncryptionKey,
+        minimum_revision: u64,
+    ) -> Result<Option<Vec<u8>>, SealedBulletinError> {
         let namespace = namespace_id(namespace)?;
         let genesis_id = self.sealed_bulletin_genesis()?;
-        let epoch = self.admitted().await?;
         if post_id.len() != 64
             || !post_id
                 .bytes()
@@ -253,7 +286,20 @@ impl VeraRsProvider {
         {
             return Err(SealedBulletinError::InvalidSelection);
         }
-        let (root, committed) = self.certified_sealed_post(&namespace, post_id).await?;
+        let epoch = self.admitted().await?;
+        if minimum_revision != 0 {
+            edge::compat(
+                self.light_client
+                    .wait_for_height(minimum_revision, self.sync_timeout),
+            )
+            .await
+            .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
+        }
+        self.follower.still(epoch)?;
+        let (root, revision, committed) = self.certified_sealed_post(&namespace, post_id).await?;
+        if revision < minimum_revision {
+            return Err(SealedBulletinError::StateChanged);
+        }
         let plaintext = if let Some(committed) = committed {
             let post = SealedPost::decode(&committed.payload).map_err(SealedPostError::from)?;
             let recipient = post
@@ -281,7 +327,7 @@ impl VeraRsProvider {
         &self,
         namespace: &str,
         id: &str,
-    ) -> Result<(B256, Option<Post>), SealedBulletinError> {
+    ) -> Result<(B256, u64, Option<Post>), SealedBulletinError> {
         let selection = [
             (ModuleId::Bulletin, keys::post_key(namespace, id)),
             (ModuleId::Bulletin, keys::sealed_post_key(namespace, id)),
@@ -289,8 +335,9 @@ impl VeraRsProvider {
         let (root, records) = self.sealed_bulletin_records(&selection).await?;
         let wire = records[0].record.value.as_deref();
         let marker = records[1].record.value.as_ref().map(AsRef::as_ref);
+        let revision = records[0].revision.height;
         match (wire, marker) {
-            (None, None) => Ok((root, None)),
+            (None, None) => Ok((root, revision, None)),
             (Some(wire), Some([1])) => {
                 let post = Post::try_from_slice(wire)
                     .map_err(|_| SealedBulletinError::InvalidPublication)?;
@@ -300,7 +347,7 @@ impl VeraRsProvider {
                 {
                     return Err(SealedBulletinError::InvalidPublication);
                 }
-                Ok((root, Some(post)))
+                Ok((root, revision, Some(post)))
             }
             _ => Err(SealedBulletinError::InvalidPublication),
         }

@@ -264,6 +264,15 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn publish_sealed_bulletin_with_revision(
+        &self,
+        _post: &crate::vera_rs::SealedPost,
+    ) -> Result<crate::vera_rs::SealedBulletinPublication, crate::vera_rs::SealedBulletinError>
+    {
+        Err(ProviderError::Unsupported("sealed bulletin publication revision".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     async fn prepare_sealed_bulletin_post(
         &self,
         _namespace: &str,
@@ -283,6 +292,18 @@ pub trait VeraProvider: MaybeSendSync {
         _key: &crate::vera_rs::DeviceEncryptionKey,
     ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
         Err(ProviderError::Unsupported("sealed bulletin reads".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn open_sealed_bulletin_at_least(
+        &self,
+        _namespace: &str,
+        _post_id: &str,
+        _device: &[u8; 32],
+        _key: &crate::vera_rs::DeviceEncryptionKey,
+        _minimum_revision: u64,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin revision reads".into()).into())
     }
 
     async fn create_bearer_token(&self, did: &str) -> crate::Result<String>;
