@@ -8,7 +8,6 @@ use acp_light_client::AcpLightClient;
 use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use vera_domain::{ConsensusPublicKey, NativeTx, ReceiptResponse, RefusalKind, RefusingModule};
-use vera_modules::acp::types::PolicyRecord;
 
 use super::{Chain, Replay, Replayed};
 use crate::provider::ProviderError;
@@ -19,10 +18,19 @@ pub(crate) struct ProviderChain {
     pub client: Arc<VeraRsClient>,
     pub light_client: Arc<AcpLightClient>,
     pub trusted: ConsensusPublicKey,
-    /// How long one replay waits for its receipt.
+    /// How long one replay may take, receipt included ([`replay_bound`]).
     pub timeout: Duration,
     /// Longest wait between two asks for a receipt with no new header.
     pub fallback: Arc<Fallback>,
+}
+
+/// How long one replay may take: the receipt wait, but never less than an
+/// ask and a send can take. Each ends within `request`, a backup's forward
+/// included, so a node that is a backup is told before the replay's bound
+/// ends and the check defers instead of failing; the third `request` is the
+/// headroom for the answers to come back.
+pub(crate) fn replay_bound(request: Duration, receipt: Duration) -> Duration {
+    receipt.max(request.saturating_mul(3))
 }
 
 fn unavailable(cause: impl std::fmt::Display) -> ProviderError {
@@ -129,55 +137,31 @@ impl Chain for ProviderChain {
 
     fn subtracts<'a>(&'a self, policy: &'a str) -> MaybeBoxFuture<'a, bool> {
         Box::pin(async move {
-            let Ok(proof) = edge::compat(self.light_client.read_policy(policy)).await else {
-                return true;
-            };
-            let Some(record) = proof
-                .value
-                .as_deref()
-                .and_then(|bytes| serde_json::from_slice::<PolicyRecord>(bytes).ok())
-            else {
-                return true;
-            };
-            subtracting(
-                record
-                    .policy
-                    .resources
-                    .iter()
-                    .flat_map(|resource| &resource.permissions)
-                    .map(|permission| permission.effective.to_string()),
-            )
+            match edge::compat(self.light_client.read_policy(policy)).await {
+                Ok(proof) => proof
+                    .value
+                    .as_deref()
+                    .is_none_or(super::subtraction::record_subtracts),
+                Err(_) => true,
+            }
         })
     }
 }
 
-/// Whether any of `expressions`, permission expressions as acp prints them,
-/// subtracts. acp prints a subtraction as `left - right`, with a space on
-/// each side, and a relation followed to another object as
-/// `tupleset->computed`, with none; names hold no `-`.
-fn subtracting(expressions: impl IntoIterator<Item = String>) -> bool {
-    expressions
-        .into_iter()
-        .any(|expression| expression.contains(" - "))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::subtracting;
+    use std::time::Duration;
+
+    use super::replay_bound;
 
     #[test]
-    fn only_a_subtraction_lets_a_grant_take_access_away() {
-        let printed = |expressions: &[&str]| {
-            subtracting(
-                expressions
-                    .iter()
-                    .map(|expression| (*expression).to_owned()),
-            )
-        };
-        assert!(printed(&["owner + (reader - blocked)"]));
-        assert!(printed(&["owner", "owner + reader - blocked"]));
-        assert!(!printed(&["owner + (reader + parent->reader)"]));
-        assert!(!printed(&["owner + (reader & member)"]));
-        assert!(!printed(&[]));
+    fn a_replay_outlasts_its_ask_and_its_send() {
+        let second = Duration::from_secs(1);
+        assert_eq!(replay_bound(5 * second, 30 * second), 30 * second);
+        assert_eq!(
+            replay_bound(5 * second, second),
+            15 * second,
+            "a short receipt wait leaves a backup's forward time to answer"
+        );
     }
 }
