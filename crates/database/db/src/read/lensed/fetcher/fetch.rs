@@ -251,7 +251,7 @@ where
     }
 
     /// Migrate the documents a by-ID read found, and report the IDs it did not.
-    async fn finish_by_ids(
+    pub(super) async fn finish_by_ids(
         &self,
         collection_name: &str,
         collection: &crate::collection::Collection,

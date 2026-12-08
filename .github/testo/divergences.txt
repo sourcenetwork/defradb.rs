@@ -252,3 +252,7 @@ testo chunk::embed_input_limit::an_explicit_limit_cuts_the_text_before_it_is_sen
 testo chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit
 # Go has no `create_` mutation, only `add_`; Rust still takes `create_` and answers under the name it was asked by.
 testo mutation::add::simple::a_create_mutation_answers_under_its_own_name
+# Rust's indexed filter update decides on the documents its whole filter matches; Go reports a transaction conflict for a concurrent write of a document the index names and the filter rejects.
+testo index::update_filter_candidates::two_indexed_filter_updates_of_different_documents_both_commit
+testo index::update_filter_candidates::indexed_filter_updates_of_different_documents_all_commit
+testo index::update_filter_candidates::a_document_that_starts_matching_is_left_out_of_an_indexed_filter_update

@@ -23,10 +23,13 @@ where
     /// collection order, or `None` when no index answers it in that order.
     ///
     /// The index narrows the candidates; the caller still matches `filter`
-    /// against each document. The scan is a query read and decides nothing.
-    /// The documents are read as the collection scan this replaces reads
-    /// them: validated over `decided_on` alone when the fetcher can narrow
-    /// the check.
+    /// against each document. The scan is a query read and decides nothing,
+    /// and neither does reading a candidate: the index may name documents
+    /// the rest of the filter rejects, and a concurrent write of one of
+    /// those is no conflict. The mutation decides on the documents it keeps
+    /// when it reads them again to write them. A fetcher with no candidate
+    /// read validates each document, over `decided_on` alone when it can
+    /// narrow the check.
     pub(super) async fn index_filter_candidates(
         &self,
         collection: &CollectionVersion,
@@ -46,6 +49,9 @@ where
         let name = &collection.name;
         if ids.is_empty() {
             return Ok(Some(Vec::new()));
+        }
+        if let Some(candidates) = fetcher.get_candidates_by_ids(name, &ids).await? {
+            return Ok(Some(candidates));
         }
         let projected = match decided_on {
             Some(fields) => fetcher.get_by_ids_projected(name, &ids, fields).await?,
