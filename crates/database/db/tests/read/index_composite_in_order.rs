@@ -135,13 +135,20 @@ fn partial_in_over_a_composite_index_keeps_secondary_field_order() {
     .unwrap()
 }
 
+/// Two prefixes of two entries each: one budget spent across both leaves 2 then 1.
 #[test]
 fn prefix_entries_stop_at_the_requested_limit() {
     workers::block_on(async {
         let (db, _) = populated().await;
         let txn = db.new_txn(true).await.unwrap();
         let fetcher = DbDocFetcher::new(txn);
-        let prefixes = [vec![NormalValue::String(CATEGORY.to_string())]];
+        let rank_prefix = |rank: i64| {
+            vec![
+                NormalValue::String(CATEGORY.to_string()),
+                NormalValue::Int(rank),
+            ]
+        };
+        let prefixes = [rank_prefix(1), rank_prefix(2)];
 
         let all = fetcher
             .index_prefix_entries(COLLECTION, INDEX, &prefixes, None)
@@ -149,22 +156,35 @@ fn prefix_entries_stop_at_the_requested_limit() {
             .expect("the prefix entries must be readable")
             .expect("the index must be available");
         let limited = fetcher
-            .index_prefix_entries(COLLECTION, INDEX, &prefixes, Some(2))
+            .index_prefix_entries(COLLECTION, INDEX, &prefixes, Some(3))
             .await
             .expect("the limited prefix entries must be readable")
             .expect("the index must be available");
 
+        let group_lens = |entries: &[Vec<query::fetcher::IndexEntryValues>]| {
+            entries.iter().map(Vec::len).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            group_lens(&all),
+            vec![2, 2],
+            "each prefix of the seed must hold two entries, otherwise this test cannot fail"
+        );
         let all_ids: Vec<u64> = all
             .into_iter()
             .flatten()
             .map(|entry| entry.doc_short_id)
             .collect();
         let limited_ids: Vec<u64> = limited
-            .into_iter()
+            .iter()
             .flatten()
             .map(|entry| entry.doc_short_id)
             .collect();
-        assert_eq!(limited_ids, all_ids[..2]);
+        assert_eq!(limited_ids, all_ids[..3]);
+        assert_eq!(
+            group_lens(&limited),
+            vec![2, 1],
+            "the limit must span every prefix, not restart at each one"
+        );
     })
     .unwrap()
 }
