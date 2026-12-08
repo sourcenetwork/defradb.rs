@@ -26,7 +26,7 @@ pub use key_name::KeyName;
 pub use keyring::Keyring;
 #[allow(deprecated)]
 pub use signer::KeyringSigner;
-pub use signer::{KeyHandle, KeyType};
+pub use signer::{KeyHandle, KeyType, ML_DSA_SEED_PREFIX};
 #[cfg(feature = "system")]
 pub use system::SystemKeyring;
 #[cfg(target_os = "linux")]

@@ -90,11 +90,62 @@ where
             return Ok(Vec::new());
         }
         let query = self.metric.prepare(query);
-
-        search_prepared(&self.store, self.metric, &query, k, admit).await
+        Ok(
+            scan_nearest(&self.store, self.metric, &query, k, usize::MAX, admit)
+                .await?
+                .unwrap_or_default(),
+        )
     }
 }
 
+/// Ranks a complete scan, or returns `None` if the store exceeds the budget.
+pub(super) async fn scan_nearest<S, A>(
+    store: &S,
+    metric: Metric,
+    query: &[f32],
+    k: usize,
+    budget: usize,
+    admit: &A,
+) -> Result<Option<Vec<Neighbor>>>
+where
+    S: VectorNodeStore,
+    A: Admit,
+{
+    // The farthest kept candidate is on top, so the heap can discard it
+    // without sorting the entire corpus.
+    let mut best = std::collections::BinaryHeap::new();
+    let exhausted = store
+        .scan_nodes(budget, |node| {
+            if !admit.admits(node.id) {
+                return Ok(());
+            }
+            let candidate = Ranked {
+                id: node.id,
+                distance: metric.distance_stored(query, &node.vector),
+            };
+            if best.len() < k {
+                best.push(candidate);
+            } else if let Some(mut worst) = best.peek_mut() {
+                if candidate < *worst {
+                    *worst = candidate;
+                }
+            }
+            Ok(())
+        })
+        .await?;
+
+    Ok(exhausted.then(|| {
+        best.into_sorted_vec()
+            .into_iter()
+            .map(|r| Neighbor {
+                id: r.id,
+                distance: r.distance,
+            })
+            .collect()
+    }))
+}
+
+/// [`scan_nearest`] over the whole store: the exact ranking, however large.
 pub(super) async fn search_prepared<S, A>(
     store: &S,
     metric: Metric,
@@ -106,35 +157,9 @@ where
     S: VectorNodeStore,
     A: Admit,
 {
-    // The farthest kept candidate is on top, so the heap can discard it
-    // without sorting the entire corpus.
-    let mut best = std::collections::BinaryHeap::new();
-    store
-        .iterate_nodes(|node| {
-            if !admit.admits(node.id) {
-                return Ok(());
-            }
-            let distance = metric.distance_stored(query, &node.vector);
-            best.push(Ranked {
-                id: node.id,
-                distance,
-            });
-            if best.len() > k {
-                best.pop();
-            }
-            Ok(())
-        })
-        .await?;
-
-    let mut out: Vec<Ranked> = best.into_vec();
-    out.sort();
-    Ok(out
-        .into_iter()
-        .map(|r| Neighbor {
-            id: r.id,
-            distance: r.distance,
-        })
-        .collect())
+    Ok(scan_nearest(store, metric, query, k, usize::MAX, admit)
+        .await?
+        .unwrap_or_default())
 }
 
 /// Nearest is least, so the heap's top is the worst kept result.

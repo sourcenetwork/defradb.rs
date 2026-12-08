@@ -86,6 +86,7 @@ impl Node {
 
         let query_limits = query_limits(config);
 
+        let signs_blocks = config.signs_blocks()?;
         let server_config = defra_http::ServerConfig {
             address: api_address,
             allowed_origins: config.api.allowed_origins.clone(),
@@ -95,7 +96,7 @@ impl Node {
             request_timeout: config.api.request_timeout,
             commit_timeout_ms: config.api.commit_timeout_ms,
             max_concurrent_requests: config.api.max_concurrent_requests,
-            no_signing: config.datastore.no_signing,
+            no_signing: !signs_blocks,
             query_limits,
         };
 
@@ -118,7 +119,7 @@ impl Node {
             config,
             user_identity_present,
             node_identity_present,
-            signing_did.is_some() && !config.datastore.no_signing,
+            signing_did.is_some() && signs_blocks,
         ));
         if let Some(did) = signing_did {
             info!(

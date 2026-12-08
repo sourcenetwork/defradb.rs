@@ -1,19 +1,20 @@
 ---- MODULE MC_Jwt_Common ----
-\* Shared scenario data for the Jwt slice: three curves, a victim key per curve,
+\* Shared scenario data for the Jwt slice: four algorithms, a victim key per curve,
 \* an adversary-controlled Ed25519 key, and a battery of attack tokens. Each MC
 \* wrapper EXTENDS this and toggles the mechanism checks via its .cfg.
 EXTENDS Jwt
 
 \* Keys: one victim per curve, plus the adversary's own Ed25519 key.
-mcKeys == {"kEd", "kK1", "kR1", "kAdv"}
+mcKeys == {"kEd", "kK1", "kR1", "kAdv", "kMl"}
 
-mcAlgs == {"EdDSA", "ES256K", "ES256"}
+mcAlgs == {"EdDSA", "ES256K", "ES256", "ML-DSA-65"}
 
 mcKeyCurve ==
   [k \in mcKeys |->
     CASE k = "kEd"  -> "EdDSA"
       [] k = "kK1"  -> "ES256K"
       [] k = "kR1"  -> "ES256"
+      [] k = "kMl"  -> "ML-DSA-65" \* The post-quantum signer.
       [] k = "kAdv" -> "EdDSA"
       [] OTHER      -> "EdDSA"]
 
@@ -24,6 +25,7 @@ mcDidOf ==
     CASE k = "kEd"  -> "did:ed"
       [] k = "kK1"  -> "did:k1"
       [] k = "kR1"  -> "did:r1"
+      [] k = "kMl"  -> "did:ml" \* Its public key has a distinct DID.
       [] k = "kAdv" -> "did:adv"
       [] OTHER      -> "did:ed"]
 
@@ -32,9 +34,9 @@ mcDidOf ==
 \* t_algconf     : algorithm-confusion shape. Header alg EdDSA so the signature is
 \*                 verified under the EdDSA decode path against the adversary's own
 \*                 key kAdv (sig genuinely by kAdv/EdDSA -> SigVerifies holds). The
-\*                 kt_claim is ES256K, disagreeing with the header. A build that
+\*                 kt_claim is ML-DSA-65, disagreeing with the header. A build that
 \*                 derives identity from the kt_claim curve (IdentityCurveFromClaim)
-\*                 reads kAdv's bytes under ES256K, yielding a did that owns to no
+\*                 reads kAdv's bytes under ML-DSA-65, yielding a did that owns to no
 \*                 real key (the cross-curve sentinel). iss is set to that sentinel
 \*                 so even iss-binding passes -- only the alg-binding check stops the
 \*                 token from being accepted as a garbage/cross-curve DID.
@@ -51,7 +53,7 @@ mcDidOf ==
 \*                 sentinel, sig cannot verify. A buggy iss-trusting build that
 \*                 returned iss verbatim would mint a junk DID.
 mcTokens ==
-  {"t_honest", "t_algconf", "t_subswap", "t_issforge", "t_crosscurve"}
+  {"t_honest", "t_algconf", "t_subswap", "t_issforge", "t_crosscurve", "t_ml"}
 
 mcHeaderAlg ==
   [t \in mcTokens |->
@@ -60,15 +62,17 @@ mcHeaderAlg ==
       [] t = "t_subswap"    -> "ES256K"
       [] t = "t_issforge"   -> "EdDSA"
       [] t = "t_crosscurve" -> "ES256"
+      [] t = "t_ml"         -> "ML-DSA-65" \* A genuine ML-DSA-65 token.
       [] OTHER              -> "EdDSA"]
 
 mcKtClaim ==
   [t \in mcTokens |->
     CASE t = "t_honest"     -> "EdDSA"
-      [] t = "t_algconf"    -> "ES256K"   \* mismatch vs header EdDSA
+      [] t = "t_algconf"    -> "ML-DSA-65" \* mismatch vs header EdDSA
       [] t = "t_subswap"    -> "ES256K"
       [] t = "t_issforge"   -> "EdDSA"
       [] t = "t_crosscurve" -> "ES256"
+      [] t = "t_ml"         -> "ML-DSA-65" \* A genuine ML-DSA-65 token.
       [] OTHER              -> "EdDSA"]
 
 mcSubKey ==
@@ -78,6 +82,7 @@ mcSubKey ==
       [] t = "t_subswap"    -> "kK1"    \* victim's key bytes
       [] t = "t_issforge"   -> "kAdv"
       [] t = "t_crosscurve" -> "kEd"    \* victim Ed bytes read under ES256 path
+      [] t = "t_ml"         -> "kMl" \* A genuine ML-DSA-65 token.
       [] OTHER              -> "kEd"]
 
 mcIssClaim ==
@@ -87,6 +92,7 @@ mcIssClaim ==
       [] t = "t_subswap"    -> "did:k1"
       [] t = "t_issforge"   -> "did:k1"        \* lies about issuer
       [] t = "t_crosscurve" -> "did:crosscurve"
+      [] t = "t_ml"         -> "did:ml" \* A genuine ML-DSA-65 token.
       [] OTHER              -> "did:ed"]
 
 mcSigBy ==
@@ -96,6 +102,7 @@ mcSigBy ==
       [] t = "t_subswap"    -> "kAdv"   \* forgery: not signed by kK1
       [] t = "t_issforge"   -> "kAdv"
       [] t = "t_crosscurve" -> "kEd"
+      [] t = "t_ml"         -> "kMl" \* A genuine ML-DSA-65 token.
       [] OTHER              -> "kEd"]
 
 mcSigAlg ==
@@ -105,5 +112,8 @@ mcSigAlg ==
       [] t = "t_subswap"    -> "EdDSA"  \* adversary can only sign with own EdDSA key
       [] t = "t_issforge"   -> "EdDSA"
       [] t = "t_crosscurve" -> "EdDSA"
+      [] t = "t_ml"         -> "ML-DSA-65" \* A genuine ML-DSA-65 token.
       [] OTHER              -> "EdDSA"]
+\* A processed genuine post-quantum token authenticates as its own DID.
+INV_MlDsaAccepted == result["t_ml"] \in {"pending", "did:ml"}
 ====

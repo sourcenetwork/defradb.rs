@@ -17,7 +17,12 @@ use crate::test_case::State;
 pub const EMBEDDING_CAPTURE: &str = "embedding";
 /// The words the model's vectors count, one dimension each.
 pub const EMBEDDING_WORDS: [&str; 3] = ["rivers", "engines", "music"];
-const MODEL_CAPTURE: &str = "embeddingModel";
+/// The capture holding the test model's name, for an `@embedding` that names
+/// its model but takes its URL from the node.
+pub const MODEL_CAPTURE: &str = "embeddingModel";
+/// The path under which the model answers every vector moved by the number
+/// after it in each dimension, as another model would answer the same text.
+const SHIFT_PATH: &str = "/shift/";
 /// The same model as [`EMBEDDING_CAPTURE`], asked in Ollama's form:
 /// `provider: "ollama", model: "...", url: "..."`.
 pub const OLLAMA_CAPTURE: &str = "ollamaEmbedding";
@@ -49,6 +54,12 @@ struct Model {
     /// The model names that answer each request only after this many ms.
     delays: Atom<Vec<(String, u64)>>,
     runs: AtomicU64,
+}
+
+/// The URL of the test model that answers each vector moved by `shift`, for
+/// a node whose `@embedding` gives no URL of its own.
+pub fn shifted_model_url(shift: u32) -> String {
+    format!("{}{SHIFT_PATH}{shift}", model().url)
 }
 
 fn model() -> &'static Model {
@@ -83,6 +94,13 @@ fn answer(mut stream: TcpStream) {
     if reader.read_line(&mut request_line).is_err() {
         return;
     }
+    let shift = request_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|path| path.strip_prefix(SHIFT_PATH))
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|shift| shift.parse::<f64>().ok())
+        .unwrap_or(0.0);
     while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
         let header = line.trim().to_ascii_lowercase();
         if header.is_empty() {
@@ -100,6 +118,11 @@ fn answer(mut stream: TcpStream) {
     let mut request_parts = request_line.split_whitespace();
     let method = request_parts.next().unwrap_or_default();
     let path = request_parts.next().unwrap_or_default();
+    // A shifted model answers under `/shift/<n>`, then the provider's own path.
+    let path = path
+        .strip_prefix(SHIFT_PATH)
+        .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
+        .unwrap_or(path);
     if method == "GET" {
         if let Some(name) = path.strip_prefix("/models/") {
             if let Some((_, limit, _, _)) = model()
@@ -230,7 +253,10 @@ fn answer(mut stream: TcpStream) {
     let data: Vec<Value> = texts
         .iter()
         .enumerate()
-        .map(|(index, text)| json!({ "index": index, "embedding": embedding_of(text) }))
+        .map(|(index, text)| {
+            let embedding: Vec<f64> = embedding_of(text).iter().map(|v| v + shift).collect();
+            json!({ "index": index, "embedding": embedding })
+        })
         .collect();
     if let Some((_, ms)) = model()
         .delays
