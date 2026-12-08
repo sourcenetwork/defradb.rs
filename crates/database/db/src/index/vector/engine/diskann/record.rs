@@ -22,6 +22,16 @@ pub(super) struct Located {
     pub cluster: Option<u32>,
 }
 
+/// What one search reads codes under: the generation of its snapshot, so it
+/// uses and fills the cache only at that generation, and how many of the
+/// codes it read from storage the budget refused room for. A write reads
+/// under the default, at any generation.
+#[derive(Debug, Default)]
+pub(super) struct CodeReads {
+    pub(super) generation: Option<u64>,
+    pub(super) refused: usize,
+}
+
 /// How many records each cluster a merge touches holds, counted from the
 /// store the first time a cluster is asked about and kept up to date as the
 /// merge adds to it.
@@ -45,6 +55,16 @@ where
     /// (`proofs/tla/DiskAnnClusterKeys.tla` `Locate`). A node with no code
     /// has no record.
     pub(super) async fn locate(&self, m: usize, id: NodeId) -> Result<Option<Located>> {
+        self.locate_under(m, id, &mut CodeReads::default()).await
+    }
+
+    /// [`locate`](Self::locate) under a search's `reads`.
+    async fn locate_under(
+        &self,
+        m: usize,
+        id: NodeId,
+        reads: &mut CodeReads,
+    ) -> Result<Option<Located>> {
         if !self.params.resident_codes {
             let key = codec::record_key(id);
             return Ok(self
@@ -57,7 +77,7 @@ where
                     cluster: None,
                 }));
         }
-        let Some((code, cluster)) = self.code(m, id).await? else {
+        let Some((code, cluster)) = self.code_under(m, id, reads).await? else {
             return Ok(None);
         };
         let key = codec::graph_key(id, cluster);
@@ -95,7 +115,17 @@ where
         m: usize,
         id: NodeId,
     ) -> Result<Option<(Record, Option<u32>)>> {
-        let Some(located) = self.locate(m, id).await? else {
+        self.record_under(m, id, &mut CodeReads::default()).await
+    }
+
+    /// [`record`](Self::record) under a search's `reads`.
+    pub(super) async fn record_under(
+        &self,
+        m: usize,
+        id: NodeId,
+        reads: &mut CodeReads,
+    ) -> Result<Option<(Record, Option<u32>)>> {
+        let Some(located) = self.locate_under(m, id, reads).await? else {
             return Ok(None);
         };
         let Some(code) = located.code else {
@@ -103,7 +133,7 @@ where
         };
         let mut neighbors = Vec::new();
         for neighbor in codec::decode_ids(&located.bytes)? {
-            if let Some((code, _)) = self.code(m, neighbor).await? {
+            if let Some((code, _)) = self.code_under(m, neighbor, reads).await? {
                 neighbors.push((neighbor, code));
             }
         }
@@ -113,12 +143,18 @@ where
     /// Calls `visit` with each of a node's edges and its code, borrowed from
     /// the record where the record carries codes. False when the node has no
     /// record.
-    pub(super) async fn each_edge<F>(&self, m: usize, id: NodeId, mut visit: F) -> Result<bool>
+    pub(super) async fn each_edge<F>(
+        &self,
+        m: usize,
+        id: NodeId,
+        reads: &mut CodeReads,
+        mut visit: F,
+    ) -> Result<bool>
     where
         F: EachEdgeCallback,
     {
         if self.params.resident_codes {
-            let Some((record, _)) = self.record(m, id).await? else {
+            let Some((record, _)) = self.record_under(m, id, reads).await? else {
                 return Ok(false);
             };
             for (id, code) in record.neighbors {
@@ -158,12 +194,27 @@ where
 
     /// A node's code and cluster, from the cache where it has them.
     pub(super) async fn code(&self, m: usize, id: NodeId) -> Result<Option<Coded>> {
-        if let Some(coded) = self.codes.as_ref().and_then(|codes| codes.get(id)) {
+        self.code_under(m, id, &mut CodeReads::default()).await
+    }
+
+    /// [`code`](Self::code) under a search's `reads`.
+    async fn code_under(
+        &self,
+        m: usize,
+        id: NodeId,
+        reads: &mut CodeReads,
+    ) -> Result<Option<Coded>> {
+        if let Some(coded) = self
+            .codes
+            .as_ref()
+            .and_then(|codes| codes.get_at(id, reads.generation))
+        {
             return Ok(Some(coded));
         }
         let coded = self.stored_code(m, id).await?;
         if let (Some(codes), Some(coded)) = (&self.codes, &coded) {
-            codes.insert(id, coded.clone());
+            let kept = codes.insert_at(id, coded.clone(), reads.generation);
+            reads.refused += usize::from(!kept);
         }
         Ok(coded)
     }
