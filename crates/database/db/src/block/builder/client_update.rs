@@ -284,7 +284,10 @@ impl ClientUpdateSignatures {
     }
 
     /// Release only the complete expected wave, once.
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> crate::Result<Vec<Vec<u8>>> {
+    pub fn respond<B>(&mut self, wave: &[B]) -> crate::Result<Vec<Vec<u8>>>
+    where
+        B: AsRef<[u8]>,
+    {
         self.respond_checked(wave).map_err(crate::Error::from)
     }
 }
@@ -306,10 +309,13 @@ impl ClientUpdateSignatures {
         Self::build(crdts, schema, doc_id, input, snapshot, signer)
     }
 
-    pub(crate) fn respond_checked(
+    pub(crate) fn respond_checked<B>(
         &mut self,
-        wave: &[Vec<u8>],
-    ) -> Result<Vec<Vec<u8>>, ClientUpdateError> {
+        wave: &[B],
+    ) -> Result<Vec<Vec<u8>>, ClientUpdateError>
+    where
+        B: AsRef<[u8]>,
+    {
         self.waves
             .respond(wave)
             .ok_or(ClientUpdateError::UnexpectedWave)

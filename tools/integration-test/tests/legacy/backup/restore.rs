@@ -1,4 +1,4 @@
-use integration_test::{for_each_runtime, DefraClient, NodeKind, TestCluster};
+use integration_test::{for_each_runtime, DefraClient, TestCluster};
 use serde_json::json;
 
 async fn backup_restore_test(cluster: TestCluster) {
@@ -173,23 +173,18 @@ fn backup_export(
     if pretty {
         args.push("--pretty");
     }
-    exec_with_development(client, node_url, &args)
+    exec(client, node_url, &args)
 }
 
 fn backup_import(client: &DefraClient, node_url: &str, file: &str) -> Result<String, String> {
-    exec_with_development(client, node_url, &["client", "backup", "import", file])
+    exec(client, node_url, &["client", "backup", "import", file])
 }
 
-fn exec_with_development(
-    client: &DefraClient,
-    node_url: &str,
-    args: &[&str],
-) -> Result<String, String> {
+/// Runs `args` through the CLI against the node at `node_url`. The node runs
+/// in development mode, so it serves backups to every caller.
+fn exec(client: &DefraClient, node_url: &str, args: &[&str]) -> Result<String, String> {
     let mut command = integration_test::cli_command(client.binary_path());
     command.arg("--url").arg(node_url);
-    if client.kind() == NodeKind::Rust {
-        command.arg("--development");
-    }
     let output = command.args(args).output().map_err(|err| err.to_string())?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())

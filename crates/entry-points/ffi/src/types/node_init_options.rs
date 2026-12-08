@@ -74,9 +74,10 @@ pub struct NodeInitOptions {
     /// Go's GossipSub switch. A pinc node always runs topics, through
     /// `pinc_hubs`, so either value runs them.
     pub enable_pub_sub: c_int,
-    /// Go's relay client switch, reported back as set. It changes nothing:
-    /// a pinc node reaches a peer behind a NAT by peer id only through a hub
-    /// started with `defradb hub --relay`, which relays over UDP only.
+    /// Go's relay client switch. It changes nothing and is not reported in
+    /// the node's options: a pinc node reaches a peer behind a NAT by peer
+    /// id only through a hub started with `defradb hub --relay`, which
+    /// relays over UDP only.
     pub enable_relay: c_int,
     /// Clear dial backoff before retrying a replicator. Not supported yet:
     /// must be 0.
@@ -246,6 +247,11 @@ pub struct NodeInitOptions {
     /// Maximum CAR serves run at once for peers catching up from this node.
     /// Zero means use the default (16).
     pub max_active_car_serves: usize,
+    /// Comma-separated addresses peers reach the node at that are on none
+    /// of its interfaces, each `ip:port` (a public address in front of a
+    /// NAT, a forwarded port). The node lists them first. Empty lists only
+    /// the addresses it binds.
+    pub pinc_public_addrs: *const c_char,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -317,6 +323,7 @@ impl Default for NodeInitOptions {
             enable_development: 0,
             _reserved5: 0,
             max_active_car_serves: 0,
+            pinc_public_addrs: ptr::null(),
         }
     }
 }

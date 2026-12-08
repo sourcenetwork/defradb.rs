@@ -423,6 +423,8 @@ jobs:
             }
             core.setOutput('accept', labels.includes('c-api:break') ? 'true' : 'false');
       - name: Check the C API against the base
+        # A scheduled or manual run has no base to compare against.
+        if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           C_API_ACCEPT_BREAK: ${{ steps.accept.outputs.accept }}
@@ -786,7 +788,7 @@ jobs:
                 | test(=merge::gate_conformance_tests::the_acp_hook_matches_the_executed_gate_model)
                 | test(=merge::governance::deferred_conformance_tests::the_index_matches_the_executed_model))
               | binary_id(defra-http) & (
-                test(=client_signer_tests::admission_and_token_lifetime_match_the_model)
+                test(=client_signing::tests::admission_and_token_lifetime_match_the_model)
                 | test(=server::router_transform_tests::forwarding_filter_matches_executed_model))
               | binary_id(db::merge) & (
                 test(selected_document_transfers_match_executed_model)

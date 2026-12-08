@@ -189,6 +189,106 @@ fn purging_every_owner_together_deletes_the_shared_block() {
     .unwrap()
 }
 
+/// The keys under `prefix` in the systemstore.
+async fn system_keys<S>(db: &Arc<DB<S>>, prefix: String) -> Vec<Vec<u8>>
+where
+    S: Store + 'static,
+{
+    let txn = db.new_txn(true).await.unwrap();
+    let systemstore = txn.systemstore().unwrap();
+    let mut iter = systemstore
+        .iterator(storage::corekv::IterOptions::new().with_prefix(prefix.into_bytes()))
+        .await
+        .unwrap();
+    let mut keys = Vec::new();
+    while let Some(pair) = iter.next().await.unwrap() {
+        keys.push(pair.key.to_vec());
+    }
+    iter.close().await.unwrap();
+    keys
+}
+
+/// A document's related-document history: its log entries and once keys.
+async fn related_history<S>(db: &Arc<DB<S>>, doc_id: &DocID) -> Vec<Vec<u8>>
+where
+    S: Store + 'static,
+{
+    let txn = db.new_txn(true).await.unwrap();
+    let short = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &doc_id.to_string())
+        .await
+        .unwrap()
+        .unwrap()
+        .doc_short_id;
+    drop(txn);
+    let mut keys = system_keys(db, format!("/arrival/history/doc/{short:016x}/")).await;
+    keys.extend(system_keys(db, format!("/arrival/history/once/{short:016x}/")).await);
+    keys
+}
+
+#[test]
+#[mantra_macros::req_test("defra.purge.history")]
+fn purge_drops_the_related_document_history() {
+    workers::block_on(async {
+        let db = users().await;
+        let alice = create(&db, "Alice", 40).await;
+        set_age(&db, &alice, 41).await;
+        let carol = create(&db, "Carol", 7).await;
+        let txn = db.new_txn(true).await.unwrap();
+        let short = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &alice.to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .doc_short_id;
+        drop(txn);
+        assert_eq!(related_history(&db, &alice).await.len(), 4);
+        let kept = related_history(&db, &carol).await;
+        assert!(!kept.is_empty());
+
+        db.purge_by_doc_ids("Users", std::slice::from_ref(&alice), None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            system_keys(&db, format!("/arrival/history/doc/{short:016x}/")).await,
+            Vec::<Vec<u8>>::new(),
+            "purge left history entries behind"
+        );
+        assert_eq!(related_history(&db, &carol).await, kept);
+    })
+    .unwrap()
+}
+
+/// A truncate of the whole collection drops each document's related-document
+/// history too.
+#[test]
+#[mantra_macros::req_test("defra.purge.history")]
+fn truncate_drops_the_related_document_history() {
+    workers::block_on(async {
+        let db = users().await;
+        let alice = create(&db, "Alice", 40).await;
+        set_age(&db, &alice, 41).await;
+        let txn = db.new_txn(true).await.unwrap();
+        let short = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), &alice.to_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .doc_short_id;
+        drop(txn);
+        assert_eq!(related_history(&db, &alice).await.len(), 4);
+
+        db.truncate_collection_as(&defra_core::RequestContext::ambient(), "Users", None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            system_keys(&db, format!("/arrival/history/doc/{short:016x}/")).await,
+            Vec::<Vec<u8>>::new(),
+            "truncate left history entries behind"
+        );
+    })
+    .unwrap()
+}
+
 /// The purged DocID stops resolving, and no block still names it as an
 /// owner; the other document sharing a block keeps its mapping.
 #[test]

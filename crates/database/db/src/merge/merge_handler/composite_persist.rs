@@ -321,8 +321,13 @@ where
 
         let short_id = collection.resolved_root_id();
         let index_manager =
-            IndexManager::from_collection(short_id, collection.schema(), collection.crdts())
-                .map(|manager| manager.with_drains(Some(&self.db.owed.requests)));
+            IndexManager::from_collection(short_id, collection.schema(), collection.crdts()).map(
+                |manager| {
+                    manager
+                        .with_drains(Some(&self.db.owed.requests))
+                        .for_replicated_writes()
+                },
+            );
         match index_manager {
             Ok(index_manager) if !doc_is_tombstoned => {
                 // Merge-path index maintenance resolves live unique conflicts
@@ -540,7 +545,11 @@ where
                 let short_id = collection.resolved_root_id();
                 if let Ok(index_manager) =
                     IndexManager::from_collection(short_id, collection.schema(), collection.crdts())
-                        .map(|manager| manager.with_drains(Some(&self.db.owed.requests)))
+                        .map(|manager| {
+                            manager
+                                .with_drains(Some(&self.db.owed.requests))
+                                .for_replicated_writes()
+                        })
                 {
                     if let Err(e) = index_manager
                         .on_document_delete(

@@ -15,6 +15,7 @@ use regolith::sync::Atom;
 use tempfile::TempDir;
 
 use crate::actions::shared::KeyType;
+use crate::cli_node::CliNode;
 use crate::client_type::{go_binary, network_edge, ClientType};
 use crate::crash::NodeProcess;
 use crate::go_node::{GoNode, GoOptions};
@@ -133,6 +134,9 @@ pub struct NodeSpec {
     /// A Rust node in a process of its own, which a test can kill
     /// (`crate::crash`), under the HTTP and CLI clients.
     pub own_process: bool,
+    /// A Rust node run as the CLI binary's `defradb start` process with
+    /// these flags and config, reached by URL under the HTTP and CLI clients.
+    pub cli_process: Option<crate::cli_node::CliLaunch>,
     /// The env the node's store opens its files through, armed by
     /// `ArmCommitFault`; it lives across a restart, disarmed.
     pub fault: Option<Arc<storage::testing::FaultEnv>>,
@@ -247,6 +251,8 @@ pub struct TestNode {
     process: Option<Arc<NodeProcess>>,
     /// The `defradb start` process serving the node, when it runs in one.
     started: Option<Started>,
+    /// The `defradb start` process of a node run as the CLI binary.
+    cli: Option<Arc<CliNode>>,
     _held: Vec<Arc<dyn Any + Send + Sync>>,
     events: Atom<Option<Arc<Events>>>,
     /// The node's collection action events, once a `ListActions { listen }`
@@ -276,6 +282,16 @@ impl TestNode {
     pub fn try_start(client_type: ClientType, spec: NodeSpec) -> crate::Result<Self> {
         if spec.stream.is_some() {
             return Self::start_stream(spec);
+        }
+        if let Some(start) = &spec.cli_process {
+            let hub = match spec.relay_hub {
+                true => RELAY_HUB.clone(),
+                false => PINC_HUB.clone(),
+            };
+            let cli = Arc::new(CliNode::start(start, &hub)?);
+            let mut node = Self::new(None, Some(cli.url().to_owned()), spec, None, Vec::new());
+            node.cli = Some(cli);
+            return Ok(node);
         }
         if spec.own_process && matches!(client_type, ClientType::RustHttp | ClientType::Cli) {
             return Self::start_process(spec);
@@ -413,6 +429,7 @@ impl TestNode {
             embedded,
             process: None,
             started: None,
+            cli: None,
             _held: held,
             events: Atom::new(None),
             actions: Atom::new(None),
@@ -423,7 +440,7 @@ impl TestNode {
     pub fn is_go(&self) -> bool {
         match &self.started {
             Some(started) => started.binary == ProcessBinary::Go,
-            None => self.embedded.is_none() && self.process.is_none(),
+            None => self.embedded.is_none() && self.process.is_none() && self.cli.is_none(),
         }
     }
 
@@ -451,8 +468,8 @@ impl TestNode {
         self.embedded.clone()
     }
 
-    /// Stop the node through the core's shutdown; a Go node is stopped when
-    /// it is dropped.
+    /// Stop the node through the core's shutdown; a Go node and a CLI node
+    /// are stopped when they are dropped.
     pub async fn stop(&self) {
         if let Some(node) = &self.embedded {
             node.shutdown().await.unwrap();

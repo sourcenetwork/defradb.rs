@@ -76,6 +76,36 @@ fn a_client_that_answers_a_wave_twice_is_refused() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.signature.client_session.keepalive")]
+fn a_client_that_pings_before_answering_a_wave_still_creates_the_document() {
+    session(
+        integration_test::scenario_id!(),
+        Some(SigningMisstep::PingBeforeAnswer),
+        Ok(json!({ "add_Users": [{ "name": "John" }] })),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.keepalive")]
+fn a_client_that_pings_before_its_start_still_creates_the_document() {
+    session(
+        integration_test::scenario_id!(),
+        Some(SigningMisstep::PingBeforeStart),
+        Ok(json!({ "add_Users": [{ "name": "John" }] })),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.signature.client_session.reuse")]
+fn a_client_that_starts_another_operation_between_waves_loses_the_socket() {
+    session(
+        integration_test::scenario_id!(),
+        Some(SigningMisstep::SecondStartBetweenWaves),
+        Err("the server closed the signing session"),
+    );
+}
+
+#[test]
 #[mantra_macros::req_test("defra.signature.client_session.outside_graph")]
 fn a_client_that_answers_an_unrequested_wave_is_refused() {
     session(

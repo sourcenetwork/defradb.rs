@@ -105,8 +105,7 @@ impl Node {
             server_config,
             edge,
         )
-        .with_rest_arc(query_setup.rest_ops.clone())
-        .with_dev_mode(config.development);
+        .with_rest_arc(query_setup.rest_ops.clone());
 
         let remote_signer_did = defra_core::signing::find_remote_signer_did();
         let user_identity_present = user_did.is_some();

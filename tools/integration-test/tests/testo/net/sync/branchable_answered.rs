@@ -24,7 +24,7 @@ fn node(name: &str, admission: Option<AdmissionSpec>) -> Vec<Actions> {
     vec![
         NewNode {
             network: true,
-            admission,
+            admission: admission.map(Box::new),
             common: on(name),
             ..Default::default()
         }
@@ -91,6 +91,28 @@ fn a_branchable_sync_a_peer_answered_with_nothing_new_succeeds() {
         Request {
             request: "query { User { name } }".into(),
             expected_data: json!({ "User": [{ "name": "John" }] }),
+            common: on(RECEIVER),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions).execute();
+}
+
+/// The peer holds the collection but no document of it, so it answers with
+/// no heads at all: that is an answer, and the sync succeeds with nothing
+/// to merge.
+#[test]
+#[mantra_macros::req_test("defra.net.sync.branchable_answered.no_heads")]
+fn a_branchable_sync_a_peer_answered_with_no_heads_succeeds() {
+    let mut actions = node(RECEIVER, None);
+    actions.extend(node(SOURCE, None));
+    actions.push(connect());
+    actions.push(sync(None));
+    actions.push(
+        Request {
+            request: "query { User { name } }".into(),
+            expected_data: json!({ "User": [] }),
             common: on(RECEIVER),
             ..Default::default()
         }

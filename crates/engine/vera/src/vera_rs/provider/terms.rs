@@ -14,7 +14,9 @@ use events::{
 use super::super::follow::effect::Lost;
 use super::super::follow::owed::{subject_string, token_actor, HoldsActorKey};
 use super::super::follow::report::{Applied, Unrestorable};
-use super::super::follow::{self, owed_again, Follow, ProviderChain, Reconciled, TakeoverReport};
+use super::super::follow::{
+    self, owed_again, Follow, ProviderChain, ReadScope, Reconciled, TakeoverReport,
+};
 use super::super::worker::NativeWorker;
 use crate::provider::ProviderError;
 
@@ -51,9 +53,21 @@ impl Follower {
         self.follow.admit(self.certified())
     }
 
+    /// Whether a read about `scope` may be answered now, and the epoch it
+    /// is answered at ([`Follow::admit_read`]).
+    pub fn admit_read(&self, scope: &ReadScope<'_>) -> Result<u64, ProviderError> {
+        self.follow.admit_read(self.certified(), scope)
+    }
+
+    /// Whether requests a term voided wait for this device to be active and
+    /// hold back the newest certified term's check.
+    pub fn waits(&self) -> bool {
+        self.follow.waits(self.certified())
+    }
+
     /// Whether what was admitted at `epoch` still is ([`Follow::still`]).
-    pub fn still(&self, epoch: u64) -> Result<(), ProviderError> {
-        self.follow.still(epoch, self.certified())
+    pub fn still(&self, epoch: u64, scope: &ReadScope<'_>) -> Result<(), ProviderError> {
+        self.follow.still(epoch, self.certified(), scope)
     }
 
     /// The term last checked.
@@ -93,7 +107,9 @@ impl Follower {
         let settled = if self.follow.is_closed() {
             !self.follow.needs_recovery()
         } else {
-            certified <= self.follow.epoch() && !self.follow.has_undelivered()
+            certified <= self.follow.epoch()
+                && !self.follow.has_undelivered()
+                && !self.follow.is_deferred()
         };
         if settled {
             return;
@@ -120,6 +136,20 @@ impl Follower {
         self.follow.update(worker.confirmed());
         let report = match outcome {
             Ok(Reconciled::Checked { report }) => report,
+            Ok(Reconciled::Deferred(deferral)) => {
+                if !self.follow.waits(deferral.term()) {
+                    tracing::warn!(
+                        term = deferral.term(),
+                        owed = deferral.requests(),
+                        "this device's Vera node is a backup: the requests a switch of the \
+                         active device voided are owed and are sent again once it is active"
+                    );
+                }
+                self.follow.defer(deferral);
+                drop(worker);
+                self.invalidate_stale();
+                return;
+            }
             Ok(Reconciled::Closed { reason, report }) => {
                 self.publish(reported.as_ref(), &report, Some(&reason));
                 if worker.confirmed().recovery_needed().is_none() {
@@ -187,13 +217,18 @@ impl Follower {
     /// and what was handed to `sink` is sent. The worker is not held here:
     /// the submissions take it.
     async fn resume(&self, sink: Option<Arc<dyn acp::OweAgain>>) {
+        self.invalidate_stale();
+        if let Some(sink) = sink {
+            sink.settle_owed().await;
+        }
+    }
+
+    /// Drops what the light client cached at any state but its newest.
+    fn invalidate_stale(&self) {
         if let Ok(state) = self.light_client.header_chain().fresh_state() {
             self.light_client
                 .cache()
                 .invalidate_stale(state.module_state_root);
-        }
-        if let Some(sink) = sink {
-            sink.settle_owed().await;
         }
     }
 
@@ -365,18 +400,28 @@ fn applied(applied: &Applied) -> AcpTakeoverSubmission {
 }
 
 fn unrestorable(item: &Unrestorable) -> AcpTakeoverUnrestorable {
-    let Unrestorable::PolicyCreation {
-        policy_id,
-        creator,
-        reason,
-    } = item;
-    AcpTakeoverUnrestorable {
-        kind: "policy-creation".into(),
-        policy_id: policy_id.clone(),
-        resource: String::new(),
-        object: String::new(),
-        actor: Some(creator.clone()),
-        reason: reason.clone(),
+    match item {
+        Unrestorable::PolicyCreation {
+            policy_id, creator, ..
+        } => AcpTakeoverUnrestorable {
+            kind: "policy-creation".into(),
+            policy_id: policy_id.clone(),
+            resource: String::new(),
+            object: String::new(),
+            actor: Some(creator.clone()),
+            reason: item.reason(),
+        },
+        Unrestorable::Expired { change, .. } => {
+            let change = submission(change);
+            AcpTakeoverUnrestorable {
+                kind: change.kind,
+                policy_id: change.policy_id,
+                resource: change.resource,
+                object: change.object,
+                actor: change.actor,
+                reason: item.reason(),
+            }
+        }
     }
 }
 

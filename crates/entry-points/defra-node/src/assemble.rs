@@ -110,8 +110,7 @@ where
         vector_memory_budget,
         node_acp_enabled,
         node_acp_owner,
-        // Read by the builder's HTTP server, which `assemble` does not start.
-        development: _,
+        development,
         query_timeout,
         relationship_lookup_timeout,
         introspection_cache,
@@ -180,7 +179,9 @@ where
     let pool = start_node_pool(workers, network.as_ref().map(NodeEdge::edge))?;
     let store = open_store(&pool)?;
 
-    let mut db_options = db::DbOptions::default().with_pool(pool);
+    let mut db_options = db::DbOptions::default()
+        .with_pool(pool)
+        .with_development(development);
     if let Some(url) = extras.embedding_url {
         db_options = db_options.with_embedding_url(url);
     }
@@ -251,6 +252,7 @@ where
             store.clone(),
             nac_owner.as_ref(),
             database.options().max_txn_retries(),
+            development,
         )
         .await,
     )
@@ -585,14 +587,20 @@ where
         crate::background_tasks::Background::from(database.clone().start_downsample_task()),
         crate::background_tasks::Background::from(database.clone().start_owed_work()),
     ]));
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    let prolly_reclaim = Arc::new(crate::background_tasks::ReclaimLifecycle::default());
     #[cfg(not(target_arch = "wasm32"))]
     {
         use storage::stores::prolly_nodes::{reclaim_every, NODES_PER_SWEEP};
         let store = Arc::clone(database.store());
+        #[cfg(test)]
+        let lifecycle = Arc::clone(&prolly_reclaim);
         background_tasks.push(workers::spawn_background(
             database.pool(),
             "prolly::reclaim",
             move || async move {
+                #[cfg(test)]
+                let _lifetime = lifecycle.start();
                 let _ =
                     reclaim_every(store, std::time::Duration::from_secs(60), NODES_PER_SWEEP).await;
             },
@@ -637,7 +645,12 @@ where
     database.start_resumed_index_backfills();
 
     #[cfg(feature = "p2p")]
-    let p2p = p2p_setup.map(|setup| setup.system);
+    let mut application_topics = None;
+    #[cfg(feature = "p2p")]
+    let p2p = p2p_setup.map(|setup| {
+        application_topics = setup.application_topics;
+        setup.system
+    });
     #[cfg(all(feature = "managed-p2p", not(feature = "p2p")))]
     let p2p: Option<Arc<crate::ManagedP2PSystem>> = None;
 
@@ -675,8 +688,12 @@ where
         transaction_stats,
         #[cfg(not(target_arch = "wasm32"))]
         background_tasks,
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        prolly_reclaim,
         #[cfg(feature = "managed-p2p")]
         p2p,
+        #[cfg(feature = "p2p")]
+        application_topics,
         #[cfg(not(target_arch = "wasm32"))]
         purge: crate::purge::PurgeGate::new(extras.purge_handler, extras.development),
         #[cfg(not(target_arch = "wasm32"))]

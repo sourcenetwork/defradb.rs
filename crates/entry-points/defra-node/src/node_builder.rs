@@ -132,7 +132,8 @@ impl NodeBuilder {
     }
 
     /// Whether the node runs in development mode, which a purge needs:
-    /// [`Self::with_development`] sets it.
+    /// [`Self::with_development`] sets it, the same option the database and
+    /// its node access control read.
     #[cfg(not(target_arch = "wasm32"))]
     fn development(&self) -> bool {
         self.config.development
@@ -398,8 +399,8 @@ impl NodeBuilder {
 
     /// Run the node in development mode, as `defradb start --development`
     /// does: it serves what only a development node may (purge, dump, backup
-    /// import and export, lens modules named by a path on the node's disk).
-    /// Off by default.
+    /// import and export, lens modules named by a path on the node's disk,
+    /// node access control purge), to every caller alike. Off by default.
     pub fn with_development(mut self, development: bool) -> Self {
         self.config.development = development;
         self
@@ -765,7 +766,7 @@ impl NodeBuilder {
         let config = self.config.clone();
         let query_limits = config.query_limits;
         #[cfg(feature = "http")]
-        let (identity_only, development) = (config.identity_only, config.development);
+        let identity_only = config.identity_only;
         #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
         let node_acp_enabled = config.node_acp_enabled;
         query_limits.check_fragment_nesting()?;
@@ -793,7 +794,6 @@ impl NodeBuilder {
             .with_rest_arc(node.rest.clone())
             .with_storage_stats(Arc::clone(node.database()))
             .with_pool(node.pool.clone())
-            .with_dev_mode(development)
             .with_client_arc(Arc::new(db::DbClient::new(
                 Arc::clone(&node.txn_registry),
                 node.runner.clone(),
@@ -813,8 +813,10 @@ impl NodeBuilder {
                     );
                 // The event stream gates chunk events by collection even without the management routes.
                 let server = server.with_collection_lookup_arc(collections.clone());
-                // `/purge` is collection management: without it the route
-                // answers 503, and the gate answers 403 or 501 itself.
+                // The gate is always wired: the route asks the node's own
+                // development option before collection management, which
+                // without the management routes answers 503.
+                let server = server.with_purge_arc(node.purge.clone());
                 match http_cfg.collection_management {
                     true => server
                         .with_collection_mgmt_arc(collections)

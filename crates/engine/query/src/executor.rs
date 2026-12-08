@@ -70,6 +70,10 @@ pub const SUBSCRIPTION_NEEDS_SSE_ERROR_CODE: &str = "SUBSCRIPTION_NEEDS_SSE";
 /// write changed nothing, and writing the value again fails the same way
 /// until it is free.
 pub const UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE: &str = "UNIQUE_CONSTRAINT_VIOLATION";
+/// A write a deferred vector index refused because the pending set it saw
+/// holds the index's `pendingLimit`. The write changed nothing, and the same
+/// write can succeed once the drain has applied pending writes.
+pub const VECTOR_PENDING_LIMIT_ERROR_CODE: &str = "VECTOR_PENDING_LIMIT";
 
 /// Stable conflict message recognized by the remote DefraDB client.
 pub const TXN_CONFLICT_MESSAGE: &str = "transaction conflict. Please retry";

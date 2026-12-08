@@ -618,15 +618,7 @@ impl acp::RemotePolicies for VeraDocumentACP {
         let status = self
             .acp_light_client_status()
             .map_err(|error| acp::Error::RemotePolicy(Box::new(error)))?;
-        Ok(acp::LightClientStatus {
-            height: status.height,
-            chain_time: status.chain_time,
-            module_state_root: status.module_state_root,
-            cache_entries: status.cache_entries,
-            last_invalidation_height: status.last_invalidation_height,
-            connected: status.connected,
-            delegation: self.provider.delegation_audience(),
-        })
+        Ok(node_status(status, self.provider.delegation_audience()))
     }
 }
 
@@ -1346,6 +1338,9 @@ mod owed;
 mod owed_journal;
 mod registration_batch;
 mod request_bound;
+mod status;
+
+use status::node_status;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use owed_journal::MAX_OWED_REQUEST_BYTES;

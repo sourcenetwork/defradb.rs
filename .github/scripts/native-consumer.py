@@ -35,6 +35,8 @@ VERA_URL = re.compile(
     r"(?:[?#].*)?",
     re.IGNORECASE)
 SDK_CRATES = ("vera-client", "vera-domain", "vera-modules")
+# Published with the SDK crates and declared under another name (`acp-light-client`).
+LIGHT_CLIENT = "vera-light-client"
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 UNIT_NAMES = (
     "bearer::caller_tests::a_delegation_names_its_signer_only_to_the_worker_and_deployment_it_was_made_for",
@@ -49,6 +51,7 @@ UNIT_NAMES = (
     "bearer::request::tests::a_request_delegation_lasts_no_longer_than_vera_rs_keeps_a_request_open",
     "bearer::request::tests::a_request_delegation_outside_its_window_names_the_window_and_the_provider_time",
     "bearer::request::tests::vera_rs_takes_the_token_as_its_own_builder_makes_it",
+    "client::tests::a_backup_nodes_refusal_over_http_is_a_standby",
     "client::tests::http_status_retains_its_typed_cause_and_is_retryable",
     "client::tests::injected_transport_keeps_the_submission_and_receipt_checks",
     "client::tests::rpc_binds_response_and_requires_a_result",
@@ -58,6 +61,11 @@ UNIT_NAMES = (
     "client::tests::transport_failures_say_whether_the_call_may_be_sent_again",
     "delegation_parity::a_policy_identifier_parses_as_vera_rs_client_parses_it",
     "delegation_parity::the_acp_precompile_is_the_one_vera_rs_client_names",
+    "follow::chain::tests::a_replay_outlasts_its_ask_and_its_send",
+    "follow::deferral::tests::a_change_an_earlier_term_left_owed_joins_the_scope",
+    "follow::deferral::tests::a_waiting_registration_list_refuses_reads_of_its_policy",
+    "follow::deferral::tests::a_waiting_request_refuses_every_read_of_its_policy_and_none_of_another",
+    "follow::deferral::tests::a_waiting_revocation_or_archive_refuses_reads_of_its_policy",
     "follow::effect::policy_creation_tests::a_lost_policy_creation_names_its_derived_id",
     "follow::effect::tests::a_registration_with_relationships_is_owed_again_with_them",
     "follow::effect::tests::a_voided_batch_keeps_every_archive_it_carried_and_counts_the_rest",
@@ -67,17 +75,38 @@ UNIT_NAMES = (
     "follow::journal::tests::a_failed_write_leaves_what_the_journal_reports_as_it_was",
     "follow::journal::tests::a_gap_in_the_sequences_is_refused",
     "follow::journal::tests::a_journal_begun_for_a_worker_that_signed_before_cannot_vouch_for_those_requests",
+    "follow::journal::tests::a_marked_replay_keeps_its_entries_until_the_term_is_checked",
     "follow::journal::tests::an_uncovered_journal_is_reopened_after_its_own_state_rebuilds_it",
     "follow::journal::tests::entries_survive_a_reopen_and_a_new_worker_starts_with_no_floor",
     "follow::journal::tests::pruning_keeps_the_newest_entries_and_records_the_floor_before_it_removes",
     "follow::journal::tests::the_term_checked_what_is_owed_and_a_closure_are_kept",
+    "follow::lapse::tests::a_delegation_holds_through_its_exp_second_as_vera_judges_it",
+    "follow::lapse::tests::the_earlier_of_the_delegation_and_the_identity_ends_the_authority",
     "follow::lost::tests::a_policy_creation_refused_because_the_policy_is_there_is_held_not_lost",
     "follow::lost::tests::a_refused_archive_is_owed_again_and_nothing_is_unrestorable",
     "follow::lost::tests::a_refused_batch_owes_its_archives_and_counts_what_it_could_not_read",
     "follow::lost::tests::a_refused_replay_taints_the_later_ones_on_its_object_only",
+    "follow::lost::tests::an_expired_grant_an_earlier_term_left_owed_is_reported_and_owed_no_more",
     "follow::lost::tests::what_was_owed_before_a_replay_stopped_still_taints",
     "follow::owed::tests::a_lost_change_is_owed_as_its_delegations_issuer_under_the_key_the_node_holds_or_the_delegation",
     "follow::owed::tests::a_lost_transfer_is_owed_again_as_a_transfer_to_the_same_owner",
+    "follow::standby_rpc_tests::a_backup_reached_over_rpc_defers_the_check_and_serves_other_reads",
+    "follow::standby_tests::a_backup_keeps_what_a_term_voided_owed_and_sends_it_once_when_active",
+    "follow::standby_tests::a_backup_serves_reads_an_earlier_terms_owed_changes_cannot_see",
+    "follow::standby_tests::a_grant_refused_at_its_exp_second_or_in_a_subtracting_policy_stays_owed",
+    "follow::standby_tests::a_later_term_checks_what_an_earlier_one_left_waiting",
+    "follow::standby_tests::a_waiting_request_whose_authority_expired_is_reported_and_not_owed_again",
+    "follow::subtraction::tests::a_create_rule_key_the_walk_does_not_know_counts_as_subtracting",
+    "follow::subtraction::tests::a_create_rule_that_subtracts_lets_a_grant_take_access_away",
+    "follow::subtraction::tests::a_permission_key_the_walk_does_not_know_counts_as_subtracting",
+    "follow::subtraction::tests::a_permission_that_subtracts_lets_a_grant_take_access_away",
+    "follow::subtraction::tests::a_permission_with_no_authored_expression_does_not_subtract",
+    "follow::subtraction::tests::a_policy_in_another_format_counts_as_subtracting",
+    "follow::subtraction::tests::a_policy_that_subtracts_nowhere_only_gives_access_by_a_grant",
+    "follow::subtraction::tests::a_record_that_cannot_be_read_counts_as_subtracting",
+    "follow::subtraction::tests::a_relation_named_with_a_dash_does_not_subtract",
+    "follow::subtraction::tests::a_resource_key_the_walk_does_not_know_counts_as_subtracting",
+    "follow::subtraction::tests::a_resource_named_with_a_dash_does_not_subtract",
     "follow::tests::a_checked_term_is_published_with_what_it_leaves_to_owe",
     "follow::tests::a_journal_begun_after_the_worker_signed_cannot_vouch_for_a_void_reaching_back",
     "follow::tests::a_missing_registration_and_grant_are_sent_again_and_what_is_refused_is_owed_in_order",
@@ -275,21 +304,50 @@ def sdk_versions(text):
     return versions
 
 
+def light_client_versions(text):
+    """Return the version of every light client declaration in a manifest.
+
+    The light client must be declared as `vera-light-client = "x.y.z"` or, under any name, as
+    `{ package = "vera-light-client", version = "x.y.z" }`. Any other form, a git source or another
+    key included, is refused, not skipped.
+    """
+    versions = []
+    for name, spec in dependencies(text):
+        if isinstance(spec, dict):
+            if spec.get("package", name) != LIGHT_CLIENT:
+                continue
+            version = spec.get("version")
+            if set(spec) - {"package", "version"}:
+                version = None
+        elif name == LIGHT_CLIENT:
+            version = spec
+        else:
+            continue
+        if not isinstance(version, str) or re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
+            raise Guard("the light client declaration must be a plain published version")
+        versions.append(version)
+    return versions
+
+
 def revision(root):
     """Return the pinned Vera harness revision after checking the SDK and node crate declarations."""
-    pins, versions = set(), []
+    pins, versions, light = set(), [], []
     for name in SDK_MANIFESTS:
         text = (root / name).read_text()
         pins.update(git_pins(text))
         versions += sdk_versions(text)
-    if len(versions) != 6 or len(set(versions)) != 1:
+        light += light_client_versions(text)
+    if len(versions) != 6 or len(light) != 1 or len(set(versions + light)) != 1:
         raise Guard("published native SDK declarations disagree or are missing")
     if len(pins) != 1:
         raise Guard("native harness revision is missing or ambiguous")
     pin = next(iter(pins))
     for name in NODE_MANIFESTS:
-        if set(git_pins((root / name).read_text())) != {pin}:
+        text = (root / name).read_text()
+        if set(git_pins(text)) != {pin}:
             raise Guard("node crates and the native harness pin different Vera revisions")
+        if set(light_client_versions(text)) - set(light):
+            raise Guard("node crates and the SDK declare different light client versions")
     return pin
 
 

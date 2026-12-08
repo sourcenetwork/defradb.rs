@@ -11,6 +11,10 @@ use vera_embedded::{
     SignedAdministrativeRequest,
 };
 
+#[path = "hosted_node/backup_owed.rs"]
+mod backup_owed;
+#[path = "hosted_node/backup_owed_rpc.rs"]
+mod backup_owed_rpc;
 #[path = "hosted_node/sealed_bulletin.rs"]
 mod sealed_bulletin;
 

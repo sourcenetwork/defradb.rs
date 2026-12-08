@@ -106,20 +106,37 @@ impl HttpTransport {
             );
         }
         if let Some(error) = value.get("error") {
-            return Err(ClientError::Rpc {
-                code: error["code"].as_i64().unwrap_or(0),
-                message: error["message"]
-                    .as_str()
-                    .unwrap_or("unspecified error")
-                    .into(),
-            }
-            .into());
+            return Err(node_error(error).into());
         }
         Ok(value
             .get_mut("result")
             .ok_or(ClientError::InvalidResponse("missing result"))?
             .take())
     }
+}
+
+/// The node's JSON-RPC `error` object as the client tells it. A node that
+/// follows its deployment as a backup refuses a submission with `-32002` and
+/// data `{"retryable": true, "role": "backup"}` (vera.rs
+/// `TxSubmitError::Backup`): the deployment's active device takes it, not
+/// this node, until a switch makes this node active. It is a
+/// [`ClientError::Standby`] that asking the same node again soon does not
+/// change, as the embedded transport tells the same refusal. Every other
+/// error keeps its code.
+fn node_error(error: &serde_json::Value) -> ClientError {
+    let code = error["code"].as_i64().unwrap_or(0);
+    let message = error["message"]
+        .as_str()
+        .unwrap_or("unspecified error")
+        .to_owned();
+    let data = &error["data"];
+    if code == -32002 && data["retryable"] == true && data["role"] == "backup" {
+        return ClientError::Standby {
+            retryable: false,
+            message: format!("the Vera node is a backup and takes no submission: {message}"),
+        };
+    }
+    ClientError::Rpc { code, message }
 }
 
 impl RpcTransport for HttpTransport {
@@ -313,6 +330,14 @@ pub enum ClientError {
         retryable: bool,
         message: String,
     },
+    /// The node is a backup of its deployment's active device and took no
+    /// submission, and no route to the active device took it either.
+    #[error("transport: {message}")]
+    Standby {
+        /// Whether the route to the active device may take it if sent again.
+        retryable: bool,
+        message: String,
+    },
 }
 
 impl ClientError {
@@ -328,7 +353,16 @@ impl ClientError {
                     retryable: true,
                     ..
                 }
+                | Self::Standby {
+                    retryable: true,
+                    ..
+                }
         )
+    }
+
+    /// Whether the node is a backup that took no submission.
+    pub fn standby(&self) -> bool {
+        matches!(self, Self::Standby { .. })
     }
 }
 

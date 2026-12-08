@@ -40,11 +40,12 @@
 \*   CheckClosing  a connection does look, so it closes after its request;
 \*   Deadline      the drain gives up at its deadline (edge::Scope::drain);
 \*   EndStreams    a subscription stream ends once its edge closes
-\*                 (crates/surfaces/http/src/handlers/closing.rs next_unless_closing,
-\*                 used by graphql_sse in
-\*                 crates/surfaces/http/src/handlers/graphql/query.rs and events_sse in
-\*                 crates/surfaces/http/src/handlers/events.rs).
-\*                 graphql_sse races its open check (the request run once
+\*                 (crates/database/db/src/stream/closing.rs next_unless_closing,
+\*                 used by graphql in
+\*                 crates/database/db/src/stream/delivery/graphql.rs and events in
+\*                 crates/database/db/src/stream/delivery/event_bus.rs, which the
+\*                 HTTP routes graphql_sse and events_sse serve).
+\*                 graphql races its open check (the request run once
 \*                 through the plain path, SubscriptionOpenCheck.tla) with
 \*                 closing the same way, so a check still running ends too.
 

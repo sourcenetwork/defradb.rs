@@ -1,14 +1,14 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "events, http, query, ffi";
+pub(super) const CRATES: &str = "events, db, http, query, ffi";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "SSE loss and error delivery",
         name: "INV_DetectedLossEnds / INV_ErrorForwarded / LossEndsStream",
         axis: Tla,
-        anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/surfaces/http/tests/graphql_sse_recovery.rs",
+        anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/surfaces/http/tests/graphql_sse_recovery.rs",
         model_ref: "MC_SseDelivery_{Green,Red_*}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/surfaces/http/tests/graphql_sse_recovery.rs overflow_ends_the_graphql_stream_before_a_queued_result, query_error_is_delivered_even_without_rows",
@@ -17,7 +17,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "SSE loss and error delivery",
         name: "loss_requires_recovery / loss_aware_closes / raw_stays_open / errors_are_forwarded / empty_is_skipped / denial_has_code / other_has_no_denial",
         axis: Lean,
-        anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/executor.rs QueryResponseError::from_query_error",
+        anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/executor.rs QueryResponseError::from_query_error",
         model_ref: "SseDelivery (lake build)",
         tiers: &[Boundary],
         bound_by: "crates/foundation/events/tests/unit/channel_bus.rs overflow_wakes_reader_that_drained_before_loss_was_recorded, ordinary_raw_subscription_remains_open_after_overflow; crates/surfaces/http/tests/graphql_sse_recovery.rs typed_permission_refusal_keeps_its_code_in_the_graphql_stream",
@@ -31,7 +31,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "SSE loss and error delivery",
         name: "INV_BadNeverStreams / INV_BadIsReported / INV_GoodNeverRefused / INV_NoLostUpdate / LIVE_ClosingEnds / LIVE_BadUpdateReported: a bad filter never streams and is reported, a good one is never refused even when its check met a failure that passes, an update committed while the subscription is registered reaches a valid subscription, closing ends every stream, a bad request kept past a failure that passes is reported by the update that finds it",
         axis: Tla,
-        anchor: "crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/entry-points/ffi/src/query/exec.rs subscribe; crates/engine/query/src/subscription.rs open_failure, update_refused; crates/engine/query/src/error.rs QueryError::is_invalid_request; tools/integration-test/src/actions/query/subscription.rs SubscriptionRequest::open",
+        anchor: "crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/entry-points/ffi/src/query/exec.rs subscribe; crates/engine/query/src/subscription.rs open_failure, update_refused; crates/engine/query/src/error.rs QueryError::is_invalid_request; tools/integration-test/src/actions/query/subscription.rs SubscriptionRequest::open",
         model_ref: "MC_SubscriptionOpenCheck_{Green,Red_SkipCheck,Red_CheckThenSubscribe,Red_CheckIgnoresClosing,Red_TransientRefuses,Red_UpdateDropsInvalid}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/surfaces/http/tests/graphql_sse_recovery.rs a_subscription_the_plain_path_refuses_sends_its_error_then_completes, a_transient_failure_at_open_keeps_the_stream; crates/engine/query/tests/filter_shape_checks.rs a_failed_lookup_does_not_make_the_request_invalid, a_bad_cursor_argument_makes_the_request_invalid; crates/engine/query/src/subscription.rs only_an_invalid_request_refuses_an_update; crates/surfaces/http/tests/sse_ends_when_closing.rs a_graphql_subscription_ends_when_its_edge_closes; tools/integration-test/tests/testo/subscription/with_filter_unknown.rs subscription_with_an_unknown_filter_field_is_refused_on_open, subscription_with_a_valid_filter_variable_streams",
@@ -40,7 +40,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "SSE loss and error delivery",
         name: "bad_open_reports_then_completes / transient_open_keeps_stream / closing_open_completes / only_invalid_open_is_refused / ffi_invalid_update_reports_then_ends / ffi_only_invalid_update_ends: an invalid open sends its error and completes, a check that failed for a reason that passes keeps the stream, closing completes it, only an invalid open is refused, and an FFI update that finds the request invalid sends it and ends the subscription, which nothing else ends",
         axis: Lean,
-        anchor: "crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/subscription.rs open_failure, update_refused; crates/entry-points/ffi/src/query/exec.rs subscribe",
+        anchor: "crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/subscription.rs open_failure, update_refused; crates/entry-points/ffi/src/query/exec.rs subscribe",
         model_ref: "SseDelivery (lake build)",
         tiers: &[Boundary],
         bound_by: "crates/surfaces/http/tests/graphql_sse_recovery.rs a_subscription_the_plain_path_refuses_sends_its_error_then_completes, a_transient_failure_at_open_keeps_the_stream; crates/engine/query/src/subscription.rs only_an_invalid_request_refuses_an_update",
@@ -53,7 +53,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "SSE loss and error delivery",
         name: "INV_NoQueryForOwn / INV_OthersDelivered: a subscription never runs a query for an update its own origin made, however the write's response races the event, and another client acting as the same identity still receives it",
         axis: Tla,
-        anchor: "crates/database/db/src/event/emission.rs register_update_event_callback; crates/surfaces/http/src/auth_middleware.rs origin_from_headers; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/subscription.rs subscription_accepts_origin",
+        anchor: "crates/database/db/src/event/emission.rs register_update_event_callback; crates/surfaces/http/src/auth_middleware.rs origin_from_headers; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/subscription.rs subscription_accepts_origin",
         model_ref: "MC_SubscriptionOrigin_{Green,Red_ByIdentity,Red_ByDocId,Red_Untagged}.cfg",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/subscription/with_origin.rs a_subscription_skips_the_updates_its_own_origin_made",
@@ -62,7 +62,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "SSE loss and error delivery",
         name: "origin_skips_only_own / untagged_subscription_skips_nothing / untagged_update_reaches_all / own_update_skipped / origin_never_hides_loss / others_unchanged: a subscription skips exactly the updates carrying its own tag, whatever their query would answer, never hides a loss, and answers every other update as without a tag",
         axis: Lean,
-        anchor: "crates/engine/query/src/subscription.rs subscription_accepts_origin; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse",
+        anchor: "crates/engine/query/src/subscription.rs subscription_accepts_origin; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse",
         model_ref: "SseDelivery (lake build)",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/subscription/with_origin.rs a_subscription_skips_the_updates_its_own_origin_made",

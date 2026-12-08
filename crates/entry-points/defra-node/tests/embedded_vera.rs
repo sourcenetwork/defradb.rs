@@ -663,7 +663,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
         )
         .with_variables(serde_json::json!({"input": input}));
         let endpoint = format!("ws://{address}/api/v0/graphql/client-sign");
-        assert!(defra_http::client_signed_create::execute(
+        assert!(defra_http::client_signed::execute(
             &endpoint,
             &format!("Bearer {elsewhere}"),
             query.clone(),
@@ -672,7 +672,7 @@ fn a_caller_that_keeps_its_key_writes_through_its_own_delegation() {
         )
         .await
         .is_err());
-        let signed = defra_http::client_signed_create::execute(
+        let signed = defra_http::client_signed::execute(
             &endpoint,
             &format!("Bearer {delegation}"),
             query,

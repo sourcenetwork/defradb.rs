@@ -62,8 +62,6 @@ pub struct ClientContext {
     pub authorized_account: Option<String>,
     /// Transaction ID
     pub tx_id: Option<String>,
-    /// Development mode
-    pub development: bool,
     /// Verbose mode
     pub verbose: bool,
     /// The network runtime requests run on
@@ -193,7 +191,6 @@ impl ClientArgs {
             identity_key_bytes,
             authorized_account,
             tx_id: self.tx.map(|id| id.to_string()),
-            development: config.development,
             verbose: self.verbose,
             edge,
         };

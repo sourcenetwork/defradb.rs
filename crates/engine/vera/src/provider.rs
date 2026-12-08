@@ -74,6 +74,11 @@ pub struct AcpLightClientStatus {
     pub cache_entries: usize,
     pub last_invalidation_height: u64,
     pub connected: bool,
+    /// Signed requests a switch of the deployment's active device voided
+    /// that wait, owed, while this device's Vera node is a backup; they are
+    /// sent again once it is active. At most the confirmation journal's
+    /// bound.
+    pub owed_replays: usize,
 }
 
 #[derive(Debug, thiserror::Error)]

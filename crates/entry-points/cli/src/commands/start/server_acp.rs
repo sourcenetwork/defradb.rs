@@ -157,6 +157,7 @@ impl Node {
     {
         let enable = config.acp.node_enabled_at_start();
         let mut nac_config = db::NacConfig::new();
+        nac_config.dev_mode = config.development;
         if enable {
             nac_config = nac_config.with_enabled();
         }

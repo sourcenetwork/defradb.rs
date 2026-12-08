@@ -346,9 +346,9 @@ A transaction can query its patched schema immediately. Outside it, the original
 # `defra.txn.verify-signature.view`: Verification inside a transaction decides at its view
 
 - **Parents:** ["go.txn.verify-signature"]
-- **Scenarios:** ["signature::txn_acp::an_anonymous_caller_cannot_verify_a_block_the_txn_created"]
+- **Scenarios:** ["signature::txn_acp::an_anonymous_caller_cannot_verify_a_block_the_txn_created", "signature::txn_acp::an_anonymous_caller_cannot_verify_a_block_of_a_collection_the_txn_created"]
 
-`VerifySignature` inside a transaction checks NAC `SignatureVerify`, reads the block and checks document access as the caller, all at the transaction's view, its own writes included. With a `users` policy whose `read` is `reader`, a document that identity 1 creates in a transaction begun anonymously is registered to identity 1 there, before the transaction commits, so it is not public: the anonymous caller verifying the signature of its composite block in that transaction gets `missing permission`.
+`VerifySignature` inside a transaction checks NAC `SignatureVerify`, reads the block and checks document access as the caller, all at the transaction's view, its own writes included. With a `users` policy whose `read` is `reader`, a document that identity 1 creates in a transaction begun anonymously is registered to identity 1 there, before the transaction commits, so it is not public: the anonymous caller verifying the signature of its composite block in that transaction gets `missing permission`. The block's collection is found at the transaction's view too: when the protected collection itself is created in the transaction, the same anonymous verification gets `missing permission`, never a signature served without a document access check.
 
 # `defra.txn.indexes.list-all-encrypted`: Listing every encrypted index inside a transaction
 
@@ -429,6 +429,25 @@ The wire ID is Go-compatible numeric `u64`. For compatibility, a bare numeric ro
 - **Scenarios:** ["index::vector_deferred::vector_index_deferred_add_update_delete_search_is_correct", "index::vector_deferred::vector_index_deferred_concurrent_writers_all_searchable", "index::vector_deferred::vector_index_deferred_writes_are_searchable_after_a_restart"]
 
 On a deferred vector index a created, updated or deleted document is reflected by the next similarity query (`order: {_alias: {sim: DESC}}, limit: k`): a new vector is ranked, an updated one ranks by its new value, and a deleted document is gone, before the graph has caught up. Concurrent writers do not conflict with each other on the index, and their documents are all found. Writes not yet applied when the node stops are found after it restarts, and are applied then.
+
+# `defra.index.vector.maintenance.pending-limit`: Bounding a deferred index's pending writes
+
+- **Parents:** ["go.index.vector.maintenance"]
+- **Scenarios:** ["index::vector_deferred_pending::a_pending_limit_is_stored_and_listed_with_the_pending_count", "index::vector_deferred_pending::a_pending_limit_through_the_index_api_is_stored", "index::vector_deferred_pending::deferred_parameters_without_deferred_maintenance_are_refused", "index::vector_deferred_pending::a_zero_pending_limit_leaves_nothing_pending", "index::vector_deferred_pending::a_negative_pending_limit_accepts_every_document", "index::vector_deferred_pending::a_positive_pending_limit_refuses_a_new_document_until_the_drain_makes_room", "index::vector_deferred_pending::a_pending_document_is_replaced_at_the_limit", "index::vector_deferred_pending::a_refused_statement_and_a_discard_leave_no_count", "net::vector_pending_limit::a_replicated_document_lands_on_a_receiver_at_its_pending_limit", "db::merge::deferred_vector_limit::a_replicated_create_and_update_land_at_the_limit"]
+
+`@index(vector: {maintenance: DEFERRED, deferred: {pendingLimit: N}})`, or `"Deferred": {"PendingLimit": N}` in the vector config the index API and `defradb client index new --vector` take, is stored, and the listed index's `KindDescription` carries `"Deferred": {"PendingLimit": N}`. The spelling is the one Go proposes in sourcenetwork/defradb#5328, which is still open: Go v1.2.0 has neither the member nor a configurable limit, and a Go node drops the member when it decodes a description. A `deferred` object without `maintenance: DEFERRED` fails in SDL with `@index vector deferred requires maintenance DEFERRED` and through the index API with `index '<name>' cannot set deferred parameters unless maintenance is DEFERRED`; one without `pendingLimit` fails with `@index vector deferred must set pendingLimit`. Without the object a deferred index keeps Go's fixed behaviour: it defers until the node counts 1000 pending writes, then updates the graph inline.
+
+`pendingLimit` below zero defers every write, without bound. Zero updates the graph in the writing transaction and leaves nothing pending. Above zero it is a soft limit on the documents with a pending entry, applied to this node's own writes:
+
+- What is counted: the index's pending entries the writing transaction sees, which are the entries committed when it began plus its own, those of its earlier statements included. Entries other transactions have not committed yet are not seen.
+- When it is read: at each write that would give a document its first pending entry, before the entry is written.
+- A write whose document already has a pending entry replaces it and is never refused. If the drain applied that entry after the writing transaction began, the transaction's commit fails with a conflict, so a replacement never brings back an applied entry. A delete of a document whose value the index does not index (no vector, or one its metric cannot rank, such as a zero vector under cosine) writes nothing and is never refused.
+- Any other write is refused when the count is at or above the limit, with `deferred vector index pending limit reached. Index: <name>, Limit: <N>` and, on the in-process and Rust HTTP clients, the code `VECTOR_PENDING_LIMIT` (`extensions.code`, the REST body's `code`). The refused statement changes neither its documents nor the pending set; in an explicit transaction only that statement rolls back. The same write can succeed once the drain has applied pending writes.
+- Replicated writes: a peer's create, update or delete that this node merges is never refused for the limit. It lands with its pending entry however full the set is, so replication never stalls on a local admission rule, and a document linked from a branchable collection's block is not skipped. The pending set may exceed the limit by what peers send; the limit bounds local writes.
+- Overshoot: local writers that run at the same time do not see each other's entries, so the stored set can pass the limit by what they add. Each writer adds a document only while the set it sees holds fewer than N, so with W local writers running at once their documents number at most W × N, plus what peers send; a lone writer never passes N by its own writes.
+- No residue: nothing is reserved outside the pending set. A statement that rolls back, a discarded or aborted transaction and a crash leave the count exactly as the stored set they leave.
+
+The listed index's `Execution.Pending` reports how many pending writes a deferred index holds: the stored entries, or inside a transaction the entries that transaction sees. Outside a transaction, a listing reads every collection's build states and pending counts from one snapshot.
 
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 
