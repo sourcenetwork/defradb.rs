@@ -14,6 +14,7 @@ mod receive_gate;
 mod replay_overlap;
 mod sticky_disconnect;
 mod stream_protocols;
+mod vector_pending_limit;
 mod info {
     mod connect_peers;
     mod disconnect_peers;
