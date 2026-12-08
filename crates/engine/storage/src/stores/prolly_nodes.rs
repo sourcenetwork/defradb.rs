@@ -24,7 +24,10 @@ use crate::corekv::{
 };
 use defra_core::thread_bounds::MaybeBoxFuture;
 
+mod publish;
 mod schedule;
+
+use publish::PublishNodes;
 
 pub use schedule::reclaim_every;
 
@@ -36,7 +39,7 @@ const SHA2_256: u64 = 0x12;
 /// The bytes every node key starts with (`families`).
 const PREFIX: u8 = b't';
 
-// An Ordinary key so root-list changes invalidate a reclaim decision.
+// An Ordinary key so both publication and reclaim validate the live roots.
 const ROOTS_KEY: &[u8] = b"x/prolly-roots";
 
 /// How many node keys one bounded sweep examines before it resumes.
@@ -63,6 +66,10 @@ trait LiveRoots: MaybeSendSync {
 }
 
 /// A [`prolly::Store`] over a regolith store.
+///
+/// Each underlying store has one publication owner for all its Prolly trees.
+/// Other handles may read nodes. The owner keeps the complete live root set
+/// and passes it to every [`Self::publish`]. Reclaim uses that same set.
 pub struct ProllyNodes<S> {
     store: Arc<S>,
     retry: RetryOptions,
@@ -92,14 +99,20 @@ where
     S: Store + 'static,
 {
     /// Replaces the store's complete live root set and writes the nodes it
-    /// needs in one commit. The caller must coordinate publications for the
-    /// store and supply every live root, including roots of unchanged trees.
-    /// Reclamation may delete nodes reachable only from an omitted root.
+    /// needs in one commit. Only the store's publication owner may call this.
+    /// Include roots of unchanged trees and roots that readers still need.
+    ///
+    /// Every successful call replaces the previous list in full, including
+    /// when called through a different handle. A second owner publishing
+    /// only its own roots makes the first owner's trees eligible for deletion
+    /// by the next reclaim. Transfer the full root set when handing off
+    /// ownership.
     ///
     /// Pending nodes remain encoded in memory until a successful publication.
     /// The commit writes the reachable pending nodes and drops the rest from
     /// the buffer. A failed publication retains the buffer for retry.
-    /// Publication walks the previous live roots to validate reused nodes.
+    /// Publication skips subtrees whose hashes are reachable by key from a
+    /// previous live root. Other subtrees are checked and written as needed.
     ///
     /// A build must fit the process's memory budget and Regolith's 1 GiB
     /// record limit. Before using this store for production-sized builds,
@@ -333,43 +346,6 @@ where
             Arc::make_mut(&mut self.pending).insert(hash, bytes);
         }
         Ok(hash)
-    }
-}
-
-struct PublishNodes {
-    writes: Arc<RapidHashMap<Hash, Vec<u8>>>,
-    roots: Vec<Hash>,
-}
-
-impl RetryAttemptFn for PublishNodes {
-    fn run<'txn>(&'txn mut self, txn: &'txn mut dyn RetryTxn) -> RetryAttemptFuture<'txn> {
-        Box::pin(async move {
-            let previous = read_roots(txn).await?;
-            let mut fringe = self.roots.clone();
-            let mut kept = if fringe.is_empty() {
-                RapidHashSet::new()
-            } else {
-                mark_roots(txn, previous).await?
-            };
-            while let Some(hash) = fringe.pop() {
-                if !kept.insert(hash) {
-                    continue;
-                }
-                let stored;
-                let bytes = if let Some(bytes) = self.writes.get(&hash) {
-                    bytes.as_slice()
-                } else {
-                    // An unmarked node can disappear before this commit.
-                    stored = read_node(txn, hash).await?;
-                    &stored
-                };
-                add_children(bytes, &mut fringe)?;
-                txn.set(&node_key(&hash), bytes).await?;
-            }
-            let encoded: Vec<_> = self.roots.iter().flat_map(|root| root.0).collect();
-            txn.set(ROOTS_KEY, &encoded).await?;
-            Ok(Box::new(()) as RetryAttemptValue)
-        })
     }
 }
 
