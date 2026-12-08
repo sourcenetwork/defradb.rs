@@ -452,6 +452,10 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         QueryError::Execution(message) => http_error_from_backend_message(message.clone()),
         QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
         QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message()),
+        QueryError::VectorPendingLimit(_) => HttpError::Refused {
+            message: message(),
+            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
+        },
         _ => HttpError::BadRequest(message()),
     }
 }
@@ -541,6 +545,10 @@ pub(crate) fn document_refused(error: &query::documents::Error) -> HttpError {
         Error::DocumentNotFound => HttpError::NotFound(message()),
         Error::Conflict => HttpError::TransactionConflict,
         Error::UniqueViolation(_) => HttpError::UniqueViolation(message()),
+        Error::VectorPendingLimit(_) => HttpError::Refused {
+            message: message(),
+            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
+        },
         Error::Request(_)
         | Error::SecondaryRelation(_)
         | Error::CollectionNotFound
