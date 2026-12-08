@@ -58,8 +58,8 @@ mod tests {
             Error::UnsupportedEnvelope
         ));
         assert!(matches!(
-            request_refusal(&[2; 1217], unsupported()),
-            Error::UnsupportedEnvelope
+            request_refusal(&[2; 1217], crypto::error::crypto_error("failed")),
+            Error::Crypto(_)
         ));
     }
 }

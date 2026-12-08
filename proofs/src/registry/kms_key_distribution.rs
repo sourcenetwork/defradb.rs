@@ -13,7 +13,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         name: "INV_HarvestLearnsNoKeyOfThisLine / INV_UsesOnlyHybrid / INV_RefusalCarriesNoKey: a key of this line never sits under X25519 alone, a classical reply is never used, a refusal carries no key",
         axis: Tla,
         anchor: "crates/database/kms/src/defra_kms.rs serve_request; crates/database/kms/src/remote.rs RemoteKeys::fetch_batch; crates/database/p2p/src/kms/pubsub_transport.rs dispatch_incoming; crates/foundation/crypto/src/encryption/hybrid_ecies.rs derive_keys",
-        model_ref: "MC_HybridKmsEnvelope_{Green,Red_ServesClassical,Red_AdvertisesX25519,Red_AcceptsClassical,Red_X25519OnlyKeys}.cfg",
+        model_ref: "MC_HybridKmsEnvelope_{Green,Red_ServesClassical,Red_RefusalCarriesKey,Red_AdvertisesX25519,Red_AcceptsClassical,Red_X25519OnlyKeys}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/database/kms/src/defra_kms_tests.rs serve_request_returns_block_bytes_sealed_under_x_wing, get_keys_identifies_the_requesting_node_on_the_wire; crates/database/kms/src/defra_kms_envelope_tests.rs a_version_1_reply_or_block_is_refused_and_nothing_is_stored; crates/database/p2p/src/kms/pubsub_transport.rs legacy_request_gets_only_a_correlated_refusal; crates/foundation/crypto/src/encryption/hybrid_ecies_tests.rs knowing_the_x25519_secret_without_the_ml_kem_secret_opens_nothing",
     },

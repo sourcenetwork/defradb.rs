@@ -562,7 +562,8 @@ fresh X-Wing key for the request, advertised in the request's
 `EphemeralPublicKey` field as the version byte `2` followed by the 1216-byte
 encapsulation key (1217 bytes). The key holder encapsulates once per reply and
 returns `2` followed by the 1120-byte X-Wing ciphertext (1121 bytes) in the
-reply's `EphemeralPublicKey` field. Each released encryption block is
+reply's `EphemeralPublicKey` field; a reply that releases no block carries
+none. Each released encryption block is
 `2 ‖ nonce (12) ‖ AES-GCM ciphertext and tag ‖ HMAC (32)`, sealed under the
 reply's keys with its CID as associated data; the keys bind the requester's
 key, the encapsulation and the key holder's peer id. A 39-byte encryption

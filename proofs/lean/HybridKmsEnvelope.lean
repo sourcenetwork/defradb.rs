@@ -55,7 +55,7 @@ def macSize : Nat := 32
 def aeadSize : Nat := 12 + 16
 
 -- Why a value is refused: `crypto::Error::UnsupportedEnvelope`, or a sealed
--- key too short to hold its HMAC.
+-- key too short to hold its version, nonce, tag and HMAC.
 inductive Refusal where
   -- Another version byte, or the right one with the wrong length.
   | unsupported
@@ -233,7 +233,7 @@ theorem readSealed_seal (s : Sealed) (hb : aeadSize ≤ s.body.length)
     have hmac : (body ++ mac).drop ((body ++ mac).length - macSize) = mac := by
       rw [hlen]
       exact List.drop_left' (by omega)
-    -- The version matches, the length covers the HMAC, and each part is cut
+    -- The version matches, the length covers the nonce, tag and HMAC, and each part is cut
     -- where it was put.
     simp only [sealKey, readSealed, ne_eq, not_true_eq_false, if_false]
     rw [if_neg (by omega), hbody, hmac]
