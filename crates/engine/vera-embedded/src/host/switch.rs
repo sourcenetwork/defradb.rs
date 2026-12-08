@@ -34,6 +34,11 @@ trait DeviceHeading: FnOnce(&HostDevice) -> HostDevice {}
 impl<F> DeviceHeading for F where F: FnOnce(&HostDevice) -> HostDevice {}
 
 type SwitchNode<State, T> = for<'node> fn(State, &'node mut EmbeddedNode) -> Switch<'node, T>;
+type HybridPromotion = (
+    SoloKeys,
+    vera_node::HybridTermAuthorization,
+    Option<vera_client::HybridRpcEndpoint>,
+);
 
 impl HostedNode {
     /// The deployment's genesis record and key material, as
@@ -54,8 +59,43 @@ impl HostedNode {
     /// Whether the node runs as the deployment's validator: as its only
     /// device or as the active one. `false` for a backup and once stopped.
     pub async fn is_active(&self) -> bool {
+        if self.planned_retirement().is_some() {
+            return false;
+        }
         let slot = self.held.read().await;
-        slot.node.is_some() && !matches!(slot.device, HostDevice::Backup { .. })
+        running(&slot).is_ok() && !matches!(slot.device, HostDevice::Backup { .. })
+    }
+
+    /// Read the currently hosted thread's certified retirement without taking the slot lock.
+    #[must_use]
+    pub fn planned_retirement(&self) -> Option<vera_node::PlannedVoterRetirement> {
+        self.link.planned_retirement()
+    }
+
+    /// Clone the retirement watch of the linked thread without waiting on the slot.
+    ///
+    /// The watch stays attached to that thread across a switch. Poll the hosted
+    /// slot again for the replacement's watch.
+    #[must_use]
+    pub fn retirement_watch(&self) -> Option<vera_node::RetirementWatch> {
+        self.link.retirement_watch()
+    }
+
+    /// Wait for a planned retirement across switches, or `None` on host stop.
+    ///
+    /// A pending wait yields the hosted slot when a switch or stop needs it.
+    pub async fn wait_for_planned_retirement(&self) -> Option<vera_node::PlannedVoterRetirement> {
+        self.held
+            .watch(|node, _| {
+                let watch = node.retirement_watch();
+                Box::pin(async move {
+                    match watch.wait().await {
+                        Some(retirement) => retirement,
+                        None => std::future::pending().await,
+                    }
+                })
+            })
+            .await
     }
 
     /// The term this device holds. A deployment whose active device never
@@ -72,8 +112,11 @@ impl HostedNode {
 
     /// Announce that `successor`, one of the configured devices that the
     /// deployment's device list holds, takes the deployment over, and return
-    /// the term change to certify: this device and the successor approve it
-    /// ([`approve_term`](Self::approve_term)), or the account key does. A
+    /// the term change to certify: a majority of the listed devices approves
+    /// it ([`approve_term`](Self::approve_term) on
+    /// [`term_approvals_required`](Self::term_approvals_required) of them), or
+    /// the account key does. With more than three devices listed, this
+    /// device and the successor are not enough. A
     /// successor the list does not hold is refused with
     /// [`TermRefusal::UnknownDevice`](vera_node::TermRefusal::UnknownDevice).
     /// The node proposes nothing more until it follows the successor or
@@ -137,6 +180,81 @@ impl HostedNode {
                 (keys, certificate),
                 |(keys, certificate), node| Box::pin(node.take_over(keys, certificate)),
             )
+            .await?)
+    }
+
+    /// Follow a hybrid holder and rebind the document provider before reopening its link.
+    pub async fn follow_hybrid(
+        &self,
+        authorization: vera_node::HybridTermAuthorization,
+    ) -> crate::Result<Vec<DiscardedSubmission>> {
+        let endpoint = self.hybrid_rpc().cloned().ok_or_else(|| {
+            HostError::refused(
+                vera_node::TermRefusal::Policy("hybrid follower has no shared RPC endpoint".into())
+                    .into(),
+            )
+        })?;
+        let change = authorization.certificate.change;
+        let heading = move |device: &HostDevice| following(device, change.holder.as_slice());
+        Ok(self
+            .switch_from_retirement(
+                heading,
+                change,
+                (authorization, endpoint),
+                |(authorization, endpoint), node| {
+                    Box::pin(node.follow_hybrid_routed(authorization, endpoint))
+                },
+                Some(|(authorization, endpoint), node| {
+                    Box::pin(node.follow_retired_hybrid_routed(authorization, endpoint))
+                }),
+            )
+            .await?)
+    }
+
+    /// Promote the embedded device using a hybrid authorization.
+    pub async fn take_over_hybrid(
+        &self,
+        keys: SoloKeys,
+        authorization: vera_node::HybridTermAuthorization,
+    ) -> crate::Result<()> {
+        self.promote_hybrid(
+            keys,
+            authorization,
+            |(keys, authorization, endpoint), node| {
+                Box::pin(node.take_over_hybrid_with_rpc(keys, authorization, endpoint))
+            },
+        )
+        .await
+    }
+
+    /// Promote at the certified successor boundary with a rotated local finality key.
+    pub async fn take_over_hybrid_planned(
+        &self,
+        keys: SoloKeys,
+        authorization: vera_node::HybridTermAuthorization,
+    ) -> crate::Result<()> {
+        self.promote_hybrid(
+            keys,
+            authorization,
+            |(keys, authorization, endpoint), node| {
+                Box::pin(node.take_over_hybrid_planned_with_rpc(keys, authorization, endpoint))
+            },
+        )
+        .await
+    }
+
+    async fn promote_hybrid(
+        &self,
+        keys: SoloKeys,
+        authorization: vera_node::HybridTermAuthorization,
+        promote: SwitchNode<HybridPromotion, ()>,
+    ) -> crate::Result<()> {
+        let kept = keys.clone();
+        let heading = move |device: &HostDevice| activated(device, &kept);
+        let change = authorization.certificate.change;
+        let endpoint = self.hybrid_rpc().cloned();
+        Ok(self
+            .switch(heading, change, (keys, authorization, endpoint), promote)
             .await?)
     }
 
@@ -231,17 +349,48 @@ impl HostedNode {
     where
         H: DeviceHeading,
     {
+        self.switch_from_retirement(heading, committed, state, switch, None)
+            .await
+    }
+
+    async fn switch_from_retirement<T, H, State>(
+        &self,
+        heading: H,
+        committed: TermChange,
+        state: State,
+        switch: SwitchNode<State, T>,
+        follow_retired: Option<SwitchNode<State, T>>,
+    ) -> Result<T, HostError>
+    where
+        H: DeviceHeading,
+    {
         if self.stopping.is_set() {
             return Err(HostError::NotRunning);
         }
         let replaced = self.held.replace().await;
-        // An empty slot has no node to switch, and keeps the device a failed
-        // switch recorded for `complete_switch`.
-        if replaced.node.is_none() {
-            return Err(HostError::NotRunning);
-        }
+        let node = replaced.node.as_ref().ok_or(HostError::NotRunning)?;
+        let retirement = node.retirement_watch().current();
+        let switch = match retirement {
+            Some(retired) => follow_retired.ok_or(HostError::Retired(retired))?,
+            None => switch,
+        };
         let target = heading(&replaced.device);
-        let mut held = Settling::new(replaced, target, committed, &self.link, &self.bound);
+        if retirement.is_some() && !target.is_backup() {
+            return Err(HostError::refused(
+                vera_node::TermRefusal::Policy(
+                    "retired voter has no configured route to the replacement".into(),
+                )
+                .into(),
+            ));
+        }
+        let mut held = Settling::new(
+            replaced,
+            target,
+            committed,
+            &self.link,
+            &self.bound,
+            retirement.is_some(),
+        );
         let node = held.node.as_mut().ok_or(HostError::NotRunning)?;
         // A stop that began, also before the slot was free, drops the switch
         // where it stands, as Vera recovers an interruption: the stop, or
@@ -250,6 +399,9 @@ impl HostedNode {
         let ended = self.unless_stopped(switch(state, node)).await;
         held.switched = matches!(ended, Bounded::Done(Ok(_)));
         let running = held.settle();
+        if let Some(retired) = self.planned_retirement().filter(|_| retirement.is_none()) {
+            return Err(HostError::Retired(retired));
+        }
         match ended {
             Bounded::Done(Ok(value)) => Ok(value),
             Bounded::Done(Err(source)) => Err(HostError::Switch { source, running }),
@@ -271,6 +423,7 @@ struct Settling<'held> {
     link: &'held Link,
     bound: &'held Atom<SocketAddr>,
     switched: bool,
+    retired_follow: bool,
     settled: bool,
 }
 
@@ -281,6 +434,7 @@ impl<'held> Settling<'held> {
         committed: TermChange,
         link: &'held Link,
         bound: &'held Atom<SocketAddr>,
+        retired_follow: bool,
     ) -> Self {
         Self {
             slot,
@@ -289,6 +443,7 @@ impl<'held> Settling<'held> {
             link,
             bound,
             switched: false,
+            retired_follow,
             settled: false,
         }
     }
@@ -297,18 +452,22 @@ impl<'held> Settling<'held> {
         self.settled = true;
         if !self.switched {
             self.switched = self.slot.node.as_ref().is_some_and(|node| {
+                let accepted = node.accepted_term_change();
+                if self.retired_follow {
+                    return self.target.is_backup() && accepted == Some(self.committed);
+                }
                 committed(
-                    node.term_certificate().as_ref(),
-                    node.export().is_ok(),
+                    accepted.as_ref(),
+                    node.is_backup(),
                     &self.committed,
                     &self.target,
                 )
             });
         }
         let running = settle(&mut self.slot, self.target.clone(), self.switched);
-        if let Some(node) = self.slot.node.as_ref() {
+        if let Some(node) = self.slot.node.as_ref().filter(|_| running) {
             self.bound.store(node.p2p_addr());
-            self.link.open(node.rpc());
+            self.link.open(node, self.slot.device.is_backup());
         }
         running
     }
@@ -336,24 +495,16 @@ impl Drop for Settling<'_> {
     }
 }
 
-/// Whether a node that holds `held` and can (`exports`) or cannot export
-/// key material runs as the switch to `target` that accepted `change`
-/// left it: it holds that certificate and runs in that role. A refused
-/// certificate of any term or holder records nothing, also one whose term
-/// is at or below the node's (proofs/tla/EmbeddedVeraSwitch.tla,
-/// MatchesHeld).
+/// A switch committed if the node accepted the exact change and runs in
+/// the target role (proofs/tla/EmbeddedVeraSwitch.tla, MatchesHeld).
 fn committed(
-    held: Option<&TermCertificate>,
-    exports: bool,
+    held: Option<&TermChange>,
+    node_is_backup: bool,
     change: &TermChange,
     target: &HostDevice,
 ) -> bool {
-    held.is_some_and(|held| held.change == *change)
-        && match target {
-            HostDevice::Active { .. } => exports,
-            HostDevice::Backup { .. } => !exports,
-            HostDevice::Alone => true,
-        }
+    held == Some(change)
+        && (matches!(target, HostDevice::Alone) || node_is_backup == target.is_backup())
 }
 
 /// Whether the slot's node still runs after a switch ended, however it
@@ -376,6 +527,18 @@ pub(super) fn settle(slot: &mut Slot, target: HostDevice, switched: bool) -> boo
         .node
         .as_mut()
         .is_some_and(|node| node.failed().now_or_never().is_none());
+    if slot
+        .node
+        .as_ref()
+        .and_then(|node| node.retirement_watch().current())
+        .is_some()
+    {
+        if switched && target.is_backup() {
+            slot.node = None;
+            slot.device = target;
+        }
+        return false;
+    }
     if !running {
         slot.node = None;
     }
@@ -442,7 +605,11 @@ fn following(device: &HostDevice, holder: &[u8]) -> HostDevice {
 }
 
 fn running(slot: &Slot) -> Result<&EmbeddedNode, HostError> {
-    slot.node.as_ref().ok_or(HostError::NotRunning)
+    let node = slot.node.as_ref().ok_or(HostError::NotRunning)?;
+    if let Some(retirement) = node.retirement_watch().current() {
+        return Err(HostError::Retired(retirement));
+    }
+    Ok(node)
 }
 
 #[cfg(test)]

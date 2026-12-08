@@ -27,6 +27,7 @@ resources:
 
 async fn start(directory: &Path, policies: Vec<SeededPolicy>) -> HostedNode {
     let config = HostConfig {
+        transport: Default::default(),
         data_dir: directory.join("vera"),
         deployment: Deployment {
             sealed_bulletin: false,

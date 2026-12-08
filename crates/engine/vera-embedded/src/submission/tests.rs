@@ -196,3 +196,73 @@ fn a_receipt_the_new_node_holds_is_returned_though_the_old_node_stopped() {
         "the record let go of it with its receipt"
     );
 }
+
+const NODE_STATUS: &str = "vera_nodeStatus";
+const STATUS_BYTES: usize = 64 << 10;
+
+struct HolderStatus;
+
+impl RpcTransport for HolderStatus {
+    fn call<'request>(
+        &'request self,
+        method: &'request str,
+        params: Value,
+        max_bytes: usize,
+    ) -> MaybeBoxFuture<'request, vera::Result<Value>> {
+        assert_eq!(method, NODE_STATUS);
+        assert_eq!(params, serde_json::json!([]));
+        assert_eq!(max_bytes, STATUS_BYTES);
+        Box::pin(async { Ok(serde_json::json!({ "finalizedHeight": 31 })) })
+    }
+}
+
+#[nuclei::test]
+async fn a_backup_samples_status_from_its_holder_and_refuses_an_absent_route() {
+    let edge = edge::testing::edge();
+    let local = edge::compat(async {
+        vera_jsonrpc::RpcServer::new(
+            vera_jsonrpc::NodeState::new(7, 0, 1),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .into_local()
+        .unwrap()
+    })
+    .await;
+    let transport = EmbeddedTransport::linked(
+        crate::link::Link::new(local.clone(), true),
+        Duration::from_secs(2),
+        &edge,
+    );
+    let relay = transport.with_submission_relay(Arc::new(HolderStatus));
+    let params = || serde_json::json!([]);
+    assert!(transport
+        .call_holder(NODE_STATUS, params(), STATUS_BYTES)
+        .await
+        .is_err());
+    assert_eq!(
+        relay
+            .call_holder(NODE_STATUS, params(), STATUS_BYTES)
+            .await
+            .unwrap()["finalizedHeight"],
+        31
+    );
+    assert_eq!(
+        relay
+            .call(NODE_STATUS, serde_json::json!([]), STATUS_BYTES)
+            .await
+            .unwrap()["chainId"],
+        7
+    );
+
+    #[cfg(feature = "node")]
+    {
+        transport.rpc.open_local_fixture(&local, false);
+        assert_eq!(
+            relay
+                .call_holder(NODE_STATUS, params(), STATUS_BYTES)
+                .await
+                .unwrap()["chainId"],
+            7
+        );
+    }
+}

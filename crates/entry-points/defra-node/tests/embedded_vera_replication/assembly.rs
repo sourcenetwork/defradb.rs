@@ -14,7 +14,7 @@ use identity::Did;
 use vera::vera_rs::{DelegationSigner, Ed25519Signer};
 use zanzibar::types::Subject;
 
-use super::peer::{Blocks, PeerSpec};
+use super::peer::PeerSpec;
 
 /// The compressed secp256k1 key of the account that administers every
 /// deployment.
@@ -99,11 +99,10 @@ fn signer(spec: &PeerSpec) -> Arc<dyn DelegationSigner> {
     signer
 }
 
-/// The builder every peer starts from: its store, its key, pinc on the
-/// peer's port (one the system chooses on its first start), and unsigned
-/// writes when asked for.
+/// The builder every peer starts from: its store, its key, and pinc on the
+/// peer's port (one the system chooses on its first start).
 fn builder(spec: &PeerSpec) -> defra_node::NodeBuilder {
-    let builder = Node::builder()
+    Node::builder()
         .data_path(spec.home.join("data"))
         .with_document_projector(Arc::new(Addressed))
         .with_signing_key(SigningKey::Ed25519(spec.owner.key.clone()))
@@ -114,11 +113,7 @@ fn builder(spec: &PeerSpec) -> defra_node::NodeBuilder {
             ),
             peer_key: PeerKeySource::Store,
             ..Default::default()
-        });
-    match spec.blocks {
-        Blocks::Signed => builder,
-        Blocks::Unsigned => builder.with_identity_only(),
-    }
+        })
 }
 
 /// A peer on a deployment of its own, serving its JSON-RPC methods on `rpc`
@@ -136,6 +131,7 @@ pub(crate) async fn own(
             }),
         ))
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: spec.home.join("vera"),
             deployment: EmbeddedVeraDeployment {
                 sealed_bulletin: false,
@@ -188,6 +184,17 @@ pub(crate) async fn shared(spec: &PeerSpec, rpc: SocketAddr, trust: &EmbeddedVer
             keyring: keyring(spec),
             tuning: vera::AcpTuning::default(),
         })
+        .build()
+        .await
+        .expect("node")
+}
+
+/// A peer outside Vera mode over the store it had: document access is the
+/// local engine's, and the node keeps its identity but signs nothing, so a
+/// request writes unsigned blocks unless its caller signs with its own key.
+pub(crate) async fn outside(spec: &PeerSpec) -> Node {
+    builder(spec)
+        .with_identity_only()
         .build()
         .await
         .expect("node")

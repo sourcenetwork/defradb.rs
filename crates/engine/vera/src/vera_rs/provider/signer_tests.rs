@@ -16,9 +16,7 @@ use serde_json::Value;
 use vera_domain::NativeTx;
 
 use super::transport_tests::{Silent, Workers};
-use super::{
-    trusted_key, Follow, Follower, IAcp, ProviderChain, ProviderError, VeraProvider, VeraRsProvider,
-};
+use super::{Follow, Follower, IAcp, ProviderChain, ProviderError, VeraProvider, VeraRsProvider};
 use crate::vera_rs::client::tests::{Recorded, TRUSTED_KEY};
 use crate::vera_rs::client::VeraRsClient;
 use crate::vera_rs::did_spelling;
@@ -56,7 +54,6 @@ pub(super) async fn provider(
         chain: ProviderChain {
             client: client.clone(),
             light_client: light_client.clone(),
-            trusted: trusted_key(TRUSTED_KEY).expect("trusted key"),
             timeout: Duration::from_secs(5),
             fallback: Arc::new(Fallback::new(Duration::from_millis(200))),
         },
@@ -77,7 +74,6 @@ pub(super) async fn provider(
         genesis_id: Arc::new(regolith::sync::OnceCell::new()),
         worker,
         actor_did: did_spelling::defra(signer.did()).into_owned(),
-        trusted: trusted_key(TRUSTED_KEY).expect("trusted key"),
         signer,
         sync_timeout: Duration::from_secs(5),
         receipt_fallback: Arc::new(Fallback::new(Duration::from_millis(200))),

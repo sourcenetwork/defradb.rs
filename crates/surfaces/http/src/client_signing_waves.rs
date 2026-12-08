@@ -65,6 +65,10 @@ impl SigningWaves {
         }
     }
 
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused.is_some()
+    }
+
     /// Open the next wave and return its number. A block the client already
     /// signed in this session, or twice in this wave, is never asked again.
     pub(crate) fn open(&mut self, payloads: &[Arc<[u8]>]) -> Result<u64, SigningWaveError> {

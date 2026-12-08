@@ -13,6 +13,7 @@ use super::{device, release, Deployment, HostConfig, HostDevice, HostError, Host
 
 fn config(directory: &Path) -> HostConfig {
     HostConfig {
+        transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
             sealed_bulletin: false,
@@ -34,6 +35,64 @@ fn config(directory: &Path) -> HostConfig {
         start_deadline: Duration::from_secs(60),
         stop_deadline: Duration::from_secs(10),
     }
+}
+
+#[nuclei::test]
+async fn a_retired_target_is_unroutable_and_cannot_restart_as_active() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    let retirement = vera_node::PlannedVoterRetirement {
+        term: 3,
+        cut: vera_domain::TermCut {
+            height: 127,
+            block: alloy_primitives::B256::repeat_byte(9),
+        },
+        successor_epoch: 4,
+    };
+
+    // Hold the slot exclusively to check that the status and transport read
+    // the retirement signal without waiting for a switch to release it.
+    let replacing = host.held.replace().await;
+    host.link.retire_fixture(retirement);
+    assert_eq!(host.planned_retirement(), Some(retirement));
+    assert!(host.link.rpc().is_none());
+    assert!(!host.is_active().await);
+    drop(replacing);
+
+    assert!(matches!(
+        host.complete_switch().await,
+        Err(Error::Host(HostError::Retired(record))) if record == retirement
+    ));
+    assert!(matches!(
+        host.restart(HostDevice::Alone).await,
+        Err(Error::Host(HostError::Retired(record))) if record == retirement
+    ));
+    host.stop().await.expect("stop");
+}
+
+#[nuclei::test]
+async fn follow_recovery_refuses_a_stopped_active_slot() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    let node = host.held.replace().await.node.take().expect("active slot");
+    node.stop().await.expect("stop");
+
+    let error = host
+        .complete_follow()
+        .await
+        .expect_err("backup-only restart");
+    assert!(
+        error.to_string().contains("no accepted backup role"),
+        "{error}"
+    );
+    assert!(host.held.read().await.node.is_none());
+    host.stop().await.expect("stop");
 }
 
 /// A cancelled `Node::shutdown` drops the stop while a call still reads

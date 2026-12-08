@@ -6,7 +6,7 @@ use rand::TryRng;
 use vera_client::administration::{CommandKeyChange, CommandKeyRecord};
 use vera_client::VERA_ADDRESS;
 use vera_crypto::mldsa65::SigningKey;
-use vera_domain::{ConsensusPublicKey, ExecutionReceipt, NativeRequest, ReceiptResponse};
+use vera_domain::{ExecutionReceipt, FinalityTrust, NativeRequest, ReceiptResponse};
 use vera_modules::vera::abi::IVera;
 use zeroize::Zeroizing;
 
@@ -267,7 +267,7 @@ impl NativeWorker {
     pub fn acknowledge(
         &mut self,
         response: &ReceiptResponse,
-        trusted: &ConsensusPublicKey,
+        trusted: &impl FinalityTrust,
     ) -> crate::Result<ExecutionReceipt> {
         let wire = self
             .pending()
@@ -278,7 +278,9 @@ impl NativeWorker {
             .map_err(failure)?
             .tx_id()
             .0;
-        response.verify(submission, trusted).map_err(failure)?;
+        response
+            .verify_with_finality(submission, trusted)
+            .map_err(failure)?;
         self.confirmed
             .record(&Confirmation {
                 sequence: self.next_sequence(),

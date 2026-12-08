@@ -138,6 +138,19 @@ pub enum Error {
     #[error(transparent)]
     EmbeddedVera(#[from] vera_embedded::Error),
 
+    /// The configured keyring could not supply the validator's transport seed.
+    #[cfg(feature = "embedded-vera")]
+    #[error("failed to open the embedded Vera validator transport key: {0}")]
+    EmbeddedVeraTransportKey(#[source] keyring::Error),
+    /// The validator transport seed stored by the host is malformed.
+    #[cfg(feature = "embedded-vera")]
+    #[error("the embedded Vera validator transport seed must contain 32 bytes")]
+    EmbeddedVeraTransportSeed,
+    /// The host could not generate a validator transport seed.
+    #[cfg(feature = "embedded-vera")]
+    #[error("failed to generate an embedded Vera validator transport seed")]
+    EmbeddedVeraTransportEntropy,
+
     /// A call did not run on the worker pool.
     #[error("{}", .0.caller_message())]
     WorkerPoolCall(#[source] workers::Error),
@@ -204,6 +217,10 @@ pub enum Error {
     /// to keep.
     #[error("an identity-only node needs a node identity")]
     IdentityOnlyNeedsIdentity,
+    /// [`crate::NodeBuilder::with_identity_only`] on a node whose document
+    /// access control is Vera.
+    #[error(transparent)]
+    SigningOffInVeraMode(#[from] defra_core::signing_mode::SigningOffInVeraMode),
     /// Node ACP needs a node identity.
     #[error("can not start nac without identity")]
     NodeAcpNeedsIdentity,
@@ -230,6 +247,21 @@ pub enum Error {
     /// The in-memory regolith store did not open.
     #[error("failed to open in-memory regolith: {0}")]
     MemoryStoreOpen(#[source] storage::Error),
+    /// A purge was asked of a node not in development mode, Go's text.
+    #[error("operation not permitted whilst development mode is disabled. Operation: Purge")]
+    PurgeNeedsDevelopment,
+    /// A purge was asked of a node built without a purge handler.
+    #[error("purge needs the embedding application to wipe the store and restart the node: register a purge handler (NodeBuilder::with_purge_handler)")]
+    PurgeNeedsHandler,
+    /// `shutdown_and_wipe` was called on a node another caller shut down.
+    #[error("the node was already shut down by another caller; nothing was wiped")]
+    WipeAfterShutdown,
+    /// `shutdown_and_wipe` was called while another handle held the node.
+    #[error("the node shut down but another handle to it still holds its store open; drop every other handle before shutdown_and_wipe; nothing was wiped")]
+    WipeWhileHeld,
+    /// The store or a directory the node owns could not be wiped.
+    #[error("failed to wipe the store: {0}")]
+    Wipe(#[source] storage::Error),
     /// The database did not open.
     #[error("failed to open database: {0}")]
     DatabaseOpen(#[source] db::Error),

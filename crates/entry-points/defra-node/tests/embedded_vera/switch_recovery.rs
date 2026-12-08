@@ -115,6 +115,7 @@ fn a_stop_during_a_switch_starts_no_node() {
         // free for the next node, in whichever role the interrupted switch
         // left it.
         let start = |device| HostConfig {
+            transport: Default::default(),
             data_dir: stranded.directory.path().join("vera"),
             deployment: identity(),
             device,
@@ -161,6 +162,7 @@ fn a_stop_during_a_switch_waits_for_the_node() {
             edge.sleep(Duration::from_millis(20)).await;
             let stopped = hosted.stop().await;
             let probe = HostedNode::resume_stopped(&HostConfig {
+                transport: Default::default(),
                 data_dir: stranded.directory.path().join("vera"),
                 deployment: identity(),
                 device: active(&stranded),

@@ -20,9 +20,12 @@ mod held;
 mod pruned_tests;
 mod release;
 mod restart;
+mod submission;
 mod switch;
 #[cfg(test)]
 mod tests;
+mod voter_staging;
+pub use voter_staging::ValidatorEnrollmentContext;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -39,7 +42,7 @@ use vera_domain::{ConsensusPublicKey, PublicKey};
 use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis, ThreadSetup};
 
 pub use device::HostDevice;
-pub use device_list::DeviceChange;
+pub use device_list::{DeviceChange, DeviceTransportEnrollmentContext};
 pub use vera_node::ThreadBudget;
 
 use crate::link::Link;
@@ -68,8 +71,9 @@ pub struct Deployment {
     /// The transport keys ([`DeviceKey`](vera_node::DeviceKey)) of the
     /// account's first devices, which the deployment's device list starts
     /// with: normally the key of the device that deals the deployment. Vera
-    /// adds no key, so a host lists its own. Two listed devices approve a
-    /// term change ([`HostedNode::approve_term`]); later devices are listed
+    /// adds no key, so a host lists its own. A majority of the listed
+    /// devices approves a term change ([`HostedNode::approve_term`],
+    /// [`HostedNode::term_approvals_required`]); later devices are listed
     /// by the account key ([`HostedNode::device_request`]). Part of the
     /// deployment's identity: a directory is reopened only with the same
     /// keys in the same order. A lone validator ([`HostDevice::Alone`]),
@@ -90,7 +94,16 @@ impl Deployment {
     /// and [`HostDevice::Backup`]. Nothing is written. `listen` is the
     /// consensus listener of the device that first runs it.
     pub fn deal(&self, listen: SocketAddr) -> crate::Result<vera_node::SoloDeployment> {
-        vera_node::SoloDeployment::create(&genesis(self.clone())?, listen)
+        self.deal_with_transport(listen, None)
+    }
+
+    /// Deal a fresh deployment with the host's optional hybrid validator transport key.
+    pub fn deal_with_transport(
+        &self,
+        listen: SocketAddr,
+        transport: Option<&vera_node::TransportSeed>,
+    ) -> crate::Result<vera_node::SoloDeployment> {
+        vera_node::SoloDeployment::create_with_transport(&genesis(self.clone())?, listen, transport)
             .map_err(|source| HostError::Device(source).into())
     }
 }
@@ -133,6 +146,8 @@ pub struct HostConfig {
     pub deployment: Deployment,
     /// Which of the account's devices this node is.
     pub device: HostDevice,
+    /// Host-held hybrid transport keys and the proof refresh endpoint.
+    pub transport: vera_node::HostTransport,
     /// Consensus listener. A lone validator dials no peer but still binds
     /// it; `127.0.0.1:0` keeps it on loopback with a port the system picks,
     /// which [`HostedNode::consensus_addr`] reports.
@@ -213,6 +228,10 @@ pub enum HostError {
     Approve(#[source] vera_node::EmbedError),
     #[error("the embedded Vera node holds no device list: {0}")]
     DeviceList(#[source] vera_node::EmbedError),
+    #[error("cannot stage the Vera voter key: {0}")]
+    VoterStaging(String),
+    #[error("cannot install the stopped Vera backup's device proof: {0}")]
+    DeviceTransportProof(String),
     #[error("the administrative request was not applied: {0}")]
     Administration(String),
     #[error("the administrative request was refused: {0}")]
@@ -225,6 +244,8 @@ pub enum HostError {
     NotRunning,
     #[error("the embedded Vera node is running; only a stopped node is started again")]
     Running,
+    #[error("the embedded Vera voter retired in term {} at block {} before epoch {}", .0.term, .0.cut.height, .0.successor_epoch)]
+    Retired(vera_node::PlannedVoterRetirement),
     #[error(
         "the embedded Vera node started in {} belongs to another deployment; {}",
         directory.display(),
@@ -285,6 +306,7 @@ impl HostError {
             | Self::Running
             | Self::DevicesElapsed(_)
             | Self::DeviceList(_)
+            | Self::VoterStaging(_)
             | Self::Administration(_)
             | Self::AdministrationRefused(_)
             | Self::ActiveRecord(_) => true,
@@ -314,6 +336,8 @@ pub struct HostedNode {
     /// The configuration the node was first started with, for a restart.
     /// The device the node runs as is the slot's.
     config: HostConfig,
+    finality_pin: Option<vera_node::Mldsa65ActivationPin>,
+    hybrid_rpc: Option<vera_client::HybridRpcEndpoint>,
     link: Link,
     consensus_key: String,
     /// The same key, which receipts and blocks the host reads are verified
@@ -346,6 +370,19 @@ trait ConfigureTestNode: FnOnce(&mut EmbeddedConfig) {}
 impl<Callback> ConfigureTestNode for Callback where Callback: FnOnce(&mut EmbeddedConfig) {}
 
 impl HostedNode {
+    /// Share the verified endpoint with backup submission and archived proofs.
+    #[must_use]
+    pub fn with_hybrid_rpc(mut self, endpoint: vera_client::HybridRpcEndpoint) -> Self {
+        self.hybrid_rpc = Some(endpoint);
+        self
+    }
+
+    /// The route used by the backup’s submission and evidence clients.
+    #[must_use]
+    pub fn hybrid_rpc(&self) -> Option<&vera_client::HybridRpcEndpoint> {
+        self.hybrid_rpc.as_ref()
+    }
+
     /// Creates or reopens the deployment and returns once the node serves
     /// requests. Its threads run on `edge`'s CPUs when `edge` holds cores of
     /// its own; a refused pin fails the start before the node builds its
@@ -366,7 +403,18 @@ impl HostedNode {
         rpc_listen: Option<SocketAddr>,
         edge: &Edge,
     ) -> crate::Result<Self> {
-        let (settings, threads) = placed(&config, rpc_listen, edge)?;
+        Self::start_serving_with_finality(config, rpc_listen, None, edge).await
+    }
+
+    /// Start with the host's pinned ML-DSA activation and optional evidence archive.
+    pub async fn start_serving_with_finality(
+        config: HostConfig,
+        rpc_listen: Option<SocketAddr>,
+        finality_pin: Option<vera_node::Mldsa65ActivationPin>,
+        edge: &Edge,
+    ) -> crate::Result<Self> {
+        let (mut settings, threads) = placed(&config, rpc_listen, edge)?;
+        settings.finality_pin = finality_pin;
         Self::start_placed(config, settings, threads, edge)
             .await
             .map_err(crate::Error::Host)
@@ -391,6 +439,7 @@ impl HostedNode {
         edge: &Edge,
     ) -> Result<Self, HostError> {
         let moved = active::recorded(&config)?;
+        let finality_pin = settings.finality_pin.clone();
         let node = match edge
             .timeout(config.start_deadline, start_held(settings, edge))
             .await
@@ -405,7 +454,7 @@ impl HostedNode {
             Err(error) => return Err(HostError::Runtime(error)),
         };
         Ok(Self {
-            link: Link::new(node.rpc().clone()),
+            link: Link::hosted(&node, config.device.is_backup()),
             consensus_key: hex::encode(node.consensus_key().encode()),
             trusted: *node.consensus_key(),
             genesis_id: node.genesis_id().0,
@@ -421,6 +470,8 @@ impl HostedNode {
             start_deadline: config.start_deadline,
             stop_deadline: config.stop_deadline,
             config,
+            finality_pin,
+            hybrid_rpc: None,
         })
     }
 
@@ -515,7 +566,12 @@ impl HostedNode {
         let stopped = async {
             let mut held = self.held.replace().await;
             let stopped = match held.node.take() {
-                Some(node) => node.stop().await.map_err(HostError::Stopped),
+                Some(node) => match node.stop().await {
+                    Err(vera_node::EmbedError::Term(
+                        vera_node::TermRefusal::PlannedVoterRetirement { .. },
+                    )) => Ok(()),
+                    outcome => outcome.map_err(HostError::Stopped),
+                },
                 None => Ok(()),
             };
             let released = release::released(&self.config.data_dir, &self.edge)

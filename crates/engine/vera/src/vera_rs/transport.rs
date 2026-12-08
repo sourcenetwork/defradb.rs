@@ -13,4 +13,16 @@ pub trait RpcTransport: MaybeSendSync + 'static {
         params: serde_json::Value,
         max_bytes: usize,
     ) -> MaybeBoxFuture<'request, crate::Result<serde_json::Value>>;
+
+    /// Ask the deployment's configured holder for source-side encryption evidence.
+    /// Replica transports must route to the holder or return an error.
+    /// The caller independently verifies the finalized revision.
+    fn call_holder<'request>(
+        &'request self,
+        method: &'request str,
+        params: serde_json::Value,
+        max_bytes: usize,
+    ) -> MaybeBoxFuture<'request, crate::Result<serde_json::Value>> {
+        self.call(method, params, max_bytes)
+    }
 }

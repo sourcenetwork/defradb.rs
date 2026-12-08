@@ -115,7 +115,10 @@ async fn an_invalid_trusted_key_is_refused_before_a_transport_is_used() {
             )
             .await,
         );
-        assert!(injected.starts_with("invalid trusted consensus key: "));
+        assert!(
+            injected.starts_with("invalid trusted consensus key: "),
+            "{injected}"
+        );
         assert_eq!(injected, by_url);
         assert!(rpc.calls.pop().is_none());
         assert_eq!(acp.calls.load(Ordering::Relaxed), 0);

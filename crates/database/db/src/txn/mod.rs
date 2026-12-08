@@ -71,7 +71,7 @@ impl datastore::multistore::ProjectionAcpInputs for ProjectionInputs {
             query::prepared::PreparedInputKind::ProjectionAcp,
             bytes.to_vec(),
         );
-        self.0.projection_authority(&request).map(|authority| {
+        self.0.relationship_authority(&request).map(|authority| {
             Arc::new(ProjectionAuthority(authority))
                 as Arc<dyn datastore::multistore::ProjectionAuthority>
         })
@@ -353,6 +353,13 @@ where
         self.shared_collections
             .as_ref()?
             .peek(|map| map.get(name).cloned())
+    }
+
+    /// The database's cached current handle for `version_id`, if it has one.
+    pub(crate) fn shared_collection_by_version_id(&self, version_id: &str) -> Option<Collection> {
+        self.shared_collections
+            .as_ref()?
+            .peek(|map| map.by_version(version_id).cloned())
     }
 
     /// Create a new explicit DbTxn.

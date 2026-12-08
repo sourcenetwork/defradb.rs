@@ -7,6 +7,7 @@
 pub mod bls;
 pub mod ed25519;
 pub mod generation;
+pub mod ml_dsa;
 pub mod secp256k1;
 pub mod secp256r1;
 

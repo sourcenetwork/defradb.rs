@@ -309,10 +309,10 @@ opt-level = "z"
 opt-level = "z"
 
 [patch.crates-io]
-# Vera native SDK revision for hybrid worker requests.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7" }
+# The Vera post-quantum integration branch (vera.rs `iverc/pq`), one revision for every Vera crate.
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "2cc9063eb5b16e76bc25685401f21603e0c21d78" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "2cc9063eb5b16e76bc25685401f21603e0c21d78" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "2cc9063eb5b16e76bc25685401f21603e0c21d78" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "2cc9063eb5b16e76bc25685401f21603e0c21d78" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "2cc9063eb5b16e76bc25685401f21603e0c21d78" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "2cc9063eb5b16e76bc25685401f21603e0c21d78" }

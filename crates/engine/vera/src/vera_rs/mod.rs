@@ -7,6 +7,9 @@ mod delegation_parity;
 #[cfg(not(target_arch = "wasm32"))]
 mod follow;
 #[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod header_catchup;
+#[cfg(not(target_arch = "wasm32"))]
 mod outcome_note;
 #[cfg(not(target_arch = "wasm32"))]
 mod policy_id;
@@ -27,7 +30,9 @@ use vera_delegation::{abi, policy_cmd, signer};
 pub use vera_delegation::did_spelling;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use acp_light_client::{AcpTransport, HeaderStream, TransportError};
+pub use acp_light_client::{
+    AcpLightClient, AcpTransport, FreshnessPolicy, HeaderStream, TransportError,
+};
 pub use bearer::{
     caller_delegation, request_delegation, request_delegation_at, BearerError,
     CallerDelegationError, RequestBinding, MAX_REQUEST_LIFETIME,
@@ -38,7 +43,10 @@ pub use command_digest::request_digest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use policy_id::predict_policy_id;
 #[cfg(not(target_arch = "wasm32"))]
-pub use provider::{GenesisSource, SealedBulletinCommand, SealedBulletinError, VeraRsProvider};
+pub use provider::{
+    GenesisSource, Mldsa65FinalityConfig, SealedBulletinCommand, SealedBulletinConfirmation,
+    SealedBulletinError, SealedBulletinFence, SealedBulletinPublication, VeraRsProvider,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::RpcTransport;
 #[cfg(not(target_arch = "wasm32"))]
@@ -49,3 +57,11 @@ pub use vera_delegation::signer::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use worker::NativeWorker;
+
+/// Shared authenticated RPC routing for embedded backup clients.
+pub use vera_client::HybridRpcEndpoint;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod voter_staging;
+#[cfg(not(target_arch = "wasm32"))]
+pub use voter_staging::voter_enrollment_context;

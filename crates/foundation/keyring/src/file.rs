@@ -62,6 +62,27 @@ impl FileKeyring {
         })
     }
 
+    /// Open a private keyring directory without creating it or adjusting its permissions.
+    #[cfg(unix)]
+    pub fn open_existing(dir: impl AsRef<Path>, password: impl Into<Vec<u8>>) -> Result<Self> {
+        use std::io::{Error as IoError, ErrorKind};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = dir.as_ref();
+        let metadata = fs::symlink_metadata(dir)?;
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(IoError::new(
+                ErrorKind::PermissionDenied,
+                "keyring directory is not private",
+            )
+            .into());
+        }
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            password: Zeroizing::new(password.into()),
+        })
+    }
+
     fn key_path(&self, name: &str) -> Result<PathBuf> {
         KeyName::validate(name)?;
         Ok(self.dir.join(name))

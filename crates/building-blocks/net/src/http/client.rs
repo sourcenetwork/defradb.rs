@@ -42,6 +42,7 @@ struct Inner {
     inflight: Inflight,
     timeout: Option<Duration>,
     default_headers: HeaderMap,
+    follow_redirects: bool,
     proxies: Option<Arc<Matcher>>,
 }
 
@@ -127,6 +128,9 @@ impl Client {
     ) -> Result<Response, Error> {
         for _ in 0..=REDIRECT_LIMIT {
             let response = self.exchange(&parts).await?;
+            if !self.inner.follow_redirects {
+                return Ok(Response::new(response, parts.url, deadline, busy));
+            }
             match redirect(&parts, &response)? {
                 Some(next) => parts = next,
                 None => return Ok(Response::new(response, parts.url, deadline, busy)),
@@ -214,6 +218,7 @@ pub struct ClientBuilder {
     proxies: bool,
     tls: ClientTls,
     default_headers: HeaderMap,
+    follow_redirects: bool,
 }
 
 impl ClientBuilder {
@@ -227,6 +232,7 @@ impl ClientBuilder {
             proxies: true,
             tls: ClientTls::default(),
             default_headers: HeaderMap::new(),
+            follow_redirects: true,
         }
     }
 
@@ -256,6 +262,12 @@ impl ClientBuilder {
     /// Ignores the system's proxies.
     pub fn no_proxy(mut self) -> Self {
         self.proxies = false;
+        self
+    }
+
+    /// Return redirect responses without issuing another request.
+    pub fn no_redirect(mut self) -> Self {
+        self.follow_redirects = false;
         self
     }
 
@@ -311,6 +323,7 @@ impl ClientBuilder {
                 inflight,
                 timeout: self.timeout,
                 default_headers: self.default_headers,
+                follow_redirects: self.follow_redirects,
                 proxies,
             }),
         }

@@ -387,6 +387,14 @@ where
             &self.db.options().embedding_config(),
         )
         .await;
+        if context
+            .signing()
+            .is_some_and(|signing| signing.remote_signer.is_some())
+        {
+            return self
+                .prepare_remote_create_batch(context, &collection, docs)
+                .await;
+        }
         query::mutator::prepare_each(self, context, collection_name, docs).await
     }
 

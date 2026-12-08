@@ -112,3 +112,44 @@ fn a_stopping_scan_counts_each_entry_it_yields() {
     })
     .unwrap()
 }
+
+/// A scan budget counts tombstones, which still cost a read, before it scores
+/// the live nodes that fit.
+#[test]
+fn bounded_scan_counts_tombstones_before_scoring_live_nodes() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let mut txn = store.new_txn(false).await.unwrap();
+        let reads = AtomicU64::new(0);
+        let mut kv = KvNodeStore::new(&mut txn, COLLECTION, INDEX, EPOCH).counting_reads(&reads);
+        for id in 1..=3 {
+            let mut node = Node::new(NodeId(id), vec![1.0], 0);
+            node.deleted = id == 1;
+            kv.put_node(node).await.unwrap();
+        }
+
+        let mut visited = Vec::new();
+        let exhausted = kv
+            .scan_nodes(2, |node| {
+                visited.push(node.id);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(!exhausted);
+        assert_eq!(visited, [NodeId(2)]);
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+
+        visited.clear();
+        let exhausted = kv
+            .scan_nodes(3, |node| {
+                visited.push(node.id);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(exhausted);
+        assert_eq!(visited, [NodeId(2), NodeId(3)]);
+    })
+    .unwrap()
+}

@@ -7,7 +7,7 @@ use std::time::Duration;
 use defra_node::DocumentPermission;
 
 use super::actor::Actor;
-use super::peer::{Blocks, Peer};
+use super::peer::Peer;
 use super::wait::{eventually, throughout};
 
 /// The creator's node and a receiver of another deployment holding the
@@ -25,8 +25,8 @@ impl Parked {
     async fn new(root: &std::path::Path, chains: (u64, u64)) -> Self {
         let creator = Actor::new(21);
         let writer = Actor::new(23);
-        let a = Peer::start(&root.join("a"), chains.0, &creator, Blocks::Signed).await;
-        let b = Peer::start(&root.join("b"), chains.1, &Actor::new(22), Blocks::Signed).await;
+        let a = Peer::start(&root.join("a"), chains.0, &creator).await;
+        let b = Peer::start(&root.join("b"), chains.1, &Actor::new(22)).await;
         a.replicate_to(&b).await;
         let doc = a.create(&creator, "Alice").await;
         eventually("the creator's document reaches the receiver", || async {
@@ -112,42 +112,44 @@ impl Parked {
 /// it in once, and the writer's later change follows.
 #[test]
 fn a_parked_change_is_applied_once_when_the_receivers_grant_lands() {
-    workers::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let parked = Parked::new(directory.path(), (9421, 9422)).await;
-        let change = parked.writer_adds_a_point().await;
-        assert_eq!(
+    super::on_large_stack(|| {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let parked = Parked::new(directory.path(), (9421, 9422)).await;
+            let change = parked.writer_adds_a_point().await;
+            assert_eq!(
+                parked
+                    .a
+                    .visible_points(&parked.creator.did, &parked.doc)
+                    .await,
+                1
+            );
+            assert!(
+                !parked
+                    .b
+                    .answer(&parked.writer.did, DocumentPermission::Update, &parked.doc)
+                    .await
+            );
             parked
-                .a
-                .visible_points(&parked.creator.did, &parked.doc)
-                .await,
-            1
-        );
-        assert!(
-            !parked
-                .b
-                .answer(&parked.writer.did, DocumentPermission::Update, &parked.doc)
-                .await
-        );
-        parked
-            .refuses(&change, "a refused change is not applied")
-            .await;
+                .refuses(&change, "a refused change is not applied")
+                .await;
 
-        parked
-            .b
-            .grant(&parked.doc, "writer", &parked.writer.did)
-            .await;
-        parked.settles_at(1).await;
-        assert_eq!(
-            parked.b.held_unmerged(&[change]).await,
-            0,
-            "the applied change is merged"
-        );
-        parked.writer_adds_a_point().await;
-        parked.settles_at(2).await;
-        parked.stop().await;
-    })
-    .unwrap();
+            parked
+                .b
+                .grant(&parked.doc, "writer", &parked.writer.did)
+                .await;
+            parked.settles_at(1).await;
+            assert_eq!(
+                parked.b.held_unmerged(&[change]).await,
+                0,
+                "the applied change is merged"
+            );
+            parked.writer_adds_a_point().await;
+            parked.settles_at(2).await;
+            parked.stop().await;
+        })
+        .unwrap();
+    });
 }
 
 /// The same with the receiver restarted while the change is parked: the
@@ -155,32 +157,34 @@ fn a_parked_change_is_applied_once_when_the_receivers_grant_lands() {
 /// let in before the grant, and the grant lets it in once.
 #[test]
 fn a_change_parked_across_a_restart_of_the_receiver_is_applied_once_when_its_grant_lands() {
-    workers::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let mut parked = Parked::new(directory.path(), (9423, 9424)).await;
-        let change = parked.writer_adds_a_point().await;
-        parked
-            .refuses(&change, "a refused change is not applied")
-            .await;
+    super::on_large_stack(|| {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let mut parked = Parked::new(directory.path(), (9423, 9424)).await;
+            let change = parked.writer_adds_a_point().await;
+            parked
+                .refuses(&change, "a refused change is not applied")
+                .await;
 
-        parked.b = parked.b.restart().await;
-        parked
-            .refuses(&change, "a restart does not let a refused change in")
-            .await;
+            parked.b = parked.b.restart().await;
+            parked
+                .refuses(&change, "a restart does not let a refused change in")
+                .await;
 
-        parked
-            .b
-            .grant(&parked.doc, "writer", &parked.writer.did)
-            .await;
-        parked.settles_at(1).await;
-        assert_eq!(
-            parked.b.held_unmerged(&[change]).await,
-            0,
-            "the applied change is merged"
-        );
-        parked.writer_adds_a_point().await;
-        parked.settles_at(2).await;
-        parked.stop().await;
-    })
-    .unwrap();
+            parked
+                .b
+                .grant(&parked.doc, "writer", &parked.writer.did)
+                .await;
+            parked.settles_at(1).await;
+            assert_eq!(
+                parked.b.held_unmerged(&[change]).await,
+                0,
+                "the applied change is merged"
+            );
+            parked.writer_adds_a_point().await;
+            parked.settles_at(2).await;
+            parked.stop().await;
+        })
+        .unwrap();
+    });
 }

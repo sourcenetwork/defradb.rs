@@ -145,11 +145,14 @@ impl VeraRsProvider {
         let noted = worker.noted(digest, recorded.as_deref(), floor).cloned();
         drop(worker);
         if let Some(hash) = hash {
-            match self.client.receipt(hash, &self.trusted).await {
+            let trust = self.light_client.proof_client();
+            match self.client.receipt_with_live_finality(hash, trust).await {
                 // A receipt from blocks the newest term voided is no
                 // outcome: the request is not on the deployment's history.
                 Ok(Some(response)) if self.follower.chain.admitted(&response)? => {
-                    let receipt = response.verify(hash, &self.trusted).map_err(unavailable)?;
+                    let receipt = response
+                        .verify_with_finality(hash, trust)
+                        .map_err(unavailable)?;
                     return Ok(if receipt.success() {
                         OwedRequestOutcome::Applied
                     } else {

@@ -8,7 +8,7 @@ use acp_light_client::AcpLightClient;
 use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use vera_domain::{
-    ConsensusPublicKey, ModuleId, NativeRequest, ReceiptResponse, RefusalKind, RefusingModule,
+    FinalityTrust, ModuleId, NativeRequest, ReceiptResponse, RefusalKind, RefusingModule,
 };
 
 use vera_modules::vera::command_keys::{command_key_record_key, CommandKeyRecord};
@@ -21,7 +21,6 @@ use crate::vera_rs::receipt_wait::{until_receipt, Fallback, Start};
 pub(crate) struct ProviderChain {
     pub client: Arc<VeraRsClient>,
     pub light_client: Arc<AcpLightClient>,
-    pub trusted: ConsensusPublicKey,
     /// How long one replay waits for its receipt.
     pub timeout: Duration,
     /// Longest wait between two asks for a receipt with no new header.
@@ -37,18 +36,21 @@ impl ProviderChain {
     /// admits: a block above that term's cut of an earlier term was finalized
     /// by a device the term replaced.
     pub(crate) fn admitted(&self, response: &ReceiptResponse) -> crate::Result<bool> {
-        let block = vera_domain::verify_finalized_block(&response.revision, &self.trusted)
+        let block = self
+            .light_client
+            .proof_client()
+            .finalized_block(&response.revision)
             .map_err(unavailable)?;
         Ok(self
             .light_client
             .header_chain()
-            .term_certificate()
+            .certified_term_change()
             .is_none_or(|certificate| certificate.admits(block.height, block.term)))
     }
 
     async fn receipt(&self, submission: B256) -> crate::Result<Option<ReceiptResponse>> {
         self.client
-            .receipt(submission, &self.trusted)
+            .receipt_with_live_finality(submission, self.light_client.proof_client())
             .await
             .map_err(unavailable)
     }
@@ -59,15 +61,15 @@ impl ProviderChain {
         };
         let headers = self.light_client.header_chain();
         let term = headers
-            .term_certificate()
+            .certified_term_change()
             .ok_or_else(|| unavailable("hybrid replay requires a certified term"))?;
         let key = command_key_record_key(&request.native().bls_pubkey.0);
         let response = edge::compat(self.light_client.read_current_record(ModuleId::Vera, &key))
             .await
             .map_err(unavailable)?;
         if headers
-            .term_certificate()
-            .is_none_or(|current| current.change != term.change)
+            .certified_term_change()
+            .is_none_or(|current| current != term)
         {
             return Err(unavailable(
                 "the certified term changed while checking the hybrid replay key",
@@ -84,7 +86,7 @@ impl ProviderChain {
             )));
         }
         request
-            .verify(&term.change.genesis_id.0, &binding.public_key)
+            .verify(&term.genesis_id.0, &binding.public_key)
             .map_err(|_| {
                 unavailable(
                     "the active term certifies a different key for the hybrid replay signer",
@@ -126,7 +128,7 @@ impl ProviderChain {
         )
         .await?;
         let receipt = response
-            .verify(submission, &self.trusted)
+            .verify_with_finality(submission, self.light_client.proof_client())
             .map_err(unavailable)?;
         Ok(Replayed {
             executed: receipt.success(),

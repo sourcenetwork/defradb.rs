@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 
+use acp::nac::NodePermission;
 use async_trait::async_trait;
 use defra_core::RequestContext;
 use identity::Did;
 use serde_json::Value as JsonValue;
 
+use crate::error::{QueryError, TransactionError};
 use crate::executor::{QueryExecutor, QueryRequest, TXN_CONFLICT_ERROR_CODE};
 use crate::fetcher::{CollectionProvider, DocFetcher};
 use crate::runner::QueryRunner;
@@ -56,6 +58,32 @@ where
                 .ok_or_else(|| RestError::collection_not_found(name)),
             None => Ok(self.runner.get_collection(name).await?),
         }
+    }
+
+    /// Go's `CollectionMiddleware` lookup then `GetDocument`: the caller
+    /// `identity` needs `get-collection`, then `read-document`, decided by
+    /// the core in the transaction this read runs in, if any. A refusal is
+    /// Go's `not authorized to perform operation. Permission: <perm>`.
+    async fn check_read_access(&self, identity: Option<&Did>) -> RestResult<()> {
+        let mut context = self
+            .runner
+            .context()
+            .into_owned()
+            .with_identity(identity.map(ToString::to_string));
+        if let Some((handle, _)) = &self.transaction {
+            let id = handle.parse().map_err(|_| {
+                RestError::internal(format!("invalid transaction ID: {}", &**handle))
+            })?;
+            context = context.with_txn(Some(id));
+        }
+        for permission in [NodePermission::CollectionGet, NodePermission::DocumentRead] {
+            self.runner
+                .registry
+                .check_node_access_as(&context, permission)
+                .await
+                .map_err(access_error)?;
+        }
+        Ok(())
     }
 
     async fn execute(&self, query: &str, identity: Option<&Did>) -> RestResult<JsonValue> {
@@ -283,6 +311,7 @@ where
         collection: &str,
         identity: Option<&Did>,
     ) -> RestResult<Vec<String>> {
+        self.check_read_access(identity).await?;
         if !self
             .has_collection(collection)
             .await
@@ -302,6 +331,7 @@ where
         pagination: CollectionDocIdsPagination,
         identity: Option<&Did>,
     ) -> RestResult<CollectionDocIdsPage> {
+        self.check_read_access(identity).await?;
         if !self
             .has_collection(collection)
             .await
@@ -341,6 +371,7 @@ where
         doc_id: &str,
         identity: Option<&Did>,
     ) -> RestResult<Option<JsonValue>> {
+        self.check_read_access(identity).await?;
         if !self
             .has_collection(collection)
             .await
@@ -350,5 +381,45 @@ where
         }
 
         self.fetch_full_document(collection, doc_id, identity).await
+    }
+}
+
+/// What a node access check that did not pass answers: a refusal is Go's
+/// `not authorized to perform operation`, 401; a failure to decide (the
+/// NAC store or a remote provider erring) is a backend error, mapped as any
+/// other, so an unavailable provider is a 503 and the rest a 500.
+fn access_error(error: QueryError) -> RestError {
+    match error {
+        QueryError::Transaction(TransactionError::Operation(message))
+            if message.starts_with("not authorized to perform operation") =>
+        {
+            RestError::PermissionDenied(message)
+        }
+        other => RestError::internal(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a refusal is a permission error: a check that failed to decide
+    /// is not reported as the caller lacking the permission.
+    #[test]
+    fn a_failed_access_check_is_no_refusal() {
+        let refused = access_error(
+            TransactionError::Operation(
+                "not authorized to perform operation. Permission: read-document".into(),
+            )
+            .into(),
+        );
+        assert!(matches!(refused, RestError::PermissionDenied(_)));
+        let failed = access_error(
+            TransactionError::Operation("acp error: acp provider unavailable".into()).into(),
+        );
+        assert!(matches!(
+            failed,
+            RestError::Internal(message) if message == "acp error: acp provider unavailable"
+        ));
     }
 }

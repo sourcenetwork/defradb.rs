@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex,
 };
 
@@ -23,6 +23,8 @@ struct LostReply {
     armed: AtomicBool,
     submissions: AtomicUsize,
     accepted: Mutex<Option<B256>>,
+    holder_height: AtomicU64,
+    ancestry_unavailable: AtomicBool,
 }
 
 struct LoseSubmissionReply {
@@ -41,7 +43,20 @@ impl RpcTransport for LoseSubmissionReply {
             if method == "vera_sendNativeTx" {
                 self.fault.submissions.fetch_add(1, Ordering::Relaxed);
             }
-            let response = self.transport.call(method, params, max_bytes).await?;
+            if method == "vera_getAncestryProof"
+                && self.fault.ancestry_unavailable.load(Ordering::Relaxed)
+            {
+                return Err(vera::ProviderError::Unavailable(
+                    "test ancestry unavailable".into(),
+                ));
+            }
+            let mut response = self.transport.call(method, params, max_bytes).await?;
+            if method == "vera_nodeStatus" {
+                let holder_height = self.fault.holder_height.load(Ordering::Relaxed);
+                if holder_height != 0 {
+                    response["finalizedHeight"] = holder_height.into();
+                }
+            }
             if method == "vera_sendNativeTx" && self.fault.armed.swap(false, Ordering::Relaxed) {
                 let accepted = serde_json::from_value(response).expect("submission identifier");
                 *self.fault.accepted.lock().unwrap() = Some(accepted);
@@ -117,11 +132,6 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     for command in [
         SealedBulletinCommand::RegisterNamespace(namespace),
         SealedBulletinCommand::EnableNamespace(namespace),
-        SealedBulletinCommand::SetReader {
-            namespace,
-            device,
-            public_key: Some(&public_key),
-        },
     ] {
         let receipt = provider
             .submit_sealed_bulletin(command)
@@ -129,12 +139,29 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
             .expect("configure bulletin");
         assert!(receipt.success(), "{receipt:?}");
     }
+    let grant = provider
+        .submit_sealed_bulletin_with_revision(SealedBulletinCommand::SetReader {
+            namespace,
+            device,
+            public_key: Some(&public_key),
+        })
+        .await
+        .expect("certified grant fence");
+    assert!(grant.receipt.success(), "{grant:?}");
     let plaintext = b"encrypted hosted bulletin";
     let devices = [device];
+    lost_reply.holder_height.store(u64::MAX, Ordering::Relaxed);
+    assert!(matches!(
+        provider
+            .prepare_sealed_bulletin_post(namespace, &publisher, &devices, plaintext)
+            .await,
+        Err(SealedBulletinError::Provider(_))
+    ));
+    lost_reply.holder_height.store(0, Ordering::Relaxed);
     let post = provider
-        .prepare_sealed_bulletin_post(namespace, &publisher, &devices, plaintext)
+        .prepare_sealed_bulletin_after(namespace, &publisher, &devices, plaintext, &grant.fence)
         .await
-        .expect("seal using the certified grant");
+        .expect("seal using the exact certified grant");
     let id = keys::generate_post_id(&keys::namespace_id(namespace), &post.encode().unwrap());
     let receipt = provider
         .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
@@ -186,13 +213,11 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     let (provider, reopened_publisher) = open_provider(&node).await;
     assert_eq!(reopened_publisher, publisher);
     let envelope = vera::vera_rs::SealedPost::decode(&post.encode().unwrap()).unwrap();
-    assert_eq!(
-        provider
-            .publish_sealed_bulletin_post(&envelope)
-            .await
-            .expect("recover acknowledged publication"),
-        id
-    );
+    let confirmed = provider
+        .publish_sealed_bulletin_with_revision(&envelope)
+        .await
+        .expect("recover the publication identity and exact fence");
+    assert_eq!(confirmed.id, id);
     assert_eq!(lost_reply.submissions.load(Ordering::Relaxed), submissions);
 
     assert_eq!(
@@ -292,18 +317,53 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .prepare_sealed_bulletin_post(namespace, &publisher, &devices, b"queued before revocation")
         .await
         .expect("seal while still granted");
-    let receipt = provider
-        .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
+    let withdrawal = provider
+        .submit_sealed_bulletin_with_revision(SealedBulletinCommand::SetReader {
             namespace,
             device,
             public_key: None,
         })
         .await
         .expect("certify withdrawal");
-    assert!(receipt.success(), "{receipt:?}");
+    assert!(withdrawal.receipt.success(), "{withdrawal:?}");
+    assert!(withdrawal.revision > confirmed.revision);
+    assert_eq!(
+        provider
+            .open_sealed_bulletin_after(namespace, &id, &device, &key, &confirmed.fence)
+            .await
+            .expect("the certified post remains on the active branch")
+            .as_deref(),
+        Some(plaintext.as_slice())
+    );
+    let mut replaced = confirmed.fence.clone();
+    replaced.block_hash[0] ^= 1;
+    assert!(matches!(
+        provider.open_sealed_bulletin_after(namespace, &id, &device, &key, &replaced).await,
+        Err(SealedBulletinError::DiscardedFence(height)) if height == replaced.revision
+    ));
+    assert!(matches!(
+        provider.prepare_sealed_bulletin_after(namespace, &publisher, &devices, plaintext, &replaced).await,
+        Err(SealedBulletinError::DiscardedFence(height)) if height == replaced.revision
+    ));
+    lost_reply
+        .ancestry_unavailable
+        .store(true, Ordering::Relaxed);
+    assert!(matches!(
+        provider.open_sealed_bulletin_after(namespace, &id, &device, &key, &confirmed.fence).await,
+        Err(SealedBulletinError::FenceEvidence { revision, .. }) if revision == confirmed.revision
+    ));
+    lost_reply
+        .ancestry_unavailable
+        .store(false, Ordering::Relaxed);
     assert!(matches!(
         provider
-            .prepare_sealed_bulletin_post(namespace, &publisher, &devices, plaintext)
+            .prepare_sealed_bulletin_at_least(
+                namespace,
+                &publisher,
+                &devices,
+                plaintext,
+                withdrawal.revision,
+            )
             .await,
         Err(SealedBulletinError::InvalidRecipients)
     ));

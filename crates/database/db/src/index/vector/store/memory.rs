@@ -64,17 +64,17 @@ impl VectorNodeStore for MemoryNodeStore {
         Ok(())
     }
 
-    async fn iterate_nodes<F>(&self, mut visit: F) -> Result<()>
+    async fn scan_nodes<F>(&self, limit: usize, mut visit: F) -> Result<bool>
     where
         F: IterateNodesCallback + MaybeSend,
     {
-        for node in self.nodes.values() {
+        for node in self.nodes.values().take(limit) {
             if node.deleted {
                 continue;
             }
             visit(node.clone())?;
         }
-        Ok(())
+        Ok(self.nodes.len() <= limit)
     }
 
     async fn clear(&mut self) -> Result<()> {

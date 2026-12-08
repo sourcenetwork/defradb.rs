@@ -3,7 +3,9 @@
 
 use std::net::SocketAddr;
 
-use vera_node::{EmbeddedConfig, SoloDeployment, Switching};
+use vera_node::{
+    DeviceRole, EmbedError, EmbeddedConfig, Mldsa65ActivationPin, SoloDeployment, Switching,
+};
 
 use super::{active, genesis, HostConfig, HostError};
 
@@ -58,6 +60,10 @@ pub enum HostDevice {
 }
 
 impl HostDevice {
+    pub(super) const fn is_backup(&self) -> bool {
+        matches!(self, Self::Backup { .. })
+    }
+
     /// The account's devices, when this device may switch.
     pub fn switching(&self) -> Option<&Switching> {
         match self {
@@ -124,6 +130,65 @@ fn same_switching(ours: Option<&Switching>, theirs: Option<&Switching>) -> bool 
     }
 }
 
+impl HostConfig {
+    /// Install the authenticated device proof for a stopped backup's planned cut.
+    pub fn install_stopped_backup_device_transport_proof(
+        &self,
+        finality: Mldsa65ActivationPin,
+        change: &vera_domain::TermChange,
+        evidence: &[u8],
+    ) -> crate::Result<()> {
+        let mut settings = settings(self)?;
+        settings.finality_pin = Some(finality);
+        settings
+            .install_stopped_backup_device_transport_proof(change, evidence)
+            .map_err(|error| HostError::DeviceTransportProof(format!("{error:#}")))?;
+        Ok(())
+    }
+
+    /// Recover an enrolled retired incumbent as the certified replacement's backup.
+    ///
+    /// Returns the verified backup configuration and its authenticated RPC URL.
+    /// A completed retirement without a valid Follow is an error. The returned
+    /// configuration can be started with the same independently provisioned pin.
+    pub fn recover_retired_backup(
+        &self,
+        finality: Mldsa65ActivationPin,
+    ) -> crate::Result<Option<(Self, String)>> {
+        let mut settings = settings(self)?;
+        settings.finality_pin = Some(finality);
+        let Some(recovered) = settings
+            .recover_retired_backup()
+            .map_err(HostError::Start)?
+        else {
+            return Ok(None);
+        };
+        let DeviceRole::Backup(backup) = recovered.role else {
+            return Err(HostError::Start(EmbedError::Config(
+                "retired recovery did not produce a backup",
+            ))
+            .into());
+        };
+        let rpc = recovered.transport.proof_rpc.clone().ok_or_else(|| {
+            HostError::Start(EmbedError::Config(
+                "retired recovery did not produce an RPC route",
+            ))
+        })?;
+        Ok(Some((
+            Self {
+                device: HostDevice::Backup {
+                    record: backup.record,
+                    active: backup.active,
+                    switching: recovered.switching,
+                },
+                transport: recovered.transport,
+                ..self.clone()
+            },
+            rpc,
+        )))
+    }
+}
+
 /// The settings of the node `config` describes, before the host places its
 /// threads.
 pub(super) fn settings(config: &HostConfig) -> Result<EmbeddedConfig, HostError> {
@@ -166,6 +231,7 @@ pub(super) fn settings(config: &HostConfig) -> Result<EmbeddedConfig, HostError>
         }
     };
     settings.p2p_dialable = config.dialable;
+    settings.transport = config.transport.clone();
     if let Some(pacing) = settings.pacing.as_mut() {
         pacing.batch = std::time::Duration::ZERO;
     }

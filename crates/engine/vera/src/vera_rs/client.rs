@@ -2,10 +2,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use acp_light_client::ProofClient;
 use alloy_primitives::{Bytes, B256};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use serde::de::DeserializeOwned;
-use vera_domain::{ConsensusPublicKey, NativeRequest, ReceiptResponse, RECEIPT_RESPONSE_BYTES};
+use vera_domain::{
+    AncestryProof, FinalityTrust, LightBlock, NativeRequest, ReceiptResponse, ReceiptResponseError,
+    LIGHT_BLOCK_RESPONSE_BYTES, RECEIPT_RESPONSE_BYTES,
+};
 
 use super::transport::RpcTransport;
 
@@ -17,9 +21,14 @@ pub struct VeraRsClient {
 
 /// JSON-RPC over HTTP to the node at `url`.
 pub(super) struct HttpTransport {
-    url: String,
+    target: Target,
     http: http_client::Client,
     next_id: AtomicU64,
+}
+
+enum Target {
+    Fixed(String),
+    Hybrid(vera_client::HybridRpcEndpoint),
 }
 
 impl HttpTransport {
@@ -28,9 +37,20 @@ impl HttpTransport {
         request_timeout: Duration,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
-        let http = http_client::Client::builder(edge.clone());
+        Self::with_target(Target::Fixed(url), request_timeout, edge)
+    }
+
+    fn with_target(
+        target: Target,
+        request_timeout: Duration,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
+        let mut http = http_client::Client::builder(edge.clone());
+        if matches!(target, Target::Hybrid(_)) {
+            http = http.no_proxy().no_redirect();
+        }
         Ok(Self {
-            url,
+            target,
             http: http
                 .timeout(request_timeout)
                 .build()
@@ -46,9 +66,17 @@ impl HttpTransport {
         maximum: usize,
     ) -> crate::Result<serde_json::Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let endpoint;
+        let url = match &self.target {
+            Target::Fixed(url) => url.as_str(),
+            Target::Hybrid(route) => {
+                endpoint = route.url();
+                endpoint.as_str()
+            }
+        };
         let mut response = self
             .http
-            .post(&self.url)
+            .post(url)
             .json(&serde_json::json!({
                 "jsonrpc": "2.0", "id": id, "method": method, "params": params,
             }))
@@ -108,11 +136,33 @@ impl RpcTransport for HttpTransport {
 impl VeraRsClient {
     /// A client of the node at `url` whose connections run on `edge`.
     pub fn new(url: String, request_timeout: Duration, edge: &edge::Edge) -> crate::Result<Self> {
-        Ok(Self::with_transport(Arc::new(HttpTransport::new(
+        Ok(Self::with_transport(Self::http_transport(
             url,
             request_timeout,
             edge,
-        )?)))
+        )?))
+    }
+
+    /// Build the HTTP submission and receipt channel used by network clients.
+    pub fn http_transport(
+        url: String,
+        request_timeout: Duration,
+        edge: &edge::Edge,
+    ) -> crate::Result<Arc<dyn RpcTransport>> {
+        Ok(Arc::new(HttpTransport::new(url, request_timeout, edge)?))
+    }
+
+    /// Build a submission transport that shares a verified route with the archive client.
+    pub fn hybrid_http_transport(
+        endpoint: vera_client::HybridRpcEndpoint,
+        request_timeout: Duration,
+        edge: &edge::Edge,
+    ) -> crate::Result<Arc<dyn RpcTransport>> {
+        Ok(Arc::new(HttpTransport::with_target(
+            Target::Hybrid(endpoint),
+            request_timeout,
+            edge,
+        )?))
     }
 
     /// A client that reaches the node through `transport`.
@@ -131,6 +181,55 @@ impl VeraRsClient {
     {
         let result = self.transport.call(method, params, maximum).await?;
         Ok(serde_json::from_value(result).map_err(ClientError::from)?)
+    }
+
+    /// Fetch the configured holder's advertised finalized block for independent verification.
+    pub async fn holder_finalized_head(&self, deployment: u64) -> crate::Result<LightBlock> {
+        let status: vera_client::NodeStatus = serde_json::from_value(
+            self.transport
+                .call_holder("vera_nodeStatus", serde_json::json!([]), 64 << 10)
+                .await?,
+        )
+        .map_err(ClientError::from)?;
+        if status.chain_id != deployment {
+            return Err(ClientError::InvalidResponse("holder status names another chain").into());
+        }
+        let height = status
+            .finalized_height
+            .max(status.head_height)
+            .filter(|height| *height > 0)
+            .ok_or(ClientError::InvalidResponse(
+                "holder has no finalized revision",
+            ))?;
+        let head: LightBlock = serde_json::from_value(
+            self.transport
+                .call_holder(
+                    "vera_getLightBlock",
+                    serde_json::json!([height]),
+                    LIGHT_BLOCK_RESPONSE_BYTES,
+                )
+                .await?,
+        )
+        .map_err(ClientError::from)?;
+        if head.height != height {
+            return Err(
+                ClientError::InvalidResponse("holder proof differs from reported height").into(),
+            );
+        }
+        Ok(head)
+    }
+
+    pub(super) async fn ancestry_proof(
+        &self,
+        ancestor: u64,
+        height: u64,
+    ) -> crate::Result<AncestryProof> {
+        self.rpc(
+            "vera_getAncestryProof",
+            serde_json::json!([format!("0x{ancestor:x}"), format!("0x{height:x}")]),
+            2 * vera_domain::MAX_ANCESTRY_PROOF_BYTES + 1024,
+        )
+        .await
     }
 
     pub async fn send(&self, wire: &[u8]) -> crate::Result<B256> {
@@ -155,19 +254,43 @@ impl VeraRsClient {
     pub async fn receipt(
         &self,
         hash: B256,
-        trusted: &ConsensusPublicKey,
+        trusted: &(impl FinalityTrust + Sync),
     ) -> crate::Result<Option<ReceiptResponse>> {
-        let response: Option<ReceiptResponse> = self
-            .rpc(
-                "vera_getReceiptProof",
-                serde_json::json!([hash]),
-                RECEIPT_RESPONSE_BYTES,
-            )
-            .await?;
+        let response = self.fetch_receipt(hash).await?;
         if let Some(response) = &response {
-            response.verify(hash, trusted).map_err(ClientError::from)?;
+            response
+                .verify_with_finality(hash, trusted)
+                .map_err(ClientError::from)?;
         }
         Ok(response)
+    }
+
+    pub(crate) async fn receipt_with_live_finality(
+        &self,
+        hash: B256,
+        trusted: &ProofClient,
+    ) -> crate::Result<Option<ReceiptResponse>> {
+        let response = self.fetch_receipt(hash).await?;
+        if let Some(response) = &response {
+            edge::compat(trusted.verify_receipt_response(hash, response))
+                .await
+                .map_err(|error| match error.downcast::<ReceiptResponseError>() {
+                    Ok(receipt) => crate::ProviderError::from(ClientError::from(receipt)),
+                    Err(error) => {
+                        crate::ProviderError::Unavailable(format!("receipt finality: {error}"))
+                    }
+                })?;
+        }
+        Ok(response)
+    }
+
+    async fn fetch_receipt(&self, hash: B256) -> crate::Result<Option<ReceiptResponse>> {
+        self.rpc(
+            "vera_getReceiptProof",
+            serde_json::json!([hash]),
+            RECEIPT_RESPONSE_BYTES,
+        )
+        .await
     }
 }
 

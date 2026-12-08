@@ -1,5 +1,5 @@
 use crate::vera_rs::client::ClientError;
-use alloy_primitives::{Address, Bytes};
+use alloy_primitives::{Address, Bytes, B256};
 use regolith::sync::OwnedMutexGuard;
 use vera_domain::{ExecutionReceipt, NativeRequest};
 use vera_modules::acp::types::PolicyCmd;
@@ -21,6 +21,7 @@ pub(super) enum Note {
 pub(super) struct ConfirmedSubmission {
     pub receipt: ExecutionReceipt,
     pub revision: u64,
+    pub block_hash: B256,
     pub sequence: u64,
 }
 
@@ -181,7 +182,7 @@ impl VeraRsProvider {
         let hash = tx.tx_id().0;
         let check_module_term = tx.target != ACP_ADDRESS;
         let chain = &self.follower.chain;
-        let (client, trusted, wire) = (&self.client, &self.trusted, &wire);
+        let (client, trusted, wire) = (&self.client, self.light_client.proof_client(), &wire);
         let response = nuclei::time::timeout(
             self.sync_timeout,
             until_receipt(
@@ -189,7 +190,7 @@ impl VeraRsProvider {
                 &self.receipt_fallback,
                 start,
                 move || async move {
-                    match client.receipt(hash, trusted).await {
+                    match client.receipt_with_live_finality(hash, trusted).await {
                         Ok(Some(response))
                             if check_module_term && !chain.admitted(&response)? =>
                         {
@@ -226,6 +227,7 @@ impl VeraRsProvider {
             ))
         })??;
         let revision = response.revision.height;
+        let block_hash = response.revision.block_hash.parse().map_err(unavailable)?;
         edge::compat(
             self.light_client
                 .wait_for_height(revision, self.sync_timeout),
@@ -237,12 +239,14 @@ impl VeraRsProvider {
                 "receipt for {hash:#x} was superseded by a new term; request retained"
             )));
         }
-        let trusted = self.trusted;
+        let trusted = self.light_client.proof_client().clone();
         self.edge
             .spawn_blocking(move || {
                 let mut worker = worker;
                 if note == Note::Keep && tx.target == ACP_ADDRESS {
-                    let receipt = response.verify(hash, &trusted).map_err(unavailable)?;
+                    let receipt = response
+                        .verify_with_finality(hash, &trusted)
+                        .map_err(unavailable)?;
                     worker.note(Noted {
                         digest: owed_request_digest(&tx.calldata),
                         tx: format!("{hash:#x}"),
@@ -256,6 +260,7 @@ impl VeraRsProvider {
                     ConfirmedSubmission {
                         receipt,
                         revision,
+                        block_hash,
                         sequence: tx.nonce,
                     },
                 ))

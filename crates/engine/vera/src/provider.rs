@@ -9,6 +9,19 @@ pub struct ProviderPolicyInfo {
     pub raw_policy: Option<String>,
 }
 
+/// The provider's registration state for one object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectRegistration {
+    /// The object is live and owned by this actor.
+    Live(String),
+    /// The object was registered and has since been archived.
+    Archived,
+    /// The object was never registered under a policy that is still live.
+    Absent,
+    /// The object is absent because its policy is no longer live.
+    RetiredPolicy,
+}
+
 #[derive(Clone, Copy)]
 pub struct ActorRelationshipQuery<'a> {
     pub requester: &'a str,
@@ -121,6 +134,12 @@ pub enum ProviderError {
     /// that time is taken.
     #[error("delegation refused: {0}")]
     DelegationOutsideWindow(acp::DelegationWindow),
+}
+
+impl AsRef<dyn std::error::Error + Send + Sync + 'static> for ProviderError {
+    fn as_ref(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        self
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -248,6 +267,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn submit_sealed_bulletin(
         &self,
         _command: crate::vera_rs::SealedBulletinCommand<'_>,
@@ -256,6 +279,24 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    async fn submit_sealed_bulletin_with_revision(
+        &self,
+        command: crate::vera_rs::SealedBulletinCommand<'_>,
+    ) -> Result<crate::vera_rs::SealedBulletinConfirmation, crate::vera_rs::SealedBulletinError>
+    {
+        let _ = command;
+        Err(ProviderError::Unsupported("sealed bulletin receipt revision".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn publish_sealed_bulletin_post(
         &self,
         _post: &crate::vera_rs::SealedPost,
@@ -264,6 +305,23 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    async fn publish_sealed_bulletin_with_revision(
+        &self,
+        _post: &crate::vera_rs::SealedPost,
+    ) -> Result<crate::vera_rs::SealedBulletinPublication, crate::vera_rs::SealedBulletinError>
+    {
+        Err(ProviderError::Unsupported("sealed bulletin publication revision".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn prepare_sealed_bulletin_post(
         &self,
         _namespace: &str,
@@ -275,6 +333,63 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    async fn prepare_sealed_bulletin_at_least(
+        &self,
+        namespace: &str,
+        publisher: &str,
+        devices: &[[u8; 32]],
+        plaintext: &[u8],
+        minimum_revision: u64,
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        if minimum_revision == 0 {
+            return self
+                .prepare_sealed_bulletin_post(namespace, publisher, devices, plaintext)
+                .await;
+        }
+        Err(ProviderError::Unsupported("sealed bulletin preparation revision".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    async fn prepare_sealed_bulletin_after(
+        &self,
+        _namespace: &str,
+        _publisher: &str,
+        _devices: &[[u8; 32]],
+        _plaintext: &[u8],
+        _fence: &crate::vera_rs::SealedBulletinFence,
+    ) -> Result<crate::vera_rs::SealedPost, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin branch fence".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    async fn open_sealed_bulletin_after(
+        &self,
+        _namespace: &str,
+        _post_id: &str,
+        _device: &[u8; 32],
+        _key: &crate::vera_rs::DeviceEncryptionKey,
+        _fence: &crate::vera_rs::SealedBulletinFence,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin branch fence".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn open_sealed_bulletin_post(
         &self,
         _namespace: &str,
@@ -283,6 +398,22 @@ pub trait VeraProvider: MaybeSendSync {
         _key: &crate::vera_rs::DeviceEncryptionKey,
     ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
         Err(ProviderError::Unsupported("sealed bulletin reads".into()).into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    async fn open_sealed_bulletin_at_least(
+        &self,
+        _namespace: &str,
+        _post_id: &str,
+        _device: &[u8; 32],
+        _key: &crate::vera_rs::DeviceEncryptionKey,
+        _minimum_revision: u64,
+    ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin revision reads".into()).into())
     }
 
     async fn create_bearer_token(&self, did: &str) -> crate::Result<String>;
@@ -603,6 +734,25 @@ pub trait VeraProvider: MaybeSendSync {
         object_id: &str,
     ) -> crate::Result<(bool, String)>;
 
+    /// Read whether `object_id` is live, archived, absent under a live policy,
+    /// or absent because its policy retired. Providers that cannot tell the
+    /// absent cases apart report no registration for either.
+    async fn query_object_registration(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+    ) -> crate::Result<ObjectRegistration> {
+        let (registered, owner) = self
+            .query_object_owner(policy_id, resource, object_id)
+            .await?;
+        Ok(if registered {
+            ObjectRegistration::Live(owner)
+        } else {
+            ObjectRegistration::Absent
+        })
+    }
+
     /// Read complete assignment evidence. Callers must authorize its disclosure.
     async fn read_certified_assignments(
         &self,
@@ -706,10 +856,7 @@ pub trait VeraProvider: MaybeSendSync {
     /// provider may act under now: signed by its issuer, current, and naming
     /// this provider's worker and deployment. `None` when `token` is not a
     /// delegation at all, so the caller is authenticated some other way.
-    fn caller_of_delegation(
-        &self,
-        _token: &str,
-    ) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, _token: &str) -> Option<crate::Result<identity::auth::Caller>> {
         None
     }
 

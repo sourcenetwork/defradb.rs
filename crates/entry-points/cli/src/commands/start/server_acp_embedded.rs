@@ -52,6 +52,7 @@ pub(super) async fn setup(
 
     let node = vera_embedded::HostedNode::start(
         vera_embedded::HostConfig {
+            transport: Default::default(),
             data_dir: config.rootdir.join("vera"),
             deployment: vera_embedded::Deployment {
                 sealed_bulletin: false,

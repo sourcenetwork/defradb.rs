@@ -32,6 +32,7 @@ const OUT_OF_REACH: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn config(directory: &Path) -> HostConfig {
     HostConfig {
+        transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
             sealed_bulletin: false,

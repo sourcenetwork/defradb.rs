@@ -31,6 +31,7 @@ resources:
 
 fn config(directory: &Path) -> HostConfig {
     HostConfig {
+        transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
             sealed_bulletin: false,
@@ -101,6 +102,32 @@ async fn once_the_node_stops_the_provider_verifies_no_new_decision() {
         .verify_access(&policy, "document", "first", "read", &owner)
         .await
         .is_err());
+}
+
+#[nuclei::test]
+async fn a_retirement_wait_does_not_block_an_ordinary_stop() {
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let node = HostedNode::start(config(directory.path()), &edge)
+        .await
+        .expect("hosted node");
+    assert!(node.is_active().await);
+    assert_eq!(node.planned_retirement(), None);
+
+    let thread_watch = node.retirement_watch().expect("watch for the active node");
+    let waiting = node.wait_for_planned_retirement();
+    let (retired, stopped) = edge
+        .timeout(Duration::from_secs(10), async {
+            futures::join!(waiting, node.stop())
+        })
+        .await
+        .expect("ordinary stop must not wait on the retirement watcher");
+    assert_eq!(retired, None);
+    stopped.expect("stop");
+    assert_eq!(thread_watch.wait().await, None);
+    assert!(node.retirement_watch().is_none());
+    assert!(!node.is_active().await);
+    assert!(node.complete_switch().await.is_err());
 }
 
 #[nuclei::test]
@@ -613,4 +640,147 @@ async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
     ));
 
     node.stop().await.unwrap();
+}
+
+#[nuclei::test]
+async fn a_hybrid_backup_stages_and_reissues_a_distinct_finality_voter_key() {
+    use commonware_codec::{Copying, DecodeExt as _};
+    use vera_embedded::{DeviceKey, HostDevice, TransportSeed};
+
+    let active_dir = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let device = DeviceKey::generate().unwrap();
+    let listed: [u8; 32] = device.public_key().as_ref().try_into().unwrap();
+
+    let validator = TransportSeed::generate().unwrap();
+    let mut settings = config(active_dir.path());
+    settings.deployment.devices.push(device.public_key());
+    let deployment = settings
+        .deployment
+        .deal_with_transport(settings.listen, Some(&validator))
+        .unwrap();
+    settings.transport.validator = Some(validator);
+    settings.device = HostDevice::Active {
+        deployment: Box::new(deployment.clone()),
+        switching: Some(vera_embedded::Switching::new(
+            DeviceKey::generate().unwrap(),
+            Vec::new(),
+        )),
+    };
+    let active = HostedNode::start_serving(settings, Some("127.0.0.1:0".parse().unwrap()), &edge)
+        .await
+        .unwrap();
+
+    let joining_seed = TransportSeed::generate().unwrap();
+    let challenge = active.device_transport_context(listed).await.unwrap();
+    assert_eq!(challenge.genesis_id, active.genesis_id());
+    assert_eq!(challenge.device, listed);
+    let enrollment = joining_seed
+        .device_enrollment(
+            &challenge.genesis_id,
+            challenge.sequence,
+            challenge.device,
+            challenge.admission,
+        )
+        .unwrap();
+    let request = active
+        .device_transport_request(&enrollment, now() + 300)
+        .await
+        .unwrap();
+    active.administer(&approved(request)).await.unwrap();
+    let bytes = hex::decode(active.consensus_key()).unwrap();
+    let trusted = vera_domain::ConsensusPublicKey::decode(Copying(bytes.as_slice())).unwrap();
+    let evidence = active
+        .device_transport_evidence(&listed, 0, &trusted)
+        .await
+        .unwrap();
+
+    let mut settings = config(backup_dir.path());
+    settings.device = HostDevice::Backup {
+        record: deployment.record().to_vec(),
+        active: active.consensus_addr(),
+        switching: Some(vera_embedded::Switching::new(device, Vec::new())),
+    };
+    let joining_public = joining_seed.public_key();
+    settings.transport.device = Some(joining_seed);
+    settings.transport.proof_rpc = Some(format!("http://{}", active.rpc_addr().unwrap()));
+    let backup = HostedNode::start(settings, &edge).await.unwrap();
+    let proof = backup
+        .device_transport_evidence(&listed, evidence.height(), &trusted)
+        .await
+        .unwrap();
+    assert!(proof.height() >= evidence.height());
+
+    let tuning = AcpTuning::default();
+    let route = format!("http://{}", active.rpc_addr().unwrap());
+    assert!(matches!(
+        active.stage_voter_key(&route, None, &tuning, None).await,
+        Err(vera_embedded::Error::Host(HostError::VoterStaging(reason)))
+            if reason.contains("must be an embedded backup")
+    ));
+    let initial_sequence = active
+        .device_transport_context(listed)
+        .await
+        .unwrap()
+        .sequence;
+    let staged = backup
+        .stage_voter_key(&route, None, &tuning, None)
+        .await
+        .unwrap();
+    let identity = deployment.keys().public_key();
+    let identity_bytes: [u8; 32] = identity.as_ref().try_into().unwrap();
+    let address = vera_node::validator_address(&identity);
+    assert_eq!(staged.enrollment.identity, identity_bytes);
+    assert_ne!(staged.enrollment.identity, listed);
+    assert_ne!(staged.enrollment.public_key, joining_public);
+    assert_eq!(staged.enrollment.address, address.0);
+    assert_eq!(
+        active
+            .device_transport_context(listed)
+            .await
+            .unwrap()
+            .sequence,
+        initial_sequence
+    );
+
+    let other = DeviceKey::generate().unwrap().public_key();
+    let change = active
+        .device_request(DeviceChange::Add(other), now() + 300)
+        .await
+        .unwrap();
+    active.administer(&approved(change)).await.unwrap();
+    let reissued = backup
+        .stage_voter_key(&route, None, &tuning, Some(staged.key_id.0))
+        .await
+        .unwrap();
+    assert_eq!(reissued.key_id, staged.key_id);
+    assert_eq!(reissued.enrollment.public_key, staged.enrollment.public_key);
+    assert_eq!(reissued.enrollment.admission, staged.enrollment.admission);
+    assert_eq!(
+        active
+            .device_transport_context(listed)
+            .await
+            .unwrap()
+            .sequence,
+        initial_sequence + 1
+    );
+
+    let seeds = backup_dir.path().join("mldsa65-voters");
+    assert_eq!(std::fs::read_dir(&seeds).unwrap().count(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = seeds.join(format!("{}.seed", hex::encode(staged.key_id)));
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(!active_dir.path().join("mldsa65-voters").exists());
+
+    assert!(!active_dir.path().join("mldsa65-transport").exists());
+    assert!(!backup_dir.path().join("mldsa65-transport").exists());
+    backup.stop().await.unwrap();
+    active.stop().await.unwrap();
 }
