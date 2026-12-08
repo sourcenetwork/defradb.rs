@@ -26,8 +26,7 @@ where
         txn_id: &str,
         config: LensConfig,
     ) -> Result<TransformId> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::LensCreate)
+        self.check_node_access_in_txn_as(context, txn_id, acp::nac::NodePermission::LensCreate)
             .await?;
         let lens = PreparedLens::new(config, self.db.pool()).await?;
         let db = self.db.clone();
@@ -76,8 +75,7 @@ where
         context: &RequestContext,
         txn_id: &str,
     ) -> Result<rapidhash::RapidHashMap<String, Vec<LensModule>>> {
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::LensList)
+        self.check_node_access_in_txn_as(context, txn_id, acp::nac::NodePermission::LensList)
             .await?;
         self.in_txn(context, txn_id, move |owned| {
             Box::pin(async move {

@@ -2,7 +2,7 @@
 //!
 //! - [`rt`]: hyper's runtime hooks on nuclei: an I/O adapter, an executor
 //!   and a timer.
-//! - [`tls`]: rustls over nuclei streams, on the ring provider.
+//! - [`tls`]: rustls over nuclei streams, with hybrid key exchange.
 //! - [`server`]: the accept loop that serves a tower service over HTTP/1
 //!   and HTTP/2, plain or over TLS.
 //! - [`http`]: the HTTP client: pooled connections, HTTP/2 by ALPN, TLS

@@ -199,6 +199,12 @@ pub enum Error {
     #[error("vector index entry point {entry_point} is not in the store")]
     VectorEntryPointNotFound { entry_point: u64 },
 
+    /// A write that would add a pending document to a deferred vector index
+    /// whose `pendingLimit` the pending set it sees has reached. It succeeds
+    /// once the drain has applied enough of the set.
+    #[error("deferred vector index pending limit reached. Index: {index}, Limit: {limit}")]
+    DeferredVectorPendingLimit { index: String, limit: u64 },
+
     #[error("invalid document: {0}")]
     VectorDimensionMismatch(#[from] crate::index::error::VectorDimensionMismatch),
 
@@ -611,6 +617,11 @@ where
 {
     match error {
         Error::QueryBoundary(source) => source,
+        Error::Storage(storage::Error::VectorPendingLimit(message))
+        | Error::SeArtifactStorage(storage::Error::VectorPendingLimit(message))
+        | Error::Datastore(datastore::Error::Storage(storage::Error::VectorPendingLimit(
+            message,
+        ))) => query::error::QueryError::VectorPendingLimit(message),
         Error::Storage(storage::Error::ProjectionAcpInput(request))
         | Error::SeArtifactStorage(storage::Error::ProjectionAcpInput(request))
         | Error::Datastore(datastore::Error::Storage(storage::Error::ProjectionAcpInput(

@@ -355,6 +355,7 @@ pub(crate) fn description() -> IndexDescription {
             ..Default::default()
         }),
         maintenance: Default::default(),
+        deferred: None,
     })
 }
 

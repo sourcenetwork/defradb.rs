@@ -512,7 +512,7 @@
       "tools/integration-test/tests/testo/acp/nac/truncate_collection.rs::nac_gates_truncate_collection_wrong_identity_not_authorized_error"
     ],
     "evidence": "testo acp/nac/delete_collection.rs and set_active_collection_version.rs (ported from Go's delete_collection_test.go and set_active_collection_version_test.go): with NAC started by identity 1, delete-collection and set-active-collection-version succeed for identity 1 and fail without an identity or for identity 2 with 'not authorized to perform operation. Permission: patch-collection', on the in-process, rust-http, cli and go-http clients; testo acp/nac/truncate_collection.rs: truncate fails for both with 'not authorized to perform operation. Permission: get-collection'; core_operations.rs:75-83 truncate denied for anonymous and outsider",
-    "note": "Go's add_collection_test.go::TestNAC_GatesAddCollection_AllowIfAuthorizedElseError and patch_collection_test.go are not ported, so no test tagged with this requirement checks add-collection or patch-collection denial; a non-owner's add-collection is refused with 'Permission: patch-collection' only under go.acp.nac.admin.collections (testo acp/nac/relation_admin/add_collection.rs). crates/surfaces/http/tests/route_permissions.rs registers the truncate route as CollectionTruncate, while the testo truncate scenarios see Go's get-collection text on the in-process, rust-http and cli clients."
+    "note": "Go's add_collection_test.go::TestNAC_GatesAddCollection_AllowIfAuthorizedElseError and patch_collection_test.go are not ported, so no test tagged with this requirement checks add-collection or patch-collection denial; a non-owner's add-collection is refused with 'Permission: patch-collection' only under go.acp.nac.admin.collections (testo acp/nac/relation_admin/add_collection.rs). The testo truncate scenarios see Go's get-collection text on the in-process, rust-http and cli clients: the database decides it on every surface (defra.acp.nac_core_decision)."
   },
   {
     "id": "go.acp.nac.gates.collection-read",
@@ -525,14 +525,28 @@
   },
   {
     "id": "go.acp.nac.gates.documents",
-    "verdict": "partial",
+    "verdict": "covered",
     "rust_tests": [
-      "tools/integration-test/tests/legacy/nac/core_operations.rs::nac_core_operations_gate_test",
-      "tools/integration-test/tests/legacy/nac/dac_access_matrix.rs::nac_anonymous_rejected",
-      "tools/integration-test/tests/legacy/acp/negative.rs::nac_graphql_enforcement_test"
+      "tools/integration-test/tests/testo/acp/nac/add_document.rs::nac_gates_add_document_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/add_document.rs::nac_gates_add_document_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/add_document.rs::nac_gates_add_document_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/add_document_partial_grants.rs::nac_gates_add_document_only_get_collection_refused_update_document",
+      "tools/integration-test/tests/testo/acp/nac/add_document_partial_grants.rs::nac_gates_add_document_only_update_document_refused_get_collection",
+      "tools/integration-test/tests/testo/acp/nac/delete_document.rs::nac_gates_delete_document_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/delete_document.rs::nac_gates_delete_document_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/delete_document.rs::nac_gates_delete_document_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/read_document.rs::nac_gates_read_document_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/read_document.rs::nac_gates_read_document_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/read_document.rs::nac_gates_read_document_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/update_document.rs::nac_gates_update_document_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/update_document.rs::nac_gates_update_document_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/update_document.rs::nac_gates_update_document_wrong_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/update_document_with_filter.rs::nac_gates_update_document_with_filter_authorized_identity_allow_access",
+      "tools/integration-test/tests/testo/acp/nac/update_document_with_filter.rs::nac_gates_update_document_with_filter_no_identity_not_authorized_error",
+      "tools/integration-test/tests/testo/acp/nac/update_document_with_filter.rs::nac_gates_update_document_with_filter_wrong_identity_not_authorized_error"
     ],
-    "evidence": "core_operations.rs:140-190 collection create/update/delete denied for anonymous and outsider, allowed for the owner; dac_access_matrix.rs:244 anonymous GraphQL read sees nothing; negative.rs:335 owner reads",
-    "note": "Not asserted: update with a filter. GraphQL read denials accept 'error or empty' (negative.rs:348-360). Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix. Rust requires update-document/delete-document/read-document where Go requires get-collection (route_permissions.rs)."
+    "evidence": "testo acp/nac/{add,read,update,delete}_document.rs and update_document_with_filter.rs (ported from Go's tests of the same names): with NAC started by identity 1, adding, reading, updating (by ID or with a filter) and deleting documents succeed for identity 1 and fail without an identity or for identity 2 with 'not authorized to perform operation. Permission: get-collection'; add_document_partial_grants.rs: a caller holding only one of get-collection and update-document is refused naming the one it lacks",
+    "note": "Moved to reqs/defra/acp.md. The database decides node access on every surface (defra.acp.nac_core_decision), so the GraphQL read refusal is Go's text on every client."
   },
   {
     "id": "go.acp.nac.gates.signature",
@@ -553,7 +567,7 @@
       "tools/integration-test/tests/legacy/nac/core_operations.rs::nac_core_operations_gate_test"
     ],
     "evidence": "core_operations.rs:88-135 index create/list/delete denied for anonymous and outsider, allowed for the NAC owner",
-    "note": "Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix. Rust maps these to new-index/list-index/delete-index rather than Go's get-collection (route_permissions.rs)."
+    "note": "Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP layer no longer checks node permissions: the database decides them on every surface (defra.acp.nac_core_decision)."
   },
   {
     "id": "go.acp.nac.gates.encrypted-indexes",
@@ -562,7 +576,7 @@
       "tools/integration-test/tests/legacy/nac/operations.rs::nac_operations_gate_test"
     ],
     "evidence": "operations.rs:43-83 encrypted index add/list/delete denied for anonymous and outsider, allowed for the owner",
-    "note": "Listing all encrypted indexes (list-all-encrypted-index) is untested. Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix."
+    "note": "Listing all encrypted indexes (list-all-encrypted-index) is untested. Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP layer no longer checks node permissions: the database decides them on every surface (defra.acp.nac_core_decision)."
   },
   {
     "id": "go.acp.nac.gates.dac-admin",
@@ -580,7 +594,7 @@
       "tools/integration-test/tests/legacy/nac/operations.rs::nac_operations_gate_test"
     ],
     "evidence": "operations.rs:88-97 lens list denied for anonymous/outsider and allowed for the owner; :103-111 lens add and :127-141 set-migration denied for anonymous/outsider",
-    "note": "The owner's lens add and set-migration only have to avoid errors containing unauthorized/forbidden/nac (operations.rs:114-120,143-150), so success is not asserted. Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix."
+    "note": "The owner's lens add and set-migration only have to avoid errors containing unauthorized/forbidden/nac (operations.rs:114-120,143-150), so success is not asserted. Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP layer no longer checks node permissions: the database decides them on every surface (defra.acp.nac_core_decision)."
   },
   {
     "id": "go.acp.nac.gates.views",
@@ -589,7 +603,7 @@
       "tools/integration-test/tests/legacy/nac/operations.rs::nac_operations_gate_test"
     ],
     "evidence": "operations.rs:157-176 view add and :181-190 view refresh denied for anonymous/outsider, allowed for the owner",
-    "note": "Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP NAC guard (crates/surfaces/http/src/nac_guard.rs:61,74) returns 'not authorized to perform operation' with no permission suffix."
+    "note": "Rust tests assert only is_err for anonymous/outsider; the 'not authorized to perform operation. Permission: <perm>' text is never asserted. The HTTP layer no longer checks node permissions: the database decides them on every surface (defra.acp.nac_core_decision)."
   },
   {
     "id": "go.acp.nac.gates.p2p-peers",

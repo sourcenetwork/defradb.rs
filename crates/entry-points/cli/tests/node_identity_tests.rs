@@ -242,6 +242,91 @@ async fn generated_identity_does_not_authenticate_http_requests() {
         .contains("policy creator can not be empty"));
 }
 
+/// `defradb start --identity` names the node's admin, not every caller: a
+/// request without a token stays anonymous (Go's `AuthMiddleware`), so it
+/// does not read the documents that identity owns.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.auth.anonymous")]
+async fn start_identity_does_not_act_for_anonymous_requests() {
+    use crypto::Key;
+
+    const POLICY: &str = r#"
+name: start identity
+resources:
+  - name: users
+    relations:
+      - name: reader
+        types: [actor]
+    permissions:
+      - name: read
+        expr: reader
+      - name: update
+      - name: delete
+"#;
+    let root = tempfile::tempdir().unwrap();
+    let owner_hex = hex::encode(crypto::generate_ed25519().unwrap().raw());
+    let node = RunningNode::start(
+        root.path(),
+        "ed25519",
+        &[
+            "--no-keyring",
+            "--identity",
+            &owner_hex,
+            "--document-acp-type",
+            "local",
+        ],
+    )
+    .await;
+    let token = cli::commands::client::generate_auth_token(&owner_hex, &node.url).unwrap();
+    let as_owner = |path: &str, body: String| {
+        node.client
+            .post(format!("{}{path}", node.url))
+            .bearer_auth(&token)
+            .body(body)
+            .send()
+    };
+
+    let policy: Value = as_owner("/api/v0/acp/document/policy", POLICY.to_owned())
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let policy = policy["PolicyID"].as_str().expect("policy id");
+    as_owner(
+        "/api/v0/collections",
+        format!("type Users @policy(id: \"{policy}\", resource: \"users\") {{ name: String }}"),
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let created: Value = node
+        .client
+        .post(format!("{}/api/v0/graphql", node.url))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "query": r#"mutation { add_Users(input: {name: "Ada"}) { name } }"#
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(created["errors"].is_null(), "create failed: {created}");
+
+    assert_eq!(
+        node.query("{ Users { name } }").await["Users"],
+        serde_json::json!([]),
+        "an anonymous query read a document the start identity owns"
+    );
+}
+
 #[nuclei::test]
 async fn explicit_identity_overrides_the_generation_default() {
     use crypto::Key;

@@ -39,6 +39,7 @@ struct Request {
 struct Results {
     slots: Box<[OnceCell<Signed>]>,
     outstanding: Latch,
+    max_signature_len: usize,
 }
 
 impl Results {
@@ -57,12 +58,13 @@ pub(super) struct Wave {
 }
 
 impl Wave {
-    /// A wave of `len` requests, none opened yet.
-    pub(super) fn new(len: usize) -> Self {
+    /// A wave of `len` requests for one signing key, none opened yet.
+    pub(super) fn new(len: usize, max_signature_len: usize) -> Self {
         Self {
             results: Arc::new(Results {
                 slots: (0..len).map(|_| OnceCell::new()).collect(),
                 outstanding: Latch::new(len),
+                max_signature_len,
             }),
             tokens: Vec::with_capacity(len),
         }
@@ -148,9 +150,9 @@ pub extern "C" fn defra_remote_sign_complete(
         let result = if status != 0 {
             Err(failed(status, true))
         } else if signature_ptr.is_null() {
-            signature(0, Vec::new)
+            signature(0, request.results.max_signature_len, Vec::new)
         } else {
-            signature(signature_len, || {
+            signature(signature_len, request.results.max_signature_len, || {
                 // SAFETY: the host passes `signature_len` readable bytes at
                 // `signature_ptr`, which is non-null; the length is bounded
                 // by the check before this read.

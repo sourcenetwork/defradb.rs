@@ -18,10 +18,12 @@ logic is plumbing over those layers.
   compile-time discipline, not a concurrent protocol — nothing to model.
 - **BroadcastStatus** (`mutator.rs`): flat result enum
   (Success/Failed/Pending/NotAttempted), no transitions.
-- **Injection seams** for security/replication: `DocumentACP`, `NacChecker`,
+- **Injection seams** for security/replication: `DocumentACP` and
   `SeQueryTransport` traits are *declared* here but *implemented* in `acp`,
-  `db-merge`, `p2p`. The query crate only calls them; the actual access state
-  machines live elsewhere and are already modeled.
+  `db-merge`, `p2p`. Node access is asked of the database core through the
+  transaction registry (`check_nac`), never decided here. The query crate only
+  calls them; the actual access state machines live elsewhere and are already
+  modeled.
 
 ## Modelable candidates
 

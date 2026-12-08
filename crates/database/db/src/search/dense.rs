@@ -56,6 +56,11 @@ pub struct DenseHybridSearchRequest {
     /// does not receive the node's API key.
     #[serde(default)]
     pub embedding_url: Option<String>,
+    /// The vector field's `maxTokens`, which cuts the query text as it cuts
+    /// the field's documents. A node fills it from the collection when the
+    /// request leaves it out.
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
 }
 
 impl DenseHybridSearchRequest {
@@ -82,6 +87,7 @@ impl DenseHybridSearchRequest {
             embedding_model: None,
             embedding_provider: None,
             embedding_url: None,
+            max_tokens: None,
         }
     }
 
@@ -209,6 +215,7 @@ where
         request.embedding_provider.as_deref().unwrap_or("openai"),
         &request.query_text,
         Some(&embedding_model),
+        request.max_tokens,
     )
     .await?;
     let bm25_query =

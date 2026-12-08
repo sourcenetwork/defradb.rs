@@ -2,10 +2,9 @@
 //! (`r.Handle("/*", router)`, `http/handler.go:126`), where Rust mounted only
 //! `/api/v0` and `/api/v1`, so every unversioned request 404'd.
 //!
-//! The mount is driven by `go_paths::API_PREFIXES`, and the permission table
-//! folds every prefix in that same list onto the v0 key: a form that resolves
-//! but does not fold is enforced as `DocumentRead`, a privilege downgrade
-//! rather than a 404.
+//! The mount is driven by `go_paths::API_PREFIXES`, and the route table folds
+//! every prefix in that same list onto the v0 key: a form that resolves but
+//! does not fold authenticates its caller even where the route is exempt.
 //!
 //! Parameterized templates are exercised through the real router in
 //! `route_permission_matching.rs`; this file focuses on mount equivalence.
@@ -122,84 +121,62 @@ fn an_unversioned_request_is_not_a_404() {
         .unwrap();
 }
 
-/// `MatchedPath` for the unversioned mount is `/api/collections`, not
-/// `/api/v0/collections`. Without the fold these drop to the `DocumentRead`
-/// default.
+/// `MatchedPath` for the unversioned mount is `/api/version`, not
+/// `/api/v0/version`. Without the fold an exempt route drops to the
+/// unknown-route default and authenticates its caller.
 #[test]
 fn the_unversioned_form_keeps_its_real_permission() {
-    let cases = [
-        (
-            "/collections",
-            Method::POST,
-            NodePermission::CollectionPatch,
-        ),
-        ("/purge", Method::POST, NodePermission::DocumentUpdate),
-        (
-            "/acp/document/policy",
-            Method::POST,
-            NodePermission::DacPolicyAdd,
-        ),
-        (
-            "/backup/import",
-            Method::POST,
-            NodePermission::DocumentUpdate,
-        ),
-    ];
-
-    for (path, method, expected) in cases {
+    for (path, method) in [
+        ("/version", Method::GET),
+        ("/batch/verify", Method::POST),
+        ("/graphql/ws", Method::GET),
+    ] {
         assert_eq!(
             route_permission(&format!("/api{path}"), &method),
-            RoutePermission::Required(expected),
-            "/api{path} lost its permission"
+            RoutePermission::Exempt,
+            "/api{path} lost its exemption"
         );
     }
 }
 
 /// A prefix added to `API_PREFIXES` must fold without a second edit here, or
-/// it mounts the route set unenforced.
+/// its exempt routes authenticate their callers.
 #[test]
 fn every_mounted_prefix_folds() {
     for prefix in defra_http::go_paths::API_PREFIXES {
         assert_eq!(
-            route_permission(&format!("{prefix}/purge"), &Method::POST),
-            RoutePermission::Required(NodePermission::DocumentUpdate),
-            "{prefix}/purge does not fold onto the v0 key"
+            route_permission(&format!("{prefix}/version"), &Method::GET),
+            RoutePermission::Exempt,
+            "{prefix}/version does not fold onto the v0 key"
         );
     }
 }
 
 /// The fold rewrites rather than rejects, so a near-miss has to land somewhere
-/// harmless: `/api/v2/collections` becomes `/api/v0/v2/collections`, which is
-/// no table key.
+/// harmless: `/api/v2/version` becomes `/api/v0/v2/version`, which is no table
+/// key, and authenticates its caller.
 #[test]
-fn near_miss_version_segments_land_on_the_safe_default() {
-    for path in ["/api/v10/collections", "/api/v2/collections", "/apifoo"] {
+fn near_miss_version_segments_land_on_the_unknown_route_default() {
+    for path in ["/api/v10/version", "/api/v2/version", "/apiversion"] {
         assert_eq!(
             route_permission(path, &Method::GET),
-            RoutePermission::Required(NodePermission::DocumentRead),
-            "{path} should fall to the safe default"
+            RoutePermission::Dynamic,
+            "{path} should fall to the unknown-route default"
         );
     }
 }
 
-/// Through the real middleware stack, which is what `server.rs:526-530`
-/// applies.
-///
-/// The same caller hits the same unversioned route twice, holding a different
-/// grant each time. That isolates which permission the route is enforced as:
-/// `/api/purge` folds to `DocumentUpdate`, so a `DocumentUpdate` holder gets
-/// through and a `DocumentRead` holder does not. An unfolded route would be
-/// enforced as `DocumentRead` and flip the first case.
+/// Through the real middleware stack, which is what `server.rs` applies: an
+/// exempt route mounted unversioned authenticates no one, so a caller with a
+/// bearer the node cannot verify still reaches it, while the same bearer on a
+/// route that authenticates its caller is refused.
 #[test]
 fn the_unversioned_mount_is_enforced_as_its_real_permission() {
     edge::testing::edge()
         .block_on(async {
-            async fn purge_as(granted: NodePermission) -> StatusCode {
+            async fn status_of(method: Method, uri: &str) -> StatusCode {
                 let (owner, _) = nac_owner();
-                let (caller, bearer) = nac_owner();
-                let nac = Arc::new(
-                    MockNodeAcpOperations::enabled_with_owner(owner).with_grant(caller, granted),
-                );
+                let nac = Arc::new(MockNodeAcpOperations::enabled_with_owner(owner));
                 let state =
                     AppStateBuilder::new(Arc::new(MockQueryExecutor::new()), edge::testing::edge())
                         .with_nac(nac as Arc<dyn NodeAcpOperations>)
@@ -213,10 +190,10 @@ fn the_unversioned_mount_is_enforced_as_its_real_permission() {
                 router
                     .oneshot(
                         Request::builder()
-                            .method(Method::POST)
-                            .uri("/api/purge")
+                            .method(method)
+                            .uri(uri)
                             .header(axum::http::header::HOST, TEST_HOST)
-                            .header(axum::http::header::AUTHORIZATION, bearer)
+                            .header(axum::http::header::AUTHORIZATION, "Bearer not-a-token")
                             .body(Body::empty())
                             .unwrap(),
                     )
@@ -225,27 +202,15 @@ fn the_unversioned_mount_is_enforced_as_its_real_permission() {
                     .status()
             }
 
-            let with_read = purge_as(NodePermission::DocumentRead).await;
-            let with_update = purge_as(NodePermission::DocumentUpdate).await;
-
-            // `require_permission` answers 401 on a denial (`nac_guard.rs:73-77`), so
-            // 401 means the middleware refused and anything else means it let the
-            // request reach the handler.
-            assert_ne!(
-                with_update,
-                StatusCode::NOT_FOUND,
-                "the route must be mounted unversioned"
+            assert_eq!(
+                status_of(Method::GET, "/api/version").await,
+                StatusCode::OK,
+                "the unversioned version route must stay exempt"
             );
             assert_eq!(
-                with_read,
-                StatusCode::UNAUTHORIZED,
-                "a DocumentRead holder passed the unversioned purge gate, so it did \
-         not fold onto its real permission"
-            );
-            assert_ne!(
-                with_update,
-                StatusCode::UNAUTHORIZED,
-                "a DocumentUpdate holder must clear the purge gate, got {with_update}"
+                status_of(Method::GET, "/api/collections").await,
+                StatusCode::FORBIDDEN,
+                "a route that authenticates its caller refuses a bearer it cannot verify"
             );
         })
         .unwrap();

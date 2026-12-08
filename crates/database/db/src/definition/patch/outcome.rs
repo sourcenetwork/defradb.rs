@@ -15,9 +15,9 @@ impl<S> crate::database::DB<S>
 where
     S: Store,
 {
-    /// The follow-up to a committed patch: forbid the collections it left
-    /// without a version, register the lenses it committed, and rebuild the
-    /// indexes its activations owe.
+    /// The follow-up to a committed patch: report the versions it deleted,
+    /// register the lenses it committed, and rebuild the indexes its
+    /// activations owe.
     pub(crate) async fn after_patch(&self, patched: Patched, commit: Option<CommitToken>) {
         let Patched { deleted, stored } = patched;
         if stored.is_empty() {
