@@ -27,7 +27,7 @@ pub unsafe fn defra_p2p_replicator_add(
     ffi_entry! {
         let collections = split_comma_separated(&go_string(collections));
         let addresses = split_comma_separated(&go_string(addresses));
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pReplicatorAdd, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::add_replicator(&*ops, &addresses, &collections, Default::default()).await
         }))
     }
@@ -57,7 +57,7 @@ pub unsafe fn defra_p2p_replicator_add_with_filter(
             Ok(filters) => filters,
             Err(error) => return DefraResult::error(error),
         };
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pReplicatorAdd, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             let extras = peer::ReplicatorExtras {
                 filters,
                 ..Default::default()
@@ -98,7 +98,7 @@ pub unsafe fn defra_p2p_replicator_delete(
     ffi_entry! {
         let collections = split_comma_separated(&go_string(collections));
         let id = go_string(id);
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pReplicatorDelete, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::delete_replicator(&*ops, &id, &collections).await
         }))
     }
@@ -106,8 +106,9 @@ pub unsafe fn defra_p2p_replicator_delete(
 
 /// Runs one retry pass over the node's replicators, as Go's
 /// `RetryReplicators`: re-pushes the document blocks a replicator missed and
-/// regenerates and re-pushes their searchable-encryption artifacts. Admitted
-/// as `add-p2p-replicator`, since it does the pushing adding one starts.
+/// regenerates and re-pushes their searchable-encryption artifacts. The core
+/// checks the caller for `add-p2p-replicator`, since it does the pushing
+/// adding one starts.
 pub fn defra_p2p_replicator_retry(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
         ok(retry(node_ptr, identity_ptr))
@@ -115,7 +116,7 @@ pub fn defra_p2p_replicator_retry(node_ptr: usize, identity_ptr: usize) -> Defra
 }
 
 fn retry(node_ptr: usize, identity_ptr: usize) -> Result<(), DefraResult> {
-    let request = Request::begin(node_ptr, identity_ptr, NodePermission::P2pReplicatorAdd)?;
+    let request = Request::resolve(node_ptr, identity_ptr)?;
     let node = request.require_node("P2P")?;
     let system = NODES
         .get(node, |state| {
@@ -123,9 +124,21 @@ fn retry(node_ptr: usize, identity_ptr: usize) -> Result<(), DefraResult> {
         })
         .ok_or_else(|| DefraResult::error(ERR_INVALID_HANDLE))?
         .ok_or_else(|| DefraResult::error(ERR_NO_P2P))?;
+    let runner = request.runner()?;
+    let context = request.context();
     let rt = crate::helpers::get_rt()?;
-    match rt.block_on(system.retry_replicators()) {
-        Ok(result) => result.map_err(|error| DefraResult::error(error.to_string())),
+    let pass = async {
+        runner
+            .check_node_access_as(&context, NodePermission::P2pReplicatorAdd)
+            .await
+            .map_err(|error| error.to_string())?;
+        system
+            .retry_replicators()
+            .await
+            .map_err(|error| error.to_string())
+    };
+    match rt.block_on(pass) {
+        Ok(result) => result.map_err(DefraResult::error),
         Err(error) => Err(DefraResult::error(error.to_string())),
     }
 }
@@ -134,7 +147,7 @@ fn retry(node_ptr: usize, identity_ptr: usize) -> Result<(), DefraResult> {
 /// `client.Replicator`.
 pub fn defra_p2p_replicator_list(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        json(run(node_ptr, identity_ptr, NodePermission::P2pReplicatorList, None, |ops| async move {
+        json(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::list_replicators(&*ops).await
         }))
     }

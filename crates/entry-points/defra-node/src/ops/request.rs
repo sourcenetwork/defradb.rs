@@ -23,24 +23,6 @@ impl Node {
         self.core().execute_request_in(request, context.txn()).await
     }
 
-    /// Node access control for `permission`, for the operations that check
-    /// one before the work they hand on, as Go's do.
-    #[cfg(feature = "managed-p2p")]
-    pub(crate) async fn check_access(
-        &self,
-        context: &RequestContext,
-        permission: acp::nac::NodePermission,
-    ) -> Result<()> {
-        let (database, context) = (
-            std::sync::Arc::clone(self.database()),
-            self.admitted_caller(context)?,
-        );
-        self.on_pool(move || async move {
-            Ok(database.check_node_access_as(&context, permission).await?)
-        })
-        .await
-    }
-
     /// The key `context` carries, once it may sign for the identity `context`
     /// names: the one admission boundary of the `_as` entries. A refused key
     /// fails the call before it writes anything

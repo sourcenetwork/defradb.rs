@@ -5,9 +5,8 @@ use axum::{extract::State, Json};
 use super::sync_refused;
 use crate::error::peer_refused;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
 use crate::request_scope::bound;
-use crate::router::{peer, AppState, NodePermission, SyncBranchableRequest, SyncVersionsRequest};
+use crate::router::{peer, AppState, SyncBranchableRequest, SyncVersionsRequest};
 
 /// List P2P collections.
 ///
@@ -18,7 +17,6 @@ pub async fn list_collections(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<Vec<String>>> {
-    require_permission(&state, &identity, NodePermission::P2pCollectionList).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     Ok(Json(
         peer::list_p2p_collections(&*p2p)
@@ -33,7 +31,6 @@ pub async fn add_collections(
     identity: ExtractIdentity,
     Json(collections): Json<Vec<String>>,
 ) -> crate::Result<()> {
-    require_permission(&state, &identity, NodePermission::P2pCollectionAdd).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::add_p2p_collections(&*p2p, &collections)
         .await
@@ -46,7 +43,6 @@ pub async fn remove_collections(
     identity: ExtractIdentity,
     Json(collections): Json<Vec<String>>,
 ) -> crate::Result<()> {
-    require_permission(&state, &identity, NodePermission::P2pCollectionDelete).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::delete_p2p_collections(&*p2p, &collections)
         .await
@@ -65,13 +61,6 @@ pub async fn sync_branchable(
     identity: ExtractIdentity,
     Json(body): Json<SyncBranchableRequest>,
 ) -> crate::Result<Json<()>> {
-    require_permission(
-        &state,
-        &identity,
-        NodePermission::P2pSyncBranchableCollection,
-    )
-    .await?;
-
     let p2p = bound(state.require_p2p()?, &identity.context());
 
     peer::sync_branchable_collection(&*p2p, &body.collection_id)
@@ -93,8 +82,6 @@ pub async fn sync_versions(
     identity: ExtractIdentity,
     Json(body): Json<SyncVersionsRequest>,
 ) -> crate::Result<Json<()>> {
-    require_permission(&state, &identity, NodePermission::P2pSyncCollectionVersions).await?;
-
     let p2p = bound(state.require_p2p()?, &identity.context());
 
     peer::sync_collection_versions(&*p2p, &body.version_ids)

@@ -119,6 +119,7 @@ mod one_to_many {
     mod simple;
     mod with_average;
     mod with_cid_doc_id;
+    mod with_cid_historical_relation;
     mod with_count;
     mod with_count_filter;
     mod with_count_groupby;
@@ -311,6 +312,7 @@ mod simple {
     mod with_order_filter;
     mod with_restart;
     mod with_similarity;
+    mod with_similarity_hnsw_repeated_vectors;
     mod with_similarity_hnsw_small_index;
     mod with_similarity_or_alias;
     mod with_similarity_vector_index;

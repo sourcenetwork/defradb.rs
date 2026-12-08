@@ -1,3 +1,4 @@
+use identity::auth::Caller;
 use pgwire::api::results::Response;
 use pgwire::error::PgWireResult;
 use rapidhash::RapidHashSet;
@@ -15,7 +16,7 @@ impl DefraQueryHandler {
         right_query: &sqlparser::ast::Query,
         op: &SetOp,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         // Translate both sides to SqlStatements
         let left_stmt = bridge::dml::translate_query(left_query)
@@ -35,12 +36,8 @@ impl DefraQueryHandler {
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");
 
         // Execute both
-        let left_response = self
-            .execute_graphql(&left_graphql, txn_id, identity_did)
-            .await?;
-        let right_response = self
-            .execute_graphql(&right_graphql, txn_id, identity_did)
-            .await?;
+        let left_response = self.execute_graphql(&left_graphql, txn_id, caller).await?;
+        let right_response = self.execute_graphql(&right_graphql, txn_id, caller).await?;
 
         let left_table = super::extract_table_name_from_graphql(&left_graphql);
         let right_table = super::extract_table_name_from_graphql(&right_graphql);
@@ -92,16 +89,14 @@ impl DefraQueryHandler {
         join_column: &str,
         negated: bool,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         // Execute inner query to get values
         let inner_graphql = format!("query {{ {} {{ {} }} }}", inner_table, inner_column);
 
         debug!(graphql = %inner_graphql, "Executing subquery inner");
 
-        let inner_response = self
-            .execute_graphql(&inner_graphql, txn_id, identity_did)
-            .await?;
+        let inner_response = self.execute_graphql(&inner_graphql, txn_id, caller).await?;
 
         let inner_docs = inner_response
             .data
@@ -145,7 +140,7 @@ impl DefraQueryHandler {
 
         debug!(graphql = %outer_graphql, "Executing subquery outer");
 
-        self.handle_query_single(&outer_graphql, txn_id, identity_did)
+        self.handle_query_single(&outer_graphql, txn_id, caller)
             .await
     }
 }

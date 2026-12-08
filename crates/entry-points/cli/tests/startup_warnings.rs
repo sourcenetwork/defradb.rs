@@ -60,7 +60,8 @@ impl RunningNode {
                 .args(common::LOG_FLAGS)
                 .arg("--no-log-color")
                 .args(["start", "--store", "memory", "--no-keyring"])
-                .args(["--pinc-bind-addr", "127.0.0.1"])
+                // Port 0: tests run side by side, and 9171 holds one node.
+                .args(["--pinc-bind-addr", "127.0.0.1", "--pinc-bind-port", "0"])
                 .env("RUST_LOG", "info")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

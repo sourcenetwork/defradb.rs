@@ -64,7 +64,7 @@ fn scenario(id: &'static str, sdl: &str, explain: Option<serde_json::Value>) -> 
         );
     }
     TestCase {
-        id: id.into(),
+        id,
         actions,
         ..Default::default()
     }

@@ -639,6 +639,7 @@ where
                     let replay_collection_id = collection.collection_id().to_string();
                     let total_blocks = requests.len();
                     let task_stop = stop.clone();
+                    let replies = car_authority.clone();
                     let head_network = network.clone();
                     let landing_guard = landing::LandingGuard::new(landing.clone());
                     if let Some(landing) = landing {
@@ -679,6 +680,7 @@ where
                                 };
                                 match sent {
                                     Ok(reply) if reply.err_message.is_some() => {
+                                        replies.record_reply(&reply);
                                         if !selected {
                                             if let Err(error) = super::push_docs_replay::persist_retry_after(
                                                 &retry_store, &pid, &reply,
@@ -1362,6 +1364,7 @@ where
                 super::push_docs_network::send_pushlog(self.network, transport, peer_id, request);
             match sent.await {
                 Ok(reply) if reply.err_message.is_some() => {
+                    self.car_authority.record_reply(&reply);
                     super::push_docs_replay::persist_retry_after(&db.peerstore(), peer_id, &reply)
                         .await?;
                     return Err(crate::Error::Other(format!(

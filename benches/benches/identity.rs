@@ -71,22 +71,23 @@ fn verify(c: &mut Criterion) {
     group.finish();
 }
 
-/// The audience and expiry check that follows signature verification on every
-/// request, measured on its own so a regression in either is attributable.
-fn audience(c: &mut Criterion) {
-    let (_, id) = identities().remove(0);
-    let token =
-        identity::new_token(&id, TTL, Some(AUDIENCE.to_string()), None).expect("the token to mint");
-    let verified = identity::from_token(&token).expect("the token to verify");
-    let mut group = c.benchmark_group("identity_verify_auth_token");
-    group.bench_function("ed25519", |b| {
-        b.iter(|| {
-            identity::verify_auth_token(black_box(&verified), AUDIENCE)
-                .expect("the audience to match")
-        })
-    });
+/// The whole check a surface runs on a presented token: signature, lifetime
+/// and audience, per curve.
+fn verify_bearer(c: &mut Criterion) {
+    let mut group = c.benchmark_group("identity_verify_bearer");
+    for (curve, id) in identities() {
+        let token = identity::new_token(&id, TTL, Some(AUDIENCE.to_string()), None)
+            .expect("the token to mint");
+        let token = String::from_utf8(token).expect("a JWT is text");
+        group.bench_with_input(BenchmarkId::from_parameter(curve), &token, |b, token| {
+            b.iter(|| {
+                identity::auth::verify_bearer(black_box(token), &[AUDIENCE])
+                    .expect("the token to verify")
+            })
+        });
+    }
     group.finish();
 }
 
-criterion_group!(benches, mint, verify, audience);
+criterion_group!(benches, mint, verify, verify_bearer);
 criterion_main!(benches);

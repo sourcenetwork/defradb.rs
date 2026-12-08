@@ -300,13 +300,13 @@ where
     pub(crate) pending_migrations: HopscotchMap<String, (String, String), RandomState>,
     /// Schema definition headstore: tracks latest CID and height per collection.
     /// Emulates Go's persistent headstore for CID computation during patching.
-    /// Key: collection name, Value: (sorted heads as CIDs, max height)
+    /// Key: collection ID, Value: (sorted heads as CIDs, max height)
     pub(crate) schema_heads: Arc<HopscotchMap<String, (Vec<Cid>, u64), RandomState>>,
     /// Collection IDs whose last local version has been deleted.
     ///
     /// Go's collection repository forbids these immediately, including for
     /// transactions that started before the deletion committed.
-    pub(crate) forbidden_collection_ids: HopscotchMap<String, (), RandomState>,
+    pub(crate) forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
     /// Policies activated by a binding whose cache publication is still in
     /// flight. A committed binding must be visible to read authorization before
     /// its new collection entry replaces the policy-less cached version.
@@ -416,7 +416,7 @@ where
             committed_lenses,
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            forbidden_collection_ids: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
@@ -495,7 +495,7 @@ where
             committed_lenses,
             pending_migrations: HopscotchMap::with_hasher(RandomState::default()),
             schema_heads: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
-            forbidden_collection_ids: HopscotchMap::with_hasher(RandomState::default()),
+            forbidden_collection_ids: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             binding_policies: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             document_acp: regolith::sync::OnceCell::new(),
             kms: regolith::sync::OnceCell::new(),
@@ -687,6 +687,23 @@ where
 
     pub fn document_acp(&self) -> Option<&Arc<dyn acp::DocumentACP>> {
         self.document_acp.get()
+    }
+
+    /// Whether a document `context` creates in a collection of `schema`
+    /// states in its first block that it has no owner: the collection is
+    /// under a policy, the node is in Vera mode, the request names nobody
+    /// who would own the document, and the block is signed. The node's peers
+    /// then take the document as public instead of waiting for a
+    /// registration that never comes (`acp::unowned`).
+    pub(crate) fn states_no_owner(
+        &self,
+        schema: &schema::CollectionVersion,
+        context: &defra_core::RequestContext,
+    ) -> bool {
+        schema.policy.is_some()
+            && context.creator().is_none()
+            && context.signing().is_some()
+            && self.document_acp().is_some_and(|acp| acp.vera_mode())
     }
 
     /// Install the KMS service. First call wins (OnceCell); subsequent calls

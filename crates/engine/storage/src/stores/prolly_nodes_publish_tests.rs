@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use prolly::{tree::DEFAULT_TARGET, Item, MemStore, Node, Store as _, Tree};
 
+use super::schedule::run_schedule;
 use super::tests::{entries, entry, node_keys, publish, sweep};
-use super::{node_key, reclaim_every, ProllyNodes, ROOTS_KEY};
+use super::{node_key, ProllyNodes, ROOTS_KEY};
 use crate::backends::RegolithStore;
 use crate::corekv::{engine_retry_options, RetryAttemptError};
 
@@ -81,6 +82,34 @@ fn publication_only_stores_nodes_named_by_its_roots() {
         snapshot.discard();
     })
     .unwrap();
+}
+
+#[test]
+fn sweep_protects_all_trees_only_while_the_publication_owner_lists_them() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let mut owner = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+        let first = leaf();
+        let first_root = owner.put(first.clone()).await.unwrap();
+        publish(&mut owner, &[first_root]).await;
+
+        let mut second = leaf();
+        second.items[0].value = b"second tree".to_vec();
+        let second_root = owner.put(second.clone()).await.unwrap();
+        publish(&mut owner, &[first_root, second_root]).await;
+        assert_eq!(sweep(&store).await.deleted, 0);
+        assert_eq!(stored(&store, &first).await, Some(first.encode()));
+        assert_eq!(stored(&store, &second).await, Some(second.encode()));
+
+        // Simulate a second owner who ignores the first tree's live root.
+        let mut independent = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+        publish(&mut independent, &[second_root]).await;
+        assert_eq!(stored(&store, &first).await, Some(first.encode()));
+        assert_eq!(sweep(&store).await.deleted, 1);
+        assert_eq!(stored(&store, &first).await, None);
+        assert_eq!(stored(&store, &second).await, Some(second.encode()));
+    })
+    .unwrap()
 }
 
 #[test]
@@ -321,23 +350,34 @@ fn the_scheduler_reclaims_old_nodes_and_keeps_the_live_root() {
         publish(&mut writer, &[tree.root().unwrap()]).await;
         assert_eq!(node_keys(&store).await.len(), 2);
 
+        let committed = Arc::new(regolith::sync::Event::new());
         let schedule = workers::spawn_background(None, "prolly-reclaim", {
             let store = Arc::clone(&store);
+            let committed = Arc::clone(&committed);
             move || async move {
-                let _ = reclaim_every(store, Duration::from_millis(20), 1).await;
+                let _ = run_schedule(store, Duration::from_millis(20), 1, &mut |page| {
+                    if page.deleted == 1 {
+                        committed.set();
+                    }
+                })
+                .await;
             }
         });
-        workers::timeout(Duration::from_secs(2), async {
-            while node_keys(&store).await.len() != 1 {
-                workers::sleep(Duration::from_millis(10)).unwrap().await;
-            }
-        })
-        .await
-        .expect("the scheduled reclaim committed its deletion");
+        workers::timeout(Duration::from_secs(2), committed.wait())
+            .await
+            .expect("the scheduled reclaim committed its deletion");
+        assert_eq!(node_keys(&store).await.len(), 1);
         let reader = ProllyNodes::new(store, engine_retry_options(5));
         assert_eq!(entries(&tree, &reader).await.len(), 2);
         schedule.abort();
+        workers::timeout(Duration::from_secs(2), schedule)
+            .await
+            .expect("the scheduled reclaim stopped")
+            .unwrap();
     })
     .unwrap();
     pool.shutdown_blocking().unwrap();
 }
+
+#[path = "prolly_nodes_publish_tests/reuse.rs"]
+mod reuse;

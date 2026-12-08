@@ -1,9 +1,18 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "defra-core, db, http, p2p";
+pub(super) const CRATES: &str = "crypto, defra-core, db, http, p2p";
 
 pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "CID content-addressing determinism + Block canonicalization",
+        name: "did_roundtrip / header_roundtrip",
+        axis: Lean,
+        anchor: "crates/foundation/crypto/src/did/mod.rs create_did_key and parse_did_key; crates/foundation/defra-core/src/ipld/to_ipld.rs; crates/foundation/defra-core/src/ipld/from_ipld.rs",
+        model_ref: "Cid.SignatureWire.did_roundtrip / Cid.SignatureWire.header_roundtrip",
+        tiers: &[Contract],
+        bound_by: "tools/integration-test/tests/testo/signature/ml_dsa.rs ml_dsa_signed_genesis_verifies_over_http, ml_dsa_bearer_authenticates_over_http",
+    },
     Property {
         family: "CID content-addressing determinism + Block canonicalization",
         name: "cid_injective_mod_hash — same normal-form content yields same CID",

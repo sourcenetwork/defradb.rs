@@ -5,10 +5,13 @@ use std::time::{Duration, Instant};
 
 use crate::provider::{
     AcpLightClientStatus, ActorRelationshipQuery, AssignmentQuery, CertifiedAssignments,
-    ProviderError, ProviderPolicyInfo, SubjectRef, VeraProvider,
+    ObjectRegistration, ProviderError, ProviderPolicyInfo, SubjectRef, VeraProvider,
 };
 use crate::tuning::AcpTuning;
-use acp_light_client::{AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport};
+use acp_light_client::{
+    AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport,
+    ObjectRegistration as LightObjectRegistration,
+};
 use alloy_primitives::{Bytes, FixedBytes, B256};
 use alloy_sol_types::SolCall;
 use async_trait::async_trait;
@@ -22,6 +25,7 @@ use super::bearer;
 use super::client::{HttpTransport, VeraRsClient};
 use super::did_spelling;
 use super::follow::{Follow, ProviderChain};
+use super::header_catchup::NetworkHeaders;
 use super::policy_cmd;
 #[cfg(test)]
 use super::provider_commands::resolve_registered_or_passthrough_bearer_token;
@@ -129,8 +133,14 @@ impl VeraRsProvider {
     ) -> crate::Result<Self> {
         // A bad key is reported before either client is built.
         trusted_key(trusted_consensus_key)?;
-        let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
-            .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
+        let acp = NetworkHeaders {
+            inner: Arc::new(
+                HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+                    .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            ),
+            timeout: tuning.request_timeout,
+            edge: edge.clone(),
+        };
         let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
         Self::with_transport(
             Arc::new(rpc),
@@ -159,8 +169,14 @@ impl VeraRsProvider {
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
         trusted_key(trusted_consensus_key)?;
-        let acp = HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
-            .map_err(|e| ProviderError::Config(format!("light client: {e}")))?;
+        let acp = NetworkHeaders {
+            inner: Arc::new(
+                HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+                    .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            ),
+            timeout: tuning.request_timeout,
+            edge: edge.clone(),
+        };
         let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
         Self::with_signer(
             Arc::new(rpc),
@@ -540,6 +556,16 @@ async fn run_light_client_observer(
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl VeraProvider for VeraRsProvider {
+    /// A live policy may have public documents that were never registered:
+    /// the ones whose signed first block states they have no owner. The
+    /// provider tells an absent object from an archived one and a retired
+    /// policy (`query_object_registration`), so those still fail closed, and
+    /// the node's own record of the statement decides whether an absent one
+    /// is public (`acp::unowned`).
+    fn unregistered_documents_are_public(&self) -> bool {
+        true
+    }
+
     fn authorized_account(&self) -> String {
         self.worker_did.clone()
     }
@@ -931,6 +957,71 @@ impl VeraProvider for VeraRsProvider {
         })
     }
 
+    async fn query_object_registration(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+    ) -> Result<ObjectRegistration, ProviderError> {
+        let policy = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
+        let object = acp_light_client::Object {
+            resource: resource.into(),
+            id: object_id.into(),
+        };
+        self.admitted_read(|| async {
+            verified(self.light_client.header_chain(), || async {
+                let minimum = self
+                    .light_client
+                    .header_chain()
+                    .fresh_state()
+                    .map_err(|error| {
+                        ProviderError::Query(format!("fresh object registration state: {error}"))
+                    })?
+                    .height;
+                let (revision, registration) = self
+                    .light_client
+                    .proof_client()
+                    .read_current_object_registration(&policy, &object, minimum)
+                    .await
+                    .map_err(|error| {
+                        reach::read_error(&self.light_client, "object registration proof", error)
+                    })?;
+
+                let registration = match registration {
+                    LightObjectRegistration::Live(owner) => {
+                        ObjectRegistration::Live(did_spelling::defra(owner.0.as_str()).into_owned())
+                    }
+                    LightObjectRegistration::Archived => ObjectRegistration::Archived,
+                    LightObjectRegistration::Absent => {
+                        let policy_record =
+                            self.light_client
+                                .read_policy(&policy)
+                                .await
+                                .map_err(|error| {
+                                    reach::read_error(
+                                        &self.light_client,
+                                        "policy liveness proof",
+                                        error,
+                                    )
+                                })?;
+                        if policy_record.module_state_root != revision.module_state_root {
+                            return Err(ProviderError::ProofsOvertaken("policy liveness"));
+                        }
+                        if policy_record.value.is_some() {
+                            ObjectRegistration::Absent
+                        } else {
+                            ObjectRegistration::RetiredPolicy
+                        }
+                    }
+                };
+
+                Ok(registration)
+            })
+            .await
+        })
+        .await
+    }
+
     async fn read_certified_assignments(
         &self,
         query: AssignmentQuery<'_>,
@@ -1114,7 +1205,7 @@ impl VeraProvider for VeraRsProvider {
         })
     }
 
-    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<identity::auth::Caller>> {
         bearer::is_delegation(token).then(|| {
             bearer::caller_of_delegation(token, &self.worker_did, self.deployment)
                 .map_err(|error| refused("caller delegation", error))
