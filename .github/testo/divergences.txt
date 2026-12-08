@@ -227,6 +227,9 @@ testo query::general_join::pages_each_parents_matches_once
 testo query::general_join::a_null_join_field_matches_nothing
 testo query::general_join::refuses_joins_it_cannot_render
 testo query::general_join::refuses_a_join_in_a_mutation_selection
+
+# Go hides a collection deleted and recreated in one transaction. Rust lists the recreated version after commit.
+testo collection_version::updates::transaction_branch_ids::a_collection_recreated_in_the_same_transaction_stays_visible
 # Rust validates an indexed filter update against the fields it writes, so a concurrent write of another field commits beside it; Go reports a transaction conflict.
 testo index::update_filter::a_concurrent_write_of_another_field_commits_beside_an_indexed_filter_update
 # Rust's indexed filter update reads the earlier statements of its own request; Go's second update finds nothing the first one moved into its filter.
