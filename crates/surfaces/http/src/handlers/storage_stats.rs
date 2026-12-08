@@ -10,7 +10,9 @@ use storage::corekv::Store;
 
 use crate::error::HttpError;
 use crate::handlers::txn_header::txn_id_from_headers;
-use crate::router::AppState;
+use crate::identity_extractor::ExtractIdentity;
+use crate::query_context::check_node_access;
+use crate::router::{AppState, NodePermission};
 
 #[async_trait::async_trait]
 pub(crate) trait StorageStatsSource: Send + Sync {
@@ -77,11 +79,15 @@ pub(crate) struct StorageStatsQuery {
     versions: bool,
 }
 
+/// GET /api/v0/storage/stats. No core operation runs to decide the caller's
+/// node access to a scan, so the handler asks the core for `read-document`.
 pub(crate) async fn get(
     State(state): State<AppState>,
+    identity: ExtractIdentity,
     headers: HeaderMap,
     query: Result<Query<StorageStatsQuery>, axum::extract::rejection::QueryRejection>,
 ) -> crate::Result<Json<StorageStats>> {
+    check_node_access(&state, &identity, NodePermission::DocumentRead).await?;
     if txn_id_from_headers(&headers)?.is_some() {
         return Err(HttpError::BadRequest(
             "storage statistics do not run in a transaction".into(),

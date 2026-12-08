@@ -482,6 +482,9 @@ pub(super) fn validate_embedding_provider_and_model(
             if embedding.model.is_empty() {
                 errs.push("embedding Model cannot be empty".to_string());
             }
+            if embedding.max_tokens == Some(0) {
+                errs.push("embedding MaxTokens must be at least 1".to_string());
+            }
         }
     }
     errs

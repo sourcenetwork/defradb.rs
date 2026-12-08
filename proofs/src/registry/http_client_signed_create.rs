@@ -6,6 +6,33 @@ pub(super) const CRATES: &str = "http, query, db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "HTTP client-signed create",
+        name: "INV_BatchDependencies / INV_BatchOrder",
+        axis: Tla,
+        anchor: "crates/database/db/src/block/builder/client_create_batch.rs ClientCreateBatchSignatures::respond_checked; crates/database/db/src/write/prepare/signed_creates.rs prepare_remote_creates; crates/surfaces/http/src/client_signed_create.rs conversation_on_socket",
+        model_ref: "MC_ClientSignedCreate_{Batch,Red_BatchDependencies,Red_BatchOrder}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/signature/client_session.rs array_create_returns_precomputed_ids_in_input_order, array_create_accepts_chunked_waves",
+    },
+    Property {
+        family: "HTTP client-signed create",
+        name: "batch_response_in_input_order / chunk_dependencies_already_signed / next_operation_starts_empty",
+        axis: Lean,
+        anchor: "crates/surfaces/http/src/client_signed_create.rs conversation_on_socket; crates/surfaces/http/src/client_signing.rs run_operation",
+        model_ref: "ClientSignedCreate (lake build); ClientSigningWaves (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/signature/client_session.rs array_create_refuses_reordered_returned_ids, array_create_accepts_chunked_waves, the_same_socket_accepts_sequential_creates",
+    },
+    Property {
+        family: "HTTP client-signed create",
+        name: "INV_Reuse",
+        axis: Tla,
+        anchor: "crates/surfaces/http/src/client_signing.rs run and run_operation; crates/surfaces/http/src/client_signing_waves.rs SigningWaves::new",
+        model_ref: "MC_ClientSigningWaves_{Green,Red_Reset,Red_ReuseRefused}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/signature/client_session.rs the_same_socket_accepts_sequential_creates, a_refused_socket_cannot_start_another_create",
+    },
+    Property {
+        family: "HTTP client-signed create",
         name: "both_formats_admit_the_same_caller / expired_never_dispatches / permission_denied_never_dispatches",
         axis: Lean,
         anchor: "crates/surfaces/http/src/client_signing.rs upgrade; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/engine/vera/src/vera_rs/bearer.rs caller_of_delegation",

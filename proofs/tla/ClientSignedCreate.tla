@@ -136,4 +136,48 @@ INV_NoReplay == ~replayed
 \* A cancelled or expired operation eventually releases its capsule.
 LIVE_Reaped == \A c \in Clients :
   (phase[c] \in {"field", "composite", "ready"} /\ ~live[c]) ~> (phase[c] = "closed")
+\* The batch extension uses one shared field, one distinct field, and
+\* two composites. Each step below is one transport chunk.
+\* Rust owners: ClientCreateBatchSignatures::respond_checked and the
+\* ordered response comparison in client_signed_create.rs.
+CONSTANT BatchCheckOrder, BatchCheckDependencies
+\* A composite is eligible after its own field dependencies are signed.
+Dependencies(block) ==
+  CASE block = "c1" -> {"shared"}
+    [] block = "c2" -> {"shared", "distinct"}
+    [] OTHER -> {}
+\* Check every block against the fields signed before this chunk.
+BatchSign(chunk) ==
+  \* A chunk must request at least one block, all still unsigned.
+  /\ chunk # {} /\ chunk \cap phase = {}
+  \* The broken check counts fields in this chunk as if they were already signed.
+  /\ LET signed == IF BatchCheckDependencies THEN phase ELSE phase \cup chunk
+     IN \A b \in chunk : Dependencies(b) \subseteq signed
+  \* Release the whole chunk together, or leave the ledger alone if a check fails.
+  /\ phase' = phase \cup chunk
+  \* Remember a release that used a field still unsigned when the chunk arrived.
+  /\ badContext' = (badContext \/ \E b \in chunk : ~(Dependencies(b) \subseteq phase))
+  /\ UNCHANGED <<badClient, live, version, acp, active, badActor,
+                  badSignature, badLive, badAcp, networkInside, replayed, finishedExpired>>
+\* The client compares the whole returned sequence to the approved one.
+BatchReply(ids) ==
+  /\ phase = {"shared", "distinct", "c1", "c2"}
+  /\ (BatchCheckOrder => ids = <<"c1", "c2">>)
+  /\ badClient' = (badClient \/ ids # <<"c1", "c2">>)
+  /\ UNCHANGED <<phase, live, version, acp, active, badActor, badContext,
+                  badSignature, badLive, badAcp, networkInside, replayed, finishedExpired>>
+\* The batch starts empty and can sign chunks or compare a response.
+BatchSpec ==
+  /\ phase = {}
+  /\ badClient = FALSE
+  /\ live = FALSE /\ version = 0 /\ acp = FALSE /\ active = FALSE
+  /\ badActor = FALSE /\ badContext = FALSE /\ badSignature = FALSE
+  /\ badLive = FALSE /\ badAcp = FALSE /\ networkInside = FALSE
+  /\ replayed = FALSE /\ finishedExpired = FALSE
+  /\ [][(\E chunk \in SUBSET {"shared", "distinct", "c1", "c2"} : BatchSign(chunk))
+      \/ (\E ids \in {<<"c1", "c2">>, <<"c2", "c1">>} : BatchReply(ids))]_vars
+\* Each released composite had all its fields signed before its chunk arrived.
+INV_BatchDependencies == ~badContext
+\* A response with reordered IDs was never accepted.
+INV_BatchOrder == ~badClient
 ====

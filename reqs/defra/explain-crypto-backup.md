@@ -407,14 +407,14 @@ An in-process (embedded) write whose request carries the acting client identity'
 
 - **Parents:** ["defra.signature"]
 
-A client that keeps its own Ed25519 key creates, updates or deletes one document over the `/api/v0/graphql/client-sign` WebSocket: it sends the mutation, the server asks it to sign the blocks the mutation writes, and the server commits them with the client's signatures. The server, not only the client, holds the session to the blocks it asked for.
+A client that keeps its own Ed25519 key creates one or more documents, or updates or deletes one document, over the `/api/v0/graphql/client-sign` WebSocket: it sends the mutation, the server asks it to sign the blocks the mutation writes, and the server commits them with the client's signatures. The server, not only the client, holds the session to the blocks it asked for.
 
 # `defra.signature.client_session.waves`: Each signing wave is numbered and answered once
 
 - **Parents:** ["defra.signature.client_session"]
 - **Scenarios:** ["signature::client_session::a_client_that_signs_each_wave_once_creates_the_document"]
 
-The server asks for signatures in waves, `{"wave": <n>, "blocks": [<hex>, …]}`, numbered from 1 within the session; a create asks for its field blocks, then its `_C` block. The client answers each wave once with `{"wave": <n>, "signatures": [<hex>, …]}`, one signature per block in the wave's order. A client that answers every wave this way gets the mutation's response, and the document it created reads back. The server never asks twice for a block the client already signed in the session: a wave that would, or that names one block twice, fails the mutation with `block <i> of signing wave <n> was already signed in this session`.
+The server asks for signatures in waves, `{"wave": <n>, "blocks": [<hex>, …]}`, numbered from 1 within each mutation; a create asks for its field blocks before the corresponding `_C` blocks. The client answers each wave once with `{"wave": <n>, "signatures": [<hex>, …]}`, one signature per block in the wave's order. A client that answers every wave this way gets the mutation's response, and the document it created reads back. The server never asks twice for a block the client already signed in the mutation: a wave that would, or that names one block twice, fails the mutation with `block <i> of signing wave <n> was already signed in this session`.
 
 # `defra.signature.client_session.resigned`: A wave answered twice is refused
 
@@ -429,6 +429,20 @@ An answer naming a wave the client already answered fails the session with `sign
 - **Scenarios:** ["signature::client_session::a_client_that_answers_an_unrequested_wave_is_refused", "signature::client_session::a_client_that_signs_a_block_outside_the_graph_is_refused"]
 
 An answer naming a wave the server never asked for fails the session with `signing wave <n> is outside the approved graph`. A signature that does not verify over the block the server asked for in that position fails it with `signature <i> of signing wave <n> does not sign a block of the approved graph`; an answer with a different number of signatures than the wave has blocks fails it with `signing wave <n> has <k> blocks but the answer has <m> signatures`, and one that is not `{"wave", "signatures"}` with `signing answer is malformed: <reason>`. Once refused, the session signs nothing more, so the mutation's response carries the error and nothing is written. An answer that arrives after the last wave was signed is refused the same way but cannot change a block that is already signed.
+
+# `defra.signature.client_session.batch`: Array creates share one signing conversation
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::array_create_returns_precomputed_ids_in_input_order", "signature::client_session::array_create_accepts_chunked_waves"]
+
+A single unencrypted create accepts a nonempty input array and runs through the normal mutation transaction or statement savepoint. Documents that share a field block share its signature. Large sets of blocks may be split into successive waves. The client refuses any wave that repeats a block, includes an unapproved block, or asks for a composite before its field blocks are signed, with `server requested a block outside the approved graph`.
+
+# `defra.signature.client_session.reuse`: A successful response allows another mutation on the same socket
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::the_same_socket_accepts_sequential_creates", "signature::client_session::a_refused_socket_cannot_start_another_create"]
+
+After a successful response, the client may send another Start frame on the same WebSocket. Every Start requires an unexpired bearer, node permission and an Ed25519 key matching the authenticated DID. A fresh signer and wave ledger start at wave 1 for each mutation, even when mutations share block bytes. A refused mutation ends the socket. The session slot, frame and message bounds, and overall deadline still apply to the connection.
 
 # `go.signature.verify.acp`: Verification gated by access control
 
@@ -471,7 +485,7 @@ After a subscribed peer receives an encrypted document's blocks but not yet its 
 - **Parents:** ["go.encryption.peer"]
 - **Scenarios:** ["encryption::peer_kms_batch::a_peer_gets_the_keys_of_more_encrypted_documents_than_one_topic_message_holds", "tests::topics::an_oversized_raw_publish_fails_its_caller_and_is_counted", "tests::topics::a_raw_publish_of_one_whole_topic_message_is_delivered", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
 
-A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (470) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
+A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (53) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
 
 # `defra.backup.import.signed_and_replicated`: An imported document is signed and replicated as a created one is
 
@@ -523,3 +537,57 @@ With node ACP enabled, a backup export is checked for the `read-document` node p
 - **Scenarios:** ["backup::print_dump::a_dump_lists_the_keys_of_the_store"]
 
 `dump` (Go's `PrintDump`, `GET /api/v0/debug/dump`) lists every key of the node's store, one line each naming its namespace, the key and its value's size, through the embedded node, its HTTP server and the CLI. After a collection and a document are added the list is not empty. The HTTP API answers it only in development mode, and with node ACP enabled only for a caller with the `read-document` node permission, since it hands the store's keys to the caller where Go only logs them.
+
+# `defra.encryption.peer.hybrid_key_envelope`: Peer key replies require X25519 and ML-KEM-768
+
+- **Parents:** ["go.encryption.peer"]
+
+Rust peers request and release document keys with envelopes that require both an X25519 and an ML-KEM-768 key. Requests on the previous topic are refused without a key.
+
+# `defra.encryption.peer.hybrid_key_envelope.fetch`: A granted peer obtains a hybrid key reply
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["encryption::peer_node_identity_grant::a_granted_peer_obtains_the_key"]
+
+A Rust node requests document keys on the versioned encryption topic with fresh
+X25519 and ML-KEM-768 public keys for the request. An authorized reply contains
+versioned envelopes that the granted peer opens to read the document.
+
+# `defra.encryption.peer.hybrid_key_envelope.legacy_topic`: A request on the previous topic is refused
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["legacy_request_gets_only_a_correlated_refusal"]
+
+A request published on the previous `encryption` topic receives the error
+`ML-KEM-768 key required` and an empty response.
+
+# `defra.encryption.peer.hybrid_key_envelope.both_keys`: A hybrid envelope needs both private keys
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["key_derivation_requires_both_secrets_with_the_same_public_transcript", "both_private_keys_and_the_original_ciphertext_are_required"]
+
+A version 1 envelope opens only with the requester's X25519 and ML-KEM-768
+private keys, the responder public key, the original ML-KEM ciphertext and the
+request context. A missing private key, a changed ciphertext, a truncated
+envelope or a different version is refused.
+
+# `defra.signature.ml_dsa_block_signature`: ML-DSA-65 signed genesis
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa::ml_dsa_signed_genesis_verifies_over_http"]
+
+With Rust-only signing enabled, the same ML-DSA-65 signing seed, schema and document content produce the same signed genesis and document ID. The 7258-byte DAG-CBOR signature block carries `ML-DSA-65`, the hex public key and a 3309-byte signature. HTTP signature verification accepts that public key as `mldsa65`.
+
+# `defra.signature.ml_dsa_remote_signer`: ML-DSA-65 remote signer
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa_remote_signer::ml_dsa_remote_signers_accept_full_length_keys_and_signatures"]
+
+The FFI accepts a 1952-byte ML-DSA-65 public key as raw bytes or hex. A synchronous callback receives room for a 3309-byte signature and an asynchronous callback can complete with a signature of the same size. The existing size limits still apply to other key types. A raw ML-DSA-65 key above the limit reports `public_key_len <length> exceeds maximum 1952`. A callback reporting more than 3309 bytes fails with `remote signer callback reported <length> bytes, exceeding the 3309 byte limit`.
+
+# `defra.signature.ml_dsa_cli_key_roundtrip`: Reusable ML-DSA-65 CLI private keys
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa_cli_key::printed_ml_dsa_keys_keep_their_did", "signature::ml_dsa_cli_key::named_ml_dsa_keys_return_the_raw_seed"]
+
+Without a key name, `identity new --type mldsa65` prints the private key as `mldsa65:<64 hex digits>` in both JSON and text. Passing that value to `--identity` preserves the printed DID. For named keys, a verified ML-DSA-65 keyring handle accepts the stored `mldsa65:` marker followed by the 32 seed bytes and returns the raw seed. It also accepts a raw 32-byte seed. A seed of the wrong size reports `invalid key length for MlDsa65: expected 32 bytes, got <length>`, where the length excludes a recognized marker.

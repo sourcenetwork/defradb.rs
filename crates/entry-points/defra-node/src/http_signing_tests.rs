@@ -612,7 +612,8 @@ resources:
         let policy = node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_dac_policy(POLICY, None).await.unwrap();
         node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_collection(&format!("type ProtectedSettings @policy(id: \"{policy}\", resource: \"settings\") {{ name: String }}")).await.unwrap();
         let schema = node.get_collection("ProtectedSettings").unwrap().unwrap();
-        for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentUpdate, acp::nac::NodePermission::CollectionGet] {
+        // reading its signed block back is Go's `verify-signature`
+        for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentUpdate, acp::nac::NodePermission::CollectionGet, acp::nac::NodePermission::SignatureVerify] {
             node.with_identity(identity::Did::new(owner_did.clone()).unwrap()).add_nac_actor_relationship(permission.as_str(), &editor_did).await.unwrap();
         }
         let owner_token = String::from_utf8(identity::new_token(&owner, Duration::from_secs(60), Some(address.to_string()), None).unwrap()).unwrap();

@@ -225,10 +225,10 @@ fn serve_request_returns_ecies_wrapped_block_bytes() {
             .await
             .unwrap();
 
-        let requester = crypto::generate_x25519().unwrap();
-        let req_pub = x25519_dalek::PublicKey::from(&requester)
-            .as_bytes()
-            .to_vec();
+        let requester = crypto::encryption::hybrid_ecies::RequestKey::generate(
+            crypto::generate_x25519().unwrap(),
+        );
+        let req_pub = requester.public_key();
         let req = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:zalice".to_vec(),
             links: vec![cid.to_bytes()],
@@ -240,17 +240,21 @@ fn serve_request_returns_ecies_wrapped_block_bytes() {
             authenticated_did: Some("did:key:zalice".parse().unwrap()),
             explicit_replay_authorization: None,
         };
+        let legacy = crate::FetchEncryptionKeyRequest {
+            ephemeral_public_key: req_pub[..32].to_vec(),
+            ..req.clone()
+        };
+        assert!(matches!(
+            kms.serve_request(from.clone(), legacy).await,
+            Err(crate::Error::HybridKeyRequired)
+        ));
         let reply = kms.serve_request(from, req).await.unwrap();
         assert_eq!(reply.links.len(), 1);
         assert_eq!(reply.blocks.len(), 1);
-        let aad = crate::ecies_envelope::make_associated_data(&req_pub, "peer-1");
-        let unwrapped = crate::unwrap_with_private(
-            &reply.blocks[0],
-            &requester,
-            &reply.ephemeral_public_key,
-            &aad,
-        )
-        .unwrap();
+        let aad = crate::ecies_envelope::hybrid_context(&cid, "peer-1");
+        let unwrapped = requester
+            .open(&reply.blocks[0], &reply.ephemeral_public_key, &aad)
+            .unwrap();
         let block = defra_core::Encryption::from_dag_cbor(&unwrapped).unwrap();
 
         assert_eq!(block.key.len(), 32);
@@ -288,13 +292,13 @@ fn serve_request_authorizes_authenticated_peer_not_claimed_identity() {
             any_doc_resolver(),
             node_did(),
         );
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::encryption::hybrid_ecies::RequestKey::generate(
+            crypto::generate_x25519().unwrap(),
+        );
         let request = crate::wire::FetchEncryptionKeyRequest {
             identity: allowed_did.to_string().into_bytes(),
             links: vec![cid.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.public_key(),
             explicit_replay_capability: None,
         };
 
@@ -362,13 +366,13 @@ fn serve_request_accepts_collection_bound_replay_delegation() {
             any_doc_resolver(),
             node_did(),
         );
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::encryption::hybrid_ecies::RequestKey::generate(
+            crypto::generate_x25519().unwrap(),
+        );
         let request = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:zrequester-node".to_vec(),
             links: vec![cid.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.public_key(),
             explicit_replay_capability: Some("signed-capability".into()),
         };
         let peer = |collection_id: &str| crate::service::PeerIdentity {
@@ -405,7 +409,9 @@ fn serve_request_skips_unknown_cids() {
         let store: Arc<dyn crate::KeyStore> = Arc::new(MemoryKeyStore::new());
         let policy: Arc<dyn crate::policy::AccessPolicy> = Arc::new(AllowAll);
         let kms = DefraKms::new(store, vec![], policy, any_doc_resolver(), node_did());
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::encryption::hybrid_ecies::RequestKey::generate(
+            crypto::generate_x25519().unwrap(),
+        );
         let unknown: crate::EncryptionCid =
             "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
                 .parse()
@@ -413,9 +419,7 @@ fn serve_request_skips_unknown_cids() {
         let req = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:zalice".to_vec(),
             links: vec![unknown.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.public_key(),
             explicit_replay_capability: None,
         };
         let from = crate::service::PeerIdentity {
@@ -546,13 +550,13 @@ fn get_keys_fans_out_when_local_miss() {
             .await
             .unwrap();
 
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::encryption::hybrid_ecies::RequestKey::generate(
+            crypto::generate_x25519().unwrap(),
+        );
         let req = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:znode".to_vec(),
             links: vec![peer_cid.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.public_key(),
             explicit_replay_capability: None,
         };
         let reply = peer_kms
@@ -614,13 +618,13 @@ fn get_keys_ignores_failed_transport_when_another_resolves_key() {
             .await
             .unwrap();
 
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::encryption::hybrid_ecies::RequestKey::generate(
+            crypto::generate_x25519().unwrap(),
+        );
         let req = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:znode".to_vec(),
             links: vec![peer_cid.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.public_key(),
             explicit_replay_capability: None,
         };
         let reply = peer_kms
@@ -768,19 +772,21 @@ fn get_keys_rejects_reply_length_mismatch() {
 #[test]
 fn get_keys_rejects_encryption_block_with_mismatched_cid() {
     workers::block_on(async {
-        let requester = crypto::generate_x25519().unwrap();
-        let requester_pub = x25519_dalek::PublicKey::from(&requester)
-            .as_bytes()
-            .to_vec();
+        let requester = crypto::encryption::hybrid_ecies::RequestKey::generate(
+            crypto::generate_x25519().unwrap(),
+        );
+        let requester_pub = requester.public_key();
         let responder = crypto::generate_x25519().unwrap();
         let actual_block = defra_core::Encryption::new(vec![7u8; 32]);
         let actual_bytes = actual_block.to_dag_cbor().unwrap();
         let requested_cid = defra_core::Encryption::new(vec![8u8; 32])
             .generate_cid()
             .unwrap();
-        let aad = crate::ecies_envelope::make_associated_data(&requester_pub, "peer");
-        let envelope =
-            crate::wrap_for_requester(&actual_bytes, &requester_pub, &responder, &aad).unwrap();
+        let aad = crate::ecies_envelope::hybrid_context(&requested_cid, "peer");
+        let envelope = crypto::encryption::hybrid_ecies::Recipient::parse(&requester_pub)
+            .unwrap()
+            .seal(&actual_bytes, &responder, &aad)
+            .unwrap();
         let reply = crate::FetchEncryptionKeyReply {
             links: vec![requested_cid.to_bytes()],
             blocks: vec![envelope],

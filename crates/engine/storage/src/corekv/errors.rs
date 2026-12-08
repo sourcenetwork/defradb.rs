@@ -146,6 +146,12 @@ pub enum Error {
     #[error("can not index a doc's field(s) that violates unique index.")]
     UniqueConstraintViolation,
 
+    /// A deferred vector index refused a write that would add a pending
+    /// document: the pending set it saw holds its `pendingLimit`. The message
+    /// is the index's.
+    #[error("{0}")]
+    VectorPendingLimit(String),
+
     /// Attempted a write operation on a read-only transaction.
     ///
     /// Read-only transactions cannot perform Set or Delete operations.

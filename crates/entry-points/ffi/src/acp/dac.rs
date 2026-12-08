@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use crate::helpers::get_rt;
 use crate::request::Request;
 use crate::state::NODES;
@@ -93,7 +91,7 @@ pub unsafe fn defra_acp_dac_policy_add(
     policy: *const c_char,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::DacPolicyAdd));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         try_ffi!(request.require_node("policy add"));
         let policy = go_string(policy);
         let context = request.context();
@@ -142,7 +140,7 @@ pub unsafe fn defra_acp_dac_relationship_add(
 ) -> DefraResult {
     ffi_entry! {
         let rt = try_ffi!(get_rt());
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::DacRelationAdd));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let node_ptr = try_ffi!(request.require_node("document relationship changes"));
 
         let requestor_str = request.identity.clone().unwrap_or_default();
@@ -288,7 +286,7 @@ pub unsafe fn defra_acp_dac_relationship_delete(
 ) -> DefraResult {
     ffi_entry! {
         let rt = try_ffi!(get_rt());
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::DacRelationDelete));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let node_ptr = try_ffi!(request.require_node("document relationship changes"));
 
         let requestor_str = request.identity.clone().unwrap_or_default();
