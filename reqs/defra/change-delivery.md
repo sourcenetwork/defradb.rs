@@ -12,6 +12,13 @@ A node tells its clients what changed through event subscriptions and through jo
 
 A subscription's bounded queue drops an update it cannot hold and counts the loss. The stream checks that counter before each update and once more when its queue ends: a loss recorded after the last message, just before the queue closed, still ends the stream with a resync notice rather than a plain complete, so the client reopens and reads the current state instead of trusting stale results. A queue that ends with no loss to report simply completes. The client sees this through the core's `DeliveryFrame::ResyncRequired`; over SSE the adapter ends the stream there and the client reopens it.
 
+# `defra.events.subscription.roots`: A subscription opens only for a collection or `_commits`
+
+- **Parents:** ["defra.events"]
+- **Scenarios:** ["subscription::unsupported_shapes::top_level_aggregate_subscription_is_refused_on_open", "subscription::unsupported_shapes::document_updates_subscription_is_refused_on_open", "subscription::unsupported_shapes::cursor_subscription_is_refused_on_open"]
+
+A GraphQL subscription opens only when its single root field is a collection selection or `_commits`. A top-level aggregate (`COUNT`, `SUM`, `AVG`, `MIN` or `MAX`), `_cursor`, `_documentUpdates`, or any other system root except `_commits` is refused when the subscription opens with `Cannot query field "<field>" on type "Subscription".`; no update runs the request first and no parse or plan error is delivered for an update. Go's subscription type likewise exposes collection fields and `_commits`, not these other roots; `_documentUpdates` is Rust-only and takes the same refusal.
+
 # `defra.events.delivery`: The update journal's delivery guarantees
 
 - **Parents:** ["defra.events"]
