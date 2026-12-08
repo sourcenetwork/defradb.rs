@@ -471,15 +471,30 @@ where
                 .await
                 .map_err(operation_error);
         };
-        self.db
-            .check_node_access_as(context, acp::nac::NodePermission::CollectionGet)
+        let id = id.to_string();
+        self.check_node_access_in_txn_as(context, &id, acp::nac::NodePermission::CollectionGet)
             .await
             .map_err(operation_error)?;
         let versions = self
-            .get_collections_in_txn_as(context, &id.to_string())
+            .get_collections_in_txn_as(context, &id)
             .await
             .map_err(operation_error)?;
         crate::collection::ops::select(versions, selector).map_err(operation_error)
+    }
+
+    async fn check_node_access_as(
+        &self,
+        context: &RequestContext,
+        permission: acp::nac::NodePermission,
+    ) -> query::Result<()> {
+        match context.txn() {
+            Some(id) => {
+                self.check_node_access_in_txn_as(context, &id.to_string(), permission)
+                    .await
+            }
+            None => self.db.check_node_access_as(context, permission).await,
+        }
+        .map_err(operation_error)
     }
 
     async fn patch_collection_as(

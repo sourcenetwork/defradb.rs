@@ -200,6 +200,36 @@ impl PincTransport {
             .map_err(PincError::P2p)
     }
 
+    /// Ask `peer_id` for its heads of a branchable collection and return its
+    /// reply to the caller instead of queuing it as a transport event. A
+    /// request the peer took and did not answer fails with
+    /// [`Error::NoReply`]; any other error means it was not sent.
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "the p2p transport's error, which its caller reports"
+        )
+    )]
+    pub async fn ask_branchable_sync(
+        &self,
+        peer_id: &PeerId,
+        req: &BranchableSyncRequest,
+    ) -> Result<BranchableSyncReply> {
+        let bytes = self
+            .request(
+                peer_id,
+                services::STREAM_BRANCHABLE,
+                wire::encode(req)?,
+                Outbound::AskAnswered,
+            )
+            .await?;
+        wire::decode(bytes).map_err(|error| Error::NoReply {
+            peer_id: peer_id.to_string(),
+            reason: error.to_string(),
+        })
+    }
+
     /// Dial `peer_id` for a caller that named it (`ConnectPeers`,
     /// `AddReplicator`): lifts a `DisconnectPeers` of it on this node. A
     /// plain [`P2PTransport::dial`] is refused while one holds.
@@ -293,30 +323,19 @@ impl PincTransport {
                 Error::Transport(format!("peer identity challenge failed: {error}")).into(),
             );
         }
-        let token_identity = identity::from_token(&response.identity_token).map_err(|source| {
-            PincError::PeerIdentity {
-                context: "invalid peer identity token",
-                source,
-            }
-        })?;
-        identity::refuse_verify_only_key(&token_identity).map_err(|source| {
-            PincError::PeerIdentity {
-                context: "invalid peer identity token",
-                source,
-            }
-        })?;
-        identity::verify_auth_token(&token_identity, self.local_peer_id.as_str()).map_err(
-            |source| PincError::PeerIdentity {
-                context: "peer identity token verification failed",
-                source,
-            },
-        )?;
-        let did =
-            identity::Identity::did(&token_identity).map_err(|source| PincError::PeerIdentity {
-                context: "peer identity DID failed",
+        let caller = std::str::from_utf8(&response.identity_token)
+            .map_err(|_| identity::Error::from(identity::auth::Rejection::InvalidToken))
+            .and_then(|token| {
+                identity::auth::verify_bearer_signing_key_only(
+                    token,
+                    &[self.local_peer_id.as_str()],
+                )
+            })
+            .map_err(|source| PincError::PeerIdentity {
+                context: "peer identity token rejected",
                 source,
             })?;
-        Ok(Some(did))
+        Ok(Some(caller.did))
     }
 }
 

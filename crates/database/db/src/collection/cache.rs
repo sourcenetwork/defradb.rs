@@ -92,7 +92,14 @@ impl CollectionCache {
     ///
     /// The key is derived from `collection.name()` to prevent key-name mismatches.
     pub fn add(&mut self, collection: Collection) {
-        let entry: Entry = (Arc::from(collection.name()), Arc::new(collection));
+        self.add_entry((Arc::from(collection.name()), Arc::new(collection)));
+    }
+
+    pub(crate) fn add_named(&mut self, name: &str, collection: Collection) {
+        self.add_entry((Arc::from(name), Arc::new(collection)));
+    }
+
+    fn add_entry(&mut self, entry: Entry) {
         let recent = self.recent();
         if recent.iter().any(|(name, _)| *name == entry.0) {
             self.recent = Some(
@@ -210,12 +217,26 @@ impl CollectionCache {
     /// This replaces any existing cache contents, marks the cache as fully
     /// populated, and derives keys from each collection's name.
     pub fn populate(&mut self, collections: impl IntoIterator<Item = Collection>) {
-        self.folded = Some(Arc::new(
+        self.populate_entries(
             collections
                 .into_iter()
-                .map(|c| (Arc::from(c.name()), Arc::new(c)))
-                .collect(),
-        ));
+                .map(|c| (Arc::from(c.name()), Arc::new(c))),
+        );
+    }
+
+    pub(crate) fn populate_named<'names>(
+        &mut self,
+        collections: impl IntoIterator<Item = (&'names str, Collection)>,
+    ) {
+        self.populate_entries(
+            collections
+                .into_iter()
+                .map(|(name, c)| (Arc::from(name), Arc::new(c))),
+        );
+    }
+
+    fn populate_entries(&mut self, entries: impl Iterator<Item = Entry>) {
+        self.folded = Some(Arc::new(entries.collect()));
         self.recent = None;
         self.is_fully_populated = true;
     }

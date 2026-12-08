@@ -44,6 +44,30 @@ fn test_block_ipld_roundtrip() {
     }
 }
 
+/// The statement that a document has no owner goes through IPLD as the one
+/// entry `noOwner: true`, is absent from a block that does not make it, and
+/// is refused in any other form.
+#[test]
+fn test_block_no_owner_statement_ipld_roundtrip() {
+    let plain = Block::new(test_lww_delta(), vec![], vec![]);
+    let Ipld::Map(entries) = Ipld::try_from(&plain).unwrap() else {
+        panic!("a block is a map");
+    };
+    assert!(!entries.contains_key("noOwner"));
+
+    let mut stated = plain.clone();
+    stated.no_owner = true;
+    let ipld = Ipld::try_from(&stated).unwrap();
+    let Ipld::Map(mut entries) = ipld.clone() else {
+        panic!("a block is a map");
+    };
+    assert_eq!(entries.get("noOwner"), Some(&Ipld::Bool(true)));
+    assert_eq!(Block::try_from(&ipld).unwrap(), stated);
+
+    entries.insert("noOwner".to_string(), Ipld::Bool(false));
+    assert!(Block::try_from(&Ipld::Map(entries)).is_err());
+}
+
 #[test]
 fn test_block_with_heads_ipld_roundtrip() {
     let head = test_cid();

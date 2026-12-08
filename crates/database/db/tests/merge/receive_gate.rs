@@ -1,5 +1,7 @@
 //! The database's receive gate: the replication filter asked on whatever
-//! blocks of a pushed document are at hand, before any is fetched or stored.
+//! blocks of a pushed document are at hand, before any is fetched or stored,
+//! and Vera mode's refusal of an unsigned document of a collection under a
+//! policy, judged on its head.
 
 use std::sync::Arc;
 
@@ -8,9 +10,9 @@ use bytes::Bytes;
 use db::database::{DbOptions, DB};
 use db::receive_gate::DbReceiveGate;
 use db::replication_filter::{FieldValues, ReplicationFilter};
-use defra_core::block::Block;
+use defra_core::block::{Block, CompositeDeltaPayload, CrdtDelta, LwwDeltaPayload};
 use document::{Document, NormalValue};
-use p2p::sync::receive_gate::{CarBlocks, ReceiveGate};
+use p2p::sync::receive_gate::{ArrivalRefusal, CarBlocks, ReceiveGate};
 use storage::RegolithStore;
 
 const LOG_SDL: &str = "type Log { address: String blockNumber: Int }";
@@ -49,7 +51,7 @@ async fn gate(
         .await
         .unwrap();
     let blocks = Arc::new(DefraBlockstore::new(store, false));
-    (DbReceiveGate::new(db).expect("a gate"), blocks)
+    (DbReceiveGate::new(db, false).expect("a gate"), blocks)
 }
 
 /// A Log at `height`: its DocID, its head and the blocks the head links.
@@ -117,7 +119,131 @@ fn a_node_without_a_filter_has_no_gate() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = Arc::new(DB::from_arc(store).unwrap());
-        assert!(DbReceiveGate::new(db).is_none());
+        assert!(DbReceiveGate::new(db, false).is_none());
+    })
+    .unwrap()
+}
+
+const GUARDED_SDL: &str =
+    r#"type Guarded @policy(id: "policy1", resource: "guarded") { blockNumber: Int }"#;
+
+/// A database holding `Log`, under no policy, and `Guarded`, under one; no
+/// replication filter. Answers the gate and the two collections' IDs.
+async fn signed_only_gate(signed_only: bool) -> (DbReceiveGate<RegolithStore>, String, String) {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let db = Arc::new(DB::from_arc(store).unwrap());
+    let context = defra_core::RequestContext::ambient();
+    db.add_collection(&context, LOG_SDL).await.unwrap();
+    db.add_collection(&context, GUARDED_SDL).await.unwrap();
+    let open = db.get_collection("Log").unwrap().unwrap();
+    let guarded = db.get_collection("Guarded").unwrap().unwrap();
+    assert!(open.schema().policy.is_none());
+    assert!(guarded.schema().policy.is_some());
+    let ids = (
+        open.schema().collection_id.clone(),
+        guarded.schema().collection_id.clone(),
+    );
+    let gate = DbReceiveGate::new(db, signed_only).expect("a gate");
+    (gate, ids.0, ids.1)
+}
+
+/// A document's composite head, carrying no signature.
+fn unsigned_head() -> Block {
+    Block::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: "v1".to_string(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        vec![],
+    )
+}
+
+/// The same head naming a signature block.
+fn signed_head() -> Block {
+    let mut head = unsigned_head();
+    head.signature = Some(head.generate_cid().unwrap());
+    head
+}
+
+async fn refusal(
+    gate: &DbReceiveGate<RegolithStore>,
+    collection_id: &str,
+    head: &Block,
+) -> Option<ArrivalRefusal> {
+    gate.refusal(collection_id, "doc", &head.to_dag_cbor().unwrap())
+        .await
+}
+
+#[test]
+fn a_node_in_vera_mode_refuses_an_unsigned_head_of_a_policy_collection() {
+    workers::block_on(async {
+        let (gate, open, guarded) = signed_only_gate(true).await;
+        assert_eq!(
+            refusal(&gate, &guarded, &unsigned_head()).await,
+            Some(ArrivalRefusal::UnsignedUnderPolicy)
+        );
+        assert_eq!(refusal(&gate, &guarded, &signed_head()).await, None);
+        assert_eq!(
+            refusal(&gate, &open, &unsigned_head()).await,
+            None,
+            "a collection under no policy takes unsigned documents"
+        );
+        let field = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "blockNumber".to_string(),
+                priority: 1,
+                collection_version_id: "v1".to_string(),
+                data: vec![0x18, 100],
+            }),
+            vec![],
+            vec![],
+        );
+        assert_eq!(
+            refusal(&gate, &guarded, &field).await,
+            None,
+            "only a document's composite head is judged"
+        );
+        assert_eq!(
+            refusal(&gate, "no-such-collection", &unsigned_head()).await,
+            None,
+            "an unknown collection is left to the merge"
+        );
+        assert_eq!(
+            gate.refusal(&guarded, "doc", b"not a block").await,
+            None,
+            "a head that does not decode is left to the merge"
+        );
+        assert!(
+            gate.allows(
+                &guarded,
+                "doc",
+                &unsigned_head().to_dag_cbor().unwrap(),
+                &CarBlocks::new(Vec::new(), None),
+            )
+            .await,
+            "without a replication filter nothing is skipped"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_node_outside_vera_mode_refuses_no_unsigned_head() {
+    workers::block_on(async {
+        let options = DbOptions::new().with_replication_filter(Arc::new(Cutoff(100)));
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc_with_options(store, options).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), GUARDED_SDL)
+            .await
+            .unwrap();
+        let guarded = db.get_collection("Guarded").unwrap().unwrap();
+        let gate = DbReceiveGate::new(db, false).expect("a gate");
+        assert_eq!(
+            refusal(&gate, &guarded.schema().collection_id, &unsigned_head()).await,
+            None
+        );
     })
     .unwrap()
 }

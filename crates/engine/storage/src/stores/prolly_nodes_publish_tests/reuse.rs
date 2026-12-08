@@ -185,11 +185,7 @@ fn publication_refuses_a_stored_subtree_with_a_missing_descendant() {
         assert_eq!(page.deleted, 1);
         assert!(writer.get(&orphan_hash).await.unwrap().is_some());
 
-        let error = writer
-            .publish(&[live_hash, orphan_hash])
-            .await
-            .unwrap_err()
-            .into_storage();
+        let error = writer.publish(&[live_hash, orphan_hash]).await.unwrap_err();
         assert!(matches!(error, crate::corekv::Error::Other(message)
             if message == prolly::Error::MissingNode(child_hash).to_string()));
         let read = store.new_txn(true).await.unwrap();

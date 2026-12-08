@@ -481,6 +481,10 @@ where
         let origin_id = node_to_peer_id(&origin);
         let message_id = self.next_message_id();
         if self.raw_topics.borrow().contains(&topic) {
+            if self.ep.is_revoked(&origin) {
+                debug!(topic, %origin_id, "pinc raw topic message dropped: its origin is revoked");
+                return None;
+            }
             return Some(TransportEvent::GossipRawMessage {
                 propagation_source: node_to_peer_id(hop),
                 source: origin_id,

@@ -22,6 +22,23 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // P2P's shutdown aborts each sweep the pinc peer holds, the
+        // governance sweep and the orphan block sweep, and awaits it up to
+        // TASK_STOP_TIMEOUT, so no sweep is left in a merge past P2P, through
+        // the drain, to the workers' stop and the store's close. A sweep whose
+        // wait timed out stays aborted and the pool's stop ends it before the
+        // store closes; when the pool's stop deadline passes on it inside a
+        // storage call, regolith's close waits for that call's store slot or
+        // fails without closing, and the sweep starts no other call.
+        family: "Node shutdown order",
+        name: "INV_NothingDetached / INV_AbandonedSweepEndsBeforeClose / INV_NoStorageAfterClose: no P2P sweep outlives P2P's shutdown unless aborted, one P2P stopped waiting for ends before regolith closes or is out of storage when it closes, and regolith never closes under a storage call the pool's stop gave up on",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/pinc_peer/shutdown.rs PincPeerShutdown::shutdown, PincPeerShutdown::hold_sweep; crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs PincPeer::start; crates/entry-points/defra-node/src/pinc_runtime.rs setup_pinc; crates/foundation/workers/src/pool/background.rs Background; crates/engine/storage/src/backends/regolith/store.rs RegolithStore::close",
+        model_ref: "MC_NodeShutdown_{Green,Red_SweepDetached,Red_CloseUnderACall}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/pinc_sweep_shutdown.rs shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes",
+    },
+    Property {
         // A node dropped without shutdown aborts every task its shutdown set
         // holds, including the transaction sweep and Prolly reclaim. Drop
         // returns immediately, even while the node's pool is retained.
