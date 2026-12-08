@@ -39,34 +39,34 @@ pub(super) enum Turned {
 pub(super) async fn turn_node_permission(
     fetcher: &dyn DocFetcher,
     identity: &Did,
-    permission: acp::nac::NodePermission,
+    permissions: &[acp::nac::NodePermission],
     require_bound: bool,
-) -> crate::error::Result<Option<bool>> {
+) -> crate::error::Result<Option<acp::nac::NodeDecision>> {
     if require_bound {
         fetcher
-            .check_bound_node_permission(identity, permission, false)
+            .check_bound_node_permissions(identity, permissions, false)
             .await
     } else {
-        fetcher.check_node_permission(identity, permission).await
+        fetcher.check_node_permissions(identity, permissions).await
     }
 }
 
-/// Node authorization for `permission` as a lent turn decides it: through
+/// Node authorization for `permissions` as a lent turn decides it: through
 /// the verified check when the request requires transactional authority,
 /// otherwise as [`turn_node_permission`] does.
 async fn lent_node_permission(
     fetcher: &dyn DocFetcher,
     identity: &Did,
-    permission: acp::nac::NodePermission,
+    permissions: &[acp::nac::NodePermission],
     require_authority: bool,
     require_bound: bool,
-) -> crate::error::Result<Option<bool>> {
+) -> crate::error::Result<Option<acp::nac::NodeDecision>> {
     if require_authority {
         fetcher
-            .check_verified_node_permission(identity, permission)
+            .check_verified_node_permissions(identity, permissions)
             .await
     } else {
-        turn_node_permission(fetcher, identity, permission, require_bound).await
+        turn_node_permission(fetcher, identity, permissions, require_bound).await
     }
 }
 
@@ -344,37 +344,29 @@ where
         let nac_identity = nac_actor.clone().unwrap_or_else(Did::wildcard);
         let fetcher = txn_ctx.doc_fetcher();
         let permission = permission_for_operation(&parsed);
-        // Checked in Go's order, so a refused write names the first permission
-        // it lacks, as the same write outside a transaction does.
-        let mut nac_check = Ok(Some(true));
-        let mut denied = None;
-        for needed in permission
-            .into_iter()
-            .flat_map(acp::nac::NodePermission::go_order)
-        {
-            nac_check = lent_node_permission(
-                fetcher.as_ref(),
-                &nac_identity,
-                needed,
-                require_authority,
-                require_bound_nac,
-            )
-            .await;
-            if !matches!(nac_check, Ok(Some(true))) {
-                denied = Some(needed);
-                break;
+        // Go's order, decided in one evaluation, so a refused write names the
+        // first permission it lacks, as the same write outside a transaction
+        // does. An operation that needs no permission is not checked.
+        let nac_check = match permission {
+            Some(permission) => {
+                lent_node_permission(
+                    fetcher.as_ref(),
+                    &nac_identity,
+                    &permission.go_order(),
+                    require_authority,
+                    require_bound_nac,
+                )
+                .await
             }
-        }
+            None => Ok(Some(acp::nac::NodeDecision::Granted)),
+        };
         match nac_check {
-            Ok(Some(false)) => {
+            Ok(Some(acp::nac::NodeDecision::Refused(denied))) => {
                 // A refusal, read or write, is Go's error naming the first
                 // missing permission, as in autocommit.
-                return Ok(Turned::Done(denied.map_or_else(
-                    || QueryResponse::error("not authorized to perform operation"),
-                    super::executor::not_authorized,
-                )));
+                return Ok(Turned::Done(super::executor::not_authorized(denied)));
             }
-            Ok(Some(true)) => {}
+            Ok(Some(acp::nac::NodeDecision::Granted)) => {}
             Ok(None) if require_bound_nac || require_authority => {
                 return Ok(Turned::Done(QueryResponse::error(
                     "transaction-bound node authorization is unavailable",

@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::go_order::GoOrder;
+
 /// Node-level permissions.
 ///
 /// These permissions control access to node-level operations when NAC is enabled.
@@ -283,16 +285,18 @@ impl NodePermission {
     /// write or a truncate reads its collection first (Go's
     /// `GetCollectionByName`), so `get-collection` comes before the
     /// operation's own permission and is the one a caller holding neither is
-    /// refused.
-    pub fn go_order(self) -> impl Iterator<Item = NodePermission> {
+    /// refused. Checked together, in one call, with one result cache and a
+    /// work budget per permission.
+    pub fn go_order(self) -> GoOrder {
         let reads_collection = matches!(
             self,
             Self::DocumentUpdate | Self::DocumentDelete | Self::CollectionTruncate
         );
-        reads_collection
-            .then_some(Self::CollectionGet)
-            .into_iter()
-            .chain(std::iter::once(self))
+        if reads_collection {
+            GoOrder::pair(Self::CollectionGet, self)
+        } else {
+            GoOrder::single(self)
+        }
     }
 
     /// Returns all node permissions.
