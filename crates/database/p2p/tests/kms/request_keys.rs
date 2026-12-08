@@ -1,5 +1,5 @@
 //! The reply sizes `keys_per_request` assumes, measured on real encodings:
-//! encryption blocks, their CIDs, ECIES wrapping and the response envelope.
+//! encryption blocks, their CIDs, the X-Wing envelope and the response envelope.
 
 use crypto::encryption::hybrid_ecies::{Recipient, RequestKey, PUBLIC_KEY_SIZE};
 use kms::{FetchEncryptionKeyReply, FetchEncryptionKeyRequest};
@@ -31,29 +31,23 @@ fn request(keys: usize) -> Vec<u8> {
 
 /// The reply envelope releasing `keys` keys, as the responder publishes it.
 fn reply(keys: usize) -> Vec<u8> {
-    let responder = crypto::generate_x25519().unwrap();
-    let requester = RequestKey::generate(crypto::generate_x25519().unwrap());
-    let recipient = Recipient::parse(&requester.public_key()).unwrap();
+    let requester = RequestKey::generate();
+    let (sealer, encapsulation) = Recipient::parse(&requester.public_key())
+        .unwrap()
+        .encapsulate(b"responder peer id")
+        .unwrap();
     let mut links = Vec::new();
     let mut blocks = Vec::new();
     for index in 0..keys {
         let block = defra_core::Encryption::new(vec![index as u8; 32]);
-        links.push(block.generate_cid().unwrap().to_bytes());
-        blocks.push(
-            recipient
-                .seal(
-                    &block.to_dag_cbor().unwrap(),
-                    &responder,
-                    b"associated data",
-                )
-                .unwrap(),
-        );
+        let cid = block.generate_cid().unwrap().to_bytes();
+        blocks.push(sealer.seal(&block.to_dag_cbor().unwrap(), &cid).unwrap());
+        links.push(cid);
     }
     let reply = FetchEncryptionKeyReply {
         links,
         blocks,
-        // Only its length counts here.
-        ephemeral_public_key: vec![9; 32],
+        ephemeral_public_key: encapsulation,
     };
     InternalResponse {
         id: derive_request_id(&request(keys)).to_string(),
@@ -101,4 +95,10 @@ fn a_request_and_its_reply_fit_one_pinc_topic_message() {
     assert!(reply(keys).len() <= limit);
     assert!(request(keys).len() <= limit);
     assert!(reply(keys + 1).len() > limit, "one more key fits after all");
+    assert_eq!(keys, 459);
+    assert_eq!(
+        600_usize.div_ceil(keys),
+        2,
+        "a 600-key batch takes two requests"
+    );
 }

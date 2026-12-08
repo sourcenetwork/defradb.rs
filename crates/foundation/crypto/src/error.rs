@@ -15,6 +15,9 @@ pub enum Error {
     BatchIdentity(#[source] hex::FromHexError),
     #[error("unsupported sig type: {0}")]
     UnsupportedSignatureType(String),
+    /// A peer key envelope value of another version or length.
+    #[error("expected a version 2 X-Wing envelope")]
+    UnsupportedEnvelope,
     #[error("{operation}: {source}")]
     BatchVerification {
         operation: &'static str,
