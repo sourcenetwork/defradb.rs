@@ -11,9 +11,16 @@ description = "The network runtime: one runtime for I/O and networking behind a 
 [lib]
 bench = false
 
+[[test]]
+name = "compat_cores"
+required-features = ["compat"]
+
 [features]
 # `edge::testing::edge()`: one runtime a test binary's tests share.
 testing = []
+# Tokio runtime bridge (`edge::compat`) for libraries that bind their own
+# tokio sockets and cannot take nuclei's (currently vera.rs clients).
+compat = ["dep:async-compat", "dep:tokio", "dep:futures-timer"]
 
 [dependencies]
 defra-core = { path = "../../foundation/defra-core" }
@@ -32,11 +39,11 @@ tracing.workspace = true
 # The one runtime.
 nuclei.workspace = true
 # The way into a library that needs a tokio runtime (`compat`).
-async-compat.workspace = true
+async-compat = { workspace = true, optional = true }
 # The runtime `compat` enters, owned by the edge on its cores.
-tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time"], optional = true }
 # futures-timer's thread (governor's and jsonrpsee's timers), started on the edge's cores.
-futures-timer = "3"
+futures-timer = { version = "3", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Tasks and timers on the browser's event loop.

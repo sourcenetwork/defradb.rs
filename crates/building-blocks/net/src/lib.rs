@@ -26,8 +26,8 @@ pub mod server;
 mod stream;
 pub mod tls;
 
-pub use connect::connect;
 pub use connect::error::ConnectError;
+pub use connect::{connect, Resolve, ResolveFuture};
 pub use error::{Error, Result};
 pub use stream::ClientStream;
 

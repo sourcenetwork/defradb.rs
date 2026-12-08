@@ -156,6 +156,8 @@ jobs:
       # queue kept failing on (#3308); they reuse this group's p2p build.
       - if: matrix.group == 'network'
         run: cargo nextest run --cargo-profile super-dev -p conformance --lib
+      - if: matrix.group == 'network'
+        run: cargo nextest run --cargo-profile super-dev -p edge --features compat --test compat_cores
       # nextest does not run doctests.
       - run: |
           read -r -a package_args <<< "$PACKAGES"
