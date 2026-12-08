@@ -233,6 +233,16 @@ where
         // migration registration may name that same head and carry the
         // transform between them; the incoming block does not, so keep the
         // transform when the predecessor agrees.
+        let placeholder = self
+            .db
+            .get_collection_by_version_id_full(&version_id)
+            .await
+            .map_err(MergeError::Database)?
+            .filter(|existing| existing.schema().is_placeholder);
+        let replaced_version_index_collection_id = placeholder.as_ref().and_then(|existing| {
+            (existing.schema().collection_id != collection_id)
+                .then(|| existing.schema().collection_id.clone())
+        });
         if let Some(head_cid) = block
             .heads
             .as_ref()
@@ -244,15 +254,9 @@ where
                     .filter(|source| source.source_collection_id == head_cid)
                     .and_then(|source| source.transform.clone())
             };
-            let placeholder_transform = self
-                .db
-                .get_collection_by_version_id_full(&version_id)
-                .await
-                .map_err(MergeError::Database)?
-                .filter(|existing| existing.schema().is_placeholder)
-                .and_then(|existing| {
-                    transform_for_head(existing.schema().previous_version.as_ref())
-                });
+            let placeholder_transform = placeholder.as_ref().and_then(|existing| {
+                transform_for_head(existing.schema().previous_version.as_ref())
+            });
             let mut source = CollectionSource::new(head_cid);
             source.transform = placeholder_transform;
             schema.previous_version = Some(source);
@@ -360,6 +364,17 @@ where
                 .map_err(|e| {
                     MergeError::Storage(format!("Failed to store version index: {}", e))
                 })?;
+
+            if let Some(replaced_collection_id) = replaced_version_index_collection_id {
+                let stale_index_key =
+                    CollectionVersionKey::new(replaced_collection_id, &version_id);
+                systemstore
+                    .delete(&stale_index_key.bytes())
+                    .await
+                    .map_err(|e| {
+                        MergeError::Storage(format!("Failed to remove stale version index: {}", e))
+                    })?;
+            }
         }
         // Add to runtime cache so it's visible via list_collections/get_collection.
         // Synced collections are inactive but still need to be in the cache for

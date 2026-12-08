@@ -133,8 +133,10 @@ where
 
 /// Get all version IDs for a collection.
 ///
-/// This returns the collection ID itself (as the initial version) plus all
-/// additional version IDs found in the `/collection/version/{collectionID}/*` index.
+/// This returns the version IDs found in the
+/// `/collection/version/{collectionID}/*` index. The collection ID itself is
+/// included as the initial version when its definition exists, even on stores
+/// written before the version index was complete.
 ///
 /// Matches Go's `description.GetCollectionVersionIDs`.
 ///
@@ -150,8 +152,7 @@ pub async fn get_collection_version_ids(
     systemstore: &NamespaceView,
     collection_id: &str,
 ) -> Result<Vec<String>> {
-    // The collection ID is always the first version
-    let mut version_ids = vec![collection_id.to_string()];
+    let mut version_ids = Vec::new();
 
     // Iterate over the version index to find additional versions
     let prefix = CollectionVersionKey::collection_prefix(collection_id);
@@ -165,7 +166,9 @@ pub async fn get_collection_version_ids(
                 // Key format: /collection/version/{collectionID}/{versionID}
                 let key_str = String::from_utf8_lossy(&kv.key);
                 if let Some(version_id) = key_str.rsplit('/').next() {
-                    if !version_id.is_empty() && version_id != collection_id {
+                    if !version_id.is_empty()
+                        && !version_ids.iter().any(|known| known == version_id)
+                    {
                         version_ids.push(version_id.to_string());
                     }
                 }
@@ -179,6 +182,23 @@ pub async fn get_collection_version_ids(
     }
 
     iter.close().await.map_err(Error::Storage)?;
+
+    if let Some(position) = version_ids
+        .iter()
+        .position(|version_id| version_id == collection_id)
+    {
+        if position != 0 {
+            let collection_id = version_ids.remove(position);
+            version_ids.insert(0, collection_id);
+        }
+    } else if systemstore
+        .get(&CollectionKey::new(collection_id).bytes())
+        .await
+        .map_err(Error::from)?
+        .is_some()
+    {
+        version_ids.insert(0, collection_id.to_string());
+    }
 
     tracing::debug!(
         collection_id = %collection_id,
@@ -230,6 +250,7 @@ pub(crate) async fn get_collections_by_collection_id_known(
     );
 
     let mut collections = Vec::with_capacity(version_ids.len());
+    let mut missing_versions = Vec::new();
 
     // Load each version
     for version_id in &version_ids {
@@ -290,17 +311,21 @@ pub(crate) async fn get_collections_by_collection_id_known(
                 collections.push(collection);
             }
             Ok(None) => {
-                // Version in index but definition missing - log warning but continue
-                tracing::warn!(
-                    version_id = %version_id,
-                    collection_id = %collection_id,
-                    "Collection version in index but definition not found"
-                );
+                missing_versions.push(version_id.clone());
             }
             Err(e) => {
                 return Err(Error::from(e));
             }
         }
+    }
+
+    if !missing_versions.is_empty() {
+        tracing::warn!(
+            collection_id = %collection_id,
+            count = missing_versions.len(),
+            version_ids = ?missing_versions,
+            "Collection version index entries have no matching definitions"
+        );
     }
 
     tracing::debug!(
@@ -310,6 +335,79 @@ pub(crate) async fn get_collections_by_collection_id_known(
     );
 
     Ok(collections)
+}
+
+/// Remove collection version index entries whose definition is missing or
+/// belongs to a different collection. Returns the number of entries removed.
+pub(crate) async fn repair_orphaned_collection_version_indexes<S>(db: &DB<S>) -> Result<usize>
+where
+    S: Store,
+{
+    let txn = db.new_txn(false).await?;
+    let systemstore = txn.systemstore()?;
+    let mut orphaned = Vec::new();
+    let mut samples = Vec::new();
+
+    {
+        let prefix = CollectionVersionKey::version_prefix();
+        let mut iter = systemstore
+            .iterator(IterOptions::new().with_prefix(prefix))
+            .await
+            .map_err(Error::from)?;
+        while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
+            let key = String::from_utf8_lossy(&pair.key);
+            let Some(rest) = key.strip_prefix("/collection/version/") else {
+                continue;
+            };
+            let Some((indexed_collection_id, version_id)) = rest.rsplit_once('/') else {
+                continue;
+            };
+
+            let definition = systemstore
+                .get(&CollectionKey::new(version_id).bytes())
+                .await
+                .map_err(Error::from)?;
+            let orphaned_here = match definition {
+                None => true,
+                Some(bytes) => match serde_json::from_slice::<CollectionVersion>(&bytes) {
+                    Ok(definition) => definition.collection_id != indexed_collection_id,
+                    Err(error) => {
+                        iter.close().await.map_err(Error::Storage)?;
+                        return Err(Error::collection_schema_json(
+                            format!("failed to deserialize collection version '{version_id}'"),
+                            error,
+                        ));
+                    }
+                },
+            };
+
+            if orphaned_here {
+                if samples.len() < 8 {
+                    samples.push(format!("{indexed_collection_id}/{version_id}"));
+                }
+                orphaned.push(pair.key.to_vec());
+            }
+        }
+        iter.close().await.map_err(Error::Storage)?;
+    }
+
+    if orphaned.is_empty() {
+        let _ = txn.discard();
+        return Ok(0);
+    }
+
+    for key in &orphaned {
+        systemstore.delete(key).await.map_err(Error::from)?;
+    }
+    drop(systemstore);
+    txn.commit().await?;
+
+    tracing::warn!(
+        count = orphaned.len(),
+        entries = ?samples,
+        "Removed collection version index entries with no matching definitions"
+    );
+    Ok(orphaned.len())
 }
 
 /// Load a single collection version by its version ID.
