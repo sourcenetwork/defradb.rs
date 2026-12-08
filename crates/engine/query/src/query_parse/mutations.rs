@@ -20,7 +20,7 @@ use crate::mapper::{parse_mutation_name_raw, FullTextSearch, Mutation, MutationT
 use super::filters::parse_filter_value;
 use super::limits::FragmentPath;
 use super::parser::{parse_selection_set, FragmentMap};
-use super::values::{graphql_value_to_json, parse_doc_ids_value};
+use super::values::{graphql_value_to_json, parse_doc_ids_value, resolve_bool_value};
 
 /// Whether an argument is `null`, written inline or through a variable.
 fn is_null_argument(
@@ -477,14 +477,20 @@ pub(super) fn parse_similarity_field(
     let (target_field, value) = &field.arguments[0];
 
     // Parse the value: {vector: [1, 2, 3], metric: COSINE}
-    let (vector, metric) = match value {
+    let (vector, metric, include_pending) = match value {
         Value::Object(obj) => {
             let vec_value = obj.get("vector").ok_or_else(|| {
                 QueryError::parse("_similarity argument must contain a 'vector' key")
             })?;
             let vector = parse_vector_value(vec_value, variables)?;
             let metric = obj.get("metric").map(parse_metric_value).transpose()?;
-            (vector, metric)
+            let include_pending = obj
+                .iter()
+                .find(|(key, _)| key.as_str() == "includePending")
+                .map(|(_, value)| parse_include_pending_value(value, variables))
+                .transpose()?
+                .unwrap_or(true);
+            (vector, metric, include_pending)
         }
         Value::Variable(var_name) => {
             let vars = variables.ok_or_else(|| {
@@ -499,7 +505,8 @@ pub(super) fn parse_similarity_field(
                 })?;
                 let vector = parse_json_vector(vec_val)?;
                 let metric = obj.get("metric").map(parse_json_metric).transpose()?;
-                (vector, metric)
+                let include_pending = parse_json_include_pending(obj)?;
+                (vector, metric, include_pending)
             } else {
                 return Err(QueryError::parse("_similarity variable must be an object"));
             }
@@ -515,7 +522,34 @@ pub(super) fn parse_similarity_field(
     if let Some(metric) = metric {
         similarity = similarity.with_metric(metric);
     }
+    similarity = similarity.with_include_pending(include_pending);
     Ok(similarity)
+}
+
+fn parse_include_pending_value(
+    value: &Value<'_, String>,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+) -> Result<bool> {
+    if is_null_argument(value, variables) {
+        return Ok(true);
+    }
+    match value {
+        Value::Boolean(include_pending) => Ok(*include_pending),
+        Value::Variable(_) => resolve_bool_value(value, variables, "includePending"),
+        _ => Err(QueryError::parse(
+            "_similarity 'includePending' must be a boolean",
+        )),
+    }
+}
+
+fn parse_json_include_pending(obj: &serde_json::Map<String, JsonValue>) -> Result<bool> {
+    match obj.get("includePending") {
+        None | Some(JsonValue::Null) => Ok(true),
+        Some(JsonValue::Bool(include_pending)) => Ok(*include_pending),
+        Some(_) => Err(QueryError::parse(
+            "_similarity 'includePending' must be a boolean",
+        )),
+    }
 }
 
 /// Resolve a `metric` name to the `DistanceMetric` it names.

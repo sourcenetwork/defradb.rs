@@ -74,6 +74,9 @@ pub struct ScanNode {
     vector_seen: RapidHashSet<u64>,
     /// Set once the index returned fewer candidates than asked for.
     vector_exhausted: bool,
+    /// Whether the last search left out writes the index keeps apart from
+    /// its graph; a graph-only page then gets no collection fallback.
+    vector_left_out: bool,
     /// Documents this scan produced, which is what a page of `k` counts.
     emitted: usize,
     /// The `k` the last search asked for.
@@ -131,6 +134,7 @@ impl ScanNode {
             vector_parent: None,
             vector_seen: RapidHashSet::new(),
             vector_exhausted: false,
+            vector_left_out: false,
             emitted: 0,
             vector_k: 0,
             vector_returned: RapidHashSet::new(),
@@ -214,6 +218,13 @@ impl ScanNode {
             self.vector_k.saturating_mul(2)
         };
 
+        // A graph-only page wider than the budget still searches the graph,
+        // at the budget: it has no collection fallback to hand the page to.
+        let next_k = if !route.include_pending && self.vector_k == 0 {
+            next_k.min(MAX_VECTOR_CANDIDATES)
+        } else {
+            next_k
+        };
         if next_k > MAX_VECTOR_CANDIDATES {
             self.vector_exhausted = true;
             return Ok(false);
@@ -226,6 +237,7 @@ impl ScanNode {
                 &route.query_vector,
                 next_k,
                 None,
+                route.include_pending,
             )
             .await?;
 
@@ -234,6 +246,7 @@ impl ScanNode {
         self.exec_info.indexes_fetched += candidates.index_reads;
         self.vector_exhausted = candidates.short_ids.len() < next_k;
         self.vector_k = next_k;
+        self.vector_left_out = candidates.left_out_pending;
 
         let fresh: Vec<u64> = candidates
             .short_ids
@@ -294,7 +307,11 @@ impl ScanNode {
         let (Some(route), Some(fetcher)) = (self.vector_route.clone(), self.fetcher.clone()) else {
             return Ok(false);
         };
-        if self.vector_fell_back || !self.vector_exhausted || self.emitted >= route.k {
+        if self.vector_left_out
+            || self.vector_fell_back
+            || !self.vector_exhausted
+            || self.emitted >= route.k
+        {
             return Ok(false);
         }
 
@@ -458,13 +475,20 @@ impl PlanNode for ScanNode {
             self.vector_indexed = false;
         }
         self.vector_exhausted = false;
+        self.vector_left_out = false;
         self.vector_k = 0;
         self.emitted = 0;
 
         if !self.docs_provided {
-            if self.vector_route.is_some() && self.open_vector_stream().await? {
-                self.initialized = true;
-                return Ok(());
+            if self.vector_route.is_some() {
+                if self.open_vector_stream().await? {
+                    self.initialized = true;
+                    return Ok(());
+                }
+                if self.vector_left_out {
+                    self.initialized = true;
+                    return Ok(());
+                }
             }
             if let Some(ref fetcher) = self.fetcher {
                 // get_by_ids excludes deleted documents; showDeleted retains

@@ -119,5 +119,72 @@ fn similarity_on_unknown_field_keeps_unknown_argument_error() {
 
 #[test]
 fn similarity_on_vector_field_passes_validation() {
-    assert!(errors("query { User { SIMILARITY(points: {vector: [1.1]}) } }").is_empty());
+    for selector in [
+        "SIMILARITY(points: {vector: [1.1]})",
+        "SIMILARITY(points: {vector: [1.1], includePending: false})",
+    ] {
+        assert!(errors(&format!("query {{ User {{ {selector} }} }}")).is_empty());
+    }
+}
+
+#[test]
+fn graph_only_subscription_on_a_diskann_index_is_refused_before_opening() {
+    let collections = crate::parse_sdl(
+        r#"type User {
+            name: String
+            vector: [Float32!] @index(vector: {
+                dimensions: 2,
+                diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+            })
+        }"#,
+    )
+    .unwrap();
+    let runner = QueryRunner::new(MockFetcher::new(), collections);
+    let request = QueryRequest::new(
+        "subscription { User(order: {_alias: {sim: DESC}}, limit: 1) { \
+         name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }",
+    );
+    let error = workers::block_on(runner.validate_subscription_request(&request))
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("includePending: false"));
+}
+
+#[test]
+fn a_commits_subscription_opens_without_a_collection_lookup() {
+    let runner = QueryRunner::new(MockFetcher::new(), collections());
+    let request = QueryRequest::new("subscription { _commits { cid } }");
+    assert!(
+        workers::block_on(runner.validate_subscription_request(&request))
+            .unwrap()
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_nested_graph_only_subscription_is_refused_before_opening() {
+    let collections = crate::parse_sdl(
+        r#"type Series {
+            name: String
+            articles: [User] @relation(name: "series_users")
+        }
+        type User {
+            name: String
+            series: Series @relation(name: "series_users")
+            vector: [Float32!] @index(vector: {
+                dimensions: 2,
+                diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+            })
+        }"#,
+    )
+    .unwrap();
+    let runner = QueryRunner::new(MockFetcher::new(), collections);
+    let request = QueryRequest::new(
+        "subscription { Series { articles(order: {_alias: {sim: DESC}}, limit: 1) { \
+         name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } } }",
+    );
+    let error = workers::block_on(runner.validate_subscription_request(&request))
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("includePending: false"));
 }

@@ -183,6 +183,33 @@ where
     F: DocFetcher + 'static,
     R: TransactionRegistry,
 {
+    async fn validate_subscription_request(&self, request: &QueryRequest) -> Result<()> {
+        let variables = request
+            .variables
+            .as_ref()
+            .and_then(JsonValue::as_object)
+            .map(|map| {
+                map.iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect::<RapidHashMap<_, _>>()
+            });
+        let operation = crate::query_parse::parse_request_with_limits(
+            &request.query,
+            variables.as_ref(),
+            request.operation_name.as_deref(),
+            self.query_limits,
+        )?;
+        let crate::query_parse::ParsedOperation::Subscription { select } = operation else {
+            return Ok(());
+        };
+        if crate::query_parse::is_internal_collection(&select.collection_name) {
+            return Ok(());
+        }
+        let collection = self.get_collection(&select.collection_name).await?;
+        self.refuse_unrouted_graph_only_select(&select, &collection, false)
+            .await
+    }
+
     async fn prepare_request(
         &self,
         request: &QueryRequest,

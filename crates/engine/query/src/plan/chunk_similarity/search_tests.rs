@@ -348,6 +348,7 @@ impl DocFetcher for Index {
         _query: &[f64],
         k: usize,
         _effort: Option<usize>,
+        include_pending: bool,
     ) -> Result<VectorCandidates> {
         assert_eq!(collection, CHUNKS);
         self.searches.fetch_add(1, Ordering::Relaxed);
@@ -359,6 +360,7 @@ impl DocFetcher for Index {
         Ok(VectorCandidates {
             index_reads: short_ids.len() as u64,
             short_ids,
+            left_out_pending: !include_pending,
         })
     }
 }
@@ -400,6 +402,7 @@ fn target(lookup: Lookup) -> ChunkTarget {
         field: "v".into(),
         vector: vec![1.0, 0.0],
         metric: Metric::NegativeDot,
+        include_pending: true,
         app: None,
         splitter: ChunkConfig::new(defra_core::DEFAULT_SPLITTER_VERSION, 64, 0).ok(),
     }
@@ -581,6 +584,22 @@ fn a_routed_parent_reads_only_the_chunks_the_index_returned() {
         assert_eq!((reads.docs, reads.index_lookups), (2, 0));
         assert_eq!(index.searches.load(Ordering::Relaxed), 1);
     }
+}
+
+/// The chunk the index missed stands for one still pending: a graph-only
+/// search scores a parent by the chunks the index returned, as every routed
+/// search does, and never reads the missed one.
+#[test]
+fn a_graph_only_search_keeps_the_scores_the_index_gave() {
+    let index = Index::new(vec![chunk("B", 0.6), chunk("A", 0.5), missed("A", 0.95)]);
+    let target = ChunkTarget {
+        include_pending: false,
+        ..target(index.lookup)
+    };
+    assert_eq!(
+        run_on(&index, &target, 2, &AnyParent).0.unwrap(),
+        vec![("A", 0.5), ("B", 0.6)]
+    );
 }
 
 #[test]

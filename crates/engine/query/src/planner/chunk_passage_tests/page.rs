@@ -142,6 +142,25 @@ fn an_index_that_runs_out_falls_back_to_every_chunk() {
 }
 
 #[test]
+fn a_graph_only_index_that_runs_out_keeps_the_passages_it_found() {
+    let mut chunks = shelf(0, 1, 10.0);
+    chunks.push(Stored {
+        vector: None,
+        ..chunk(0, 1, [0.0, 0.0])
+    });
+    let mut library = Library::new(chunks);
+    library.left_out_pending = true;
+    let library = Arc::new(library);
+    let query =
+        passages(", limit: 2").replace("vector: [1, 0]", "vector: [1, 0], includePending: false");
+    let found = answer(&library, None, &query);
+    assert_eq!(short_ids(&found), vec![0]);
+    assert_eq!(found.rows.len(), 1);
+    assert!(!library.every_chunk_read.load(Ordering::Relaxed));
+    assert!(found.scan.get("fallback").is_none());
+}
+
+#[test]
 fn an_index_that_returns_nothing_new_falls_back_to_every_chunk() {
     let mut chunks = shelf(0, 2, 10.0);
     chunks[1].listed = false;

@@ -65,6 +65,8 @@ where
 
         // Collection schema: scopes the fetch below, then builds the mapping.
         let collection = self.get_collection(&select.collection_name).await?;
+        self.refuse_unrouted_graph_only_select(select, &collection, false)
+            .await?;
 
         // Fetch document(s) at the specified CIDs.
         // For collection-level CIDs (branchable), this returns multiple documents.

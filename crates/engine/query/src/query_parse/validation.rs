@@ -297,7 +297,7 @@ fn validate_encrypt_fields(mutation: &Mutation, collection: &CollectionVersion) 
     )))
 }
 
-fn is_internal_collection(name: &str) -> bool {
+pub(crate) fn is_internal_collection(name: &str) -> bool {
     name.starts_with('_')
 }
 

@@ -358,6 +358,19 @@ pub async fn graphql_transactional(
             state.query_limits,
         )
         .map_err(|error| HttpError::BadRequest(error.to_string()))?;
+        let mut subscription_check = query::QueryRequest::new(request.query.clone());
+        if let Some(op_name) = request.operation_name.clone() {
+            subscription_check = subscription_check.with_operation_name(op_name);
+        }
+        if let Some(ref variables) = request.variables {
+            subscription_check = subscription_check.with_variables(variables.clone());
+        }
+        query::QueryExecutor::validate_subscription_request(
+            state.executor.as_ref(),
+            &subscription_check,
+        )
+        .await
+        .map_err(|error| HttpError::BadRequest(error.to_string()))?;
         return graphql_sse(state, identity, request)
             .await
             .map(|sse| sse.into_response());

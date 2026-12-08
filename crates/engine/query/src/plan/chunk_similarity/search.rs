@@ -51,6 +51,8 @@ pub(crate) struct Search {
     pub searched: Searched,
     pub searches: u64,
     pub reads: Reads,
+    /// Whether a search left out writes the index keeps apart from its graph.
+    pub left_out_pending: bool,
 }
 
 /// One routed search over a chunk collection's vector index.
@@ -84,12 +86,17 @@ impl ChunkSearch<'_> {
             seen: RapidHashSet::new(),
             dropped: Dropped::default(),
         };
-        let Widened { searches, gave_up } = Widening {
+        let Widened {
+            searches,
+            gave_up,
+            left_out_pending,
+        } = Widening {
             fetcher: self.fetcher,
             chunks: &self.target.chunks,
             index_id: self.index_id,
             vector: &self.target.vector,
             k: self.k,
+            include_pending: self.target.include_pending,
         }
         .run(&mut found)
         .await?;
@@ -117,6 +124,7 @@ impl ChunkSearch<'_> {
             searched,
             searches,
             reads,
+            left_out_pending,
         })
     }
 }

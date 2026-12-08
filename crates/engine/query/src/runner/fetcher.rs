@@ -119,9 +119,17 @@ impl DocFetcher for FetcherWrapper {
         query_vector: &[f64],
         k: usize,
         effort: Option<usize>,
+        include_pending: bool,
     ) -> Result<crate::fetcher::VectorCandidates> {
         self.get_fetcher()
-            .vector_search(collection_name, index_id, query_vector, k, effort)
+            .vector_search(
+                collection_name,
+                index_id,
+                query_vector,
+                k,
+                effort,
+                include_pending,
+            )
             .await
     }
 

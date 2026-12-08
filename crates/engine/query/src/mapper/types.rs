@@ -239,6 +239,8 @@ pub struct Similarity {
     /// the field. `None` means the field's only index, or cosine when it has
     /// none.
     pub metric: Option<schema::DistanceMetric>,
+    /// Whether a deferred vector index may score writes that are still pending.
+    pub include_pending: bool,
 }
 
 impl Similarity {
@@ -248,6 +250,7 @@ impl Similarity {
             vector,
             alias: None,
             metric: None,
+            include_pending: true,
         }
     }
 
@@ -258,6 +261,11 @@ impl Similarity {
 
     pub fn with_metric(mut self, metric: schema::DistanceMetric) -> Self {
         self.metric = Some(metric);
+        self
+    }
+
+    pub fn with_include_pending(mut self, include_pending: bool) -> Self {
+        self.include_pending = include_pending;
         self
     }
 
