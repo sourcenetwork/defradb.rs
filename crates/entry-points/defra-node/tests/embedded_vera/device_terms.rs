@@ -173,8 +173,13 @@ fn the_account_key_lists_a_device_and_two_devices_approve_a_handover() {
             .expect("a resend of an applied request returns as applied");
         assert!(lists(&laptop, &keys[1]).await, "a request applies once");
 
-        // The two devices approve the handover between them.
+        // The two devices approve the handover between them: a majority of
+        // two listed devices is both.
         let change = until_settled(|| vera(&laptop).hand_over(&successor)).await;
+        for node in [&laptop, &phone] {
+            let required = vera(node).term_approvals_required(&change).await;
+            assert_eq!(required.expect("approval count"), 2);
+        }
         let again = vera(&laptop).approve_term(&change).await.expect("approval");
         let certificate = approved_by(change, &[&laptop, &phone]).await;
         assert!(

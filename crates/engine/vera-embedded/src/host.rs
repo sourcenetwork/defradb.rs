@@ -71,8 +71,9 @@ pub struct Deployment {
     /// The transport keys ([`DeviceKey`](vera_node::DeviceKey)) of the
     /// account's first devices, which the deployment's device list starts
     /// with: normally the key of the device that deals the deployment. Vera
-    /// adds no key, so a host lists its own. Two listed devices approve a
-    /// term change ([`HostedNode::approve_term`]); later devices are listed
+    /// adds no key, so a host lists its own. A majority of the listed
+    /// devices approves a term change ([`HostedNode::approve_term`],
+    /// [`HostedNode::term_approvals_required`]); later devices are listed
     /// by the account key ([`HostedNode::device_request`]). Part of the
     /// deployment's identity: a directory is reopened only with the same
     /// keys in the same order. A lone validator ([`HostDevice::Alone`]),

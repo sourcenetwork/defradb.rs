@@ -48,7 +48,7 @@ async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
     let laptop_provider = provider(
         Arc::new(Following::new(&laptop, &edge)),
         &trust,
-        genesis.clone(),
+        genesis,
         roots[0].path(),
         &edge,
         None,

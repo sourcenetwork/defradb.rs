@@ -133,6 +133,9 @@ fn trusted_key(encoded: &str) -> crate::Result<ConsensusPublicKey> {
 pub struct Mldsa65FinalityConfig {
     /// Checkpoint commitment obtained with the deployment configuration.
     pub activation_commitment: [u8; 32],
+    /// Signature scheme of the activation committee, provisioned with the
+    /// commitment, which binds it.
+    pub scheme: vera_domain::CommitteeScheme,
     /// First epoch certified by ML-DSA.
     pub activation_epoch: NonZeroU64,
     /// Epoch length from authenticated genesis settings.
@@ -196,7 +199,7 @@ impl Mldsa65FinalityConfig {
 
 enum FinalitySource<'a> {
     Legacy(&'a str),
-    Transition(Mldsa65TransitionTrust),
+    Transition(Box<Mldsa65TransitionTrust>),
     Live(Arc<Mldsa65LiveFinality>),
 }
 
@@ -483,7 +486,7 @@ impl VeraRsProvider {
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Transition(trust),
+            FinalitySource::Transition(Box::new(trust)),
             genesis,
             Actor::Signer(signer),
             worker,
@@ -540,7 +543,7 @@ impl VeraRsProvider {
                 .map_err(|error| ProviderError::Config(format!("light client: {error}")))?,
                 FinalitySource::Transition(trust) => AcpLightClient::with_transition(
                     acp,
-                    trust,
+                    *trust,
                     ROOT_BOUND_CACHE_STALENESS,
                     FreshnessPolicy::default(),
                 )

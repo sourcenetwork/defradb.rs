@@ -32,48 +32,50 @@ mod sent;
 mod submission;
 
 #[cfg(feature = "node")]
-pub use vera_node::{
-    DeviceTransportAnchor, HostTransport, Mldsa65ActivationPin, Mldsa65EvidenceArchive,
-    StagedVoterKey, TransportSeed, read_mldsa65_activation_pin, read_solo_public_genesis,
+pub use vera_client::HybridTermEvidence;
+#[cfg(feature = "node")]
+pub use vera_client::{
+    administration::{
+        external_approval, AdministrationState, DeviceTransportEnrollment, Mldsa65EvidenceStore,
+        Mldsa65LiveFinality, Mldsa65ScheduleAnchor,
+    },
+    devices::DeviceTransportEvidence,
+    BlsSigner, VeraClient,
 };
 #[cfg(feature = "node")]
-pub use vera_domain::{Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError};
-#[cfg(feature = "node")]
-pub use vera_client::HybridTermEvidence;
+pub use vera_domain::{
+    Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError,
+};
 #[cfg(feature = "node")]
 pub use vera_domain::{
     HybridDeviceApproval, HybridRpcRequest, HybridRpcRoute, HybridTermCertificate, HybridTermQuery,
 };
 #[cfg(feature = "node")]
-pub use vera_node::{HybridFollowRoute, HybridTermAuthorization};
-#[cfg(feature = "node")]
-pub use vera_client::{
-    administration::{
-        AdministrationState, DeviceTransportEnrollment, Mldsa65EvidenceStore, Mldsa65LiveFinality,
-        Mldsa65ScheduleAnchor, external_approval,
-    },
-    devices::DeviceTransportEvidence,
-    BlsSigner, VeraClient,
+pub use vera_node::{
+    read_mldsa65_activation_pin, read_solo_public_genesis, DeviceTransportAnchor, HostTransport,
+    Mldsa65ActivationPin, Mldsa65EvidenceArchive, StagedVoterKey, TransportSeed,
 };
+#[cfg(feature = "node")]
+pub use vera_node::{HybridFollowRoute, HybridTermAuthorization};
 
 pub use error::{EmbeddedError, Error, Result};
 #[cfg(feature = "node")]
 pub use host::ValidatorEnrollmentContext;
 #[cfg(feature = "node")]
 pub use host::{
-    Deployment, DeviceChange, DeviceTransportEnrollmentContext, HostConfig, HostDevice, HostError, HostedNode, SeededPolicy,
-    ThreadBudget,
+    Deployment, DeviceChange, DeviceTransportEnrollmentContext, HostConfig, HostDevice, HostError,
+    HostedNode, SeededPolicy, ThreadBudget,
 };
 pub use submission::{SubmissionForwardFuture, SubmissionForwarder};
 pub use vera::vera_rs::ClientError as SubmissionError;
-/// A term change and the certificate that approves it: by two listed
-/// devices ([`TermCertificate::by_devices`], from each device's
-/// [`DeviceApproval`]) or by the account key
+/// A term change and the certificate that approves it: by a majority of the
+/// listed devices ([`TermCertificate::by_devices`], from each device's
+/// [`DeviceApproval`], [`term_device_quorum`] of them) or by the account key
 /// ([`TermCertificate::by_operators`], from [`TermApproval`]s).
 #[cfg(feature = "node")]
 pub use vera_domain::{
-    DeviceApproval, PublicKey, TermApproval, TermCertificate, TermChange, TermError,
-    TERM_DEVICE_APPROVALS,
+    term_device_quorum, DeviceApproval, PublicKey, TermApproval, TermCertificate, TermChange,
+    TermError, MAX_TERM_DEVICE_APPROVALS,
 };
 pub use vera_jsonrpc::LocalRpc;
 /// Administrative requests and their operator approvals.

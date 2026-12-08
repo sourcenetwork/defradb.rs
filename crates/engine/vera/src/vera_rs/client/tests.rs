@@ -236,7 +236,7 @@ async fn injected_transport_keeps_the_submission_and_receipt_checks() {
         for returned in [B256::ZERO, hash] {
             let transport = Recorded::answering(Ok(json!(returned)));
             let client = VeraRsClient::with_transport(transport.clone());
-            let result = client.send(&wire).await;
+            let result = client.send(wire).await;
             if returned == hash {
                 assert_eq!(result.unwrap(), hash);
             } else {
@@ -251,7 +251,7 @@ async fn injected_transport_keeps_the_submission_and_receipt_checks() {
                 transport.only_call(),
                 (
                     "vera_sendNativeTx".to_owned(),
-                    json!([Bytes::copy_from_slice(&wire)]),
+                    json!([Bytes::copy_from_slice(wire)]),
                     4096
                 )
             );

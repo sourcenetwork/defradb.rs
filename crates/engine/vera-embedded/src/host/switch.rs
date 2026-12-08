@@ -112,8 +112,11 @@ impl HostedNode {
 
     /// Announce that `successor`, one of the configured devices that the
     /// deployment's device list holds, takes the deployment over, and return
-    /// the term change to certify: this device and the successor approve it
-    /// ([`approve_term`](Self::approve_term)), or the account key does. A
+    /// the term change to certify: a majority of the listed devices approves
+    /// it ([`approve_term`](Self::approve_term) on
+    /// [`term_approvals_required`](Self::term_approvals_required) of them), or
+    /// the account key does. With more than three devices listed, this
+    /// device and the successor are not enough. A
     /// successor the list does not hold is refused with
     /// [`TermRefusal::UnknownDevice`](vera_node::TermRefusal::UnknownDevice).
     /// The node proposes nothing more until it follows the successor or

@@ -81,7 +81,8 @@ pub(crate) async fn start(
         _ => (None, false),
     };
     let mut route = match &config.transport {
-        EmbeddedVeraTransport::PairedBackup { .. } | EmbeddedVeraTransport::RetiredBackup { .. } => {
+        EmbeddedVeraTransport::PairedBackup { .. }
+        | EmbeddedVeraTransport::RetiredBackup { .. } => {
             Some(transport.proof_rpc.clone().ok_or_else(|| {
                 Error::VeraProvider(vera::ProviderError::Config(
                     "a paired backup requires an RPC route to the active device".into(),
@@ -92,14 +93,14 @@ pub(crate) async fn start(
     };
     let finality_pin = pins.map(|pins| vera_embedded::Mldsa65ActivationPin {
         epoch: pins.activation_epoch,
+        scheme: pins.scheme,
         commitment: pins.activation_commitment.into(),
-        archive: route
-            .as_ref()
-            .filter(|_| use_remote_archive)
-            .map(|url| vera_embedded::Mldsa65EvidenceArchive {
+        archive: route.as_ref().filter(|_| use_remote_archive).map(|url| {
+            vera_embedded::Mldsa65EvidenceArchive {
                 url: url.clone(),
                 through_epoch: pins.required_through,
-            }),
+            }
+        }),
     });
     let mut host = vera_embedded::HostConfig {
         transport,
@@ -300,23 +301,6 @@ fn local_rpc_url(mut address: std::net::SocketAddr) -> String {
     format!("http://{address}")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::local_rpc_url;
-
-    #[test]
-    fn the_incumbent_uses_a_local_url_for_a_wildcard_listener() {
-        assert_eq!(
-            local_rpc_url("0.0.0.0:8050".parse().unwrap()),
-            "http://127.0.0.1:8050"
-        );
-        assert_eq!(
-            local_rpc_url("[::]:8050".parse().unwrap()),
-            "http://[::1]:8050"
-        );
-    }
-}
-
 fn embedded_signer(
     actor: &crate::EmbeddedVeraActor,
 ) -> Result<Arc<dyn vera::vera_rs::DelegationSigner>> {
@@ -393,4 +377,21 @@ fn validator_transport_seed(
     Ok(vera_embedded::TransportSeed::new(zeroize::Zeroizing::new(
         bytes,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_rpc_url;
+
+    #[test]
+    fn the_incumbent_uses_a_local_url_for_a_wildcard_listener() {
+        assert_eq!(
+            local_rpc_url("0.0.0.0:8050".parse().unwrap()),
+            "http://127.0.0.1:8050"
+        );
+        assert_eq!(
+            local_rpc_url("[::]:8050".parse().unwrap()),
+            "http://[::1]:8050"
+        );
+    }
 }

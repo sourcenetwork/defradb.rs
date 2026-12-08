@@ -59,6 +59,7 @@ async fn with_backup<T>(
         .as_ref()
         .map(|finality| vera_embedded::Mldsa65ActivationPin {
             epoch: finality.activation_epoch,
+            scheme: finality.scheme,
             commitment: finality.activation_commitment.into(),
             archive: Some(vera_embedded::Mldsa65EvidenceArchive {
                 url: holder.clone(),

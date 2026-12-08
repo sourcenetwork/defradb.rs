@@ -1,10 +1,13 @@
-//! A device's approval of a term change, for the host that collects two.
+//! A device's approval of a term change, for the host that collects a
+//! majority of the account's devices.
 //!
-//! Two devices the deployment's device list holds approve a term change
-//! between them, each with its transport key: the host collects the
-//! approvals ([`HostedNode::approve_term`] on each device) and builds the
-//! certificate with [`TermCertificate::by_devices`]. With one device left,
-//! the account key approves it instead ([`TermCertificate::by_operators`]).
+//! A majority of the devices the deployment's device list holds at the cut
+//! approves a term change, each with its transport key: the host asks the
+//! node how many ([`HostedNode::term_approvals_required`]), collects that
+//! many approvals ([`HostedNode::approve_term`] on each device) and builds
+//! the certificate with [`TermCertificate::by_devices`]. With one device
+//! counting, the account key approves it instead
+//! ([`TermCertificate::by_operators`]).
 //! The rules are Vera's (`docs/active-term.md` in vera.rs, "Who signs").
 
 use vera_domain::{DeviceApproval, TermChange};
@@ -178,6 +181,23 @@ impl HostedNode {
             .as_ref()
             .ok_or(HostError::NotRunning)?
             .approve_term(change)
+            .await
+            .map_err(|error| HostError::Approve(error).into())
+    }
+
+    /// How many device approvals a certificate of `change` by devices needs:
+    /// a majority of the devices that count at its cut, and never fewer than
+    /// two ([`vera_domain::term_device_quorum`]). The count is the one this
+    /// node verifies the certificate with, from the device list in its
+    /// finalized state. With one device counting, devices certify nothing
+    /// and the account key approves. A refusal fails with
+    /// [`HostError::Approve`] and the node runs on.
+    pub async fn term_approvals_required(&self, change: &TermChange) -> crate::Result<usize> {
+        let slot = self.held.read().await;
+        slot.node
+            .as_ref()
+            .ok_or(HostError::NotRunning)?
+            .term_approvals_required(change)
             .await
             .map_err(|error| HostError::Approve(error).into())
     }

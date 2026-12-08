@@ -54,6 +54,7 @@ impl Embedded {
                 transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: Deployment {
+                    sealed_bulletin: false,
                     chain_id: DEPLOYMENT,
                     threshold: 1,
                     operator_keys: vec![OPERATOR.to_string()],

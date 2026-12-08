@@ -42,6 +42,8 @@ impl DocumentAcpConfig {
             #[cfg(feature = "vera")]
             Self::Vera(_) => "NodeBuilder::with_vera",
             #[cfg(feature = "vera")]
+            Self::VeraTransition(..) => "NodeBuilder::with_vera_transition",
+            #[cfg(feature = "vera")]
             Self::Provider(_) => "NodeBuilder::with_document_acp_provider",
             #[cfg(feature = "embedded-vera")]
             Self::EmbeddedVera(_) => "NodeBuilder::with_embedded_vera",
