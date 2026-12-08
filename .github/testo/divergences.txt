@@ -234,3 +234,11 @@ testo acp::nac::core_decision::a_document_the_caller_may_not_read_is_left_out_wi
 testo node::graphql_get::a_mutation_sent_as_a_get_is_refused_and_writes_nothing
 # Rust refuses a GET /graphql whose operationName selects a mutation; Go runs it (#3828).
 testo node::graphql_get::a_mutation_selected_by_operation_name_in_a_get_is_refused_and_writes_nothing
+# Rust cuts an embedding input the model refuses as too long and sends it again, and takes a field's `maxTokens`; Go sends the text once, refuses `maxTokens` as an unknown argument and reports the model's 400.
+testo chunk::embed_input_limit::a_comma_grouped_refusal_limit_is_read_whole
+testo chunk::embed_input_limit::a_fitting_text_in_a_refused_batch_is_sent_whole
+testo chunk::embed_input_limit::a_model_with_no_known_limit_is_never_cut
+testo chunk::embed_input_limit::a_refused_text_is_cut_to_the_reported_limit_and_sent_again
+testo chunk::embed_input_limit::a_refused_text_is_sent_again_at_most_twice
+testo chunk::embed_input_limit::an_explicit_limit_cuts_the_text_before_it_is_sent
+testo chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit

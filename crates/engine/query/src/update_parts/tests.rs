@@ -116,6 +116,7 @@ fn a_written_embedding_source_brings_the_embedding() {
             provider: "openai".to_string(),
             template: String::new(),
             url: String::new(),
+            max_tokens: None,
         });
     assert_eq!(
         planned(&crdt::Crdts::default(), &collection, &set(&["label"]), None),
@@ -289,6 +290,7 @@ fn a_run_after_a_lost_part_still_decides_what_a_rule_reads() {
         provider: "openai".to_string(),
         template: String::new(),
         url: String::new(),
+        max_tokens: None,
     });
     assert_eq!(
         run.planned(&crdt::Crdts::default(), &embedded, &set(&["label"]), None),

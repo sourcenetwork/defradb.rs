@@ -42,6 +42,7 @@ fn chunks_of(parent: &str, field_name: &str) -> CollectionVersion {
         provider: "openai".into(),
         template: String::new(),
         url: String::new(),
+        max_tokens: None,
     }];
     chunks
 }
