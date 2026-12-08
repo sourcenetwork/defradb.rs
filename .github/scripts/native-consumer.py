@@ -72,6 +72,8 @@ UNIT_NAMES = (
     "follow::effect::tests::an_archive_and_other_requests_are_told_apart",
     "follow::effect::tests::a_transfer_is_read_back_with_its_new_owner_and_its_delegation",
     "follow::effect::tests::registrations_and_relationship_changes_are_read_back_with_their_delegation",
+    "follow::holder::tests::a_revision_of_another_term_is_accepted_from_any_listed_device",
+    "follow::holder::tests::a_revision_of_the_certified_term_signed_by_another_device_is_refused",
     "follow::journal::tests::a_failed_write_leaves_what_the_journal_reports_as_it_was",
     "follow::journal::tests::a_gap_in_the_sequences_is_refused",
     "follow::journal::tests::a_journal_begun_for_a_worker_that_signed_before_cannot_vouch_for_those_requests",

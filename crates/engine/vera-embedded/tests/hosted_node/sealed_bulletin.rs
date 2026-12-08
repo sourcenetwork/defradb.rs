@@ -78,7 +78,11 @@ async fn reader_proof(
 ) -> ReaderPossession {
     let seed: [u8; 32] = device.encode().as_slice().try_into().expect("device seed");
     provider
-        .prove_sealed_bulletin_reader(namespace, &ed25519_dalek::SigningKey::from_bytes(&seed), key)
+        .prove_sealed_bulletin_reader(
+            namespace,
+            &ed25519_dalek::SigningKey::from_bytes(&seed),
+            key,
+        )
         .await
         .expect("reader proof")
 }

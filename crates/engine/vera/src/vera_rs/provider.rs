@@ -200,7 +200,7 @@ impl Mldsa65FinalityConfig {
 }
 
 enum FinalitySource {
-    Legacy(ConsensusPublicKey),
+    Legacy(Box<ConsensusPublicKey>),
     Transition(Box<Mldsa65TransitionTrust>),
     /// The live schedule, and the client it reads committee evidence
     /// through when the provider was given it.
@@ -414,8 +414,10 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
-        Self::with_live_finality(rpc, acp, verifier, None, signer, worker, tuning, event_bus, edge)
-            .await
+        Self::with_live_finality(
+            rpc, acp, verifier, None, signer, worker, tuning, event_bus, edge,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -464,7 +466,7 @@ impl VeraRsProvider {
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Legacy(trusted_key(trusted_consensus_key)?),
+            FinalitySource::Legacy(Box::new(trusted_key(trusted_consensus_key)?)),
             genesis,
             Actor::Key(private_key),
             worker,
@@ -493,7 +495,7 @@ impl VeraRsProvider {
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Legacy(trusted_key(trusted_consensus_key)?),
+            FinalitySource::Legacy(Box::new(trusted_key(trusted_consensus_key)?)),
             genesis,
             Actor::Signer(signer),
             worker,
@@ -568,14 +570,14 @@ impl VeraRsProvider {
                 FinalitySource::Legacy(key) => match named {
                     Some(id) => AcpLightClient::for_deployment(
                         acp,
-                        key,
+                        *key,
                         B256::from(id),
                         ROOT_BOUND_CACHE_STALENESS,
                         FreshnessPolicy::default(),
                     ),
                     None => AcpLightClient::with_transport(
                         acp,
-                        key,
+                        *key,
                         ROOT_BOUND_CACHE_STALENESS,
                         FreshnessPolicy::default(),
                     ),

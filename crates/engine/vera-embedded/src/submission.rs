@@ -100,8 +100,7 @@ impl EmbeddedTransport {
                 };
                 let wire = submission_wire(params)?;
                 let remaining = deadline.saturating_sub(started.elapsed());
-                let id = match bounded(&self.edge, SEND, remaining, forwarder.forward(wire)).await
-                {
+                let id = match bounded(&self.edge, SEND, remaining, forwarder.forward(wire)).await {
                     Ok(forwarded) => {
                         forwarded.map_err(|error| not_relayed(error, Relay::Answered))?
                     }
