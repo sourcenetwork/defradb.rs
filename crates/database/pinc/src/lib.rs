@@ -38,6 +38,7 @@ mod exchange;
 mod fetch_stats;
 mod hub;
 mod inbound_budget;
+mod local_link;
 mod protocol_stream;
 mod reply_table;
 mod requests;
@@ -64,6 +65,13 @@ pub use endpoint::spawn_endpoint;
 pub use error::{Error, Result};
 pub use hub::{check_hub_count, spawn_hub, HubConfig};
 pub use inbound_budget::peer_share_bytes;
+/// An in-memory radio for tests of local links.
+#[cfg(any(test, feature = "testing"))]
+pub use local_link::memory::{MemoryHost, MemoryRadio, RADIO_NODES};
+pub use local_link::{
+    DeviceToken, HostSend, LinkAddr, LinkConfig, LinkHost, LinkId, LinkPort, LinkRequest,
+    LocalLinks, Received,
+};
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
 pub use seed::{generate_seed, load_or_generate_seed};
 pub use serve::{RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED, RESET_UNKNOWN_SERVICE};

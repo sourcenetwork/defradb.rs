@@ -7,6 +7,7 @@ use std::time::Duration;
 use rapidhash::RapidHashSet;
 use zeroize::Zeroizing;
 
+use super::local_link::LinkConfig;
 use super::stream_protocols::StreamRegistration;
 
 /// Who may open a connection to this node. Revocation is separate and bars a
@@ -61,6 +62,9 @@ pub struct PincEndpointConfig {
     pub hubs: Vec<String>,
     /// The embedder's stream protocols, each with its handler.
     pub stream_protocols: Vec<StreamRegistration>,
+    /// The embedder's local links (a phone's Bluetooth channels, say), each
+    /// one more path to a nearby peer.
+    pub links: Option<LinkConfig>,
 }
 
 impl PincEndpointConfig {
@@ -86,6 +90,7 @@ impl PincEndpointConfig {
             request_write_timeout: Self::DEFAULT_REQUEST_WRITE_TIMEOUT,
             hubs: Vec::new(),
             stream_protocols: Vec::new(),
+            links: None,
         }
     }
 }
@@ -102,6 +107,7 @@ impl std::fmt::Debug for PincEndpointConfig {
             .field("request_write_timeout", &self.request_write_timeout)
             .field("hubs", &self.hubs)
             .field("stream_protocols", &self.stream_protocols.len())
+            .field("links", &self.links)
             .finish_non_exhaustive()
     }
 }

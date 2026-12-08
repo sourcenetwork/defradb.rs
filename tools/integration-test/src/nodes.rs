@@ -159,6 +159,19 @@ pub struct NodeSpec {
     /// one collection until the scenario releases them; it lives across a
     /// restart. Access hooks need a transport, so the node runs pinc.
     pub merge_hold: Option<Arc<crate::merge_hold::MergeHold>>,
+    /// The node's place on the test's radio and its local links. A node
+    /// with links names no hub, so nothing tells it another node's UDP
+    /// address: what it reaches, it reaches over a link or by a dial the
+    /// test makes.
+    pub local_links: Option<NodeLinks>,
+}
+
+/// A node's place on the test's radio, and the link configuration it
+/// starts with.
+#[derive(Clone)]
+pub struct NodeLinks {
+    pub side: usize,
+    pub config: defra_node::defra_pinc::LinkConfig,
 }
 
 /// Which `defradb` a process node runs.
@@ -236,6 +249,7 @@ impl NodeSpec {
             || self.relay_hub
             || self.pinc_bind.is_some()
             || !self.bootstrap_peers.is_empty()
+            || self.local_links.is_some()
     }
 }
 
@@ -666,6 +680,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         }
         builder = builder.with_access_hooks(hooks);
     }
+    if let Some(links) = &spec.local_links {
+        builder = builder.with_local_links(links.config.clone());
+    }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
     }
@@ -789,7 +806,10 @@ fn pinc_transport(
         public_addrs: spec.pinc_public_addrs.clone(),
         peer_key: defra_node::PeerKeySource::Store,
         max_connections: 16,
-        hubs: vec![hub],
+        hubs: match spec.local_links {
+            Some(_) => Vec::new(),
+            None => vec![hub],
+        },
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };

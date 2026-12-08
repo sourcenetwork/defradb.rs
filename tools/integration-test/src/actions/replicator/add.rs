@@ -19,6 +19,11 @@ pub struct AddReplicator {
     /// match to be pushed, as the CLI's `--filter` takes them.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub filter: Value,
+    /// Name the target by its peer id alone, with none of its addresses: the
+    /// node reaches it at an address it already knows, such as a local
+    /// link's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_id: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28,6 +33,18 @@ pub struct AddReplicator {
 }
 
 impl AddReplicator {
+    /// The target's addresses, or with `by_id` the peer id each starts with.
+    fn addresses(&self, state: &State) -> crate::Result<Vec<String>> {
+        let mut addresses = addresses_of(state, &[self.target.as_str()])?;
+        if self.by_id {
+            for address in &mut addresses {
+                address.truncate(address.find('@').unwrap_or(address.len()));
+            }
+            addresses.dedup();
+        }
+        Ok(addresses)
+    }
+
     fn filters(&self) -> ReplicationFilters {
         let Some(conditions) = self.filter.as_object() else {
             return ReplicationFilters::new();
@@ -59,7 +76,7 @@ impl Op for AddReplicator {
 
     fn run(&self, state: &State) -> crate::Result<Value> {
         let identity = self.common.client_identity(Self::name())?;
-        let addresses = addresses_of(state, &[self.target.as_str()])?;
+        let addresses = self.addresses(state)?;
         let (test_node, node) = (
             state.node(self.common.node())?,
             state.node_on(self.common.node())?,
@@ -92,7 +109,7 @@ impl HttpRun for AddReplicator {
     fn execute_http(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
-            let addresses = addresses_of(state, &[action.target.as_str()])?;
+            let addresses = action.addresses(state)?;
             let (collections, filters) = (action.collections.clone(), action.filters());
             let test_node = state.node(action.common.node())?;
             test_node
@@ -127,7 +144,7 @@ impl CliRun for AddReplicator {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.client_identity(Self::name())?;
-            let addresses = addresses_of(state, &[action.target.as_str()])?;
+            let addresses = action.addresses(state)?;
             let (collections, filter) = (action.collections.join(","), action.filter.to_string());
             let mut args = vec!["p2p", "replicator", "add"];
             if !action.collections.is_empty() {
