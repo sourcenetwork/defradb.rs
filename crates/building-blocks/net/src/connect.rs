@@ -18,7 +18,7 @@ use rustls::pki_types::ServerName;
 use tower_service::Service;
 
 use crate::stream::{ClientStream, Conn, Stream};
-use crate::tls::{ClientTls, TlsConnector};
+use crate::tls::{ClientTls, LazyTls, TlsConnector};
 use crate::ConnectError;
 
 pub(crate) mod error;
@@ -43,14 +43,12 @@ pub trait Resolve: Send + Sync {
 /// over it directly (a WebSocket): TLS with the system's root certificates
 /// for `https` and `wss`, HTTP/1.1 offered by ALPN, no proxy.
 pub async fn connect(uri: &Uri) -> crate::Result<ClientStream> {
-    let tls = ClientTls {
+    let tls = LazyTls::new(ClientTls {
         alpn: vec![b"http/1.1".to_vec()],
         ..ClientTls::default()
-    }
-    .config()
-    .map_err(ConnectError::from)?;
+    });
     let connector = Connector {
-        tls: Ok(TlsConnector::from(tls)),
+        tls,
         connect_timeout: None,
         tcp_keepalive: TcpKeepaliveConfig::default(),
         proxies: None,
@@ -89,8 +87,9 @@ impl TcpKeepaliveConfig {
 
 #[derive(Clone)]
 pub(crate) struct Connector {
-    /// The TLS client, or why it could not be built: HTTPS fails with it.
-    pub(crate) tls: Result<TlsConnector, Arc<str>>,
+    /// The TLS client, built on the first TLS dial; HTTPS fails with why it
+    /// could not be built.
+    pub(crate) tls: LazyTls,
     pub(crate) connect_timeout: Option<Duration>,
     pub(crate) tcp_keepalive: TcpKeepaliveConfig,
     pub(crate) proxies: Option<Arc<Matcher>>,
@@ -114,28 +113,33 @@ impl Service<Uri> for Connector {
 
 impl Connector {
     async fn connect(self, dst: Uri) -> Result<Conn, ConnectError> {
-        let https = is_https(&dst);
+        // Prepare TLS before opening the socket that carries it, so a slow
+        // first load of the system roots cannot outlast the server's
+        // handshake deadline on an already open connection.
+        let tls = match is_https(&dst) {
+            true => Some(self.tls.get().await?),
+            false => None,
+        };
         let intercept = self
             .proxies
             .as_ref()
             .and_then(|proxies| proxies.intercept(&dst));
         let Some(intercept) = intercept else {
             let stream = self.socket(&dst).await?;
-            return if https {
-                self.tls(stream, &dst).await
-            } else {
-                Ok(Conn::new(stream, false, false))
+            return match tls {
+                Some(connector) => Self::tls(connector, stream, &dst).await,
+                None => Ok(Conn::new(stream, false, false)),
             };
         };
         let direct = Self {
             proxies: None,
             ..self.clone()
         };
-        if !https {
+        let Some(connector) = tls else {
             // A plain request goes to the proxy whole, in absolute form.
             let proxy = Box::pin(direct.connect(intercept.uri().clone())).await?;
             return Ok(Conn::new(proxy.into_stream(), false, true));
-        }
+        };
         let mut tunnel = Tunnel::new(intercept.uri().clone(), direct);
         if let Some(auth) = intercept.basic_auth() {
             tunnel = tunnel.with_auth(auth.clone());
@@ -151,7 +155,7 @@ impl Connector {
             .map_err(|source| ConnectError::Proxy {
                 source: Box::new(source),
             })?;
-        self.tls(tunneled.into_stream(), &dst).await
+        Self::tls(connector, tunneled.into_stream(), &dst).await
     }
 
     /// A nuclei socket to `dst`'s host, on the first address it resolves to
@@ -190,8 +194,7 @@ impl Connector {
         }
     }
 
-    async fn tls(&self, stream: Stream, dst: &Uri) -> Result<Conn, ConnectError> {
-        let connector = self.tls.clone().map_err(ConnectError::Configuration)?;
+    async fn tls(connector: TlsConnector, stream: Stream, dst: &Uri) -> Result<Conn, ConnectError> {
         let name = ServerName::try_from(host(dst)?.to_owned())?;
         let tls = connector.connect(name, stream).await?;
         let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");

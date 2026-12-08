@@ -6464,6 +6464,7 @@ dependencies = [
  "tower-service",
  "tracing",
  "url",
+ "workers",
 ]
 
 [[package]]
