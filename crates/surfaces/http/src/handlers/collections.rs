@@ -149,13 +149,6 @@ pub async fn patch_collection(
         serde_json::Value::String(text) => text,
         ops => ops.to_string(),
     };
-    if !state.dev_mode {
-        if let Some(migration) = &body.migration {
-            migration
-                .validate_for_http()
-                .map_err(|e| HttpError::BadRequest(e.to_string()))?;
-        }
-    }
     state
         .executor
         .patch_collection_as(&context, &patch, body.migration)

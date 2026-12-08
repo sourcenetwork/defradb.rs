@@ -369,6 +369,8 @@ fn classify_backend_message(message: &str) -> Option<ErrorStatus> {
         &message,
         &[
             "developer mode",
+            // an operation only a node in development mode serves
+            "development mode",
             "nac is disabled",
             "missing permission",
             "missing required permission",
@@ -503,6 +505,8 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         DbError::Other(message) | DbError::Acp(message) | DbError::Lens(message) => {
             http_error_from_backend_message(message.clone())
         }
+        // An operation only a node in development mode serves.
+        DbError::DevelopmentModeRequired(_) => HttpError::Forbidden(message),
         DbError::VectorEntryPointNotFound { .. }
         | DbError::DiskAnnCodeLength { .. }
         | DbError::DiskAnnCodeSlots { .. } => http_error_from_backend_message(message),

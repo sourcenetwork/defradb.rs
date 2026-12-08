@@ -155,7 +155,6 @@ mod tests {
             edge::testing::edge(),
         )
         .with_p2p(Arc::new(p2p) as Arc<dyn crate::router::P2POperations>)
-        .with_dev_mode(true)
         .build();
 
         let result = list_replicators(State(state), ExtractIdentity::anonymous())
