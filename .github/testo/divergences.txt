@@ -250,3 +250,5 @@ testo chunk::embed_input_limit::a_refused_text_is_cut_to_the_reported_limit_and_
 testo chunk::embed_input_limit::a_refused_text_is_sent_again_at_most_twice
 testo chunk::embed_input_limit::an_explicit_limit_cuts_the_text_before_it_is_sent
 testo chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit
+# Go has no `create_` mutation, only `add_`; Rust still takes `create_` and answers under the name it was asked by.
+testo mutation::add::simple::a_create_mutation_answers_under_its_own_name
