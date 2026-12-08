@@ -346,9 +346,9 @@ A transaction can query its patched schema immediately. Outside it, the original
 # `defra.txn.verify-signature.view`: Verification inside a transaction decides at its view
 
 - **Parents:** ["go.txn.verify-signature"]
-- **Scenarios:** ["signature::txn_acp::an_anonymous_caller_cannot_verify_a_block_the_txn_created"]
+- **Scenarios:** ["signature::txn_acp::an_anonymous_caller_cannot_verify_a_block_the_txn_created", "signature::txn_acp::an_anonymous_caller_cannot_verify_a_block_of_a_collection_the_txn_created"]
 
-`VerifySignature` inside a transaction checks NAC `SignatureVerify`, reads the block and checks document access as the caller, all at the transaction's view, its own writes included. With a `users` policy whose `read` is `reader`, a document that identity 1 creates in a transaction begun anonymously is registered to identity 1 there, before the transaction commits, so it is not public: the anonymous caller verifying the signature of its composite block in that transaction gets `missing permission`.
+`VerifySignature` inside a transaction checks NAC `SignatureVerify`, reads the block and checks document access as the caller, all at the transaction's view, its own writes included. With a `users` policy whose `read` is `reader`, a document that identity 1 creates in a transaction begun anonymously is registered to identity 1 there, before the transaction commits, so it is not public: the anonymous caller verifying the signature of its composite block in that transaction gets `missing permission`. The block's collection is found at the transaction's view too: when the protected collection itself is created in the transaction, the same anonymous verification gets `missing permission`, never a signature served without a document access check.
 
 # `defra.txn.indexes.list-all-encrypted`: Listing every encrypted index inside a transaction
 
