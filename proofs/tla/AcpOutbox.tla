@@ -178,14 +178,15 @@
 \*   embedded Vera device is active         objects one actor staged changes on,
 \*                                          the first MAX_SCOPED_PASS_OBJECTS,
 \*                                          OwedScope::Actor) and send_all_owed_acp
-\*                                          (redrive_owed_registrations, then a
-\*                                          pass over all), called by
+\*                                          (redrive_staged_registrations, then a
+\*                                          pass over all, scheduling a drainer retry
+\*                                          on transient failure), called by
 \*                                          crates/entry-points/defra-node/src/
 \*                                          embedded_vera_switch.rs;
 \*   the drainer task, woken by commits     crates/engine/acp/src/external/
-\*   and backing off while the provider     drainer.rs drain_owed_changes,
-\*   is away                                started by the node's redrive in
-\*                                          crates/entry-points/defra-node/src/
+\*   or takeover retries, settling owed     drainer.rs drain_owed_changes,
+\*   registrations and changes with         started by the node's redrive in
+\*   bounded back-off (OwedDrainRetry.tla)  crates/entry-points/defra-node/src/
 \*                                          owed_drainer.rs and `defradb
 \*                                          start`'s owed_drainer;
 \*   the journaled request and its marks    crates/engine/acp/src/external/drain.rs
