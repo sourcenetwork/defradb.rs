@@ -123,6 +123,7 @@ pub async fn authorized_signed_block_bytes_in_txn_as<S>(
 where
     S: Store,
 {
+    check_signature_access(context, database, txn).await?;
     let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
         database,
         document_acp,
@@ -133,6 +134,28 @@ where
     )
     .await?;
     Ok((block_bytes, signature_bytes))
+}
+
+/// Go's `VerifySignature` node check: the caller `context` names needs the
+/// `verify-signature` node permission, read at `txn`, before any block is.
+async fn check_signature_access<S>(
+    context: &RequestContext,
+    database: &DB<S>,
+    txn: &DbTxn<S>,
+) -> crate::Result<()>
+where
+    S: Store,
+{
+    let systemstore = txn
+        .systemstore()
+        .map_err(|e| format!("failed to get systemstore: {}", e))?;
+    database
+        .check_node_access_in_txn(
+            context,
+            systemstore.sibling(storage::namespace::Namespace::Acpstore),
+            acp::nac::NodePermission::SignatureVerify,
+        )
+        .await
 }
 
 /// [`verified_block_signer_did_in_txn_as`] in [`RequestContext::ambient`].
@@ -214,6 +237,7 @@ pub fn verified_signature_signer_did(
         defra_core::block::SignatureType::ES256 => crypto::KeyType::Secp256r1,
         defra_core::block::SignatureType::EdDSA => crypto::KeyType::Ed25519,
         defra_core::block::SignatureType::BLSAugV1 => crypto::KeyType::Bls12381,
+        defra_core::block::SignatureType::MlDsa65 => crypto::KeyType::MlDsa65,
     };
     let public_key = crypto::public_key_from_string(key_type, signature_identity)
         .map_err(|e| format!("invalid signature identity: {}", e))?;
@@ -355,16 +379,7 @@ async fn verify_block_signature_with_txn<S>(
 where
     S: Store,
 {
-    let systemstore = txn
-        .systemstore()
-        .map_err(|e| format!("failed to get systemstore: {}", e))?;
-    database
-        .check_node_access_in_txn(
-            context,
-            systemstore.sibling(storage::namespace::Namespace::Acpstore),
-            acp::nac::NodePermission::SignatureVerify,
-        )
-        .await?;
+    check_signature_access(context, database, txn).await?;
     let pub_key = crypto::public_key_from_string(key_type, public_key_hex)
         .map_err(|e| format!("invalid public key: {}", e))?;
     let dac_bypass = context.dac_bypass();

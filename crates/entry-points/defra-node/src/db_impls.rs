@@ -34,25 +34,6 @@ impl DbBlockOps {
         }
     }
 
-    pub(crate) async fn signed_block_bytes(
-        &self,
-        cid: &str,
-        caller_did: Option<&str>,
-    ) -> Result<(Vec<u8>, Vec<u8>)> {
-        let caller_did = caller_did
-            .map(|did| Did::try_from(did.to_string()))
-            .transpose()?;
-        let caller_identity: acp::Identity = caller_did.into();
-        db::block::verify::authorized_signed_block_bytes(
-            &self.database,
-            self.document_acp.as_ref(),
-            cid,
-            &caller_identity,
-        )
-        .await
-        .map_err(Error::BlockAccess)
-    }
-
     pub(crate) async fn verified_signer_did(&self, cid: &str) -> Result<String> {
         db::block::verify::verified_block_signer_did(
             &self.database,

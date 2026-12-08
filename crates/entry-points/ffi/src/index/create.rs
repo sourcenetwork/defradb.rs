@@ -1,7 +1,5 @@
 use std::ffi::{c_char, c_int};
 
-use acp::nac::NodePermission;
-
 use crate::request::{on_scope, Request};
 use crate::target::{go_string, non_empty, split_comma_separated, CollectionArgs};
 use crate::types::{CollectionOptions, DefraResult};
@@ -31,7 +29,7 @@ pub unsafe fn defra_index_new(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::IndexCreate));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let fields = try_ffi!(parse_fields(&go_string(fields)).map_err(DefraResult::error));
         let vector = match non_empty(vector_json) {
             Some(json) => match serde_json::from_str::<schema::VectorIndexDescription>(&json) {

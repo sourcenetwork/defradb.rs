@@ -1,13 +1,8 @@
 use axum::body::Body;
-use axum::http::header::{AUTHORIZATION, HOST};
 use axum::http::{Method, Request, StatusCode};
-use identity::{new_token, Identity, RawIdentity};
-use std::sync::Arc;
-use std::time::Duration;
 use tower::ServiceExt;
 
-use crate::mock::{MockClient, MockNodeAcpOperations, MockQueryExecutor};
-use crate::router::{NodeAcpOperations, NodePermission};
+use crate::mock::{MockClient, MockQueryExecutor};
 use crate::server::{Server, ServerConfig};
 
 const OVERSIZED: usize = 64;
@@ -75,56 +70,6 @@ async fn trailing_slash_normalization_preserves_the_method() {
     let canonical = post(ServerConfig::default(), "/api/v0/collections", 0).await;
     let trailing = post(ServerConfig::default(), "/api/v0/collections/", 0).await;
     assert_eq!(trailing, canonical);
-}
-
-fn bearer_identity() -> (identity::Did, String) {
-    let identity = RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
-    let did = identity.did().unwrap();
-    let token = new_token(
-        &identity,
-        Duration::from_secs(60),
-        Some("localhost:9181".to_string()),
-        None,
-    )
-    .unwrap();
-    (did, format!("Bearer {}", String::from_utf8(token).unwrap()))
-}
-
-async fn trailing_collection_status(granted: NodePermission) -> StatusCode {
-    let (owner, _) = bearer_identity();
-    let (caller, token) = bearer_identity();
-    let nac =
-        Arc::new(MockNodeAcpOperations::enabled_with_owner(owner).with_grant(caller, granted));
-    let router = server(ServerConfig::default())
-        .with_nac_arc(nac as Arc<dyn NodeAcpOperations>)
-        .router()
-        .unwrap();
-
-    router
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/v0/collections/Users/")
-                .header(HOST, "localhost:9181")
-                .header(AUTHORIZATION, token)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-        .status()
-}
-
-#[nuclei::test]
-async fn normalized_parameterized_routes_keep_their_matched_permission() {
-    assert_ne!(
-        trailing_collection_status(NodePermission::CollectionGet).await,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        trailing_collection_status(NodePermission::DocumentRead).await,
-        StatusCode::UNAUTHORIZED
-    );
 }
 
 fn schema_limited() -> ServerConfig {

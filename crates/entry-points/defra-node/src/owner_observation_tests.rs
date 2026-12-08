@@ -564,12 +564,13 @@ fn unified_access_matches_lean_and_validates_authority_at_commit() {
         let nac = node.nac_manager().clone();
         let owner_did = Did::new(&owner).unwrap();
         let actor_did = subject.clone();
-        node.on_acp(move || async move { nac.remove_permission_grant(&owner_did, &actor_did, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
+        // A delegated read is a query: its node gate is Go's `get-collection`.
+        node.on_acp(move || async move { nac.remove_permission_grant(&owner_did, &actor_did, NodePermission::CollectionGet).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
         assert!(node.runner().commit_txn_as(&principal_context, &principal_txn).await.is_err(), "principal NAC revocation must conflict with delegated read's guarded commit");
         let nac = node.nac_manager().clone();
         let owner_did = Did::new(&owner).unwrap();
         let actor_did = subject.clone();
-        node.on_acp(move || async move { nac.add_permission_grant(&owner_did, &actor_did, NodePermission::DocumentRead).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
+        node.on_acp(move || async move { nac.add_permission_grant(&owner_did, &actor_did, NodePermission::CollectionGet).await.map_err(crate::Error::NacInit)?; Ok(()) }).await.unwrap();
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         assert_eq!(node.with_transaction(txn).observe_document_access("Users", &ids, subject.clone(), named()).await.unwrap(), [allowed, missing]);
         let response = node.with_transaction(txn).execute_request(query::QueryRequest::new("mutation { add_Other(input: {name: \"guarded\"}) { _docID } }")).await;

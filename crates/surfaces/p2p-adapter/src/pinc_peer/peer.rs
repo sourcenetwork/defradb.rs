@@ -7,9 +7,10 @@ use p2p::access::{LateBoundServeAcp, ServeAcp};
 use p2p::P2PTransport;
 use storage::corekv::Store;
 
+use super::application_topics::ApplicationTopics;
 use super::config::PincPeerConfig;
 use super::events::spawn_event_handler;
-use super::shutdown::PincPeerShutdown;
+use super::shutdown::{Consumers, PincPeerShutdown};
 use crate::manage::hooks::ManageHooksCell;
 use crate::{
     DbBlockClassifier, DbBlockReadGate, DbTransportDocPusher, DbTransportVersionSyncer,
@@ -50,6 +51,7 @@ where
     #[cfg(feature = "kms")]
     pub kms_transport: Arc<p2p::kms::PubsubKeyTransport<PincTransport>>,
     pub local_peer_id: String,
+    pub application_topics: ApplicationTopics,
     pub shutdown: PincPeerShutdown,
     se_correlator: p2p::SeQueryCorrelator,
 }
@@ -97,6 +99,7 @@ where
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
         let endpoint_task = p2p::Completion::new(endpoint_task);
+        let application_topics = ApplicationTopics::new(transport.clone());
         let local_peer_id = transport.local_peer_id().to_string();
         p2p::model_trace!(Crash {
             node: &local_peer_id,
@@ -234,6 +237,7 @@ where
         // Each merge runs on the database's worker pool, on its document's
         // worker.
         let merge_handler = replication.merge_handler_on_pool();
+        let merges = merge_handler.stop_group();
         let replication_bus = Arc::clone(&event_bus);
         let replication_peer = local_peer_id.clone();
         tracing::info!("Starting replication loop for P2P sync (pinc)");
@@ -266,9 +270,13 @@ where
                 .run_pending_dag_resync(std::time::Duration::from_secs(60))
                 .await;
         });
-        // A replication filter also judges pushes before their blocks are
-        // fetched; the merge keeps its own check.
-        if let Some(gate) = db::receive_gate::DbReceiveGate::new(Arc::clone(&database)) {
+        // A replication filter, and Vera mode's signed-only rule, also judge
+        // pushes before their blocks are fetched; the merge keeps its own
+        // checks.
+        if let Some(gate) = db::receive_gate::DbReceiveGate::new(
+            Arc::clone(&database),
+            strict_replicated_doc_access,
+        ) {
             coordinator.set_receive_gate(Arc::new(gate));
         }
         let retry_clock_coordinator = Arc::clone(&coordinator);
@@ -282,13 +290,13 @@ where
         // The fallback for a deferred verdict no arrival can release: one
         // named nothing, one past the index's capacity, and everything the
         // index held before this process started.
-        // It runs on the database's worker pool and ends with the
-        // coordinator's shutdown.
-        drop(db::merge::governance::start_governance_sweep(
+        // It runs on the database's worker pool; the peer's shutdown stops
+        // and awaits it.
+        let governance_sweep = db::merge::governance::start_governance_sweep(
             Arc::clone(&replication.merge_handler_inner),
             db::merge::governance::SWEEP_INTERVAL,
             coordinator.shutdown_handle(),
-        ));
+        );
 
         let event_handler_task = spawn_event_handler(
             events,
@@ -297,6 +305,7 @@ where
             database.peerstore(),
             Arc::clone(&event_bus),
             transport.clone(),
+            application_topics.clone(),
             manage_hooks.clone(),
             se_correlator.clone(),
             &edge,
@@ -361,17 +370,23 @@ where
             query_correlator: manage_query_correlator,
         };
 
+        let shutdown = PincPeerShutdown::new(
+            transport.clone(),
+            coordinator.shutdown_handle(),
+            endpoint_task,
+            retry_loop_task,
+            Consumers {
+                services: vec![event_handler_task, replication_task],
+                merges,
+            },
+            failure_recorder_task,
+            edge.clone(),
+        );
+        shutdown.hold_sweep(governance_sweep);
+
         tracing::info!(peer_id = %local_peer_id, "pinc peer started");
         Ok(Self {
-            shutdown: PincPeerShutdown::new(
-                transport.clone(),
-                coordinator.shutdown_handle(),
-                endpoint_task,
-                retry_loop_task,
-                vec![event_handler_task, replication_task],
-                failure_recorder_task,
-                edge.clone(),
-            ),
+            shutdown,
             transport,
             coordinator,
             replication,
@@ -381,6 +396,7 @@ where
             #[cfg(feature = "kms")]
             kms_transport,
             local_peer_id,
+            application_topics,
             se_correlator,
         })
     }

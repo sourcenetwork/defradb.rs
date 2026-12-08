@@ -7,8 +7,8 @@ use query::executor::{QueryRequest, QueryResponse};
 use serde_json::{json, Value};
 
 use db::block::builder::{
-    ClientCreateError, ClientCreateSignatures, ClientDeleteError, ClientDeleteSignatures,
-    ClientUpdateError, ClientUpdateSignatures,
+    ClientCreateBatchSignatures, ClientCreateError, ClientCreateSignatures, ClientDeleteError,
+    ClientDeleteSignatures, ClientUpdateError, ClientUpdateSignatures,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -45,7 +45,7 @@ pub enum ClientSignedCreateError {
 
 pub(crate) trait ClientSigningGraph {
     fn public_key_hex(&self) -> &str;
-    fn doc_id(&self) -> &str;
+    fn doc_ids(&self) -> impl Iterator<Item = &str>;
     fn is_complete(&self) -> bool;
     fn respond(&mut self, blocks: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, ClientSignedCreateError>;
 }
@@ -54,8 +54,23 @@ impl ClientSigningGraph for ClientCreateSignatures {
     fn public_key_hex(&self) -> &str {
         self.public_key_hex()
     }
-    fn doc_id(&self) -> &str {
-        self.doc_id()
+    fn doc_ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.doc_id())
+    }
+    fn is_complete(&self) -> bool {
+        self.is_complete()
+    }
+    fn respond(&mut self, blocks: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, ClientSignedCreateError> {
+        Ok(self.respond(blocks)?)
+    }
+}
+
+impl ClientSigningGraph for ClientCreateBatchSignatures {
+    fn public_key_hex(&self) -> &str {
+        self.public_key_hex()
+    }
+    fn doc_ids(&self) -> impl Iterator<Item = &str> {
+        self.doc_ids().iter().map(String::as_str)
     }
     fn is_complete(&self) -> bool {
         self.is_complete()
@@ -69,8 +84,8 @@ impl ClientSigningGraph for ClientUpdateSignatures {
     fn public_key_hex(&self) -> &str {
         self.public_key_hex()
     }
-    fn doc_id(&self) -> &str {
-        self.doc_id()
+    fn doc_ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.doc_id())
     }
     fn is_complete(&self) -> bool {
         self.is_complete()
@@ -84,8 +99,8 @@ impl ClientSigningGraph for ClientDeleteSignatures {
     fn public_key_hex(&self) -> &str {
         self.public_key_hex()
     }
-    fn doc_id(&self) -> &str {
-        self.doc_id()
+    fn doc_ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.doc_id())
     }
     fn is_complete(&self) -> bool {
         self.is_complete()
@@ -99,7 +114,7 @@ pub(crate) fn valid_doc_id_selection(fields: &[query::mapper::Requestable]) -> b
     query::mapper::valid_unaliased_doc_id_selection(fields)
 }
 
-fn response_key(request: &QueryRequest, graph: &ClientCreateSignatures) -> Option<String> {
+fn create_mutation(request: &QueryRequest) -> Option<query::mapper::Mutation> {
     let variables = match &request.variables {
         Some(Value::Object(map)) => Some(
             map.iter()
@@ -110,7 +125,7 @@ fn response_key(request: &QueryRequest, graph: &ClientCreateSignatures) -> Optio
         _ => return None,
     };
     let Ok(query::query_parse::ParsedOperation::Mutation {
-        mutations,
+        mut mutations,
         explain: None,
         ..
     }) = query::query_parse::parse_request_with_limits(
@@ -124,18 +139,69 @@ fn response_key(request: &QueryRequest, graph: &ClientCreateSignatures) -> Optio
     };
     if mutations.len() != 1
         || mutations[0].mutation_type != query::MutationType::Add
-        || mutations[0].create_input.len() != 1
         || mutations[0].encryption().is_some()
         || !valid_doc_id_selection(&mutations[0].fields)
     {
         return None;
     }
-    let Ok(input) = serde_json::to_value(&mutations[0].create_input[0]) else {
+    mutations.pop()
+}
+
+fn response_key(request: &QueryRequest, graph: &ClientCreateSignatures) -> Option<String> {
+    let mutation = create_mutation(request)?;
+    let [input] = mutation.create_input.as_slice() else {
         return None;
     };
+    let input = serde_json::to_value(input).ok()?;
     graph
-        .matches_input(&mutations[0].collection_name, &input)
-        .then(|| mutations[0].output_name())
+        .matches_input(&mutation.collection_name, &input)
+        .then(|| mutation.output_name())
+}
+
+fn batch_response_key(
+    request: &QueryRequest,
+    graph: &ClientCreateBatchSignatures,
+) -> Option<String> {
+    let mutation = create_mutation(request)?;
+    let inputs = mutation
+        .create_input
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    graph
+        .matches_inputs(&mutation.collection_name, &inputs)
+        .then(|| mutation.output_name())
+}
+
+/// Execute an array create on a caller-connected WebSocket. Borrow the
+/// socket to reuse it after a successful response, with a fresh graph.
+pub async fn execute_batch_with_socket<S, E>(
+    mut socket: S,
+    request: QueryRequest,
+    txn_id: Option<&str>,
+    graph: &mut ClientCreateBatchSignatures,
+) -> crate::Result<QueryResponse>
+where
+    S: Sink<Message, Error = E> + Stream<Item = Result<Message, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    let response_key =
+        batch_response_key(&request, graph).ok_or(ClientSignedCreateError::InputMismatch)?;
+    Ok(conversation_on_socket(&mut socket, request, txn_id, graph, &response_key).await?)
+}
+
+/// Execute an array create using one authenticated WebSocket.
+pub async fn execute_batch(
+    url: &str,
+    authorization: &str,
+    request: QueryRequest,
+    txn_id: Option<&str>,
+    graph: &mut ClientCreateBatchSignatures,
+) -> crate::Result<QueryResponse> {
+    let response_key =
+        batch_response_key(&request, graph).ok_or(ClientSignedCreateError::InputMismatch)?;
+    Ok(execute_graph(url, authorization, request, txn_id, graph, &response_key).await?)
 }
 
 /// Execute one create with a client-owned precomputed graph. The caller must
@@ -341,8 +407,9 @@ where
                     .and_then(|data| data.get(response_key))
                     .and_then(Value::as_array)
                     .is_some_and(|docs| {
-                        docs.len() == 1
-                            && docs[0].get("_docID").and_then(Value::as_str) == Some(graph.doc_id())
+                        docs.iter()
+                            .map(|doc| doc.get("_docID").and_then(Value::as_str))
+                            .eq(graph.doc_ids().map(Some))
                     })
                 {
                     return Err(ClientSignedCreateError::DocumentId);

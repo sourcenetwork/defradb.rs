@@ -8,7 +8,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Deferred vector maintenance",
         name: "INV_SearchSeesLatest — a search on a deferred vector index returns each document's latest committed vector and no deleted document, whatever the drain has applied",
         axis: Tla,
-        anchor: "crates/database/db/src/index/vector/index.rs search_where; crates/database/db/src/index/vector/index/deferred.rs defers_now, supersede_pending, pending_entries; crates/database/db/src/index/vector/pending/search.rs merge_pending",
+        anchor: "crates/database/db/src/index/vector/index.rs search_where; crates/database/db/src/index/vector/index/deferred.rs landing, supersede_pending, pending_entries; crates/database/db/src/index/vector/pending/search.rs merge_pending",
         model_ref: "MC_DeferredVector_Green.cfg (GREEN) / MC_DeferredVector_Red_NoMerge.cfg / MC_DeferredVector_Red_KeepStale.cfg (RED)",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/index/deferred_vector.rs a_deferred_write_is_found_before_the_drain_applies_it, an_update_and_a_delete_before_the_drain_hide_the_stale_graph",
