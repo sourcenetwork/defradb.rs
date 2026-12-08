@@ -287,3 +287,59 @@ impl HttpClient {
             .map(drop)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::GoIndexDescription;
+
+    #[test]
+    fn an_ordered_create_response_prints_the_go_cli_shape() {
+        let served = json!({
+            "Name": "Book_title_ASC",
+            "ID": 1,
+            "Fields": [{"Name": "title", "Descending": false}],
+            "Kind": 0,
+            "KindDescription": {"Unique": false},
+            "Unique": false
+        });
+
+        let description: GoIndexDescription = serde_json::from_value(served).unwrap();
+        let printed = serde_json::to_value(description.into_info("Book")).unwrap();
+
+        assert_eq!(
+            printed,
+            json!({
+                "name": "Book_title_ASC",
+                "collection": "Book",
+                "fields": [{"name": "title", "direction": "ASC"}],
+                "unique": false
+            })
+        );
+    }
+
+    #[test]
+    fn a_kind_specific_create_response_keeps_its_kind() {
+        let served = json!({
+            "Name": "Note_embedding_ASC",
+            "ID": 1,
+            "Fields": [{"Name": "embedding", "Descending": false}],
+            "Kind": 1,
+            "KindDescription": {
+                "Algorithm": "HNSW",
+                "Metric": "COSINE",
+                "Dimensions": 8,
+                "HNSW": {"M": 16, "EfConstruction": 128, "EfSearch": 64}
+            },
+            "Unique": false
+        });
+
+        let description: GoIndexDescription = serde_json::from_value(served).unwrap();
+        let printed = serde_json::to_value(description.into_info("Note")).unwrap();
+
+        assert_eq!(printed["kind"]["Kind"], 1);
+        assert_eq!(printed["kind"]["KindDescription"]["Algorithm"], "HNSW");
+        assert_eq!(printed["fields"][0]["direction"], "ASC");
+    }
+}

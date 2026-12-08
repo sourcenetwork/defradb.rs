@@ -348,7 +348,6 @@ impl CliRun for NewIndex {
                     action.common.identity_seed,
                     &args,
                 )
-                .map(|_| json!({}))
                 .map_err(Failure::operation)
         });
     }

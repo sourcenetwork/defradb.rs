@@ -75,3 +75,30 @@ fn the_response_reports_the_kind() {
     assert_eq!(json["Kind"], 0);
     assert_eq!(json["KindDescription"]["Unique"], false);
 }
+
+#[test]
+fn an_ordered_response_keeps_the_go_wire_shape() {
+    let described = GoIndexDescription {
+        name: "Book_title_ASC".to_string(),
+        id: 1,
+        fields: vec![defra_http::handlers::index::GoIndexedFieldDescription {
+            name: "title".to_string(),
+            descending: false,
+        }],
+        unique: false,
+        kind: IndexKind::Ordered(schema::OrderedIndexDescription { unique: false }),
+    };
+
+    let json = serde_json::to_value(&described).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "Name": "Book_title_ASC",
+            "ID": 1,
+            "Fields": [{"Name": "title", "Descending": false}],
+            "Kind": 0,
+            "KindDescription": {"Unique": false},
+            "Unique": false
+        })
+    );
+}

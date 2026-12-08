@@ -306,6 +306,13 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 
 `NewIndex` with the same fields, in the same order and with the same directions, and the same kind as an index the collection already lists (an ordered index with the same uniqueness, or a vector index with the same configuration once the defaults fill its unset HNSW parameters: a zero parameter or no `HNSW` block is the same as the defaults) fails with `index with the same definition already exists. Name: User_name_ASC`, naming the existing index, and creates nothing. This holds whether the new index's name is generated or given, and whether the existing index came from `NewIndex` or from an `@index` directive. A given name that is already taken fails first with `index with name already exists. Name: <name>`. An index that differs in any field, the field order, a direction or uniqueness is created, and so is a vector index with a different metric or HNSW parameter. The unlisted index the node adds on its own for a primary relation's `_<name>ID` field does not count. The refusal applies to index creation requests (`NewIndex`, inside a transaction or not); the node's reconcile API for embedders (`ensure_ordinary_index`) still defines its stable name beside an index of the same definition. Go instead creates a copy named `User_name_ASC_2`; Rust refuses it because the copy only doubles every write's index maintenance.
 
+# `defra.index.cli.new-output`: `client index new` prints Go's public JSON shape
+
+- **Parents:** ["go.index.definition.create"]
+- **Scenarios:** ["index::new_output::client_index_new_prints_the_public_json_shape"]
+
+`defradb client index new` against a Rust node prints one machine-readable JSON object with `name`, `collection`, `fields` (each with `name` and `direction` as `ASC` or `DESC`), and `unique`. For an ordinary index it omits the node's internal `ID`, `Kind`, and `KindDescription` fields. Kind-specific indexes keep their kind configuration in the same CLI output, and `index list` and `index delete` keep their existing output.
+
 # `go.txn.definitions.commit-visible`: Committed definition changes take effect
 
 - **Parents:** ["go.txn.definitions"]
