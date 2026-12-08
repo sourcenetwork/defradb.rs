@@ -6,6 +6,7 @@ mod autocommit_suite;
 mod commits_depth_walk;
 mod commits_suite;
 mod counting;
+mod historical_relation;
 mod index_composite_in_order;
 mod index_entries_outside;
 mod index_selectivity;
