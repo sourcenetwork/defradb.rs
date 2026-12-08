@@ -384,9 +384,11 @@ pub struct PeerFetchStats {
 /// The live connection to one peer, as far as the transport can see it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PeerConnectionInfo {
-    /// `direct` or `relay`: how the selected connection reaches the peer.
+    /// `direct` or `relay`: how the selected connection reaches the peer. A
+    /// session a hub relays reads `relay` until a direct path takes over.
     pub path: &'static str,
-    /// The peer's address on the selected connection.
+    /// The peer's address on the selected connection; none on a relayed
+    /// path, which has no address of the peer's own.
     pub remote_address: Option<String>,
     pub open_connections: u32,
     /// Round-trip time on the selected path.
