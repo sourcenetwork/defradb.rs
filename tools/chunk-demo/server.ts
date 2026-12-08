@@ -33,7 +33,8 @@ import { SimilarError, explainFacts, moreLikeThis, similarLimit, similarOtherBoo
 import { addToShelf, createShelf, deleteShelf, forgetShelfEntries, listShelves, removeFromShelf } from "./lib/shelves.ts";
 import { authorized, exposed, localAddresses, makeToken, presented, shareUrls, tokenCookie, TOKEN_PARAM } from "./lib/auth.ts";
 import { qrLines, qrMatrix, qrSvg } from "./lib/qr.ts";
-import { ShareError, bookStamps, deviceShare, ensureShareKeys, filteredKeys, leftBehind, replicatorFor, replaceReplicator, shelfShares, shelvesHeld, shareKeyOf, staleBooks, unstampedBooks } from "./lib/shelf-share.ts";
+import { SHARED_COLLECTIONS, ShareError, bookStamps, deviceShare, filteredKeys, leftBehind, replicatorFor, replaceReplicator, shelfShares, shelvesHeld, shareKeyOf, staleBooks, unstampedBooks } from "./lib/shelf-share.ts";
+import { openCollections, type Wanted } from "./lib/open.ts";
 
 const PORT = Number(process.env.CHUNK_DEMO_PORT ?? 7700);
 // Loopback keeps the demo to this machine; 0.0.0.0 puts it on the Wi-Fi, where the token below guards it.
@@ -49,8 +50,9 @@ const REPLICATED = ["Article", "Book", "Reading", "Place", "Highlight", "Cover",
 const nodes = new NodeManager();
 let embedding: EmbedStatus = { ok: false, model: "", dimensions: 0, reason: "not checked yet" };
 let articleID = "";
+let collections: Wanted[] = [];
+const schemasOf = (held: Wanted[]) => held.filter((c) => c.name !== "Book").map((c) => c.sdl).join("\n\n");
 let schemas = "";
-let bookSchema = "";
 
 class HttpError extends Error {
   status: number;
@@ -104,15 +106,9 @@ async function forgetCover(url: string, bookID: string) {
 async function addNode(persist = false, filtered = false): Promise<DemoNode> {
   if (nodes.nodes.length >= MAX_NODES) throw new HttpError(400, `this demo runs at most ${MAX_NODES} nodes`);
   const node = await nodes.start(persist, filtered);
-  try {
-    await rest(node.url, "POST", "/collections?if-missing=true", bookSchema, true);
-  } catch (e) {
-    // A Book patched past its first definition is the one we want; ensureAddedAt brings it up to the SDL.
-    if (!/different definition/.test((e as Error).message)) throw e;
-  }
-  await rest(node.url, "POST", "/collections?if-missing=true", schemas, true);
+  // The folder's own collections are stamped before any SDL goes in; only what it lacks is added.
+  await openCollections((m, p, b, raw) => rest(node.url, m, p, b, raw), collections);
   await ensureAddedAt(node.url);
-  await ensureShareKeys(node.url);
   // Peers from an earlier run are gone; pushing to them would only retry forever.
   for (const r of await nodes.replicators(node)) await rest(node.url, "DELETE", "/p2p/replicators", { ID: r.ID });
   // A shelf device takes nothing until a shelf is synced to it, so it never joins the blanket links.
@@ -624,8 +620,19 @@ const server = createServer(async (req, res) => {
 
 async function boot() {
   embedding = await checkOllama();
-  bookSchema = bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model);
-  schemas = `${ARTICLE_SDL}\n\n${READING_SDL}\n\n${PLACE_SDL}\n\n${HIGHLIGHT_SDL}\n\n${COVER_SDL}\n\n${SHELF_SDL}\n\n${SHELF_ENTRY_SDL}\n\n${READING_DAY_SDL}`;
+  // A collection a shelf's replicator carries is shared; the one list of those is shelf-share's, so they cannot drift.
+  collections = [
+    ["Book", bookSdl(embedding.ok ? embedding.dimensions : 0, embedding.model)],
+    ["Article", ARTICLE_SDL],
+    ["Reading", READING_SDL],
+    ["Place", PLACE_SDL],
+    ["Highlight", HIGHLIGHT_SDL],
+    ["Cover", COVER_SDL],
+    ["Shelf", SHELF_SDL],
+    ["ShelfEntry", SHELF_ENTRY_SDL],
+    ["ReadingDay", READING_DAY_SDL],
+  ].map(([name, sdl]) => ({ name: String(name), sdl: String(sdl), shared: SHARED_COLLECTIONS.includes(String(name)) }));
+  schemas = schemasOf(collections);
   const db0 = await addNode(true);
   articleID = (await articleOn(db0)).docID ?? (await createArticle(db0));
   await new Promise<void>((ok) => server.listen(PORT, HOST, ok));

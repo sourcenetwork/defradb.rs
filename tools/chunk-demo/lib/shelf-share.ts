@@ -100,22 +100,6 @@ export function shareKeyPatch(collections: { Name?: string; Fields?: { Name?: st
   return [{ op: "add", path: `/${name}/Fields/-`, value: { Name: SHARE_FIELD, Kind: 11, Typ: 1, Immutable: true } }];
 }
 
-/** Every shared collection, patched if it predates the stamp, so a data folder from an older run still opens. */
-export async function ensureShareKeys(url: string): Promise<string[]> {
-  const made: string[] = [];
-  for (const name of SHARED_COLLECTIONS) {
-    try {
-      const patch = shareKeyPatch(await rest(url, "GET", `/collections?name=${name}`), name);
-      if (!patch) continue;
-      await rest(url, "PATCH", "/collections", { Patch: patch });
-      made.push(name);
-    } catch (e) {
-      console.error(`could not add ${name}.${SHARE_FIELD} on ${url}: ${(e as Error).message}`);
-    }
-  }
-  return made;
-}
-
 /** The stamp of a book, read at the one moment a child row needs it. */
 export async function shareKeyOf(url: string, bookID: string): Promise<string> {
   const d = await gqlData(url, `query ($id: [ID!]) { Book(docID: $id) { ${SHARE_FIELD} } }`, { id: [bookID] });
