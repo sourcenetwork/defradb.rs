@@ -57,11 +57,20 @@ impl RpcTransport for EmbeddedTransport {
                         ) => {
                             let wire = submission_wire(params)?;
                             let remaining = deadline.saturating_sub(started.elapsed());
-                            let id = bounded(&self.edge, SEND, remaining, forwarder.forward(wire))
-                                .await
-                                .map_err(client_error)
-                                .and_then(|forwarded| forwarded)
-                                .map_err(not_relayed)?;
+                            let id =
+                                match bounded(&self.edge, SEND, remaining, forwarder.forward(wire))
+                                    .await
+                                {
+                                    Ok(forwarded) => forwarded
+                                        .map_err(|error| not_relayed(error, Relay::Answered))?,
+                                    Err(failure) => {
+                                        return Err(not_relayed(
+                                            client_error(failure),
+                                            Relay::Unanswered,
+                                        )
+                                        .into());
+                                    }
+                                };
                             let encoded = serde_json::to_string(&id).map_err(ClientError::Json)?;
                             if !crate::call::within(encoded.len(), max_bytes) {
                                 return Err(client_error(Failure::TooLarge).into());
@@ -168,22 +177,40 @@ pub(crate) fn client_error(failure: Failure) -> ClientError {
     }
 }
 
+/// Whether the forwarder answered before the wait for it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relay {
+    Answered,
+    Unanswered,
+}
+
 /// What the provider is told when the local backup refused a submission and
 /// the forwarder did not deliver it: the node is still a standby for it. A
 /// refusal the active device's node gave keeps its code, so it is read as
 /// any node's answer (an admission error cannot disprove an earlier send).
-fn not_relayed(error: ClientError) -> ClientError {
+/// A forward that gave no answer may still have reached the active
+/// device: it is said so, and the provider asks for the receipt before it
+/// sends the request again.
+fn not_relayed(error: ClientError, relay: Relay) -> ClientError {
     match error {
         ClientError::Rpc { .. } | ClientError::Standby { .. } => error,
-        other => ClientError::Standby {
-            retryable: other.retryable(),
-            message: format!(
-                "{}; the active device did not take it: {other}",
-                EmbeddedError::Backup {
-                    method: SEND.to_owned()
+        other => {
+            let outcome = match relay {
+                Relay::Answered => "the active device did not take it",
+                Relay::Unanswered => {
+                    "the forwarder gave no answer, and the active device may have taken it"
                 }
-            ),
-        },
+            };
+            ClientError::Standby {
+                retryable: other.retryable(),
+                message: format!(
+                    "{}; {outcome}: {other}",
+                    EmbeddedError::Backup {
+                        method: SEND.to_owned()
+                    }
+                ),
+            }
+        }
     }
 }
 
