@@ -87,11 +87,13 @@ where
                     .get_collection(&collection)
                     .await?
                     .ok_or_else(|| Error::CollectionNotFound(collection.clone()))?;
-                let actions = crate::database::action::index_listing_executions(
+                let mut actions = crate::database::action::index_listing_executions(
                     &txn.systemstore()?,
                     found.collection_id(),
                 )
                 .await?;
+                crate::index::report_pending(&txn.datastore()?, found.schema(), &mut actions)
+                    .await?;
                 Ok((found.schema().clone(), actions))
             })
         })

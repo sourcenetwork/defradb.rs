@@ -27,8 +27,14 @@ where
             lens_store,
         } = options;
         let old_version_id = old_schema.version_id.as_str();
-        let actual_name = old_schema.name.as_str();
         let collection_id = old_schema.collection_id.as_str();
+        let registered_name = {
+            let systemstore = txn.systemstore()?;
+            crate::collection::ops::registered_name_for_collection(&systemstore, collection_id)
+                .await?
+        };
+        let actual_name = registered_name.unwrap_or_else(|| old_schema.name.clone());
+        let actual_name = actual_name.as_str();
         let collection_name = actual_name;
 
         let all_existing = self.get_all_collection_versions_with_txn(txn).await?;
@@ -117,26 +123,30 @@ where
             }
         }
 
-        // Read current heads from schema_heads (emulates Go's persistent headstore).
-        // For branching patches (v1→v2 then v1→v3), the headstore tracks the latest
-        // CID after v2, so v3 gets heads=[v2_cid] and priority=3, matching Go.
+        // A branch hashes the most recent collection head, even when it
+        // branches from an older version or the head has yet to commit.
         let persisted_version_count = all_existing
             .iter()
             .filter(|version| version.collection_id == collection_id && !version.is_placeholder)
             .count() as u64;
+        let matches_versions = |(heads, height): &(Vec<cid::Cid>, u64)| {
+            *height == persisted_version_count
+                && !heads.is_empty()
+                && heads.iter().all(|head| {
+                    all_existing.iter().any(|version| {
+                        version.collection_id == collection_id
+                            && version.version_id == head.to_string()
+                    })
+                })
+        };
         let (collection_heads, collection_priority) = {
-            match self
-                .schema_heads
-                .get(actual_name)
-                .filter(|(heads, height)| {
-                    *height == persisted_version_count
-                        && !heads.is_empty()
-                        && heads.iter().all(|head| {
-                            all_existing.iter().any(|version| {
-                                version.collection_id == collection_id
-                                    && version.version_id == head.to_string()
-                            })
-                        })
+            match txn
+                .schema_head(collection_id)
+                .filter(|head| matches_versions(head))
+                .or_else(|| {
+                    self.schema_heads
+                        .get(collection_id)
+                        .filter(matches_versions)
                 }) {
                 Some((heads, h)) => (heads, h + 1),
                 None => {
@@ -525,10 +535,11 @@ where
         }
 
         if let Ok(new_cid) = cid::Cid::try_from(new_version_id.as_str()) {
+            txn.stage_schema_head(collection_id, new_cid, collection_priority);
             let schema_heads = std::sync::Arc::clone(&self.schema_heads);
-            let head_name = actual_name.to_string();
+            let head_collection_id = collection_id.to_owned();
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
-                schema_heads.insert(head_name.clone(), (vec![new_cid], collection_priority));
+                schema_heads.insert(head_collection_id, (vec![new_cid], collection_priority));
             })))?;
         }
 
@@ -540,13 +551,11 @@ where
         } else {
             None
         };
-        if txn.is_explicit() {
-            if let Some(collection) = &cached_collection {
-                if new_schema.name != actual_name {
-                    txn.uncache_collection(actual_name);
-                }
-                txn.cache_collection(collection.clone());
+        if let Some(collection) = &cached_collection {
+            if new_schema.name != actual_name {
+                txn.uncache_collection(actual_name);
             }
+            txn.cache_collection_named(&registered_name, collection.clone());
         }
         let published_binding = pending_binding;
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
@@ -783,6 +792,7 @@ where
                 let cached_collection =
                     Collection::load_index_actions(updated_schema.clone(), &txn.systemstore()?)
                         .await?;
+                txn.cache_collection(cached_collection.clone());
                 let collections = std::sync::Arc::clone(&self.collections);
                 let registered_name = coll_name.to_string();
                 txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {

@@ -4,12 +4,15 @@ use document::{Document, WritePreparation};
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use storage::corekv::Store;
 
-use crate::{block::builder::DocRef, database::DB};
+use crate::{block::builder::DocRef, collection::Collection, database::DB};
 use defra_core::encryption::EncryptionConfig;
 
 mod embedding_batches;
 
 use embedding_batches::resolve_embeddings;
+
+mod signed_creates;
+use signed_creates::attach_create_blocks;
 
 #[derive(serde::Deserialize)]
 struct PreparedProjectionStage(
@@ -546,7 +549,7 @@ where
         let authority = acp::outbox::prepare_relationship(provider, &stage)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        memo.insert_projection_authority(request, Arc::new(authority));
+        memo.insert_relationship_authority(request, Arc::new(authority));
         answers[index] = Some(Arc::from(b"true".as_slice()));
     }
     let ordinary_answers = resolve_inputs(db, context, ordinary).await?;
@@ -685,10 +688,49 @@ where
         &self,
         context: &defra_core::RequestContext,
         collection_name: &str,
+        doc: Document,
+        modified_fields: Option<RapidHashSet<String>>,
+    ) -> query::error::Result<Document> {
+        let collection = self.get_collection_or_err(collection_name)?;
+        let create = modified_fields.is_none();
+        let mut doc = self
+            .prepare_request_document(context, &collection, doc, modified_fields)
+            .await?;
+        if let Some(signer) = context.signing().filter(|_| create) {
+            if signer.remote_signer.is_some() {
+                let mut docs = self
+                    .prepare_remote_creates(context, &collection, vec![doc])
+                    .await?;
+                return Ok(docs.remove(0));
+            }
+            let identity = prepared_identity(&doc).expect("create preparation assigns an identity");
+            let blocks = crate::block::builder::compute_document_blocks_with_inputs(
+                collection.crdts(),
+                &doc,
+                collection.schema(),
+                identity,
+                context.encryption(),
+                Some(signer),
+                None,
+                self.db.states_no_owner(collection.schema(), context),
+            )
+            .map_err(|error| {
+                query::error::QueryError::execution(format!(
+                    "failed to prepare signed create blocks: {error}"
+                ))
+            })?;
+            attach_create_blocks(&mut doc, &collection, blocks);
+        }
+        Ok(doc)
+    }
+
+    async fn prepare_request_document(
+        &self,
+        context: &defra_core::RequestContext,
+        collection: &Collection,
         mut doc: Document,
         mut modified_fields: Option<RapidHashSet<String>>,
     ) -> query::error::Result<Document> {
-        let collection = self.get_collection_or_err(collection_name)?;
         let generated_embeddings = if let Some(fields) = modified_fields.as_mut() {
             let generated = crate::search::embedding::set_embedding_with(
                 self.db.remote_inputs().embeddings(),
@@ -801,67 +843,11 @@ where
         )
         .await?;
 
-        let preparation = match doc.write_preparation() {
-            Some(preparation) => Arc::clone(preparation),
-            None => {
-                let preparation = Arc::new(WritePreparation::new(
-                    identity.collection_short_id,
-                    identity.doc_short_id,
-                ));
-                doc.set_write_preparation(Arc::clone(&preparation));
-                preparation
-            }
-        };
-        if modified_fields.is_none() {
-            if let Some(signing_config) = signing_config {
-                let blocks = if signing_config.remote_signer.is_some() {
-                    let inputs = query::prepared::PreparedInputMemo::default();
-                    loop {
-                        match crate::block::builder::compute_document_blocks_with_inputs(
-                            collection.crdts(),
-                            &doc,
-                            collection.schema(),
-                            identity,
-                            context.encryption(),
-                            Some(signing_config),
-                            Some(&inputs),
-                        ) {
-                            Ok(blocks) => break blocks,
-                            Err(crate::block::builder::BuildError::NeedsInput(request)) => {
-                                inputs
-                                    .answer_wave(&request, |wave| {
-                                        resolve_inputs(&self.db, context, wave)
-                                    })
-                                    .await?;
-                            }
-                            Err(error) => {
-                                return Err(error
-                                    .into_query_error_in("failed to prepare signed create blocks"))
-                            }
-                        }
-                    }
-                } else {
-                    crate::block::builder::compute_document_blocks(
-                        collection.crdts(),
-                        &doc,
-                        collection.schema(),
-                        identity,
-                        context.encryption(),
-                        Some(signing_config),
-                    )
-                    .map_err(|error| {
-                        query::error::QueryError::execution(format!(
-                            "failed to prepare signed create blocks: {error}"
-                        ))
-                    })?
-                };
-                let mut write = (*preparation).clone();
-                write.set_payload(Arc::new(PreparedCreateBlocks {
-                    schema: collection.schema_arc(),
-                    computed: blocks,
-                }));
-                doc.set_write_preparation(Arc::new(write));
-            }
+        if doc.write_preparation().is_none() {
+            doc.set_write_preparation(Arc::new(WritePreparation::new(
+                identity.collection_short_id,
+                identity.doc_short_id,
+            )));
         }
         Ok(doc)
     }

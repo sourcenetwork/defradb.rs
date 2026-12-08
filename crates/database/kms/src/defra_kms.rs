@@ -4,9 +4,12 @@
 //! `KeyTransport`s behind one remote-input service, and one `AccessPolicy`.
 //! Keys this node holds are released by the policy; the rest go to peers in
 //! one request per batch, single-flighted per CID, and replies are ECIES
-//! envelopes addressed to the requester's per-request ephemeral pubkey.
+//! envelopes addressed to the requester's ephemeral hybrid key.
 
 use async_trait::async_trait;
+#[cfg(test)]
+use crypto::encryption::hybrid_ecies::RequestKey;
+use crypto::encryption::hybrid_ecies::{Recipient, PUBLIC_KEY_SIZE};
 use identity::Did;
 use kovan::{Atom, AtomOption};
 use std::sync::Arc;
@@ -88,7 +91,7 @@ pub struct DefraKms {
     local_peer_id: Atom<String>,
     /// Test-only deterministic ephemeral, shared with the peer requests.
     #[cfg(test)]
-    test_ephemeral: Arc<AtomOption<x25519_dalek::StaticSecret>>,
+    test_ephemeral: Arc<AtomOption<Arc<RequestKey>>>,
 }
 
 impl DefraKms {
@@ -177,8 +180,8 @@ impl DefraKms {
     /// Test hook: inject a deterministic ephemeral so a unit test can
     /// decrypt replies produced by a `FakeTransport`.
     #[cfg(test)]
-    pub(crate) fn set_ephemeral_for_test(&self, eph: x25519_dalek::StaticSecret) {
-        self.test_ephemeral.store_some(eph);
+    pub(crate) fn set_ephemeral_for_test(&self, eph: RequestKey) {
+        self.test_ephemeral.store_some(Arc::new(eph));
     }
 
     /// The answer for `cid` from this node's own store: `None` when the key
@@ -420,6 +423,11 @@ impl KmsService for DefraKms {
         from: PeerIdentity,
         req: FetchEncryptionKeyRequest,
     ) -> Result<FetchEncryptionKeyReply> {
+        if req.ephemeral_public_key.len() != PUBLIC_KEY_SIZE {
+            return Err(Error::HybridKeyRequired);
+        }
+        let recipient = Recipient::parse(&req.ephemeral_public_key)
+            .map_err(|e| Error::Crypto(e.to_string()))?;
         let claimed_actor: Option<Did> = std::str::from_utf8(&req.identity)
             .ok()
             .and_then(|s| s.parse().ok());
@@ -450,11 +458,13 @@ impl KmsService for DefraKms {
         let mut out_links: Vec<Vec<u8>> = Vec::new();
         let mut out_blocks: Vec<Vec<u8>> = Vec::new();
 
-        // ONE responder ephemeral per reply, shared across all served blocks
-        // (matches Go). Its PUBLIC key is carried in the reply field below.
+        // The responder shares one X25519 key across the reply. Each block
+        // has its own ML-KEM encapsulation so it remains independently
+        // storable and openable; sharing the ciphertext would make the reply
+        // envelope itself part of every block's opening contract. This costs
+        // 1,229 bytes per key, reducing a 64 KiB reply from 470 keys to 53.
         let responder_eph = crypto::generate_x25519().map_err(|e| Error::Crypto(e.to_string()))?;
         let peer_id = self.local_peer_id();
-        let aad = crate::ecies_envelope::make_associated_data(&req.ephemeral_public_key, &peer_id);
 
         for cid_bytes in req.links {
             let cid = match cid::Cid::try_from(cid_bytes.as_slice()) {
@@ -479,12 +489,10 @@ impl KmsService for DefraKms {
                 tracing::warn!(cid = %cid, "KMS serve_request: DEK release DENIED");
                 continue;
             }
-            let wrapped = crate::ecies_envelope::wrap_for_requester(
-                &stored.block_bytes,
-                &req.ephemeral_public_key,
-                &responder_eph,
-                &aad,
-            )?;
+            let context = crate::ecies_envelope::hybrid_context(&cid, &peer_id);
+            let wrapped = recipient
+                .seal(&stored.block_bytes, &responder_eph, &context)
+                .map_err(|e| Error::Crypto(e.to_string()))?;
             out_links.push(cid.to_bytes());
             out_blocks.push(wrapped);
         }

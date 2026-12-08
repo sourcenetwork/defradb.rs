@@ -21,6 +21,7 @@ server = [
     "dep:axum",
     "dep:edge",
     "dep:net",
+    "net/hybrid-tls",
     "dep:nuclei",
     "dep:hyper",
     "dep:rustls",
@@ -72,6 +73,9 @@ async-tungstenite = { version = "0.35.0", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 
+# Reads which operation a GraphQL GET would run.
+graphql-parser.workspace = true
+
 # Hashing
 rapidhash.workspace = true
 
@@ -82,7 +86,7 @@ kovan-queue.workspace = true
 
 # HTTP server
 axum = { workspace = true, optional = true }
-rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
+rustls = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }

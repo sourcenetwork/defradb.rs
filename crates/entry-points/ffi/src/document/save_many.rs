@@ -1,7 +1,5 @@
 use std::ffi::{c_char, c_int};
 
-use acp::nac::NodePermission;
-
 use super::run::DocumentCall;
 use crate::target::go_string;
 use crate::types::{CollectionOptions, DefraResult};
@@ -27,7 +25,7 @@ pub unsafe fn defra_document_save_many(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr, NodePermission::DocumentUpdate));
+        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr));
         let json_data = go_string(json_data);
         let options = query::documents::AddOptions {
             encrypt_doc: is_encrypted != 0,
