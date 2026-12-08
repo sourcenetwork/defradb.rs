@@ -8,9 +8,9 @@
 //! which voids the registration. The laptop starts again as the phone's
 //! backup, with the same worker. Its own node takes no submission, so the
 //! registration the term voided stays owed: the provider is built, it
-//! verifies reads of everything else, and a read of the voided document
-//! waits. Once the laptop takes the deployment over again, the registration
-//! is sent once and the document is its owner's again.
+//! verifies reads of another policy, and a read of the voided document's
+//! policy waits. Once the laptop takes the deployment over again, the
+//! registration is sent once and the document is its owner's again.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -223,8 +223,10 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     let acp = provider(&laptop, laptop_dir.path(), bus.clone(), &edge).await;
     let owner = acp.self_did().unwrap();
     let delegation = acp.create_bearer_token(&owner).await.unwrap();
+    let kept_policy = acp.create_policy(POLICY, None).await.unwrap();
     let policy = acp.create_policy(POLICY, None).await.unwrap();
-    acp.register_object(&delegation, &policy, "document", "kept", &[])
+    assert_ne!(kept_policy, policy, "each creation draws its own nonce");
+    acp.register_object(&delegation, &kept_policy, "document", "kept", &[])
         .await
         .unwrap();
     let reached = hosted_height(&laptop).await;
@@ -248,6 +250,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     drop(acp);
     laptop.stop().await.unwrap();
     drop(laptop);
+    let stopped = now();
 
     // The phone takes the deployment over from its own newest block: the
     // registration is void.
@@ -261,9 +264,16 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
 
     // The laptop wakes as it stopped, learns of the term from the phone,
     // and follows it as its backup, as its host does: what it finalized
-    // above the cut is void. The provider is built with the registration
+    // above the cut is void. It wakes once its newest block, from before it
+    // stopped, is older than its freshness, so it asks the phone where it
+    // stands before it builds. The provider is built with the registration
     // owed and not sent, and verifies what the registration does not change.
-    nuclei::time::sleep(Duration::from_secs(2)).await;
+    let freshness = laptop_switching.freshness.as_secs();
+    eventually(
+        "the laptop's newest block is older than its freshness",
+        || async { now() > stopped + freshness },
+    )
+    .await;
     let laptop = HostedNode::start(
         laptop_config(
             laptop_dir.path(),
@@ -288,7 +298,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     let mut reports = bus.subscribe(&[events::EventName::AcpTakeoverReconciled]);
     let acp = provider(&laptop, laptop_dir.path(), bus.clone(), &edge).await;
     eventually("the backup verifies a document the switch kept", || async {
-        acp.query_object_owner(&policy, "document", "kept")
+        acp.query_object_owner(&kept_policy, "document", "kept")
             .await
             .is_ok_and(|found| found == (true, owner.clone()))
     })
@@ -304,6 +314,13 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
         }
         other => panic!("a read of the voided document waits: {other:?}"),
     }
+    assert!(
+        matches!(
+            acp.query_object_owner(&policy, "document", "kept").await,
+            Err(vera::ProviderError::Unavailable(_))
+        ),
+        "so does any read of its policy"
+    );
     assert!(
         reports.try_recv().is_err(),
         "nothing is reported before the term is checked"

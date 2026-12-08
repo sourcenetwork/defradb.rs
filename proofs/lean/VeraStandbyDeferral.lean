@@ -4,171 +4,156 @@ What a backup may read while requests a switch voided wait.
 A DefraDB node's Vera provider confirmed some requests on blocks that a
 switch of the deployment's active device voided. The node's device is now a
 backup: its own Vera node takes no submission, so those requests wait, owed,
-until the device is active again. Meanwhile the node answers reads from the
-deployment, which does not hold the waiting requests.
+until the device is active again. An earlier switch may also have left
+changes owed that the node's outbox does not hold yet. Meanwhile the node
+answers reads from the deployment, which holds neither.
 
-A waiting request is on one object of one resource. It either gives access
-(a registration, a grant) or takes it away (a revocation, an archive, a
-transfer). The node refuses a read of one object that a waiting request is on,
-and a read of a resource's objects together (which objects a subject holds a
-relation on) when a waiting request in that resource takes access away.
+A waiting change is on one policy. What it does there is left open: it may
+register, grant, revoke, archive or transfer, and a read of one object of
+that policy may follow relationships to any other object of it (a parent, a
+group's members), and may subtract one relation from another, so a grant can
+take access away. So a read is modelled as any function of its policy's
+state, and the node refuses every read of a policy a waiting change is on.
 
 What must never happen:
-  * a read of one object is answered although sending the waiting requests
-    would change that object;
-  * a read of a resource's objects answers more objects than the node intends,
-    because a waiting request there takes access away.
+  * a read is answered although sending the waiting requests, or handing the
+    earlier changes to the outbox, would change what it sees.
 
 What this file proves:
-  * a read of one object that the deferral does not cover sees the same as
-    after every waiting request is applied (`uncovered_object_unchanged`);
-  * a read of a resource's objects that the deferral does not cover answers no
-    object that applying the waiting requests would leave out: the answer can
-    only be smaller (`uncovered_resource_never_wider`);
-  * one more waiting request never uncovers a read (`covers_grows`).
+  * a read of a policy the deferral does not cover sees the same as after
+    every waiting change is applied, whatever the read computes from its
+    policy (`uncovered_read_unchanged`);
+  * a change an earlier term left owed covers its policy as a waiting request
+    does (`earlier_covers`);
+  * one more waiting change never uncovers a read (`covers_grows`);
+  * the expiry rule matches Vera's: a delegation holds through its `exp`
+    second and an operation identity until its deadline, exclusive, so a
+    request has lapsed at time `t` exactly when Vera would refuse it then
+    (`lapsed_iff_refused`).
 
 Rust owner: `Deferral::of`, `Deferral::add_change` and `Deferral::covers` in
-`crates/engine/vera/src/vera_rs/follow/deferral.rs`. The model is one relation
-of one subject: a resource's object either holds it or not, a request that
-gives access makes it hold, one that takes access away makes it not hold. When
-a read may be served at all, with restarts and a device that becomes active,
-is `proofs/tla/FollowDeploymentStandby.tla`.
+`crates/engine/vera/src/vera_rs/follow/deferral.rs`, and `deadline` and
+`lapsed` in `crates/engine/vera/src/vera_rs/follow/lapse.rs`. When a read may
+be served at all, with restarts and a device that becomes active, is
+`proofs/tla/FollowDeploymentStandby.tla`.
 -/
 namespace VeraStandbyDeferral
 
-/-- One waiting request: the resource and the object it is on, and whether it
-takes access away. -/
-structure Change where
-  -- The resource the object belongs to.
-  resource : Nat
-  -- The object the request is on.
-  object : Nat
-  -- True for a revocation, an archive or a transfer; false for a
-  -- registration or a grant.
-  withdraws : Bool
+/-- One waiting change: the policy it is on, and what it does to that
+policy's state, left open. -/
+structure Change (α : Type) where
+  -- The policy the change is on.
+  policy : Nat
+  -- What applying it does to the policy's relationships and objects.
+  edit : α → α
 
-/-- What the deployment says, for each resource and object: whether the
-subject holds the relation there. -/
-abbrev State := Nat → Nat → Bool
+/-- What the deployment holds: each policy's relationships and objects. -/
+abbrev State (α : Type) := Nat → α
 
-/-- Applying one request: its object holds the relation after a request that
-gives access, and does not after one that takes it away; every other object
-stays as it was. -/
-def apply (s : State) (c : Change) : State :=
-  -- For each resource `r` and object `o` ...
-  fun r o =>
-    -- ... the request's own object takes the request's outcome ...
-    if r = c.resource ∧ o = c.object then !c.withdraws
-    -- ... and every other object keeps what it had.
-    else s r o
+/-- Applying one change: its policy takes the change's edit; every other
+policy stays as it was. -/
+def apply {α : Type} (s : State α) (c : Change α) : State α :=
+  -- For each policy `p` ...
+  fun p =>
+    -- ... the change's own policy is edited ...
+    if p = c.policy then c.edit (s p)
+    -- ... and every other policy keeps what it had.
+    else s p
 
-/-- Applying the waiting requests in their order. -/
-def applyAll (s : State) (waiting : List Change) : State :=
-  -- One request after another, oldest first.
-  waiting.foldl apply s
+/-- Applying changes in their order. -/
+def applyAll {α : Type} (s : State α) (changes : List (Change α)) : State α :=
+  -- One change after another, oldest first.
+  changes.foldl apply s
 
-/-- Whether a read of object `o` in resource `r` could see a waiting request:
-some waiting request is on that very object. -/
-def coversObject (waiting : List Change) (r o : Nat) : Prop :=
-  -- A waiting request names this resource and this object.
-  ∃ c ∈ waiting, c.resource = r ∧ c.object = o
+/-- Whether a read of policy `p` could see a waiting change: some waiting
+request, or some change an earlier term left owed, is on that policy. -/
+def covers {α : Type} (requests earlier : List (Change α)) (p : Nat) : Prop :=
+  -- A waiting change, of either kind, names this policy.
+  ∃ c ∈ requests ++ earlier, c.policy = p
 
-/-- Whether a read of resource `r`'s objects could answer too much: some
-waiting request in that resource takes access away. -/
-def coversResource (waiting : List Change) (r : Nat) : Prop :=
-  -- A waiting request in this resource is a revocation, archive or transfer.
-  ∃ c ∈ waiting, c.resource = r ∧ c.withdraws = true
-
-/-- Applying requests none of which is on object `o` of resource `r` leaves
-that object as it was. -/
-theorem applyAll_untouched (waiting : List Change) (s : State) (r o : Nat)
-    (h : ¬ coversObject waiting r o) : applyAll s waiting r o = s r o := by
-  -- Induct on the waiting requests, for every starting state.
-  induction waiting generalizing s with
+/-- Applying changes none of which is on policy `p` leaves that policy as it
+was. -/
+theorem applyAll_untouched {α : Type} (changes : List (Change α)) (s : State α) (p : Nat)
+    (h : ∀ c ∈ changes, c.policy ≠ p) : applyAll s changes p = s p := by
+  -- Induct on the changes, for every starting state.
+  induction changes generalizing s with
   | nil =>
-    -- No request: nothing changed.
+    -- No change: nothing changed.
     rfl
   | cons c rest ih =>
-    -- The first request is not on the object, nor is any later one.
-    have hc : ¬ (c.resource = r ∧ c.object = o) := fun hro =>
-      -- Otherwise the first request would cover the read.
-      h ⟨c, List.mem_cons_self c rest, hro⟩
-    have hrest : ¬ coversObject rest r o := fun ⟨d, hd, hro⟩ =>
-      -- Otherwise a later request would cover the read.
-      h ⟨d, List.mem_cons_of_mem c hd, hro⟩
-    -- Apply the first request, then the rest.
-    show applyAll (apply s c) rest r o = s r o
-    -- The rest leave the object as the first left it ...
+    -- The first change is on another policy ...
+    have hc : c.policy ≠ p := h c (List.mem_cons_self c rest)
+    -- ... and so is every later one.
+    have hrest : ∀ d ∈ rest, d.policy ≠ p := fun d hd => h d (List.mem_cons_of_mem c hd)
+    -- Apply the first change, then the rest.
+    show applyAll (apply s c) rest p = s p
+    -- The rest leave the policy as the first left it ...
     rw [ih (apply s c) hrest]
     -- ... and the first left it untouched.
     simp only [apply]
-    -- The request's object is another one.
-    have hne : ¬ (r = c.resource ∧ o = c.object) := fun ⟨h1, h2⟩ =>
-      -- Equal both ways would put the request on the object.
-      hc ⟨h1.symm, h2.symm⟩
-    -- So the object keeps what it had.
+    -- The change's policy is another one.
+    have hne : ¬ (p = c.policy) := fun heq => hc heq.symm
+    -- So the policy keeps what it had.
     simp [hne]
 
-/-- A read of one object the deferral does not cover sees the same as after
-every waiting request is applied: serving it now hides nothing. -/
-theorem uncovered_object_unchanged (waiting : List Change) (s : State) (r o : Nat)
-    (h : ¬ coversObject waiting r o) : s r o = applyAll s waiting r o :=
-  -- It is the lemma above, read the other way.
-  (applyAll_untouched waiting s r o h).symm
+/-- A read of a policy the deferral does not cover sees the same as after
+every waiting request is sent and every earlier change is handed over,
+whatever it computes from the policy: serving it now hides nothing. -/
+theorem uncovered_read_unchanged {α β : Type} (requests earlier : List (Change α))
+    (s : State α) (p : Nat) (read : α → β) (h : ¬ covers requests earlier p) :
+    read (s p) = read (applyAll s (requests ++ earlier) p) := by
+  -- No change of either kind is on the policy.
+  have none : ∀ c ∈ requests ++ earlier, c.policy ≠ p := fun c hc heq =>
+    -- Otherwise that change would cover the read.
+    h ⟨c, hc, heq⟩
+  -- So the policy is as it was, and so is the read.
+  rw [applyAll_untouched (requests ++ earlier) s p none]
 
-/-- Applying requests none of which takes access away in resource `r` never
-takes an object of `r` out: what holds before still holds after. -/
-theorem applyAll_keeps (waiting : List Change) (s : State) (r o : Nat)
-    (h : ¬ coversResource waiting r) (held : s r o = true) :
-    applyAll s waiting r o = true := by
-  -- Induct on the waiting requests, for every starting state.
-  induction waiting generalizing s with
-  | nil =>
-    -- No request: the object still holds.
-    exact held
-  | cons c rest ih =>
-    -- No later request takes access away in the resource either.
-    have hrest : ¬ coversResource rest r := fun ⟨d, hd, hrw⟩ =>
-      -- Otherwise that request would cover the read.
-      h ⟨d, List.mem_cons_of_mem c hd, hrw⟩
-    -- Apply the first request, then the rest.
-    show applyAll (apply s c) rest r o = true
-    -- It is enough that the object still holds after the first.
-    apply ih (apply s c) hrest
-    -- Look at what the first request did to the object.
-    simp only [apply]
-    -- Either it is on this object, or it is not.
-    by_cases hro : r = c.resource ∧ o = c.object
-    · -- It is on this object, in this resource: it does not take access away.
-      have hw : c.withdraws = false := by
-        -- If it did, it would cover the read.
-        cases hcw : c.withdraws with
-        | false => rfl
-        | true => exact absurd ⟨c, List.mem_cons_self c rest, hro.1.symm, hcw⟩ h
-      -- So the object holds after it.
-      simp [hro, hw]
-    · -- It is on another object: the object keeps holding.
-      simp [hro, held]
+/-- A change an earlier term left owed covers its policy, as a waiting
+request does. -/
+theorem earlier_covers {α : Type} (requests earlier : List (Change α)) (c : Change α)
+    (hc : c ∈ earlier) : covers requests earlier c.policy :=
+  -- It is in the joined list, on its own policy.
+  ⟨c, List.mem_append_right requests hc, rfl⟩
 
-/-- A read of a resource's objects the deferral does not cover answers no
-object that applying the waiting requests would leave out: every object it
-answers still holds afterwards, so the answer is never wider than intended. -/
-theorem uncovered_resource_never_wider (waiting : List Change) (s : State) (r : Nat)
-    (h : ¬ coversResource waiting r) :
-    ∀ o, s r o = true → applyAll s waiting r o = true :=
-  -- Each answered object keeps holding, by the lemma above.
-  fun o held => applyAll_keeps waiting s r o h held
+/-- One more waiting request never uncovers a read. -/
+theorem covers_grows {α : Type} (requests earlier : List (Change α)) (c : Change α) (p : Nat)
+    (h : covers requests earlier p) : covers (requests ++ [c]) earlier p := by
+  -- Take the change that covered the read.
+  obtain ⟨d, hd, hp⟩ := h
+  -- It is still waiting, in the longer list.
+  refine ⟨d, ?_, hp⟩
+  -- Find where it was: among the requests or among the earlier changes.
+  rcases List.mem_append.mp hd with hreq | hear
+  · -- Among the requests: still among them.
+    exact List.mem_append_left earlier (List.mem_append_left [c] hreq)
+  · -- Among the earlier changes: still among them.
+    exact List.mem_append_right (requests ++ [c]) hear
 
-/-- One more waiting request never uncovers a read of an object or of a
-resource. -/
-theorem covers_grows (waiting : List Change) (c : Change) (r o : Nat) :
-    (coversObject waiting r o → coversObject (waiting ++ [c]) r o) ∧
-    (coversResource waiting r → coversResource (waiting ++ [c]) r) := by
-  -- Both halves keep the request that covered the read.
-  constructor
-  · -- The covering request is still waiting.
-    exact fun ⟨d, hd, hro⟩ => ⟨d, List.mem_append_left [c] hd, hro⟩
-  · -- The covering request is still waiting.
-    exact fun ⟨d, hd, hrw⟩ => ⟨d, List.mem_append_left [c] hd, hrw⟩
+/-- Vera acts under a request at block time `t` while its delegation holds
+(`t ≤ exp`) and its operation identity is open (`t < deadline`). -/
+def holds (exp deadline t : Nat) : Prop :=
+  -- Both bounds hold at `t`.
+  t ≤ exp ∧ t < deadline
+
+/-- The provider's rule: the request has lapsed at `t` when the second after
+its `exp`, or its identity's deadline, whichever comes first, is at or
+before `t`. -/
+def lapsed (exp deadline t : Nat) : Prop :=
+  -- The earlier of the two ends is at or before `t`.
+  min (exp + 1) deadline ≤ t
+
+/-- The provider says a request has lapsed exactly when Vera would refuse it
+at that block time: no grant Vera still accepts is dropped, and none it
+refuses is kept as if it held. -/
+theorem lapsed_iff_refused (exp deadline t : Nat) :
+    lapsed exp deadline t ↔ ¬ holds exp deadline t := by
+  -- Unfold both rules.
+  unfold lapsed holds
+  -- `min a b ≤ t` is `a ≤ t ∨ b ≤ t`; each side is the negation of one
+  -- bound, and arithmetic closes it.
+  rw [Nat.min_def]
+  -- Look at which end comes first.
+  split <;> omega
 
 end VeraStandbyDeferral
