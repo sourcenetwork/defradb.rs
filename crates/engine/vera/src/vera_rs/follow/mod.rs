@@ -45,9 +45,10 @@ pub(crate) use deferral::{Deferral, ReadScope};
 pub(crate) use journal::{Confirmation, Journal, JournalError, RecoveryNeed};
 pub(crate) use owed::owed_again;
 
-use effect::effect_of;
+use effect::{effect_of, Effect, Lost};
 use journal::Floor;
 use lost::{held_again, lost_effects, tainted_by, Losses};
+use rapidhash::{HashSetExt, RapidHashSet};
 pub(crate) mod report;
 use report::Unrestorable;
 
@@ -60,12 +61,15 @@ pub(crate) trait Chain {
     fn holds(&self, submission: B256) -> MaybeBoxFuture<'_, Result<bool, ProviderError>>;
 
     /// Sends the signed request `wire` again and waits for its receipt:
-    /// whether it executed successfully, and the height it was confirmed at,
-    /// or that this device's node is a backup and nothing took it.
+    /// whether it executed successfully, and the height and time of the
+    /// block it was confirmed in, or that this device's node is a backup and
+    /// nothing took it.
     fn replay<'a>(&'a self, wire: &'a [u8]) -> MaybeBoxFuture<'a, Result<Replay, ProviderError>>;
 
-    /// The newest verified block time, in Unix seconds.
-    fn now(&self) -> Option<u64>;
+    /// Whether a permission of `policy` subtracts (`a - b`), so that a
+    /// relationship added there can take access away. `true` when the
+    /// policy cannot be read: a grant is then kept owed, never dropped.
+    fn subtracts<'a>(&'a self, policy: &'a str) -> MaybeBoxFuture<'a, bool>;
 }
 
 /// What sending a request again came to.
@@ -85,6 +89,9 @@ pub(crate) struct Replayed {
     /// Refused because what it creates is already there.
     pub exists: bool,
     pub height: u64,
+    /// The certified time of the block that executed or refused it, in Unix
+    /// seconds: the time Vera judged its authority at.
+    pub time: u64,
 }
 
 /// Where the provider stands with the deployment's terms: the term last
@@ -230,7 +237,8 @@ impl Follow {
     /// Whether the provider may answer a read about `scope`, and if so the
     /// epoch it answers at. As [`Follow::admit`], except that requests a
     /// term voided that wait for this device to be active refuse only the
-    /// reads that could see what they change.
+    /// reads that could see what they change or what an earlier term left
+    /// owed: the deferral's scope holds both ([`Deferral::of`]).
     pub(crate) fn admit_read(
         &self,
         certified: u64,
@@ -242,9 +250,11 @@ impl Follow {
         }
         match standing.waiting(certified) {
             Some(deferral) if deferral.covers(scope) => Err(deferral.refusal()),
-            Some(deferral) if !standing.undelivered => Ok(standing.handled.max(deferral.term())),
-            _ if certified > standing.handled || standing.undelivered => Err(unchecked(certified)),
-            _ => Ok(standing.handled),
+            Some(deferral) => Ok(standing.handled.max(deferral.term())),
+            None if certified > standing.handled || standing.undelivered => {
+                Err(unchecked(certified))
+            }
+            None => Ok(standing.handled),
         }
     }
 
@@ -395,7 +405,16 @@ where
             revise(entry.submission, replayed.executed)?;
             let effect = effect_of(&entry.wire);
             let held = held_again(&effect, replayed);
-            lost_effects(&mut losses, &mut tainted, effect, held, chain.now());
+            let restricting = if held {
+                RapidHashSet::new()
+            } else {
+                restricting(chain, &effect, replayed.time).await
+            };
+            let expired = |change: &Lost| {
+                lapse::lapsed(change.token(), replayed.time)
+                    && !restricting.contains(change.object().0)
+            };
+            lost_effects(&mut losses, &mut tainted, effect, held, &expired);
             journal
                 .record(&Confirmation {
                     height: replayed.height,
@@ -415,6 +434,33 @@ where
             unrestorable: losses.unrestorable,
         },
     })
+}
+
+/// The policies of the grants in `effect` whose authority had run out at
+/// `block_time` and where a permission subtracts: such a grant can take
+/// access away, so it stays owed although it expired.
+async fn restricting<C>(chain: &C, effect: &Effect, block_time: u64) -> RapidHashSet<String>
+where
+    C: Chain,
+{
+    let changes = match effect {
+        Effect::Owed(change) => std::slice::from_ref(change),
+        Effect::Batched(changes, _) => changes.as_slice(),
+        Effect::PolicyCreation { .. } | Effect::Other => &[],
+    };
+    let mut asked = RapidHashSet::new();
+    let mut restricting = RapidHashSet::new();
+    for change in changes {
+        let policy = change.object().0;
+        if matches!(change, Lost::Relationship { add: true, .. })
+            && lapse::lapsed(change.token(), block_time)
+            && asked.insert(policy.to_owned())
+            && chain.subtracts(policy).await
+        {
+            restricting.insert(policy.to_owned());
+        }
+    }
+    restricting
 }
 
 /// The first journaled sequence the deployment no longer holds, asking

@@ -18,6 +18,9 @@ use crate::{PolicyAction, PolicyCommand, PolicySubject, SubjectRef};
 use alloy_sol_types::SolCall as _;
 
 pub(super) const POLICY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+/// A policy no request of the tests is on.
+pub(super) const OTHER_POLICY: &str =
+    "2222222222222222222222222222222222222222222222222222222222222222";
 pub(super) const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 pub(super) const READER: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
 
@@ -54,14 +57,25 @@ pub(super) fn wire_under(
     action: PolicyAction<'_>,
     token: &str,
 ) -> Vec<u8> {
+    wire_in(sequence, POLICY, object, action, token)
+}
+
+/// [`wire_under`], on `policy`.
+pub(super) fn wire_in(
+    sequence: u64,
+    policy: &str,
+    object: &str,
+    action: PolicyAction<'_>,
+    token: &str,
+) -> Vec<u8> {
     let command = PolicyCommand {
-        policy_id: POLICY,
+        policy_id: policy,
         resource: "users",
         object_id: object,
         action,
     };
     let typed = policy_cmd::typed(&command).expect("command");
-    let calldata = policy_cmd::calldata(token, POLICY, &typed).expect("calldata");
+    let calldata = policy_cmd::calldata(token, policy, &typed).expect("calldata");
     sign(sequence, calldata)
 }
 
@@ -79,6 +93,28 @@ pub(super) fn archive_calldata(object: &str) -> Vec<u8> {
 /// The request with `sequence` that archives `object`.
 pub(super) fn archive(sequence: u64, object: &str) -> Vec<u8> {
     sign(sequence, archive_calldata(object).into())
+}
+
+/// The `bearerPolicyCmds` request that registers each of `objects`, in
+/// order, as `register_objects` sends it.
+pub(super) fn listed(sequence: u64, objects: &[&str]) -> Vec<u8> {
+    let commands = objects
+        .iter()
+        .map(|object| {
+            let typed = policy_cmd::typed(&PolicyCommand {
+                policy_id: POLICY,
+                resource: "users",
+                object_id: object,
+                action: register(),
+            })
+            .expect("command");
+            (POLICY.to_owned(), typed)
+        })
+        .collect();
+    let calldata = vera_client::PolicyOperation::list(commands)
+        .and_then(|operation| operation.calldata(&token(OWNER)))
+        .expect("calldata");
+    sign(sequence, calldata.into())
 }
 
 /// The `batchCalls` request carrying the already-encoded calls, in order.
@@ -138,8 +174,10 @@ pub(super) struct Deployment {
     pub sent: kovan_queue::seg_queue::SegQueue<u64>,
     /// The node is a backup: it takes no replay, and nothing relays one.
     pub standby: AtomicBool,
-    /// The newest verified block time.
-    pub now: Option<u64>,
+    /// The time of the block every replay is confirmed in.
+    pub time: u64,
+    /// The policies whose permissions subtract.
+    subtracting: Vec<String>,
 }
 
 impl Deployment {
@@ -151,9 +189,15 @@ impl Deployment {
         deployment
     }
 
-    /// The newest verified block time is `now`.
-    pub(super) fn at(mut self, now: u64) -> Self {
-        self.now = Some(now);
+    /// Every replay is confirmed in a block of time `time`.
+    pub(super) fn at(mut self, time: u64) -> Self {
+        self.time = time;
+        self
+    }
+
+    /// A permission of `policy` subtracts a relation.
+    pub(super) fn subtracting(mut self, policy: &str) -> Self {
+        self.subtracting.push(policy.to_owned());
         self
     }
 
@@ -194,12 +238,13 @@ impl Chain for Deployment {
                 executed: self.refuses.get(&submission).is_none(),
                 exists: false,
                 height: 100 + tx.nonce,
+                time: self.time,
             }))
         })
     }
 
-    fn now(&self) -> Option<u64> {
-        self.now
+    fn subtracts<'a>(&'a self, policy: &'a str) -> MaybeBoxFuture<'a, bool> {
+        Box::pin(async move { self.subtracting.iter().any(|candidate| candidate == policy) })
     }
 }
 

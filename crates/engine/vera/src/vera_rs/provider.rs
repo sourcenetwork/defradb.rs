@@ -967,20 +967,13 @@ impl VeraProvider for VeraRsProvider {
             id: object_id.into(),
         };
         let owner = self
-            .admitted_read(
-                ReadScope::Object {
-                    policy: &policy,
-                    resource,
-                    object: object_id,
-                },
-                || async {
-                    verified(self.light_client.header_chain(), || {
-                        self.light_client.read_object_owner(&policy, &object)
-                    })
-                    .await
-                    .map_err(|e| reach::read_error(&self.light_client, "owner proof", e))
-                },
-            )
+            .admitted_read(ReadScope::Policy { policy: &policy }, || async {
+                verified(self.light_client.header_chain(), || {
+                    self.light_client.read_object_owner(&policy, &object)
+                })
+                .await
+                .map_err(|e| reach::read_error(&self.light_client, "owner proof", e))
+            })
             .await?;
         Ok(match owner {
             Some(owner) => (true, did_spelling::defra(owner.0.as_str()).into_owned()),
@@ -999,45 +992,33 @@ impl VeraProvider for VeraRsProvider {
             resource: resource.into(),
             id: object_id.into(),
         };
-        self.admitted_read(
-            ReadScope::Object {
-                policy: &policy,
-                resource,
-                object: object_id,
-            },
-            || async {
-                verified(self.light_client.header_chain(), || async {
-                    let minimum = self
-                        .light_client
-                        .header_chain()
-                        .fresh_state()
-                        .map_err(|error| {
-                            ProviderError::Query(format!(
-                                "fresh object registration state: {error}"
-                            ))
-                        })?
-                        .height;
-                    let (revision, registration) = self
-                        .light_client
-                        .proof_client()
-                        .read_current_object_registration(&policy, &object, minimum)
-                        .await
-                        .map_err(|error| {
-                            reach::read_error(
-                                &self.light_client,
-                                "object registration proof",
-                                error,
-                            )
-                        })?;
+        self.admitted_read(ReadScope::Policy { policy: &policy }, || async {
+            verified(self.light_client.header_chain(), || async {
+                let minimum = self
+                    .light_client
+                    .header_chain()
+                    .fresh_state()
+                    .map_err(|error| {
+                        ProviderError::Query(format!("fresh object registration state: {error}"))
+                    })?
+                    .height;
+                let (revision, registration) = self
+                    .light_client
+                    .proof_client()
+                    .read_current_object_registration(&policy, &object, minimum)
+                    .await
+                    .map_err(|error| {
+                        reach::read_error(&self.light_client, "object registration proof", error)
+                    })?;
 
-                    let registration = match registration {
-                        LightObjectRegistration::Live(owner) => ObjectRegistration::Live(
-                            did_spelling::defra(owner.0.as_str()).into_owned(),
-                        ),
-                        LightObjectRegistration::Archived => ObjectRegistration::Archived,
-                        LightObjectRegistration::Absent => {
-                            let policy_record = self
-                                .light_client
+                let registration = match registration {
+                    LightObjectRegistration::Live(owner) => {
+                        ObjectRegistration::Live(did_spelling::defra(owner.0.as_str()).into_owned())
+                    }
+                    LightObjectRegistration::Archived => ObjectRegistration::Archived,
+                    LightObjectRegistration::Absent => {
+                        let policy_record =
+                            self.light_client
                                 .read_policy(&policy)
                                 .await
                                 .map_err(|error| {
@@ -1047,22 +1028,21 @@ impl VeraProvider for VeraRsProvider {
                                         error,
                                     )
                                 })?;
-                            if policy_record.module_state_root != revision.module_state_root {
-                                return Err(ProviderError::ProofsOvertaken("policy liveness"));
-                            }
-                            if policy_record.value.is_some() {
-                                ObjectRegistration::Absent
-                            } else {
-                                ObjectRegistration::RetiredPolicy
-                            }
+                        if policy_record.module_state_root != revision.module_state_root {
+                            return Err(ProviderError::ProofsOvertaken("policy liveness"));
                         }
-                    };
+                        if policy_record.value.is_some() {
+                            ObjectRegistration::Absent
+                        } else {
+                            ObjectRegistration::RetiredPolicy
+                        }
+                    }
+                };
 
-                    Ok(registration)
-                })
-                .await
-            },
-        )
+                Ok(registration)
+            })
+            .await
+        })
         .await
     }
 
@@ -1071,9 +1051,8 @@ impl VeraProvider for VeraRsProvider {
         query: AssignmentQuery<'_>,
     ) -> crate::Result<CertifiedAssignments> {
         self.admitted_read(
-            ReadScope::Resource {
+            ReadScope::Policy {
                 policy: query.policy,
-                resource: query.resource,
             },
             || assignments::read(self, query),
         )
@@ -1087,10 +1066,8 @@ impl VeraProvider for VeraRsProvider {
         // An observation overtaken by a block between its reads is asked
         // again from the policy read, as every overtaken read is.
         self.admitted_read(
-            ReadScope::Object {
+            ReadScope::Policy {
                 policy: query.policy,
-                resource: query.resource,
-                object: query.object,
             },
             || async {
                 verified(self.light_client.header_chain(), || {
@@ -1134,10 +1111,8 @@ impl VeraProvider for VeraRsProvider {
         signer: &identity::Did,
     ) -> crate::Result<bool> {
         self.admitted_read(
-            ReadScope::Object {
+            ReadScope::Policy {
                 policy: &group.policy,
-                resource: &group.resource,
-                object: &group.object,
             },
             || assignments::group_member(self, group, signer),
         )
@@ -1153,20 +1128,13 @@ impl VeraProvider for VeraRsProvider {
         actor_did: &str,
     ) -> crate::Result<bool> {
         let request = access_request(resource, object_id, permission, actor_did)?;
-        self.admitted_read(
-            ReadScope::Object {
-                policy: policy_id,
-                resource,
-                object: object_id,
-            },
-            || async {
-                verified(self.light_client.header_chain(), || {
-                    self.light_client.verify_access(policy_id, &request)
-                })
-                .await
-                .map_err(|e| reach::read_error(&self.light_client, "verified permission", e))
-            },
-        )
+        self.admitted_read(ReadScope::Policy { policy: policy_id }, || async {
+            verified(self.light_client.header_chain(), || {
+                self.light_client.verify_access(policy_id, &request)
+            })
+            .await
+            .map_err(|e| reach::read_error(&self.light_client, "verified permission", e))
+        })
         .await
     }
 
@@ -1197,20 +1165,13 @@ impl VeraProvider for VeraRsProvider {
             request,
         };
         let decision = self
-            .admitted_read(
-                ReadScope::Object {
-                    policy: policy_id,
-                    resource,
-                    object: object_id,
-                },
-                || async {
-                    verified(self.light_client.header_chain(), || {
-                        self.light_client.verify_access_decision(&expected)
-                    })
-                    .await
-                    .map_err(|e| ProviderError::Query(format!("verified access decision: {e}")))
-                },
-            )
+            .admitted_read(ReadScope::Policy { policy: policy_id }, || async {
+                verified(self.light_client.header_chain(), || {
+                    self.light_client.verify_access_decision(&expected)
+                })
+                .await
+                .map_err(|e| ProviderError::Query(format!("verified access decision: {e}")))
+            })
             .await?;
         Ok(Some(decision.id))
     }
@@ -1226,9 +1187,14 @@ impl VeraProvider for VeraRsProvider {
     /// is none, so no decision made at it is given again: the check goes to
     /// the light client, which refuses a stale state. The state names the
     /// last term checked, so nothing remembered before a switch of the
-    /// deployment's active device is given after it, and there is none
-    /// while a switch is unchecked.
+    /// deployment's active device is given after it. There is none while a
+    /// switch is unchecked, nor while its check waits on a backup: each
+    /// decision then goes to `verify_access`, which refuses one a waiting
+    /// request could change.
     fn decision_state(&self) -> Option<String> {
+        if self.follower.waits() {
+            return None;
+        }
         self.follower.admit_read(&ReadScope::Unscoped).ok()?;
         self.light_client
             .header_chain()

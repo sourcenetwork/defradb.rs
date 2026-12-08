@@ -8,6 +8,7 @@ use acp_light_client::AcpLightClient;
 use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use vera_domain::{ConsensusPublicKey, NativeTx, ReceiptResponse, RefusalKind, RefusingModule};
+use vera_modules::acp::types::PolicyRecord;
 
 use super::{Chain, Replay, Replayed};
 use crate::provider::ProviderError;
@@ -101,6 +102,9 @@ impl ProviderChain {
                 refusal.module == RefusingModule::Acp && refusal.kind == RefusalKind::AlreadyExists
             }),
             height: response.revision.height,
+            // Bound by the block the receipt verified against: the time Vera
+            // judged the request's authority at, whatever headers came since.
+            time: response.revision.timestamp,
         }))
     }
 }
@@ -123,10 +127,57 @@ impl Chain for ProviderChain {
         })
     }
 
-    fn now(&self) -> Option<u64> {
-        self.light_client
-            .header_chain()
-            .state()
-            .map(|state| state.timestamp)
+    fn subtracts<'a>(&'a self, policy: &'a str) -> MaybeBoxFuture<'a, bool> {
+        Box::pin(async move {
+            let Ok(proof) = edge::compat(self.light_client.read_policy(policy)).await else {
+                return true;
+            };
+            let Some(record) = proof
+                .value
+                .as_deref()
+                .and_then(|bytes| serde_json::from_slice::<PolicyRecord>(bytes).ok())
+            else {
+                return true;
+            };
+            subtracting(
+                record
+                    .policy
+                    .resources
+                    .iter()
+                    .flat_map(|resource| &resource.permissions)
+                    .map(|permission| permission.effective.to_string()),
+            )
+        })
+    }
+}
+
+/// Whether any of `expressions`, permission expressions as acp prints them,
+/// subtracts. acp prints a subtraction as `left - right`, with a space on
+/// each side, and a relation followed to another object as
+/// `tupleset->computed`, with none; names hold no `-`.
+fn subtracting(expressions: impl IntoIterator<Item = String>) -> bool {
+    expressions
+        .into_iter()
+        .any(|expression| expression.contains(" - "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subtracting;
+
+    #[test]
+    fn only_a_subtraction_lets_a_grant_take_access_away() {
+        let printed = |expressions: &[&str]| {
+            subtracting(
+                expressions
+                    .iter()
+                    .map(|expression| (*expression).to_owned()),
+            )
+        };
+        assert!(printed(&["owner + (reader - blocked)"]));
+        assert!(printed(&["owner", "owner + reader - blocked"]));
+        assert!(!printed(&["owner + (reader + parent->reader)"]));
+        assert!(!printed(&["owner + (reader & member)"]));
+        assert!(!printed(&[]));
     }
 }

@@ -6,15 +6,22 @@
 //! them. They stay owed: the journal keeps them and the replay mark names
 //! the first one, so the check that runs once this device is active again
 //! sends each once, in its order. Meanwhile the provider serves verified
-//! reads, except on what those requests change: the deployment does not
-//! hold them yet, so a read there could allow what the node took away
+//! reads, except those that could see what they change, or what an earlier
+//! term left owed and not yet handed to the outbox: the deployment does not
+//! hold either, so a read there could allow what the node took away
 //! (`proofs/tla/FollowDeploymentStandby.tla`).
+//!
+//! What a read can see is bounded by its policy, not its object: a
+//! permission follows relationships to other objects of the policy
+//! (`parent->reader`, `group#member`), and a policy that subtracts
+//! (`reader - blocked`) lets a grant take access away. So a waiting change
+//! refuses every read of its policy, and no read of another
+//! (`proofs/lean/VeraStandbyDeferral.lean`).
 
 use rapidhash::{HashSetExt, RapidHashSet};
 
 use super::effect::{effect_of, Effect, Lost};
 use super::journal::{Journal, JournalError};
-use super::lost::ObjectKey;
 use crate::provider::ProviderError;
 
 /// What a read is about, so a deferral refuses only the reads its requests
@@ -24,17 +31,7 @@ pub(crate) enum ReadScope<'a> {
     /// Nothing a waiting request changes is read (a policy's record: one a
     /// waiting request creates reads as absent, which allows nothing).
     Unscoped,
-    /// One object's owner, registration, relationships or permissions.
-    Object {
-        policy: &'a str,
-        resource: &'a str,
-        object: &'a str,
-    },
-    /// The objects of a resource an actor holds a relation on. A waiting
-    /// registration or grant only leaves an object out, so only a waiting
-    /// revocation, archive or transfer there refuses it.
-    Resource { policy: &'a str, resource: &'a str },
-    /// Several objects of a policy at once.
+    /// Objects, relationships, owners or permissions of one policy.
     Policy { policy: &'a str },
 }
 
@@ -43,26 +40,27 @@ pub(crate) enum ReadScope<'a> {
 pub(crate) struct Deferral {
     term: u64,
     requests: usize,
-    objects: RapidHashSet<ObjectKey>,
-    withdrawn: RapidHashSet<(String, String)>,
     policies: RapidHashSet<String>,
 }
 
 impl Deferral {
     /// The journal's entries from sequence `from` on, held back from the
-    /// check of term `term`.
+    /// check of term `term`, with the changes an earlier term left owed that
+    /// the outbox does not hold yet.
     pub(crate) fn of(term: u64, journal: &Journal, from: u64) -> Result<Self, JournalError> {
         let mut deferral = Self {
             term,
             requests: 0,
-            objects: RapidHashSet::new(),
-            withdrawn: RapidHashSet::new(),
             policies: RapidHashSet::new(),
         };
         for sequence in journal.sequences().filter(|sequence| *sequence >= from) {
             deferral.requests += 1;
             deferral.add(effect_of(&journal.entry(sequence)?.wire));
         }
+        journal
+            .undelivered()
+            .iter()
+            .for_each(|lost| deferral.add_change(lost));
         Ok(deferral)
     }
 
@@ -78,17 +76,7 @@ impl Deferral {
     }
 
     fn add_change(&mut self, lost: &Lost) {
-        let (policy, resource, object) = lost.object();
-        let policy = policy_key(policy);
-        if matches!(
-            lost,
-            Lost::Relationship { add: false, .. } | Lost::Archive { .. } | Lost::Transfer { .. }
-        ) {
-            self.withdrawn.insert((policy.clone(), resource.to_owned()));
-        }
-        self.objects
-            .insert((policy.clone(), resource.to_owned(), object.to_owned()));
-        self.policies.insert(policy);
+        self.policies.insert(policy_key(lost.object().0));
     }
 
     /// The term whose check waits.
@@ -101,21 +89,11 @@ impl Deferral {
         self.requests
     }
 
-    /// Whether a read about `scope` could see what a waiting request changes.
+    /// Whether a read about `scope` could see what a waiting request, or a
+    /// change an earlier term left owed, changes.
     pub(crate) fn covers(&self, scope: &ReadScope<'_>) -> bool {
         match *scope {
             ReadScope::Unscoped => false,
-            ReadScope::Object {
-                policy,
-                resource,
-                object,
-            } => {
-                self.objects
-                    .contains(&(policy_key(policy), resource.to_owned(), object.to_owned()))
-            }
-            ReadScope::Resource { policy, resource } => self
-                .withdrawn
-                .contains(&(policy_key(policy), resource.to_owned())),
             ReadScope::Policy { policy } => self.policies.contains(&policy_key(policy)),
         }
     }

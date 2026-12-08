@@ -20,6 +20,13 @@
             { path: "crates/database/pg-compat/", source: "content", pattern: "*.rs" },
             { path: "crates/database/pinc/", source: "content", pattern: "*.rs" },
             { path: "crates/surfaces/p2p-adapter/", source: "content", pattern: "*.rs" },
+            // A Vera device that switches the active role, a takeover and a
+            // backup's refusal are set up by an embedding host, which no
+            // testo client can configure: the provider, its embedded
+            // transport and the status the node reports test them.
+            { path: "crates/engine/vera/", source: "content", pattern: "*.rs" },
+            { path: "crates/engine/vera-embedded/", source: "content", pattern: "*.rs" },
+            { path: "crates/engine/acp/", source: "content", pattern: "*.rs" },
         ],
     }],
 }
