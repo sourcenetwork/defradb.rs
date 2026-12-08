@@ -514,6 +514,73 @@ fn add_dac_policy_is_gated_by_node_access_control() {
     .unwrap()
 }
 
+/// Go's `VerifySignature` asks `verify-signature` before any block is read
+/// (defra.acp.nac_core_decision): a caller without it is refused with Go's
+/// message, and the node's own identity holds it without a grant.
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_core_decision")]
+fn signed_block_material_needs_verify_signature() {
+    workers::block_on(async {
+        let _serial = SIGNING_STORE_GUARD.lock().await;
+        defra_core::signing::clear_identity_store();
+        let node_did = register_local_node_identity();
+        let node_identity = identity::Did::new(&node_did).unwrap();
+
+        let node = Node::builder()
+            .with_node_identity_did(&node_did)
+            .with_node_acp_enabled()
+            .build()
+            .await
+            .unwrap();
+        node.with_identity(node_identity.clone())
+            .add_collection("type Users { name: String }")
+            .await
+            .unwrap();
+        let create = node
+            .execute_request(
+                query::QueryRequest::new("mutation { add_Users(input: {name: \"Ada\"}) { _docID } }")
+                    .with_identity(Some(node_identity.clone())),
+            )
+            .await;
+        assert!(!create.has_errors(), "{:?}", create.errors);
+        let doc_id = create.data.as_ref().unwrap()["add_Users"][0]["_docID"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let commits = node
+            .execute_request(
+                query::QueryRequest::new(format!(
+                    r#"query {{ _commits(docID: "{doc_id}", filter: {{fieldName: {{_eq: "_C"}}}}) {{ cid }} }}"#
+                ))
+                .with_identity(Some(node_identity.clone())),
+            )
+            .await;
+        assert!(!commits.has_errors(), "{:?}", commits.errors);
+        let cid = commits.data.unwrap()["_commits"][0]["cid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let err = node
+            .with_identity(identity::Did::new(DID_B).unwrap())
+            .authorized_signed_block_bytes(&cid)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "not authorized to perform operation. Permission: verify-signature"
+        );
+        node.with_identity(node_identity)
+            .authorized_signed_block_bytes(&cid)
+            .await
+            .expect("the node's own identity holds verify-signature");
+
+        node.shutdown().await.unwrap();
+        defra_core::signing::clear_identity_store();
+    })
+    .unwrap()
+}
+
 /// Local ACP policy ids are salted with a per-process counter, so a peer
 /// whose node has already registered other policies cannot reproduce a
 /// creator's policy id through add_dac_policy — and a policy-bound SDL

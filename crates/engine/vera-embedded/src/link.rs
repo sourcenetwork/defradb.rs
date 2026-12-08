@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use regolith::sync::Atom;
+use regolith::sync::{Atom, OnceCell};
 use vera_jsonrpc::LocalRpc;
 
 use crate::sent::Sent;
+use crate::SubmissionForwarder;
 
 /// The method table of one node, until that node's host lets go of it.
 ///
@@ -23,6 +24,7 @@ use crate::sent::Sent;
 pub(crate) struct Link {
     rpc: Arc<Atom<Option<Arc<LinkedRpc>>>>,
     sent: Arc<Sent>,
+    forwarder: Arc<OnceCell<Arc<dyn SubmissionForwarder>>>,
 }
 
 pub(crate) struct LinkedRpc {
@@ -50,6 +52,7 @@ impl Link {
         Self {
             rpc: Arc::new(Atom::new(Some(Arc::new(target)))),
             sent: Arc::new(Sent::new()),
+            forwarder: Arc::default(),
         }
     }
 
@@ -99,6 +102,15 @@ impl Link {
     /// The node each submission sent through the link went to.
     pub(crate) fn sent(&self) -> &Sent {
         &self.sent
+    }
+
+    pub(crate) fn forwarder(&self) -> Option<&dyn SubmissionForwarder> {
+        self.forwarder.get().map(Arc::as_ref)
+    }
+
+    #[cfg(feature = "node")]
+    pub(crate) fn set_forwarder(&self, forwarder: Arc<dyn SubmissionForwarder>) -> bool {
+        self.forwarder.set(forwarder).is_ok()
     }
 
     /// Points every transport sharing the link at `rpc`, the method table of

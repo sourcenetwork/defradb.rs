@@ -24,12 +24,13 @@ pub unsafe fn defra_document_get(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr, NodePermission::DocumentRead));
+        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr));
         let doc_id = go_string(doc_id);
         let show_deleted = show_deleted != 0;
         let target = call.target().clone();
         ffi_async!(target &target, {
             document::DocID::from_string(&doc_id).map_err(|e| e.to_string())?;
+            call.check_node_access(NodePermission::DocumentRead).await?;
             let collection = call.collection().await?;
             let fields: Vec<&str> = std::iter::once("_docID")
                 .chain(

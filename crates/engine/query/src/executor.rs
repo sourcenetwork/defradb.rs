@@ -984,6 +984,20 @@ pub trait QueryExecutor: MaybeSendSync {
         )
     }
 
+    /// [`TransactionRegistry::check_node_access_as`](crate::txn::TransactionRegistry::check_node_access_as):
+    /// the core's node access decision, for a client operation a surface
+    /// composes from several core calls (a subscription it opens, a
+    /// document it reads through a query). An executor with no node access
+    /// control, as this default, refuses nothing.
+    async fn check_node_access_as(
+        &self,
+        context: &RequestContext,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        let _ = (context, permission);
+        Ok(())
+    }
+
     /// [`TransactionRegistry::nac_status_as`](crate::txn::TransactionRegistry::nac_status_as).
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         let _ = context;

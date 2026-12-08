@@ -64,6 +64,8 @@ pub use host::{
     Deployment, DeviceChange, DeviceTransportEnrollmentContext, HostConfig, HostDevice, HostError, HostedNode, SeededPolicy,
     ThreadBudget,
 };
+pub use submission::{SubmissionForwardFuture, SubmissionForwarder};
+pub use vera::vera_rs::ClientError as SubmissionError;
 /// A term change and the certificate that approves it: by two listed
 /// devices ([`TermCertificate::by_devices`], from each device's
 /// [`DeviceApproval`]) or by the account key

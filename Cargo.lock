@@ -354,7 +354,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -365,7 +365,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -1068,22 +1068,9 @@ version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
 dependencies = [
- "aws-lc-sys 0.47.0",
+ "aws-lc-sys",
  "untrusted 0.7.1",
  "zeroize",
-]
-
-[[package]]
-name = "aws-lc-sys"
-version = "0.46.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1622d8446a2d4b2ce0c7eefc73dd43a99779028d5ee5c2dd8073a658ba8a2bc"
-dependencies = [
- "cc",
- "cmake",
- "dunce",
- "fs_extra",
- "pkg-config",
 ]
 
 [[package]]
@@ -1236,6 +1223,7 @@ dependencies = [
  "document",
  "edge",
  "events",
+ "futures",
  "hex",
  "identity",
  "lens",
@@ -1848,7 +1836,7 @@ dependencies = [
  "url",
  "urlencoding",
  "vera",
- "vera-crypto 0.2.0",
+ "vera-crypto",
  "vera-delegation",
  "vera-embedded",
  "workers",
@@ -1891,7 +1879,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1906,25 +1894,12 @@ dependencies = [
 
 [[package]]
 name = "commonware-actor"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0f293f6c8e7161e6fcbb8f9e3bc883ad7f419d82fd41db18b470fc38381f963"
-dependencies = [
- "cfg-if",
- "commonware-macros 2026.10.0",
- "commonware-runtime 2026.10.0",
- "crossbeam-queue",
- "futures-util",
- "parking_lot 0.12.5",
-]
-
-[[package]]
-name = "commonware-actor"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "cfg-if",
- "commonware-macros 2026.11.0",
- "commonware-runtime 2026.11.0",
+ "commonware-macros",
+ "commonware-runtime",
  "crossbeam-queue",
  "futures-util",
  "parking_lot 0.13.0",
@@ -1932,59 +1907,29 @@ dependencies = [
 
 [[package]]
 name = "commonware-broadcast"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "890308cc15040c5d8d13788e7592deee407b58c762efab7047778b4c94b07482"
-dependencies = [
- "commonware-actor 2026.10.0",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-p2p 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-utils 2026.10.0",
- "tracing",
-]
-
-[[package]]
-name = "commonware-broadcast"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
- "commonware-actor 2026.11.0",
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-p2p 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-actor",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-macros",
+ "commonware-p2p",
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-utils",
  "tracing",
 ]
 
 [[package]]
 name = "commonware-codec"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f547e38e69017302f6966acb4b7b9558bced6232ef977adceb05b5eb445f6086"
-dependencies = [
- "bytes",
- "cfg-if",
- "commonware-codec-macros 2026.10.0",
- "commonware-macros 2026.10.0",
- "paste",
- "rand_chacha 0.10.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "commonware-codec"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "bytes",
  "cfg-if",
- "commonware-codec-macros 2026.11.0",
- "commonware-macros 2026.11.0",
+ "commonware-codec-macros",
+ "commonware-macros",
  "paste",
  "rand_chacha 0.10.0",
  "ruint",
@@ -1993,19 +1938,8 @@ dependencies = [
 
 [[package]]
 name = "commonware-codec-macros"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "155fa68ec9e020b9fd233e5dec8158d7ffd827acab342001954e106094524490"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "commonware-codec-macros"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2015,84 +1949,41 @@ dependencies = [
 
 [[package]]
 name = "commonware-coding"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74bc77ec231a37a5314ca0a2b8dd98cba43d9e44ba0634dc6d7b2de7e3d18fcc"
-dependencies = [
- "bytes",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-utils 2026.10.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "commonware-coding"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "bytes",
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-storage 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-macros",
+ "commonware-parallel",
+ "commonware-storage",
+ "commonware-utils",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "commonware-consensus"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca8d109fab117ec237836aa956c9aba0950bf7eeefa5506c4aa4585e7fe235f5"
-dependencies = [
- "bytes",
- "cfg-if",
- "commonware-actor 2026.10.0",
- "commonware-broadcast 2026.10.0",
- "commonware-codec 2026.10.0",
- "commonware-coding 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-formatting 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-math 2026.10.0",
- "commonware-p2p 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-resolver 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "pin-project",
- "rand 0.10.3",
- "rand_core 0.10.1",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "commonware-consensus"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "bytes",
  "cfg-if",
- "commonware-actor 2026.11.0",
- "commonware-broadcast 2026.11.0",
- "commonware-codec 2026.11.0",
- "commonware-coding 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
- "commonware-p2p 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-resolver 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-storage 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-actor",
+ "commonware-broadcast",
+ "commonware-codec",
+ "commonware-coding",
+ "commonware-cryptography",
+ "commonware-cryptography-falcon",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-math",
+ "commonware-p2p",
+ "commonware-parallel",
+ "commonware-resolver",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
  "futures",
  "pin-project",
  "rand 0.10.3",
@@ -2103,24 +1994,24 @@ dependencies = [
 
 [[package]]
 name = "commonware-cryptography"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7194e724937c096915bc5dd0c2cb93b3d454b08eeafc08bfc43478aebbaac8e"
+version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "ahash",
  "anyhow",
  "aws-lc-rs",
+ "aws-lc-sys",
  "blake3",
  "blst",
  "bytes",
  "cfg-if",
  "chacha20poly1305",
- "commonware-codec 2026.10.0",
- "commonware-formatting 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-math 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-utils 2026.10.0",
+ "commonware-codec",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-math",
+ "commonware-parallel",
+ "commonware-utils",
  "cpufeatures 0.3.1",
  "crc-fast",
  "ctutils",
@@ -2130,10 +2021,11 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.4.3",
  "hashbrown 0.17.1",
+ "ml-dsa",
  "num-rational",
  "num-traits",
  "once_cell",
- "p256 0.14.0",
+ "p256",
  "rand 0.10.3",
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
@@ -2145,112 +2037,50 @@ dependencies = [
 ]
 
 [[package]]
-name = "commonware-cryptography"
+name = "commonware-cryptography-falcon"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
- "ahash",
- "anyhow",
- "aws-lc-rs",
- "aws-lc-sys 0.46.0",
- "blake3",
- "blst",
  "bytes",
- "cfg-if",
- "chacha20poly1305",
- "commonware-codec 2026.11.0",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-utils 2026.11.0",
- "cpufeatures 0.3.1",
- "crc-fast",
- "ctutils",
- "curve25519-dalek",
- "ecdsa 0.17.0",
- "fixedbitset",
- "getrandom 0.2.17",
- "getrandom 0.4.3",
- "hashbrown 0.17.1",
- "num-rational",
- "num-traits",
- "once_cell",
- "p256 0.14.0",
- "rand 0.10.3",
- "rand_chacha 0.10.0",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-math",
+ "commonware-utils",
  "rand_core 0.10.1",
- "sha2 0.11.1",
- "sha3 0.11.0",
- "thiserror 2.0.21",
- "x25519-dalek",
  "zeroize",
 ]
 
 [[package]]
 name = "commonware-formatting"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76bc4db389a15178f935b4d2ef4d4d7c5ae9925631bd12c75e7c0f95e24f65d4"
-dependencies = [
- "commonware-macros 2026.10.0",
- "const-hex",
-]
-
-[[package]]
-name = "commonware-formatting"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
- "commonware-macros 2026.11.0",
+ "commonware-macros",
  "const-hex",
 ]
 
 [[package]]
 name = "commonware-glue"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c420ed18263e14e930f744fa97b19864f72f028e0bdca648c1eeeea789177a7"
-dependencies = [
- "ahash",
- "bytes",
- "commonware-actor 2026.10.0",
- "commonware-broadcast 2026.10.0",
- "commonware-codec 2026.10.0",
- "commonware-consensus 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-math 2026.10.0",
- "commonware-p2p 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-resolver 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "prometheus-client",
- "rand_core 0.10.1",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "commonware-glue"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "ahash",
  "bytes",
- "commonware-actor 2026.11.0",
- "commonware-broadcast 2026.11.0",
- "commonware-codec 2026.11.0",
- "commonware-consensus 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
- "commonware-p2p 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-resolver 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-storage 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-actor",
+ "commonware-broadcast",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-macros",
+ "commonware-math",
+ "commonware-p2p",
+ "commonware-parallel",
+ "commonware-resolver",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
  "futures",
  "prometheus-client",
  "rand_core 0.10.1",
@@ -2260,38 +2090,17 @@ dependencies = [
 
 [[package]]
 name = "commonware-macros"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7ee2a1a0f65788f7e00d025933e833959e2a6a7808f74d26029bb6715d51be9"
-dependencies = [
- "commonware-macros-impl 2026.10.0",
- "tokio",
-]
-
-[[package]]
-name = "commonware-macros"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
- "commonware-macros-impl 2026.11.0",
+ "commonware-macros-impl",
  "tokio",
 ]
 
 [[package]]
 name = "commonware-macros-impl"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a67b8171d05c6c8dfd691b8ecb263550e820d904dd100369efeb59a3d78be138"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "toml 1.1.8+spec-1.1.0",
-]
-
-[[package]]
-name = "commonware-macros-impl"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2302,67 +2111,30 @@ dependencies = [
 
 [[package]]
 name = "commonware-math"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d8da6e07e300513da4012631f52c187ee3ae227024524fd5acd6f27d3b8b7c9"
-dependencies = [
- "bytes",
- "commonware-codec 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-utils 2026.10.0",
- "rand_core 0.10.1",
-]
-
-[[package]]
-name = "commonware-math"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "bytes",
- "commonware-codec 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-macros",
+ "commonware-parallel",
+ "commonware-utils",
  "rand_core 0.10.1",
 ]
 
 [[package]]
 name = "commonware-p2p"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f199ae499c6ccf5d5ca4b10441ec429c8a0b572b38edc9f8a6512d4ebaa7a9e"
-dependencies = [
- "commonware-actor 2026.10.0",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-stream 2026.10.0",
- "commonware-utils 2026.10.0",
- "either",
- "futures",
- "num-rational",
- "num-traits",
- "rand 0.10.3",
- "rand_core 0.10.1",
- "rand_distr",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "commonware-p2p"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
- "commonware-actor 2026.11.0",
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-stream 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-actor",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-macros",
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-stream",
+ "commonware-utils",
  "either",
  "futures",
  "num-rational",
@@ -2376,25 +2148,12 @@ dependencies = [
 
 [[package]]
 name = "commonware-parallel"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c450e759557e4df7496c2e75a489ccb84f71d24787fdf545a45ac59ba2a6d487"
-dependencies = [
- "cfg-if",
- "commonware-macros 2026.10.0",
- "crossbeam-deque",
- "crossbeam-utils",
- "dashmap",
- "futures",
-]
-
-[[package]]
-name = "commonware-parallel"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "cfg-if",
- "commonware-macros 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-macros",
+ "commonware-utils",
  "crossbeam-deque",
  "crossbeam-utils",
  "dashmap",
@@ -2404,38 +2163,18 @@ dependencies = [
 
 [[package]]
 name = "commonware-resolver"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75072cf76ed4367bef58b57d4b4c0897b23c1ba09a2e46d6a375c90a853dfd4f"
-dependencies = [
- "ahash",
- "bytes",
- "commonware-actor 2026.10.0",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-p2p 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "rand 0.10.3",
- "rand_core 0.10.1",
- "tracing",
-]
-
-[[package]]
-name = "commonware-resolver"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "ahash",
  "bytes",
- "commonware-actor 2026.11.0",
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-p2p 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-actor",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-macros",
+ "commonware-p2p",
+ "commonware-runtime",
+ "commonware-utils",
  "futures",
  "rand 0.10.3",
  "rand_core 0.10.1",
@@ -2444,59 +2183,20 @@ dependencies = [
 
 [[package]]
 name = "commonware-runtime"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d520c22dc2c94764ee836d12ea9ee4f68e5c0dfb78071f3c7ef5fdc5ddfd88d6"
-dependencies = [
- "ahash",
- "axum",
- "bytes",
- "cfg-if",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-formatting 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-runtime-macros 2026.10.0",
- "commonware-utils 2026.10.0",
- "criterion",
- "crossbeam-utils",
- "futures",
- "getrandom 0.2.17",
- "getrandom 0.4.3",
- "governor",
- "io-uring",
- "libc",
- "once_cell",
- "opentelemetry 0.32.0",
- "opentelemetry-otlp 0.32.0",
- "opentelemetry_sdk 0.32.1",
- "prometheus-client",
- "rand 0.10.3",
- "rand_core 0.10.1",
- "sysinfo 0.39.6",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-opentelemetry 0.33.0",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "commonware-runtime"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "ahash",
  "axum",
  "bytes",
  "cfg-if",
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-runtime-macros 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-parallel",
+ "commonware-runtime-macros",
+ "commonware-utils",
  "criterion",
  "crossbeam-utils",
  "futures",
@@ -2521,19 +2221,8 @@ dependencies = [
 
 [[package]]
 name = "commonware-runtime-macros"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e692d2cb0ecb998b308131e73da3cb003cceda5982917baff0e45e7dd012934"
-dependencies = [
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "commonware-runtime-macros"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2543,43 +2232,19 @@ dependencies = [
 
 [[package]]
 name = "commonware-storage"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44106c2919f3cc25b91a07cb0c9238efbe3cd6ed09e9e95bef470b799495ca1d"
-dependencies = [
- "ahash",
- "anyhow",
- "bytes",
- "cfg-if",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-formatting 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "futures-util",
- "hashbrown 0.17.1",
- "thiserror 2.0.21",
- "tracing",
- "zstd 0.13.4",
-]
-
-[[package]]
-name = "commonware-storage"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "ahash",
  "bytes",
  "cfg-if",
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-utils",
  "futures",
  "futures-util",
  "hashbrown 0.17.1",
@@ -2590,31 +2255,15 @@ dependencies = [
 
 [[package]]
 name = "commonware-stream"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01ffd0b84236cd32eee7e2636d83be573d092c1cfb0e78a6109f34b4b1da17ce"
-dependencies = [
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-formatting 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "rand_core 0.10.1",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "commonware-stream"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-formatting",
+ "commonware-macros",
+ "commonware-runtime",
+ "commonware-utils",
  "futures",
  "rand_core 0.10.1",
  "thiserror 2.0.21",
@@ -2622,44 +2271,15 @@ dependencies = [
 
 [[package]]
 name = "commonware-utils"
-version = "2026.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f120d56cb804ae358b30684b8b184940a098a43742ef87a3ebb00977f44dcf8a"
-dependencies = [
- "ahash",
- "bytes",
- "cfg-if",
- "commonware-codec 2026.10.0",
- "commonware-formatting 2026.10.0",
- "commonware-macros 2026.10.0",
- "futures",
- "getrandom 0.2.17",
- "getrandom 0.3.4",
- "getrandom 0.4.3",
- "hashbrown 0.17.1",
- "num-bigint",
- "num-integer",
- "num-rational",
- "num-traits",
- "parking_lot 0.12.5",
- "pin-project",
- "rand 0.10.3",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "zeroize",
-]
-
-[[package]]
-name = "commonware-utils"
 version = "2026.11.0"
+source = "git+https://github.com/iverc/commonware-upstream?rev=1b679f7cbf615f94df64f95b596415aab03ac825#1b679f7cbf615f94df64f95b596415aab03ac825"
 dependencies = [
  "ahash",
  "bytes",
  "cfg-if",
- "commonware-codec 2026.11.0",
- "commonware-formatting 2026.11.0",
- "commonware-macros 2026.11.0",
+ "commonware-codec",
+ "commonware-formatting",
+ "commonware-macros",
  "futures",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
@@ -2855,27 +2475,27 @@ dependencies = [
 
 [[package]]
 name = "cranelift-assembler-x64"
-version = "0.137.3"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "147e998317ed418623afd8dc719b3413d391a3b2f048100f459a90dadfd4fd72"
+checksum = "f38bf5d4505bbdbb7b5703a5a9fe33479f1de3bfe5784848df0851c1d8e8964a"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
 
 [[package]]
 name = "cranelift-assembler-x64-meta"
-version = "0.137.3"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "775c4e3222b290bc05e07e73e0cfab0b3b4c6510034f70585fa7cbf4feb9f0ea"
+checksum = "e2306010ef312ac5b75914520f48f530ec1f9b2e5cde66535c99777e96b3b7ef"
 dependencies = [
  "cranelift-srcgen",
 ]
 
 [[package]]
 name = "cranelift-bforest"
-version = "0.137.2"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a65274b952dba816b143b20df6976dbbfc1f2830907f6be262cf0370c061231"
+checksum = "a2d5f61872f4d70c6b01c6daba211bdd13868ee0b037303f770d26a8c0f7ad2a"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -2883,9 +2503,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-bitset"
-version = "0.137.2"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc739cedf56f9ad87c94bc3473908d6b0149221526905a2871c33cfed7f2c8d9"
+checksum = "978c27ac4fc70edb3125e93822eeda4ddda09762004f3241d39d919bb4bde1ce"
 dependencies = [
  "serde",
  "serde_derive",
@@ -2894,9 +2514,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen"
-version = "0.137.2"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d91eb4435f140b0b05bb053ef6267e22a8c858beed43a560749e90991d7b7a63"
+checksum = "3debb84e4a6d8799134b546cf2f6d7e23dad13e87cd590a8bd583c59bab9677f"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -2925,9 +2545,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-meta"
-version = "0.137.2"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9e0194c51a53670724fec307f9bbd8dc18f9b0bb3c7728efd5a45475f8641de"
+checksum = "9ba5da58e6613818d80a7df8f3db8a4a92660385071a01ecc81a94393132f9ca"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -2938,24 +2558,24 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-shared"
-version = "0.137.3"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6116ab06dc15034ee1b4e3124371acb6742c189b438040837aeb0cfcf790e356"
+checksum = "d551c69e6c47a3dcf7eb14311b33536cada4d77ada4b5c051f6691ff09f44e9c"
 
 [[package]]
 name = "cranelift-control"
-version = "0.137.3"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33a932ab1cef0158e6b0f0360139d5d19bdf7a3bee0160f02865b1bdafb218c7"
+checksum = "a86cc0d0b3efcbc0b58f32b42e4a62fb7407564c5e73044afae9201670442cbb"
 dependencies = [
  "arbitrary",
 ]
 
 [[package]]
 name = "cranelift-entity"
-version = "0.137.2"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1384afac57ecc364ced64eb8526da8d883233157f1b5e37353bc6d172a71427"
+checksum = "0198d1cbae8035d2c6b819bfcd76d8b70b48f9c576d8635ab68bbce47cf8015d"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -2965,9 +2585,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-frontend"
-version = "0.137.2"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c491acfa0f5056cf573c36f04d495d991b644ec9df893d132ea9415fb347c44e"
+checksum = "a702f06f1c2ca8bf9f2d793a12353232f29c918ef894c053638d3bf096e66b54"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.1",
@@ -2978,15 +2598,15 @@ dependencies = [
 
 [[package]]
 name = "cranelift-isle"
-version = "0.137.2"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "851ff79666f0af6288aa0d652f7315ae9b027eef00113a819d2dd12f5395a4db"
+checksum = "e5f395540ba008ebd90dcee392cf056cc7013af0e83e910a8cdf10efb1f2c70e"
 
 [[package]]
 name = "cranelift-native"
-version = "0.137.2"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8c4069cb5d92c95655b3bc610295de7be9c989d5cf007ba2d3dcb1834b10e26"
+checksum = "1a210a586bb6acdc3cca81e9b85f1f7fec52644d6b6225ac15eb49f1bb8f0ed0"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -2996,9 +2616,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-srcgen"
-version = "0.137.3"
+version = "0.137.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e30dff68753c0933cb30eb445d75d6b3cdcc0f7f0121b9c5aaabbe4a8315617d"
+checksum = "b83f46d2bed8db39aaca16b85570e4da8f1e4b6ecf7df77bd18cf4452b42b014"
 
 [[package]]
 name = "crc-fast"
@@ -3155,9 +2775,10 @@ dependencies = [
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "k256 0.14.0",
+ "ml-dsa",
  "multibase",
  "multihash-codetable",
- "p256 0.14.0",
+ "p256",
  "rand 0.10.3",
  "rapidhash",
  "serde",
@@ -3394,7 +3015,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.9",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -3566,7 +3187,7 @@ dependencies = [
 [[package]]
 name = "defra-harness"
 version = "0.1.0"
-source = "git+https://github.com/sourcenetwork/backbone.git?rev=3421379115d69fd8bed8536943d5397ac6eb5ace#3421379115d69fd8bed8536943d5397ac6eb5ace"
+source = "git+https://github.com/sourcenetwork/backbone.git?rev=63d99c0565832aad8f6487e692bf1f2a4a2b8ac7#63d99c0565832aad8f6487e692bf1f2a4a2b8ac7"
 dependencies = [
  "eyre",
  "futures",
@@ -3580,7 +3201,6 @@ dependencies = [
  "test-infra",
  "tokio",
  "tracing",
- "vera-support",
 ]
 
 [[package]]
@@ -3605,6 +3225,7 @@ dependencies = [
  "edge",
  "events",
  "futures",
+ "graphql-parser",
  "hex",
  "hyper",
  "identity",
@@ -3681,7 +3302,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vera",
- "vera-client 0.2.0",
+ "vera-client",
  "vera-embedded",
  "workers",
  "zanzibar",
@@ -4015,7 +3636,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4314,7 +3935,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5407,7 +5028,7 @@ dependencies = [
  "defra-core",
  "hex",
  "k256 0.14.0",
- "p256 0.14.0",
+ "p256",
  "proptest",
  "serde",
  "serde_json",
@@ -5570,10 +5191,11 @@ dependencies = [
  "blockstore",
  "bs58",
  "chrono",
+ "ciborium",
  "cid",
  "clap",
  "cli",
- "commonware-codec 2026.10.0",
+ "commonware-codec",
  "crdt",
  "crypto",
  "ctor",
@@ -5587,6 +5209,7 @@ dependencies = [
  "document",
  "edge",
  "events",
+ "ffi",
  "futures",
  "graphql-parser",
  "hex",
@@ -5598,10 +5221,13 @@ dependencies = [
  "mantra-macros",
  "net",
  "nuclei",
+ "p2p",
  "paste",
  "query",
  "rapidhash",
+ "rcgen",
  "regolith",
+ "rustls",
  "schema",
  "serde",
  "serde_json",
@@ -5613,24 +5239,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing-subscriber",
  "vera",
- "vera-client 0.2.0",
+ "vera-client",
  "vera-delegation",
- "vera-domain 0.2.0",
+ "vera-domain",
  "vera-embedded",
- "vera-harness 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-modules 0.2.0",
+ "vera-harness",
+ "vera-modules",
  "workers",
-]
-
-[[package]]
-name = "io-uring"
-version = "0.7.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed3bd0ecfbb87805f538bb7b32e5239ca0763890c623e349860ecba69469f2bb"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "libc",
 ]
 
 [[package]]
@@ -5904,58 +5519,7 @@ dependencies = [
 [[package]]
 name = "jsonrpsee-server"
 version = "0.26.1"
-dependencies = [
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jsonrpsee-core",
- "jsonrpsee-types",
- "pin-project",
- "route-recognizer",
- "serde",
- "serde_json",
- "soketto",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "jsonrpsee-server"
-version = "0.26.1"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jsonrpsee-core",
- "jsonrpsee-types",
- "pin-project",
- "route-recognizer",
- "serde",
- "serde_json",
- "soketto",
- "thiserror 2.0.21",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "jsonrpsee-server"
-version = "0.26.1"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "futures-util",
  "http",
@@ -6029,7 +5593,6 @@ dependencies = [
  "elliptic-curve 0.13.8",
  "once_cell",
  "sha2 0.10.9",
- "signature 2.2.0",
 ]
 
 [[package]]
@@ -6041,7 +5604,7 @@ dependencies = [
  "cpubits",
  "ecdsa 0.17.0",
  "elliptic-curve 0.14.3",
- "primeorder 0.14.0",
+ "primeorder",
  "serdect",
  "sha2 0.11.1",
  "signature 3.0.0",
@@ -6790,7 +6353,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7270,18 +6833,6 @@ dependencies = [
 
 [[package]]
 name = "p256"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9863ad85fa8f4460f9c48cb909d38a0d689dba1f6f6988a5e3e0d31071bcd4b"
-dependencies = [
- "ecdsa 0.16.9",
- "elliptic-curve 0.13.8",
- "primeorder 0.13.6",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "p256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
@@ -7289,7 +6840,7 @@ dependencies = [
  "ecdsa 0.17.0",
  "elliptic-curve 0.14.3",
  "primefield",
- "primeorder 0.14.0",
+ "primeorder",
  "sha2 0.11.1",
 ]
 
@@ -7552,6 +7103,7 @@ version = "0.5.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "crypto",
  "edge",
  "futures",
  "identity",
@@ -7589,6 +7141,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "24bd4e6b1bfddc5c6420dee6602ec80946700b4c31ddcb64ee190ad6d979c210"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "chrono",
@@ -7600,7 +7153,6 @@ dependencies = [
  "pg_interval_2",
  "postgres-types",
  "rand 0.10.3",
- "ring",
  "rust_decimal",
  "rustls-pki-types",
  "ryu",
@@ -7716,7 +7268,7 @@ dependencies = [
  "ed25519-dalek",
  "ml-dsa",
  "ml-kem",
- "p256 0.14.0",
+ "p256",
  "pinc-wire",
  "sha2 0.11.1",
  "subtle",
@@ -8067,15 +7619,6 @@ dependencies = [
 
 [[package]]
 name = "primeorder"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
-dependencies = [
- "elliptic-curve 0.13.8",
-]
-
-[[package]]
-name = "primeorder"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
@@ -8209,7 +7752,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03da047801ff44bb6a4d407d4860c05fd70bb81714e6b2f3812603d5b145b042"
 dependencies = [
  "heck",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "log",
  "multimap",
  "petgraph",
@@ -8230,7 +7773,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -8277,9 +7820,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-interpreter"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac335d6104773cb78791143cba33fb2148766dc43dc1e9c6907ff2046882d953"
+checksum = "b873aa99d158ccb3dda25ee63f58ecf6eacf9a2aade8a0fca5c19c3bad643e7b"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -8289,9 +7832,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-macros"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecc5c33f912277d2c57155ff8c599b3ab9cc6fc59526d2baba22f5cd411ffd68"
+checksum = "6b0286e22b76b83345337f67713ab8e027968405edbb72de2fabfe36a61c6e0a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8984,7 +8527,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8993,6 +8536,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "aws-lc-rs",
  "log",
  "once_cell",
  "ring",
@@ -9056,6 +8600,7 @@ version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted 0.9.0",
@@ -9385,9 +8930,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap 2.14.2",
@@ -9736,7 +9281,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -9872,7 +9417,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -10155,10 +9700,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10173,7 +9718,7 @@ dependencies = [
 [[package]]
 name = "test-infra"
 version = "0.1.0"
-source = "git+https://github.com/sourcenetwork/backbone.git?rev=3421379115d69fd8bed8536943d5397ac6eb5ace#3421379115d69fd8bed8536943d5397ac6eb5ace"
+source = "git+https://github.com/sourcenetwork/backbone.git?rev=63d99c0565832aad8f6487e692bf1f2a4a2b8ac7#63d99c0565832aad8f6487e692bf1f2a4a2b8ac7"
 dependencies = [
  "eyre",
  "futures",
@@ -10829,7 +10374,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -11015,8 +10560,9 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "borsh",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "crypto",
+ "datastore",
  "defra-core",
  "edge",
  "events",
@@ -11040,13 +10586,13 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "vera-client 0.2.0",
- "vera-crypto 0.2.0",
+ "vera-client",
+ "vera-crypto",
  "vera-delegation",
- "vera-domain 0.2.0",
+ "vera-domain",
  "vera-light-client",
- "vera-modules 0.2.0",
- "vera-permission 0.2.0",
+ "vera-modules",
+ "vera-permission",
  "zanzibar",
  "zeroize",
 ]
@@ -11054,165 +10600,56 @@ dependencies = [
 [[package]]
 name = "vera-app"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
- "commonware-codec 2026.11.0",
- "commonware-consensus 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-glue 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-storage 2026.11.0",
- "commonware-stream 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-stream",
+ "commonware-utils",
  "futures",
  "parking_lot 0.12.5",
  "thiserror 2.0.21",
  "tracing",
- "vera-backend 0.2.0",
- "vera-consensus 0.2.0",
- "vera-domain 0.2.0",
- "vera-executor 0.2.0",
- "vera-genesis 0.2.0",
- "vera-modules 0.2.0",
- "vera-permission 0.2.0",
-]
-
-[[package]]
-name = "vera-app"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "commonware-codec 2026.10.0",
- "commonware-consensus 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-stream 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "parking_lot 0.12.5",
- "thiserror 2.0.21",
- "tracing",
- "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-consensus 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-genesis 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-app"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "commonware-codec 2026.10.0",
- "commonware-consensus 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-stream 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "parking_lot 0.12.5",
- "thiserror 2.0.21",
- "tracing",
- "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-consensus 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-genesis 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-backend",
+ "vera-consensus",
+ "vera-domain",
+ "vera-executor",
+ "vera-genesis",
+ "vera-modules",
+ "vera-permission",
 ]
 
 [[package]]
 name = "vera-backend"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
  "bytes",
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-glue 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-storage 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
  "futures",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "vera-modules 0.2.0",
- "vera-permission 0.2.0",
-]
-
-[[package]]
-name = "vera-backend"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "bytes",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-backend"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "bytes",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-modules",
+ "vera-permission",
 ]
 
 [[package]]
 name = "vera-cli"
 version = "0.2.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "vera-cli"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "vera-cli"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "libc",
 ]
@@ -11220,6 +10657,7 @@ dependencies = [
 [[package]]
 name = "vera-client"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -11230,7 +10668,7 @@ dependencies = [
  "base64 0.22.1",
  "borsh",
  "chacha20poly1305",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "ed25519-dalek",
  "hex",
  "hpke",
@@ -11246,125 +10684,43 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "vera-crypto 0.2.0",
- "vera-domain 0.2.0",
- "vera-modules 0.2.0",
- "vera-permission 0.2.0",
- "zeroize",
-]
-
-[[package]]
-name = "vera-client"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "alloy-sol-types",
- "ark-bls12-381",
- "ark-ec",
- "ark-ff 0.4.2",
- "ark-serialize 0.4.2",
- "base64 0.22.1",
- "borsh",
- "commonware-codec 2026.10.0",
- "ed25519-dalek",
- "hex",
- "k256 0.14.0",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-crypto",
+ "vera-domain",
+ "vera-modules",
+ "vera-permission",
  "zeroize",
 ]
 
 [[package]]
 name = "vera-config"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
+ "commonware-codec",
+ "commonware-cryptography",
  "rand 0.8.8",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "toml 0.8.23",
- "vera-cli 0.2.0",
-]
-
-[[package]]
-name = "vera-config"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml 0.8.23",
- "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-config"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "rand 0.8.8",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml 0.8.23",
- "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-cli",
 ]
 
 [[package]]
 name = "vera-consensus"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "parking_lot 0.12.5",
  "tokio",
- "vera-domain 0.2.0",
-]
-
-[[package]]
-name = "vera-consensus"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "commonware-codec 2026.10.0",
- "parking_lot 0.12.5",
- "tokio",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-consensus"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "commonware-codec 2026.10.0",
- "parking_lot 0.12.5",
- "tokio",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain",
 ]
 
 [[package]]
 name = "vera-crypto"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "ark-bls12-381",
  "ark-ec",
@@ -11379,58 +10735,7 @@ dependencies = [
  "jubjub",
  "k256 0.14.0",
  "ml-dsa",
- "p256 0.14.0",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "unsigned-varint",
-]
-
-[[package]]
-name = "vera-crypto"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "ark-bls12-381",
- "ark-ec",
- "ark-ff 0.4.2",
- "ark-serialize 0.4.2",
- "base64 0.22.1",
- "blst",
- "borsh",
- "bs58",
- "ed25519-dalek",
- "group 0.14.0",
- "jubjub",
- "k256 0.14.0",
- "ml-dsa",
- "p256 0.14.0",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "unsigned-varint",
-]
-
-[[package]]
-name = "vera-crypto"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "ark-bls12-381",
- "ark-ec",
- "ark-ff 0.4.2",
- "ark-serialize 0.4.2",
- "base64 0.22.1",
- "blst",
- "borsh",
- "bs58",
- "ed25519-dalek",
- "group 0.14.0",
- "jubjub",
- "k256 0.13.4",
- "p256 0.13.2",
+ "p256",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -11456,78 +10761,37 @@ dependencies = [
  "k256 0.14.0",
  "mantra-macros",
  "nuclei",
- "p256 0.14.0",
+ "p256",
  "regolith",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
- "vera-crypto 0.2.0",
- "vera-identity 0.2.0",
- "vera-modules 0.2.0",
+ "vera-crypto",
+ "vera-identity",
+ "vera-modules",
  "zanzibar",
 ]
 
 [[package]]
 name = "vera-domain"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "bytes",
- "commonware-codec 2026.11.0",
- "commonware-consensus 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-glue 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-storage 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-parallel",
+ "commonware-storage",
+ "commonware-utils",
  "hex",
  "serde",
  "thiserror 2.0.21",
- "vera-crypto 0.2.0",
-]
-
-[[package]]
-name = "vera-domain"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "bytes",
- "commonware-codec 2026.10.0",
- "commonware-consensus 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-utils 2026.10.0",
- "hex",
- "serde",
- "thiserror 2.0.21",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-domain"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "bytes",
- "commonware-codec 2026.10.0",
- "commonware-consensus 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-utils 2026.10.0",
- "hex",
- "serde",
- "thiserror 2.0.21",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-crypto",
 ]
 
 [[package]]
@@ -11537,7 +10801,7 @@ dependencies = [
  "acp",
  "alloy-primitives",
  "alloy-sol-types",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "defra-core",
  "edge",
  "events",
@@ -11553,147 +10817,67 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "vera",
- "vera-client 0.2.0",
- "vera-domain 0.2.0",
- "vera-jsonrpc 0.2.0",
+ "vera-client",
+ "vera-domain",
+ "vera-jsonrpc",
  "vera-light-client",
- "vera-modules 0.2.0",
- "vera-node 0.2.0",
+ "vera-modules",
+ "vera-node",
  "workers",
 ]
 
 [[package]]
 name = "vera-executor"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
  "borsh",
- "commonware-codec 2026.11.0",
- "commonware-parallel 2026.11.0",
+ "commonware-codec",
+ "commonware-parallel",
  "hex",
  "serde",
  "serde_json",
  "sourcenetwork-acp",
  "thiserror 2.0.21",
  "tracing",
- "vera-crypto 0.2.0",
- "vera-domain 0.2.0",
- "vera-identity 0.2.0",
- "vera-modules 0.2.0",
- "vera-permission 0.2.0",
-]
-
-[[package]]
-name = "vera-executor"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "alloy-sol-types",
- "borsh",
- "commonware-codec 2026.10.0",
- "commonware-parallel 2026.10.0",
- "hex",
- "serde",
- "serde_json",
- "sourcenetwork-acp",
- "thiserror 2.0.21",
- "tracing",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-executor"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "alloy-sol-types",
- "commonware-codec 2026.10.0",
- "commonware-parallel 2026.10.0",
- "hex",
- "serde",
- "serde_json",
- "sourcenetwork-acp",
- "thiserror 2.0.21",
- "tracing",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-crypto",
+ "vera-domain",
+ "vera-identity",
+ "vera-modules",
+ "vera-permission",
 ]
 
 [[package]]
 name = "vera-genesis"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-glue 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-utils",
  "hex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "vera-crypto 0.2.0",
- "vera-domain 0.2.0",
- "vera-modules 0.2.0",
-]
-
-[[package]]
-name = "vera-genesis"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-utils 2026.10.0",
- "hex",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-genesis"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-utils 2026.10.0",
- "hex",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-crypto",
+ "vera-domain",
+ "vera-modules",
 ]
 
 [[package]]
 name = "vera-harness"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
- "commonware-codec 2026.10.0",
- "commonware-consensus 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-utils 2026.10.0",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-utils",
  "eyre",
  "hex",
  "parking_lot 0.12.5",
@@ -11705,64 +10889,18 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-config 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-node 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-test-infra 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-harness"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "commonware-codec 2026.10.0",
- "commonware-consensus 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-utils 2026.10.0",
- "eyre",
- "hex",
- "parking_lot 0.12.5",
- "rand 0.8.8",
- "regex",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-config 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-node 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-test-infra 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-cli",
+ "vera-config",
+ "vera-domain",
+ "vera-modules",
+ "vera-node",
+ "vera-test-infra",
 ]
 
 [[package]]
 name = "vera-identity"
 version = "0.2.0"
-dependencies = [
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "vera-identity"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "vera-identity"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -11771,115 +10909,46 @@ dependencies = [
 [[package]]
 name = "vera-indexer"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
  "parking_lot 0.12.5",
  "thiserror 2.0.21",
  "tracing",
- "vera-domain 0.2.0",
-]
-
-[[package]]
-name = "vera-indexer"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "parking_lot 0.12.5",
- "thiserror 2.0.21",
- "tracing",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-indexer"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "parking_lot 0.12.5",
- "thiserror 2.0.21",
- "tracing",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-domain",
 ]
 
 [[package]]
 name = "vera-jsonrpc"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
  "async-trait",
- "commonware-cryptography 2026.11.0",
+ "commonware-cryptography",
  "jsonrpsee",
- "jsonrpsee-server 0.26.1",
+ "jsonrpsee-server",
  "parking_lot 0.12.5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "vera-backend 0.2.0",
- "vera-domain 0.2.0",
- "vera-executor 0.2.0",
- "vera-indexer 0.2.0",
- "vera-modules 0.2.0",
- "vera-permission 0.2.0",
-]
-
-[[package]]
-name = "vera-jsonrpc"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "async-trait",
- "commonware-cryptography 2026.10.0",
- "jsonrpsee",
- "jsonrpsee-server 0.26.1 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "parking_lot 0.12.5",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-indexer 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-jsonrpc"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "async-trait",
- "commonware-cryptography 2026.10.0",
- "jsonrpsee",
- "jsonrpsee-server 0.26.1 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "parking_lot 0.12.5",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-indexer 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-backend",
+ "vera-domain",
+ "vera-executor",
+ "vera-indexer",
+ "vera-modules",
+ "vera-permission",
 ]
 
 [[package]]
 name = "vera-light-client"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
- "commonware-codec 2026.11.0",
+ "commonware-codec",
  "eyre",
  "futures",
  "hex",
@@ -11891,21 +10960,24 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tracing",
- "vera-client 0.2.0",
- "vera-domain 0.2.0",
- "vera-modules 0.2.0",
- "vera-permission 0.2.0",
+ "vera-client",
+ "vera-domain",
+ "vera-modules",
+ "vera-permission",
 ]
 
 [[package]]
 name = "vera-modules"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
+ "base64 0.22.1",
  "borsh",
  "bs58",
  "bytes",
+ "ed25519-dalek",
  "futures",
  "hex",
  "imbl",
@@ -11916,82 +10988,35 @@ dependencies = [
  "sha2 0.10.9",
  "sourcenetwork-acp",
  "thiserror 2.0.21",
- "vera-crypto 0.2.0",
- "vera-identity 0.2.0",
-]
-
-[[package]]
-name = "vera-modules"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "alloy-sol-types",
- "borsh",
- "bs58",
- "bytes",
- "futures",
- "hex",
- "imbl",
- "orbis-reporting",
- "prost",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sourcenetwork-acp",
- "thiserror 2.0.21",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-modules"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "alloy-sol-types",
- "borsh",
- "bs58",
- "bytes",
- "futures",
- "hex",
- "imbl",
- "orbis-reporting",
- "prost",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sourcenetwork-acp",
- "thiserror 2.0.21",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-crypto",
+ "vera-identity",
 ]
 
 [[package]]
 name = "vera-node"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
  "anyhow",
  "borsh",
  "bytes",
- "commonware-actor 2026.11.0",
- "commonware-broadcast 2026.11.0",
- "commonware-codec 2026.11.0",
- "commonware-consensus 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-glue 2026.11.0",
- "commonware-macros 2026.11.0",
- "commonware-math 2026.11.0",
- "commonware-p2p 2026.11.0",
- "commonware-parallel 2026.11.0",
- "commonware-resolver 2026.11.0",
- "commonware-runtime 2026.11.0",
- "commonware-storage 2026.11.0",
- "commonware-stream 2026.11.0",
- "commonware-utils 2026.11.0",
+ "commonware-actor",
+ "commonware-broadcast",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-glue",
+ "commonware-macros",
+ "commonware-math",
+ "commonware-p2p",
+ "commonware-parallel",
+ "commonware-resolver",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-stream",
+ "commonware-utils",
  "futures",
  "hex",
  "hpke",
@@ -12007,219 +11032,46 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "vera-app 0.2.0",
- "vera-backend 0.2.0",
- "vera-cli 0.2.0",
- "vera-client 0.2.0",
- "vera-config 0.2.0",
- "vera-consensus 0.2.0",
- "vera-crypto 0.2.0",
- "vera-domain 0.2.0",
- "vera-executor 0.2.0",
- "vera-genesis 0.2.0",
- "vera-identity 0.2.0",
- "vera-indexer 0.2.0",
- "vera-jsonrpc 0.2.0",
- "vera-modules 0.2.0",
- "vera-permission 0.2.0",
- "zeroize",
-]
-
-[[package]]
-name = "vera-node"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "anyhow",
- "borsh",
- "bytes",
- "commonware-actor 2026.10.0",
- "commonware-broadcast 2026.10.0",
- "commonware-codec 2026.10.0",
- "commonware-consensus 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-p2p 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-resolver 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-stream 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "hex",
- "libc",
- "parking_lot 0.12.5",
- "rand 0.8.8",
- "regolith",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "vera-app 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-config 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-consensus 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-genesis 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-indexer 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-jsonrpc 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "zeroize",
-]
-
-[[package]]
-name = "vera-node"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "alloy-rlp",
- "anyhow",
- "borsh",
- "bytes",
- "commonware-actor 2026.10.0",
- "commonware-broadcast 2026.10.0",
- "commonware-codec 2026.10.0",
- "commonware-consensus 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-glue 2026.10.0",
- "commonware-macros 2026.10.0",
- "commonware-p2p 2026.10.0",
- "commonware-parallel 2026.10.0",
- "commonware-resolver 2026.10.0",
- "commonware-runtime 2026.10.0",
- "commonware-storage 2026.10.0",
- "commonware-stream 2026.10.0",
- "commonware-utils 2026.10.0",
- "futures",
- "hex",
- "libc",
- "parking_lot 0.12.5",
- "rand 0.8.8",
- "regolith",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "vera-app 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-backend 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-cli 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-config 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-consensus 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-executor 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-genesis 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-identity 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-indexer 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-jsonrpc 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-permission 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-app",
+ "vera-backend",
+ "vera-cli",
+ "vera-client",
+ "vera-config",
+ "vera-consensus",
+ "vera-crypto",
+ "vera-domain",
+ "vera-executor",
+ "vera-genesis",
+ "vera-identity",
+ "vera-indexer",
+ "vera-jsonrpc",
+ "vera-modules",
+ "vera-permission",
  "zeroize",
 ]
 
 [[package]]
 name = "vera-permission"
 version = "0.2.0"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "alloy-primitives",
  "bytes",
- "commonware-codec 2026.11.0",
- "commonware-cryptography 2026.11.0",
- "commonware-storage 2026.11.0",
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-storage",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "vera-crypto 0.2.0",
- "vera-domain 0.2.0",
- "vera-modules 0.2.0",
-]
-
-[[package]]
-name = "vera-permission"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "alloy-primitives",
- "bytes",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-storage 2026.10.0",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7)",
-]
-
-[[package]]
-name = "vera-permission"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
-dependencies = [
- "alloy-primitives",
- "bytes",
- "commonware-codec 2026.10.0",
- "commonware-cryptography 2026.10.0",
- "commonware-storage 2026.10.0",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
-]
-
-[[package]]
-name = "vera-support"
-version = "0.1.0"
-source = "git+https://github.com/sourcenetwork/backbone.git?rev=3421379115d69fd8bed8536943d5397ac6eb5ace#3421379115d69fd8bed8536943d5397ac6eb5ace"
-dependencies = [
- "alloy-primitives",
- "commonware-codec 2026.10.0",
- "eyre",
- "hex",
- "rand 0.8.8",
- "serde_json",
- "tokio",
- "vera-client 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-crypto 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-domain 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-harness 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
- "vera-modules 0.2.0 (git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999)",
+ "vera-crypto",
+ "vera-domain",
+ "vera-modules",
 ]
 
 [[package]]
 name = "vera-test-infra"
 version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7#12f2616d2f935697fbbbc5e96dc4bedaaadcf0e7"
-dependencies = [
- "eyre",
- "libc",
- "rand 0.8.8",
- "serde",
- "toml 0.8.23",
- "tracing",
-]
-
-[[package]]
-name = "vera-test-infra"
-version = "0.2.0"
-source = "git+https://github.com/sourcenetwork/vera.rs?rev=faf4a4f094c1b4f5786bce0cbeb6567966e27999#faf4a4f094c1b4f5786bce0cbeb6567966e27999"
+source = "git+https://github.com/sourcenetwork/vera.rs?rev=2cc9063eb5b16e76bc25685401f21603e0c21d78#2cc9063eb5b16e76bc25685401f21603e0c21d78"
 dependencies = [
  "eyre",
  "libc",
@@ -12433,9 +11285,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e32e3ce9a15d2ddedfeae38437a4fe52ed9c59ac878e3131e5a840068faf44e"
+checksum = "3734a35a03318ab6d39220039e5cc754de6322241efa34247ce23034298e41e7"
 dependencies = [
  "addr2line",
  "async-trait",
@@ -12471,9 +11323,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-environ"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b204a74048032e778bf04348dd80c906e749cd0a61e5447e55129d803b2303e"
+checksum = "b01f0cafa0c74744447476886ca1c0baa99c07d2002369140f5832fbef6fb1a5"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -12501,9 +11353,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-macro"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc9b1c3975c5ed4ad404ecde0a4b2ed2a94b7dfc8b5c6b03e759831744a452c0"
+checksum = "6955f9465d6d4847af2b0d73814e1ecf849d4c7cc016ce3aecff613fff428eaa"
 dependencies = [
  "anyhow",
  "proc-macro2",
@@ -12516,15 +11368,15 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-util"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86e3ec719916f972b40b5d02a9d0c072fbed65927ae777d67e4776226d9d0072"
+checksum = "37825b5597cb8e708468dcb3529b421e1de90eed8cc2e61448c6df210294bfb3"
 
 [[package]]
 name = "wasmtime-internal-core"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0188c3e530af2407cb868818701df371ddd7061e2d73182d6d0cdc5b7e1a7a5f"
+checksum = "50c48d3a7d53cd72b149ef54031783c7b66cbdf9fc4bc3b264e63992fb4051d9"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -12533,9 +11385,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-cranelift"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dfcfa2173aee3184c2c66c850a740c5b11565485f3ea36da2c405c9a21fd7fc"
+checksum = "a5e555b7c6bcd18267698e51d4e713b2a51c599502f3d1988fbc4dbef8a7dbd1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-control",
@@ -12559,9 +11411,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-fiber"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ef75fc7dd6ac3e02239cb6e840d9ff400b8d33be948bd94553c51d978e2a77b"
+checksum = "68fd76f217ab62fe7058bf13adb41596662f8dce3020768a86996032ac35b235"
 dependencies = [
  "cc",
  "libc",
@@ -12573,9 +11425,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-debug"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a3029a2f03287e5ba6162f43e717cfa9a4f92babc8b53f56e4bc1680687f684"
+checksum = "d9d6ff8c3cdd29e7021429bb09a5952d37866a7ed9c1ad0929252c374000c44c"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -12583,9 +11435,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42dcd30201c6eff398ed264a8633f381242ab0eae1e6702eb0c4721b8c5d498d"
+checksum = "0d8175e665e809047c26c5cb1b8b077c3f10cc450adcef5d845ed1a6b708885a"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -12594,9 +11446,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-unwinder"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40bfc597fc389f058e0f3151b4063b12133f5999d68c751bb48fc36352f21dff"
+checksum = "8990417ef2011a2155be1884af6f5f2f9f2773e2e11be3e88592c85cc74f84a2"
 dependencies = [
  "cranelift-codegen",
  "log",
@@ -12606,9 +11458,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ea83140ce7e7e6c4357b43988974a761dd9f74d51ea674e5c822a5022bcc9f0"
+checksum = "fc87bd20576bd108d1496af1c1f6fdbb3cc6a57a0a98a1c3c54352b93e38362f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -12617,9 +11469,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-wit-bindgen"
-version = "50.0.2"
+version = "50.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61ef2d7c6d52219718083aba0f6b05afa245ff5e76aa75b95fcae7671e0bdbb5"
+checksum = "9df043d344931ab64bacf4c9c8788fce6d8952bbb60f5d3f4a178e361885c1df"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -12699,7 +11551,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

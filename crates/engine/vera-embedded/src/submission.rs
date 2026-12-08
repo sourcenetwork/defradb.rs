@@ -2,17 +2,18 @@
 
 use std::sync::Arc;
 
-use defra_core::thread_bounds::MaybeBoxFuture;
+use defra_core::thread_bounds::{MaybeBoxFuture, MaybeSendSync};
 use serde_json::Value;
 use vera::vera_rs::{ClientError, RpcTransport};
 
 use crate::call::{call, call_on, linked};
+use crate::deadline::bounded;
 use crate::error::{EmbeddedError, Failure};
 use crate::sent::{Sent, Stops};
 use crate::EmbeddedTransport;
 
 /// The method that sends a signed request; its result is the submission ID.
-const SEND: &str = "vera_sendNativeTx";
+pub(crate) const SEND: &str = "vera_sendNativeTx";
 
 /// The method that asks for a submission's receipt by its ID; its result is
 /// `null` while the node has none.
@@ -74,21 +75,42 @@ impl EmbeddedTransport {
         max_bytes: usize,
         relay: Option<&dyn RpcTransport>,
     ) -> vera::Result<Value> {
+        let deadline = self.request_timeout;
         let rpc = linked(self, SEND).map_err(client_error)?;
         let fallback = relay.map(|active| (active, params.clone()));
-        match call_on(self, &rpc, SEND, params, max_bytes, self.request_timeout).await {
+        let forward = self
+            .rpc
+            .forwarder()
+            .map(|forwarder| (forwarder, params.clone(), std::time::Instant::now()));
+        match call_on(self, &rpc, SEND, params, max_bytes, deadline).await {
             Ok(id) => {
                 if let Some(submission) = id.as_str() {
                     self.rpc.sent().record(submission, &rpc);
                 }
                 Ok(id)
             }
-            Err(Failure::Channel(EmbeddedError::Backup { method })) => match fallback {
-                Some((active, params)) => active.call(SEND, params, max_bytes).await,
-                None => {
-                    Err(client_error(Failure::Channel(EmbeddedError::Backup { method })).into())
+            Err(Failure::Channel(EmbeddedError::Backup { method })) => {
+                if let Some((active, params)) = fallback {
+                    return active.call(SEND, params, max_bytes).await;
                 }
-            },
+                let Some((forwarder, params, started)) = forward else {
+                    return Err(
+                        client_error(Failure::Channel(EmbeddedError::Backup { method })).into(),
+                    );
+                };
+                let wire = submission_wire(params)?;
+                let remaining = deadline.saturating_sub(started.elapsed());
+                let id = bounded(&self.edge, SEND, remaining, forwarder.forward(wire))
+                    .await
+                    .map_err(client_error)??;
+                let encoded = serde_json::to_string(&id).map_err(ClientError::Json)?;
+                if !crate::call::within(encoded.len(), max_bytes) {
+                    return Err(client_error(Failure::TooLarge).into());
+                }
+                // The local backup never took this request. Its proof can still
+                // arrive through the verified history of the active device.
+                Ok(Value::String(id))
+            }
             Err(error) => Err(client_error(error).into()),
         }
     }
@@ -129,6 +151,22 @@ impl RpcTransport for BackupSubmissionRelay {
     }
 }
 
+pub type SubmissionForwardFuture<'a> = MaybeBoxFuture<'a, Result<String, ClientError>>;
+
+/// The host's authenticated route to the deployment's current active device.
+/// `wire` is the original signed request as sent to Vera. The receiver must
+/// check the deployment and term before dispatching it to its local node.
+pub trait SubmissionForwarder: MaybeSendSync {
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(
+            crate_result,
+            reason = "vera.rs's transport error, which its RPC client reads"
+        )
+    )]
+    fn forward(&self, wire: String) -> SubmissionForwardFuture<'_>;
+}
+
 impl RpcTransport for EmbeddedTransport {
     fn call_holder<'request>(
         &'request self,
@@ -164,6 +202,19 @@ impl RpcTransport for EmbeddedTransport {
             }
         })
     }
+}
+
+fn submission_wire(params: Value) -> Result<String, ClientError> {
+    let param = match params {
+        Value::Array(mut params) if params.len() == 1 => params.pop(),
+        _ => None,
+    };
+    if let Some(Value::String(wire)) = param {
+        return Ok(wire);
+    }
+    Err(ClientError::InvalidResponse(
+        "expected one signed native submission",
+    ))
 }
 
 /// The node's `answer` to an ask for `submission`'s receipt, unless the

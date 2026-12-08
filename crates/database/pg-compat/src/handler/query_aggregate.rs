@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures::stream;
+use identity::auth::Caller;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
@@ -18,14 +19,14 @@ impl DefraQueryHandler {
         aggregates: &[AggregateExpr],
         filter: Option<&str>,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         let mut result_values: Vec<(String, serde_json::Value)> = Vec::new();
 
         for agg in aggregates {
             if agg.distinct && agg.func == AggFunc::Count {
                 let value = self
-                    .count_distinct(table_name, agg, filter, txn_id, identity_did)
+                    .count_distinct(table_name, agg, filter, txn_id, caller)
                     .await?;
                 result_values.push((agg.alias.clone(), value));
                 continue;
@@ -47,7 +48,7 @@ impl DefraQueryHandler {
             let graphql = format!("query {{ {}({}: {{{}}}) }}", gql_name, table_name, inner);
             debug!(graphql = %graphql, "Executing aggregate query");
 
-            let response = self.execute_graphql(&graphql, txn_id, identity_did).await?;
+            let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
             if response.has_errors() {
                 return Err(super::pg_error(
@@ -74,7 +75,7 @@ impl DefraQueryHandler {
         agg: &AggregateExpr,
         filter: Option<&str>,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<serde_json::Value> {
         let field = agg.field.as_deref().unwrap_or("_docID");
         let filter_part = match filter {
@@ -84,7 +85,7 @@ impl DefraQueryHandler {
         let graphql = format!("query {{ {}{} {{ {} }} }}", table_name, filter_part, field);
         debug!(graphql = %graphql, "Executing COUNT(DISTINCT) via field query");
 
-        let response = self.execute_graphql(&graphql, txn_id, identity_did).await?;
+        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(super::pg_error(
@@ -130,7 +131,7 @@ impl DefraQueryHandler {
         filter: Option<&str>,
         having_filter: Option<&str>,
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         // DefraDB GROUP BY syntax:
         //   Collection(groupBy: [field]) { field COUNT(GROUP: {}) SUM(GROUP: {field: "col"}) }
@@ -168,7 +169,7 @@ impl DefraQueryHandler {
 
         debug!(graphql = %graphql, "Executing GROUP BY query");
 
-        let response = self.execute_graphql(&graphql, txn_id, identity_did).await?;
+        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(super::pg_error(

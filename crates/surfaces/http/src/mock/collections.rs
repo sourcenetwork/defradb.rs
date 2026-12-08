@@ -60,10 +60,6 @@ impl CollectionManagementOperations for MockCollectionManagementOperations {
         Ok(Vec::new())
     }
 
-    async fn purge(&self) -> crate::Result<()> {
-        Ok(())
-    }
-
     async fn has_collection(&self, _name: &str) -> crate::Result<bool> {
         Ok(true)
     }

@@ -22,7 +22,7 @@ use pgwire::messages::PgWireBackendMessage;
 use query::{
     QueryExecutor, QueryRequest, QueryResponse, StaticCollectionProvider, TransactionHandle,
 };
-use regolith::sync::Event;
+use regolith::sync::{Event, SegQueue};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -239,15 +239,43 @@ fn an_idle_connection_closes_at_once_when_the_edge_starts_closing() {
     .unwrap();
 }
 
-/// The real server's query executor holds a request until the test releases it.
+/// The real server's query executor holds a request until the test releases
+/// it. An explicit transaction it begins is `txn`; `abandoned` says it was
+/// dropped without a COMMIT or ROLLBACK. `dispatched` holds who each request
+/// acted as and when its authorization runs out, as the query runner checks
+/// it at dispatch.
 struct GatedExecutor {
     started: Arc<Event>,
     release: Arc<Event>,
+    abandoned: AtomicBool,
+    dispatched: SegQueue<(Option<String>, Option<u64>)>,
+}
+
+impl GatedExecutor {
+    fn new(started: Arc<Event>, release: Arc<Event>) -> Self {
+        Self {
+            started,
+            release,
+            abandoned: AtomicBool::new(false),
+            dispatched: SegQueue::new(),
+        }
+    }
+
+    /// One whose requests are released at once.
+    fn released() -> Self {
+        let release = Arc::new(Event::new());
+        release.set();
+        Self::new(Arc::new(Event::new()), release)
+    }
 }
 
 #[async_trait]
 impl QueryExecutor for GatedExecutor {
-    async fn execute(&self, _request: QueryRequest) -> QueryResponse {
+    async fn execute(&self, request: QueryRequest) -> QueryResponse {
+        self.dispatched.push((
+            request.context.identity().map(str::to_owned),
+            request.context.authorization_expiration(),
+        ));
         self.started.set();
         self.release.wait().await;
         QueryResponse::success(serde_json::json!({"Users": []}))
@@ -262,18 +290,21 @@ impl QueryExecutor for GatedExecutor {
     }
 
     async fn begin_txn(&self, _readonly: bool) -> query::Result<TransactionHandle> {
-        unreachable!("the test uses an implicit transaction")
+        Ok(TransactionHandle::new("txn".to_owned()))
     }
 
     async fn commit_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
-        unreachable!("the test uses an implicit transaction")
+        unreachable!("no test commits")
     }
 
     async fn discard_txn(&self, _handle: &TransactionHandle) -> query::Result<()> {
-        unreachable!("the test uses an implicit transaction")
+        unreachable!("no test rolls back")
     }
 
-    fn abandon_txn(&self, _handle: &TransactionHandle) {}
+    fn abandon_txn(&self, handle: &TransactionHandle) {
+        assert_eq!(handle.as_str(), "txn");
+        self.abandoned.store(true, Ordering::SeqCst);
+    }
 
     async fn schema(&self) -> query::Result<String> {
         Ok(String::new())
@@ -292,10 +323,7 @@ fn the_real_pg_server_drains_an_in_flight_query() {
 
         let scope = edge.scope();
         let (started, release) = (Arc::new(Event::new()), Arc::new(Event::new()));
-        let executor = Arc::new(GatedExecutor {
-            started: started.clone(),
-            release: release.clone(),
-        });
+        let executor = Arc::new(GatedExecutor::new(started.clone(), release.clone()));
         let server = pg_compat::PgServer::new(
             address,
             executor,
@@ -368,6 +396,272 @@ fn the_real_pg_server_drains_an_in_flight_query() {
         assert!(rest.is_empty());
         assert!(scope.drain(LIMIT).await.is_complete());
         assert!(matches!(timeout(LIMIT, server_task).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A real server on a free address, serving `executor` until `scope`
+/// closes, and a client connected to it.
+async fn real_server(
+    edge: &Edge,
+    scope: &edge::Scope,
+    executor: Arc<dyn QueryExecutor>,
+) -> (std::net::SocketAddr, Task<Result<(), String>>) {
+    let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = reservation.local_addr().unwrap();
+    drop(reservation);
+    let server = pg_compat::PgServer::new(
+        address,
+        executor,
+        Arc::new(StaticCollectionProvider::new(vec![
+            schema::CollectionVersion::new(
+                "Users",
+                "version",
+                "collection",
+                vec![schema::FieldDescription::new(
+                    "field",
+                    "name",
+                    schema::FieldKind::Scalar(schema::ScalarKind::String),
+                    schema::CType::LwwRegister,
+                )],
+            ),
+        ])),
+        None,
+        scope.edge().clone(),
+    );
+    let task = scope
+        .edge()
+        .spawn(async move { server.run().await.map_err(|error| error.to_string()) });
+    timeout(LIMIT, async {
+        while TcpStream::connect(address).await.is_err() {
+            edge.sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the server starts listening");
+    (address, task)
+}
+
+/// A token `signer` signs for `audience` that expires at `exp`.
+fn token_expiring_at(signer: &identity::RawIdentity, audience: &str, exp: u64) -> String {
+    use identity::Identity as _;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let claims = serde_json::json!({
+        "sub": signer.pub_key().to_hex_string(),
+        "iss": signer.did().unwrap().to_string(),
+        "exp": exp,
+        "nbf": now - 600,
+        "iat": now - 600,
+        "aud": [audience],
+        "key_type": "ed25519",
+    });
+    String::from_utf8(identity::sign_claims(signer, &claims).unwrap()).unwrap()
+}
+
+/// Logs in to `address` as `did` with `token`: the connection, and the kinds
+/// of the messages answering the login with the body of the first.
+async fn login(
+    address: std::net::SocketAddr,
+    did: &str,
+    token: &str,
+) -> (TcpStream, Vec<u8>, Vec<u8>) {
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let mut body = 196_608u32.to_be_bytes().to_vec();
+    body.extend_from_slice(format!("user\0{did}\0database\0test\0\0").as_bytes());
+    let mut startup = (body.len() as u32 + 4).to_be_bytes().to_vec();
+    startup.extend_from_slice(&body);
+    send(&mut client, &startup).await;
+    let mut asked = [0u8; 9];
+    timeout(LIMIT, client.read_exact(&mut asked))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        asked, *b"R\0\0\0\x08\0\0\0\x03",
+        "the server asks for the token"
+    );
+    send(&mut client, &message(b'p', format!("{token}\0").as_bytes())).await;
+    let (kinds, first) = timeout(LIMIT, until_ready(&mut client)).await.unwrap();
+    (client, kinds, first)
+}
+
+/// Runs `sql` on `client`: the kinds of the messages answering it and the
+/// body of the first.
+async fn statement(client: &mut TcpStream, sql: &str) -> (Vec<u8>, Vec<u8>) {
+    send(client, &message(b'Q', format!("{sql}\0").as_bytes())).await;
+    timeout(LIMIT, until_ready(client)).await.unwrap()
+}
+
+/// Logs in to `address` as `did` with `token`, then runs one statement: the
+/// kinds of the messages answering it and the body of the first.
+async fn statement_after_login(
+    address: std::net::SocketAddr,
+    did: &str,
+    token: &str,
+) -> (Vec<u8>, Vec<u8>) {
+    let (mut client, kinds, _) = login(address, did, token).await;
+    assert_eq!(kinds.first(), Some(&b'R'), "the login is accepted");
+    statement(&mut client, "SELECT name FROM Users").await
+}
+
+/// The Unix second now.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// A signer, its DID, and the Unix second now.
+fn alice() -> (identity::RawIdentity, String, u64) {
+    use identity::Identity as _;
+    let signer =
+        identity::RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
+    let did = signer.did().unwrap().to_string();
+    (signer, did, unix_now())
+}
+
+/// A session lives as long as the token it logged in with: a statement
+/// made after the token's `exp` ends the session with a fatal error naming
+/// the expiry, and one made before runs.
+#[test]
+#[mantra_macros::req_test("defra.auth.pg_session")]
+fn a_session_ends_when_its_login_token_expires() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (address, server) = real_server(&edge, &scope, executor).await;
+        let (signer, did, now) = alice();
+        let audience = address.to_string();
+
+        let live = token_expiring_at(&signer, &audience, now + 300);
+        let (kinds, _) = statement_after_login(address, &did, &live).await;
+        assert_eq!(kinds, b"TCZ", "a live session runs its statement");
+
+        // Inside the login's clock skew, so the login is accepted, but past
+        // its exp, so the session has already ended.
+        let expired = token_expiring_at(&signer, &audience, now - 5);
+        let (kinds, error) = statement_after_login(address, &did, &expired).await;
+        assert_eq!(kinds.first(), Some(&b'E'), "{kinds:?}");
+        let error = String::from_utf8_lossy(&error);
+        assert!(error.contains("FATAL"), "{error}");
+        assert!(error.contains("auth token has expired"), "{error}");
+
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A statement admitted before its session's login token expires carries
+/// the session's caller and that `exp` to the database, as an HTTP request
+/// does, so the query runner refuses it at dispatch if it waited past `exp`
+/// (on a collection lookup, or a busy worker) after the session check let it
+/// in. An anonymous session's statement carries neither.
+#[test]
+#[mantra_macros::req_test("defra.auth.pg_session")]
+fn a_statement_carries_its_session_expiry_to_dispatch() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let (signer, did, now) = alice();
+
+        let token = token_expiring_at(&signer, &address.to_string(), now + 300);
+        let (kinds, _) = statement_after_login(address, &did, &token).await;
+        assert_eq!(kinds, b"TCZ");
+
+        let mut anonymous = TcpStream::connect(address).await.unwrap();
+        let mut body = 196_608u32.to_be_bytes().to_vec();
+        body.extend_from_slice(b"user\0anonymous\0database\0test\0\0");
+        let mut startup = (body.len() as u32 + 4).to_be_bytes().to_vec();
+        startup.extend_from_slice(&body);
+        send(&mut anonymous, &startup).await;
+        timeout(LIMIT, until_ready(&mut anonymous)).await.unwrap();
+        let (kinds, _) = statement(&mut anonymous, "SELECT name FROM Users").await;
+        assert_eq!(kinds, b"TCZ");
+
+        assert_eq!(
+            std::iter::from_fn(|| executor.dispatched.pop()).collect::<Vec<_>>(),
+            vec![(Some(did), Some(now + 300)), (None, None)]
+        );
+
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A session its token's expiry ends drops the transaction it had open, as
+/// a ROLLBACK would, rather than leaving it registered.
+#[test]
+#[mantra_macros::req_test("defra.auth.pg_session")]
+fn a_session_its_token_ends_drops_its_open_transaction() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (address, server) = real_server(&edge, &scope, executor.clone()).await;
+        let (signer, did, now) = alice();
+        let exp = now + 2;
+        let token = token_expiring_at(&signer, &address.to_string(), exp);
+
+        let (mut client, kinds, _) = login(address, &did, &token).await;
+        assert_eq!(kinds.first(), Some(&b'R'), "the login is accepted");
+        let (kinds, _) = statement(&mut client, "BEGIN").await;
+        assert_eq!(kinds, b"CZ", "the transaction begins");
+        while unix_now() < exp {
+            edge.sleep(Duration::from_millis(100)).await;
+        }
+        let (kinds, error) = statement(&mut client, "SELECT name FROM Users").await;
+        assert_eq!(kinds.first(), Some(&b'E'), "{kinds:?}");
+        assert!(
+            String::from_utf8_lossy(&error).contains("auth token has expired"),
+            "{}",
+            String::from_utf8_lossy(&error)
+        );
+        assert!(
+            executor.abandoned.load(Ordering::SeqCst),
+            "the expired session's transaction stays registered"
+        );
+
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
+    })
+    .unwrap();
+}
+
+/// A login whose token is refused ends with the reason every surface gives
+/// for it, not only that the password failed.
+#[test]
+#[mantra_macros::req_test("defra.auth.rejected.expired")]
+fn a_refused_login_says_why() {
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let executor = Arc::new(GatedExecutor::released());
+        let (address, server) = real_server(&edge, &scope, executor).await;
+        let (signer, did, now) = alice();
+        let expired = token_expiring_at(&signer, &address.to_string(), now - 600);
+
+        let (_client, kinds, error) = login(address, &did, &expired).await;
+        assert_eq!(kinds.first(), Some(&b'E'), "{kinds:?}");
+        let error = String::from_utf8_lossy(&error);
+        assert!(error.contains("FATAL"), "{error}");
+        assert!(error.contains("28000"), "{error}");
+        assert!(error.contains("auth token has expired"), "{error}");
+
+        scope.close();
+        assert!(scope.drain(LIMIT).await.is_complete());
+        assert!(matches!(timeout(LIMIT, server).await, Ok(Ok(Ok(())))));
     })
     .unwrap();
 }

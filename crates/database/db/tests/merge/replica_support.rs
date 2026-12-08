@@ -52,8 +52,13 @@ where
 pub(crate) struct Chain {
     owners: Map<String, Did>,
     relations: Map<(String, String, String), ()>,
+    archived: Map<String, ()>,
     held_relations: Map<String, ()>,
     pub(crate) hold_registrations: AtomicBool,
+    /// Whether the deployment is Vera, as vera.rs is: an object it never
+    /// registered is told apart from a closed one, and is public only when
+    /// the document's signed first block states it has no owner.
+    pub(crate) public_absence: AtomicBool,
     pub(crate) reads: AtomicUsize,
 }
 
@@ -62,14 +67,32 @@ impl Chain {
         Arc::new(Self {
             owners: map(),
             relations: map(),
+            archived: map(),
             held_relations: map(),
             hold_registrations: AtomicBool::new(false),
+            public_absence: AtomicBool::new(false),
             reads: AtomicUsize::new(0),
         })
     }
 
     pub(crate) fn owner(&self, doc: &str) -> Option<Did> {
         self.owners.get(doc)
+    }
+
+    /// The object's owner, unless it is archived.
+    fn live_owner(&self, doc: &str) -> Option<Did> {
+        self.owner(doc).filter(|_| !self.archived.contains_key(doc))
+    }
+
+    /// Archive `doc` as vera.rs does on its owner's delete: the owner record
+    /// stays, so nobody registers the object again, but reads show it
+    /// unregistered and every access check denies.
+    pub(crate) fn archive(&self, doc: &str) {
+        assert!(
+            self.owners.contains_key(doc),
+            "only a registered object is archived"
+        );
+        self.archived.insert(doc.to_owned(), ());
     }
 
     pub(crate) fn holds(&self, doc: &str, relation: &str, did: &Did) -> bool {
@@ -126,7 +149,7 @@ impl ChainView {
         if add && self.chain.held_relations.contains_key(relation) {
             return Err(acp::Error::ProviderUnavailable("held".into()));
         }
-        if self.chain.owner(doc).as_ref() != Some(requestor) {
+        if self.chain.live_owner(doc).as_ref() != Some(requestor) {
             return Err(acp::Error::NotOwner {
                 operation: "create actor relationship".into(),
             });
@@ -143,11 +166,33 @@ impl ChainView {
 #[async_trait]
 impl DocumentACP for ChainView {
     fn unregistered_documents_are_public(&self) -> bool {
-        false
+        self.chain.public_absence.load(Ordering::SeqCst)
+    }
+
+    fn vera_mode(&self) -> bool {
+        self.chain.public_absence.load(Ordering::SeqCst)
     }
 
     fn own_actor(&self) -> Option<Did> {
         Some(self.actor.clone())
+    }
+
+    /// As vera.rs answers: an object it holds no live registration for, or
+    /// one it archived, waits.
+    async fn document_registration(
+        &self,
+        _: &str,
+        _: &str,
+        doc: &str,
+    ) -> acp::Result<acp::DocumentRegistration> {
+        self.read();
+        Ok(if self.chain.live_owner(doc).is_some() {
+            acp::DocumentRegistration::Live
+        } else if self.vera_mode() {
+            acp::DocumentRegistration::Awaited
+        } else {
+            acp::DocumentRegistration::Closed
+        })
     }
 
     async fn register_doc_object(
@@ -174,12 +219,12 @@ impl DocumentACP for ChainView {
 
     async fn is_doc_registered(&self, _: &str, _: &str, doc: &str) -> acp::Result<bool> {
         self.read();
-        Ok(self.chain.owners.contains_key(doc))
+        Ok(self.chain.live_owner(doc).is_some())
     }
 
     async fn get_doc_owner(&self, _: &str, _: &str, doc: &str) -> acp::Result<Option<Did>> {
         self.read();
-        Ok(self.chain.owner(doc))
+        Ok(self.chain.live_owner(doc))
     }
 
     async fn check_doc_access(
@@ -194,6 +239,9 @@ impl DocumentACP for ChainView {
         let Identity::Authenticated(did) = identity else {
             return Ok(false);
         };
+        if self.chain.archived.contains_key(doc) {
+            return Ok(false);
+        }
         if self.chain.owner(doc).as_ref() == Some(did) {
             return Ok(true);
         }
@@ -301,8 +349,21 @@ impl Source {
 
     /// A creator's node holding the `Users` that `sdl` defines.
     pub(crate) async fn with_sdl(sdl: &str) -> Self {
+        Self::build(sdl, None).await
+    }
+
+    /// A creator's node in Vera mode on `chain`: a document it adds without
+    /// an identity states in its signed first block that it has no owner.
+    pub(crate) async fn in_vera_mode(chain: &Arc<Chain>) -> Self {
+        Self::build(USERS_SDL, Some(chain.as_node(&key().did))).await
+    }
+
+    async fn build(sdl: &str, acp: Option<Arc<dyn DocumentACP>>) -> Self {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        if let Some(acp) = acp {
+            db.set_document_acp(acp);
+        }
         let version = db
             .add_collection(&defra_core::RequestContext::ambient(), sdl)
             .await
@@ -313,6 +374,11 @@ impl Source {
             blocks: Arc::new(DefraBlockstore::new(store, false)),
             version,
         }
+    }
+
+    /// The provider the creator's node decides with.
+    pub(crate) fn acp(&self) -> Arc<dyn DocumentACP> {
+        self.db.document_acp().unwrap().clone()
     }
 
     fn document(&self) -> Document {
@@ -337,6 +403,43 @@ impl Source {
         .await;
         set_signing_config(None);
         let created = created.unwrap();
+        (
+            created.doc_id.to_string(),
+            (created.commit_cid.unwrap(), created.commit_block.unwrap()),
+        )
+    }
+
+    /// A create signed by `by` whose blocks are prepared for a request that
+    /// names nobody and which then runs for `owner`.
+    pub(crate) async fn create_prepared_for_nobody_as(
+        &self,
+        by: &Key,
+        owner: &Did,
+        name: &str,
+    ) -> query::error::Result<()> {
+        let mut doc = self.document();
+        doc.set("name", NormalValue::String(name.into())).unwrap();
+        let mutator = AutoCommitMutator::new(self.db.clone());
+        let nobody = defra_core::RequestContext::default().with_signing(Some(by.signing.clone()));
+        let prepared = mutator
+            .prepare_creates_as(&nobody, "Users", vec![doc])
+            .await?
+            .remove(0);
+        let named = nobody.with_creator(Some(owner.to_string()));
+        mutator
+            .create_as(&named, "Users", prepared)
+            .await
+            .map(|_| ())
+    }
+
+    /// A document named `name`, created without an identity and unsigned.
+    pub(crate) async fn create_unsigned(&self, name: &str) -> (String, Composite) {
+        let mut doc = self.document();
+        doc.set("name", NormalValue::String(name.into())).unwrap();
+        let created = AutoCommitMutator::new(self.db.clone())
+            .create("Users", doc)
+            .await
+            .unwrap();
         (
             created.doc_id.to_string(),
             (created.commit_cid.unwrap(), created.commit_block.unwrap()),
@@ -502,6 +605,11 @@ impl Receiver {
         }
     }
 
+    /// Whether the node runs the access a remote provider runs under.
+    pub(crate) fn set_strict(&self, strict: bool) {
+        self.handler.set_strict_replicated_doc_access(strict);
+    }
+
     /// Copy `composite` and everything it reaches from `from`, then merge it.
     pub(crate) async fn receive(
         &self,
@@ -518,18 +626,36 @@ impl Receiver {
         doc_id: &str,
         composite: &Composite,
     ) -> Result<MergeOutcome, db::merge::merge_handler::MergeError> {
+        self.try_receive_as(from, doc_id, composite, "did:key:z6MkCarrier")
+            .await
+    }
+
+    /// Copy and merge `composite` as a carrier that names no creator, as one
+    /// does for a document created without an identity.
+    pub(crate) async fn receive_anonymous(
+        &self,
+        from: &Source,
+        doc_id: &str,
+        composite: &Composite,
+    ) -> MergeOutcome {
+        self.try_receive_as(from, doc_id, composite, "")
+            .await
+            .unwrap()
+    }
+
+    async fn try_receive_as(
+        &self,
+        from: &Source,
+        doc_id: &str,
+        composite: &Composite,
+        creator: &str,
+    ) -> Result<MergeOutcome, db::merge::merge_handler::MergeError> {
         self.copy_blocks(from, composite).await;
         self.handler
             .handle_block(
                 &composite.0,
                 &composite.1,
-                BlockMetadata::normal(
-                    doc_id,
-                    &self.collection_id,
-                    "did:key:z6MkCarrier",
-                    Some("peer"),
-                    false,
-                ),
+                BlockMetadata::normal(doc_id, &self.collection_id, creator, Some("peer"), false),
             )
             .await
     }
@@ -560,6 +686,15 @@ impl Receiver {
     /// One pass of the bounded sweep over parked changes.
     pub(crate) async fn sweep_parked(&self) -> usize {
         self.handler.inner().sweep_parked_acp().await
+    }
+
+    /// Whether a merge stored `doc` on this node.
+    pub(crate) async fn holds(&self, doc: &str) -> bool {
+        let txn = self.db.new_txn(true).await.unwrap();
+        db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), doc)
+            .await
+            .unwrap()
+            .is_some()
     }
 
     pub(crate) fn acp(&self) -> Arc<dyn DocumentACP> {

@@ -28,14 +28,16 @@ pub enum GoNodeError {
     Keyring { output: String },
 }
 
-/// How a Go node starts: with P2P listening on `p2p`, its data in `dir`
+/// How a Go node starts: with P2P on when `p2p` says, listening on
+/// `p2p_addr` (the binary's own default when unset), its data in `dir`
 /// (else in memory), node access control on when `nac` says, owned by the
 /// client identity whose private key (hex) is `identity`, the node identity
 /// `node_key` names, signing on when `signing` says, and searchable
 /// encryption on with `se_key`.
 #[derive(Clone, Debug, Default)]
 pub struct GoOptions {
-    pub p2p: Option<String>,
+    pub p2p: bool,
+    pub p2p_addr: Option<String>,
     pub dir: Option<PathBuf>,
     pub nac: bool,
     pub identity: Option<String>,
@@ -44,6 +46,12 @@ pub struct GoOptions {
     pub se_key: Option<[u8; 32]>,
     /// The private directory used by the action-listing fixture.
     pub action_gate_dir: Option<PathBuf>,
+    /// `--development`, which a purge needs.
+    pub development: bool,
+    /// Keep the keyring on even with no key to add first.
+    pub keyring: bool,
+    /// More `start` flags, such as `--document-acp-type`.
+    pub extra_args: Vec<String>,
 }
 
 /// A node identity's private key as Go's keyring stores it under
@@ -61,6 +69,7 @@ const KEYRING_SECRET: &str = "testo-keyring-secret";
 pub struct GoNode {
     _process: Process,
     api_url: String,
+    log_path: PathBuf,
     _root: TempDir,
 }
 
@@ -89,9 +98,10 @@ impl GoNode {
             Some(_) => "badger",
             None => "memory",
         };
-        let p2p = match &options.p2p {
-            Some(address) => vec!["--p2paddr".to_owned(), address.clone()],
-            None => vec!["--no-p2p".to_owned()],
+        let p2p = match (options.p2p, &options.p2p_addr) {
+            (false, _) => vec!["--no-p2p".to_owned()],
+            (true, Some(address)) => vec!["--p2paddr".to_owned(), address.clone()],
+            (true, None) => Vec::new(),
         };
         let mut command = Command::new(binary);
         if let Some(dir) = &options.action_gate_dir {
@@ -117,7 +127,11 @@ impl GoNode {
         for (name, key) in &keys {
             add_key(binary, &data, name, key)?;
         }
-        if keys.is_empty() {
+        if options.development {
+            command.arg("--development");
+        }
+        command.args(&options.extra_args);
+        if keys.is_empty() && !options.keyring {
             command.arg("--no-keyring");
         } else {
             command.env("DEFRA_KEYRING_SECRET", KEYRING_SECRET);
@@ -159,6 +173,7 @@ impl GoNode {
                 return Ok(Self {
                     _process: process,
                     api_url,
+                    log_path,
                     _root: root,
                 });
             }
@@ -174,6 +189,32 @@ impl GoNode {
 
     pub fn api_url(&self) -> &str {
         &self.api_url
+    }
+
+    /// How many times the node has said it serves HTTP.
+    pub fn ready_count(&self) -> Result<usize, GoNodeError> {
+        let log = std::fs::read(&self.log_path)?;
+        Ok(String::from_utf8_lossy(&log).matches(READY).count())
+    }
+
+    /// Waits for the node to serve HTTP again after `seen` ready lines, as a
+    /// purge's restart does, and returns the URL it serves at.
+    pub fn wait_restarted(&self, seen: usize) -> Result<String, GoNodeError> {
+        let deadline = Instant::now() + READY_TIMEOUT;
+        loop {
+            let text = String::from_utf8_lossy(&std::fs::read(&self.log_path)?).into_owned();
+            let restarted = text
+                .match_indices(READY)
+                .nth(seen)
+                .and_then(|(at, _)| ready_url(&text[at..]));
+            if let Some(url) = restarted {
+                return Ok(url);
+            }
+            if Instant::now() >= deadline {
+                return Err(GoNodeError::NotReady { log: text });
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

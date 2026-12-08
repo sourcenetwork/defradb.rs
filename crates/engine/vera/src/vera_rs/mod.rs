@@ -7,6 +7,9 @@ mod delegation_parity;
 #[cfg(not(target_arch = "wasm32"))]
 mod follow;
 #[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod header_catchup;
+#[cfg(not(target_arch = "wasm32"))]
 mod outcome_note;
 #[cfg(not(target_arch = "wasm32"))]
 mod policy_id;
