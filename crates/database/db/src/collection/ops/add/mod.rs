@@ -67,6 +67,7 @@ where
         let collections = query::sdl_parse::SdlParser::new(sdl)
             .with_known_collections(known_collections)
             .with_kept_collections(kept)
+            .with_cutters(self.options().cutters().clone())
             .parse()
             .map_err(|e| match e {
                 query::QueryError::Parse(message) => AddCollectionError::Parse(message),

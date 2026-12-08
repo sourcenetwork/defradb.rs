@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chunk_split::hash::text_hash;
-use chunk_split::split::{split, ChunkConfig};
+use chunk_split::split::{split, ChunkConfig, Cutters};
 use defra_core::vector::Metric;
 use document::{DocID, Document, NormalValue};
 use schema::{CType, ChunkedField, CollectionBuilder, FieldDescription, FieldKind, ScalarKind};
@@ -396,7 +396,7 @@ fn target(lookup: Lookup) -> ChunkTarget {
     };
     ChunkTarget {
         parent: PARENTS.into(),
-        cutter: chunk_cutter(&chunked).ok(),
+        cutter: chunk_cutter(&chunked, &Cutters::default()).ok(),
         chunked,
         chunks: CHUNKS.into(),
         source_index: (lookup != Lookup::FieldValue).then(|| "source".to_string()),

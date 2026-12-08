@@ -353,6 +353,7 @@ where
             .with_read_validator(self.read_validator.clone())
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
+            .with_cutters(self.cutters.clone())
             .with_index_estimates(index_estimates);
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());

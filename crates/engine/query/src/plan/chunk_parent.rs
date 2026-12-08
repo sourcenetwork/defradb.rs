@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use chunk_split::hash::text_hash;
-use chunk_split::split::{cutter, ChunkConfig, Cutter, TextCutter};
+use chunk_split::split::{ChunkConfig, Cut, Cutters};
 use document::{Document, NormalValue};
 use rapidhash::RapidHashSet;
 use schema::{ChunkedField, CHUNK_HASH_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
@@ -44,6 +44,7 @@ impl ChunkFields {
 pub(crate) fn parent_hashes(
     parent: &Document,
     chunked: &ChunkedField,
+    cutters: &Cutters,
 ) -> Option<RapidHashSet<String>> {
     if parent.is_deleted() {
         return None;
@@ -51,7 +52,7 @@ pub(crate) fn parent_hashes(
     let parent_text = parent
         .get(&chunked.field_name)
         .and_then(NormalValue::as_str)?;
-    text_hashes(parent_text, chunked)
+    text_hashes(parent_text, chunked, cutters)
 }
 
 /// What a parent's cut depends on: its text, by digest, and the cutter and
@@ -114,6 +115,7 @@ impl ChunkCutCache {
         &self,
         parent: &Document,
         chunked: &ChunkedField,
+        cutters: &Cutters,
     ) -> Option<Arc<RapidHashSet<String>>> {
         if parent.is_deleted() {
             return None;
@@ -127,7 +129,7 @@ impl ChunkCutCache {
             return Some(hashes);
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let hashes = Arc::new(text_hashes(text, chunked)?);
+        let hashes = Arc::new(text_hashes(text, chunked, cutters)?);
         let bytes = size_of::<CutKey>()
             .saturating_add(key.text.len())
             .saturating_add(key.cutter.len())
@@ -157,8 +159,12 @@ impl ChunkCutCache {
 
 /// The hashes of the chunks `text` cuts into, or `None` when this node
 /// can't run the field's cutter.
-pub(crate) fn text_hashes(text: &str, chunked: &ChunkedField) -> Option<RapidHashSet<String>> {
-    let cutter = match chunk_cutter(chunked) {
+pub(crate) fn text_hashes(
+    text: &str,
+    chunked: &ChunkedField,
+    cutters: &Cutters,
+) -> Option<RapidHashSet<String>> {
+    let cutter = match chunk_cutter(chunked, cutters) {
         Ok(cutter) => cutter,
         Err(error) => {
             tracing::warn!(
@@ -175,17 +181,17 @@ pub(crate) fn text_hashes(text: &str, chunked: &ChunkedField) -> Option<RapidHas
 }
 
 /// The cutter `chunked` cuts its text with, if this node provides it.
-pub(crate) fn chunk_cutter(chunked: &ChunkedField) -> chunk_split::Result<TextCutter> {
+pub(crate) fn chunk_cutter(chunked: &ChunkedField, cutters: &Cutters) -> chunk_split::Result<Cut> {
     let config = ChunkConfig::new(
         chunked.splitter_version,
         chunked.max_chars as usize,
         chunked.overlap as usize,
     )?;
-    cutter(&chunked.cutter, config)
+    cutters.cutter(&chunked.cutter, config)
 }
 
 /// The hashes of the chunks `cutter` cuts `text` into.
-pub(crate) fn cut_hashes(text: &str, cutter: &dyn Cutter) -> RapidHashSet<String> {
+pub(crate) fn cut_hashes(text: &str, cutter: &Cut) -> RapidHashSet<String> {
     cutter
         .cut(text)
         .into_iter()

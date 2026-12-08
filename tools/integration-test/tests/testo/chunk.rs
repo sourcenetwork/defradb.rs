@@ -7,6 +7,7 @@ mod access_support;
 mod access_verify;
 mod access_writes;
 mod backup_round_trip;
+mod cutter_default;
 mod declare_already_exists;
 mod declare_collection;
 mod declare_cutter;

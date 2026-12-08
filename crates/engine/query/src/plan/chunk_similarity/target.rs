@@ -1,6 +1,6 @@
 //! What a parent's `SIMILARITY` on a chunked embedding reads and scores.
 
-use chunk_split::split::TextCutter;
+use chunk_split::split::{Cut, Cutters};
 use defra_core::vector::Metric;
 use document::Document;
 use rapidhash::RapidHashSet;
@@ -32,7 +32,7 @@ pub(crate) struct ChunkTarget {
     /// The chunk collection's own app read check, as a chunk query runs it.
     pub app: Option<AppReadCheck>,
     /// `None` when this node can't run the field's cutter, so nothing scores.
-    pub cutter: Option<TextCutter>,
+    pub cutter: Option<Cut>,
 }
 
 impl ChunkTarget {
@@ -41,6 +41,7 @@ impl ChunkTarget {
         parent: &CollectionVersion,
         chunks: &CollectionVersion,
         similarity: &Similarity,
+        cutters: &Cutters,
     ) -> Option<Self> {
         let chunked = parent.chunked_field(&chunks.chunk_of.as_ref()?.field_name)?;
         let source_index = chunks
@@ -78,7 +79,7 @@ impl ChunkTarget {
             )
             .engine_metric(),
             app: None,
-            cutter: chunk_cutter(chunked).ok(),
+            cutter: chunk_cutter(chunked, cutters).ok(),
         })
     }
 

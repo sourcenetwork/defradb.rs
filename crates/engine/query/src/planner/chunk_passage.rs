@@ -35,6 +35,7 @@ impl Planner {
             parent_acp,
             parent_app,
             self.chunk_cuts.clone(),
+            self.cutters.clone(),
         );
         Some(ChunkReadCheck::new(gate, self.app_read(chunks)))
     }

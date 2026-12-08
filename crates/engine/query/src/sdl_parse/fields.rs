@@ -133,7 +133,7 @@ impl<'a> SdlParser<'a> {
                             "@chunk can only be used once on a field. Field: {owner}"
                         )));
                     }
-                    result.chunk = Some(parse_chunk_directive(directive, &owner)?);
+                    result.chunk = Some(parse_chunk_directive(directive, &owner, &self.cutters)?);
                 }
                 "embedding" => {
                     let provider = get_directive_string(directive, "provider").unwrap_or_default();

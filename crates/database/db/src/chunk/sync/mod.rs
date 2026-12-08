@@ -24,7 +24,6 @@ use storage::corekv::Store;
 
 use crate::chunk::hash::distinct;
 use crate::chunk::owner::ChunkOwner;
-use crate::chunk::split::Cutter;
 use crate::collection::Collection;
 use crate::database::DB;
 use crate::event::emission::{FollowedParent, TxnBroadcaster};
@@ -67,6 +66,7 @@ pub(crate) fn plan_chunks(
     doc: &Document,
     modified: Option<&RapidHashSet<String>>,
     encryption: Option<&EncryptionConfig>,
+    cutters: &chunk_split::split::Cutters,
 ) -> Result<Vec<FieldChunks>> {
     let mut plans = Vec::new();
     for chunked in &schema.chunked_fields {
@@ -81,7 +81,7 @@ pub(crate) fn plan_chunks(
         // A text set to null uses no chunk, so its plan deletes them all.
         let chunks = match doc.get(field).and_then(NormalValue::as_str) {
             Some(text) => {
-                let cutter = crate::chunk::chunk_cutter(&schema.name, chunked)
+                let cutter = crate::chunk::chunk_cutter(&schema.name, chunked, cutters)
                     .map_err(|error| QueryError::execution(error.to_string()))?;
                 distinct(&cutter.cut(text))
                     .into_iter()
@@ -343,15 +343,42 @@ mod tests {
         doc.set("body", NormalValue::String("plain text".into()))
             .unwrap();
 
-        assert_eq!(plan_chunks(&schema, &doc, None, None).unwrap().len(), 1);
+        let cutters = chunk_split::split::Cutters::default();
+        assert_eq!(
+            plan_chunks(&schema, &doc, None, None, &cutters)
+                .unwrap()
+                .len(),
+            1
+        );
         let encryption = EncryptionConfig {
             encrypt_fields: vec!["body".into()],
             ..Default::default()
         };
         assert!(matches!(
-            plan_chunks(&schema, &doc, None, Some(&encryption)),
+            plan_chunks(&schema, &doc, None, Some(&encryption), &cutters),
             Err(QueryError::Execution(message))
                 if message == "@chunk on a Text CRDT field cannot be encrypted. Field: Note.body"
+        ));
+    }
+
+    /// A peer-written definition's cutter this node lacks refuses the write, rather than cut another way.
+    #[test]
+    fn a_write_to_a_field_whose_cutter_this_node_lacks_is_refused() {
+        let cutters = chunk_split::split::Cutters::default();
+        let mut schema = query::parse_sdl("type Note { body: String @chunk }")
+            .unwrap()
+            .into_iter()
+            .find(|collection| collection.name == "Note")
+            .unwrap();
+        schema.chunked_fields[0].cutter = "scenes".into();
+        let mut doc = Document::new(schema.clone());
+        doc.set("body", NormalValue::String("plain text".into()))
+            .unwrap();
+
+        assert!(matches!(
+            plan_chunks(&schema, &doc, None, None, &cutters),
+            Err(QueryError::Execution(message))
+                if message == "cannot cut or check the chunks of Note.body: @chunk cutter 'scenes' is not provided by this node, which provides 'text'. Upgrade the node to write or check these chunks"
         ));
     }
 }

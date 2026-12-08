@@ -128,7 +128,7 @@ where
     ) -> Result<Option<Arc<RapidHashSet<String>>>> {
         let Some(hashes) = get_projected(fetcher, &parent.name, parent_id, &parent_fields(chunked))
             .await?
-            .and_then(|doc| self.chunk_cuts.get_or_cut(&doc, chunked))
+            .and_then(|doc| self.chunk_cuts.get_or_cut(&doc, chunked, &self.cutters))
         else {
             return Ok(None);
         };

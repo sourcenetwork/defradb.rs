@@ -75,6 +75,11 @@ pub struct DbOptions {
     /// searches, across every index on the node. `None` is
     /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
     pub vector_memory_budget: Option<u64>,
+    /// The `@chunk` cutters this node cuts with: the built-in text one, and
+    /// those registered on the node builder. Every path that cuts or checks a
+    /// field's chunks asks this set, so a node never cuts a field with another
+    /// cutter than the one its definition names.
+    cutters: chunk_split::split::Cutters,
 }
 
 impl std::fmt::Debug for DbOptions {
@@ -104,6 +109,7 @@ impl std::fmt::Debug for DbOptions {
             .field("commit_gate", &self.commit_gate.is_some())
             .field("backfill_batch_size", &self.backfill_batch_size)
             .field("vector_memory_budget", &self.vector_memory_budget)
+            .field("cutters", &self.cutters)
             .finish()
     }
 }
@@ -161,6 +167,19 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Replaces the `@chunk` cutters this node cuts with. The builder with
+    /// which a node is assembled passes the set it registered, the text cutter
+    /// included; a database opened with none cuts with `text` alone.
+    pub fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        self.cutters = cutters;
+        self
+    }
+
+    /// The `@chunk` cutters this node cuts with.
+    pub fn cutters(&self) -> &chunk_split::split::Cutters {
+        &self.cutters
     }
 
     /// Asks `filter` whether to keep each replicated document.

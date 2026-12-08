@@ -6,6 +6,7 @@ use serde_json::json;
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.declare.cutter")]
+#[mantra_macros::req_test("defra.chunk.cutter.interface")]
 fn chunk_cuts_the_text_it_names() {
     TestCase::from_actions(vec![
         AddCollection {

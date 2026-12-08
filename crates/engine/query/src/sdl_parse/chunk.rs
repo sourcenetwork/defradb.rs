@@ -5,7 +5,7 @@
 //! moves to the chunk type, embedding each chunk's text. This runs before
 //! relations are resolved, so it is built like any other type.
 
-use chunk_split::split::{cutter, ChunkConfig, Cutter, SplitterVersion};
+use chunk_split::split::{ChunkConfig, Cutters, SplitterVersion};
 use defra_core::DEFAULT_CUTTER;
 use graphql_parser::schema::{Directive, Value};
 use schema::{
@@ -42,6 +42,7 @@ fn argument_names(known: &[&str]) -> String {
 pub(super) fn parse_chunk_directive(
     directive: &Directive<'_, String>,
     owner: &str,
+    cutters: &Cutters,
 ) -> Result<ChunkDirective> {
     let known = known_directive_arguments("chunk");
     for (i, (name, _)) in directive.arguments.iter().enumerate() {
@@ -90,7 +91,8 @@ pub(super) fn parse_chunk_directive(
         overlap as usize,
     )
     .map_err(|error| QueryError::parse(format!("@chunk {error}. Field: {owner}")))?;
-    let provided = cutter(&named, config)
+    let provided = cutters
+        .cutter(&named, config)
         .map_err(|error| QueryError::parse(format!("{error}. Field: {owner}")))?;
     Ok(ChunkDirective {
         max_chars,

@@ -155,13 +155,10 @@ fn same_ignoring_rules(left: &[&ChunkedField], right: &[&ChunkedField]) -> bool 
 }
 
 /// Whether both sides agree on `rule` for every field, in name order.
-fn same_by<Rule, Value: PartialEq>(
-    left: &[&ChunkedField],
-    right: &[&ChunkedField],
-    rule: Rule,
-) -> bool
+fn same_by<Rule, Value>(left: &[&ChunkedField], right: &[&ChunkedField], rule: Rule) -> bool
 where
     Rule: Fn(&ChunkedField) -> Value,
+    Value: PartialEq,
 {
     left.iter()
         .map(|field| rule(field))

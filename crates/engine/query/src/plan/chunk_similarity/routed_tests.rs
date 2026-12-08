@@ -6,6 +6,8 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CType, ChunkedField, CollectionBuilder, FieldDescription, FieldKind, ScalarKind};
 
 use super::{scoring, Scoring};
+use chunk_split::split::Cutters;
+
 use crate::plan::chunk_parent::chunk_cutter;
 use crate::plan::chunk_similarity::listed::{Held, Rest};
 use crate::plan::chunk_similarity::search::Known;
@@ -21,7 +23,7 @@ fn target() -> ChunkTarget {
     };
     ChunkTarget {
         parent: "Article".into(),
-        cutter: chunk_cutter(&chunked).ok(),
+        cutter: chunk_cutter(&chunked, &Cutters::default()).ok(),
         chunked,
         chunks: "Article__body_chunk".into(),
         source_index: None,

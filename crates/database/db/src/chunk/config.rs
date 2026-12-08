@@ -1,6 +1,6 @@
 //! The cutter and splitter settings a `@chunk` field's definition names.
 
-use chunk_split::split::{cutter, ChunkConfig, TextCutter};
+use chunk_split::split::{ChunkConfig, Cut, Cutters};
 use schema::ChunkedField;
 
 use crate::error::{Error, Result};
@@ -19,15 +19,18 @@ pub fn chunk_config(collection: &str, field: &ChunkedField) -> Result<ChunkConfi
     })
 }
 
-/// The cutter to cut or check `field`'s chunks with. It fails, like
-/// [`chunk_config`], when this node lacks the definition's splitter version or
-/// its cutter, so a node never cuts a field differently from its writer.
-pub fn chunk_cutter(collection: &str, field: &ChunkedField) -> Result<TextCutter> {
+/// The cutter to cut or check `field`'s chunks with, from the cutters this
+/// node provides. It fails, like [`chunk_config`], when this node lacks the
+/// definition's splitter version or its cutter, so a node never cuts a field
+/// differently from its writer.
+pub fn chunk_cutter(collection: &str, field: &ChunkedField, cutters: &Cutters) -> Result<Cut> {
     let config = chunk_config(collection, field)?;
-    cutter(&field.cutter, config).map_err(|source| Error::UnknownCutter {
-        field: name(collection, field),
-        source,
-    })
+    cutters
+        .cutter(&field.cutter, config)
+        .map_err(|source| Error::UnknownCutter {
+            field: name(collection, field),
+            source,
+        })
 }
 
 /// The chunked field's name, as `Collection.field`, for errors.

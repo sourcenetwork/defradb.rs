@@ -3,6 +3,8 @@ use schema::ChunkedField;
 use serde_json::json;
 
 use super::{listed_in_row, ListedInRow};
+use chunk_split::split::Cutters;
+
 use crate::plan::chunk_parent::chunk_cutter;
 use crate::plan::chunk_similarity::target::ChunkTarget;
 use crate::planner::Doc;
@@ -19,7 +21,7 @@ fn target() -> ChunkTarget {
     };
     ChunkTarget {
         parent: "Article".into(),
-        cutter: chunk_cutter(&chunked).ok(),
+        cutter: chunk_cutter(&chunked, &Cutters::default()).ok(),
         chunked,
         chunks: "Article__body_chunk".into(),
         source_index: None,

@@ -236,6 +236,8 @@ where
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
     /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
+    /// The `@chunk` cutters this node cuts with.
+    pub(crate) cutters: chunk_split::split::Cutters,
     #[cfg(feature = "testing")]
     plan_ready: Option<Arc<PlanReady>>,
     /// The context of the request this runner serves; `None` for a runner
@@ -273,6 +275,7 @@ where
             write_validator: self.write_validator.clone(),
             introspection_cache: self.introspection_cache.clone(),
             chunk_cuts: self.chunk_cuts.clone(),
+            cutters: self.cutters.clone(),
             context: self.context.clone(),
             #[cfg(feature = "testing")]
             plan_ready: self.plan_ready.clone(),
@@ -311,6 +314,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             context: None,
         }
     }
@@ -342,6 +346,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             context: None,
         }
     }
@@ -379,6 +384,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             context: None,
         }
     }
@@ -415,6 +421,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             context: None,
         }
     }
@@ -450,6 +457,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             context: None,
         }
     }
@@ -533,6 +541,12 @@ where
             mutator.set_document_acp(acp.clone());
         }
         self.acp = acp;
+        self
+    }
+
+    /// Cuts chunks with the `@chunk` cutters of this node, `cutters`.
+    pub fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        self.cutters = cutters;
         self
     }
 

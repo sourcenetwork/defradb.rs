@@ -35,6 +35,9 @@ pub struct SdlParser<'a> {
     pub(super) kept_collections: KeptCollections,
     /// Accumulated errors from parsing (for multi-error reporting)
     pub(super) errors: Vec<String>,
+    /// The `@chunk` cutters this node has, for a declaration naming one to be
+    /// refused here, where it is written, rather than at its first cut.
+    pub(super) cutters: chunk_split::split::Cutters,
 }
 
 /// A parsed type definition (either type or interface) with its fields and type-level directives.
@@ -124,7 +127,15 @@ impl<'a> SdlParser<'a> {
             known_collections: RapidHashMap::new(),
             kept_collections: KeptCollections::default(),
             errors: Vec::new(),
+            cutters: Default::default(),
         }
+    }
+
+    /// Parses `@chunk` declarations against the cutters this node has, so a
+    /// field naming a cutter it lacks is refused where it is written.
+    pub fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        self.cutters = cutters;
+        self
     }
 
     /// Set the collections that exist already, by name, each with its

@@ -5,6 +5,7 @@ use integration_test::test_case::TestCase;
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.declare.unknown_cutter")]
+#[mantra_macros::req_test("defra.chunk.cutter.identity")]
 fn chunk_is_refused_with_a_cutter_this_node_lacks() {
     TestCase::from_actions(vec![
         AddCollection {

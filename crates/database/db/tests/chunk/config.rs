@@ -1,4 +1,4 @@
-use chunk_split::split::{split, Cutter, SplitterVersion, TEXT_CUTTER};
+use chunk_split::split::{Chunk, Cutters, SplitterVersion, TEXT_CUTTER};
 use db::chunk::{chunk_config, chunk_cutter};
 use db::error::Error;
 
@@ -24,17 +24,21 @@ fn a_parsed_field_cuts_with_its_settings() {
     assert_eq!((config.max_chars, config.overlap), (64, 1));
 }
 
-/// A field that names no cutter cuts exactly where the free splitter cuts, so
+/// A field that names no cutter cuts exactly as the text cutter pins it, so
 /// definitions written before cutters were named keep their chunks.
 #[test]
 fn a_parsed_field_cuts_with_the_text_cutter() {
     let field = body();
     assert_eq!(field.cutter, TEXT_CUTTER);
-    let cutter = chunk_cutter("Article", &field).unwrap();
-    let text = "One sentence. Another one. And a third, longer than the rest of them.";
+    let cutter = chunk_cutter("Article", &field, &Cutters::default()).unwrap();
     assert_eq!(
-        cutter.cut(text),
-        split(text, &chunk_config("Article", &field).unwrap())
+        cutter.cut("Some text."),
+        vec![Chunk {
+            start: 0,
+            end: 10,
+            text: "Some text.".into(),
+            hash: "13b4c5aecd1b6d749afcee968fbf9c80f1ed1bbdbe1aaf25cb34ebd01144bbe9".into(),
+        }]
     );
 }
 
@@ -42,7 +46,7 @@ fn a_parsed_field_cuts_with_the_text_cutter() {
 fn a_cutter_this_node_lacks_fails_loud() {
     let mut field = body();
     field.cutter = "scenes".into();
-    let error = chunk_cutter("Article", &field).unwrap_err();
+    let error = chunk_cutter("Article", &field, &Cutters::default()).unwrap_err();
     assert!(
         matches!(&error, Error::UnknownCutter {
             field,
