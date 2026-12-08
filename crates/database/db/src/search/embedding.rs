@@ -1,9 +1,7 @@
 use crate::error::{Error, Result as DbResult};
 use crate::search::EmbeddingClientConfig;
 use document::{Document, NormalValue};
-use inputs::embeddings::{
-    call_embedding_fitting, known_embedding_input_tokens, EmbeddingCallError, EMBEDDING_TIMEOUT,
-};
+use inputs::embeddings::{call_embedding_fitting, EmbeddingCallError, EMBEDDING_TIMEOUT};
 use rapidhash::RapidHashSet;
 use schema::VectorEmbeddingDescription;
 use serde::{Deserialize, Serialize};
@@ -280,9 +278,7 @@ pub(crate) async fn resolve_prepared_embedding_request(request: &[u8]) -> Result
         Some(chars) => inputs::embeddings::cut_to_chars(&request.text, chars),
         None => &request.text,
     };
-    let limit = request
-        .max_tokens
-        .or_else(|| known_embedding_input_tokens(&request.provider, &request.model));
+    let limit = request.max_tokens;
     let embedding = call_embedding_fitting(
         &client,
         &request.provider,
@@ -338,7 +334,7 @@ pub async fn embed_text(
 }
 
 /// Embed query text in `provider`'s request form, as document embeddings are
-/// sent. A refused text is cut to the model's published limit only: this
+/// sent. A refused text is cut to the limit the refusal names only: this
 /// helper does not ask the provider's model metadata, which the embedding
 /// service does for documents and for a search's query text.
 pub async fn embed_text_with_provider(
@@ -349,7 +345,7 @@ pub async fn embed_text_with_provider(
 ) -> DbResult<Vec<f64>> {
     let input = query_input(embedding_config, provider, text, model, None).map_err(Error::other)?;
     let client = inputs::embeddings::shared_client()?;
-    let limit = known_embedding_input_tokens(&input.provider, &input.model);
+    let limit: Option<u32> = None;
     call_embedding_fitting(
         &client,
         &input.provider,
