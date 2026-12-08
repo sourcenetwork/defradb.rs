@@ -27,7 +27,7 @@ p2p = [
 ]
 # Opt in only when the application uses the OS keyring backend.
 system-keyring = ["keyring/system"]
-# Native host (event channel). Default-on.
+# Native host (event channel and provider-backed embeddings). Default-on.
 native = ["db/native", "defra-p2p-adapter?/native"]
 # Vera document ACP. Default-on; omit for local-only ACP.
 vera = ["dep:vera"]

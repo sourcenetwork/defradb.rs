@@ -7,6 +7,9 @@ use db::index::vector::engine::hnsw::Hnsw;
 use db::index::vector::params::{Params, DEFAULT_M};
 use db::index::vector::store::{MemoryNodeStore, NodeId};
 use defra_core::vector::{dot, squared_euclidean, Metric, Tier};
+use defra_wasm::DefraClient;
+use serde_json::{json, Value};
+use wasm_bindgen::JsValue;
 use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -224,4 +227,69 @@ async fn the_graph_returns_the_nearest_neighbours() {
         overlap >= K - 1,
         "browser recall must match the host's: got {found:?}, exact {exact:?}"
     );
+}
+
+#[wasm_bindgen_test]
+#[mantra_macros::req_test("defra.wasm.remote_embeddings")]
+async fn browser_generated_vectors_are_refused_and_caller_vectors_are_kept() {
+    let db_name = format!("remote_embeddings_{}", js_sys::Date::now());
+    let config = serde_wasm_bindgen::to_value(&json!({ "dbName": db_name })).unwrap();
+    let mut client = DefraClient::create(config).await.unwrap();
+    client
+        .add_collection(
+            r#"type Article {
+                text: String
+                vector: [Float32!] @embedding(
+                    fields: ["text"],
+                    provider: "openai",
+                    model: "text-embedding-3-small",
+                    url: "http://127.0.0.1:9/v1"
+                )
+            }"#,
+        )
+        .await
+        .unwrap();
+
+    let refused = client
+        .exec_request(
+            r#"mutation { add_Article(input: {text: "generated"}) { text } }"#,
+            JsValue::UNDEFINED,
+        )
+        .await
+        .unwrap();
+    let refused: Value = serde_wasm_bindgen::from_value(refused).unwrap();
+    let message = refused["gql"]["errors"][0]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("generated vector did not fail cleanly: {refused}"));
+    assert!(
+        message.contains("remote embedding requests are not available in this build"),
+        "{refused}"
+    );
+    assert!(refused["gql"]["data"].is_null(), "{refused}");
+
+    let supplied = client
+        .exec_request(
+            r#"mutation {
+                add_Article(input: {text: "supplied", vector: [1, 2, 3]}) {
+                    text
+                    vector
+                }
+            }"#,
+            JsValue::UNDEFINED,
+        )
+        .await
+        .unwrap();
+    let supplied: Value = serde_wasm_bindgen::from_value(supplied).unwrap();
+    assert!(supplied["gql"].get("errors").is_none(), "{supplied}");
+    assert_eq!(
+        supplied["gql"]["data"]["add_Article"][0]["text"],
+        "supplied"
+    );
+    let vector = supplied["gql"]["data"]["add_Article"][0]["vector"]
+        .as_array()
+        .unwrap_or_else(|| panic!("caller-supplied vector was not returned: {supplied}"));
+    assert_eq!(vector.len(), 3, "{supplied}");
+    for (got, want) in vector.iter().zip([1.0, 2.0, 3.0]) {
+        assert_eq!(got.as_f64(), Some(want), "{supplied}");
+    }
 }
