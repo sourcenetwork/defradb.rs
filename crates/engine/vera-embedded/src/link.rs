@@ -30,22 +30,11 @@ pub(crate) struct Link {
 pub(crate) struct LinkedRpc {
     pub rpc: LocalRpc,
     pub backup: bool,
-    #[cfg(feature = "node")]
-    retirement: Option<vera_node::RetirementWatch>,
-    #[cfg(all(feature = "node", test))]
-    retirement_fixture: Option<vera_node::PlannedVoterRetirement>,
 }
 
 impl Link {
     pub(crate) fn new(rpc: LocalRpc, backup: bool) -> Self {
-        Self::with_target(LinkedRpc {
-            rpc,
-            backup,
-            #[cfg(feature = "node")]
-            retirement: None,
-            #[cfg(all(feature = "node", test))]
-            retirement_fixture: None,
-        })
+        Self::with_target(LinkedRpc { rpc, backup })
     }
 
     fn with_target(target: LinkedRpc) -> Self {
@@ -61,42 +50,13 @@ impl Link {
         Self::with_target(LinkedRpc::hosted(node, backup))
     }
 
-    #[cfg(feature = "node")]
-    pub(crate) fn retirement_watch(&self) -> Option<vera_node::RetirementWatch> {
-        self.rpc.load_clone()?.retirement.clone()
-    }
-
-    #[cfg(feature = "node")]
-    pub(crate) fn planned_retirement(&self) -> Option<vera_node::PlannedVoterRetirement> {
-        self.rpc.load_clone()?.planned_retirement()
-    }
-
-    #[cfg(all(feature = "node", test))]
-    pub(crate) fn retire_fixture(&self, retirement: vera_node::PlannedVoterRetirement) {
-        self.rpc.rcu(|current| {
-            current.as_ref().map(|target| {
-                Arc::new(LinkedRpc {
-                    rpc: target.rpc.clone(),
-                    backup: target.backup,
-                    retirement: target.retirement.clone(),
-                    retirement_fixture: Some(retirement),
-                })
-            })
-        });
-    }
-
     /// The method table, unless the link is closed.
     pub(crate) fn rpc(&self) -> Option<LocalRpc> {
         self.target().map(|target| target.rpc.clone())
     }
 
     pub(crate) fn target(&self) -> Option<Arc<LinkedRpc>> {
-        let target = self.rpc.load_clone()?;
-        #[cfg(feature = "node")]
-        if target.planned_retirement().is_some() {
-            return None;
-        }
-        Some(target)
+        self.rpc.load_clone()
     }
 
     /// The node each submission sent through the link went to.
@@ -125,8 +85,6 @@ impl Link {
         self.replace_target(LinkedRpc {
             rpc: rpc.clone(),
             backup,
-            retirement: None,
-            retirement_fixture: None,
         });
     }
 
@@ -150,18 +108,7 @@ impl LinkedRpc {
         Self {
             rpc: node.rpc().clone(),
             backup,
-            retirement: Some(node.retirement_watch()),
-            #[cfg(test)]
-            retirement_fixture: None,
         }
-    }
-
-    fn planned_retirement(&self) -> Option<vera_node::PlannedVoterRetirement> {
-        #[cfg(test)]
-        if self.retirement_fixture.is_some() {
-            return self.retirement_fixture;
-        }
-        self.retirement.as_ref()?.current()
     }
 }
 

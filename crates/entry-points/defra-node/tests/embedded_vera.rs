@@ -47,6 +47,8 @@ mod rpc_port;
 #[path = "embedded_vera/strict_reads.rs"]
 mod strict_reads;
 
+#[path = "embedded_vera/home.rs"]
+mod home;
 #[path = "embedded_vera/switching.rs"]
 mod switching;
 
@@ -460,8 +462,9 @@ fn a_second_node_shares_the_first_nodes_vera_deployment() {
         let second = Node::builder()
             .with_vera(VeraConfig {
                 rpc_address: format!("http://{rpc}"),
-                consensus_key: trust.consensus_key,
+                consensus_key: String::new(),
                 genesis_id: None,
+                home: Some(trust.home),
                 deployment_id: trust.chain_id,
                 actor: VeraActor::Signer(second_signer),
                 worker_dir: second_dir.join("worker"),
@@ -1119,8 +1122,9 @@ fn a_restart_settles_a_change_the_chain_could_not_take() {
                         .data_path(home.join("data"))
                         .with_vera(VeraConfig {
                             rpc_address: format!("http://{rpc}"),
-                            consensus_key: trust.consensus_key,
+                            consensus_key: String::new(),
                             genesis_id: Some(genesis_id),
+                            home: Some(trust.home),
                             deployment_id: trust.chain_id,
                             actor: VeraActor::Signer(signer),
                             worker_dir: home.join("worker"),
@@ -1242,8 +1246,9 @@ fn an_idle_node_settles_a_staged_grant_once_its_deployment_is_back() {
             .data_path(home.join("data"))
             .with_vera(VeraConfig {
                 rpc_address: format!("http://{rpc}"),
-                consensus_key: trust.consensus_key,
+                consensus_key: String::new(),
                 genesis_id: None,
+                home: Some(trust.home),
                 deployment_id: trust.chain_id,
                 actor: VeraActor::Signer(Arc::clone(&signer)),
                 worker_dir: home.join("worker"),

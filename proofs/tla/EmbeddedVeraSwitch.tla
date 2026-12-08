@@ -61,8 +61,8 @@
 \*      began after the stop did: a step already running may spawn one
 \*      before it sees the stop, which the stop then waits for
 \*      - INV_NoStartAfterStop;
-\*   3. the slot holds a halted node while nobody writes it, so stop, term
-\*      and export answer for a node that is gone - INV_SlotRuns;
+\*   3. the slot holds a halted node while nobody writes it, so stop and term
+\*      answer for a node that is gone - INV_SlotRuns;
 \*   4. the stop reports that it stopped the node while a Vera node thread
 \*      still runs and holds the directory - INV_StoppedMeansEnded;
 \*   5. the slot records another device than the node in it runs as, so
@@ -137,8 +137,7 @@
 \* two_devices_switch_the_active_role_and_settle_what_the_backup_owed, and
 \* crates/entry-points/defra-node/tests/embedded_vera/switch_recovery.rs
 \* a_stop_during_a_switch_starts_no_node,
-\* a_stop_during_a_switch_waits_for_the_node and
-\* a_failed_take_over_is_completed_in_place,
+\* a_stop_during_a_switch_waits_for_the_node,
 \* a_dropped_switch_leaves_a_recoverable_slot and
 \* a_failed_follow_report_leaves_the_started_backup_running;
 \* crates/engine/vera-embedded/src/host/tests.rs

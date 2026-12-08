@@ -2,7 +2,7 @@
 
 use vera_domain::{TermChange, TermCut};
 
-use super::super::{Deployment, HostDevice};
+use super::super::HostDevice;
 use super::committed;
 
 fn change(term: u64) -> TermChange {
@@ -18,31 +18,15 @@ fn change(term: u64) -> TermChange {
 }
 
 fn active() -> HostDevice {
-    let deployment = Deployment {
-        sealed_bulletin: false,
-        chain_id: 9405,
-        threshold: 1,
-        operator_keys: vec![
-            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".to_owned(),
-        ],
-        created: 1,
-        policies: Vec::new(),
-        devices: Vec::new(),
-    }
-    .deal("127.0.0.1:0".parse().expect("address"))
-    .expect("deployment");
     HostDevice::Active {
-        deployment: Box::new(deployment),
+        record: None,
         switching: None,
     }
 }
 
 fn backup() -> HostDevice {
-    let HostDevice::Active { deployment, .. } = active() else {
-        unreachable!("active() makes an active device");
-    };
     HostDevice::Backup {
-        record: deployment.record().to_vec(),
+        record: Vec::new(),
         active: "127.0.0.1:1".parse().expect("address"),
         switching: None,
     }

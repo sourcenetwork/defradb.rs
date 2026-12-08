@@ -10,9 +10,9 @@ use crate::{EmbeddedVeraConfig, EmbeddedVeraTransport, Error, Result};
 /// [`Node::shutdown`](crate::Node::shutdown); a setup that fails after the
 /// node started drops it, which tells it to stop.
 ///
-/// The provider trusts the consensus key of the deployment this process
-/// created or reopened, and verifies every receipt, proof and header against
-/// it as it does over the network. Once the node stops, by shutdown or on
+/// The provider trusts the home this process created or reopened, from its
+/// genesis record, and verifies every receipt, proof and header under the
+/// home's committees as it does over the network. Once the node stops, by shutdown or on
 /// its own, its transport refuses every call, so a decision that was not
 /// asked before fails. Document ACP remembers a decision under the verified
 /// state it was read at and may repeat it while that state is fresh, which
@@ -25,8 +25,7 @@ pub(crate) async fn start(
 ) -> Result<DocumentAcpSetup> {
     let transport = match &config.transport {
         EmbeddedVeraTransport::Provided(transport)
-        | EmbeddedVeraTransport::PairedBackup { transport, .. }
-        | EmbeddedVeraTransport::RetiredBackup { transport, .. } => transport.clone(),
+        | EmbeddedVeraTransport::PairedBackup { transport, .. } => transport.clone(),
         EmbeddedVeraTransport::PairedActive { transport, .. } => {
             if !matches!(
                 &config.device,
@@ -76,13 +75,11 @@ pub(crate) async fn start(
     };
     let (pins, use_remote_archive) = match &config.transport {
         EmbeddedVeraTransport::PairedBackup { finality, .. } => (finality.as_ref(), true),
-        EmbeddedVeraTransport::RetiredBackup { finality, .. }
-        | EmbeddedVeraTransport::PairedActive { finality, .. } => (Some(finality), false),
+        EmbeddedVeraTransport::PairedActive { finality, .. } => (Some(finality), false),
         _ => (None, false),
     };
     let mut route = match &config.transport {
-        EmbeddedVeraTransport::PairedBackup { .. }
-        | EmbeddedVeraTransport::RetiredBackup { .. } => {
+        EmbeddedVeraTransport::PairedBackup { .. } => {
             Some(transport.proof_rpc.clone().ok_or_else(|| {
                 Error::VeraProvider(vera::ProviderError::Config(
                     "a paired backup requires an RPC route to the active device".into(),
@@ -92,17 +89,17 @@ pub(crate) async fn start(
         _ => None,
     };
     let finality_pin = pins.map(|pins| vera_embedded::Mldsa65ActivationPin {
-        epoch: pins.activation_epoch,
+        epoch: pins.activation_epoch.get(),
         scheme: pins.scheme,
         commitment: pins.activation_commitment.into(),
         archive: route.as_ref().filter(|_| use_remote_archive).map(|url| {
             vera_embedded::Mldsa65EvidenceArchive {
                 url: url.clone(),
-                through_epoch: pins.required_through,
+                through_epoch: pins.required_through.get(),
             }
         }),
     });
-    let mut host = vera_embedded::HostConfig {
+    let host = vera_embedded::HostConfig {
         transport,
         data_dir: config.data_dir.clone(),
         deployment: config.deployment.clone(),
@@ -116,20 +113,6 @@ pub(crate) async fn start(
         &config.transport,
         EmbeddedVeraTransport::PairedActive { .. }
     );
-    if paired_active {
-        let candidate = host.clone();
-        let pin = finality_pin
-            .clone()
-            .expect("paired active Vera has a finality pin");
-        if let Some((backup, certified_rpc)) = edge
-            .spawn_blocking(move || candidate.recover_retired_backup(pin))
-            .await
-            .map_err(Error::EdgeRuntime)??
-        {
-            host = backup;
-            route = Some(certified_rpc);
-        }
-    }
     let node = vera_embedded::HostedNode::start_serving_with_finality(
         host,
         config.rpc_listen,
@@ -199,19 +182,11 @@ pub(crate) async fn start(
         ),
         (None, None) => transport.clone(),
     };
-    let consensus_key = node.consensus_key();
     let tuning = &config.tuning;
-    let local_finality = if finality.is_none() {
-        let data = config.data_dir.clone();
-        edge.spawn_blocking(move || local_finality(&data))
-            .await
-            .map_err(Error::EdgeRuntime)??
-    } else {
-        None
-    };
-    let provider = match (finality, local_finality, &config.actor) {
-        (Some((url, pins)), None, actor) => {
-            let signer = embedded_signer(actor)?;
+    let provider = match finality {
+        Some((url, pins)) => {
+            let historical_key = node.home_trust_root()?.historical_key;
+            let signer = embedded_signer(&config.actor)?;
             let endpoint = node
                 .hybrid_rpc()
                 .expect("pinned paired node has a shared endpoint");
@@ -225,7 +200,7 @@ pub(crate) async fn start(
                 rpc,
                 transport,
                 archive,
-                consensus_key,
+                &hex::encode(historical_key),
                 node.genesis_id(),
                 pins,
                 signer,
@@ -236,49 +211,21 @@ pub(crate) async fn start(
             )
             .await
         }
-        (None, Some(verifier), actor) => {
-            vera::VeraRsProvider::with_live_verifier(
+        // The node runs in this process: its finality is rooted in its own
+        // genesis record, and later committees come from its committee
+        // evidence through the same transport.
+        None => {
+            vera::VeraRsProvider::with_transition(
                 rpc,
                 transport,
-                Arc::new(verifier),
-                embedded_signer(actor)?,
+                node.home_trust()?,
+                embedded_signer(&config.actor)?,
                 worker,
                 tuning,
                 event_bus,
                 edge,
             )
             .await
-        }
-        (None, None, crate::EmbeddedVeraActor::Secp256k1Key(key)) => {
-            vera::VeraRsProvider::with_transport(
-                rpc,
-                transport,
-                consensus_key,
-                vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-                key,
-                worker,
-                tuning,
-                event_bus,
-                edge,
-            )
-            .await
-        }
-        (None, None, crate::EmbeddedVeraActor::Signer(signer)) => {
-            vera::VeraRsProvider::with_signer(
-                rpc,
-                transport,
-                consensus_key,
-                vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-                Arc::clone(signer),
-                worker,
-                tuning,
-                event_bus,
-                edge,
-            )
-            .await
-        }
-        (Some(_), Some(_), _) => {
-            unreachable!("a paired backup uses its configured remote proof source")
         }
     };
     let provider = Arc::new(provider.map_err(Error::VeraProvider)?);
@@ -313,36 +260,6 @@ fn embedded_signer(
         }
         crate::EmbeddedVeraActor::Signer(signer) => Ok(Arc::clone(signer)),
     }
-}
-
-fn local_finality(
-    directory: &std::path::Path,
-) -> Result<Option<vera_embedded::Mldsa65LiveFinality>> {
-    use vera_embedded::{
-        BlockId, Mldsa65EvidenceStore, Mldsa65LiveFinality, Mldsa65ScheduleAnchor,
-    };
-    let failed = |error: &dyn std::fmt::Display| {
-        Error::VeraProvider(vera::ProviderError::Config(format!(
-            "embedded Vera finality: {error}"
-        )))
-    };
-    let Some(pin) =
-        vera_embedded::read_mldsa65_activation_pin(directory).map_err(|error| failed(&error))?
-    else {
-        return Ok(None);
-    };
-    let genesis =
-        vera_embedded::read_solo_public_genesis(directory).map_err(|error| failed(&error))?;
-    Ok(Some(Mldsa65LiveFinality::from_local_pin(
-        Mldsa65ScheduleAnchor {
-            genesis: BlockId(genesis.genesis_id.into()),
-            historical_key: genesis.consensus_key,
-            epoch_length: genesis.blocks_per_epoch,
-            activation_commitment: pin.commitment,
-        },
-        pin.epoch,
-        Mldsa65EvidenceStore::new(directory.join("committee-evidence")),
-    )))
 }
 
 /// Read the existing embedded validator transport seed from protected custody.

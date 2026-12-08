@@ -4,15 +4,12 @@ use std::num::NonZeroU64;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
+use vera_domain::FinalityTrust as _;
 use vera_jsonrpc::{LocalRpc, LocalRpcError};
-use vera_node::{DeviceKey, SoloDeployment};
+use vera_node::DeviceKey;
 
 use super::{Deployment, DeviceChange, HostConfig, HostDevice, HostedNode};
 use crate::SignedAdministrativeRequest;
-
-/// Short enough for the retained history to pass block 1 within minutes at
-/// the daemon's cadence.
-const BLOCKS_PER_EPOCH: u64 = 32;
 
 /// The code Vera answers a read below its retained history with.
 const PRUNED: i32 = 4444;
@@ -24,53 +21,44 @@ fn account() -> vera_client::Secp256k1SigningKey {
     vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).expect("account key")
 }
 
-/// An active device whose deployment has epochs of [`BLOCKS_PER_EPOCH`].
+/// A lone validator's deployment, with a home's 256-block epochs.
 fn config(directory: &std::path::Path) -> HostConfig {
-    let deployment = Deployment {
-        sealed_bulletin: false,
-        chain_id: 9407,
-        threshold: 1,
-        operator_keys: vec![
-            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".to_owned(),
-        ],
-        created: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock after 1970")
-            .as_secs(),
-        policies: Vec::new(),
-        devices: Vec::new(),
-    };
-    let listen = "127.0.0.1:0".parse().expect("address");
-    let dealt = deployment.deal(listen).expect("deployment");
-    let mut record: serde_json::Value = serde_json::from_slice(dealt.record()).expect("record");
-    record["blocks_per_epoch"] = json!(BLOCKS_PER_EPOCH);
-    let short = SoloDeployment::new(
-        serde_json::to_vec_pretty(&record).expect("record"),
-        dealt.keys().clone(),
-    );
     HostConfig {
         transport: Default::default(),
         data_dir: directory.to_path_buf(),
-        deployment,
-        device: HostDevice::Active {
-            deployment: Box::new(short),
-            switching: None,
+        deployment: Deployment {
+            sealed_bulletin: false,
+            chain_id: 9407,
+            threshold: 1,
+            operator_keys: vec![
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".to_owned(),
+            ],
+            created: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock after 1970")
+                .as_secs(),
+            policies: Vec::new(),
+            devices: Vec::new(),
         },
-        listen,
+        device: HostDevice::Alone,
+        listen: "127.0.0.1:0".parse().expect("address"),
         dialable: None,
         start_deadline: Duration::from_secs(60),
         stop_deadline: Duration::from_secs(10),
     }
 }
 
-/// Vera's answer for block 1, verified under `host`'s consensus key: its
-/// parent, or the code it refused the block with.
+/// Vera's answer for block 1, verified under the home's committee of epoch
+/// 0: its parent, or the code it refused the block with.
 async fn first_block(host: &HostedNode, rpc: &LocalRpc) -> Result<[u8; 32], Option<i32>> {
     match rpc
         .request::<vera_domain::LightBlock>("vera_getLightBlock", vec![json!("0x1")])
         .await
     {
-        Ok(light) => vera_domain::verify_finalized_block(&light, &host.trusted)
+        Ok(light) => host
+            .home_trust()
+            .map_err(|_| None)?
+            .finalized_block(&light)
             .map(|block| block.parent.0 .0)
             .map_err(|_| None),
         Err(LocalRpcError::Call { code, .. }) => Err(Some(code)),
@@ -82,8 +70,8 @@ async fn first_block(host: &HostedNode, rpc: &LocalRpc) -> Result<[u8; 32], Opti
 /// pruned: the device request names it, and the account key's change applies.
 ///
 /// Vera retains at least 1,024 cached revisions, a rewind of 1,024 and two
-/// epochs, so the node finalizes more than 2,112 blocks before it prunes
-/// block 1: minutes, whatever the epoch. The nightly run of the Vera feature
+/// epochs, so the node finalizes more than 2,560 blocks before it prunes
+/// block 1: minutes at the daemon's cadence. The nightly run of the Vera feature
 /// tests runs it (`.github/workflows/ci.yml`).
 #[nuclei::test]
 #[ignore = "Runs a node past its retained history for minutes; nightly Vera feature tests"]
@@ -91,8 +79,9 @@ async fn first_block(host: &HostedNode, rpc: &LocalRpc) -> Result<[u8; 32], Opti
 async fn a_device_request_names_the_genesis_after_block_one_is_pruned() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
-    let retained =
-        vera_node::minimum_history_retention(NonZeroU64::new(BLOCKS_PER_EPOCH).expect("epoch"));
+    let retained = vera_node::minimum_history_retention(
+        NonZeroU64::new(vera_node::SOLO_BLOCKS_PER_EPOCH).expect("epoch"),
+    );
     let host = HostedNode::start_tuned(config(directory.path()), &edge, |settings| {
         // The daemon's cadence crosses the retained window in minutes.
         settings.pacing = None;

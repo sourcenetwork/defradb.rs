@@ -50,7 +50,7 @@ pub struct SharedVera {
     /// Whether the deployment was stopped, which `config` reports without
     /// waiting on the lock it is not allowed to take from a sync context.
     stopped: std::sync::atomic::AtomicBool,
-    consensus_key: String,
+    home: vera::vera_rs::HomeTrust,
     deployment_id: u64,
     rpc: SocketAddr,
     _directory: TempDir,
@@ -102,7 +102,7 @@ impl SharedVera {
         .await?;
         let rpc = node.rpc_addr().ok_or(VeraStartError::NoListener)?;
         Ok(Self {
-            consensus_key: node.consensus_key().to_owned(),
+            home: node.home_trust_root()?,
             deployment_id: node.chain_id(),
             stopped: std::sync::atomic::AtomicBool::new(false),
             node: regolith::sync::Mutex::new(Some(node)),
@@ -142,8 +142,9 @@ impl SharedVera {
         );
         Ok(defra_node::VeraConfig {
             rpc_address: format!("http://{}", self.rpc),
-            consensus_key: self.consensus_key.clone(),
+            consensus_key: String::new(),
             genesis_id: None,
+            home: Some(self.home.clone()),
             deployment_id: self.deployment_id,
             actor: defra_node::VeraActor::Secp256k1Key(actor_key.to_vec()),
             worker_dir: home.join("worker"),

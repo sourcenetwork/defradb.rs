@@ -29,8 +29,8 @@ use futures::future::BoxFuture;
 use regolith::sync::{ArrayQueue, Atom};
 use serde_json::Value;
 use vera::vera_rs::{
-    AcpTransport, GenesisSource, HeaderStream, NativeWorker, RpcTransport, TransportError,
-    VeraRsClient, VeraRsProvider,
+    AcpTransport, HeaderStream, NativeWorker, RpcTransport, TransportError, VeraRsClient,
+    VeraRsProvider,
 };
 use vera::{AcpTuning, VeraProvider};
 use vera_client::administration::{
@@ -42,8 +42,8 @@ use vera_domain::NativeRequest;
 use vera_embedded::EmbeddedTransport;
 use vera_modules::vera::abi::IVera;
 use vera_node::{
-    Device, DeviceKey, EmbedError, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis,
-    Switching, TermRefusal,
+    Device, DeviceKey, EmbedError, EmbeddedConfig, EmbeddedNode, SoloGenesis, Switching,
+    TermRefusal,
 };
 
 const CHAIN_ID: u64 = 9_461;
@@ -179,14 +179,14 @@ struct Paired {
     backup: EmbeddedConfig,
 }
 
-/// The devices of `deployment` with transport keys `keys`, which its
-/// genesis lists: a handover names a listed successor.
-fn pair(directories: [&Path; 2], deployment: &SoloDeployment, keys: [DeviceKey; 2]) -> [Paired; 2] {
+/// The devices of the home whose record is `record`, with transport keys
+/// `keys`, which its genesis lists with each device's own voter key: a
+/// handover names a listed successor.
+fn pair(directories: [&Path; 2], record: &[u8], keys: [DeviceKey; 2]) -> [Paired; 2] {
     let addresses = [free_address(), free_address()];
     std::array::from_fn(|this| {
         let other = 1 - this;
-        let mut active =
-            EmbeddedConfig::adopt(directories[this], deployment.clone(), addresses[this]).unwrap();
+        let mut active = support::validating(directories[this], record, addresses[this]);
         active.switching = Some(Switching::new(
             keys[this].clone(),
             vec![Device {
@@ -239,19 +239,32 @@ async fn enroll_worker(node: &EmbeddedNode, transport: Arc<Following>, change: C
         .unwrap()
         .sign_native_tx(vera_client::VERA_ADDRESS, calldata.into())
         .unwrap();
-    let client = VeraRsClient::with_transport(transport);
+    let client = VeraRsClient::with_transport(transport.clone());
     let id = client.send(&wire).await.unwrap();
-    wait_success(node, &client, id).await;
+    wait_success(node, transport, &client, id).await;
 }
 
-async fn wait_success(node: &EmbeddedNode, client: &VeraRsClient, id: B256) {
+/// Wait for `id`'s receipt to succeed, verified under the home's committees,
+/// which `transport` serves the evidence of past epoch 0.
+async fn wait_success(
+    node: &EmbeddedNode,
+    transport: Arc<Following>,
+    client: &VeraRsClient,
+    id: B256,
+) {
+    let trust = acp_light_client::FollowedSchedule::new(
+        vera_embedded::home_trust(&node.record().unwrap(), node.genesis_id().0).unwrap(),
+        transport,
+    );
     eventually(Duration::from_secs(60), || async {
+        let head = height(node).await / support::BLOCKS_PER_EPOCH;
+        trust.refresh_through(head).await.unwrap();
         let response = client
-            .receipt(id, node.consensus_key())
+            .receipt(id, &trust)
             .await
             .unwrap()
             .ok_or("receipt pending")?;
-        let receipt = response.verify(id, node.consensus_key()).unwrap();
+        let receipt = response.verify_with_finality(id, &trust).unwrap();
         assert!(receipt.success(), "{receipt:?}");
         Ok::<_, &str>(())
     })
@@ -332,10 +345,15 @@ async fn observe(
         .await
 }
 
+/// What a provider of the home trusts: its genesis record and block.
+struct Trust {
+    record: Vec<u8>,
+    genesis: [u8; 32],
+}
+
 async fn provider(
     transport: Arc<Following>,
-    consensus_key: &str,
-    genesis: GenesisSource,
+    trust: &Trust,
     root: &Path,
     edge: &edge::Edge,
     bus: Option<std::sync::Arc<dyn events::Bus>>,
@@ -343,12 +361,11 @@ async fn provider(
     let keyring =
         Arc::new(keyring::FileKeyring::open(root.join("keys"), b"test-password").unwrap());
     let worker = NativeWorker::open_with_keyring(&root.join("worker"), keyring, CHAIN_ID).unwrap();
-    VeraRsProvider::with_transport(
+    VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        consensus_key,
-        genesis,
-        &[42; 32],
+        vera_embedded::home_trust(&trust.record, trust.genesis).unwrap(),
+        Arc::new(vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).unwrap()),
         worker,
         &AcpTuning::default(),
         bus,
@@ -411,10 +428,10 @@ async fn rotated_takeover(competing_rotation: bool) {
         policies: Vec::new(),
         devices: keys.iter().map(DeviceKey::public_key).collect(),
     };
-    let deployment = SoloDeployment::create(&identity, free_address()).unwrap();
+    let record = support::home(&identity, &[directories[0].path(), directories[1].path()]);
     let [laptop_device, phone_device] = pair(
         [directories[0].path(), directories[1].path()],
-        &deployment,
+        &record,
         keys,
     );
     let laptop = EmbeddedNode::start(laptop_device.active.clone())
@@ -423,29 +440,21 @@ async fn rotated_takeover(competing_rotation: bool) {
     let phone = EmbeddedNode::start(phone_device.backup.clone())
         .await
         .unwrap();
-    let consensus_key = hex::encode(commonware_codec::Encode::encode(laptop.consensus_key()));
+    let trust = Trust {
+        record: record.clone(),
+        genesis: laptop.genesis_id().0,
+    };
 
     let transport = Arc::new(Following::new(&laptop, &edge));
     let bus = Arc::new(events::ChannelBus::default());
     let mut takeover_reports = bus.subscribe(&[events::EventName::AcpTakeoverReconciled]);
     let named_root = root.path().join("named");
-    let genesis = GenesisSource::Hosted(laptop.genesis_id().0);
     let named = provider(
         transport.clone(),
-        &consensus_key,
-        genesis,
+        &trust,
         &named_root,
         &edge,
         Some(bus.clone()),
-    )
-    .await;
-    let unnamed = provider(
-        transport.clone(),
-        &consensus_key,
-        GenesisSource::Unnamed,
-        &root.path().join("unnamed"),
-        &edge,
-        None,
     )
     .await;
     let owner = named.self_did().unwrap();
@@ -464,8 +473,7 @@ async fn rotated_takeover(competing_rotation: bool) {
     }
     let named = provider(
         transport.clone(),
-        &consensus_key,
-        genesis,
+        &trust,
         &named_root,
         &edge,
         Some(bus.clone()),
@@ -502,6 +510,7 @@ async fn rotated_takeover(competing_rotation: bool) {
     let accepted = transport.accepted_submission.lock().unwrap().unwrap();
     wait_success(
         &laptop,
+        transport.clone(),
         &VeraRsClient::with_transport(transport.clone()),
         accepted,
     )
@@ -509,8 +518,7 @@ async fn rotated_takeover(competing_rotation: bool) {
     drop(named);
     let named = provider(
         transport.clone(),
-        &consensus_key,
-        genesis,
+        &trust,
         &named_root,
         &edge,
         Some(bus.clone()),
@@ -587,10 +595,7 @@ async fn rotated_takeover(competing_rotation: bool) {
         }
     };
     assert!(change.cut.height < laptop_head);
-    phone
-        .take_over(deployment.keys().clone(), certify(change))
-        .await
-        .unwrap();
+    phone.take_over(certify(change)).await.unwrap();
     assert_eq!(phone.term(), 1);
     let [kept, rotated, granted, lost] =
         [1, 2, 3, 4].map(|sequence| journaled(&named_root, sequence));
@@ -600,15 +605,7 @@ async fn rotated_takeover(competing_rotation: bool) {
     assert!(!holds(&phone, &granted).await && !holds(&phone, &lost).await);
     if competing_rotation {
         let rival_transport = Arc::new(Following::new(&phone, &edge));
-        let rival = provider(
-            rival_transport,
-            &consensus_key,
-            genesis,
-            &rival_root,
-            &edge,
-            None,
-        )
-        .await;
+        let rival = provider(rival_transport, &trust, &rival_root, &edge, None).await;
         let competing = rival
             .stage_hybrid_worker_rotation(NonZeroU64::MIN)
             .await
@@ -732,7 +729,6 @@ async fn rotated_takeover(competing_rotation: bool) {
     );
     assert_ne!(overtaken.position.block_hash, before.position.block_hash);
     assert!(overtaken.position.height > change.cut.height);
-    assert!(unnamed.read_certified_assignments(query).await.is_err());
 
     assert!(named
         .delete_relationship(&delegation, &policy, "document", "kept", "reader", &reader)
@@ -749,19 +745,10 @@ async fn rotated_takeover(competing_rotation: bool) {
     assert_eq!(empty.position.term, 1);
     assert!(empty.position.height > after.position.height);
 
-    // Without the genesis identifier, the term above 0 is refused: no read,
-    // and no observation, is answered from the new term.
-    assert!(unnamed
-        .verify_access(&policy, "document", "kept", "read", &owner)
-        .await
-        .is_err());
-    assert!(
-        observe(&unnamed, &owner, &policy).await.is_err(),
-        "an observation is not answered from an unchecked term"
-    );
-
     phone.stop().await.unwrap();
 }
 
 #[path = "term_takeover/bulletin_fence.rs"]
 mod bulletin_fence;
+#[path = "support/home.rs"]
+mod support;

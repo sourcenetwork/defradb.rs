@@ -7,8 +7,7 @@ use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
 use serde_json::Value;
 use vera::vera_rs::{
-    GenesisSource, NativeWorker, RpcTransport, SealedBulletinCommand, SealedBulletinError,
-    VeraRsProvider,
+    NativeWorker, RpcTransport, SealedBulletinCommand, SealedBulletinError, VeraRsProvider,
 };
 use vera::AcpTuning;
 use vera_client::bulletin::sealed::{DeviceEncryptionKey, ReaderPossession, SealedPostError};
@@ -117,15 +116,14 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         let worker = NativeWorker::open_with_keyring(&worker_dir, keyring.clone(), DEPLOYMENT)
             .expect("worker");
         let publisher = worker.did().to_owned();
-        let provider = VeraRsProvider::with_transport(
+        let provider = VeraRsProvider::with_transition(
             Arc::new(LoseSubmissionReply {
                 transport: transport.clone(),
                 fault: lost_reply.clone(),
             }),
             transport.clone(),
-            node.consensus_key(),
-            GenesisSource::Hosted(node.genesis_id()),
-            &[42; 32],
+            node.home_trust().expect("home trust"),
+            Arc::new(vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key")),
             worker,
             &tuning,
             None,

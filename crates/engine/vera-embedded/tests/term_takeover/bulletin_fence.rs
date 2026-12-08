@@ -1,13 +1,11 @@
-use super::{certify, eventually, free_address, height, now, pair, provider, run_until, Following};
+use super::{certify, eventually, height, now, pair, provider, run_until, Following};
 use super::{ACCOUNT_KEY, CHAIN_ID};
 use std::sync::Arc;
 use std::time::Duration;
 
-use vera::vera_rs::{
-    DeviceEncryptionKey, GenesisSource, SealedBulletinCommand as Command, SealedBulletinError,
-};
+use vera::vera_rs::{DeviceEncryptionKey, SealedBulletinCommand as Command, SealedBulletinError};
 use vera::VeraProvider as _;
-use vera_node::{DeviceKey, EmbeddedNode, SoloDeployment, SoloGenesis};
+use vera_node::{DeviceKey, EmbeddedNode, SoloGenesis};
 
 #[nuclei::test]
 async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
@@ -33,10 +31,10 @@ async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
         policies: Vec::new(),
         devices: keys.iter().map(DeviceKey::public_key).collect(),
     };
-    let deployment = SoloDeployment::create(&identity, free_address()).unwrap();
+    let record = super::support::home(&identity, &[directories[0].path(), directories[1].path()]);
     let [laptop_device, phone_device] = pair(
         [directories[0].path(), directories[1].path()],
-        &deployment,
+        &record,
         keys,
     );
     let laptop = EmbeddedNode::start(laptop_device.active.clone())
@@ -45,12 +43,13 @@ async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
     let phone = EmbeddedNode::start(phone_device.backup.clone())
         .await
         .unwrap();
-    let trust = hex::encode(commonware_codec::Encode::encode(laptop.consensus_key()));
-    let genesis = GenesisSource::Hosted(laptop.genesis_id().0);
+    let trust = super::Trust {
+        record: record.clone(),
+        genesis: laptop.genesis_id().0,
+    };
     let laptop_provider = provider(
         Arc::new(Following::new(&laptop, &edge)),
         &trust,
-        genesis,
         roots[0].path(),
         &edge,
         None,
@@ -122,15 +121,11 @@ async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
     let change = eventually(Duration::from_secs(60), || phone.takeover_change()).await;
     assert!(change.cut.height >= retained.revision);
     assert!(change.cut.height < withdrawal.revision);
-    phone
-        .take_over(deployment.keys().clone(), certify(change))
-        .await
-        .unwrap();
+    phone.take_over(certify(change)).await.unwrap();
     assert_eq!(phone.term(), 1);
     let phone_provider = provider(
         Arc::new(Following::new(&phone, &edge)),
         &trust,
-        genesis,
         roots[1].path(),
         &edge,
         None,

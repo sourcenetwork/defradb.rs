@@ -89,12 +89,15 @@ pub(super) async fn setup(
     let worker = open_vera_worker(config, edge, chain_id).await?;
     let transport = Arc::new(node.transport(tuning.request_timeout));
     let provider = Arc::new(
-        vera::VeraRsProvider::with_transport(
+        vera::VeraRsProvider::with_transition(
             transport.clone(),
             transport,
-            node.consensus_key(),
-            vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-            actor_key,
+            node.home_trust()
+                .map_err(|error| invalid("home trust", &error))?,
+            Arc::new(
+                vera::vera_rs::Secp256k1Signer::from_slice(actor_key)
+                    .map_err(|error| invalid("actor key", &error))?,
+            ),
             worker,
             &tuning,
             Some(event_bus),

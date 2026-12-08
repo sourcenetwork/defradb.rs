@@ -127,6 +127,12 @@ futures.workspace = true
 mantra-macros = "0.9"
 # The term certificates the device switching test approves as the deployment's operator.
 vera-client = "0.2.0"
+# The genesis record of a home that lists several devices' voter keys, each
+# generated in its own device's directory.
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }
+vera-domain = "0.2.0"
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d3966e7189e9043e3a012eeed133c6c0f32538d4" }
 kovan.workspace = true
 crypto = { path = "../../foundation/crypto" }
 tempfile = "3"

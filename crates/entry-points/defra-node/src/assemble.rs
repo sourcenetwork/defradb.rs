@@ -554,14 +554,12 @@ where
     #[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
     let redrive = acp_setup.redrive;
     #[cfg(feature = "embedded-vera")]
-    let embedded_vera_trust =
-        acp_setup
-            .embedded_vera
-            .as_ref()
-            .map(|vera| crate::EmbeddedVeraTrust {
-                chain_id: vera.chain_id(),
-                consensus_key: vera.consensus_key().to_owned(),
-            });
+    let embedded_vera_trust = acp_setup.embedded_vera.as_ref().and_then(|vera| {
+        Some(crate::EmbeddedVeraTrust {
+            chain_id: vera.chain_id(),
+            home: vera.home_trust_root().ok()?,
+        })
+    });
     #[cfg(feature = "embedded-vera")]
     let embedded_vera_rpc_addr = acp_setup
         .embedded_vera
