@@ -120,6 +120,13 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 
 `open` is whether the hub runs with `--open`, `members` the number of distinct peers it lists with `--member` (ids naming one peer, repeated or in another case, count once; the `members` of its `pinc hub running` log line counts the same way), `refusals` each counted peer's refusals by peer id (`defra.cli.hub.members`), `uncounted_refusals` the refusals of the peers past `max_counted_peers`, together. It is the only route: any other method on it, HEAD included, answers 405, and the hub reads no request body.
 
+# `defra.cli.client.url`: Client `--url` accepts an HTTP URL or a bare socket address
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["client_tests::client_url_with_scheme_loads_and_is_used_as_given", "client_tests::client_bare_address_loads_and_gets_http_scheme", "client_tests::start_url_still_requires_a_socket_address"]
+
+`defradb --url <endpoint> client ...` accepts both `http://127.0.0.1:9185` and `127.0.0.1:9185`. A URL with a scheme is used as the client endpoint; a bare socket address gets `http://` unless TLS is configured, when it gets `https://`. Commands that bind an address, such as `defradb --url http://127.0.0.1:9185 start`, still require a socket address and refuse the URL with `invalid API address 'http://127.0.0.1:9185': invalid socket address syntax`.
+
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 
 - **Parents:** ["go.acp.dac.p2p.remote-dac"]

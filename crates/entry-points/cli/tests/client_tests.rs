@@ -3,16 +3,81 @@
 use std::io::Write;
 use tempfile::NamedTempFile;
 
+use clap::Parser;
+use cli::cli::Cli;
 use cli::commands::client::{
     escape_graphql_string, get_data_from_args, get_url, validate_identifier, ClientContext,
 };
 use cli::config::{ApiConfig, Config};
+use cli::error::Error;
 
 #[test]
-fn test_get_url_with_override() {
+#[mantra_macros::req_test("defra.cli.client.url")]
+fn test_get_url_with_bare_override() {
     let config = Config::default();
-    let url = get_url(&config, Some("custom:8080".to_string()));
-    assert_eq!(url, "http://custom:8080");
+    let url = get_url(&config, Some("127.0.0.1:9185".to_string()));
+    assert_eq!(url, "http://127.0.0.1:9185");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.url")]
+fn test_get_url_with_scheme_override() {
+    let config = Config::default();
+    let url = get_url(&config, Some("http://127.0.0.1:9185/".to_string()));
+    assert_eq!(url, "http://127.0.0.1:9185");
+}
+
+fn load_client_config(root: &std::path::Path, url: &str) -> (Config, Option<String>) {
+    let cli = Cli::try_parse_from([
+        "defradb",
+        "--rootdir",
+        root.to_str().expect("temporary rootdir is UTF-8"),
+        "client",
+        "query",
+        "query { Users { name } }",
+        "--url",
+        url,
+    ])
+    .expect("parse client command");
+    let config = Config::load(&cli).expect("load client config");
+    (config, cli.url)
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.url")]
+fn client_url_with_scheme_loads_and_is_used_as_given() {
+    let root = tempfile::tempdir().unwrap();
+    let (config, url) = load_client_config(root.path(), "http://127.0.0.1:9185");
+    assert_eq!(get_url(&config, url), "http://127.0.0.1:9185");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.url")]
+fn client_bare_address_loads_and_gets_http_scheme() {
+    let root = tempfile::tempdir().unwrap();
+    let (config, url) = load_client_config(root.path(), "127.0.0.1:9185");
+    assert_eq!(get_url(&config, url), "http://127.0.0.1:9185");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.url")]
+fn start_url_still_requires_a_socket_address() {
+    let root = tempfile::tempdir().unwrap();
+    let cli = Cli::try_parse_from([
+        "defradb",
+        "--rootdir",
+        root.path().to_str().unwrap(),
+        "--url",
+        "http://127.0.0.1:9185",
+        "start",
+    ])
+    .expect("parse start command");
+    assert!(matches!(
+        Config::load(&cli),
+        Err(Error::InvalidApiAddress(address, reason))
+            if address == "http://127.0.0.1:9185"
+                && reason == "invalid socket address syntax"
+    ));
 }
 
 #[test]

@@ -295,11 +295,16 @@ pub(crate) fn mint_auth_token(
 ///
 /// Uses HTTPS if TLS is configured (both pubkey_path and privkey_path are set).
 pub fn get_url(config: &Config, url_override: Option<String>) -> String {
-    let address = url_override.unwrap_or_else(|| config.api.address.clone());
+    let endpoint = url_override.unwrap_or_else(|| config.api.address.clone());
+    let endpoint = endpoint.trim_end_matches('/');
+    if endpoint.contains("://") {
+        return endpoint.to_string();
+    }
+
     let scheme = if config.api.tls_enabled() {
         "https"
     } else {
         "http"
     };
-    format!("{}://{}", scheme, address)
+    format!("{}://{}", scheme, endpoint)
 }
