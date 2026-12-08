@@ -30,8 +30,8 @@ pub struct EncodedFetchRequest {
 /// Receiver channel for incoming replies to a fetch request.
 ///
 /// Each successful item carries the reply plus the responder's peer id, needed
-/// to reconstruct the ECIES AAD (which binds the responder peer id per Go's
-/// `makeAssociatedData`). Transport failures are surfaced in-band so callers
+/// to rebuild the key envelope's context (which binds the responder peer id,
+/// the layout of Go's `makeAssociatedData`). Transport failures are surfaced in-band so callers
 /// can distinguish a timeout from an explicit empty reply.
 ///
 /// Closes when the transport stops listening for replies (timeout
