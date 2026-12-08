@@ -56,91 +56,93 @@ impl Peer {
 /// client sees the creator revoke it, a later change does not reach it.
 #[test]
 fn a_note_addressed_to_a_node_of_the_home_reaches_that_node_only() {
-    workers::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let creator = Actor::new(61);
-        let receiver = Actor::new(62);
-        let bystander = Actor::new(63);
-        let a = Peer::start_serving(&directory.path().join("a"), 9461, &creator)
-            .await
-            .with_notes()
-            .await;
-        let b = Peer::start_sharing(&directory.path().join("b"), &a, &receiver)
-            .await
-            .with_notes()
-            .await;
-        let c = Peer::start_sharing(&directory.path().join("c"), &a, &bystander)
-            .await
-            .with_notes()
-            .await;
-        a.replicate_collection_to(&b, "Notes").await;
-        a.replicate_collection_to(&c, "Notes").await;
+    super::on_large_stack(|| {
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let creator = Actor::new(61);
+            let receiver = Actor::new(62);
+            let bystander = Actor::new(63);
+            let a = Peer::start_serving(&directory.path().join("a"), 9461, &creator)
+                .await
+                .with_notes()
+                .await;
+            let b = Peer::start_sharing(&directory.path().join("b"), &a, &receiver)
+                .await
+                .with_notes()
+                .await;
+            let c = Peer::start_sharing(&directory.path().join("c"), &a, &bystander)
+                .await
+                .with_notes()
+                .await;
+            a.replicate_collection_to(&b, "Notes").await;
+            a.replicate_collection_to(&c, "Notes").await;
 
-        let doc = a
-            .write_while_unavailable(
-                creator.signed(format!(
-                    "mutation {{ add_Notes(input: {{text: \"hello\", addressee: \"{}\"}}) \
+            let doc = a
+                .write_while_unavailable(
+                    creator.signed(format!(
+                        "mutation {{ add_Notes(input: {{text: \"hello\", addressee: \"{}\"}}) \
                      {{ _docID }} }}",
-                    receiver.did
-                )),
-                "add_Notes",
+                        receiver.did
+                    )),
+                    "add_Notes",
+                )
+                .await;
+
+            eventually("the addressed node receives and reads the note", || async {
+                b.note(&receiver.did, &doc).await.as_deref() == Some("hello")
+            })
+            .await;
+            assert!(
+                b.answer(&receiver.did, DocumentPermission::Read, &doc)
+                    .await,
+                "the provider grants the addressed node"
+            );
+            assert!(
+                !c.answer(&bystander.did, DocumentPermission::Read, &doc)
+                    .await,
+                "the provider grants nobody else"
+            );
+            throughout(
+                "the bystander's node never merges the note",
+                Duration::from_secs(10),
+                || async { c.note(&creator.did, &doc).await.is_none() },
             )
             .await;
 
-        eventually("the addressed node receives and reads the note", || async {
-            b.note(&receiver.did, &doc).await.as_deref() == Some("hello")
-        })
-        .await;
-        assert!(
-            b.answer(&receiver.did, DocumentPermission::Read, &doc)
-                .await,
-            "the provider grants the addressed node"
-        );
-        assert!(
-            !c.answer(&bystander.did, DocumentPermission::Read, &doc)
-                .await,
-            "the provider grants nobody else"
-        );
-        throughout(
-            "the bystander's node never merges the note",
-            Duration::from_secs(10),
-            || async { c.note(&creator.did, &doc).await.is_none() },
-        )
-        .await;
-
-        a.node
-            .with_identity(identity::Did::new(creator.did.as_str()).unwrap())
-            .delete_dac_actor_relationship("Notes", &doc, "reader", receiver.did.as_str())
-            .await
-            .expect("revoke");
-        eventually(
-            "the revocation reaches the receiver's light client",
-            || async {
-                matches!(
-                    b.may(&receiver.did, DocumentPermission::Read, &doc).await,
-                    Ok(false)
-                )
-            },
-        )
-        .await;
-        a.write_while_unavailable(
-            creator.signed(format!(
-                "mutation {{ update_Notes(docID: \"{doc}\", input: {{text: \"again\"}}) \
+            a.node
+                .with_identity(identity::Did::new(creator.did.as_str()).unwrap())
+                .delete_dac_actor_relationship("Notes", &doc, "reader", receiver.did.as_str())
+                .await
+                .expect("revoke");
+            eventually(
+                "the revocation reaches the receiver's light client",
+                || async {
+                    matches!(
+                        b.may(&receiver.did, DocumentPermission::Read, &doc).await,
+                        Ok(false)
+                    )
+                },
+            )
+            .await;
+            a.write_while_unavailable(
+                creator.signed(format!(
+                    "mutation {{ update_Notes(docID: \"{doc}\", input: {{text: \"again\"}}) \
                  {{ _docID }} }}"
-            )),
-            "update_Notes",
-        )
-        .await;
-        throughout(
-            "the revoked node merges nothing more of the note",
-            Duration::from_secs(10),
-            || async { b.note(&creator.did, &doc).await.as_deref() == Some("hello") },
-        )
-        .await;
+                )),
+                "update_Notes",
+            )
+            .await;
+            throughout(
+                "the revoked node merges nothing more of the note",
+                Duration::from_secs(10),
+                || async { b.note(&creator.did, &doc).await.as_deref() == Some("hello") },
+            )
+            .await;
 
-        c.stop().await;
-        b.stop().await;
-        a.stop().await;
-    })
-    .unwrap();
+            c.stop().await;
+            b.stop().await;
+            a.stop().await;
+        })
+        .unwrap();
+    });
 }

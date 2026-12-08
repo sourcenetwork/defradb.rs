@@ -36,3 +36,17 @@ mod revocation;
 
 #[path = "embedded_vera_replication/addressed.rs"]
 mod addressed;
+
+/// Run a test body on a thread with an 8 MiB stack. Polling two or three
+/// nodes' replication from one test thread goes past the 2 MiB a test
+/// thread starts with in unoptimised builds.
+fn on_large_stack(body: impl FnOnce() + Send + 'static) {
+    let thread = std::thread::Builder::new()
+        .name(std::thread::current().name().unwrap_or("test").to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(body)
+        .expect("test thread");
+    if let Err(panic) = thread.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
