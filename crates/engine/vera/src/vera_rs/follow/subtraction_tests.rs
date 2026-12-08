@@ -89,6 +89,53 @@ fn a_policy_that_subtracts_nowhere_only_gives_access_by_a_grant() {
     );
 }
 
+/// A policy with one resource `resource` whose `read` is `reader`,
+/// and whose relation `extra` manages `reader`.
+fn named(resource: &str, extra: &str) -> String {
+    format!(
+        "name: named\n\
+         resources:\n  \
+           - name: '{resource}'\n    \
+             relations:\n      \
+               - name: reader\n        types:\n          - actor\n      \
+               - name: '{extra}'\n        manages:\n          - reader\n        types:\n          - actor\n    \
+             permissions:\n      \
+               - name: read\n        expr: reader\n"
+    )
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
+fn a_resource_named_with_a_dash_does_not_subtract() {
+    assert!(!record_subtracts(&stored(&named("plain", "admin"))));
+    assert!(
+        !record_subtracts(&stored(&named("a - b", "admin"))),
+        "a declared resource name is no expression"
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
+fn a_relation_named_with_a_dash_does_not_subtract() {
+    let record = stored(&named("plain", "w - x"));
+    assert!(
+        String::from_utf8_lossy(&record).contains("w - x"),
+        "the record stores the dashed name"
+    );
+    assert!(
+        !record_subtracts(&record),
+        "a declared relation name, and its management rule, are no expression"
+    );
+}
+
+#[test]
+fn a_resource_key_the_walk_does_not_know_counts_as_subtracting() {
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&stored(&library("reader", "author->publish"))).unwrap();
+    record["policy"]["resources"][0]["deny"] = serde_json::json!("reader");
+    assert!(record_subtracts(&serde_json::to_vec(&record).unwrap()));
+}
+
 #[test]
 fn a_record_that_cannot_be_read_counts_as_subtracting() {
     assert!(record_subtracts(b"not json"));
