@@ -29,6 +29,16 @@ pub(crate) mod error;
 /// after the system's connect timeout.
 const FALLBACK_DELAY: Duration = Duration::from_millis(300);
 
+/// Boxed future returned by [`Resolve::resolve`].
+pub type ResolveFuture<E> = Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, E>> + Send>>;
+
+/// Resolves a host name and port to socket addresses for an HTTP client.
+pub trait Resolve: Send + Sync {
+    type Error;
+
+    fn resolve(&self, host: String, port: u16) -> ResolveFuture<Self::Error>;
+}
+
 /// A connection to `uri`'s host on a nuclei socket, for a protocol spoken
 /// over it directly (a WebSocket): TLS with the system's root certificates
 /// for `https` and `wss`, HTTP/1.1 offered by ALPN, no proxy.
@@ -43,6 +53,7 @@ pub async fn connect(uri: &Uri) -> crate::Result<ClientStream> {
         tls: Ok(TlsConnector::from(tls)),
         connect_timeout: None,
         proxies: None,
+        resolver: None,
     };
     Ok(ClientStream(
         connector.connect(uri.clone()).await?.into_stream(),
@@ -55,6 +66,7 @@ pub(crate) struct Connector {
     pub(crate) tls: Result<TlsConnector, Arc<str>>,
     pub(crate) connect_timeout: Option<Duration>,
     pub(crate) proxies: Option<Arc<Matcher>>,
+    pub(crate) resolver: Option<Arc<dyn Resolve<Error = io::Error>>>,
 }
 
 impl Service<Uri> for Connector {
@@ -124,9 +136,12 @@ impl Connector {
         let connecting = async {
             let addresses: Vec<SocketAddr> = match host.parse::<IpAddr>() {
                 Ok(ip) => vec![SocketAddr::new(ip, port)],
-                Err(_) => nuclei::net::lookup_host((host.to_owned(), port))
-                    .await?
-                    .collect(),
+                Err(_) => match &self.resolver {
+                    Some(resolver) => resolver.resolve(host.to_owned(), port).await?,
+                    None => nuclei::net::lookup_host((host.to_owned(), port))
+                        .await?
+                        .collect(),
+                },
             };
             if addresses.is_empty() {
                 return Err(io::Error::new(
