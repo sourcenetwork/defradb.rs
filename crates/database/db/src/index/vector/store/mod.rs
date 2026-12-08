@@ -146,6 +146,25 @@ pub trait VectorNodeStore: MaybeSendSync {
         .await
     }
 
+    /// Visits the entries of `kind` whose key is `start` or after it, in key
+    /// order, until `visit` asks to stop. A long scan resumes from the key
+    /// after the last one it saw, holding no cursor in between.
+    ///
+    /// The default skips the keys before `start` one by one; a store that can
+    /// seek overrides it.
+    async fn iterate_aux_from<F>(&self, kind: u8, start: &[u8], mut visit: F) -> Result<()>
+    where
+        F: IterateAuxWhileCallback + MaybeSend,
+    {
+        self.iterate_aux_while(kind, b"", |key, value| {
+            if key < start {
+                return Ok(ControlFlow::Continue(()));
+            }
+            visit(key, value)
+        })
+        .await
+    }
+
     /// The newest committed position of this build's pending log in the
     /// transaction's snapshot; 0 before the first append.
     async fn pending_log_head(&self) -> Result<u64>;

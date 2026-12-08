@@ -1,6 +1,6 @@
 use crate::executor::{
     DOCUMENT_ALREADY_EXISTS_ERROR_CODE, DOCUMENT_DELETED_ERROR_CODE, STORAGE_FULL_ERROR_CODE,
-    UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE,
+    UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE, VECTOR_PENDING_LIMIT_ERROR_CODE,
 };
 
 /// Why a document write was refused, in Go's words.
@@ -18,6 +18,10 @@ pub enum Error {
     /// A unique index refused the write; its message, unchanged.
     #[error("{0}")]
     UniqueViolation(String),
+    /// A deferred vector index refused the write at its `pendingLimit`; its
+    /// message, unchanged.
+    #[error("{0}")]
+    VectorPendingLimit(String),
     /// The create's document ID is already stored. Go's text.
     #[error("a document with the given ID already exists. DocID: {0}")]
     AlreadyExists(String),
@@ -47,13 +51,15 @@ pub enum Error {
 
 impl Error {
     /// The stable code a client reports with this refusal, beside Go's text:
-    /// [`DOCUMENT_ALREADY_EXISTS_ERROR_CODE`], [`DOCUMENT_DELETED_ERROR_CODE`]
-    /// or [`UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE`].
+    /// [`DOCUMENT_ALREADY_EXISTS_ERROR_CODE`], [`DOCUMENT_DELETED_ERROR_CODE`],
+    /// [`UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE`] or
+    /// [`VECTOR_PENDING_LIMIT_ERROR_CODE`].
     pub fn code(&self) -> Option<&'static str> {
         match self {
             Self::AlreadyExists(_) => Some(DOCUMENT_ALREADY_EXISTS_ERROR_CODE),
             Self::Deleted(_) => Some(DOCUMENT_DELETED_ERROR_CODE),
             Self::UniqueViolation(_) => Some(UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE),
+            Self::VectorPendingLimit(_) => Some(VECTOR_PENDING_LIMIT_ERROR_CODE),
             Self::StorageFull(_) => Some(STORAGE_FULL_ERROR_CODE),
             Self::Commit(error, _) => error.code(),
             Self::DocumentNotFound

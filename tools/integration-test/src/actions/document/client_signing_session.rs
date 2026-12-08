@@ -22,6 +22,12 @@ pub enum SigningMisstep {
     UnrequestedWave,
     /// Answers the first wave with a signature over a block it was not asked to sign.
     ForeignBlock,
+    /// Sends a WebSocket ping before answering the first wave.
+    PingBeforeAnswer,
+    /// Sends a WebSocket ping before the session's start.
+    PingBeforeStart,
+    /// Sends a second start between two waves, which ends the socket.
+    SecondStartBetweenWaves,
 }
 
 /// Creates one document over the HTTP client-signing WebSocket, signing every
@@ -136,12 +142,12 @@ async fn converse(
         url.strip_prefix("http://").unwrap_or(&url)
     );
     let handshake =
-        defra_http::client_signed_create::websocket_request(&endpoint, &format!("Bearer {token}"))
+        defra_http::client_signed::websocket_request(&endpoint, &format!("Bearer {token}"))
             .map_err(|error| error.to_string())?;
     let stream = net::connect(handshake.uri())
         .await
         .map_err(|error| error.to_string())?;
-    let config = defra_http::client_signed_create::websocket_config();
+    let config = defra_http::client_signed::websocket_config();
     let (mut socket, _) =
         async_tungstenite::client_async_with_config(handshake, stream, Some(config))
             .await
@@ -173,7 +179,7 @@ async fn converse(
             ).with_variables(json!({"input": inputs}));
             let response = nuclei::time::timeout(
                 Duration::from_secs(45),
-                defra_http::client_signed_create::execute_batch_with_socket(
+                defra_http::client_signed::execute_with_socket(
                     &mut socket,
                     request,
                     None,
@@ -202,6 +208,12 @@ async fn converse(
             }));
         }
         return Ok(json!({"data": {"batches": results}}));
+    }
+    if misstep == Some(SigningMisstep::PingBeforeStart) {
+        socket
+            .send(Message::Ping(Vec::new().into()))
+            .await
+            .map_err(|error| error.to_string())?;
     }
     let mut opening = vec![json!({"query": request, "public_key_hex": public_key_hex})];
     if misstep == Some(SigningMisstep::UnrequestedWave) {
@@ -261,6 +273,12 @@ async fn converse(
                     .map_err(|error| error.to_string())
             })
             .collect::<Result<Vec<_>, String>>()?;
+        if misstep == Some(SigningMisstep::PingBeforeAnswer) && wave == 1 {
+            socket
+                .send(Message::Ping(Vec::new().into()))
+                .await
+                .map_err(|error| error.to_string())?;
+        }
         let answer = json!({"wave": wave, "signatures": signatures}).to_string();
         let times = match misstep {
             Some(SigningMisstep::AnswerTwice) if wave == 1 => 2,
@@ -269,6 +287,17 @@ async fn converse(
         for _ in 0..times {
             socket
                 .send(Message::Text(answer.clone().into()))
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        if misstep == Some(SigningMisstep::SecondStartBetweenWaves) && wave == 1 {
+            // A start for another operation arrives while this one runs.
+            socket
+                .send(Message::Text(
+                    json!({"query": request, "public_key_hex": public_key_hex})
+                        .to_string()
+                        .into(),
+                ))
                 .await
                 .map_err(|error| error.to_string())?;
         }

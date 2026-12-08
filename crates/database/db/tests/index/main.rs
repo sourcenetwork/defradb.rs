@@ -8,6 +8,8 @@ mod create;
 mod deferred;
 mod deferred_task;
 mod deferred_vector;
+mod deferred_vector_count;
+mod deferred_vector_limit;
 mod drop;
 mod duplicate;
 mod fence;

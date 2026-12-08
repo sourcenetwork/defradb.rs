@@ -16,13 +16,15 @@ use super::support::{add_article_on, body, chunk_texts_are, eventually, on, SCHE
 fn connected(limit: Option<usize>) -> Vec<Actions> {
     let mut actions: Vec<Actions> = Vec::new();
     for node in ["db0", "db1"] {
-        let admission = limit.filter(|_| node == "db0").map(|max| AdmissionSpec {
-            max_pending_dags: 1000,
-            rate_limit_burst: 500,
-            rate_limit_rate: 50.0,
-            max_active_car_serves: None,
-            deferral_peer_bytes: None,
-            max_doc_sync_request_doc_ids: Some(max),
+        let admission = limit.filter(|_| node == "db0").map(|max| {
+            Box::new(AdmissionSpec {
+                max_pending_dags: 1000,
+                rate_limit_burst: 500,
+                rate_limit_rate: 50.0,
+                max_active_car_serves: None,
+                deferral_peer_bytes: None,
+                max_doc_sync_request_doc_ids: Some(max),
+            })
         });
         actions.push(
             NewNode {

@@ -19,6 +19,7 @@ fn vector_description() -> VectorIndexDescription {
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     }
 }
 
@@ -275,6 +276,7 @@ fn index_kinds() -> impl Strategy<Value = IndexKind> {
                         ssg,
                         diskann,
                         maintenance: Default::default(),
+                        deferred: None,
                     })
                 }
             )
