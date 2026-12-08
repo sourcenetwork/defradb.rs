@@ -439,7 +439,7 @@ EdgeExpires(s) == /\ handler[s] = "running"
                   \* the guard: with no edge deadline, only after the edge stopped;
                   \* the red mode keeps the old guard and admits a cut after a
                   \* protocol cancel while the edge still runs.
-                  /\ CASE EdgeDeadlineMode = "Max" -> down /\ ~edgeOpen
+                  /\ CASE EdgeDeadlineMode = "Max" -> ~edgeOpen
                      [] EdgeDeadlineMode = "Default" -> TRUE
                      [] OTHER -> cancel[s] # "none"
                   \* the task is cut
@@ -620,14 +620,14 @@ INV_BridgeBounded == \A s \in Streams : queued[s] <= BridgeCapacity
 \* A stream being served has a running handler task behind it.
 INV_RequestNeedsHandler == \A s \in Streams : phase[s] = "serving" => handler[s] = "running"
 
-\* A handler is stopped from outside only after the endpoint fired its
-\* cancel, at its deadline, on a closed connection or at shutdown; no hidden
-\* edge deadline cuts it sooner.
-INV_NoHiddenCut == \A s \in Streams : handler[s] \in {"stopped", "edge"} => cancel[s] # "none"
+\* A handler stopped from outside only after the endpoint fired its cancel,
+\* at its deadline, on a closed connection or at shutdown. An edge cut is the
+\* separate edge-stop case below, not a hidden protocol deadline.
+INV_NoHiddenCut == \A s \in Streams : handler[s] = "stopped" => cancel[s] # "none"
 
 \* An edge cut happens only once the edge stopped, never after a protocol
 \* deadline or connection cut while the edge is still running.
-INV_EdgeCutAtShutdown == \A s \in Streams : handler[s] = "edge" => down
+INV_EdgeCutAtStop == \A s \in Streams : handler[s] = "edge" => ~edgeOpen
 
 \* Every stream that is served eventually ends or is reset.
 LIVE_HandlerEnds == \A s \in Streams : (phase[s] = "serving") ~> (phase[s] \in {"ended", "reset"})

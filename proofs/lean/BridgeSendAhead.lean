@@ -7,7 +7,7 @@ handler's write returns once queued while at most `SEND_QUEUE` ops and
 `HANDLER_SEND_AHEAD` bytes are unanswered. Before queuing another op the half
 reads answers until the op count has room; before returning it reads answers
 until the byte count is within its limit. An opener's byte limit is zero, so
-each opener write waits for its own answer.
+each non-zero opener write waits for its own answer.
 
 What must never happen:
 * the recorded ahead count differs from the sum of unanswered write sizes;
@@ -44,6 +44,20 @@ def settleBytes (limit : Nat) : List Nat -> List Nat
   -- A queue within the limit is the result.
   | x :: xs => if (x :: xs).sum <= limit then x :: xs else settleBytes limit xs
 
+/-- The bytes of the answers read by `settleCount`. -/
+def settleCountRemoved (queue : Nat) : List Nat -> Nat
+  -- No answer is read from an empty queue.
+  | [] => 0
+  -- A queue under the limit keeps all its bytes.
+  | x :: xs => if (x :: xs).length < queue then 0 else x + settleCountRemoved queue xs
+
+/-- The bytes of the answers read by `settleBytes`. -/
+def settleBytesRemoved (limit : Nat) : List Nat -> Nat
+  -- No answer is read from an empty queue.
+  | [] => 0
+  -- A queue within the limit keeps all its bytes.
+  | x :: xs => if (x :: xs).sum <= limit then 0 else x + settleBytesRemoved limit xs
+
 /-- Read the oldest answer, if any, subtracting its bytes from the tracked total. -/
 def answer (s : State) : Option State :=
   -- No op waits for an answer.
@@ -55,10 +69,15 @@ def answer (s : State) : Option State :=
 
 /-- Queue one write and leave once the byte total is within `limit`. -/
 def run (s : State) (bytes queue limit : Nat) : State :=
-  -- First make room for the op, then append it and read answers until the bytes fit.
-  let unanswered := settleBytes limit (settleCount queue s.unanswered ++ [bytes])
-  -- The new state records exactly the bytes still unanswered.
-  { unanswered := unanswered, ahead := unanswered.sum }
+  -- First read answers until the op count has room.
+  let counted := settleCount queue s.unanswered
+  -- Then append the op and read answers until the bytes fit.
+  let queued := counted ++ [bytes]
+  let unanswered := settleBytes limit queued
+  -- Moving the answered ops subtracts their bytes from the tracked total.
+  { unanswered := unanswered
+    ahead := (s.ahead - settleCountRemoved queue s.unanswered + bytes)
+      - settleBytesRemoved limit queued }
 
 /-- The count wait leaves room for one more op. -/
 theorem settleCount_length_lt (queue : Nat) (hqueue : 0 < queue) (q : List Nat) :
@@ -95,6 +114,32 @@ theorem settleBytes_sum_le_limit (limit : Nat) (q : List Nat) : (settleBytes lim
     · assumption
     · exact ih
 
+/-- The count wait removes exactly the bytes missing from the result. -/
+theorem settleCountRemoved_add_sum (queue : Nat) (q : List Nat) :
+    settleCountRemoved queue q + (settleCount queue q).sum = q.sum := by
+  -- Follow the same branches as the queue transformation.
+  induction q with
+  | nil => simp [settleCount, settleCountRemoved]
+  | cons x xs ih =>
+    simp only [settleCount, settleCountRemoved]
+    split
+    · simp
+    · simp only [List.sum_cons]
+      omega
+
+/-- The byte wait removes exactly the bytes missing from the result. -/
+theorem settleBytesRemoved_add_sum (limit : Nat) (q : List Nat) :
+    settleBytesRemoved limit q + (settleBytes limit q).sum = q.sum := by
+  -- Follow the same branches as the queue transformation.
+  induction q with
+  | nil => simp [settleBytes, settleBytesRemoved]
+  | cons x xs ih =>
+    simp only [settleBytes, settleBytesRemoved]
+    split
+    · simp
+    · simp only [List.sum_cons]
+      omega
+
 /-- Every answer leaves `ahead` equal to the remaining unanswered sum. -/
 theorem answer_keeps_ahead (s : State) (s' : State)
     (hwell : s.ahead = s.unanswered.sum) (h : answer s = some s') :
@@ -109,11 +154,28 @@ theorem answer_keeps_ahead (s : State) (s' : State)
     rw [hwell, hq, List.sum_cons]
     omega
 
-/-- Every run leaves `ahead` equal to the remaining unanswered sum. -/
-theorem run_keeps_ahead (s : State) (bytes queue limit : Nat) :
+/-- A run from a well-formed state leaves `ahead` equal to the unanswered sum. -/
+theorem run_keeps_ahead (s : State) (bytes queue limit : Nat)
+    (hwell : s.ahead = s.unanswered.sum) :
     (run s bytes queue limit).ahead = (run s bytes queue limit).unanswered.sum := by
-  -- The run constructs its state from the final queue's sum.
-  rfl
+  -- The count and byte waits each subtract exactly the answers they read.
+  unfold run
+  let counted := settleCount queue s.unanswered
+  let queued := counted ++ [bytes]
+  change (s.ahead - settleCountRemoved queue s.unanswered + bytes)
+      - settleBytesRemoved limit queued = (settleBytes limit queued).sum
+  have hcount := settleCountRemoved_add_sum queue s.unanswered
+  have hcountAhead : settleCountRemoved queue s.unanswered + counted.sum = s.ahead := by
+    rw [hwell]
+    exact hcount
+  have hbytes := settleBytesRemoved_add_sum limit queued
+  have hqueueSum : queued.sum = counted.sum + bytes := by
+    simp only [queued]
+    induction counted with
+    | nil => simp
+    | cons x xs ih => simp [List.sum_cons, ih, Nat.add_assoc]
+  rw [hqueueSum] at hbytes
+  omega
 
 /-- An answer keeps a bounded op count bounded. -/
 theorem answer_count_bounded (queue : Nat) (s : State) (s' : State)
@@ -155,11 +217,12 @@ theorem run_count_bounded (queue : Nat) (hqueue : 0 < queue) (s : State)
         <= (settleCount queue s.unanswered ++ [bytes]).length := settleBytes_length_le limit _
     _ <= queue := hqueued
 
-/-- A run returns with at most its byte limit unanswered. -/
-theorem run_bytes_bounded (s : State) (bytes queue limit : Nat) :
+/-- A well-formed run returns with at most its byte limit unanswered. -/
+theorem run_bytes_bounded (s : State) (bytes queue limit : Nat)
+    (hwell : s.ahead = s.unanswered.sum) :
     (run s bytes queue limit).ahead <= limit := by
-  -- The final state's byte total is the byte wait's result.
-  unfold run
+  -- The final ahead total is the byte wait's sum, which is within the limit.
+  rw [run_keeps_ahead s bytes queue limit hwell]
   exact settleBytes_sum_le_limit limit _
 
 end BridgeSendAhead

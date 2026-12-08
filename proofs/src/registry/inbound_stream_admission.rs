@@ -29,7 +29,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Inbound stream admission",
-        name: "INV_OnlyRegisteredServed / INV_ShareBound / INV_RoomIsTheRequest / INV_RevokedIsCut / INV_ShutdownLeavesNone / INV_DeadlineResets / INV_CancelFailsFinish / INV_BridgeBounded / INV_RequestNeedsHandler / INV_NoHiddenCut / INV_EdgeCutAtShutdown / LIVE_HandlerEnds / LIVE_CancelledHandlerStops / LIVE_HandlerStops",
+        name: "INV_OnlyRegisteredServed / INV_ShareBound / INV_RoomIsTheRequest / INV_RevokedIsCut / INV_ShutdownLeavesNone / INV_DeadlineResets / INV_CancelFailsFinish / INV_BridgeBounded / INV_RequestNeedsHandler / INV_NoHiddenCut / INV_EdgeCutAtStop / LIVE_HandlerEnds / LIVE_CancelledHandlerStops / LIVE_HandlerStops",
         axis: Tla,
         anchor: "crates/database/pinc/src/serve.rs Node::serve_stream, Node::admit, serve_protocol, HandlerHold, HandlerTask; crates/database/pinc/src/stream_protocols.rs StreamProtocols::get, ProtocolRequest::release, StreamHandler::handle; crates/database/pinc/src/protocol_stream.rs bridge, StreamCancel, StreamCancel::fire, pump_send, pump_recv, finish_outcome, ProtocolRecvStream::handled; crates/foundation/edge/src/handle.rs Edge::spawn; crates/foundation/edge/src/task.rs Task::within; crates/building-blocks/telemetry/src/metrics.rs record_embedder_handler_hold; crates/database/pinc/src/endpoint.rs Node::deny; crates/database/pinc/src/command.rs Command::Shutdown",
         model_ref: "MC_EmbedderStream_{Green,Red_AnyTag,Red_UntilReturn,Red_NoDeadline,Red_BarOnly,Red_NoAbort,Red_NoDropSignal,Red_AnyCancel,Red_Unbounded,Red_NoCancelDelivery,Red_ResetAfterYield,Red_RefusedSpawnHolds,Red_EdgeDeadline,Red_EdgeExpiresBeforeStop,Red_Detach}.cfg",
