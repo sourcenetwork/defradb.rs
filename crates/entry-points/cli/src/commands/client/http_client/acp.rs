@@ -198,7 +198,9 @@ impl HttpClient {
     ) -> Result<JsonValue> {
         let url = format!("{}/api/v0/acp/node/source-permission", self.base_url);
         let body = serde_json::to_string(edge)?;
-        let response = self.post_json_text(&url, &body, txn_id).await?;
+        let response = self
+            .txn_json_text(net::http::Method::POST, &url, &body, txn_id)
+            .await?;
         if !response.status().is_success() {
             return Err(Self::extract_error(response).await);
         }

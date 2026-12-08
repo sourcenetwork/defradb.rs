@@ -592,3 +592,14 @@ Go resolves the renamed collection by its new name instead.
 - **Scenarios:** ["collection_version::updates::transaction_branch_ids::a_collection_recreated_in_the_same_transaction_stays_visible"]
 
 If a patch removes the last version of an empty collection and that same transaction recreates the collection from identical SDL, a transaction begun after commit can list the recreated collection by its original version ID. This deliberately diverges from Go, where that lookup returns `failed to get collection by version ID: collection not found. VersionID: <version ID>`. Rust publishes the recreation after the deletion so the newly committed collection is visible.
+
+# `defra.downsample.refresh.background`: A node refreshes `@downsample` views itself
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::downsample_background::a_downsample_view_added_after_an_idle_period_refreshes_on_its_own"]
+
+A node with no background job configured refreshes every `@downsample` view on
+its own: once a window closes, the view's rows appear without `RefreshViews`.
+The job idles when no cached collection declares a downsample interval, and a
+collection that starts declaring one — added after a period with none — is
+picked up by the running job, not only by a node that started with it.

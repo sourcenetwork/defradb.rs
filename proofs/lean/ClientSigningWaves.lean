@@ -184,4 +184,11 @@ theorem green_checked_refuses_retry :
   -- Evaluate the run.
   decide
 
+-- Beginning the next operation carries no signatures or wave number forward.
+theorem next_operation_starts_empty (previous : Ledger) (finished : previous.refused = false) :
+    (if previous.refused then previous else empty).signed = [] ∧
+    (if previous.refused then previous else empty).issued = 0 := by
+  -- A successful operation can be followed by a fresh ledger.
+  simp [finished, empty]
+
 end ClientSigningWaves

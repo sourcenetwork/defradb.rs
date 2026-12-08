@@ -92,6 +92,8 @@ UNIT_NAMES = (
     "follow::tests::a_void_within_the_journal_after_pruning_is_checked",
     "follow::tests::every_term_is_a_new_epoch_for_cached_decisions",
     "follow::tests::whatever_names_a_request_sent_again_learns_what_it_came_to",
+    "header_catchup::tests::a_failed_head_lookup_keeps_the_subscription_opened_first",
+    "header_catchup::tests::a_head_older_than_the_light_clients_freshness_limit_is_not_sent",
     "outcome_note::tests::a_note_of_another_version_is_refused",
     "outcome_note::tests::a_noted_outcome_is_revised_to_what_a_replay_came_to",
     "outcome_note::tests::a_recorded_hash_reads_its_own_outcome_and_no_other",

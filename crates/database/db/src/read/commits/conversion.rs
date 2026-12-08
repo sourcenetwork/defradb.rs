@@ -245,6 +245,7 @@ where
                         defra_core::block::SignatureType::ES256 => "ES256",
                         defra_core::block::SignatureType::EdDSA => "EdDSA",
                         defra_core::block::SignatureType::BLSAugV1 => "BLS_AUG_V1",
+                        defra_core::block::SignatureType::MlDsa65 => "ML-DSA-65",
                     };
                     let sig_json = json!({
                         "type": sig_type,

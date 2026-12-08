@@ -48,6 +48,8 @@ pub(crate) struct P2PSetup {
     /// Dials the configured bootstrap peers in the background. Called once
     /// node access control is wired, so no peer connects before it.
     pub connect_bootstrap: Option<ConnectBootstrapCallback>,
+    /// Application-owned raw topics on the pinc peer.
+    pub application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
 }
 
 /// Tee the SE key material from runtime `set_se_options` into the lazy handle
