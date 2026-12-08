@@ -2774,6 +2774,7 @@ dependencies = [
  "hex",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "hpke",
  "k256 0.14.0",
  "mantra-macros",
  "ml-dsa",
@@ -2789,6 +2790,8 @@ dependencies = [
  "serde_json",
  "serial_test",
  "sha2 0.10.9",
+ "sha3 0.12.0",
+ "shake",
  "subtle",
  "thiserror 2.0.21",
  "unsigned-varint",
@@ -5705,6 +5708,7 @@ dependencies = [
  "kovan",
  "kovan-map",
  "kovan-queue",
+ "mantra-macros",
  "nuclei",
  "orbis",
  "rapidhash",
@@ -5716,7 +5720,6 @@ dependencies = [
  "uuid",
  "vera",
  "workers",
- "x25519-dalek",
  "zeroize",
 ]
 
