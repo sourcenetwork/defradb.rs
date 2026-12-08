@@ -118,6 +118,7 @@ pub fn best_shareable_public_addr(peer_id: &PeerId, raw_addrs: &[PeerAddr]) -> O
 /// of its family (both families for `[::]`, which carries IPv4 as mapped
 /// addresses) on the bound port. A wildcard bind lists no loopback or
 /// IPv6 link-local address: neither is one another host can dial.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn advertised(local: SocketAddr, public: &[SocketAddr]) -> Vec<SocketAddr> {
     let interfaces = if local.ip().is_unspecified() {
         match if_addrs::get_if_addrs() {
@@ -169,6 +170,9 @@ fn advertised_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
 
     const ID: &str = "abababababababababababababababababababababababababababababababab";
 

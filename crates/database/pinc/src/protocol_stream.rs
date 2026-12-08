@@ -475,6 +475,9 @@ fn stream_error(source: pinc::Error) -> Error {
 mod tests {
     use super::*;
 
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     fn stopped(code: u64) -> pinc::Result<()> {
         Err(pinc::Error::new(pinc::ErrorKind::Stopped(code), "stopped"))
     }

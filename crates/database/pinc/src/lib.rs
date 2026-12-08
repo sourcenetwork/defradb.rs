@@ -1,12 +1,21 @@
 //! DefraDB's P2P transport: a node over a pinc endpoint.
 //!
-//! Built on pinc's async facade (`sourcenetwork/pinc`), native only. It
-//! carries what DefraDB needs: identity from the shared Ed25519 seed, dial by
-//! address or by a peer id seen before, every request service with its reply
-//! on the request's own stream, CAR sync, urgency by service class, admission
-//! and revocation, the service-record pointer, path info, `network_change`,
-//! peer exchange (peers of a peer connect), and topic pubsub (gossip head
-//! hints and the raw topics KMS uses) through the hubs the node names.
+//! Built on pinc's async facade (`sourcenetwork/pinc`). It carries what
+//! DefraDB needs: identity from the shared Ed25519 seed, dial by address or by
+//! a peer id seen before, every request service with its reply on the
+//! request's own stream, CAR sync, urgency by service class, admission and
+//! revocation, the service-record pointer, path info, `network_change`, peer
+//! exchange (peers of a peer connect), and topic pubsub (gossip head hints and
+//! the raw topics KMS uses) through the hubs the node names.
+//!
+//! One part is transport independent and builds for wasm32 as it does
+//! natively: address text, the service classes and their urgency, the stream
+//! tags and registrations, the reply table, admission, the disconnect gate,
+//! the fetch statistics, the inbound budget and the wire format. A browser
+//! carrier drives those over its own carrier. What is native only is the
+//! endpoint and everything that owns pinc state: the hub, the carrier itself
+//! (a nuclei UDP socket), the request and serve paths, peer exchange, the seed
+//! file and topics.
 //!
 //! # Shape
 //!
@@ -22,59 +31,97 @@
 //!   `proofs/lean/PincReplyTable`.
 //! - Topics run through pinc hubs ([`spawn_hub`] runs one); what reaches the
 //!   engine is modeled in `proofs/tla/PincTopicDelivery.tla`.
+//!
+//! # Lints
+//!
+//! No carrier ships in this crate yet, so on wasm32 the core the native
+//! endpoint alone calls reads as dead. `dead_code` is expected there and only
+//! there: natively every item below has its caller, so the expectation failing
+//! is itself the signal that a carrier has landed or that real dead code has
+//! appeared.
+#![cfg_attr(
+    target_arch = "wasm32",
+    expect(dead_code, reason = "the native endpoint is the only caller so far")
+)]
 
-#![cfg(not(target_arch = "wasm32"))]
+// The transport-independent core: what a carrier drives. Public so a browser
+// carrier reaches the same code the native endpoint does.
+pub mod addr;
+pub mod admission;
+pub mod command;
+pub mod config;
+pub mod directory;
+pub mod disconnect_gate;
+pub mod error;
+pub mod fetch_stats;
+pub mod inbound_budget;
+pub mod protocol_stream;
+pub mod reply_table;
+pub mod services;
+pub mod stream_protocols;
+pub mod token;
+pub mod wire;
 
-mod addr;
-mod admission;
-mod command;
-mod config;
+// The endpoint, the hub and the paths that own pinc state: native only, they
+// run on a nuclei UDP socket.
+#[cfg(not(target_arch = "wasm32"))]
 mod direct_push;
-mod directory;
-mod disconnect_gate;
+#[cfg(not(target_arch = "wasm32"))]
 mod endpoint;
-mod error;
+#[cfg(not(target_arch = "wasm32"))]
 mod exchange;
-mod fetch_stats;
+#[cfg(not(target_arch = "wasm32"))]
 mod hub;
-mod inbound_budget;
-mod protocol_stream;
-mod reply_table;
+#[cfg(not(target_arch = "wasm32"))]
 mod requests;
+#[cfg(not(target_arch = "wasm32"))]
 mod seed;
+#[cfg(not(target_arch = "wasm32"))]
 mod serve;
-mod services;
+#[cfg(not(target_arch = "wasm32"))]
 mod stream_open;
-mod stream_protocols;
-mod token;
+#[cfg(not(target_arch = "wasm32"))]
 mod topics;
+#[cfg(not(target_arch = "wasm32"))]
 mod transport;
-mod wire;
 
-#[cfg(test)]
+// The core's tests are the same tests in a browser, run there by
+// `wasm-bindgen-test`; natively `cargo test` runs them as usual. One test
+// binary for both, so no test can pass in one place and not the other. The
+// default runner (node) is enough: the core reads no DOM.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-pub use addr::{
-    best_shareable_public_addr, canonical_peer_id, format_public_listen_addrs,
-    parse_canonical_peer_id, parse_public_peer_addr,
-};
 pub use admission::AdmissionAuthority;
 pub use config::{PincAllowlistConfig, PincEndpointConfig};
-pub use endpoint::spawn_endpoint;
 pub use error::{Error, Result};
-pub use hub::{spawn_hub, HubConfig};
 pub use inbound_budget::peer_share_bytes;
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
-pub use seed::{generate_seed, load_or_generate_seed};
-pub use serve::{RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED, RESET_UNKNOWN_SERVICE};
 pub use services::{Priority, ALPN_MUX, SERVICE_POINTER_LEN};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
     MAX_STREAM_DEADLINE, RESERVED_TAG_PREFIX,
 };
 pub use token::PincResponseToken;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use addr::{
+    best_shareable_public_addr, canonical_peer_id, format_public_listen_addrs,
+    parse_canonical_peer_id, parse_public_peer_addr,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use endpoint::spawn_endpoint;
+#[cfg(not(target_arch = "wasm32"))]
+pub use hub::{spawn_hub, HubConfig};
+#[cfg(not(target_arch = "wasm32"))]
+pub use seed::{generate_seed, load_or_generate_seed};
+#[cfg(not(target_arch = "wasm32"))]
+pub use serve::{RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED, RESET_UNKNOWN_SERVICE};
+#[cfg(not(target_arch = "wasm32"))]
 pub use topics::PublishStats;
+#[cfg(not(target_arch = "wasm32"))]
 pub use transport::{PincPeerIdentityResolver, PincTransport};
 
 /// The sync coordinator over the pinc transport.
+#[cfg(not(target_arch = "wasm32"))]
 pub type PincSyncCoordinator<B> = p2p::SyncCoordinator<B, PincTransport>;
