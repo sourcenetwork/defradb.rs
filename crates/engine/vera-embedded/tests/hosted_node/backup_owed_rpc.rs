@@ -17,7 +17,9 @@ use std::time::Duration;
 use events::Bus as _;
 use vera::vera_rs::{GenesisSource, NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
-use vera_node::{Device, DeviceKey, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis, Switching};
+use vera_node::{
+    Device, DeviceKey, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis, Switching,
+};
 
 use super::backup_owed::{certify, eventually, free_address, height, takeover_from, PATIENCE};
 use super::{now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
@@ -105,7 +107,15 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     let phone = EmbeddedNode::start(phone_backup.clone()).await.unwrap();
     let bus = Arc::new(events::ChannelBus::default());
     let worker_dir = laptop_dir.path().join("defra");
-    let acp = provider(&url, &consensus_key, genesis, &worker_dir, bus.clone(), &edge).await;
+    let acp = provider(
+        &url,
+        &consensus_key,
+        genesis,
+        &worker_dir,
+        bus.clone(),
+        &edge,
+    )
+    .await;
     let owner = acp.self_did().unwrap();
     let delegation = acp.create_bearer_token(&owner).await.unwrap();
     let kept_policy = acp.create_policy(POLICY, None).await.unwrap();
@@ -154,7 +164,15 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     assert!(!discarded.is_empty(), "the registration was voided");
     assert_eq!(laptop.rpc_addr(), Some(rpc_addr));
     let mut reports = bus.subscribe(&[events::EventName::AcpTakeoverReconciled]);
-    let acp = provider(&url, &consensus_key, genesis, &worker_dir, bus.clone(), &edge).await;
+    let acp = provider(
+        &url,
+        &consensus_key,
+        genesis,
+        &worker_dir,
+        bus.clone(),
+        &edge,
+    )
+    .await;
     eventually("the backup verifies a document the switch kept", || async {
         acp.query_object_owner(&kept_policy, "document", "kept")
             .await

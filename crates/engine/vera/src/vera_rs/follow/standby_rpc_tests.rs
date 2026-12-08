@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use acp_light_client::{AcpLightClient, AcpTransport, FreshnessPolicy, HeaderStream, TransportError};
+use acp_light_client::{
+    AcpLightClient, AcpTransport, FreshnessPolicy, HeaderStream, TransportError,
+};
 use futures::future::BoxFuture;
 use futures::FutureExt as _;
 use nuclei::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -153,7 +155,12 @@ async fn a_backup_reached_over_rpc_defers_the_check_and_serves_other_reads() {
     );
     assert_eq!(
         follow
-            .admit_read(1, &ReadScope::Policy { policy: OTHER_POLICY })
+            .admit_read(
+                1,
+                &ReadScope::Policy {
+                    policy: OTHER_POLICY
+                }
+            )
             .unwrap(),
         1,
         "a read the request cannot change is served at the new term"
