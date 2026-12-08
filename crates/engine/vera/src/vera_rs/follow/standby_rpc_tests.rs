@@ -117,8 +117,7 @@ async fn a_backup_reached_over_rpc_defers_the_check_and_serves_other_reads() {
         light_client: Arc::new(light_client),
         trusted: {
             use commonware_codec::DecodeExt as _;
-            vera_domain::ConsensusPublicKey::decode(hex::decode(TRUSTED_KEY).unwrap().as_slice())
-                .unwrap()
+            vera_domain::ConsensusPublicKey::decode(hex::decode(TRUSTED_KEY).unwrap()).unwrap()
         },
         timeout: bound,
         fallback: Arc::new(Fallback::new(Duration::from_millis(200))),
