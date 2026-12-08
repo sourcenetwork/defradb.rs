@@ -89,6 +89,107 @@ fn a_policy_that_subtracts_nowhere_only_gives_access_by_a_grant() {
     );
 }
 
+/// A policy with one resource `resource` whose `read` is `reader`,
+/// and whose relation `extra` manages `reader`.
+fn named(resource: &str, extra: &str) -> String {
+    format!(
+        "name: named\n\
+         resources:\n  \
+           - name: '{resource}'\n    \
+             relations:\n      \
+               - name: reader\n        types:\n          - actor\n      \
+               - name: '{extra}'\n        manages:\n          - reader\n        types:\n          - actor\n    \
+             permissions:\n      \
+               - name: read\n        expr: reader\n"
+    )
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
+fn a_resource_named_with_a_dash_does_not_subtract() {
+    assert!(!record_subtracts(&stored(&named("plain", "admin"))));
+    assert!(
+        !record_subtracts(&stored(&named("a - b", "admin"))),
+        "a declared resource name is no expression"
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
+fn a_relation_named_with_a_dash_does_not_subtract() {
+    let record = stored(&named("plain", "w - x"));
+    assert!(
+        String::from_utf8_lossy(&record).contains("w - x"),
+        "the record stores the dashed name"
+    );
+    assert!(
+        !record_subtracts(&record),
+        "a declared relation name, and its management rule, are no expression"
+    );
+}
+
+/// A change made to a stored record before it is read.
+trait Alter: FnOnce(&mut serde_json::Value) {}
+
+impl<AlterImplementation> Alter for AlterImplementation where
+    AlterImplementation: FnOnce(&mut serde_json::Value) + ?Sized
+{
+}
+
+/// The stored record of a library that subtracts nowhere, after `alter`.
+fn altered(alter: impl Alter) -> Vec<u8> {
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&stored(&library("reader", "author->publish"))).unwrap();
+    assert!(!record_subtracts(&serde_json::to_vec(&record).unwrap()));
+    alter(&mut record);
+    serde_json::to_vec(&record).unwrap()
+}
+
+#[test]
+fn a_resource_key_the_walk_does_not_know_counts_as_subtracting() {
+    assert!(record_subtracts(&altered(|record| {
+        record["policy"]["resources"][0]["deny"] = serde_json::json!("reader");
+    })));
+}
+
+#[test]
+fn a_permission_key_the_walk_does_not_know_counts_as_subtracting() {
+    assert!(record_subtracts(&altered(|record| {
+        record["policy"]["resources"][0]["permissions"][0]["deny"] = serde_json::json!("reader");
+    })));
+}
+
+#[test]
+fn a_create_rule_key_the_walk_does_not_know_counts_as_subtracting() {
+    assert!(record_subtracts(&altered(|record| {
+        record["policy"]["resources"][1]["collection"]["deny"] = serde_json::json!("reader");
+    })));
+}
+
+#[test]
+fn a_policy_in_another_format_counts_as_subtracting() {
+    assert!(record_subtracts(&altered(|record| {
+        assert_eq!(record["policy"]["format"], 2);
+        record["policy"]["format"] = serde_json::json!(3);
+    })));
+}
+
+#[test]
+fn a_permission_with_no_authored_expression_does_not_subtract() {
+    let record = stored(
+        "name: bare\n\
+         resources:\n  \
+           - name: file\n    \
+             permissions:\n      \
+               - name: read\n",
+    );
+    assert!(
+        String::from_utf8_lossy(&record).contains("\"expression\":null"),
+        "the record stores the absent expression as null"
+    );
+    assert!(!record_subtracts(&record));
+}
+
 #[test]
 fn a_record_that_cannot_be_read_counts_as_subtracting() {
     assert!(record_subtracts(b"not json"));

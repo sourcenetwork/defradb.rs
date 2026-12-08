@@ -561,3 +561,7 @@ mod tests;
 #[cfg(test)]
 #[path = "standby_tests.rs"]
 mod standby_tests;
+
+#[cfg(test)]
+#[path = "standby_rpc_tests.rs"]
+mod standby_rpc_tests;

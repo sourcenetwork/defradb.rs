@@ -21,7 +21,7 @@ path = "tests/vera/main.rs"
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 commonware-codec = "=2026.10.0"
-defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "63d99c0565832aad8f6487e692bf1f2a4a2b8ac7" }
+defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "d70cd07361992136520608fd29f8cef07380185f" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
 blockstore = { path = "../../crates/engine/blockstore" }
@@ -106,7 +106,7 @@ rcgen = "0.14"
 rustls.workspace = true
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "05d33c8f5746359111bf7a2a31d9b1cf6288e901" }
 mantra-macros = "0.9"
 vera-client = "0.2.0"
 vera-domain = "0.2.0"
