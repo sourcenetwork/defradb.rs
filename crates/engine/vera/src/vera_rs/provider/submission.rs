@@ -182,7 +182,7 @@ impl VeraRsProvider {
         let hash = tx.tx_id().0;
         let check_module_term = tx.target != ACP_ADDRESS;
         let chain = &self.follower.chain;
-        let (client, trusted, wire) = (&self.client, self.light_client.proof_client(), &wire);
+        let (client, trusted, wire) = (&self.client, &self.trust, &wire);
         let response = nuclei::time::timeout(
             self.sync_timeout,
             until_receipt(
@@ -239,7 +239,7 @@ impl VeraRsProvider {
                 "receipt for {hash:#x} was superseded by a new term; request retained"
             )));
         }
-        let trusted = self.light_client.proof_client().clone();
+        let trusted = self.trust.clone();
         self.edge
             .spawn_blocking(move || {
                 let mut worker = worker;

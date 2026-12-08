@@ -193,6 +193,11 @@ testo query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinc
 # Go has no origin tag: it ignores the x-defradb-origin header, so a tagged subscription also receives the updates its own
 # tagged requests made. Rust skips them before running the subscription's query.
 testo subscription::with_origin::a_subscription_skips_the_updates_its_own_origin_made
+# Go renders a book's author at its latest state at any book CID; Rust resolves
+# it at the author's state when that book version was applied
+# (go.query.one_to_many.time-travel).
+testo query::one_to_many::with_cid_doc_id::query_one_to_many_with_child_update_and_first_cid_and_doc_id
+
 # A Rust node embedded without a purge handler refuses a store purge with 501; Go's node always runs under its CLI and purges.
 testo node::purge::purge_without_a_handler_is_refused
 # Go's NAC policy has only owner and admin, so it cannot grant `patch-collection` or `set-migration` alone, and it checks
@@ -222,6 +227,9 @@ testo query::general_join::pages_each_parents_matches_once
 testo query::general_join::a_null_join_field_matches_nothing
 testo query::general_join::refuses_joins_it_cannot_render
 testo query::general_join::refuses_a_join_in_a_mutation_selection
+
+# Go hides a collection deleted and recreated in one transaction. Rust lists the recreated version after commit.
+testo collection_version::updates::transaction_branch_ids::a_collection_recreated_in_the_same_transaction_stays_visible
 # Rust validates an indexed filter update against the fields it writes, so a concurrent write of another field commits beside it; Go reports a transaction conflict.
 testo index::update_filter::a_concurrent_write_of_another_field_commits_beside_an_indexed_filter_update
 # Rust's indexed filter update reads the earlier statements of its own request; Go's second update finds nothing the first one moved into its filter.
@@ -234,3 +242,13 @@ testo acp::nac::core_decision::a_document_the_caller_may_not_read_is_left_out_wi
 testo node::graphql_get::a_mutation_sent_as_a_get_is_refused_and_writes_nothing
 # Rust refuses a GET /graphql whose operationName selects a mutation; Go runs it (#3828).
 testo node::graphql_get::a_mutation_selected_by_operation_name_in_a_get_is_refused_and_writes_nothing
+# Rust cuts an embedding input the model refuses as too long and sends it again, and takes a field's `maxTokens`; Go sends the text once, refuses `maxTokens` as an unknown argument and reports the model's 400.
+testo chunk::embed_input_limit::a_comma_grouped_refusal_limit_is_read_whole
+testo chunk::embed_input_limit::a_fitting_text_in_a_refused_batch_is_sent_whole
+testo chunk::embed_input_limit::a_model_with_no_known_limit_is_never_cut
+testo chunk::embed_input_limit::a_refused_text_is_cut_to_the_reported_limit_and_sent_again
+testo chunk::embed_input_limit::a_refused_text_is_sent_again_at_most_twice
+testo chunk::embed_input_limit::an_explicit_limit_cuts_the_text_before_it_is_sent
+testo chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit
+# Go has no `create_` mutation, only `add_`; Rust still takes `create_` and answers under the name it was asked by.
+testo mutation::add::simple::a_create_mutation_answers_under_its_own_name

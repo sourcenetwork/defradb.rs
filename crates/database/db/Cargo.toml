@@ -13,7 +13,7 @@ ignored = ["bytes", "multihash", "rand", "serde", "serde_bytes", "serde_cbor", "
 
 [features]
 default = ["native", "wasmtime-runtime"]
-native = ["events/channel", "acp/native"]
+native = ["acp/native"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
 testing = []
 
@@ -25,6 +25,8 @@ web-time.workspace = true
 # Async runtime
 async-trait.workspace = true
 futures.workspace = true
+# The core streams (client-sign sessions, subscription delivery) as frame sequences.
+async-stream = "0.3"
 
 # Serialization
 serde.workspace = true
@@ -88,7 +90,8 @@ edge = { path = "../../foundation/edge" }
 identity = { path = "../../building-blocks/identity" }
 acp = { path = "../../engine/acp", default-features = false }
 crdt = { path = "../../building-blocks/crdt" }
-events = { path = "../../foundation/events", default-features = false }
+# The subscription delivery streams read their events through the channel.
+events = { path = "../../foundation/events", default-features = false, features = ["channel"] }
 lens = { path = "../../foundation/lens", default-features = false }
 telemetry = { path = "../../building-blocks/telemetry" }
 

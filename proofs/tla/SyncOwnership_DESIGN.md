@@ -890,7 +890,7 @@ confusing `SourcePeerID` with authenticated Go message metadata.
 Go's block-serving filter also resolves an unknown requester's Defra identity
 through a challenge/response protocol, verifies that the returned token is
 bound to the local peer ID, and then evaluates document ACP. The pinc
-resolver uses its authenticated QUIC connection as the peer binding and the same audience-bound Defra identity token before ACP
+resolver uses its authenticated pinc session as the peer binding and the same audience-bound Defra identity token before ACP
 evaluation. Commit signatures remain content-authorship evidence; they do not
 replace this requester identity binding. Verified endpoint-to-DID bindings use
 a bounded, expiring positive cache, without serializing every CAR request behind a fresh network challenge.

@@ -74,9 +74,11 @@ alloy-primitives.workspace = true
 # Verified RPC requires Vera's native consensus SDK.
 net = { path = "../../building-blocks/net" }
 # The verified ACP provider and durable worker use native Vera clients.
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "2cc9063eb5b16e76bc25685401f21603e0c21d78", features = ["post-quantum"] }
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "a0c744c7d59df085bdbc05a814f8ee2e6a8f4e20", features = ["post-quantum"] }
 borsh = "1"
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
+# The device key a sealed bulletin reader proves its key with.
+ed25519-dalek.workspace = true
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d3966e7189e9043e3a012eeed133c6c0f32538d4" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"
 vera-client = "0.2.0"

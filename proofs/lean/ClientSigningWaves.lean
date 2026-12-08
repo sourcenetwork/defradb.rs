@@ -11,7 +11,7 @@ signed once the session has refused.
 
 Blocks are numbers here; a signature "over" a list of blocks stands for the
 signatures that verify over exactly those blocks. The ledger is the Rust
-`SigningWaves` in crates/surfaces/http/src/client_signing_waves.rs:
+`SigningWaves` in crates/database/db/src/stream/signing/waves.rs:
 `openWave` is `SigningWaves::open`, `answer` is `SigningWaves::answer`.
 -/
 

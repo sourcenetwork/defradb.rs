@@ -11,7 +11,7 @@ use vera::vera_rs::{
     VeraRsProvider,
 };
 use vera::AcpTuning;
-use vera_client::bulletin::sealed::{DeviceEncryptionKey, SealedPostError};
+use vera_client::bulletin::sealed::{DeviceEncryptionKey, ReaderPossession, SealedPostError};
 use vera_domain::{NativeRequest, RefusalKind, RefusingModule};
 use vera_embedded::{DeviceChange, DeviceKey, EmbeddedTransport, HostedNode};
 use vera_modules::bulletin::keys;
@@ -69,13 +69,30 @@ impl RpcTransport for LoseSubmissionReply {
     }
 }
 
+/// The device's proof that it accepts `key` as its reader key.
+async fn reader_proof(
+    provider: &vera::VeraDocumentACP,
+    namespace: &str,
+    device: &DeviceKey,
+    key: &DeviceEncryptionKey,
+) -> ReaderPossession {
+    let seed: [u8; 32] = device.encode().as_slice().try_into().expect("device seed");
+    provider
+        .prove_sealed_bulletin_reader(
+            namespace,
+            &ed25519_dalek::SigningKey::from_bytes(&seed),
+            key,
+        )
+        .await
+        .expect("reader proof")
+}
+
 #[nuclei::test]
 async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
-    let transport_key = DeviceKey::generate()
-        .expect("device transport key")
-        .public_key();
+    let device_key = DeviceKey::generate().expect("device transport key");
+    let transport_key = device_key.public_key();
     let device: [u8; 32] = transport_key
         .as_ref()
         .try_into()
@@ -128,7 +145,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
     drop(provider);
     let (provider, reopened_publisher) = open_provider(&node).await;
     assert_eq!(reopened_publisher, publisher);
-    let public_key = key.public_key();
+    let reader = reader_proof(&provider, namespace, &device_key, &key).await;
     for command in [
         SealedBulletinCommand::RegisterNamespace(namespace),
         SealedBulletinCommand::EnableNamespace(namespace),
@@ -143,7 +160,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .submit_sealed_bulletin_with_revision(SealedBulletinCommand::SetReader {
             namespace,
             device,
-            public_key: Some(&public_key),
+            reader: Some(&reader),
         })
         .await
         .expect("certified grant fence");
@@ -167,7 +184,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
             namespace,
             device,
-            public_key: Some(&public_key),
+            reader: Some(&reader),
         })
         .await
         .expect("repeat the active grant after sealing");
@@ -234,12 +251,25 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .await
         .expect("seal for the original key");
     let replacement_key = DeviceEncryptionKey::from_seed(&[5; 32]);
-    let replacement_public_key = replacement_key.public_key();
+    let replacement = reader_proof(&provider, namespace, &device_key, &replacement_key).await;
+    let unproven = ReaderPossession {
+        public_key: replacement.public_key,
+        proof: reader.proof,
+    };
     let receipt = provider
         .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
             namespace,
             device,
-            public_key: Some(&replacement_public_key),
+            reader: Some(&unproven),
+        })
+        .await
+        .expect("certified refusal of a key the device did not accept");
+    assert!(!receipt.success(), "{receipt:?}");
+    let receipt = provider
+        .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
+            namespace,
+            device,
+            reader: Some(&replacement),
         })
         .await
         .expect("certify reader key rotation");
@@ -321,7 +351,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .submit_sealed_bulletin_with_revision(SealedBulletinCommand::SetReader {
             namespace,
             device,
-            public_key: None,
+            reader: None,
         })
         .await
         .expect("certify withdrawal");
@@ -397,7 +427,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         .submit_sealed_bulletin(SealedBulletinCommand::SetReader {
             namespace,
             device,
-            public_key: Some(&replacement_public_key),
+            reader: Some(&replacement),
         })
         .await
         .expect("certify reader re-enrollment");

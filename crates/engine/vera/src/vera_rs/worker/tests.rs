@@ -60,7 +60,13 @@ fn configured_hybrid_signing_keeps_the_pending_command_and_sequence() {
     let wire = worker.recover_wire(&pending).unwrap();
     let upgraded = NativeRequest::decode_wire(&wire).unwrap();
     assert!(matches!(upgraded, NativeRequest::Hybrid(_)));
-    assert_eq!(original.native(), upgraded.native());
+    // The BLS half signs the hybrid message, which names the genesis: the
+    // command and its sequence are kept, the signature is not.
+    let (original, upgraded) = (original.native(), upgraded.native());
+    assert_ne!(original.signature, upgraded.signature);
+    let mut resigned = original.clone();
+    resigned.signature = upgraded.signature;
+    assert_eq!(&resigned, upgraded);
     assert_eq!(worker.next_sequence(), 0);
     assert_eq!(worker.pending(), Some(wire.as_slice()));
     assert_eq!(worker.recover_wire(&wire).unwrap(), wire);

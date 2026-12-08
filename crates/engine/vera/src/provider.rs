@@ -74,6 +74,11 @@ pub struct AcpLightClientStatus {
     pub cache_entries: usize,
     pub last_invalidation_height: u64,
     pub connected: bool,
+    /// Signed requests a switch of the deployment's active device voided
+    /// that wait, owed, while this device's Vera node is a backup; they are
+    /// sent again once it is active. At most the confirmation journal's
+    /// bound.
+    pub owed_replays: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -383,6 +388,22 @@ pub trait VeraProvider: MaybeSendSync {
         _fence: &crate::vera_rs::SealedBulletinFence,
     ) -> Result<Option<Vec<u8>>, crate::vera_rs::SealedBulletinError> {
         Err(ProviderError::Unsupported("sealed bulletin branch fence".into()).into())
+    }
+
+    /// Sign a device's acceptance of `key` as its sealed bulletin reader
+    /// key in `namespace`, with the device's own Ed25519 device key.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    async fn prove_sealed_bulletin_reader(
+        &self,
+        _namespace: &str,
+        _device: &ed25519_dalek::SigningKey,
+        _key: &crate::vera_rs::DeviceEncryptionKey,
+    ) -> Result<crate::vera_rs::ReaderPossession, crate::vera_rs::SealedBulletinError> {
+        Err(ProviderError::Unsupported("sealed bulletin reader proofs".into()).into())
     }
 
     #[cfg(not(target_arch = "wasm32"))]

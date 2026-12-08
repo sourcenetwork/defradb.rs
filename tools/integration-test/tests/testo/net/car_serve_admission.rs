@@ -40,7 +40,7 @@ fn node(name: &str, admission: Option<AdmissionSpec>) -> Vec<Actions> {
     vec![
         NewNode {
             network: true,
-            admission,
+            admission: admission.map(Box::new),
             common: on(name),
             ..Default::default()
         }

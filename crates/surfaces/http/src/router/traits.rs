@@ -191,8 +191,8 @@ pub trait PurgeOperations: defra_core::thread_bounds::MaybeSendSync {
     fn request_purge(&self) -> Result<(), PurgeRefusal>;
 
     /// Whether the node runs in development mode, which a purge needs
-    /// however it is asked for: the route checks this, not its own
-    /// `dev_mode`, which also gates the dump, backup and lens routes.
+    /// however it is asked for: the route asks the node's own option, and
+    /// reads no setting of its own.
     fn development(&self) -> bool;
 }
 

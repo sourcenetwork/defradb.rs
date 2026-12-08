@@ -3,6 +3,7 @@ use std::path::PathBuf;
 mod action_gate;
 pub mod actions;
 mod cli_command;
+pub mod cli_node;
 mod client_type;
 pub mod clients;
 pub mod commit_gate;

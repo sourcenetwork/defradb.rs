@@ -33,7 +33,7 @@ use super::abi::{IAcp, ACP_ADDRESS};
 use super::bearer;
 use super::client::{HttpTransport, VeraRsClient};
 use super::did_spelling;
-use super::follow::{Follow, ProviderChain};
+use super::follow::{Follow, HolderTrust, ProviderChain, ReadScope};
 use super::header_catchup::NetworkHeaders;
 use super::policy_cmd;
 #[cfg(test)]
@@ -79,6 +79,8 @@ use verified::{verified, ProofReadError};
 
 pub struct VeraRsProvider {
     light_client: Arc<AcpLightClient>,
+    /// The finality the provider verifies receipts and revisions under.
+    trust: HolderTrust,
     client: Arc<VeraRsClient>,
     worker: Arc<regolith::sync::Mutex<NativeWorker>>,
     /// Where the provider stands with the deployment's terms.
@@ -197,10 +199,12 @@ impl Mldsa65FinalityConfig {
     }
 }
 
-enum FinalitySource<'a> {
-    Legacy(&'a str),
+enum FinalitySource {
+    Legacy(Box<ConsensusPublicKey>),
     Transition(Box<Mldsa65TransitionTrust>),
-    Live(Arc<Mldsa65LiveFinality>),
+    /// The live schedule, and the client it reads committee evidence
+    /// through when the provider was given it.
+    Live(Arc<Mldsa65LiveFinality>, Option<Arc<VeraClient>>),
 }
 
 /// Who a provider acts as: a secp256k1 key it is given, or a signer for a key
@@ -377,9 +381,25 @@ impl VeraRsProvider {
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
         let verifier = config
-            .restore_live_verifier(archive, historical_key, genesis, tuning.receipt_timeout)
+            .restore_live_verifier(
+                archive.clone(),
+                historical_key,
+                genesis,
+                tuning.receipt_timeout,
+            )
             .await?;
-        Self::with_live_verifier(rpc, acp, verifier, signer, worker, tuning, event_bus, edge).await
+        Self::with_live_finality(
+            rpc,
+            acp,
+            verifier,
+            Some(archive),
+            signer,
+            worker,
+            tuning,
+            event_bus,
+            edge,
+        )
+        .await
     }
 
     /// Verify embedded proofs with a live verifier rooted in the deployment's pinned schedule.
@@ -394,11 +414,29 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
+        Self::with_live_finality(
+            rpc, acp, verifier, None, signer, worker, tuning, event_bus, edge,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn with_live_finality(
+        rpc: Arc<dyn RpcTransport>,
+        acp: Arc<dyn AcpTransport>,
+        verifier: Arc<Mldsa65LiveFinality>,
+        archive: Option<Arc<VeraClient>>,
+        signer: Arc<dyn DelegationSigner>,
+        worker: NativeWorker,
+        tuning: &AcpTuning,
+        event_bus: Option<Arc<dyn Bus>>,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
         let genesis = GenesisSource::Configured(verifier.genesis().0 .0);
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Live(verifier),
+            FinalitySource::Live(verifier, archive),
             genesis,
             Actor::Signer(signer),
             worker,
@@ -428,7 +466,7 @@ impl VeraRsProvider {
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Legacy(trusted_consensus_key),
+            FinalitySource::Legacy(Box::new(trusted_key(trusted_consensus_key)?)),
             genesis,
             Actor::Key(private_key),
             worker,
@@ -457,7 +495,7 @@ impl VeraRsProvider {
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Legacy(trusted_consensus_key),
+            FinalitySource::Legacy(Box::new(trusted_key(trusted_consensus_key)?)),
             genesis,
             Actor::Signer(signer),
             worker,
@@ -501,7 +539,7 @@ impl VeraRsProvider {
     async fn connect(
         rpc: Arc<dyn RpcTransport>,
         acp: Arc<dyn AcpTransport>,
-        finality: FinalitySource<'_>,
+        finality: FinalitySource,
         genesis: GenesisSource,
         actor: Actor<'_>,
         worker: NativeWorker,
@@ -509,10 +547,11 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
-        if let FinalitySource::Legacy(key) = finality {
-            trusted_key(key)?;
-        }
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
+        let live = match &finality {
+            FinalitySource::Live(finality, archive) => Some((finality.clone(), archive.clone())),
+            FinalitySource::Legacy(_) | FinalitySource::Transition(_) => None,
+        };
         let light_client = edge::compat(async {
             let named = match genesis {
                 GenesisSource::Configured(id) | GenesisSource::Hosted(id) => Some(id),
@@ -531,14 +570,14 @@ impl VeraRsProvider {
                 FinalitySource::Legacy(key) => match named {
                     Some(id) => AcpLightClient::for_deployment(
                         acp,
-                        key,
+                        *key,
                         B256::from(id),
                         ROOT_BOUND_CACHE_STALENESS,
                         FreshnessPolicy::default(),
                     ),
                     None => AcpLightClient::with_transport(
                         acp,
-                        key,
+                        *key,
                         ROOT_BOUND_CACHE_STALENESS,
                         FreshnessPolicy::default(),
                     ),
@@ -551,7 +590,7 @@ impl VeraRsProvider {
                     FreshnessPolicy::default(),
                 )
                 .map_err(|error| ProviderError::Config(format!("light client: {error}")))?,
-                FinalitySource::Live(trust) => AcpLightClient::with_live_finality(
+                FinalitySource::Live(trust, _) => AcpLightClient::with_live_finality(
                     acp,
                     trust,
                     ROOT_BOUND_CACHE_STALENESS,
@@ -594,6 +633,10 @@ impl VeraRsProvider {
             Ok::<_, ProviderError>(light_client)
         })
         .await?;
+        let trust = match live {
+            Some((finality, archive)) => HolderTrust::live(light_client.clone(), finality, archive),
+            None => HolderTrust::unsigned(light_client.clone()),
+        };
         let light_client_observability = Arc::new(AtomicU64::new(0));
         let receipt_fallback = Arc::new(Fallback::new(tuning.receipt_fallback));
 
@@ -615,7 +658,8 @@ impl VeraRsProvider {
             let unavailable =
                 |error: String| ProviderError::Unavailable(format!("Vera worker binding: {error}"));
             let head = client.holder_finalized_head(deployment).await?;
-            let holder = edge::compat(light_client.proof_client().verify_finalized_block(&head))
+            let holder = trust
+                .verified(&head)
                 .await
                 .map_err(|error| unavailable(error.to_string()))?;
             edge::compat(light_client.wait_for_height(holder.height, tuning.receipt_timeout))
@@ -625,8 +669,7 @@ impl VeraRsProvider {
             let response = edge::compat(light_client.read_current_record(ModuleId::Vera, &key))
                 .await
                 .map_err(|error| unavailable(error.to_string()))?;
-            let record = light_client
-                .proof_client()
+            let record = trust
                 .finalized_block(&response.revision)
                 .map_err(|error| unavailable(error.to_string()))?;
             check_worker_binding_revision(
@@ -653,7 +696,11 @@ impl VeraRsProvider {
             chain: ProviderChain {
                 client: client.clone(),
                 light_client: light_client.clone(),
-                timeout: tuning.receipt_timeout,
+                trust: trust.clone(),
+                timeout: super::follow::replay_bound(
+                    tuning.request_timeout,
+                    tuning.receipt_timeout,
+                ),
                 fallback: receipt_fallback.clone(),
             },
             worker: worker.clone(),
@@ -674,6 +721,7 @@ impl VeraRsProvider {
 
         let provider = Self {
             light_client,
+            trust,
             client,
             worker,
             follower,
@@ -723,18 +771,42 @@ impl VeraRsProvider {
         }
     }
 
-    /// The answer of `read`, served only when the provider is admitted
-    /// before it and still admitted at the same checked term after it: a
-    /// term certified, or checked, while the read was on its way may void
-    /// the state it was answered at. A read so overtaken is asked again once
-    /// the term is checked ([`term_read::at_one_term`]): the first revision
-    /// of a new term may be the very one the read is answered at.
-    async fn admitted_read<Value, Read, ReadFuture>(&self, read: Read) -> crate::Result<Value>
+    /// Whether the provider may answer a read about `scope` now, and the
+    /// epoch it answers at. A switch not yet checked is checked here, on the
+    /// caller's task, unless requests it voided wait for this device to be
+    /// active: a read they refuse is refused at once.
+    async fn admitted_to_read(&self, scope: &ReadScope<'_>) -> crate::Result<u64> {
+        match self.follower.admit_read(scope) {
+            Ok(epoch) => Ok(epoch),
+            Err(error) if self.follower.waits() => Err(error),
+            Err(_) => {
+                self.follower.check_with(self).await;
+                self.follower.admit_read(scope)
+            }
+        }
+    }
+
+    /// The answer of `read`, about `scope`, served only when the provider is
+    /// admitted before it and still admitted at the same checked term after
+    /// it: a term certified, or checked, while the read was on its way may
+    /// void the state it was answered at. A read so overtaken is asked again
+    /// once the term is checked ([`term_read::at_one_term`]): the first
+    /// revision of a new term may be the very one the read is answered at.
+    async fn admitted_read<Value, Read, ReadFuture>(
+        &self,
+        scope: ReadScope<'_>,
+        read: Read,
+    ) -> crate::Result<Value>
     where
         Read: term_read::ReadAttempt<Value, ReadFuture>,
         ReadFuture: Future<Output = crate::Result<Value>>,
     {
-        term_read::at_one_term(|| self.admitted(), |epoch| self.follower.still(epoch), read).await
+        term_read::at_one_term(
+            || self.admitted_to_read(&scope),
+            |epoch| self.follower.still(epoch, &scope),
+            read,
+        )
+        .await
     }
 
     /// How many waits for a receipt ended at
@@ -928,7 +1000,7 @@ impl VeraProvider for VeraRsProvider {
             .ok_or_else(|| ProviderError::Config("hybrid worker is not enrolled".into()))?;
         let binding = CommandKeyRecord::decode(&record)
             .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
-        self.follower.still(epoch)?;
+        self.follower.still(epoch, &ReadScope::Unscoped)?;
         if binding.generation == next && binding.public_key == change.public_key {
             return Ok(());
         }
@@ -1026,6 +1098,15 @@ impl VeraProvider for VeraRsProvider {
         fence: &super::SealedBulletinFence,
     ) -> Result<Option<Vec<u8>>, super::SealedBulletinError> {
         Self::open_sealed_bulletin_after(self, namespace, post_id, device, key, fence).await
+    }
+
+    async fn prove_sealed_bulletin_reader(
+        &self,
+        namespace: &str,
+        device: &ed25519_dalek::SigningKey,
+        key: &super::DeviceEncryptionKey,
+    ) -> Result<super::ReaderPossession, SealedBulletinError> {
+        Self::prove_sealed_bulletin_reader(self, namespace, device, key).await
     }
 
     async fn open_sealed_bulletin_post(
@@ -1373,7 +1454,7 @@ impl VeraProvider for VeraRsProvider {
     async fn query_policy(&self, policy_id: &str) -> crate::Result<Option<ProviderPolicyInfo>> {
         let id = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
         let proof = self
-            .admitted_read(|| async {
+            .admitted_read(ReadScope::Unscoped, || async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_policy(&id)
                 })
@@ -1410,7 +1491,7 @@ impl VeraProvider for VeraRsProvider {
             id: object_id.into(),
         };
         let owner = self
-            .admitted_read(|| async {
+            .admitted_read(ReadScope::Policy { policy: &policy }, || async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_object_owner(&policy, &object)
                 })
@@ -1435,7 +1516,7 @@ impl VeraProvider for VeraRsProvider {
             resource: resource.into(),
             id: object_id.into(),
         };
-        self.admitted_read(|| async {
+        self.admitted_read(ReadScope::Policy { policy: &policy }, || async {
             verified(self.light_client.header_chain(), || async {
                 let minimum = self
                     .light_client
@@ -1493,7 +1574,13 @@ impl VeraProvider for VeraRsProvider {
         &self,
         query: AssignmentQuery<'_>,
     ) -> crate::Result<CertifiedAssignments> {
-        self.admitted_read(|| assignments::read(self, query)).await
+        self.admitted_read(
+            ReadScope::Policy {
+                policy: query.policy,
+            },
+            || assignments::read(self, query),
+        )
+        .await
     }
 
     async fn query_actor_relationship(
@@ -1502,16 +1589,21 @@ impl VeraProvider for VeraRsProvider {
     ) -> crate::Result<bool> {
         // An observation overtaken by a block between its reads is asked
         // again from the policy read, as every overtaken read is.
-        self.admitted_read(|| async {
-            verified(self.light_client.header_chain(), || {
-                exact_relationship::query(&self.light_client, query)
-            })
-            .await
-            .map_err(|error| match error {
-                ProofReadError::Provider(error) => error,
-                other => reach::read_error(&self.light_client, "exact relationship", other),
-            })
-        })
+        self.admitted_read(
+            ReadScope::Policy {
+                policy: query.policy,
+            },
+            || async {
+                verified(self.light_client.header_chain(), || {
+                    exact_relationship::query(&self.light_client, query)
+                })
+                .await
+                .map_err(|error| match error {
+                    ProofReadError::Provider(error) => error,
+                    other => reach::read_error(&self.light_client, "exact relationship", other),
+                })
+            },
+        )
         .await
     }
 
@@ -1519,16 +1611,21 @@ impl VeraProvider for VeraRsProvider {
         &self,
         query: &acp::TransportSentinelQuery,
     ) -> crate::Result<bool> {
-        self.admitted_read(|| async {
-            verified(self.light_client.header_chain(), || {
-                exact_relationship::sentinel(&self.light_client, query)
-            })
-            .await
-            .map_err(|error| match error {
-                ProofReadError::Provider(error) => error,
-                other => reach::read_error(&self.light_client, "transport sentinel", other),
-            })
-        })
+        self.admitted_read(
+            ReadScope::Policy {
+                policy: &query.policy,
+            },
+            || async {
+                verified(self.light_client.header_chain(), || {
+                    exact_relationship::sentinel(&self.light_client, query)
+                })
+                .await
+                .map_err(|error| match error {
+                    ProofReadError::Provider(error) => error,
+                    other => reach::read_error(&self.light_client, "transport sentinel", other),
+                })
+            },
+        )
         .await
     }
 
@@ -1537,8 +1634,13 @@ impl VeraProvider for VeraRsProvider {
         group: &acp::ReplicaGroup,
         signer: &identity::Did,
     ) -> crate::Result<bool> {
-        self.admitted_read(|| assignments::group_member(self, group, signer))
-            .await
+        self.admitted_read(
+            ReadScope::Policy {
+                policy: &group.policy,
+            },
+            || assignments::group_member(self, group, signer),
+        )
+        .await
     }
 
     async fn verify_access(
@@ -1550,7 +1652,7 @@ impl VeraProvider for VeraRsProvider {
         actor_did: &str,
     ) -> crate::Result<bool> {
         let request = access_request(resource, object_id, permission, actor_did)?;
-        self.admitted_read(|| async {
+        self.admitted_read(ReadScope::Policy { policy: policy_id }, || async {
             verified(self.light_client.header_chain(), || {
                 self.light_client.verify_access(policy_id, &request)
             })
@@ -1587,7 +1689,7 @@ impl VeraProvider for VeraRsProvider {
             request,
         };
         let decision = self
-            .admitted_read(|| async {
+            .admitted_read(ReadScope::Policy { policy: policy_id }, || async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.verify_access_decision(&expected)
                 })
@@ -1609,10 +1711,15 @@ impl VeraProvider for VeraRsProvider {
     /// is none, so no decision made at it is given again: the check goes to
     /// the light client, which refuses a stale state. The state names the
     /// last term checked, so nothing remembered before a switch of the
-    /// deployment's active device is given after it, and there is none
-    /// while a switch is unchecked.
+    /// deployment's active device is given after it. There is none while a
+    /// switch is unchecked, nor while its check waits on a backup: each
+    /// decision then goes to `verify_access`, which refuses one a waiting
+    /// request could change.
     fn decision_state(&self) -> Option<String> {
-        self.follower.admit().ok()?;
+        if self.follower.waits() {
+            return None;
+        }
+        self.follower.admit_read(&ReadScope::Unscoped).ok()?;
         self.light_client
             .header_chain()
             .fresh_state()
@@ -1639,6 +1746,7 @@ impl VeraProvider for VeraRsProvider {
             cache_entries: self.light_client.cache().len(),
             last_invalidation_height,
             connected: sync.is_some(),
+            owed_replays: self.follower.follow.owed_replays(),
         })
     }
 

@@ -44,7 +44,6 @@ pub struct AppStateFields {
     pub node_options: Option<Arc<Map<String, serde_json::Value>>>,
     pub node_identity_did: Option<String>,
     pub signing_enabled: bool,
-    pub dev_mode: bool,
     pub query_limits: QueryLimits,
     /// The hosts of the node's allowed origins, which a bearer token may
     /// name as its audience besides the request's `Host`.
@@ -89,7 +88,6 @@ impl std::fmt::Debug for AppStateFields {
                 &self.node_options.as_ref().map(|_| "<NodeOptions>"),
             )
             .field("node_identity_did", &self.node_identity_did)
-            .field("dev_mode", &self.dev_mode)
             .field("query_limits", &self.query_limits)
             .finish()
     }
@@ -220,7 +218,6 @@ pub struct AppStateBuilder {
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
     signing_enabled: bool,
-    dev_mode: bool,
     query_limits: QueryLimits,
     origin_audiences: Vec<String>,
 }
@@ -247,7 +244,6 @@ impl AppStateBuilder {
             node_options: None,
             node_identity_did: None,
             signing_enabled: false,
-            dev_mode: false,
             query_limits: QueryLimits::default(),
             origin_audiences: Vec::new(),
         }
@@ -345,12 +341,6 @@ impl AppStateBuilder {
         self
     }
 
-    /// Enable development mode (allows purge and other dev-only operations).
-    pub fn with_dev_mode(mut self, dev_mode: bool) -> Self {
-        self.dev_mode = dev_mode;
-        self
-    }
-
     /// Set GraphQL parsing and filter evaluation limits.
     pub fn with_query_limits(mut self, limits: QueryLimits) -> Self {
         self.query_limits = limits;
@@ -392,7 +382,6 @@ impl AppStateBuilder {
             node_options: self.node_options,
             node_identity_did: self.node_identity_did,
             signing_enabled: self.signing_enabled,
-            dev_mode: self.dev_mode,
             query_limits: self.query_limits,
             origin_audiences: self.origin_audiences,
         }))

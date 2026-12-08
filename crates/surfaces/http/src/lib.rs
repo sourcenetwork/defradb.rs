@@ -98,20 +98,9 @@ pub mod auth_error;
 #[cfg(feature = "server")]
 pub mod auth_middleware;
 #[cfg(feature = "server")]
-pub mod client_signed_create;
-#[cfg(feature = "server")]
-pub mod client_signed_delete;
-#[cfg(feature = "server")]
-pub mod client_signed_update;
-#[cfg(feature = "server")]
-mod client_signer;
-#[cfg(all(test, feature = "server"))]
-#[path = "../tests/unit/client_signer.rs"]
-mod client_signer_tests;
+pub mod client_signed;
 #[cfg(feature = "server")]
 mod client_signing;
-#[cfg(feature = "server")]
-pub mod client_signing_waves;
 #[cfg(feature = "server")]
 mod client_signing_wire;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]

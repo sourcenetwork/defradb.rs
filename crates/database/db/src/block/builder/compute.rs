@@ -365,6 +365,9 @@ pub async fn insert_computed_blocks(
             let e = crate::error::storage_detail(&e);
             format!("Failed to write heads: {}", e)
         })?;
+    crate::read::related_history::record(headstore, blocks.doc_short_id, &blocks.block_result.cid)
+        .await
+        .map_err(|error| format!("Failed to record document history: {error}"))?;
     collect_on_commit(
         blockstore,
         batch_session,

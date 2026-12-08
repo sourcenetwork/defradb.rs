@@ -202,7 +202,7 @@ Once a document is purged its DocID no longer resolves on this node, and neither
 # `defra.purge.history`: A purge deletes the document's history, unless the collection is branchable
 
 - **Parents:** ["defra.purge"]
-- **Scenarios:** ["db::collection::purge::purge_deletes_history_and_keeps_a_block_another_document_owns", "db::collection::purge::purging_every_owner_together_deletes_the_shared_block", "db::collection::purge::a_block_a_merge_adopts_during_the_purge_is_kept", "mutation::purge::a_purged_document_can_be_added_again", "db::collection::purge::purge_keeps_a_branchable_collections_history"]
+- **Scenarios:** ["db::collection::purge::purge_deletes_history_and_keeps_a_block_another_document_owns", "db::collection::purge::purging_every_owner_together_deletes_the_shared_block", "db::collection::purge::a_block_a_merge_adopts_during_the_purge_is_kept", "mutation::purge::a_purged_document_can_be_added_again", "db::collection::purge::purge_keeps_a_branchable_collections_history", "db::collection::purge::purge_drops_the_related_document_history", "db::collection::purge::truncate_drops_the_related_document_history"]
 
 A purge always deletes every block reachable from the document's heads that no other document owns: for a document created as `{"name":"Alice","age":40}` and updated once, both composite blocks, both first-version field blocks and the updated field block (five blocks) are gone. A field block is content-addressed, so two documents with the same `name` share one `name` block. Purging one of them keeps the shared block; purging the other later removes it. Purging both in one call removes it as well, whether the shared block is a current head or is reached only through an older version. A block another document comes to own while the purge runs (a merge that finds the block already stored) is kept. In a `@branchable` collection the history stays: the collection DAG links every version's composite (one collection block per document commit), so the purge keeps every block of the document's history, in the caller's transaction as in its own, and the collection's `_commits` and its sync stay whole; only the purged owner edges go. There is no option to keep or prune history.
 
@@ -279,7 +279,7 @@ An embedded node serving HTTP with collection management and development mode on
 - **Parents:** ["defra.store_purge"]
 - **Scenarios:** ["node::purge::purge_is_refused_without_development_mode", "node::purge::defradb_start_refuses_the_purge_without_development_mode"]
 
-Without development mode `POST /api/v0/purge` answers `403` with `operation not permitted whilst development mode is disabled. Operation: Purge`, Go's text, and the node keeps all its data. This holds however the purge is asked for, as Go checks it in `PurgeAndRestart` itself: `defradb start` without `--development`, and an embedded node built without `NodeBuilder::with_development` (or an HTTP config's `with_dev_mode`), whether through the route, the CLI client or `Node::purge_as` in process. The route asks the node whether it is in development mode rather than reading its own HTTP config: an embedded node built with `NodeBuilder::with_development(true)` and an HTTP config without `with_dev_mode` accepts the purge through the route as `Node::purge_as` does, while its dump, backup and lens routes still follow the HTTP config.
+Without development mode `POST /api/v0/purge` answers `403` with `operation not permitted whilst development mode is disabled. Operation: Purge`, Go's text, and the node keeps all its data. This holds however the purge is asked for, as Go checks it in `PurgeAndRestart` itself: `defradb start` without `--development`, and an embedded node built without `NodeBuilder::with_development`, whether through the route, the CLI client or `Node::purge_as` in process. The route asks the node whether it is in development mode rather than reading its own HTTP config: an embedded node built with `NodeBuilder::with_development(true)` accepts the purge through the route as `Node::purge_as` does.
 
 # `defra.store_purge.embedded_vera`: A purge resets the embedded Vera node's state
 
@@ -633,6 +633,13 @@ A node with a replication filter also asks it in the P2P receive path. On arriva
 
 Gossip has no reply and no retry, so a gossip head a node refuses for its per-peer rate limit or its pending-DAG capacity is kept as a durable pending record that takes no slot, and is fetched once a slot frees: a burst over both limits loses no document. These records are bounded by bytes, per source peer (`gossip_deferral_peer_bytes`) and in all (`gossip_deferral_total_bytes`). Past a budget the head is dropped, and the node reports a `p2p-gossip-head-dropped` event naming the peer and the root, so the application can resync it.
 
+# `defra.p2p.car_reply_budget`: A rooted CAR above one reply budget completes over later requests
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::multipart_car::a_document_above_one_car_reply_budget_replicates"]
+
+A document whose rooted DAG carries more than the 60 MiB single-reply budget replicates to a fresh peer. The responder sends a CAR bounded by the reply budget, and the requester's missing-frontier loop asks for the remainder until the document is complete. In the scenario, seven 9 MiB String fields push one document above the budget, and the receiver reads every field after two fetches. The scenario runs with the in-process and Rust HTTP clients. The Go HTTP client is not exercised because Go nodes do not support the Rust sync counters, and the CLI client is not exercised because its 63 MiB query is one process argument and exceeds the operating system's argument-length limit.
+
 # `defra.p2p.car_serve_lane`: A full CAR-serve lane waits and grants fairly
 
 - **Parents:** ["defra"]
@@ -667,6 +674,13 @@ A block the node admits for processing whose bytes do not hash to the CID it nam
 - **Scenarios:** ["pinc_sweep_shutdown::shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes"]
 
 A node's shutdown stops the sweeps its P2P peer runs over the database, the governance sweep and, when it is on, the orphan block sweep, as P2P shuts down, and waits up to one second for each to end before it goes on. A sweep caught in the middle of a pass, even one waiting on a merge validator's verdict, ends there, its merge and that merge's transaction with it, before the node's workers stop and its store begins to close, so the close does not wait out its timeout for the sweep and shutdown returns well inside it. A sweep still running when that second is up stays aborted and ends when the workers stop, before the store closes. The merges P2P's replication hands to the pool end as `defra.p2p.shutdown_merges` says.
+
+# `defra.db.detached_work_lets_go_first`: A database call returns only after its own task let go of the database
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["database::spawn::tests::a_reported_task_lets_go_of_what_it_holds_before_its_output_arrives"]
+
+An index's create and its drop, by themselves or committed in a transaction, run their build or removal as a task of their own, so the work finishes even when the caller stops waiting. A call that waits for that task returns only after the task has let go of the database. A database closed and dropped after such a call then lets go of its store, so a store opened on the same directory in the same process opens, whether or not the database had a worker pool of its own. Without a pool, nothing else waits for the task. `DetachedReport.tla` models the order.
 
 # `defra.commits`: Commit history queries beyond Go
 

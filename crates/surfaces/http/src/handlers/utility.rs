@@ -68,12 +68,6 @@ pub async fn dump(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<Vec<String>>> {
-    if !state.dev_mode {
-        return Err(HttpError::Forbidden(
-            "dump is only available in development mode".into(),
-        ));
-    }
-
     let lines = state
         .require_dump()?
         .print_dump(&identity.context())
@@ -89,18 +83,21 @@ pub async fn dump(
 ///
 /// WARNING: This is a destructive operation that cannot be undone.
 ///
-/// Requires `DocumentUpdate` permission when NAC is enabled, then development
-/// mode (403), then collection management (503), then a purge handler (501).
+/// Requires `DocumentUpdate` permission when NAC is enabled, then the node's
+/// development mode (403), then collection management (503), then a purge
+/// handler (501).
 pub async fn purge(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<StatusCode> {
     check_node_access(&state, &identity, NodePermission::DocumentUpdate).await?;
 
+    // The node's own option decides, whatever the route's settings: a
+    // server without a gate has no node to say it runs in development mode.
     let development = state
         .purge
         .as_ref()
-        .map_or(state.dev_mode, |purge| purge.development());
+        .is_some_and(|purge| purge.development());
     if !development {
         return Err(refused(PurgeRefusal::DevelopmentMode));
     }
@@ -232,9 +229,8 @@ mod tests {
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
     }
 
-    fn server(dev_mode: bool, collection_mgmt: bool) -> Server {
-        let server =
-            Server::new(MockQueryExecutor::new(), edge::testing::edge()).with_dev_mode(dev_mode);
+    fn server(collection_mgmt: bool) -> Server {
+        let server = Server::new(MockQueryExecutor::new(), edge::testing::edge());
         match collection_mgmt {
             true => server.with_collection_mgmt_arc(Arc::new(
                 crate::mock::MockCollectionManagementOperations::new(),
@@ -271,38 +267,43 @@ mod tests {
     }
 
     #[nuclei::test]
-    async fn the_route_checks_the_nodes_development_mode_not_its_own() {
-        for (route_dev_mode, node_development, expected) in [
-            (false, true, StatusCode::OK),
-            (true, false, StatusCode::FORBIDDEN),
-        ] {
-            let node = Arc::new(Accepting {
-                development: node_development,
-            });
-            let (status, _) = purge_answer(server(route_dev_mode, true).with_purge_arc(node)).await;
-            assert_eq!(status, expected, "route dev_mode {route_dev_mode}");
-        }
+    async fn the_route_asks_the_node_whether_it_is_in_development_mode() {
+        let node = Arc::new(Accepting { development: true });
+        let (status, _) = purge_answer(server(true).with_purge_arc(node)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let node = Arc::new(Accepting { development: false });
+        let (status, body) = purge_answer(server(true).with_purge_arc(node)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body["error"],
+            "operation not permitted whilst development mode is disabled. Operation: Purge"
+        );
     }
 
     #[nuclei::test]
     async fn purge_checks_development_mode_then_collection_management_then_a_handler() {
-        let (status, body) = purge_answer(server(false, false)).await;
+        // No gate means no node to say it runs in development mode.
+        let (status, body) = purge_answer(server(false)).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(
             body["error"],
             "operation not permitted whilst development mode is disabled. Operation: Purge"
         );
 
-        let (status, body) = purge_answer(server(true, false)).await;
+        // The route is collection management: a development node without it
+        // answers 503.
+        let node = Arc::new(Accepting { development: true });
+        let (status, body) = purge_answer(server(false).with_purge_arc(node)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             body["error"],
             "Collection management operations are not enabled."
         );
 
-        let (status, body) = purge_answer(server(true, true)).await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(body["error"], PurgeRefusal::NoHandler.to_string());
+        let node = Arc::new(Accepting { development: true });
+        let (status, _) = purge_answer(server(true).with_purge_arc(node)).await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[nuclei::test]
@@ -312,7 +313,7 @@ mod tests {
             (PurgeRefusal::NoHandler, StatusCode::NOT_IMPLEMENTED),
         ] {
             let (status, body) =
-                purge_answer(server(true, true).with_purge_arc(Arc::new(Refusing(refusal)))).await;
+                purge_answer(server(true).with_purge_arc(Arc::new(Refusing(refusal)))).await;
             assert_eq!(status, expected);
             assert_eq!(body["error"], refusal.to_string());
         }

@@ -139,7 +139,7 @@ LIVE_Reaped == \A c \in Clients :
 \* The batch extension uses one shared field, one distinct field, and
 \* two composites. Each step below is one transport chunk.
 \* Rust owners: ClientCreateBatchSignatures::respond_checked and the
-\* ordered response comparison in client_signed_create.rs.
+\* ordered response comparison in db/src/stream/signing/client.rs `converse`.
 CONSTANT BatchCheckOrder, BatchCheckDependencies
 \* A composite is eligible after its own field dependencies are signed.
 Dependencies(block) ==

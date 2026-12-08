@@ -671,3 +671,64 @@ fn an_unknown_maintenance_is_refused() {
         "got: {err}"
     );
 }
+
+/// `deferred: {pendingLimit: N}`, the spelling Go proposes in
+/// sourcenetwork/defradb#5328.
+#[test]
+fn deferred_maintenance_reads_its_pending_limit() {
+    for limit in [-1, 0, 10_000] {
+        let vector = only_vector(&format!(
+            "type Doc {{ e: [Float32!] @index(vector: {{dimensions: 8, maintenance: DEFERRED, deferred: {{pendingLimit: {limit}}}}}) }}"
+        ));
+        assert_eq!(vector.maintenance, schema::VectorIndexMaintenance::Deferred);
+        assert_eq!(
+            vector.deferred,
+            Some(schema::DeferredVectorIndexConfig::new(limit))
+        );
+    }
+    let without = only_vector(
+        "type Doc { e: [Float32!] @index(vector: {dimensions: 8, maintenance: DEFERRED}) }",
+    );
+    assert_eq!(without.deferred, None);
+}
+
+#[test]
+fn deferred_parameters_require_deferred_maintenance() {
+    for maintenance in ["", "maintenance: SYNC, "] {
+        let error = parse_sdl(&format!(
+            "type Doc {{ e: [Float32!] @index(vector: {{dimensions: 8, {maintenance}deferred: {{pendingLimit: 10}}}}) }}"
+        ))
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("@index vector deferred requires maintenance DEFERRED"),
+            "got: {error}"
+        );
+    }
+}
+
+#[test]
+fn deferred_pending_limit_must_be_present_and_integral() {
+    for (deferred, expected) in [
+        ("{}", "@index vector deferred must set pendingLimit"),
+        (
+            "{pendingLimit: 1.5}",
+            "@index vector deferred pendingLimit must be an integer",
+        ),
+        (
+            "{limit: 1}",
+            "@index vector deferred has no argument named 'limit'",
+        ),
+        (
+            "10",
+            "@index vector deferred must be an object of parameters",
+        ),
+    ] {
+        let error = parse_sdl(&format!(
+            "type Doc {{ e: [Float32!] @index(vector: {{dimensions: 8, maintenance: DEFERRED, deferred: {deferred}}}) }}"
+        ))
+        .unwrap_err();
+        assert!(error.to_string().contains(expected), "got: {error}");
+    }
+}

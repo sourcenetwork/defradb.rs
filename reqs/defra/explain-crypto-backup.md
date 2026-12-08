@@ -409,6 +409,13 @@ An in-process (embedded) write whose request carries the acting client identity'
 
 A client that keeps its own Ed25519 key creates one or more documents, or updates or deletes one document, over the `/api/v0/graphql/client-sign` WebSocket: it sends the mutation, the server asks it to sign the blocks the mutation writes, and the server commits them with the client's signatures. The server, not only the client, holds the session to the blocks it asked for.
 
+# `defra.signature.client_session.keepalive`: A transport keep-alive does not end a session
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::a_client_that_pings_before_answering_a_wave_still_creates_the_document", "signature::client_session::a_client_that_pings_before_its_start_still_creates_the_document", "db::stream::signing_session::a_keep_alive_before_a_waves_answer_does_not_end_the_session", "db::stream::signing_session::a_keep_alive_before_the_start_does_not_end_the_session"]
+
+The WebSocket carries control frames the session has no use for: a ping, a pong, a raw continuation frame. One that arrives before the start, before or between waves, or in place of an answer the server is waiting on, is skipped, and the session keeps waiting for the start or the wave's answer in turn. It never ends the session, is never taken as an answer, and never costs the session its start slot. Only the answer the server waits for, a malformed message, or the socket closing ends it.
+
 # `defra.signature.client_session.waves`: Each signing wave is numbered and answered once
 
 - **Parents:** ["defra.signature.client_session"]
@@ -440,9 +447,9 @@ A single unencrypted create accepts a nonempty input array and runs through the 
 # `defra.signature.client_session.reuse`: A successful response allows another mutation on the same socket
 
 - **Parents:** ["defra.signature.client_session"]
-- **Scenarios:** ["signature::client_session::the_same_socket_accepts_sequential_creates", "signature::client_session::a_refused_socket_cannot_start_another_create"]
+- **Scenarios:** ["signature::client_session::the_same_socket_accepts_sequential_creates", "signature::client_session::a_refused_socket_cannot_start_another_create", "db::stream::signing_session::a_second_start_between_waves_ends_the_session"]
 
-After a successful response, the client may send another Start frame on the same WebSocket. Every Start requires an unexpired bearer, node permission and an Ed25519 key matching the authenticated DID. A fresh signer and wave ledger start at wave 1 for each mutation, even when mutations share block bytes. A refused mutation ends the socket. The session slot, frame and message bounds, and overall deadline still apply to the connection.
+After a successful response, the client may send another Start frame on the same WebSocket. Every Start requires an unexpired bearer, node permission and an Ed25519 key matching the authenticated DID; node access is asked for again for each operation, so a grant withdrawn between two operations ends the socket. A fresh signer and wave ledger start at wave 1 for each mutation, even when mutations share block bytes. A refused mutation ends the socket. A second Start that arrives while an operation is running ends the socket at once, so its response never follows a frame the client cannot match to the operation it started. The session slot, frame and message bounds, and overall deadline still apply to the connection.
 
 # `go.signature.verify.acp`: Verification gated by access control
 
@@ -485,7 +492,7 @@ After a subscribed peer receives an encrypted document's blocks but not yet its 
 - **Parents:** ["go.encryption.peer"]
 - **Scenarios:** ["encryption::peer_kms_batch::a_peer_gets_the_keys_of_more_encrypted_documents_than_one_topic_message_holds", "tests::topics::an_oversized_raw_publish_fails_its_caller_and_is_counted", "tests::topics::a_raw_publish_of_one_whole_topic_message_is_delivered", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
 
-A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (470) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
+A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (53) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
 
 # `defra.backup.import.signed_and_replicated`: An imported document is signed and replicated as a created one is
 
@@ -536,7 +543,41 @@ With node ACP enabled, a backup export is checked for the `read-document` node p
 - **Parents:** ["go.backup"]
 - **Scenarios:** ["backup::print_dump::a_dump_lists_the_keys_of_the_store"]
 
-`dump` (Go's `PrintDump`, `GET /api/v0/debug/dump`) lists every key of the node's store, one line each naming its namespace, the key and its value's size, through the embedded node, its HTTP server and the CLI. After a collection and a document are added the list is not empty. The HTTP API answers it only in development mode, and with node ACP enabled only for a caller with the `read-document` node permission, since it hands the store's keys to the caller where Go only logs them.
+`dump` (Go's `PrintDump`, `GET /api/v0/debug/dump`) lists every key of the node's store, one line each naming its namespace, the key and its value's size, through the embedded node, its HTTP server and the CLI. After a collection and a document are added the list is not empty. Only a node in development mode answers it, on every client (`defra.node_options.development.dump`), and with node ACP enabled only for a caller with the `read-document` node permission, since it hands the store's keys to the caller where Go only logs them.
+
+
+# `defra.encryption.peer.hybrid_key_envelope`: Peer key replies require X25519 and ML-KEM-768
+
+- **Parents:** ["go.encryption.peer"]
+
+Rust peers request and release document keys with envelopes that require both an X25519 and an ML-KEM-768 key. Requests on the previous topic are refused without a key.
+
+# `defra.encryption.peer.hybrid_key_envelope.fetch`: A granted peer obtains a hybrid key reply
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["encryption::peer_node_identity_grant::a_granted_peer_obtains_the_key"]
+
+A Rust node requests document keys on the versioned encryption topic with fresh
+X25519 and ML-KEM-768 public keys for the request. An authorized reply contains
+versioned envelopes that the granted peer opens to read the document.
+
+# `defra.encryption.peer.hybrid_key_envelope.legacy_topic`: A request on the previous topic is refused
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["legacy_request_gets_only_a_correlated_refusal"]
+
+A request published on the previous `encryption` topic receives the error
+`ML-KEM-768 key required` and an empty response.
+
+# `defra.encryption.peer.hybrid_key_envelope.both_keys`: A hybrid envelope needs both private keys
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["key_derivation_requires_both_secrets_with_the_same_public_transcript", "both_private_keys_and_the_original_ciphertext_are_required"]
+
+A version 1 envelope opens only with the requester's X25519 and ML-KEM-768
+private keys, the responder public key, the original ML-KEM ciphertext and the
+request context. A missing private key, a changed ciphertext, a truncated
+envelope or a different version is refused.
 
 # `defra.signature.ml_dsa_block_signature`: ML-DSA-65 signed genesis
 

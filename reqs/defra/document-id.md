@@ -18,7 +18,14 @@ On a node started with signing on, a create made inside an explicit transaction 
 - **Parents:** ["defra.document.id"]
 - **Scenarios:** ["signature::client_signed::a_client_signed_create_commits_the_precomputed_id", "signature::client_signed::a_client_signed_create_is_queryable_under_the_precomputed_id"]
 
-A client that signs a create itself, over the graph it built from its own trusted schema and document (`ClientCreateSignatures`), knows the document's ID before it sends anything: `graph.doc_id()`. Embedded (`VerifiedClientCreate` staged with `execute_verified_create_in_txn`) and over rust-http (`client_signed_create::execute`), the create either commits a document whose `_docID` is `graph.doc_id()` or is refused; it never commits another ID. Over rust-http, the guarantee is the client's: it refuses a signing wave outside its approved graph (`server requested a block outside the approved graph`) and a success that names a different ID (`server returned a different document ID`). The server's websocket signer verifies each signature against the session key and compares no ID. go-http and cli have no client-signed create.
+A client that signs a create itself, over the graph it built from its own trusted schema and document (`ClientCreateSignatures`), knows the document's ID before it sends anything: `graph.doc_id()`. Embedded (`VerifiedClientCreate` staged with `execute_verified_create_in_txn`) and over rust-http (`client_signed::execute`), the create either commits a document whose `_docID` is `graph.doc_id()` or is refused; it never commits another ID. Over rust-http, the guarantee is the client's: it refuses a signing wave outside its approved graph (`server requested a block outside the approved graph`) and a success that names a different ID (`server returned a different document ID`). The server's websocket signer verifies each signature against the session key and compares no ID. go-http and cli have no client-signed create.
+
+# `defra.document.id.client_signed_batch`: A client-signed array create returns the precomputed IDs in input order
+
+- **Parents:** ["defra.document.id"]
+- **Scenarios:** ["signature::client_session::array_create_returns_precomputed_ids_in_input_order", "signature::client_session::array_create_refuses_reordered_returned_ids"]
+
+The Rust HTTP client approves each document against its trusted schema and compares the entire ordered list of returned unaliased `_docID` values to the precomputed list. A different length, value or order is refused with `server returned a different document ID`.
 
 # `defra.document.id.client_signed_batch`: A client-signed array create returns the precomputed IDs in input order
 

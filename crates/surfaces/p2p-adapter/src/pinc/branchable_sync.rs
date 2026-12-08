@@ -229,20 +229,44 @@ mod tests {
         assert!(!tally.is_partial());
     }
 
+    /// A connected peer that never answers, or a send that fails to every
+    /// connected peer, cannot be made in testo's in-process nodes; the
+    /// decision and its text are checked here, on the answers gathered.
+    #[test]
+    #[mantra_macros::req_test("defra.net.sync.branchable_answered.not_sent")]
+    fn a_sync_no_request_reached_says_none_was_sent() {
+        let error =
+            conclude(&[PeerAnswer::NotSent, PeerAnswer::NotSent]).expect_err("no peer was asked");
+        assert_eq!(error, BranchableSyncError::NoRequestSent { peers: 2 });
+        assert_eq!(
+            error.to_string(),
+            "timeout while syncing branchable collection: the request could not be sent to any \
+             of the 2 connected peers"
+        );
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.net.sync.branchable_answered.no_reply")]
+    fn a_sync_no_peer_answered_counts_who_did_not() {
+        let error =
+            conclude(&[PeerAnswer::NotSent, PeerAnswer::NoReply]).expect_err("no peer answered");
+        assert_eq!(
+            error,
+            BranchableSyncError::NoPeerAnswered {
+                no_reply: 1,
+                not_sent: 1,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "timeout while syncing branchable collection: no peer answered (1 did not reply, 1 \
+             could not be asked)"
+        );
+    }
+
     #[test]
     fn a_sync_no_peer_answered_names_why() {
         assert_eq!(conclude(&[]), Err(BranchableSyncError::NoPeerConnected));
-        assert_eq!(
-            conclude(&[PeerAnswer::NotSent, PeerAnswer::NotSent]),
-            Err(BranchableSyncError::NoRequestSent { peers: 2 })
-        );
-        assert_eq!(
-            conclude(&[PeerAnswer::NotSent, PeerAnswer::NoReply]),
-            Err(BranchableSyncError::NoPeerAnswered {
-                no_reply: 1,
-                not_sent: 1,
-            })
-        );
         assert_eq!(
             conclude(&[
                 PeerAnswer::NoReply,

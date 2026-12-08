@@ -26,8 +26,25 @@ const BODY: usize = 8 * 1024 * 1024;
 enum Reader {
     /// None of it until told, then to its end.
     AfterSignal(mpsc::Receiver<()>),
-    /// [`SLOW_READ`] bytes every [`SLOW_STEP`], to its end.
-    Slowly,
+    /// All of it, then says so on `taken` and never answers.
+    Holding(mpsc::Sender<()>),
+    /// `read` bytes every `every`, to its end, through a stream window of
+    /// `window` bytes.
+    Slowly {
+        read: usize,
+        every: Duration,
+        window: u64,
+    },
+}
+
+impl Reader {
+    /// The receive window the bare peer's streams start with.
+    fn window(&self) -> u64 {
+        match self {
+            Self::AfterSignal(_) | Self::Holding(_) => pinc::Limits::default().stream_window,
+            Self::Slowly { window, .. } => *window,
+        }
+    }
 }
 
 /// What the bare peer saw of the request stream.
@@ -59,17 +76,27 @@ where
     Read::Ended(ended)
 }
 
-async fn read_slowly<H>(mut request: pinc::RecvStream<H>) -> Read
+async fn hold<H>(mut request: pinc::RecvStream<H>, taken: mpsc::Sender<()>) -> Read
 where
     H: pinc::Hosted,
 {
-    let mut buf = vec![0; SLOW_READ];
+    let mut buf = vec![0; 64 * 1024];
+    while let Ok(Some(_)) = request.read(&mut buf).await {}
+    let _ = taken.try_send(());
+    std::future::pending().await
+}
+
+async fn read_slowly<H>(mut request: pinc::RecvStream<H>, size: usize, every: Duration) -> Read
+where
+    H: pinc::Hosted,
+{
+    let mut buf = vec![0; size];
     let mut read = 0;
     loop {
-        p2p::rt::time::sleep(SLOW_STEP).await;
-        // One step takes up to SLOW_READ bytes, a read at a time.
+        p2p::rt::time::sleep(every).await;
+        // One step takes up to `size` bytes, a read at a time.
         let mut step = 0;
-        while step < SLOW_READ {
+        while step < size {
             match p2p::rt::time::timeout(IO_TIMEOUT, request.read(&mut buf[step..])).await {
                 Ok(Ok(Some(count))) => step += count,
                 Ok(Ok(None)) => return Read::Took(Ok(read + step)),
@@ -93,6 +120,7 @@ async fn bare_peer(
     let target = node_id(id).unwrap();
     let (peer_tx, mut peer_rx) = mpsc::channel(1);
     let peer_seed = seed();
+    let window = reader.window();
     let bare = edge::testing::edge().spawn_pinned(move || async move {
         let socket = nuclei::Handle::<std::net::UdpSocket>::bind(loopback())
             .await
@@ -105,6 +133,7 @@ async fn bare_peer(
             .local_addr(local)
             .limits(pinc::Limits {
                 connections: 2,
+                stream_window: window,
                 ..pinc::Limits::default()
             })
             .build_io(NucleiIo {
@@ -133,7 +162,8 @@ async fn bare_peer(
         .expect("the node's request stream never came");
         let read = match reader {
             Reader::AfterSignal(signal) => read_after(request, signal).await,
-            Reader::Slowly => read_slowly(request).await,
+            Reader::Slowly { read, every, .. } => read_slowly(request, read, every).await,
+            Reader::Holding(taken) => hold(request, taken).await,
         };
         ep.close().await;
         read
@@ -188,49 +218,103 @@ fn a_request_the_peer_stops_taking_ends_at_the_write_deadline() {
     });
 }
 
-/// How much the slow peer reads at each of its steps.
-const SLOW_READ: usize = 256 * 1024;
+/// Sends a `body`-byte request to a peer that reads it as `reader` says,
+/// under a `deadline` write deadline, and checks it went through whole
+/// although the write took longer than the deadline.
+async fn taken_slowly(deadline: Duration, body: usize, reader: Reader) {
+    let node = TestNode::with_config(node_with_write_timeout(deadline)).await;
+    let (peer, bare) = bare_peer(&node.transport, &node.id, reader).await;
 
-/// The slow peer's pace: one read per step, each step well inside the write
-/// deadline, the whole body many deadlines long.
-const SLOW_STEP: Duration = Duration::from_millis(25);
+    let started = p2p::rt::time::Instant::now();
+    let sent = p2p::rt::time::timeout(
+        IO_TIMEOUT,
+        node.transport.request(
+            &peer,
+            services::STREAM_BRANCHABLE,
+            vec![0; body],
+            Outbound::Tell,
+        ),
+    )
+    .await
+    .expect("the request never ended");
+    let took = started.elapsed();
+    let read = bare.await.unwrap();
+    assert!(
+        sent.is_ok(),
+        "a request the peer kept taking failed after {took:?}: {sent:?}"
+    );
+    assert_eq!(
+        read,
+        Read::Took(Ok(body + 4)),
+        "the peer read the whole framed request"
+    );
+    assert!(
+        took > deadline,
+        "the write took {took:?}, inside one deadline: the test proves nothing"
+    );
+    node.shutdown().await;
+}
 
+/// A slow peer that keeps taking a large request, 256 KiB every 25 ms, renews
+/// its 300 ms write deadline all the way through the 8 MiB.
 #[test]
 fn a_slow_peer_that_keeps_taking_the_request_renews_the_write_deadline() {
-    run(async {
-        let deadline = Duration::from_millis(300);
-        let node = TestNode::with_config(node_with_write_timeout(deadline)).await;
-        // Reads the whole request at a pace that takes far longer than the
-        // deadline.
-        let (peer, bare) = bare_peer(&node.transport, &node.id, Reader::Slowly).await;
+    run(taken_slowly(
+        Duration::from_millis(300),
+        BODY,
+        Reader::Slowly {
+            read: 256 * 1024,
+            every: Duration::from_millis(25),
+            window: pinc::Limits::default().stream_window,
+        },
+    ));
+}
 
-        let started = p2p::rt::time::Instant::now();
-        let sent = p2p::rt::time::timeout(
-            IO_TIMEOUT,
-            node.transport.request(
-                &peer,
-                services::STREAM_BRANCHABLE,
-                vec![0; BODY],
-                Outbound::Tell,
-            ),
-        )
-        .await
-        .expect("the request never ended");
-        let took = started.elapsed();
-        let read = bare.await.unwrap();
+/// A peer that takes less per deadline than one write hands the stream
+/// still renews the deadline with each part it takes: through a 16 KiB
+/// window, 8 KiB every 50 ms against a 200 ms deadline, so 64 KiB of the
+/// body takes 400 ms.
+#[test]
+fn each_part_of_a_write_the_peer_takes_renews_the_write_deadline() {
+    run(taken_slowly(
+        Duration::from_millis(200),
+        256 * 1024,
+        Reader::Slowly {
+            read: 8 * 1024,
+            every: Duration::from_millis(50),
+            window: 16 * 1024,
+        },
+    ));
+}
+
+/// A request the peer took whole and did not answer before the node shut
+/// down was sent: the caller hears `NoReply`, not that it was never sent.
+#[test]
+fn an_ask_taken_and_unanswered_at_shutdown_reports_no_reply() {
+    run(async {
+        let node = TestNode::with_config(node_with_write_timeout(IO_TIMEOUT)).await;
+        let (taken_tx, mut taken_rx) = mpsc::channel(1);
+        let (peer, _bare) = bare_peer(&node.transport, &node.id, Reader::Holding(taken_tx)).await;
+        let transport = node.transport.clone();
+        let asked = transport.request(
+            &peer,
+            services::STREAM_BRANCHABLE,
+            vec![0; 1024],
+            Outbound::AskAnswered,
+        );
+        let shut = async {
+            p2p::rt::time::timeout(IO_TIMEOUT, taken_rx.recv())
+                .await
+                .expect("the peer never took the request");
+            node.shutdown().await;
+        };
+        let (asked, ()) = futures::join!(p2p::rt::time::timeout(IO_TIMEOUT, asked), shut);
+        let error = asked
+            .expect("the ask outlived the node's shutdown")
+            .expect_err("an unanswered ask succeeded");
         assert!(
-            sent.is_ok(),
-            "a request the peer kept taking failed after {took:?}: {sent:?}"
+            matches!(error, p2p::error::Error::NoReply { .. }),
+            "a request the peer took reads as {error:?}"
         );
-        assert_eq!(
-            read,
-            Read::Took(Ok(BODY + 4)),
-            "the peer read the whole framed request"
-        );
-        assert!(
-            took > deadline,
-            "the write took {took:?}, inside one deadline: the test proves nothing"
-        );
-        node.shutdown().await;
     });
 }

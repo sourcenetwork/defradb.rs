@@ -527,7 +527,8 @@ impl NetConfig {
         )
     }
 
-    /// Validate the network configuration
+    /// Validate the network configuration: what the pinc endpoint would
+    /// refuse at start is refused here first, with the endpoint's words.
     pub fn validate(&self) -> Result<()> {
         if self.p2p_disabled {
             return Ok(());
@@ -535,6 +536,11 @@ impl NetConfig {
         for addr in self.peers.iter().chain(&self.pinc_hubs) {
             defra_pinc::parse_public_peer_addr(addr)
                 .map_err(|e| Error::InvalidConfig(format!("invalid pinc address {addr}: {e}")))?;
+        }
+        defra_pinc::check_hub_count(self.pinc_hubs.len())
+            .map_err(|e| Error::InvalidConfig(e.to_string()))?;
+        for id in &self.pinc_allowed_peers {
+            defra_pinc::check_allowed_peer(id).map_err(|e| Error::InvalidConfig(e.to_string()))?;
         }
         Ok(())
     }

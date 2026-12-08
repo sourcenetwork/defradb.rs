@@ -171,6 +171,12 @@ async fn stalled_transport_times_out_and_transient_rpc_errors_are_retryable() {
 /// A well-formed consensus key that signed nothing these tests return.
 pub(in crate::vera_rs) const TRUSTED_KEY: &str = "92b050b6fbe80695b5d56835e978918e37c8707a7fad09a01ae782d4c3170c9baa4c2c196b36eac6b78ceb210b287aeb0727ef1c60e48042142f7bcc8b6382305cd50c5a4542c44ec72a4de6640c194f8ef36bea1dbed168ab6fd8681d910d55";
 
+/// [`TRUSTED_KEY`] as the light client takes it.
+pub(in crate::vera_rs) fn trusted() -> ConsensusPublicKey {
+    use commonware_codec::DecodeExt as _;
+    ConsensusPublicKey::decode(hex::decode(TRUSTED_KEY).unwrap()).unwrap()
+}
+
 /// Answers every call with a fixed result and records what it was asked.
 pub(in crate::vera_rs) struct Recorded {
     result: Result<Value, (bool, &'static str)>,
@@ -258,10 +264,7 @@ async fn injected_transport_keeps_the_submission_and_receipt_checks() {
         }
     }
 
-    let trusted = {
-        use commonware_codec::DecodeExt as _;
-        ConsensusPublicKey::decode(hex::decode(TRUSTED_KEY).unwrap()).unwrap()
-    };
+    let trusted = trusted();
     let absent = Recorded::answering(Ok(Value::Null));
     let client = VeraRsClient::with_transport(absent.clone());
     assert!(client.receipt(hash, &trusted).await.unwrap().is_none());
@@ -318,5 +321,56 @@ async fn transport_failures_say_whether_the_call_may_be_sent_again() {
             error.client_error().expect("client cause").retryable(),
             retryable
         );
+    }
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
+async fn a_backup_nodes_refusal_over_http_is_a_standby() {
+    let signer = vera_client::BlsSigner::random(9001).unwrap();
+    let wire = signer
+        .sign_native_tx_with_sequence(Address::ZERO, Bytes::new(), 0)
+        .unwrap();
+    // As vera.rs `TxSubmitError::Backup` answers `vera_sendNativeTx`.
+    let backup = json!({"jsonrpc":"2.0", "id":1, "error":{
+        "code": -32002,
+        "message": "this node is a backup of its deployment; submit to the active device",
+        "data": {"retryable": true, "role": "backup"},
+    }});
+    let (client, task) = server(http(&backup.to_string())).await;
+    let error = client.send(&wire).await.unwrap_err();
+    let cause = error.client_error().expect("client cause");
+    assert!(cause.standby(), "{cause:?}");
+    assert!(
+        !cause.retryable(),
+        "the same node takes it only once it is active"
+    );
+    assert!(cause.to_string().contains("backup"), "{cause}");
+    task.join().await.unwrap();
+
+    // A busy node, or a role the client does not know, is asked again as before.
+    // The error's data decides, not its message: a backup's message without
+    // the role is a busy node's answer.
+    let busy = "pending request capacity reached";
+    let backup_message = "this node is a backup of its deployment; submit to the active device";
+    for (message, data) in [
+        (busy, json!({"retryable": true})),
+        (busy, json!({"retryable": true, "role": "validator"})),
+        (busy, json!({"retryable": false, "role": "backup"})),
+        (backup_message, json!({"retryable": true})),
+    ] {
+        let body = json!({"jsonrpc":"2.0", "id":1, "error":{
+            "code": -32002, "message": message, "data": data,
+        }});
+        let (client, task) = server(http(&body.to_string())).await;
+        let error = client.send(&wire).await.unwrap_err();
+        assert!(
+            matches!(
+                error.client_error(),
+                Some(ClientError::Rpc { code: -32002, .. })
+            ),
+            "{error:?}"
+        );
+        task.join().await.unwrap();
     }
 }

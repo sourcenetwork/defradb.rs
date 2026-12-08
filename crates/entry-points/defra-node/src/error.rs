@@ -176,6 +176,14 @@ pub enum Error {
     #[cfg(feature = "p2p")]
     #[error("pinc peer failed to start: {0}")]
     PincStart(#[source] defra_p2p_adapter::Error),
+    /// An application topic operation was refused.
+    #[cfg(feature = "p2p")]
+    #[error(transparent)]
+    P2pTopic(defra_p2p_adapter::P2PError),
+    /// Application topics are available only through pinc.
+    #[cfg(feature = "p2p")]
+    #[error("application topics require the pinc transport")]
+    P2pTopicTransport,
     /// The HTTP server was configured on a node with no network runtime.
     #[error("the HTTP server needs the network runtime")]
     HttpNeedsNetwork,
