@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use crypto::encryption::hybrid_ecies::RequestKey;
+use crypto::encryption::hybrid_ecies::{ReplyOpener, RequestKey};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use identity::Did;
@@ -121,9 +121,7 @@ impl RemoteKeys {
         if let Some(secret) = self.test_ephemeral.load() {
             return Ok(Arc::clone(&secret));
         }
-        let classical =
-            crypto::generate_x25519().map_err(|error| Error::Crypto(error.to_string()))?;
-        Ok(Arc::new(RequestKey::generate(classical)))
+        Ok(Arc::new(RequestKey::generate()))
     }
 
     /// One wire request for every key of the batch; answers in their order.
@@ -170,7 +168,7 @@ impl RemoteKeys {
         let mut answers: Vec<Option<Result<RemoteDek>>> = vec![None; keys.len()];
         let mut remaining = keys.len();
         let mut denied = None;
-        let mut hybrid_required = None;
+        let mut refused = None;
         let mut unavailable = None;
         while remaining > 0 {
             let Some((item, stream)) = replies.next().await else {
@@ -183,8 +181,8 @@ impl RemoteKeys {
             replies.push(next_reply(stream));
             let (reply, responder_peer_id) = match transport_result {
                 Ok(reply) => reply,
-                Err(error @ Error::HybridKeyRequired) => {
-                    hybrid_required = Some(error);
+                Err(error @ (Error::HybridKeyRequired | Error::UnsupportedEnvelope)) => {
+                    refused = Some(error);
                     continue;
                 }
                 Err(error @ Error::AccessDenied { .. }) => {
@@ -212,6 +210,23 @@ impl RemoteKeys {
                 unavailable = Some(error);
                 continue;
             }
+            if reply.blocks.is_empty() {
+                continue;
+            }
+            let opener = match eph
+                .decapsulate(&reply.ephemeral_public_key, responder_peer_id.as_bytes())
+            {
+                Ok(opener) => opener,
+                Err(error) => {
+                    let error = crate::ecies_envelope::envelope_error(error);
+                    tracing::warn!(error = %error, responder = %responder_peer_id, "Rejecting KMS reply encapsulation");
+                    match error {
+                        Error::UnsupportedEnvelope => refused = Some(error),
+                        other => unavailable = Some(other),
+                    }
+                    continue;
+                }
+            };
             let mut arrived = ArrivedKeys {
                 listener: &self.arrivals,
                 cids: Vec::new(),
@@ -229,26 +244,18 @@ impl RemoteKeys {
                 if answers[index].is_some() {
                     continue;
                 }
-                match self
-                    .accept(
-                        cid,
-                        &eph,
-                        block_env,
-                        &reply.ephemeral_public_key,
-                        &responder_peer_id,
-                    )
-                    .await
-                {
+                match self.accept(cid, &opener, block_env).await {
                     Ok(key) => {
                         arrived.cids.push(cid);
                         answers[index] = Some(Ok(Arc::new(Zeroizing::new(key))));
                         remaining -= 1;
                     }
+                    Err(error @ Error::UnsupportedEnvelope) => refused = Some(error),
                     Err(error) => unavailable = Some(error),
                 }
             }
         }
-        let missing = hybrid_required
+        let missing = refused
             .or(unavailable)
             .or(denied)
             .unwrap_or(Error::KeyUnavailable);
@@ -262,18 +269,18 @@ impl RemoteKeys {
     async fn accept(
         &self,
         cid: EncryptionCid,
-        eph: &RequestKey,
+        opener: &ReplyOpener,
         block_env: &[u8],
-        responder_eph: &[u8],
-        responder_peer_id: &str,
     ) -> Result<[u8; 32]> {
-        let context = crate::ecies_envelope::hybrid_context(&cid, responder_peer_id);
-        let block_bytes = eph
-            .open(block_env, responder_eph, &context)
-            .map_err(|error| {
-                tracing::warn!(error = %error, cid = %cid, "ECIES unwrap failed on KMS reply");
-                Error::Crypto(format!("unwrap encryption block {cid}: {error}"))
-            })?;
+        let block_bytes = opener.open(block_env, &cid.to_bytes()).map_err(|error| {
+            tracing::warn!(error = %error, cid = %cid, "Hybrid envelope open failed on KMS reply");
+            match crate::ecies_envelope::envelope_error(error) {
+                Error::Crypto(reason) => {
+                    Error::Crypto(format!("unwrap encryption block {cid}: {reason}"))
+                }
+                refused => refused,
+            }
+        })?;
         let key = verified_key(&cid, &block_bytes).inspect_err(|error| {
             tracing::warn!(
                 error = %error,

@@ -1,51 +1,207 @@
 /-!
-A peer sends a wrapped document key. The first byte is the envelope version.
-The next 1088 bytes are the ML-KEM-768 ciphertext. The rest is the encrypted
-record and its authentication tag. The reader must recover the exact body from
-a version 1 envelope, refuse any other version, and refuse a body too short to
-hold the ML-KEM ciphertext and record authentication tag.
+# HybridKmsEnvelope: the X-Wing key envelope's framing reads back, and refuses the rest
 
-Rust anchors: `crates/foundation/crypto/src/encryption/hybrid_ecies.rs`,
-`split_envelope`.
+The story, in plain words. A node asking a peer for a document key sends its
+fresh X-Wing encapsulation key as one byte string: the version byte `2`, then
+the 1216 key bytes. The peer answers once per reply with its X-Wing
+ciphertext the same way: `2`, then 1120 bytes. Each wrapped key in the reply
+is `2`, then the AES-GCM nonce, ciphertext and tag, then a 32-byte HMAC.
+
+What must never happen:
+* a value the code writes fails to read back as the same parts
+  (`readKey_frame`, `readCiphertext_frame`, `readSealed_seal`);
+* a value read as an X-Wing key that does not start with the version byte, or
+  does not have the exact length (`readKey_ok`);
+* a version 1 request key (X25519 then ML-KEM-768, 1216 bytes with no version
+  byte) read as anything but a refusal (`readKey_versionOne`);
+* a sealed key led by another version byte read as anything but a refusal
+  (`readSealed_otherVersion`);
+* a responder refusing a bare 32-byte X25519 key, the classical request, with
+  anything but `ML-KEM-768 key required` (`requestRefusal_classical`).
+
+Bytes are natural numbers here; lengths are the only property the framing
+depends on. The cryptography itself is not modelled: the Rust tests check it.
+
+Rust anchors: `versioned`, `Recipient::parse`, `RequestKey::decapsulate`,
+`ReplySealer::seal` and `ReplyOpener::open`
+(`crates/foundation/crypto/src/encryption/hybrid_ecies.rs`), and
+`request_refusal` (`crates/database/kms/src/ecies_envelope.rs`).
 -/
 
 namespace HybridKmsEnvelope
 
--- The first byte from a version 1 sender.
-def version : UInt8 := 1
+-- The version byte of the X-Wing envelope.
+def version : Nat := 2
 
--- The wire encoding starts with the version and then the body.
-def encode (body : List UInt8) : List UInt8 :=
-  version :: body
+-- The bytes of an X-Wing encapsulation key, and of an X-Wing ciphertext.
+def keySize : Nat := 1216
+def ciphertextSize : Nat := 1120
 
--- The ML-KEM-768 ciphertext occupies 1088 bytes at the start of the body.
-def kemCiphertextSize : Nat := 1088
+-- The bytes of a bare X25519 key, the classical request's key.
+def classicalSize : Nat := 32
 
--- The record authentication tag occupies 32 bytes at the end of the body.
-def hmacSize : Nat := 32
+-- The bytes of an HMAC tag.
+def macSize : Nat := 32
 
--- A body must at least hold the ciphertext and authentication tag.
-def minimumBodyLength : Nat := kemCiphertextSize + hmacSize
+-- Why a value is refused: `crypto::Error::UnsupportedEnvelope`, or a sealed
+-- key too short to hold its HMAC.
+inductive Refusal where
+  -- Another version byte, or the right one with the wrong length.
+  | unsupported
+  -- A sealed key shorter than the version and the HMAC.
+  | truncated
+  deriving DecidableEq, Repr
 
--- Check the version and minimum length before returning the body to the record reader.
-def decode : List UInt8 → Option (List UInt8)
-  | [] => none
-  | tag :: body =>
-      if tag = version ∧ body.length ≥ minimumBodyLength then some body else none
+-- Reads a version-led value that must have exactly `size + 1` bytes, as
+-- `versioned` does: the version byte first, then the whole length.
+def readFramed (size : Nat) : List Nat → Except Refusal (List Nat)
+  -- Nothing at all has no version byte.
+  | [] => .error .unsupported
+  -- Something: the version byte, then the body's length.
+  | v :: body =>
+    if v = version ∧ body.length = size then .ok body else .error .unsupported
 
--- A version 1 sender and reader agree on each byte in the body.
-theorem decode_encode (body : List UInt8) (h : body.length ≥ minimumBodyLength) :
-    decode (encode body) = some body := by
-  simp [decode, encode, h]
+-- An advertised requester key, and a reply's encapsulation.
+def readKey : List Nat → Except Refusal (List Nat) := readFramed keySize
+def readCiphertext : List Nat → Except Refusal (List Nat) := readFramed ciphertextSize
 
--- A reader never gives another version's body to the record reader.
-theorem other_version_refused (tag : UInt8) (body : List UInt8) (h : tag ≠ version) :
-    decode (tag :: body) = none := by
-  simp [decode, h]
+-- Promise: a key of the right size, led by the version, reads back as itself.
+theorem readKey_frame (key : List Nat) (h : key.length = keySize) :
+    readKey (version :: key) = .ok key := by
+  -- Unfold: the version matches and the size fits.
+  simp [readKey, readFramed, h]
 
--- A version 1 envelope shorter than the ciphertext and tag is refused.
-theorem short_body_refused (body : List UInt8) (h : body.length < minimumBodyLength) :
-    decode (version :: body) = none := by
-  simp [decode, h, Nat.not_le.mpr h]
+-- Promise: a ciphertext of the right size, led by the version, reads back as itself.
+theorem readCiphertext_frame (ct : List Nat) (h : ct.length = ciphertextSize) :
+    readCiphertext (version :: ct) = .ok ct := by
+  -- The same check, with the ciphertext's size.
+  simp [readCiphertext, readFramed, h]
+
+-- Promise: whatever reads as a key started with the version byte and has
+-- exactly the key's size after it.
+theorem readKey_ok (bytes key : List Nat) (h : readKey bytes = .ok key) :
+    bytes = version :: key ∧ key.length = keySize := by
+  -- Split on the bytes: empty is refused; otherwise follow the one check.
+  cases bytes with
+  | nil => simp [readKey, readFramed] at h
+  | cons v body =>
+    -- Unfold the read in the hypothesis.
+    simp only [readKey, readFramed] at h
+    -- The refused branch contradicts `h`; the accepted one names the parts.
+    split at h
+    · -- The check passed: the value read is the body itself.
+      rename_i hc
+      cases h
+      -- So the bytes are the version then the key, and the key has its size.
+      exact ⟨by rw [hc.1], hc.2⟩
+    · -- A refusal is not `ok`.
+      contradiction
+
+-- Promise: a version 1 request key, 1216 bytes with no version byte in front,
+-- is refused whatever its first byte is.
+theorem readKey_versionOne (bytes : List Nat) (h : bytes.length = keySize) :
+    readKey bytes = .error .unsupported := by
+  -- 1216 bytes are not empty, so split off the first byte.
+  cases bytes with
+  | nil => simp [keySize] at h
+  | cons v body =>
+    -- The body then has 1215 bytes, not 1216, so the length check fails.
+    simp only [List.length_cons] at h
+    simp [readKey, readFramed, keySize] at h ⊢
+    omega
+
+-- Promise: a value led by another version byte is refused, as a key and as
+-- a ciphertext.
+theorem readKey_otherVersion (v : Nat) (body : List Nat) (hv : v ≠ version) :
+    readKey (v :: body) = .error .unsupported := by
+  -- The version half of the check fails.
+  simp [readKey, readFramed, hv]
+
+theorem readCiphertext_otherVersion (v : Nat) (body : List Nat) (hv : v ≠ version) :
+    readCiphertext (v :: body) = .error .unsupported := by
+  -- The same check decides for a ciphertext.
+  simp [readCiphertext, readFramed, hv]
+
+-- What a responder answers a request key with: the classical refusal for a
+-- bare X25519 key, otherwise what reading the key gives.
+inductive Answer where
+  -- `ML-KEM-768 key required`.
+  | hybridKeyRequired
+  -- `X-Wing key envelope version 2 required`.
+  | unsupportedEnvelope
+  -- The key read, ready to encapsulate to.
+  | sealTo (key : List Nat)
+  deriving DecidableEq, Repr
+
+-- `request_refusal` after `Recipient::parse`: the length of a bare X25519 key
+-- decides first.
+def requestRefusal (bytes : List Nat) : Answer :=
+  if bytes.length = classicalSize then .hybridKeyRequired
+  else match readKey bytes with
+    | .ok key => .sealTo key
+    | .error _ => .unsupportedEnvelope
+
+-- Promise: a bare 32-byte key is refused as the classical request.
+theorem requestRefusal_classical (bytes : List Nat) (h : bytes.length = classicalSize) :
+    requestRefusal bytes = .hybridKeyRequired := by
+  -- The first check decides.
+  simp [requestRefusal, h]
+
+-- Promise: a version 1 key is refused as unsupported, never sealed to.
+theorem requestRefusal_versionOne (bytes : List Nat) (h : bytes.length = keySize) :
+    requestRefusal bytes = .unsupportedEnvelope := by
+  -- 1216 is not 32, and reading the key refuses it.
+  have hk := readKey_versionOne bytes h
+  simp [requestRefusal, h, hk, keySize, classicalSize]
+
+-- A sealed key's parts: the AES-GCM output (nonce, ciphertext, tag) and the HMAC.
+structure Sealed where
+  body : List Nat
+  mac : List Nat
+
+-- The sealed key as `ReplySealer::seal` writes it.
+def sealKey (s : Sealed) : List Nat := version :: (s.body ++ s.mac)
+
+-- Reads a sealed key as `ReplyOpener::open` does: the version byte first,
+-- then at least the HMAC's length, then the HMAC from the back.
+def readSealed : List Nat → Except Refusal Sealed
+  -- Nothing at all has no version byte.
+  | [] => .error .unsupported
+  -- Something: the version, then the length, then the two parts.
+  | v :: rest =>
+    if v ≠ version then .error .unsupported
+    else if rest.length < macSize then .error .truncated
+    else
+      .ok
+        { body := rest.take (rest.length - macSize)
+          mac := rest.drop (rest.length - macSize) }
+
+-- Promise: a sealed key with a 32-byte HMAC reads back as the same two parts.
+theorem readSealed_seal (s : Sealed) (hm : s.mac.length = macSize) :
+    readSealed (sealKey s) = .ok s := by
+  cases s with
+  | mk body mac =>
+    simp only at hm
+    -- The bytes after the version: the body's length and the HMAC's.
+    have hlen : (body ++ mac).length = body.length + macSize := by
+      simp [hm]
+    -- The body is everything before the last thirty-two bytes.
+    have hbody : (body ++ mac).take ((body ++ mac).length - macSize) = body := by
+      rw [hlen]
+      exact List.take_left' (by omega)
+    -- The HMAC is the last thirty-two bytes.
+    have hmac : (body ++ mac).drop ((body ++ mac).length - macSize) = mac := by
+      rw [hlen]
+      exact List.drop_left' (by omega)
+    -- The version matches, the length covers the HMAC, and each part is cut
+    -- where it was put.
+    simp only [sealKey, readSealed, ne_eq, not_true_eq_false, if_false]
+    rw [if_neg (by omega), hbody, hmac]
+
+-- Promise: a sealed key led by another version byte, version 1 included, is refused.
+theorem readSealed_otherVersion (v : Nat) (rest : List Nat) (hv : v ≠ version) :
+    readSealed (v :: rest) = .error .unsupported := by
+  -- The version check comes first.
+  simp [readSealed, hv]
 
 end HybridKmsEnvelope

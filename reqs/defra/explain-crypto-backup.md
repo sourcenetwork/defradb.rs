@@ -492,7 +492,7 @@ After a subscribed peer receives an encrypted document's blocks but not yet its 
 - **Parents:** ["go.encryption.peer"]
 - **Scenarios:** ["encryption::peer_kms_batch::a_peer_gets_the_keys_of_more_encrypted_documents_than_one_topic_message_holds", "tests::topics::an_oversized_raw_publish_fails_its_caller_and_is_counted", "tests::topics::a_raw_publish_of_one_whole_topic_message_is_delivered", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
 
-A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (53) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
+A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (459) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
 
 # `defra.backup.import.signed_and_replicated`: An imported document is signed and replicated as a created one is
 
@@ -546,20 +546,35 @@ With node ACP enabled, a backup export is checked for the `read-document` node p
 `dump` (Go's `PrintDump`, `GET /api/v0/debug/dump`) lists every key of the node's store, one line each naming its namespace, the key and its value's size, through the embedded node, its HTTP server and the CLI. After a collection and a document are added the list is not empty. Only a node in development mode answers it, on every client (`defra.node_options.development.dump`), and with node ACP enabled only for a caller with the `read-document` node permission, since it hands the store's keys to the caller where Go only logs them.
 
 
-# `defra.encryption.peer.hybrid_key_envelope`: Peer key replies require X25519 and ML-KEM-768
+# `defra.encryption.peer.hybrid_key_envelope`: Peer key replies are sealed under X-Wing
 
 - **Parents:** ["go.encryption.peer"]
 
-Rust peers request and release document keys with envelopes that require both an X25519 and an ML-KEM-768 key. Requests on the previous topic are refused without a key.
+Rust peers request and release document keys in a version 2 envelope built on X-Wing (X25519 and ML-KEM-768, FIPS 203; both must hold), the construction Vera uses, then HKDF-SHA256, AES-256-GCM and HMAC-SHA256. Requests on the previous topic, and values of any other envelope version, are refused without a key.
 
 # `defra.encryption.peer.hybrid_key_envelope.fetch`: A granted peer obtains a hybrid key reply
 
 - **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
-- **Scenarios:** ["encryption::peer_node_identity_grant::a_granted_peer_obtains_the_key"]
+- **Scenarios:** ["encryption::peer_node_identity_grant::a_granted_peer_obtains_the_key", "encryption::peer_hybrid_envelope::a_peer_reads_documents_and_fields_encrypted_on_another_node", "encryption::peer_hybrid_envelope::a_restarted_key_holder_wraps_its_stored_keys_for_a_peer", "defra_kms::tests::serve_request_returns_block_bytes_sealed_under_x_wing", "defra_kms::tests::envelope::a_hybrid_reply_releases_the_key", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
 
-A Rust node requests document keys on the versioned encryption topic with fresh
-X25519 and ML-KEM-768 public keys for the request. An authorized reply contains
-versioned envelopes that the granted peer opens to read the document.
+A Rust node requests document keys on the versioned encryption topic with a
+fresh X-Wing key for the request, advertised in the request's
+`EphemeralPublicKey` field as the version byte `2` followed by the 1216-byte
+encapsulation key (1217 bytes). The key holder encapsulates once per reply and
+returns `2` followed by the 1120-byte X-Wing ciphertext (1121 bytes) in the
+reply's `EphemeralPublicKey` field. Each released encryption block is
+`2 ‖ nonce (12) ‖ AES-GCM ciphertext and tag ‖ HMAC (32)`, sealed under the
+reply's keys with its CID as associated data; the keys bind the requester's
+key, the encapsulation and the key holder's peer id. A 39-byte encryption
+block wraps to 100 bytes, so one 64 KiB pinc topic message holds the reply for
+459 keys and a peer fetches the keys of 600 documents in two requests. A
+document encrypted with `encrypt: true`, and a field listed in
+`encryptedFields`, on one node are read in plaintext on a peer that fetched
+their keys, and so are documents a key holder stored before it restarted.
+Indicative times, measured once in a release build with
+`hybrid_envelope_size_and_time` on an Apple M5 Max: X-Wing key 83 µs,
+encapsulation 73 µs and decapsulation 116 µs per reply, seal 1.5 µs and open
+0.35 µs per key.
 
 # `defra.encryption.peer.hybrid_key_envelope.legacy_topic`: A request on the previous topic is refused
 
@@ -569,15 +584,33 @@ versioned envelopes that the granted peer opens to read the document.
 A request published on the previous `encryption` topic receives the error
 `ML-KEM-768 key required` and an empty response.
 
-# `defra.encryption.peer.hybrid_key_envelope.both_keys`: A hybrid envelope needs both private keys
+# `defra.encryption.peer.hybrid_key_envelope.version`: A value of another envelope version is refused
 
 - **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
-- **Scenarios:** ["key_derivation_requires_both_secrets_with_the_same_public_transcript", "both_private_keys_and_the_original_ciphertext_are_required"]
+- **Scenarios:** ["encryption::hybrid_ecies::tests::values_of_version_1_or_another_shape_are_refused", "defra_kms::tests::envelope::a_version_1_reply_or_block_is_refused_and_nothing_is_stored", "defra_kms::tests::serve_request_returns_block_bytes_sealed_under_x_wing", "kms::pubsub_transport::tests::an_envelope_refusal_reaches_the_requester_typed", "ecies_envelope::tests::every_refusal_a_responder_sends_reads_back"]
 
-A version 1 envelope opens only with the requester's X25519 and ML-KEM-768
-private keys, the responder public key, the original ML-KEM ciphertext and the
-request context. A missing private key, a changed ciphertext, a truncated
-envelope or a different version is refused.
+A key holder answers a request whose `EphemeralPublicKey` is a bare 32-byte
+X25519 key with `ML-KEM-768 key required`, and any other value that is not a
+version 2 X-Wing key (the version 1 layout of an X25519 key followed by an
+ML-KEM-768 key, 1216 bytes with no version byte, included) with `X-Wing key
+envelope version 2 required`. It refuses before reading any key, so the
+refusal carries no key material, and the refusal reaches a Rust requester as
+that error. A requester refuses a reply whose encapsulation, or a sealed block
+whose version byte, is not version 2 with `X-Wing key envelope version 2
+required`, and stores nothing from it.
+
+# `defra.encryption.peer.hybrid_key_envelope.both_keys`: An X-Wing envelope needs both component secrets
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["encryption::hybrid_ecies::tests::knowing_the_x25519_secret_without_the_ml_kem_secret_opens_nothing", "encryption::hybrid_ecies::tests::a_changed_block_aad_context_or_encapsulation_does_not_open", "encryption::hybrid_ecies::tests::the_vector_is_repeatable", "defra_kms::tests::envelope::a_tampered_or_misattributed_reply_stores_nothing"]
+
+Someone who holds the requester's X25519 secret but not its ML-KEM-768 secret,
+or the ML-KEM-768 secret but not the X25519 secret, cannot open a sealed key:
+X-Wing's combiner hashes both shared secrets. A changed sealed key, a changed
+encapsulation (its ML-KEM part or its X25519 part), a sealed key presented
+under another CID, and a reply attributed to a peer other than the one that
+sealed it do not open, and the requester stores nothing from them. An X25519
+share that yields the all-zero secret is refused.
 
 # `defra.signature.ml_dsa_block_signature`: ML-DSA-65 signed genesis
 
