@@ -6,7 +6,7 @@ pub(super) const CRATES: &str = "vera";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "vera.rs deployment terms",
-        name: "missing_is_suffix / takeWhile_is_filter / scan_finds_missing / floor_covers_pruned: the submissions a takeover voided are exactly the journal's suffix from the first void one, found by asking newest first, and the newest pruned entry vouches for every older one",
+        name: "missing_is_suffix / takeWhile_is_filter / scan_finds_missing / floor_covers_pruned / prune_keeps_marked: the submissions a takeover voided are exactly the journal's suffix from the first void one, found by asking newest first, and the newest pruned entry vouches for every older one, and pruning never removes an entry a marked replay still sends",
         axis: Lean,
         anchor: "crates/engine/vera/src/vera_rs/follow/mod.rs reconcile, uncovered; crates/engine/vera/src/vera_rs/follow/journal.rs Journal::record, Journal::prune, Floor",
         model_ref: "VeraConfirmationJournal (lake build)",

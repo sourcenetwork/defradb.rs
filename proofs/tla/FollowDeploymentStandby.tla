@@ -82,7 +82,9 @@
 \*   handled              Journal::handled_term reached the certified term
 \*   earlier              Journal::undelivered holds an earlier term's revocation (on C, policy Q)
 \*   expired              the requests whose delegation or identity deadline passed (lapse.rs)
-\*   restrictive          Chain::subtracts for the grant's policy
+\*   restrictive          Chain::subtracts for the grant's policy: a permission, create rule or
+\*                        management rule subtracts, or the policy cannot be read
+\*                        (follow/subtraction.rs record_subtracts)
 \*   refusedExpired       the grant was refused when sent again after its authority ran out
 \*   owedAgain, reported  TakeoverReport::owed handed to the outbox, TakeoverReport::unrestorable
 \*   SendNew, newSent     a request the worker signs after the voided ones (confirm_tx)

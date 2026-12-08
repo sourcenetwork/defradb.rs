@@ -39,8 +39,9 @@ pub(crate) mod journal;
 mod lapse;
 mod lost;
 pub(crate) mod owed;
+mod subtraction;
 
-pub(crate) use chain::ProviderChain;
+pub(crate) use chain::{replay_bound, ProviderChain};
 pub(crate) use deferral::{Deferral, ReadScope};
 pub(crate) use journal::{Confirmation, Journal, JournalError, RecoveryNeed};
 pub(crate) use owed::owed_again;

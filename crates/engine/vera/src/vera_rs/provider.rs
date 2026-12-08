@@ -349,7 +349,10 @@ impl VeraRsProvider {
                 client: client.clone(),
                 light_client: light_client.clone(),
                 trusted,
-                timeout: tuning.receipt_timeout,
+                timeout: super::follow::replay_bound(
+                    tuning.request_timeout,
+                    tuning.receipt_timeout,
+                ),
                 fallback: receipt_fallback.clone(),
             },
             worker: worker.clone(),
