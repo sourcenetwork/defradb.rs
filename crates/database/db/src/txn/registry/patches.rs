@@ -38,7 +38,7 @@ where
                 let txn = owned.alone()?;
                 let commit_token = txn.commit_token();
                 let patched = db
-                    .patch_collection_with_txn(txn, &request, &raw, migration, lens_store)
+                    .patch_collection_with_txn(txn, &request, &raw, migration, lens_store, None)
                     .await;
                 let prepared = patched.and_then(|patched| {
                     crate::definition::patch::forget_cached_collections(txn);

@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use super::*;
+use query::{error::QueryError, prepared::PreparedInputMemo};
 use rapidhash::HashSetExt;
 use storage::corekv::OnCommit;
 
@@ -84,10 +87,10 @@ pub(crate) async fn registered_name_for_collection(
 
 impl<S> crate::database::DB<S>
 where
-    S: Store,
+    S: Store + 'static,
 {
     /// [`Self::set_active_collection_version_as`] in [`defra_core::RequestContext::ambient`].
-    pub async fn set_active_collection_version(&self, version_id: &str) -> Result<()> {
+    pub async fn set_active_collection_version(self: &Arc<Self>, version_id: &str) -> Result<()> {
         self.set_active_collection_version_as(&defra_core::RequestContext::ambient(), version_id)
             .await
     }
@@ -106,22 +109,56 @@ where
     /// - `CollectionVersionNotFound` if no collection with the given version ID exists
     #[instrument(skip(self), fields(version_id = %version_id), name = "db.set_active_version")]
     pub async fn set_active_collection_version_as(
-        &self,
+        self: &Arc<Self>,
         context: &defra_core::RequestContext,
         version_id: &str,
     ) -> Result<()> {
-        let txn = self.new_txn(false).await?;
-        let target = self
-            .stage_active_collection_version(&txn, context, version_id)
-            .await?;
-        txn.commit().await?;
-        tracing::info!(
-            collection_name = %target.name,
-            version_id = %version_id,
-            "Set active collection version"
-        );
-        self.settle_owed_reindexes_after_commit().await;
-        Ok(())
+        let inputs = PreparedInputMemo::default();
+        let version_id_owned = version_id.to_owned();
+        loop {
+            let db = Arc::clone(self);
+            let context_for_attempt = context.clone();
+            let version_id_for_attempt = version_id_owned.clone();
+            let inputs_for_attempt = inputs.clone();
+            match self
+                .transact_db(move |txn| {
+                    let (db, context, version_id, inputs) = (
+                        Arc::clone(&db),
+                        context_for_attempt.clone(),
+                        version_id_for_attempt.clone(),
+                        inputs_for_attempt.clone(),
+                    );
+                    Box::pin(async move {
+                        db.stage_active_collection_version(
+                            txn,
+                            &context,
+                            &version_id,
+                            Some(&inputs),
+                        )
+                        .await
+                    })
+                })
+                .await
+            {
+                Err(Error::Query(QueryError::NeedsInput(request))) => {
+                    inputs
+                        .answer_wave(&request, |wave| {
+                            crate::write::prepare::resolve_inputs(self, context, wave)
+                        })
+                        .await?;
+                }
+                Err(error) => return Err(error),
+                Ok(target) => {
+                    tracing::info!(
+                        collection_name = %target.name,
+                        version_id = %version_id,
+                        "Set active collection version"
+                    );
+                    self.settle_owed_reindexes_after_commit().await;
+                    return Ok(());
+                }
+            }
+        }
     }
 
     pub(crate) async fn stage_active_collection_version(
@@ -129,6 +166,7 @@ where
         txn: &DbTxn<S>,
         context: &defra_core::RequestContext,
         version_id: &str,
+        inputs: Option<&PreparedInputMemo>,
     ) -> Result<CollectionVersion> {
         self.check_node_access_in_txn(
             context,
@@ -138,6 +176,102 @@ where
         .await?;
         if version_id.is_empty() {
             return Err(Error::CollectionVersionIDEmpty);
+        }
+
+        // Check if this is a forward chunk embedding-switch activation on a synced
+        // generated chunk collection version. Non-switch or rollback activations
+        // on generated chunk collections remain refused by `ensure_admin_changeable`.
+        let chunk_switch = {
+            let systemstore = txn.systemstore()?;
+            let collection_key = CollectionKey::new(version_id);
+            let target_bytes = systemstore
+                .get(&collection_key.bytes())
+                .await
+                .map_err(Error::from)?
+                .ok_or(Error::CollectionVersionNotFound(version_id.to_string()))?;
+            let mut target_schema: CollectionVersion = serde_json::from_slice(&target_bytes)
+                .map_err(|e| {
+                    Error::collection_schema_json(
+                        format!(
+                            "failed to deserialize schema for version_id '{}'",
+                            version_id
+                        ),
+                        e,
+                    )
+                })?;
+            crate::collection::populate_collection_root_id(&systemstore, &mut target_schema)
+                .await?;
+            if target_schema.is_generated()
+                && !target_schema.is_active
+                && target_schema.embedding_generation.is_some()
+            {
+                let versions = crate::definition::loader::get_collections_by_collection_id(
+                    &systemstore,
+                    &target_schema.collection_id,
+                )
+                .await?;
+                let active = versions
+                    .iter()
+                    .find(|v| v.is_active && v.version_id != target_schema.version_id);
+                if let Some(old_schema) = active {
+                    let is_forward = is_ancestor_version(
+                        &versions,
+                        &old_schema.version_id,
+                        &target_schema.version_id,
+                    );
+                    if is_forward
+                        && schema::definition_validation::chunk_embedding_switch_forward(
+                            old_schema,
+                            &target_schema,
+                        )
+                    {
+                        // Enforce the same target policy-binding, lineage policy
+                        // immutability, and chunk-settings checks as ordinary
+                        // version activation before dispatching to the switch.
+                        if let (None, Some(policy_cid)) =
+                            (&target_schema.policy, &target_schema.policy_cid)
+                        {
+                            return Err(Error::CollectionVersionPolicyNotHeld {
+                                version_id: version_id.to_string(),
+                                policy_cid: policy_cid.clone(),
+                            });
+                        }
+                        for other_schema in &versions {
+                            if other_schema.version_id == target_schema.version_id {
+                                continue;
+                            }
+                            if other_schema.policy.is_some()
+                                && other_schema.policy != target_schema.policy
+                            {
+                                return Err(Error::InvalidPatch(
+                                    crate::collection::acp::POLICY_IMMUTABLE.to_string(),
+                                ));
+                            }
+                            crate::chunk::user_writes::ensure_keeps_first_chunk_settings(
+                                &target_schema,
+                                other_schema,
+                            )?;
+                        }
+                        Some((old_schema.clone(), target_schema))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some((old_schema, target_schema)) = chunk_switch {
+            let Some(inputs) = inputs else {
+                return Err(Error::InvalidPatch(
+                    "a chunk embedding switch cannot run in an explicit transaction".into(),
+                ));
+            };
+            return self
+                .activate_chunk_embedding_switch(txn, context, &old_schema, target_schema, inputs)
+                .await;
         }
 
         // Extract the target schema and perform all systemstore operations in a block
@@ -327,9 +461,45 @@ where
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
             cache.publish_named(&registered_name, collection, &[]);
         })))?;
+        if let Some(release) = self.local_commit_release().cloned() {
+            let activated = target_schema.version_id.clone();
+            txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                release.version_activated(activated.clone());
+            })))?;
+        }
         Ok(target_schema)
     }
+}
 
+/// Whether `ancestor_id` is a strict ancestor of `descendant_id` along
+/// `previous_version` links within `versions`.
+fn is_ancestor_version(
+    versions: &[CollectionVersion],
+    ancestor_id: &str,
+    descendant_id: &str,
+) -> bool {
+    let mut current = descendant_id;
+    let mut steps = 0;
+    while steps <= versions.len() {
+        let Some(version) = versions.iter().find(|v| v.version_id == current) else {
+            return false;
+        };
+        let Some(prev) = &version.previous_version else {
+            return false;
+        };
+        if prev.source_collection_id == ancestor_id {
+            return true;
+        }
+        current = prev.source_collection_id.as_str();
+        steps += 1;
+    }
+    false
+}
+
+impl<S> crate::database::DB<S>
+where
+    S: Store,
+{
     /// Get a collection by version ID from the cache.
     ///
     /// This searches the in-memory cache for a collection with the given version ID.

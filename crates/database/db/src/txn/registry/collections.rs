@@ -101,7 +101,9 @@ where
                     owned.begin_operation_statement()?;
                     let result = async {
                         let txn = owned.alone()?;
-                        let target = db.stage_active_collection_version(txn, &request, version_id).await?;
+                        let target = db
+                            .stage_active_collection_version(txn, &request, version_id, None)
+                            .await?;
                         let commit_token = txn.commit_token();
                         txn.on_commit(OnCommit::Async(Box::new(move || {
                             Box::pin(async move {
