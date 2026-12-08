@@ -4,7 +4,28 @@ use std::{future::Future, pin::Pin};
 
 use crate::{EmbeddedVeraConfig, EmbeddedVeraDevice, EmbeddedVeraTransport, Error, Result};
 
-type EnrollmentCall<'a, T> = Pin<Box<dyn Future<Output = vera_embedded::Result<T>> + 'a>>;
+type EnrollmentCall<'backup, T> = Pin<Box<dyn Future<Output = vera_embedded::Result<T>> + 'backup>>;
+
+/// A call on the started backup with its holder route, finality pins and tuning.
+trait EnrollmentOperation<T>:
+    for<'backup> FnOnce(
+    &'backup vera_embedded::HostedNode,
+    &'backup str,
+    Option<&'backup crate::Mldsa65FinalityConfig>,
+    &'backup vera::AcpTuning,
+) -> EnrollmentCall<'backup, T>
+{
+}
+
+impl<Operation, T> EnrollmentOperation<T> for Operation where
+    Operation: for<'backup> FnOnce(
+        &'backup vera_embedded::HostedNode,
+        &'backup str,
+        Option<&'backup crate::Mldsa65FinalityConfig>,
+        &'backup vera::AcpTuning,
+    ) -> EnrollmentCall<'backup, T>
+{
+}
 
 /// Start only the configured Vera backup, verify enrollment inputs, and stage its local key.
 pub async fn stage_embedded_backup_voter(
@@ -29,12 +50,7 @@ pub async fn embedded_backup_validator_enrollment(
 
 async fn with_backup<T>(
     config: EmbeddedVeraConfig,
-    operation: impl for<'a> FnOnce(
-        &'a vera_embedded::HostedNode,
-        &'a str,
-        Option<&'a crate::Mldsa65FinalityConfig>,
-        &'a vera::AcpTuning,
-    ) -> EnrollmentCall<'a, T>,
+    operation: impl EnrollmentOperation<T>,
 ) -> Result<T> {
     let EmbeddedVeraTransport::PairedBackup {
         transport,

@@ -231,7 +231,7 @@ pub enum HostError {
     #[error("cannot stage the Vera voter key: {0}")]
     VoterStaging(String),
     #[error("cannot install the stopped Vera backup's device proof: {0}")]
-    DeviceTransportProof(#[source] Box<dyn std::error::Error + Send + Sync>),
+    DeviceTransportProof(String),
     #[error("the administrative request was not applied: {0}")]
     Administration(String),
     #[error("the administrative request was refused: {0}")]

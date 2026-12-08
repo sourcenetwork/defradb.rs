@@ -36,13 +36,13 @@ pub enum SealedBulletinError {
     #[error("sealed bulletin is not enabled for this namespace")]
     NotEnabled,
     #[error("cannot verify the sealed bulletin permission: {0}")]
-    PermissionProof(#[source] Box<dyn std::error::Error + Send + Sync>),
+    PermissionProof(String),
     #[error("the requested record is not a verified sealed publication")]
     InvalidPublication,
     #[error("publication was prepared for a different deployment or worker")]
     PublicationContext,
     #[error("no fresh active Vera revision: {0}")]
-    FreshState(#[source] Box<dyn std::error::Error + Send + Sync>),
+    FreshState(String),
     #[error("Vera state changed during the sealed bulletin operation")]
     StateChanged,
     #[error("the sealed bulletin fence names an invalid revision or a different Vera genesis")]
@@ -106,6 +106,13 @@ pub enum SealedBulletinCommand<'a> {
     Publish(&'a SealedPost),
 }
 
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "hosts branch on the sealed bulletin refusal (discarded fence, recipients, publication context)"
+    )
+)]
 impl VeraRsProvider {
     /// Journal the signed request before sending and return its verified
     /// receipt, including a certified refusal. Pass the same prepared envelope
@@ -515,7 +522,7 @@ impl VeraRsProvider {
                 .verify_finalized_block(&head),
         )
         .await
-        .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
+        .map_err(|error| SealedBulletinError::FreshState(error.to_string()))?;
         let floor = reader_revision_floor(
             epoch,
             holder_revision.term,
@@ -628,7 +635,7 @@ impl VeraRsProvider {
                     .wait_for_height(minimum_revision, self.sync_timeout),
             )
             .await
-            .map_err(|error| SealedBulletinError::FreshState(error.into()))?;
+            .map_err(|error| SealedBulletinError::FreshState(error.to_string()))?;
         }
         Ok(())
     }
@@ -695,7 +702,7 @@ impl VeraRsProvider {
                 .try_collect(),
         )
         .await
-        .map_err(|error| SealedBulletinError::PermissionProof(error.into()))?;
+        .map_err(|error| SealedBulletinError::PermissionProof(error.to_string()))?;
         for (revision, allowed) in proofs {
             if revision.module_state_root != root {
                 return Err(SealedBulletinError::StateChanged);
@@ -739,7 +746,7 @@ impl VeraRsProvider {
         self.light_client
             .header_chain()
             .fresh_state()
-            .map_err(|error| SealedBulletinError::FreshState(error.into()))
+            .map_err(|error| SealedBulletinError::FreshState(error.to_string()))
     }
 
     fn check_sealed_bulletin_revision(
@@ -755,7 +762,10 @@ impl VeraRsProvider {
     }
 }
 
-fn decode_record<T: BorshDeserialize>(response: &RecordResponse) -> Option<T> {
+fn decode_record<T>(response: &RecordResponse) -> Option<T>
+where
+    T: BorshDeserialize,
+{
     T::try_from_slice(response.record.value.as_ref()?).ok()
 }
 

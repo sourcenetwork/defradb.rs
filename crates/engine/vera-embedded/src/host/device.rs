@@ -142,7 +142,7 @@ impl HostConfig {
         settings.finality_pin = Some(finality);
         settings
             .install_stopped_backup_device_transport_proof(change, evidence)
-            .map_err(|error| HostError::DeviceTransportProof(error.into_boxed_dyn_error()))?;
+            .map_err(|error| HostError::DeviceTransportProof(format!("{error:#}")))?;
         Ok(())
     }
 

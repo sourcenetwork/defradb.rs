@@ -115,6 +115,10 @@ impl VeraDocumentACP {
 
     /// Submit a sealed bulletin operation as the native worker and verify its receipt.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn submit_sealed_bulletin(
         &self,
         command: crate::vera_rs::SealedBulletinCommand<'_>,
@@ -124,6 +128,10 @@ impl VeraDocumentACP {
 
     /// Submit a sealed bulletin operation and return its verified receipt and revision.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn submit_sealed_bulletin_with_revision(
         &self,
         command: crate::vera_rs::SealedBulletinCommand<'_>,
@@ -136,6 +144,10 @@ impl VeraDocumentACP {
 
     /// Publish the prepared ciphertext or recover its already certified post ID.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn publish_sealed_bulletin_post(
         &self,
         post: &crate::vera_rs::SealedPost,
@@ -145,6 +157,10 @@ impl VeraDocumentACP {
 
     /// Publish ciphertext and return its certified revision.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn publish_sealed_bulletin_with_revision(
         &self,
         post: &crate::vera_rs::SealedPost,
@@ -157,6 +173,10 @@ impl VeraDocumentACP {
 
     /// Encrypt a native bulletin publication for currently certified keys.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn prepare_sealed_bulletin_post(
         &self,
         namespace: &str,
@@ -171,6 +191,10 @@ impl VeraDocumentACP {
 
     /// Encrypt only after the light client verifies the supplied reader-policy revision.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn prepare_sealed_bulletin_at_least(
         &self,
         namespace: &str,
@@ -192,6 +216,10 @@ impl VeraDocumentACP {
 
     /// Prove the exact reader-policy revision is retained before sealing.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn prepare_sealed_bulletin_after(
         &self,
         namespace: &str,
@@ -207,6 +235,10 @@ impl VeraDocumentACP {
 
     /// Prove the exact publication revision is retained before opening.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn open_sealed_bulletin_after(
         &self,
         namespace: &str,
@@ -222,6 +254,10 @@ impl VeraDocumentACP {
 
     /// Authenticate and open a sealed bulletin publication for a local device.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn open_sealed_bulletin_post(
         &self,
         namespace: &str,
@@ -236,6 +272,10 @@ impl VeraDocumentACP {
 
     /// Open a publication at or above the specified verified revision.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     pub async fn open_sealed_bulletin_at_least(
         &self,
         namespace: &str,

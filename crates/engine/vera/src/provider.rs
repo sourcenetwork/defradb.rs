@@ -267,6 +267,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn submit_sealed_bulletin(
         &self,
         _command: crate::vera_rs::SealedBulletinCommand<'_>,
@@ -275,6 +279,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn submit_sealed_bulletin_with_revision(
         &self,
         command: crate::vera_rs::SealedBulletinCommand<'_>,
@@ -285,6 +293,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn publish_sealed_bulletin_post(
         &self,
         _post: &crate::vera_rs::SealedPost,
@@ -293,6 +305,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn publish_sealed_bulletin_with_revision(
         &self,
         _post: &crate::vera_rs::SealedPost,
@@ -302,6 +318,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn prepare_sealed_bulletin_post(
         &self,
         _namespace: &str,
@@ -313,6 +333,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn prepare_sealed_bulletin_at_least(
         &self,
         namespace: &str,
@@ -330,6 +354,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn prepare_sealed_bulletin_after(
         &self,
         _namespace: &str,
@@ -342,6 +370,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn open_sealed_bulletin_after(
         &self,
         _namespace: &str,
@@ -354,6 +386,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn open_sealed_bulletin_post(
         &self,
         _namespace: &str,
@@ -365,6 +401,10 @@ pub trait VeraProvider: MaybeSendSync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
     async fn open_sealed_bulletin_at_least(
         &self,
         _namespace: &str,

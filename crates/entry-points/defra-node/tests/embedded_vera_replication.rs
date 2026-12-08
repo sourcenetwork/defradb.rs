@@ -40,7 +40,7 @@ mod addressed;
 /// Run a test body on a thread with an 8 MiB stack. Polling two or three
 /// nodes' replication from one test thread goes past the 2 MiB a test
 /// thread starts with in unoptimised builds.
-fn on_large_stack(body: impl FnOnce() + Send + 'static) {
+fn on_large_stack(body: impl TestBody) {
     let thread = std::thread::Builder::new()
         .name(std::thread::current().name().unwrap_or("test").to_owned())
         .stack_size(8 * 1024 * 1024)
@@ -50,3 +50,8 @@ fn on_large_stack(body: impl FnOnce() + Send + 'static) {
         std::panic::resume_unwind(panic);
     }
 }
+
+/// A test body [`on_large_stack`] runs on its own thread.
+trait TestBody: FnOnce() + Send + 'static {}
+
+impl<Body> TestBody for Body where Body: FnOnce() + Send + 'static {}

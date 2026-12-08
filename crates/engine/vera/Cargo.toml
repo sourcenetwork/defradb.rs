@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 description = "Vera ACP client for DefraDB"
 
+[features]
+# Hybrid native requests and sealed bulletin posts. Enabled here rather than on the
+# dependency: the native consumer qualification requires plain SDK version declarations.
+default = ["vera-client/post-quantum", "vera-client/sealed-bulletin"]
+
 [lib]
 bench = false
 
@@ -74,7 +79,7 @@ borsh = "1"
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "1b679f7cbf615f94df64f95b596415aab03ac825" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"
-vera-client = { version = "0.2.0", features = ["post-quantum", "sealed-bulletin"] }
+vera-client = "0.2.0"
 vera-domain = "0.2.0"
 vera-permission = "0.2.0"
 nuclei.workspace = true
