@@ -123,4 +123,35 @@ pub struct LightClientStatus {
     /// for that caller through this node; absent when it takes none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<DelegationAudience>,
+    /// Signed requests a switch of the remote ACP's active device voided
+    /// that wait, owed, while this device's Vera node is a backup; they are
+    /// sent again once it is active. Absent when none wait.
+    #[serde(default, skip_serializing_if = "none_owed")]
+    pub owed_replays: usize,
+}
+
+fn none_owed(owed_replays: &usize) -> bool {
+    *owed_replays == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LightClientStatus;
+
+    #[test]
+    #[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
+    fn owed_replays_are_reported_only_when_some_wait() {
+        let idle = serde_json::to_value(LightClientStatus::default()).unwrap();
+        assert!(idle.get("owed_replays").is_none(), "{idle}");
+        let waiting = LightClientStatus {
+            owed_replays: 2,
+            ..LightClientStatus::default()
+        };
+        let encoded = serde_json::to_value(&waiting).unwrap();
+        assert_eq!(encoded["owed_replays"], 2);
+        let decoded: LightClientStatus = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, waiting);
+        let from_older: LightClientStatus = serde_json::from_value(idle).unwrap();
+        assert_eq!(from_older.owed_replays, 0);
+    }
 }
