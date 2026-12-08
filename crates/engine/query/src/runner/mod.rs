@@ -779,6 +779,51 @@ where
             .ok_or_else(|| QueryError::collection_not_found(name))
     }
 
+    /// The vector indexes a graph-only similarity could be answered from,
+    /// including a `@chunk` field's indexes, without planning a query.
+    async fn similarity_indexes_for_graph_only(
+        &self,
+        select: &crate::mapper::Select,
+        collection: &CollectionVersion,
+    ) -> Result<Vec<schema::IndexDescription>> {
+        let mut indexes = collection.indexes.clone();
+        let mut chunk_collections: Option<Vec<Arc<CollectionVersion>>> = None;
+        for field in &select.fields {
+            let crate::mapper::Requestable::Similarity(similarity) = field else {
+                continue;
+            };
+            if chunk_collections.is_none() {
+                let mut chunks = Vec::new();
+                for name in collection.chunk_collection_names() {
+                    if let Some(chunk) = self.effective_provider().get_collection(&name).await? {
+                        chunks.push(chunk);
+                    }
+                }
+                chunk_collections = Some(chunks);
+            }
+            let chunks = chunk_collections.as_deref().unwrap_or_default();
+            let Some(chunk) = collection
+                .chunk_embedding(&similarity.target_field, chunks.iter().map(Arc::as_ref))
+            else {
+                continue;
+            };
+            indexes.extend(
+                chunk
+                    .indexes
+                    .iter()
+                    .filter(|index| {
+                        index.vector().is_some()
+                            && index
+                                .fields
+                                .first()
+                                .is_some_and(|field| field.name == similarity.target_field)
+                    })
+                    .cloned(),
+            );
+        }
+        Ok(indexes)
+    }
+
     /// Get all collections as a RapidHashMap for operations that need multiple collections.
     ///
     /// This is used internally for plan building which requires access to multiple

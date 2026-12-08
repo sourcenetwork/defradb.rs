@@ -527,6 +527,22 @@ impl VectorAlgorithm {
             Self::Hnsw | Self::Flat | Self::Ssg => true,
         }
     }
+
+    /// Whether this algorithm holds a write apart from the structure a search
+    /// walks, applying it later: the pending set a FreshDiskANN graph merges
+    /// instead of inserting inline.
+    ///
+    /// A search that means to read only what has been applied (`includePending`
+    /// off) is the one caller: on such an index it is a different answer, so it
+    /// must be answered from the index; on any other it is the plain answer, so
+    /// every shape of query keeps working. Declared here rather than spelled out
+    /// at a call site so a new algorithm answers for itself.
+    pub fn keeps_pending_writes(self) -> bool {
+        match self {
+            Self::DiskAnn => true,
+            Self::Hnsw | Self::Flat | Self::IvfPq | Self::IvfFlat | Self::Ssg => false,
+        }
+    }
 }
 
 /// How a vector index compares two vectors.
@@ -675,6 +691,21 @@ pub struct VectorIndexDescription {
         skip_serializing_if = "VectorIndexMaintenance::is_sync"
     )]
     pub maintenance: VectorIndexMaintenance,
+}
+
+impl VectorIndexDescription {
+    /// Whether this index holds a write apart from the graph a search walks,
+    /// scoring it only once maintenance has applied it: the algorithm's own
+    /// pending set, or a backlog `maintenance: DEFERRED` keeps until the drain
+    /// applies it.
+    ///
+    /// The two are the same answer to a search, so they are one property here
+    /// rather than a check per mechanism. A similarity query asking for the
+    /// applied graph only (`includePending` off) is answered differently on
+    /// such an index, which is what makes it answerable from the index alone.
+    pub fn keeps_pending_writes(&self) -> bool {
+        self.algorithm.keeps_pending_writes() || self.maintenance.is_deferred()
+    }
 }
 
 /// DiskANN build and search parameters.

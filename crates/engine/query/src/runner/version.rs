@@ -56,6 +56,10 @@ where
 
         // Collection schema: scopes the fetch below, then builds the mapping.
         let collection = self.get_collection(&select.collection_name).await?;
+        let indexes = self
+            .similarity_indexes_for_graph_only(select, &collection)
+            .await?;
+        crate::planner::vector_routing::refuse_unrouted_graph_only(select, &indexes, false)?;
 
         // Fetch document(s) at the specified CIDs.
         // For collection-level CIDs (branchable), this returns multiple documents.

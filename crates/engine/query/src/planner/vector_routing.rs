@@ -20,6 +20,7 @@
 //! necessary. Relation and `_alias` filters take the exact path. Child routing
 //! decisions do not emit warnings.
 
+use crate::error::QueryError;
 use crate::executor::{GqlWarning, WARNING_CODE_VECTOR_INDEX_UNUSED};
 use crate::mapper::{OrderDirection, Requestable, Select};
 use schema::{DistanceMetric, IndexDescription, VectorIndexDescription};
@@ -37,6 +38,10 @@ pub struct VectorRoute {
     /// `limit + offset`, because the offset skips results the graph still has
     /// to produce; the limit node applies the offset afterwards.
     pub k: usize,
+    /// Whether the search includes writes the index keeps apart from its
+    /// graph. Always true for an index that keeps none, so a graph-only query
+    /// changes nothing there, its collection fallback included.
+    pub include_pending: bool,
 }
 
 /// Why a query was not routed. Diagnostic only, but it is what an explain
@@ -124,6 +129,8 @@ pub struct SimilarityField {
     /// the field. `None` means the field's only index, or cosine when it has
     /// none.
     pub metric: Option<DistanceMetric>,
+    /// Whether a deferred index may score writes still pending maintenance.
+    pub include_pending: bool,
 }
 
 /// The single order-by key of a routable query.
@@ -156,6 +163,7 @@ pub fn similarity_query(select: &Select) -> SimilarityQuery {
                     vector: similarity.vector.clone(),
                     output_name: similarity.output_name().to_string(),
                     metric: similarity.metric,
+                    include_pending: similarity.include_pending,
                 }),
                 _ => None,
             })
@@ -222,7 +230,54 @@ pub(crate) fn route_raw(
         index_id,
         query_vector: similarity.vector.clone(),
         k: limit.saturating_add(query.offset),
+        include_pending: similarity.include_pending || !vector.keeps_pending_writes(),
     })
+}
+
+/// Refuses a graph-only similarity the vector index does not answer.
+///
+/// Scoring documents exactly reads every write, the pending ones included, so
+/// `includePending: false` on a field whose index keeps pending writes is
+/// honoured only on the vector index path. `routed` says whether `select` took
+/// it. A field whose indexes keep no pending writes has nothing to skip, so its
+/// result is the same either way and the query runs.
+///
+/// The indexes that count are the ones the similarity could be answered from:
+/// those built with the metric it names, as [`vector_index_for`] chooses, or
+/// every vector index on the field when it names none.
+pub fn refuse_unrouted_graph_only(
+    select: &Select,
+    indexes: &[IndexDescription],
+    routed: bool,
+) -> crate::error::Result<()> {
+    if routed && select.doc_ids.is_none() {
+        return Ok(());
+    }
+    for field in &select.fields {
+        let Requestable::Similarity(similarity) = field else {
+            continue;
+        };
+        if similarity.include_pending {
+            continue;
+        }
+        let keeps_pending = vector_indexes_on(indexes, &similarity.target_field)
+            .iter()
+            .filter(|(_, vector)| {
+                similarity
+                    .metric
+                    .is_none_or(|metric| vector.metric == metric)
+            })
+            .any(|(_, vector)| vector.keeps_pending_writes());
+        if keeps_pending {
+            return Err(QueryError::invalid_argument(format!(
+                "_similarity on {} with 'includePending: false' must be answered from its \
+                 vector index: order by that similarity alone, descending, with a limit, no \
+                 filter and no showDeleted",
+                similarity.target_field
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The warning a declined routing raises, or `None` when there is nothing worth

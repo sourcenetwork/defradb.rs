@@ -642,6 +642,12 @@ pub struct ErrorLocation {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait QueryExecutor: MaybeSendSync {
+    /// Refuse a subscription whose event-scoped queries cannot be answered
+    /// without reading pending writes.
+    async fn validate_subscription_request(&self, _request: &QueryRequest) -> Result<()> {
+        Ok(())
+    }
+
     /// Resolve persistent write inputs before retrying request execution.
     async fn prepare_request(
         &self,
