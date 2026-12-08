@@ -60,6 +60,10 @@ pub enum Error {
     ClientUpdate(#[from] crate::block::builder::ClientUpdateError),
     #[error(transparent)]
     VerifiedMutation(#[from] crate::block::builder::VerifiedMutationError),
+    #[error(transparent)]
+    ClientSigning(#[from] crate::stream::signing::ClientSigningError),
+    #[error(transparent)]
+    StreamFrame(#[from] crate::stream::FrameError),
 
     #[error(
         "transaction owner context cannot be used for database projection; create the transaction through DB::new_txn"

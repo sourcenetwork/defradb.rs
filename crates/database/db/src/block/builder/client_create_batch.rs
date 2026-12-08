@@ -82,12 +82,19 @@ impl ClientCreateBatchSignatures {
         self.respond_checked(wave).map_err(crate::Error::from)
     }
 
-    fn respond_checked(&mut self, wave: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, ClientCreateError> {
+    pub(crate) fn respond_checked<B>(
+        &mut self,
+        wave: &[B],
+    ) -> Result<Vec<Vec<u8>>, ClientCreateError>
+    where
+        B: AsRef<[u8]>,
+    {
         if wave.is_empty() {
             return Err(ClientCreateError::UnexpectedWave);
         }
         let mut seen = rapidhash::RapidHashSet::default();
         for block in wave {
+            let block = block.as_ref();
             let approved = self
                 .remaining
                 .get(block)
@@ -105,7 +112,7 @@ impl ClientCreateBatchSignatures {
             .iter()
             .map(|block| {
                 self.remaining
-                    .remove(block)
+                    .remove(block.as_ref())
                     .expect("every block in the wave was approved")
                     .signature
             })

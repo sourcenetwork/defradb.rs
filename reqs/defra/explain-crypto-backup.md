@@ -409,6 +409,13 @@ An in-process (embedded) write whose request carries the acting client identity'
 
 A client that keeps its own Ed25519 key creates one or more documents, or updates or deletes one document, over the `/api/v0/graphql/client-sign` WebSocket: it sends the mutation, the server asks it to sign the blocks the mutation writes, and the server commits them with the client's signatures. The server, not only the client, holds the session to the blocks it asked for.
 
+# `defra.signature.client_session.keepalive`: A transport keep-alive does not end a session
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::a_client_that_pings_before_answering_a_wave_still_creates_the_document", "signature::client_session::a_client_that_pings_before_its_start_still_creates_the_document", "db::stream::signing_session::a_keep_alive_before_a_waves_answer_does_not_end_the_session", "db::stream::signing_session::a_keep_alive_before_the_start_does_not_end_the_session"]
+
+The WebSocket carries control frames the session has no use for: a ping, a pong, a raw continuation frame. One that arrives before the start, before or between waves, or in place of an answer the server is waiting on, is skipped, and the session keeps waiting for the start or the wave's answer in turn. It never ends the session, is never taken as an answer, and never costs the session its start slot. Only the answer the server waits for, a malformed message, or the socket closing ends it.
+
 # `defra.signature.client_session.waves`: Each signing wave is numbered and answered once
 
 - **Parents:** ["defra.signature.client_session"]
@@ -440,9 +447,9 @@ A single unencrypted create accepts a nonempty input array and runs through the 
 # `defra.signature.client_session.reuse`: A successful response allows another mutation on the same socket
 
 - **Parents:** ["defra.signature.client_session"]
-- **Scenarios:** ["signature::client_session::the_same_socket_accepts_sequential_creates", "signature::client_session::a_refused_socket_cannot_start_another_create"]
+- **Scenarios:** ["signature::client_session::the_same_socket_accepts_sequential_creates", "signature::client_session::a_refused_socket_cannot_start_another_create", "db::stream::signing_session::a_second_start_between_waves_ends_the_session"]
 
-After a successful response, the client may send another Start frame on the same WebSocket. Every Start requires an unexpired bearer, node permission and an Ed25519 key matching the authenticated DID. A fresh signer and wave ledger start at wave 1 for each mutation, even when mutations share block bytes. A refused mutation ends the socket. The session slot, frame and message bounds, and overall deadline still apply to the connection.
+After a successful response, the client may send another Start frame on the same WebSocket. Every Start requires an unexpired bearer, node permission and an Ed25519 key matching the authenticated DID; node access is asked for again for each operation, so a grant withdrawn between two operations ends the socket. A fresh signer and wave ledger start at wave 1 for each mutation, even when mutations share block bytes. A refused mutation ends the socket. A second Start that arrives while an operation is running ends the socket at once, so its response never follows a frame the client cannot match to the operation it started. The session slot, frame and message bounds, and overall deadline still apply to the connection.
 
 # `go.signature.verify.acp`: Verification gated by access control
 
