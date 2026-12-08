@@ -15,7 +15,9 @@ use super::support::{eventually, on, without_default_node};
 const NODES: [&str; 2] = ["db0", "db1"];
 const SCHEMA: &str = "type Note { body: String @chunk(maxChars: 64) @crdt(type: text) }";
 const CHUNKS: &str = "Note__body_chunk";
-const MERGED: &str = "alpha BRAVE beta gamma!";
+const PRIORITY: &str = "alpha BRAVE BRAVE beta gamma";
+const PRIORITY_MERGED: &str = "alpha BRAVE BRAVE beta gamma!";
+const TIED_MERGED: &str = "alpha BRAVE beta gamma!";
 
 fn update(node: &str, body: &str) -> Actions {
     UpdateDoc {
@@ -41,33 +43,77 @@ fn replicate(from: &str, to: &str) -> Actions {
     .into()
 }
 
-fn read_chunk(node: &str, text: &str, capture_chunk: bool, expect_captured: bool) -> Actions {
-    let mut common = on(Some(node));
-    if capture_chunk {
-        common.capture = captures([("chunk", "/data/Note__body_chunk/0/_docID")]);
-    }
-    let doc_id = if capture_chunk {
-        m::nonempty_string()
-    } else if expect_captured {
-        json!(Text::reference("chunk"))
-    } else {
-        m::nonempty_string()
+fn read_chunk(node: &str, text: &str, version: &str) -> Actions {
+    let identity = |field: &str| {
+        m::all(json!([
+            m::nonempty_string(),
+            m::same(&format!("{version}.{field}")),
+        ]))
+    };
+    let source = match version {
+        "merged" => m::r("merged.source"),
+        "followup" => m::all(json!([m::nonempty_string(), m::not(m::r("merged.source"))])),
+        _ => unreachable!(),
     };
     eventually(
         Request {
-            request: format!("query {{ {CHUNKS} {{ _docID text }} }}").into(),
-            expected_data: json!({ CHUNKS: [{ "_docID": doc_id, "text": text }] }),
-            common,
+            request: format!("query {{ Note {{ body }} {CHUNKS} {{ _docID text sourceCID }} }}")
+                .into(),
+            expected_data: json!({
+                "Note": [{"body": text}],
+                CHUNKS: [{"_docID": identity("chunk"), "text": text, "sourceCID": source}],
+            }),
+            common: on(Some(node)),
             ..Default::default()
         }
         .into(),
     )
 }
 
-#[test]
-#[mantra_macros::req_test("defra.chunk.replicate.text_crdt")]
-fn concurrent_text_edits_rebuild_the_merged_chunks() {
-    let mut actions: Vec<Actions> = Vec::new();
+fn capture_highest_priority_source(node: &str) -> Actions {
+    eventually(
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { _commits(docID: ""#),
+                Text::reference("note"),
+                Text::from(
+                    r#"", filter: {height: {_eq: 3}, fieldName: {_eq: "body"}}, order: {cid: DESC}) { cid } }"#,
+                ),
+            ]),
+            expected_data: json!({ "_commits": [{ "cid": m::cid() }] }),
+            common: Common {
+                capture: captures([("merged.source", "/data/_commits/0/cid")]),
+                ..on(Some(node))
+            },
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
+fn capture_tied_source(node: &str) -> Actions {
+    eventually(
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { _commits(docID: ""#),
+                Text::reference("note"),
+                Text::from(
+                    r#"", filter: {height: {_eq: 2}, fieldName: {_eq: "body"}}, order: {cid: DESC}) { cid } }"#,
+                ),
+            ]),
+            expected_data: json!({ "_commits": [{ "cid": m::cid() }, { "cid": m::cid() }] }),
+            common: Common {
+                capture: captures([("merged.source", "/data/_commits/0/cid")]),
+                ..on(Some(node))
+            },
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
+fn cluster_actions() -> Vec<Actions> {
+    let mut actions = Vec::new();
     for node in NODES {
         actions.push(
             NewNode {
@@ -111,24 +157,45 @@ fn concurrent_text_edits_rebuild_the_merged_chunks() {
             .into(),
         );
     }
+    actions
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.text_crdt")]
+fn concurrent_text_edits_rebuild_the_merged_chunks() {
+    let mut actions = cluster_actions();
     actions.extend([
         update("db0", "alpha BRAVE beta gamma"),
+        update("db0", PRIORITY),
         update("db1", "alpha beta gamma!"),
         replicate("db0", "db1"),
         replicate("db1", "db0"),
-        eventually(
-            Request {
-                request: "query { Note { body } }".into(),
-                expected_data: json!({ "Note": [{ "body": MERGED }] }),
-                common: on(Some("db0")),
-                ..Default::default()
-            }
-            .into(),
-        ),
-        read_chunk("db0", MERGED, true, false),
-        read_chunk("db1", MERGED, false, true),
+        capture_highest_priority_source("db0"),
+        read_chunk("db0", PRIORITY_MERGED, "merged"),
+        read_chunk("db1", PRIORITY_MERGED, "merged"),
+        NewNode {
+            network: true,
+            common: on(Some("db2")),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: SCHEMA.into(),
+            common: on(Some("db2")),
+            ..Default::default()
+        }
+        .into(),
+        WaitForPeersEvents {
+            start: true,
+            common: on(Some("db2")),
+            ..Default::default()
+        }
+        .into(),
+        replicate("db0", "db2"),
+        read_chunk("db2", PRIORITY_MERGED, "merged"),
         update("db0", "alpha BRAVE beta gamma!!"),
-        read_chunk("db1", "alpha BRAVE beta gamma!!", false, false),
+        read_chunk("db1", "alpha BRAVE beta gamma!!", "followup"),
+        read_chunk("db2", "alpha BRAVE beta gamma!!", "followup"),
         DeleteDoc {
             collection: "Note".into(),
             doc_id: Text::reference("note"),
@@ -139,42 +206,33 @@ fn concurrent_text_edits_rebuild_the_merged_chunks() {
             ..Default::default()
         }
         .into(),
-        eventually(
+    ]);
+    for node in ["db0", "db1", "db2"] {
+        actions.push(eventually(
             Request {
-                request: "query { Note { _docID } }".into(),
-                expected_data: json!({ "Note": [] }),
-                common: on(Some("db0")),
+                request: format!("query {{ Note {{ _docID }} {CHUNKS} {{ _docID }} }}").into(),
+                expected_data: json!({ "Note": [], CHUNKS: [] }),
+                common: on(Some(node)),
                 ..Default::default()
             }
             .into(),
-        ),
-        eventually(
-            Request {
-                request: format!("query {{ {CHUNKS} {{ _docID }} }}").into(),
-                expected_data: json!({ CHUNKS: [] }),
-                common: on(Some("db0")),
-                ..Default::default()
-            }
-            .into(),
-        ),
-        eventually(
-            Request {
-                request: "query { Note { _docID } }".into(),
-                expected_data: json!({ "Note": [] }),
-                common: on(Some("db1")),
-                ..Default::default()
-            }
-            .into(),
-        ),
-        eventually(
-            Request {
-                request: format!("query {{ {CHUNKS} {{ _docID }} }}").into(),
-                expected_data: json!({ CHUNKS: [] }),
-                common: on(Some("db1")),
-                ..Default::default()
-            }
-            .into(),
-        ),
+        ));
+    }
+    without_default_node(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.text_crdt")]
+fn equal_priority_text_edits_break_the_source_tie_by_cid() {
+    let mut actions = cluster_actions();
+    actions.extend([
+        update("db0", "alpha BRAVE beta gamma"),
+        update("db1", "alpha beta gamma!"),
+        replicate("db0", "db1"),
+        replicate("db1", "db0"),
+        capture_tied_source("db0"),
+        read_chunk("db0", TIED_MERGED, "merged"),
+        read_chunk("db1", TIED_MERGED, "merged"),
     ]);
     without_default_node(actions).execute();
 }
