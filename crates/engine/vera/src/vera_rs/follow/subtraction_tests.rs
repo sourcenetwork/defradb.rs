@@ -128,8 +128,16 @@ fn a_relation_named_with_a_dash_does_not_subtract() {
     );
 }
 
+/// A change made to a stored record before it is read.
+trait Alter: FnOnce(&mut serde_json::Value) {}
+
+impl<AlterImplementation> Alter for AlterImplementation where
+    AlterImplementation: FnOnce(&mut serde_json::Value) + ?Sized
+{
+}
+
 /// The stored record of a library that subtracts nowhere, after `alter`.
-fn altered(alter: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+fn altered(alter: impl Alter) -> Vec<u8> {
     let mut record: serde_json::Value =
         serde_json::from_slice(&stored(&library("reader", "author->publish"))).unwrap();
     assert!(!record_subtracts(&serde_json::to_vec(&record).unwrap()));
