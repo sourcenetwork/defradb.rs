@@ -15,8 +15,8 @@
 //! key and the responder's peer id, as the classical envelope's AAD did
 //! (`make_associated_data`).
 
-use crypto::{EnvelopeError, EnvelopeOpener, EnvelopeSealer, XWingDecapsulationKey};
 use crypto::XWingEncapsulationKey;
+use crypto::{EnvelopeError, EnvelopeOpener, EnvelopeSealer, XWingDecapsulationKey};
 
 use crate::error::{Error, Result};
 
@@ -39,10 +39,7 @@ pub(crate) fn make_associated_data(requester_key: &[u8], peer_id: &str) -> Vec<u
 /// The responder's side: reads the requester's advertised key and
 /// encapsulates to it, binding the responder's `peer_id`. A request that
 /// advertises no X-Wing key is refused before any key is looked at.
-pub(crate) fn seal_reply(
-    advertised: &[u8],
-    peer_id: &str,
-) -> Result<(EnvelopeSealer, Vec<u8>)> {
+pub(crate) fn seal_reply(advertised: &[u8], peer_id: &str) -> Result<(EnvelopeSealer, Vec<u8>)> {
     let recipient = XWingEncapsulationKey::from_advertised(advertised)?;
     let (sealer, encapsulation) =
         EnvelopeSealer::encapsulate(&recipient, &make_associated_data(advertised, peer_id));

@@ -136,7 +136,13 @@ fn components(seed: &[u8; 32]) -> (ml_kem::DecapsulationKey<ml_kem::MlKem768>, S
 /// X-Wing's combiner over the component shares an attacker computed.
 fn combine(ml_kem: &[u8], x25519: &[u8], ciphertext_x: &[u8], public_x: &[u8]) -> [u8; 32] {
     let mut hasher = <Sha3_256 as sha3::Digest>::new();
-    for part in [ml_kem, x25519, ciphertext_x, public_x, br"\.//^\".as_slice()] {
+    for part in [
+        ml_kem,
+        x25519,
+        ciphertext_x,
+        public_x,
+        br"\.//^\".as_slice(),
+    ] {
         sha3::Digest::update(&mut hasher, part);
     }
     sha3::Digest::finalize(hasher).into()
@@ -183,16 +189,31 @@ fn one_component_secret_alone_opens_nothing() {
     let (other_ml_kem, other_x25519) = components(&[8; 32]);
     let guessed_m = other_ml_kem.decapsulate(&ciphertext_m);
     let x25519_only = combine(&guessed_m, share_x.as_bytes(), ciphertext_x, public_x);
-    assert!(!opens_with(&x25519_only, &recipient, &encapsulation, &envelope));
+    assert!(!opens_with(
+        &x25519_only,
+        &recipient,
+        &encapsulation,
+        &envelope
+    ));
 
     // The ML-KEM secret, with the X25519 share another secret computes.
     let guessed_x = other_x25519.diffie_hellman(&ciphertext_x_key);
     let ml_kem_only = combine(&share_m, guessed_x.as_bytes(), ciphertext_x, public_x);
-    assert!(!opens_with(&ml_kem_only, &recipient, &encapsulation, &envelope));
+    assert!(!opens_with(
+        &ml_kem_only,
+        &recipient,
+        &encapsulation,
+        &envelope
+    ));
 
     // The X25519 share alone, as the classical envelope used it.
     let classical = <[u8; 32]>::try_from(share_x.as_bytes().as_slice()).unwrap();
-    assert!(!opens_with(&classical, &recipient, &encapsulation, &envelope));
+    assert!(!opens_with(
+        &classical,
+        &recipient,
+        &encapsulation,
+        &envelope
+    ));
 }
 
 #[test]
@@ -264,9 +285,15 @@ fn advertised_keys_are_refused_by_reason() {
     assert_eq!(refused(&[9; 32]), EnvelopeError::ClassicalRecipientKey);
     let mut other_version = advertised.clone();
     other_version[0] = 3;
-    assert_eq!(refused(&other_version), EnvelopeError::UnsupportedVersion(3));
+    assert_eq!(
+        refused(&other_version),
+        EnvelopeError::UnsupportedVersion(3)
+    );
     other_version[0] = 1;
-    assert_eq!(refused(&other_version), EnvelopeError::UnsupportedVersion(1));
+    assert_eq!(
+        refused(&other_version),
+        EnvelopeError::UnsupportedVersion(1)
+    );
     assert_eq!(
         refused(&advertised[..advertised.len() - 1]),
         EnvelopeError::InvalidRecipientKey
@@ -284,7 +311,10 @@ fn encapsulations_and_payloads_are_refused_by_version() {
     let (sealer, encapsulation) = exchange(&recipient);
     let decapsulated = |bytes: &[u8]| EnvelopeOpener::decapsulate(&recipient, bytes, CONTEXT).err();
     assert_eq!(decapsulated(&[]), Some(EnvelopeError::MissingEncapsulation));
-    assert_eq!(decapsulated(&[9; 32]), Some(EnvelopeError::ClassicalEnvelope));
+    assert_eq!(
+        decapsulated(&[9; 32]),
+        Some(EnvelopeError::ClassicalEnvelope)
+    );
     let mut other_version = encapsulation;
     other_version[0] = 3;
     assert_eq!(
@@ -299,7 +329,9 @@ fn encapsulations_and_payloads_are_refused_by_version() {
     let opener = EnvelopeOpener::decapsulate(&recipient, &encapsulation, CONTEXT).unwrap();
     let mut envelope = sealer.seal(PLAINTEXT, AAD);
     assert_eq!(
-        opener.open(&envelope[..SEALED_OVERHEAD - 1], AAD).unwrap_err(),
+        opener
+            .open(&envelope[..SEALED_OVERHEAD - 1], AAD)
+            .unwrap_err(),
         EnvelopeError::Truncated
     );
     assert_eq!(opener.open(&[], AAD).unwrap_err(), EnvelopeError::Truncated);

@@ -17,7 +17,8 @@ use super::{
 use crate::types::{AES_KEY_SIZE, AES_NONCE_SIZE, HMAC_KEY_SIZE, HMAC_SIZE};
 
 /// The HKDF salt: names the construction, so its keys are never another's.
-const SCHEDULE_SALT: &[u8] = b"defradb key envelope v2: X-Wing, HKDF-SHA256, AES-256-GCM, HMAC-SHA256";
+const SCHEDULE_SALT: &[u8] =
+    b"defradb key envelope v2: X-Wing, HKDF-SHA256, AES-256-GCM, HMAC-SHA256";
 
 /// The AES and HMAC keys of one exchange, wiped when dropped.
 pub(super) struct Keys(Zeroizing<[u8; AES_KEY_SIZE + HMAC_KEY_SIZE]>);

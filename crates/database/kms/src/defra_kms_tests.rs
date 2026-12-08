@@ -883,11 +883,17 @@ fn a_request_without_an_x_wing_key_is_refused_without_key_material() {
 /// Asks for `cid` through a transport answering `reply`, with the
 /// requester's key seeded by [`REQUESTER_SEED`]; the outcome and whether the
 /// key was stored.
-async fn ask(cid: EncryptionCid, reply: crate::FetchEncryptionKeyReply) -> (crate::Result<()>, bool) {
+async fn ask(
+    cid: EncryptionCid,
+    reply: crate::FetchEncryptionKeyReply,
+) -> (crate::Result<()>, bool) {
     let store: Arc<dyn crate::KeyStore> = Arc::new(MemoryKeyStore::new());
     let kms = DefraKms::new(
         Arc::clone(&store),
-        vec![Arc::new(FakeTransport::new(Ok((reply, "peer".to_string()))))],
+        vec![Arc::new(FakeTransport::new(Ok((
+            reply,
+            "peer".to_string(),
+        ))))],
         Arc::new(AllowAll),
         any_doc_resolver(),
         node_did(),
@@ -936,7 +942,9 @@ fn a_classical_reply_is_refused_and_nothing_is_stored() {
         assert!(
             matches!(
                 result,
-                Err(crate::Error::KeyEnvelope(crypto::EnvelopeError::ClassicalEnvelope))
+                Err(crate::Error::KeyEnvelope(
+                    crypto::EnvelopeError::ClassicalEnvelope
+                ))
             ),
             "{result:?}"
         );
@@ -954,7 +962,9 @@ fn a_sealed_key_of_another_version_is_refused() {
         assert!(
             matches!(
                 result,
-                Err(crate::Error::KeyEnvelope(crypto::EnvelopeError::UnsupportedVersion(1)))
+                Err(crate::Error::KeyEnvelope(
+                    crypto::EnvelopeError::UnsupportedVersion(1)
+                ))
             ),
             "{result:?}"
         );
@@ -981,7 +991,9 @@ fn a_tampered_sealed_key_or_encapsulation_fails_authentication() {
             assert!(
                 matches!(
                     result,
-                    Err(crate::Error::KeyEnvelope(crypto::EnvelopeError::Authentication))
+                    Err(crate::Error::KeyEnvelope(
+                        crypto::EnvelopeError::Authentication
+                    ))
                 ),
                 "{result:?}"
             );
@@ -998,7 +1010,10 @@ fn a_reply_answered_for_another_peer_fails_authentication() {
         let store: Arc<dyn crate::KeyStore> = Arc::new(MemoryKeyStore::new());
         let kms = DefraKms::new(
             Arc::clone(&store),
-            vec![Arc::new(FakeTransport::new(Ok((reply, "another-peer".to_string()))))],
+            vec![Arc::new(FakeTransport::new(Ok((
+                reply,
+                "another-peer".to_string(),
+            ))))],
             Arc::new(AllowAll),
             any_doc_resolver(),
             node_did(),
@@ -1013,7 +1028,9 @@ fn a_reply_answered_for_another_peer_fails_authentication() {
         assert!(
             matches!(
                 result,
-                Err(crate::Error::KeyEnvelope(crypto::EnvelopeError::Authentication))
+                Err(crate::Error::KeyEnvelope(
+                    crypto::EnvelopeError::Authentication
+                ))
             ),
             "{result:?}"
         );

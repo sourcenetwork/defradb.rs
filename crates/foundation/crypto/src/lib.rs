@@ -51,8 +51,7 @@ pub use encryption::{
     aes::{decrypt_aes, encrypt_aes},
     ecies::{decrypt_ecies, encrypt_ecies, EciesOptions, EciesOptionsBuilder},
     hybrid::{
-        EnvelopeError, EnvelopeOpener, EnvelopeSealer, XWingDecapsulationKey,
-        XWingEncapsulationKey,
+        EnvelopeError, EnvelopeOpener, EnvelopeSealer, XWingDecapsulationKey, XWingEncapsulationKey,
     },
     nonce::generate_nonce,
 };

@@ -47,8 +47,8 @@ impl XWingDecapsulationKey {
     /// it: SHAKE256 over the seed gives the ML-KEM-768 seed, then the X25519
     /// secret. Vectors and component tests build keys this way.
     pub fn from_seed(seed: &[u8; 32]) -> Self {
-        let secret = <XWing as Kem>::PrivateKey::from_bytes(seed)
-            .expect("an X-Wing seed is any 32 bytes");
+        let secret =
+            <XWing as Kem>::PrivateKey::from_bytes(seed).expect("an X-Wing seed is any 32 bytes");
         let public = XWingEncapsulationKey(XWing::sk_to_pk(&secret));
         Self { secret, public }
     }
@@ -84,7 +84,9 @@ impl XWingEncapsulationKey {
     pub fn from_advertised(advertised: &[u8]) -> Result<Self, EnvelopeError> {
         match advertised {
             [] => Err(EnvelopeError::MissingRecipientKey),
-            _ if advertised.len() == CLASSICAL_KEY_SIZE => Err(EnvelopeError::ClassicalRecipientKey),
+            _ if advertised.len() == CLASSICAL_KEY_SIZE => {
+                Err(EnvelopeError::ClassicalRecipientKey)
+            }
             [version, ..] if *version != ENVELOPE_VERSION => {
                 Err(EnvelopeError::UnsupportedVersion(*version))
             }

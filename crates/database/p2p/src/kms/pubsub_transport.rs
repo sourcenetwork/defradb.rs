@@ -1083,13 +1083,17 @@ mod tests {
             .map(|(_, bytes)| bytes.clone())
             .expect("the refusal is published on the caller's _response sub-topic");
         let envelope = InternalResponse::from_cbor(&refusal).unwrap();
-        assert!(envelope.data.is_empty(), "a refusal carries no key material");
+        assert!(
+            envelope.data.is_empty(),
+            "a refusal carries no key material"
+        );
         assert_eq!(
             envelope.err,
             "key envelope refused: only an X25519 key was advertised, not an X-Wing encapsulation key"
         );
 
-        let request_id = crate::pubsub_rpc::derive_request_id(&defra_core::cbor::to_vec(&request).unwrap());
+        let request_id =
+            crate::pubsub_rpc::derive_request_id(&defra_core::cbor::to_vec(&request).unwrap());
         let other_error = InternalResponse {
             id: request_id.to_string(),
             err: "key unavailable".into(),
