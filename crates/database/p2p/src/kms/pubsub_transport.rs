@@ -436,7 +436,7 @@ where
         // Register by request CID before publishing on the hybrid topic.
         // Replies on our per-peer sub-topic are routed into the correlator.
         // Multiple peers may answer, and an empty reply only means that peer
-        // did not supply a key. This layer cannot verify ECIES envelopes or
+        // did not supply a key. This layer cannot verify X-Wing envelopes or
         // content CIDs, so it keeps listening until the downstream KMS
         // aggregator verifies all requested keys and closes the receiver, or
         // until the bounded request deadline expires.
@@ -465,8 +465,8 @@ where
 
         // Adapt the pubsub_rpc response stream into the KMS reply stream
         // `(FetchEncryptionKeyReply, responder_peer_id)`. The responder peer id
-        // is the verified gossip source of the `_response` message — exactly
-        // what Go binds into the ECIES AAD via `resp.From`.
+        // is the verified gossip source of the `_response` message, which the
+        // requester binds into the reply's X-Wing key derivation.
         //
         // Go parity (internal/kms/pubsub.go): while waiting, republish the
         // identical request every `REPUBLISH_INTERVAL` and give up after

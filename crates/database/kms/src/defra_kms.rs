@@ -7,9 +7,9 @@
 //! X-Wing envelopes addressed to the requester's per-request key.
 
 use async_trait::async_trait;
-use crypto::encryption::hybrid_ecies::Recipient;
 #[cfg(test)]
 use crypto::encryption::hybrid_ecies::RequestKey;
+use crypto::encryption::hybrid_ecies::{Recipient, ReplySealer};
 use identity::Did;
 use kovan::{Atom, AtomOption};
 use std::sync::Arc;
@@ -85,8 +85,8 @@ pub struct DefraKms {
     policy: Arc<dyn AccessPolicy>,
     doc_resolver: Arc<dyn BlockDocIDResolver>,
     arrivals: Arc<AtomOption<Arc<dyn KeyArrivalListener>>>,
-    /// This node's transport-level peer id, bound into the ECIES AAD of
-    /// served replies (Go's `makeAssociatedData`). Empty until the node
+    /// This node's transport-level peer id, bound into the key derivation of
+    /// served replies' X-Wing envelopes. Empty until the node
     /// wiring sets it from the P2P transport.
     local_peer_id: Atom<String>,
     /// Test-only deterministic ephemeral, shared with the peer requests.
@@ -457,13 +457,12 @@ impl KmsService for DefraKms {
         let mut out_links: Vec<Vec<u8>> = Vec::new();
         let mut out_blocks: Vec<Vec<u8>> = Vec::new();
 
-        // One X-Wing encapsulation per reply, bound to this node's peer id;
-        // each block is sealed under its keys with its CID as associated data.
-        // The requester stores the opened block, never the sealed one, so no
-        // block needs an encapsulation of its own.
-        let (sealer, encapsulation) = recipient
-            .encapsulate(self.local_peer_id().as_bytes())
-            .map_err(|e| Error::Crypto(e.to_string()))?;
+        // One X-Wing encapsulation per reply, bound to this node's peer id and
+        // made when the first block is released, so a reply that releases none
+        // carries none; each block is sealed under its keys with its CID as
+        // associated data. The requester stores the opened block, never the
+        // sealed one, so no block needs an encapsulation of its own.
+        let mut exchange: Option<(ReplySealer, Vec<u8>)> = None;
 
         for cid_bytes in req.links {
             let cid = match cid::Cid::try_from(cid_bytes.as_slice()) {
@@ -489,6 +488,14 @@ impl KmsService for DefraKms {
                 continue;
             }
             let cid_bytes = cid.to_bytes();
+            let (sealer, _) = match &mut exchange {
+                Some(made) => made,
+                empty => empty.insert(
+                    recipient
+                        .encapsulate(self.local_peer_id().as_bytes())
+                        .map_err(|e| Error::Crypto(e.to_string()))?,
+                ),
+            };
             let wrapped = sealer
                 .seal(&stored.block_bytes, &cid_bytes)
                 .map_err(|e| Error::Crypto(e.to_string()))?;
@@ -499,7 +506,9 @@ impl KmsService for DefraKms {
         Ok(FetchEncryptionKeyReply {
             links: out_links,
             blocks: out_blocks,
-            ephemeral_public_key: encapsulation,
+            ephemeral_public_key: exchange
+                .map(|(_, encapsulation)| encapsulation)
+                .unwrap_or_default(),
         })
     }
 

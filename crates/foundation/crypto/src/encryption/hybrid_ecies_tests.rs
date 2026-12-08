@@ -87,8 +87,11 @@ fn one_encapsulation_seals_every_block_of_a_reply() {
     assert_eq!(first[0], VERSION);
     assert_ne!(first[1..13], second[1..13], "each block has its own nonce");
     let opener = requester.decapsulate(&encapsulation, CONTEXT).unwrap();
-    assert_eq!(opener.open(&first, AAD).unwrap(), PLAINTEXT);
-    assert_eq!(opener.open(&second, b"another cid").unwrap(), PLAINTEXT);
+    assert_eq!(opener.open(&first, AAD).unwrap().as_slice(), PLAINTEXT);
+    assert_eq!(
+        opener.open(&second, b"another cid").unwrap().as_slice(),
+        PLAINTEXT
+    );
 }
 
 #[test]
@@ -102,7 +105,7 @@ fn the_vector_is_repeatable() {
         let opener = requester.decapsulate(&encapsulation, CONTEXT).unwrap();
         assert_eq!(sealer.keys.as_slice(), opener.keys.as_slice());
         let block = sealer.seal(PLAINTEXT, AAD).unwrap();
-        assert_eq!(opener.open(&block, AAD).unwrap(), PLAINTEXT);
+        assert_eq!(opener.open(&block, AAD).unwrap().as_slice(), PLAINTEXT);
         let mut hasher = sha2::Sha256::new();
         Digest::update(&mut hasher, requester.public_key());
         Digest::update(&mut hasher, &encapsulation);
@@ -264,7 +267,7 @@ fn values_of_version_1_or_another_shape_are_refused() {
     let mut out_of_range = key;
     out_of_range[1] = 0xff;
     out_of_range[2] |= 0x0f;
-    assert!(matches!(parse(&out_of_range), Err(Error::Crypto(_))));
+    assert!(unsupported(parse(&out_of_range)));
 
     let (sealer, encapsulation) = exchange(&requester);
     let decapsulate = |bytes: &[u8]| requester.decapsulate(bytes, CONTEXT).map(drop);
@@ -282,6 +285,33 @@ fn values_of_version_1_or_another_shape_are_refused() {
     block[0] = 1;
     assert!(unsupported(opener.open(&block, AAD).map(drop)));
     assert!(unsupported(opener.open(&[], AAD).map(drop)));
+}
+
+/// The nonce counts blocks, so it never repeats within a reply even when the
+/// process-wide nonce source is pinned for Go-compatible test ciphertexts.
+#[test]
+fn blocks_of_a_reply_take_counted_nonces() {
+    let requester = RequestKey::generate();
+    let (sealer, _) = exchange(&requester);
+    let first = sealer.seal(PLAINTEXT, AAD).unwrap();
+    let second = sealer.seal(PLAINTEXT, AAD).unwrap();
+    assert_eq!(first[1..13], [0; 12]);
+    assert_eq!(second[1..13], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    assert_eq!(sealer.seal(&[], AAD).unwrap().len(), MIN_SEALED_SIZE);
+}
+
+#[test]
+fn a_block_shorter_than_seal_writes_is_too_short() {
+    let requester = RequestKey::generate();
+    let (_, encapsulation) = exchange(&requester);
+    let opener = requester.decapsulate(&encapsulation, CONTEXT).unwrap();
+    let mut short = vec![0; MIN_SEALED_SIZE - 1];
+    short[0] = VERSION;
+    assert!(opener
+        .open(&short, AAD)
+        .unwrap_err()
+        .to_string()
+        .contains("too short"));
 }
 
 #[test]
@@ -323,7 +353,7 @@ fn hybrid_envelope_size_and_time() {
     let opener = requester.decapsulate(encapsulation, CONTEXT).unwrap();
     let open_started = std::time::Instant::now();
     for block in &blocks {
-        assert_eq!(opener.open(block, AAD).unwrap(), body);
+        assert_eq!(*opener.open(block, AAD).unwrap(), body);
     }
     let open_elapsed = open_started.elapsed();
 

@@ -19,12 +19,12 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "KMS key distribution",
-        name: "readKey_frame / readCiphertext_frame / readSealed_seal / readKey_ok / readKey_versionOne / requestRefusal_classical / readSealed_otherVersion: the X-Wing envelope's framing reads back, and a classical, version 1 or other-version value reads only as its refusal",
+        name: "readKey_frame / readCiphertext_frame / readSealed_seal / readKey_ok / readKey_versionOne / requestRefusal_classical / requestRefusal_invalid / requestRefusal_sealTo_valid / readSealed_otherVersion / readSealed_short: the X-Wing envelope's framing reads back, and a classical, version 1, other-version, invalid-key or short value reads only as its refusal",
         axis: Lean,
         anchor: "crates/foundation/crypto/src/encryption/hybrid_ecies.rs versioned, Recipient::parse, RequestKey::decapsulate, ReplyOpener::open; crates/database/kms/src/ecies_envelope.rs request_refusal",
         model_ref: "HybridKmsEnvelope (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/foundation/crypto/src/encryption/hybrid_ecies_tests.rs values_of_version_1_or_another_shape_are_refused, the_vector_is_repeatable; crates/database/kms/src/ecies_envelope.rs a_classical_key_needs_the_hybrid_key_and_another_version_is_unsupported",
+        bound_by: "crates/foundation/crypto/src/encryption/hybrid_ecies_tests.rs values_of_version_1_or_another_shape_are_refused, a_block_shorter_than_seal_writes_is_too_short, the_vector_is_repeatable; crates/database/kms/src/ecies_envelope.rs a_classical_key_needs_the_hybrid_key_and_another_version_is_unsupported",
     },
     Property {
         // The unauthorized-denied leg is now observable: a serve-side
