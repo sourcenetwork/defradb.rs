@@ -558,9 +558,11 @@ impl StartArgs {
         crate::commands::client::raw_identity_from_key_bytes("--identity", &key)
     }
 
-    /// Apply start command flags to config
+    /// Apply start command flags to config, then check the config they leave
     ///
-    /// Returns an error if any flag value fails to parse.
+    /// Returns an error if any flag value fails to parse, or the config fails
+    /// [`Config::validate`]: the loader checked the file before the flags
+    /// were applied, so a flag's value is checked here.
     pub fn apply_to_config(&self, config: &mut Config) -> Result<()> {
         if let Some(ref peers) = self.peers {
             config.net.peers = peers.clone();
@@ -734,10 +736,9 @@ impl StartArgs {
         if let Some(ref api_key_env) = self.embedding_api_key_env {
             config.embedding.api_key_env = api_key_env.clone();
         }
-        config.api.validate()?;
+        config.validate()?;
         // The datastore is validated here, past the flags, so an override can fix it.
         config.datastore.validate()?;
-        config.retry_schedule()?;
         config.signs_blocks()?;
         Ok(())
     }

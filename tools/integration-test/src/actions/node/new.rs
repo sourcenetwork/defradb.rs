@@ -114,6 +114,13 @@ pub struct NewNode {
     /// It keeps its data in `databaseDir`, which it needs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_process: bool,
+    /// The node runs as the CLI binary's `defradb start` process, with
+    /// `startArgs` and `goConfig`, so the scenario reaches that binary's HTTP
+    /// server and P2P setup. It names the harness's hub and a port the OS
+    /// picks unless the flags name them. Reached by URL, so rust-http and cli
+    /// only; a restart starts it afresh.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cli_process: bool,
     /// Kept so corpus scenarios that set it still parse. It changes nothing:
     /// every node gets Go's `NodeIdentity(i)` and runs identity-only unless
     /// it signs.
@@ -123,7 +130,7 @@ pub struct NewNode {
     pub is_document_acp_test: bool,
     /// A Rust node with the given admission limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admission: Option<AdmissionSpec>,
+    pub admission: Option<Box<AdmissionSpec>>,
     /// A Rust node that paces its initial replays as given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_pacing: Option<ReplayPacing>,
@@ -290,6 +297,7 @@ impl Op for NewNode {
         probe.query_timeout_secs = None;
         probe.query_max_join_rows = None;
         probe.own_process = false;
+        probe.cli_process = false;
         probe.write_validator = None;
         probe.replication_filter = None;
         probe.hold_merges = None;
@@ -321,6 +329,7 @@ impl Op for NewNode {
             )));
         }
         self.check_own_process(state.client_type())?;
+        self.check_cli_process(state.client_type())?;
         self.check_refuse_reads(state.client_type())?;
         let client = state.client_type();
         if self.accept_truncate.is_some() && client != ClientType::InProcess {
@@ -378,7 +387,13 @@ impl Op for NewNode {
         let start = match cli_config {
             true => {
                 let args: Vec<&str> = loaded_args.iter().map(Text::as_str).collect();
-                cli_config_start(self.go_config.as_deref(), &args, self.cli_default_port)?
+                match cli_config_start(self.go_config.as_deref(), &args, self.cli_default_port) {
+                    Ok(start) => start,
+                    // The binary's own check decides what a `cliProcess`
+                    // node refuses, not the harness's copy of it.
+                    Err(_) if self.cli_process => return self.start_refused_cli_process(),
+                    Err(failure) => return Err(failure),
+                }
             }
             false => CliStart {
                 network: self.network,
@@ -390,8 +405,11 @@ impl Op for NewNode {
                 development: None,
                 node_acp_owner: None,
                 max_merge_depth: None,
+                pinc_hubs_named: false,
+                log_level: "info",
             },
         };
+        let cli_process = self.cli_process.then(|| self.cli_launch(&start));
         let spec = NodeSpec {
             network: start.network,
             dir,
@@ -405,7 +423,7 @@ impl Op for NewNode {
             node_acp_owner: start.node_acp_owner,
             relay_hub: self.relay_hub,
             go_datastore: self.go_datastore,
-            admission: self.admission.clone(),
+            admission: self.admission.as_deref().cloned(),
             replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
             embedding_url,
@@ -433,6 +451,7 @@ impl Op for NewNode {
             max_join_rows: self.query_max_join_rows,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,
+            cli_process,
             fault,
             write_validator: self.write_validator.clone().map(|validator| {
                 Arc::new(*validator) as Arc<dyn query::access_hooks::WriteValidator>
@@ -489,6 +508,30 @@ struct CliStart {
     development: Option<bool>,
     /// `--node-acp-owner`: node ACP on at start, owned by this DID.
     node_acp_owner: Option<String>,
+    /// Whether the flags or the config name pinc hubs.
+    pinc_hubs_named: bool,
+    /// The level the node logs at (`log.level`, `--log-level`), as a
+    /// tracing filter directive.
+    log_level: &'static str,
+}
+
+/// Whether `start_args` name `flag`, as `--flag value` or `--flag=value`:
+/// `defradb start` refuses a flag given twice, so a harness default for it
+/// is left out.
+fn flag_named(start_args: &[String], flag: &str) -> bool {
+    start_args.iter().any(|arg| {
+        arg.strip_prefix(flag)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    })
+}
+
+/// Whether a scenario's `config.yaml` or its `defradb start` flags name a
+/// store: the loaded config holds the default either way.
+fn store_named(config: Option<&str>, start_args: &[String]) -> bool {
+    let by_file = config
+        .and_then(|body| serde_yaml::from_str::<serde_yaml::Value>(body).ok())
+        .is_some_and(|file| file.get("datastore").and_then(|d| d.get("store")).is_some());
+    flag_named(start_args, "--store") || by_file
 }
 
 /// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
@@ -526,11 +569,10 @@ fn cli_config_start(
         .map_err(|e| Failure::operation(format!("could not parse the CLI arguments: {e}")))?;
     let mut config = cli::config::Config::load(&args)
         .map_err(|e| Failure::operation(format!("could not load config.yaml: {e}")))?;
-    // `defradb start` applies its own flags over the loaded config, then checks it.
+    // `defradb start` applies its own flags over the loaded config and checks it.
     if let cli::cli::Command::Start(start) = &args.command {
         start
             .apply_to_config(&mut config)
-            .and_then(|()| config.validate())
             .map_err(|e| Failure::operation(format!("invalid start flags: {e}")))?;
     }
     let mut bind = config.net.pinc_bind();
@@ -545,6 +587,12 @@ fn cli_config_start(
         max_merge_depth: Some(config.datastore.max_merge_depth),
         development: Some(config.development),
         node_acp_owner: config.acp.node_owner.clone(),
+        pinc_hubs_named: !config.net.pinc_hubs.is_empty(),
+        log_level: match config.log.level {
+            cli::config::LogLevel::Debug => "debug",
+            cli::config::LogLevel::Info => "info",
+            _ => "error",
+        },
     })
 }
 
@@ -708,6 +756,109 @@ impl NewNode {
             )));
         }
         Ok(true)
+    }
+
+    /// How a `cliProcess` node's `defradb start` runs: with its flags and
+    /// config, and the harness's hub and a port the OS picks only where
+    /// neither the flags nor the config `start` was loaded from name them.
+    fn cli_launch(&self, start: &CliStart) -> crate::cli_node::CliLaunch {
+        let launch = self.cli_launch_as_given(!start.pinc_hubs_named);
+        crate::cli_node::CliLaunch {
+            // `cli_config_start` leaves port 0 where no port is named and
+            // the test does not keep 9171, and where the flags name port 0.
+            any_port: start.pinc_bind.is_some_and(|bind| bind.port() == 0)
+                && !flag_named(&launch.start_args, "--pinc-bind-port"),
+            log_level: start.log_level,
+            ..launch
+        }
+    }
+
+    /// `defradb start` with this node's flags and config, on an in-memory
+    /// store where neither names a store, and the harness's hub when
+    /// `default_hub` says and the flags name no hubs.
+    fn cli_launch_as_given(&self, default_hub: bool) -> crate::cli_node::CliLaunch {
+        let start_args: Vec<String> = self
+            .start_args
+            .iter()
+            .map(|arg| arg.as_str().to_owned())
+            .collect();
+        let default_store = !store_named(self.go_config.as_deref(), &start_args);
+        crate::cli_node::CliLaunch {
+            default_hub: default_hub && !flag_named(&start_args, "--pinc-hubs"),
+            start_args,
+            config: self.go_config.clone(),
+            any_port: false,
+            default_store,
+            log_level: "info",
+        }
+    }
+
+    /// Runs the `defradb start` the harness's config check refused, with
+    /// no hub or port of the harness's, so the binary's own check decides:
+    /// its refusal is the action's error. A node it serves anyway fails the
+    /// action with a message no expected refusal matches.
+    fn start_refused_cli_process(&self) -> Result<Value, Failure> {
+        match crate::cli_node::CliNode::start(&self.cli_launch_as_given(false), "") {
+            Err(failure) => Err(failure),
+            Ok(_node) => Err(Failure::operation(
+                "defradb start served a node the harness's config check refuses".to_owned(),
+            )),
+        }
+    }
+
+    /// A CLI node is configured by `startArgs` or `goConfig` alone, and is
+    /// reached by URL: the in-process client calls a node in this process,
+    /// and go-http starts Go's binary. Any other option names a setting the
+    /// `defradb start` process never gets, so it is refused by name.
+    fn check_cli_process(&self, client: ClientType) -> Result<(), Failure> {
+        if !self.cli_process {
+            return Ok(());
+        }
+        if self.start_args.is_empty() && self.go_config.is_none() {
+            return Err(Failure::operation(format!(
+                "{} argument cliProcess needs startArgs or goConfig",
+                Self::name()
+            )));
+        }
+        if let ClientType::InProcess | ClientType::GoHttp = client {
+            return Err(Failure::unsupported(format!(
+                "{} argument cliProcess under {client:?}: the node is reached by URL",
+                Self::name()
+            )));
+        }
+        let launched = NewNode {
+            cli_process: true,
+            start_args: self.start_args.clone(),
+            go_config: self.go_config.clone(),
+            relay_hub: self.relay_hub,
+            cli_default_port: self.cli_default_port,
+            expected_data: self.expected_data.clone(),
+            expected_error: self.expected_error.clone(),
+            common: self.common.clone(),
+            ..Default::default()
+        };
+        let (Ok(Value::Object(set)), Ok(Value::Object(used))) =
+            (serde_json::to_value(self), serde_json::to_value(&launched))
+        else {
+            return Err(Failure::operation(format!(
+                "{} does not serialize",
+                Self::name()
+            )));
+        };
+        let ignored: Vec<&str> = set
+            .iter()
+            .filter(|(key, value)| used.get(*key) != Some(*value))
+            .map(|(key, _)| key.as_str())
+            .collect();
+        match ignored.is_empty() {
+            true => Ok(()),
+            false => Err(Failure::unsupported(format!(
+                "{} argument cliProcess with {}: defradb start takes its settings from \
+                 startArgs and goConfig alone",
+                Self::name(),
+                ignored.join(", ")
+            ))),
+        }
     }
 
     /// A node in its own process is a Go node or a plain Rust node reached
@@ -874,5 +1025,134 @@ mod tests {
         assert_eq!(port(&["--pinc-bind-port", "9200"], false), 9200);
         assert_eq!(port(&["--pinc-bind-addr", "127.0.0.1"], false), 0);
         assert_eq!(port(&["--pinc-bind-addr", "127.0.0.1"], true), 9171);
+    }
+
+    /// A `cliProcess` node's `defradb start` gets the harness's hub and a
+    /// port the OS picks only where neither its flags nor its config name
+    /// them: an injected flag would win over the file.
+    #[test]
+    fn a_cli_process_keeps_the_hubs_and_port_its_config_names() {
+        let hub = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6@127.0.0.1:9172";
+        let launch = |config: Option<&str>, args: &[&str]| {
+            let node = NewNode {
+                go_config: config.map(str::to_owned),
+                start_args: args.iter().map(|arg| Text::from(*arg)).collect(),
+                cli_process: true,
+                ..Default::default()
+            };
+            let start = cli_config_start(config, args, false).unwrap();
+            node.cli_launch(&start).args("/root", "HARNESS_HUB")
+        };
+        let config = format!("net:\n  pinc_hubs:\n    - {hub}\n  pinc_bind_port: 9300\n");
+        let named = launch(Some(&config), &[]);
+        assert!(
+            !named
+                .iter()
+                .any(|arg| arg == "--pinc-hubs" || arg == "--pinc-bind-port"),
+            "{named:?}"
+        );
+        let by_flag = launch(None, &["--pinc-hubs", hub, "--pinc-bind-port", "9300"]);
+        assert_eq!(
+            by_flag.iter().filter(|arg| *arg == "--pinc-hubs").count(),
+            1
+        );
+        assert_eq!(
+            by_flag
+                .iter()
+                .filter(|arg| *arg == "--pinc-bind-port")
+                .count(),
+            1
+        );
+        let plain = launch(None, &["--pinc-bind-addr", "127.0.0.1"]);
+        assert!(plain
+            .windows(2)
+            .any(|pair| pair == ["--pinc-hubs", "HARNESS_HUB"]));
+        assert!(plain
+            .windows(2)
+            .any(|pair| pair == ["--pinc-bind-port", "0"]));
+    }
+
+    /// A flag a `cliProcess` node's `startArgs` give, as `--flag value` or
+    /// `--flag=value`, gets no harness default beside it: `defradb start`
+    /// refuses a flag given twice. Port 0 is the case the loaded config
+    /// cannot tell from no port at all.
+    #[test]
+    fn a_cli_process_adds_no_flag_its_start_args_give() {
+        let launch = |args: &[&str]| {
+            let node = NewNode {
+                start_args: args.iter().map(|arg| Text::from(*arg)).collect(),
+                cli_process: true,
+                ..Default::default()
+            };
+            let start = cli_config_start(None, args, false).unwrap();
+            node.cli_launch(&start).args("/root", "HARNESS_HUB")
+        };
+        let given = |args: &[String], flag: &str| {
+            args.iter()
+                .filter(|arg| arg.split('=').next() == Some(flag))
+                .count()
+        };
+        for args in [
+            &["--pinc-bind-port", "0"][..],
+            &["--pinc-bind-port=0"],
+            &["--store", "memory"],
+            &["--store=memory"],
+        ] {
+            let flag = args[0].split('=').next().unwrap();
+            let launched = launch(args);
+            assert_eq!(given(&launched, flag), 1, "{launched:?}");
+        }
+    }
+
+    /// A `cliProcess` node's `defradb start` runs on an in-memory store only
+    /// where neither its config nor its flags name a store: the flag would
+    /// win over the file's store.
+    #[test]
+    fn a_cli_process_keeps_the_store_its_config_names() {
+        let launch = |config: Option<&str>, args: &[&str]| {
+            let node = NewNode {
+                go_config: config.map(str::to_owned),
+                start_args: args.iter().map(|arg| Text::from(*arg)).collect(),
+                cli_process: true,
+                ..Default::default()
+            };
+            let start = cli_config_start(config, args, false).unwrap();
+            node.cli_launch(&start).args("/root", "HARNESS_HUB")
+        };
+        let memory = |args: &[String]| args.windows(2).any(|pair| pair == ["--store", "memory"]);
+        let by_file = launch(Some("datastore:\n  store: regolith\n"), &[]);
+        assert!(!memory(&by_file), "{by_file:?}");
+        let by_flag = launch(None, &["--store", "regolith"]);
+        assert!(!memory(&by_flag), "{by_flag:?}");
+        let unnamed = launch(Some("net:\n  p2p_disabled: true\n"), &[]);
+        assert!(memory(&unnamed), "{unnamed:?}");
+    }
+
+    /// A `cliProcess` node refuses, by name, each option its `defradb start`
+    /// process would never get, and takes its flags, config and hub choice.
+    #[test]
+    fn a_cli_process_refuses_the_options_it_would_drop() {
+        let node = NewNode {
+            start_args: vec![Text::from("--pinc-bind-port"), Text::from("0")],
+            cli_process: true,
+            relay_hub: true,
+            ..Default::default()
+        };
+        assert!(node.check_cli_process(ClientType::RustHttp).is_ok());
+        let dropped = NewNode {
+            commit_gate: true,
+            commit_timeout_ms: Some(5),
+            network: true,
+            ..node
+        };
+        let crate::scenario::ScenarioError::Operation(failure) =
+            dropped.check_cli_process(ClientType::Cli).unwrap_err()
+        else {
+            panic!("check_cli_process fails with an operation failure");
+        };
+        assert_eq!(failure.kind, crate::scenario::FailureKind::Unsupported);
+        for option in ["commitGate", "commitTimeoutMs", "network"] {
+            assert!(failure.message.contains(option), "{}", failure.message);
+        }
     }
 }
