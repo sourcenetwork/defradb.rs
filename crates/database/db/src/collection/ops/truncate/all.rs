@@ -158,6 +158,7 @@ where
                 HeadstorePriorityKey::document_prefix(doc_short_id),
             )
             .await?;
+            crate::read::related_history::forget(&systemstore, doc_short_id).await?;
 
             let doc_id = crate::docid::map::get_doc_id(&systemstore, doc_short_id)
                 .await?

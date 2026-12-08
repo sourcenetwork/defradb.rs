@@ -20,6 +20,7 @@ fn connected(limit: Option<usize>) -> Vec<Actions> {
             max_pending_dags: 1000,
             rate_limit_burst: 500,
             rate_limit_rate: 50.0,
+            max_active_car_serves: None,
             deferral_peer_bytes: None,
             max_doc_sync_request_doc_ids: Some(max),
         });

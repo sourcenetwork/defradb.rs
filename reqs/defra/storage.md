@@ -202,7 +202,7 @@ Once a document is purged its DocID no longer resolves on this node, and neither
 # `defra.purge.history`: A purge deletes the document's history, unless the collection is branchable
 
 - **Parents:** ["defra.purge"]
-- **Scenarios:** ["db::collection::purge::purge_deletes_history_and_keeps_a_block_another_document_owns", "db::collection::purge::purging_every_owner_together_deletes_the_shared_block", "db::collection::purge::a_block_a_merge_adopts_during_the_purge_is_kept", "mutation::purge::a_purged_document_can_be_added_again", "db::collection::purge::purge_keeps_a_branchable_collections_history"]
+- **Scenarios:** ["db::collection::purge::purge_deletes_history_and_keeps_a_block_another_document_owns", "db::collection::purge::purging_every_owner_together_deletes_the_shared_block", "db::collection::purge::a_block_a_merge_adopts_during_the_purge_is_kept", "mutation::purge::a_purged_document_can_be_added_again", "db::collection::purge::purge_keeps_a_branchable_collections_history", "db::collection::purge::purge_drops_the_related_document_history", "db::collection::purge::truncate_drops_the_related_document_history"]
 
 A purge always deletes every block reachable from the document's heads that no other document owns: for a document created as `{"name":"Alice","age":40}` and updated once, both composite blocks, both first-version field blocks and the updated field block (five blocks) are gone. A field block is content-addressed, so two documents with the same `name` share one `name` block. Purging one of them keeps the shared block; purging the other later removes it. Purging both in one call removes it as well, whether the shared block is a current head or is reached only through an older version. A block another document comes to own while the purge runs (a merge that finds the block already stored) is kept. In a `@branchable` collection the history stays: the collection DAG links every version's composite (one collection block per document commit), so the purge keeps every block of the document's history, in the caller's transaction as in its own, and the collection's `_commits` and its sync stay whole; only the purged owner edges go. There is no option to keep or prune history.
 
@@ -219,6 +219,74 @@ A purge commits successfully even when another transaction stores one of the blo
 - **Scenarios:** ["db::collection::purge::the_count_names_each_stored_document_once", "mutation::purge::purge_counts_each_stored_document_once", "mutation::purge::a_discarded_purge_removes_nothing", "mutation::purge::a_purge_in_a_transaction_lands_on_commit", "mutation::purge::a_purge_in_a_transaction_is_invisible_until_commit", "db::collection::purge::a_purge_in_a_transaction_conflicts_with_a_definition_change"]
 
 A DocID that names no document is not an error and is not counted: purging `[alice, bob, alice]` succeeds and counts 2. A purge run in a caller's transaction removes nothing until that transaction commits, and nothing at all if it is discarded; it validates the collection's definition as every write there does, so a definition change committed first makes the transaction's commit conflict.
+
+# `defra.store_purge`: Purge wipes the whole store and restarts the node
+
+- **Parents:** ["defra"]
+
+`POST /api/v0/purge` (and `client purge --force`) deletes everything the node keeps in its store and starts the node again with the same options, as Go's `PurgeAndRestart` does. The request is answered `200` at once; the node then stops, its store is wiped, and it starts again. In Rust the process that embeds the node does the restart, so the node only asks for it through a purge handler (`NodeBuilder::with_purge_handler`, or `Node::purge_as` in process); `defradb start` is one such process. The route and `Node::purge_as` check in one order: the `DocumentUpdate` node permission when node access control is on, then development mode (`defra.store_purge.dev_mode`), then, for the route only, collection management (without it the route answers `503` with `Collection management operations are not enabled.`, as before), then a purge handler (`defra.store_purge.no_handler`). One purge runs per start of the node: a second request while the first is under way is answered `200` and starts nothing more. Purge by DocID (`defra.purge`) is a different operation with its own requirements.
+
+# `defra.store_purge.wipes`: After a purge nothing of the old store is left
+
+- **Parents:** ["defra.store_purge"]
+- **Scenarios:** ["node::purge::purge_removes_every_collection_and_document"]
+
+Take a node with a `Users` collection under a document ACP policy, a document identity 1 created and a `reader` relationship that lets identity 2 read it. After a purge the node lists no collection (`GetCollections` answers `[]`). Adding the policy, the collection and the same document again gives a fresh store's state: identity 2 reads no `Users` document, because its relationship went with the old store. Documents, heads, blocks, indexes, DocID mappings and ACP policies and relationships are all removed, because the purge drops every key of the store rather than deleting collections one by one.
+
+# `defra.store_purge.persists`: A purged persistent store stays empty after a restart
+
+- **Parents:** ["defra.store_purge"]
+- **Scenarios:** ["node::purge::a_purged_persistent_node_stays_empty_after_a_restart"]
+
+A node with its data on disk that is purged, then stopped and started again over the same directory, still lists no collection. The wipe is on disk, not only in the restarted node's memory.
+
+# `defra.store_purge.restart`: `defradb start` serves again on the same address after a purge
+
+- **Parents:** ["defra.store_purge"]
+- **Scenarios:** ["node::purge::purge_restarts_defradb_start_on_the_same_address"]
+
+`defradb start --url 127.0.0.1:0`, once purged, stops answering and then answers again at the URL it served before the purge: the port the first start was given is kept, never a new one picked from `:0`. The restarted node lists no collection. If the node's teardown fails during a purge (the embedded Vera node does not stop, or the database does not close), `defradb start` exits with that error and wipes nothing, instead of restarting over a store it could not close.
+
+# `defra.store_purge.keyring_kept`: A purge keeps what the keyring holds
+
+- **Parents:** ["defra.store_purge"]
+- **Scenarios:** ["node::purge::purge_keeps_a_keyring_held_identity_and_peer_key", "node::purge::defradb_start_refuses_a_keyring_climbing_into_the_vera_state"]
+
+A `defradb start` node with its keyring on, a node identity in it and P2P on has the same node identity DID and the same peer ID after a purge: the keyring lives outside the store, and the purge never removes it.
+
+The purge compares paths as the filesystem resolves them: `.` and `..` resolved and symbolic links followed. A keyring or data directory configured to climb back into a directory the purge removes, such as `--keyring-path x/../vera/keys` with the embedded Vera node's `<rootdir>/vera`, is refused: `defradb start` does not start, and fails with `refusing to wipe '<rootdir>/vera': it holds '<rootdir>/x/../vera/keys', which a purge keeps`. Disjoint paths written with `.` or `..` start as before. A keyring path that passes through a symbolic link sitting in a directory the purge removes, such as `<rootdir>/vera/keys` linking to a keyring elsewhere, is refused the same way, because the removal would take the link and the configured path with it.
+
+Only a keyring the node keeps on disk is protected this way: the file backend, or systemd-creds, whether configured or reached as the Linux system backend's fallback without a D-Bus session. A system keyring (secret-service over D-Bus, the macOS Keychain) or `--no-keyring` leaves the keyring path unused, so that path alone never stops `defradb start`.
+
+An Orbis remote signer (`--signer-type orbis`) is held for the whole of `defradb start`, so after a purge the restarted node signs with the same Orbis signer as before it.
+
+# `defra.store_purge.store_peer_key_regenerated`: A peer key held in the store is regenerated
+
+- **Parents:** ["defra.store_purge"]
+- **Scenarios:** ["node::purge::purge_regenerates_a_store_held_peer_key"]
+
+A node with P2P on whose peer key lives in its store (`--no-keyring`, or an embedded node built without `NodeBuilder::with_peer_keyring`) loses that key with the rest of the store: after the purge it has a new peer ID, as Go does without a keyring.
+
+# `defra.store_purge.no_handler`: A node with no purge handler refuses the purge
+
+- **Parents:** ["defra.store_purge"]
+- **Scenarios:** ["node::purge::purge_without_a_handler_is_refused"]
+
+An embedded node serving HTTP with collection management and development mode on, but built without `NodeBuilder::with_purge_handler`, answers `POST /api/v0/purge` with `501` and `purge needs the embedding application to wipe the store and restart the node: register a purge handler (NodeBuilder::with_purge_handler)`, and changes nothing: its collections and documents are all still there. `Node::purge_as` fails with the same text. This diverges from Go, whose node always runs under its CLI and answers `200`; before this change such a Rust node answered `200` and deleted its collections one by one.
+
+# `defra.store_purge.dev_mode`: A purge needs development mode
+
+- **Parents:** ["defra.store_purge"]
+- **Scenarios:** ["node::purge::purge_is_refused_without_development_mode", "node::purge::defradb_start_refuses_the_purge_without_development_mode"]
+
+Without development mode `POST /api/v0/purge` answers `403` with `operation not permitted whilst development mode is disabled. Operation: Purge`, Go's text, and the node keeps all its data. This holds however the purge is asked for, as Go checks it in `PurgeAndRestart` itself: `defradb start` without `--development`, and an embedded node built without `NodeBuilder::with_development` (or an HTTP config's `with_dev_mode`), whether through the route, the CLI client or `Node::purge_as` in process. The route asks the node whether it is in development mode rather than reading its own HTTP config: an embedded node built with `NodeBuilder::with_development(true)` and an HTTP config without `with_dev_mode` accepts the purge through the route as `Node::purge_as` does, while its dump, backup and lens routes still follow the HTTP config.
+
+# `defra.store_purge.embedded_vera`: A purge resets the embedded Vera node's state
+
+- **Parents:** ["defra.store_purge"]
+- **Scenarios:** ["node::purge::purge_removes_the_embedded_vera_state"]
+
+`defradb start --document-acp-type verars-embedded` keeps the embedded Vera node's chain under `<rootdir>/vera` and its submission journal under `<rootdir>/vera-worker`, under `--store memory` as under `--store regolith`. A purge removes both once the Vera node has stopped, so the restarted node starts a fresh chain and lists no collection. The keyring under the root directory is never removed.
 
 # `defra.orphan_gc`: Reclaiming fetched blocks that never merged
 
@@ -508,7 +576,7 @@ A commit of an ID that names no open transaction answers HTTP 404 `transaction n
 - **Parents:** ["defra.txn.commit_outcome", "defra.http.write-outcome"]
 - **Scenarios:** ["txn::commit_outcome::an_indeterminate_commit_is_not_resent", "txn::write_outcome::a_refused_graphql_write_carries_aborted"]
 
-The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again only when the connection failed before the request was sent, or the answer's body says `"outcome": "aborted"`; no status alone is enough. A node that stops while it holds a request answers it 503 with `{"error": "node is shutting down", "outcome": "indeterminate"}`, since its handler may have committed; that answer is not resent and the CLI exits with status 4. A GET, or another safe method, commits nothing, so its 503 carries no `outcome`; a `GET /api/v0/graphql` whose operation is a mutation is the exception, since the node runs it as it runs a POST, so its 503 carries `indeterminate`. A 408, a 429, an unmarked 503, any other 5xx answer, or a timeout after the request was sent goes back to the caller at once: an indeterminate commit reaches its caller as the I/O error, never as `transaction not found`, and the server sees one commit request. An unmarked 503 or a 429 says nothing of the commit, so the client concludes no outcome from it and the CLI exits with status 1. No HTTP write path returns 429 or an unmarked 503 for a write: admission queues the request instead of refusing it, which is why the status says nothing. A 408 is not resent because the server's request timeout drops only its wait: the handler and the commit it started run on. `POST /api/v0/graphql` answers a failed mutation, a commit failure included, with HTTP 200 and GraphQL errors, so there is nothing to resend. A commit is sent once whatever the answer: its failure is reported as the failure, never as a repeated commit's `transaction not found`. Every GET and every GraphQL query keeps the client's retries on 408, 429, 500, 502, 503 and 504, and on a timeout, the shutdown 503 included.
+The HTTP client sends a write (a commit, a REST write, a GraphQL mutation) again only when the connection failed before the request was sent, or the answer's body says `"outcome": "aborted"`; no status alone is enough. A node that stops while it holds a request answers it 503 with `{"error": "node is shutting down", "outcome": "indeterminate"}`, since its handler may have committed; that answer is not resent and the CLI exits with status 4. A GET, or another safe method, commits nothing, so its 503 carries no `outcome`; that includes `GET /api/v0/graphql`, which refuses a mutation rather than run it (`defra.http.graphql_get_read_only`). A 408, a 429, an unmarked 503, any other 5xx answer, or a timeout after the request was sent goes back to the caller at once: an indeterminate commit reaches its caller as the I/O error, never as `transaction not found`, and the server sees one commit request. An unmarked 503 or a 429 says nothing of the commit, so the client concludes no outcome from it and the CLI exits with status 1. No HTTP write path returns 429 or an unmarked 503 for a write: admission queues the request instead of refusing it, which is why the status says nothing. A 408 is not resent because the server's request timeout drops only its wait: the handler and the commit it started run on. `POST /api/v0/graphql` answers a failed mutation, a commit failure included, with HTTP 200 and GraphQL errors, so there is nothing to resend. A commit is sent once whatever the answer: its failure is reported as the failure, never as a repeated commit's `transaction not found`. Every GET and every GraphQL query keeps the client's retries on 408, 429, 500, 502, 503 and 504, and on a timeout, the shutdown 503 included.
 
 # `defra.txn.commit_outcome.cli_exit`: The CLI's exit status names the outcome
 
@@ -572,6 +640,13 @@ Gossip has no reply and no retry, so a gossip head a node refuses for its per-pe
 
 A document whose rooted DAG carries more than the 60 MiB single-reply budget replicates to a fresh peer. The responder sends a CAR bounded by the reply budget, and the requester's missing-frontier loop asks for the remainder until the document is complete. In the scenario, seven 9 MiB String fields push one document above the budget, and the receiver reads every field after two fetches. The scenario runs with the in-process and Rust HTTP clients. The Go HTTP client is not exercised because Go nodes do not support the Rust sync counters, and the CLI client is not exercised because its 63 MiB query is one process argument and exceeds the operating system's argument-length limit.
 
+# `defra.p2p.car_serve_lane`: A full CAR-serve lane waits and grants fairly
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::car_serve_admission::concurrent_spokes_catch_up_through_a_single_serve_lane"]
+
+A node serves at most `max_active_car_serves` CAR requests at once. A request that finds the lane full waits up to 500 ms in a room the size of the lane; one requester may fill at most one quarter of that room, with a minimum of one place. A freed slot goes to the waiting request whose requester has the fewest active serves, oldest first among equals. A request past its wait, or with no room, is answered busy, or has its stream closed if no rejection worker is free, and the requester retries another provider. Active serves are not capped per requester: the requester's `max_concurrent_dag_fetches` (four by default) bounds how many it starts, and only a released slot is granted fairly. With a one-serve hub and several spokes catching up together, every spoke converges and the hub reports a CAR-serve capacity of one.
+
 # `defra.p2p.large_update`: An update too large for gossip still replicates
 
 - **Parents:** ["defra"]
@@ -592,6 +667,13 @@ A node with P2P on announces each committed write on its document and collection
 - **Scenarios:** ["p2p::sync::coordinator::access_tests::cid_check::a_pushed_head_not_matching_its_cid_is_refused", "p2p::sync::coordinator::access_tests::cid_check::the_receive_gate_leaves_a_head_not_matching_its_cid_to_the_ingest", "p2p::sync::coordinator::access_tests::cid_check::a_synced_block_not_matching_its_cid_is_refused", "p2p::sync::coordinator::access_tests::cid_check::a_fetched_car_with_a_block_not_matching_its_cid_is_refused", "p2p::sync::manager::process::gossip_deferral::tests::a_deferred_gossip_head_not_matching_its_cid_is_refused"]
 
 A block the node admits for processing whose bytes do not hash to the CID it names is refused before anything of it is stored, whichever way it arrives: a PushLog (gossip, pubsub or a replicator's direct push), a gossip head kept for later, a block fetched by block sync, or a fetched CAR, which is refused whole. An admitted push is answered with `block CID verification failed for <cid>: content hash does not match`, and no document is stored from it. The receive gate does not judge such a head, so a push it would refuse is still answered with that error rather than as a handled skip. A CAR refused this way leaves its document waiting for another provider. A push or gossip head the node sheds before processing it (at pending-DAG or byte-budget capacity) is not checked.
+
+# `defra.p2p.shutdown_sweeps`: Shutdown stops the P2P sweeps before the store closes
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pinc_sweep_shutdown::shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes"]
+
+A node's shutdown stops the sweeps its P2P peer runs over the database, the governance sweep and, when it is on, the orphan block sweep, as P2P shuts down, and waits up to one second for each to end before it goes on. A sweep caught in the middle of a pass, even one waiting on a merge validator's verdict, ends there, its merge and that merge's transaction with it, before the node's workers stop and its store begins to close, so the close does not wait out its timeout for the sweep and shutdown returns well inside it. A sweep still running when that second is up stays aborted and ends when the workers stop, before the store closes. The merges P2P's replication hands to the pool end as `defra.p2p.shutdown_merges` says.
 
 # `defra.commits`: Commit history queries beyond Go
 
@@ -669,3 +751,10 @@ A field path can follow a relation in either direction: `fields: ["file.content"
 - **Scenarios:** ["query::bm25::relation_paths::a_nested_one_to_many_selection_scores_each_child", "query::bm25::relation_paths::a_nested_one_to_one_selection_scores_the_parent", "query::bm25::relation_paths::a_nested_selection_filters_and_orders_by_its_score"]
 
 `BM25` can be selected on a nested one-to-many (`File { functions { score: BM25(…) } }`) or one-to-one (`Function { file { score: BM25(…) } }`) selection, and that selection can filter (`filter: {_alias: {score: {_gt: 0}}}`) and order (`order: {_alias: {score: DESC}}`) by its score.
+
+# `defra.p2p.shutdown_merges`: Shutdown stops the merges P2P started before the database closes
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::p2p_merge_shutdown::a_replicated_merge_held_at_shutdown_ends_before_the_close_and_merges_after_a_restart", "p2p_merge_shutdown::shutdown_ends_a_replication_merge_held_in_a_validator_before_the_close"]
+
+A node's shutdown stops every merge its P2P replication handed to the database's worker pool, as P2P shuts down, and waits up to one second for them to end before it goes on. A merge that has not started runs nothing; one in the middle of its transaction, even one waiting on a merge validator's verdict, ends at its next poll and its transaction rolls back. Each such merge ends before the database starts to close, so the close does not wait out the pool's stop deadline for it and shutdown returns well inside it. A merge stopped before it committed keeps its block pending, and the next start merges it again. A stop never cuts off a merge that committed: the work its commit registered for after it (its events, ACP registration, replica settlement) runs to its end first, since a replay would find the block merged and not run that work again. A merge stuck in one storage call past that second, or still queued behind a worker busy with one, ends at its next poll or runs nothing when its worker reaches it, before the store closes.

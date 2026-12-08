@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::ProllyNodes;
+#[cfg(test)]
+use super::ReclaimPage;
 use crate::corekv::Store;
 
 /// Runs one page of [`ProllyNodes::reclaim`] against the stored roots every `period`
@@ -21,6 +23,28 @@ pub async fn reclaim_every<S>(
 where
     S: Store + 'static,
 {
+    run_schedule(
+        store,
+        period,
+        limit,
+        #[cfg(test)]
+        &mut |_| {},
+    )
+    .await
+}
+
+#[cfg(test)]
+type PageFinished<'observer> = dyn FnMut(&ReclaimPage) + 'observer;
+
+pub(super) async fn run_schedule<S>(
+    store: Arc<S>,
+    period: Duration,
+    limit: usize,
+    #[cfg(test)] page_finished: &mut PageFinished<'_>,
+) -> crate::Result<Infallible>
+where
+    S: Store + 'static,
+{
     let mut start = None;
     loop {
         workers::sleep(period)?.await;
@@ -32,6 +56,8 @@ where
                     deleted = page.deleted,
                     "reclaimed a page of prolly nodes"
                 );
+                #[cfg(test)]
+                page_finished(&page);
                 start = page.next_start;
             }
             Err(error) => {

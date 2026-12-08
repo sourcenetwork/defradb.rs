@@ -338,7 +338,8 @@ async fn start_runs_a_go_config() {
             .arg(root.path())
             .args(["--url", common::ANY_PORT])
             .args(common::LOG_FLAGS)
-            .args(["start", "--store", "memory"])
+            // Port 0: tests run side by side, and 9171 holds one node.
+            .args(["start", "--store", "memory", "--pinc-bind-port", "0"])
             .env("RUST_LOG", "info")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

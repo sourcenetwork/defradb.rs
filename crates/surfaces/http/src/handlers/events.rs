@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::error::HttpError;
 use crate::handlers::closing::next_unless_closing;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
+use crate::query_context::check_node_access;
 use crate::query_context::{
     execute_with_resolved_context, resolve_dac_bypass, resolve_signing_config,
 };
@@ -187,10 +187,10 @@ pub async fn events_sse(
 ) -> crate::Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
     let filter = parse_event_filter(params.event.as_deref())?;
     for permission in filter.permissions {
-        require_permission(&state, &identity, *permission).await?;
+        check_node_access(&state, &identity, *permission).await?;
     }
     let can_read_replicators =
-        require_permission(&state, &identity, NodePermission::P2pReplicatorList)
+        check_node_access(&state, &identity, NodePermission::P2pReplicatorList)
             .await
             .is_ok();
 

@@ -144,6 +144,9 @@ fn a_document_above_one_car_reply_budget_replicates() {
         // passes the 63 MiB query as one process argument, which exceeds the
         // operating system's argument limit.
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        // Indexing every field makes the 9 MiB field an index key, past the
+        // store's 8 MiB key limit.
+        multiplier_excludes: &["secondary-index"],
         ..TestCase::from_actions(actions)
     }
     .execute();

@@ -161,6 +161,17 @@ fn hybrid_search_selects_endpoint_without_forwarding_node_credentials() {
                 json!({"input": "question", "model": "node-model"})
             );
         }
+        // A field's `maxTokens` cuts the query text, in characters, as it
+        // cuts the field's documents.
+        let mut request = DenseHybridSearchRequest::new("Docs", "question", "vector", ["text"]);
+        request.max_tokens = Some(4);
+        db::hybrid_search_dense(&runner, &same_endpoint, &request)
+            .await
+            .unwrap();
+        assert_eq!(
+            requests.try_recv().unwrap().body,
+            json!({"input": "ques", "model": "node-model"})
+        );
     })
     .unwrap()
 }

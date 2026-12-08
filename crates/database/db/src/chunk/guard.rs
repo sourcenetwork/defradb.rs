@@ -21,10 +21,13 @@ pub enum ChunkMergeError {
 /// Refuses a change to any stored field of a chunk, its vector included, a
 /// chunk whose text and hash aren't a matching pair, or one without its vector.
 /// Only an `encrypted` merge may leave them out, as fields this node can't read.
+/// A `first_block` of a chunk stored here may carry another vector: another
+/// node's model made the same chunk, and the vector's register keeps one on every node.
 pub fn check_chunk_merge(
     old: Option<&Document>,
     merged: &Document,
     encrypted: bool,
+    first_block: bool,
 ) -> crate::Result<()> {
     let vectors = merged
         .collection()
@@ -40,10 +43,12 @@ pub fn check_chunk_merge(
             CHUNK_HASH_FIELD,
             CHUNK_SOURCE_CID_FIELD,
         ];
+        let is_vector = |field: &str| vectors.clone().any(|vector| vector == field);
         if let Some(field) = fixed
             .into_iter()
             .chain(vectors.clone())
             .chain(old.field_names())
+            .filter(|field| !(first_block && is_vector(field)))
             .find(|field| old.get(field) != merged.get(field))
         {
             return Err(ChunkMergeError::Changed(field.to_string()).into());
