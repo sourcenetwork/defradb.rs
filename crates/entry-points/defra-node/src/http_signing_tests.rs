@@ -95,7 +95,7 @@ fn http_client_signs_the_complete_agent_create_graph() {
                 let error = defra_http::client_signed::execute(
                     "ws://127.0.0.1:1/api/v0/graphql/client-sign", &authorization, invalid, None, &mut graph,
                 ).await.unwrap_err();
-                assert!(matches!(error, defra_http::client_signed::ClientSignedError::Session(db::stream::signing::ClientSigningError::InputMismatch)), "{error:?}");
+                assert!(matches!(&error, defra_http::HttpError::ClientSigning(source) if matches!(source.as_ref(), defra_http::client_signed::ClientSignedError::Session(db::stream::signing::ClientSigningError::InputMismatch))), "{error:?}");
             }
             let txn = if explicit {
                 let response: Value = http.post(format!("http://{address}/api/v0/tx"))
@@ -107,7 +107,7 @@ fn http_client_signs_the_complete_agent_create_graph() {
             ).await.unwrap();
             assert!(response.errors.is_empty(), "{:?}", response.errors);
             let data = response.data.unwrap();
-            let root = if explicit { "created" } else { "add_Agent" };
+            let root = if explicit { "created" } else { "create_Agent" };
             let cid = data[root][0]["_version"][0]["cid"].as_str().unwrap_or_else(|| panic!("unexpected create response: {data}"));
             if let Some(txn) = txn {
                 assert!(node.verified_block_signer_did(cid).await.is_err());
@@ -464,7 +464,7 @@ fn http_client_signs_a_single_document_update() {
         let stale_request = query::QueryRequest::new("mutation($id:[ID!], $input:SettingsMutationInputArg!) { update_Settings(docID:$id,input:$input) { _docID } }")
             .with_variables(json!({"id":doc_id,"input":stale_patch}));
         let result = defra_http::client_signed::execute(&url, &authorization, stale_request, None, &mut stale).await;
-        assert!(matches!(result, Err(defra_http::client_signed::ClientSignedError::Session(db::stream::signing::ClientSigningError::UpdateChallenge(_)))), "{result:?}");
+        assert!(matches!(&result, Err(defra_http::HttpError::ClientSigning(source)) if matches!(source.as_ref(), defra_http::client_signed::ClientSignedError::Session(db::stream::signing::ClientSigningError::UpdateChallenge(_)))), "{result:?}");
         let current = node.execute_request(query::QueryRequest::new("query { Settings { name } }").with_identity(Some(identity.did().unwrap()))).await;
         assert!(!current.has_errors(), "{:?}", current.errors);
         assert_eq!(current.data.unwrap()["Settings"][0]["name"], "after");
@@ -554,7 +554,7 @@ fn http_client_signs_a_single_document_update() {
             .with_variables(json!({"id":doc_id,"input":patch}));
         let mut denied = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &current, &signing).unwrap();
         let denied = defra_http::client_signed::execute(&url, &authorization, request("winner"), None, &mut denied).await;
-        assert!(matches!(denied, Err(defra_http::client_signed::ClientSignedError::Session(db::stream::signing::ClientSigningError::Incomplete))), "{denied:?}");
+        assert!(matches!(&denied, Err(defra_http::HttpError::ClientSigning(source)) if matches!(source.as_ref(), defra_http::client_signed::ClientSignedError::Session(db::stream::signing::ClientSigningError::Incomplete))), "{denied:?}");
         let mut graph = ClientUpdateSignatures::from_input(&storage::Crdts::default(), &schema, &doc_id, &patch, &current, &signing).unwrap();
         let response = defra_http::client_signed::execute(&url, &authorization, request("changed"), None, &mut graph).await.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -763,7 +763,7 @@ resources:
             query::QueryRequest::new("mutation($input: DeleteRecordMutationInputArg!) { create_DeleteRecord(input:$input) {_docID} }")
                 .with_variables(json!({"input":input})), None, &mut create).await.unwrap();
         assert!(created.errors.is_empty(), "{:?}", created.errors);
-        let doc_id = created.data.unwrap()["add_DeleteRecord"][0]["_docID"].as_str().unwrap().to_owned();
+        let doc_id = created.data.unwrap()["create_DeleteRecord"][0]["_docID"].as_str().unwrap().to_owned();
         let history = db::stream::signing::update::history_request(&doc_id);
         let query_history = |token: &str| http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(token)
             .json(&json!({"query":history.query,"variables":history.variables}));
@@ -819,7 +819,7 @@ resources:
         let created = defra_http::client_signed::execute(&ws, &auth(&owner_token),
             query::QueryRequest::new("mutation($input: DeleteRecordMutationInputArg!) { create_DeleteRecord(input:$input) {_docID} }")
                 .with_variables(json!({"input":input})), None, &mut create).await.unwrap();
-        let unknown_id = created.data.unwrap()["add_DeleteRecord"][0]["_docID"].as_str().unwrap().to_owned();
+        let unknown_id = created.data.unwrap()["create_DeleteRecord"][0]["_docID"].as_str().unwrap().to_owned();
         let query = db::stream::signing::update::history_request(&unknown_id);
         let history: query::QueryResponse = http.post(format!("http://{address}/api/v0/graphql")).bearer_auth(&owner_token)
             .json(&json!({"query":query.query,"variables":query.variables})).send().await.unwrap().json().await.unwrap();
@@ -891,7 +891,7 @@ fn http_client_signs_large_document_in_an_explicit_transaction() {
         ).await.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let data = response.data.unwrap();
-        let cid = data["add_LargeRecord"][0]["_version"][0]["cid"].as_str().unwrap();
+        let cid = data["create_LargeRecord"][0]["_version"][0]["cid"].as_str().unwrap();
         assert!(node.verified_block_signer_did(cid).await.is_err());
         http.post(format!("http://{address}/api/v0/tx/{txn}"))
             .bearer_auth(&token).send().await.unwrap().error_for_status().unwrap();

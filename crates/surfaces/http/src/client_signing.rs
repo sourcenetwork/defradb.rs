@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_tungstenite::tungstenite::{handshake::derive_accept_key, protocol::Role};
 use async_tungstenite::WebSocketStream;
@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use db::stream::signing::{current_lifetime, serve, SessionEnd};
 use defra_core::signing::SigningConfig;
+use futures::SinkExt;
 use query::executor::QueryRequest;
 use query::txn::TransactionHandle;
 
@@ -20,6 +21,9 @@ use crate::query_context::check_node_access;
 use crate::router::{AppState, NodePermission};
 
 type Socket = WebSocketStream<net::rt::FromHyper<hyper::upgrade::Upgraded>>;
+
+/// How long a finished session waits to hand the client its close frame.
+const CLOSE_DEADLINE: Duration = Duration::from_secs(5);
 
 pub(crate) fn try_session_slot(
     slots: &Arc<nuclei::sync::Semaphore>,
@@ -164,6 +168,9 @@ async fn run(socket: Socket, state: AppState, identity: ExtractIdentity, expirat
         .await
             != SessionEnd::Reusable
         {
+            // A close frame, so the client reads the end of the session
+            // rather than a reset connection.
+            let _ = nuclei::time::timeout(CLOSE_DEADLINE, socket.close()).await;
             return;
         }
         socket.restart();

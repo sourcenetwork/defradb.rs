@@ -38,36 +38,17 @@ pub fn current_lifetime(expiration: u64) -> Option<Duration> {
 }
 
 /// Runs the session's one mutation with the session's signer, in the
-/// surface's request context. Any `Fn(request, signing, txn) -> future` is
-/// one, so a transport that takes a second operation runs it the same way.
-pub trait SignedExecution {
-    /// The running mutation.
-    type Run: Future<Output = QueryResponse>;
-
-    /// Run `request` signing with `signing`, inside `txn` when it names one.
-    fn execute(
-        &self,
-        request: QueryRequest,
-        signing: SigningConfig,
-        txn: Option<TransactionHandle>,
-    ) -> Self::Run;
+/// surface's request context: `request`, signing with `signing`, inside `txn`
+/// when it names one. Any `Fn(request, signing, txn) -> future` is one, so a
+/// transport that takes a second operation runs it the same way.
+pub trait SignedExecution<Run>:
+    Fn(QueryRequest, SigningConfig, Option<TransactionHandle>) -> Run
+{
 }
 
-impl<X, F> SignedExecution for X
-where
-    X: Fn(QueryRequest, SigningConfig, Option<TransactionHandle>) -> F,
-    F: Future<Output = QueryResponse>,
+impl<X, Run> SignedExecution<Run> for X where
+    X: Fn(QueryRequest, SigningConfig, Option<TransactionHandle>) -> Run
 {
-    type Run = F;
-
-    fn execute(
-        &self,
-        request: QueryRequest,
-        signing: SigningConfig,
-        txn: Option<TransactionHandle>,
-    ) -> F {
-        self(request, signing, txn)
-    }
 }
 
 /// Whether a finished session leaves its transport able to take another one.
@@ -85,25 +66,9 @@ pub enum SessionEnd {
 /// HTTP surface asks the core for node access again, so a grant withdrawn
 /// between two operations on one socket is seen by the second; `&(|| async
 /// { true })` admits every start the session accepts.
-pub trait SignedAdmission {
-    /// The surface's decision.
-    type Check: Future<Output = bool>;
+pub trait SignedAdmission<Check>: Fn() -> Check {}
 
-    /// Decide for the operation about to run.
-    fn admit(&self) -> Self::Check;
-}
-
-impl<X, F> SignedAdmission for X
-where
-    X: Fn() -> F,
-    F: Future<Output = bool>,
-{
-    type Check = F;
-
-    fn admit(&self) -> F {
-        self()
-    }
-}
+impl<X, Check> SignedAdmission<Check> for X where X: Fn() -> Check {}
 
 /// Whether the session may run `start`: one unencrypted create of one or
 /// more documents, or one update or delete of a single document.
@@ -179,7 +144,7 @@ where
 /// failed operation ends it for good. `admission` decides, per operation and
 /// after its start is accepted, whether it may run at all; a surface that
 /// rechecks node access between operations on one socket answers there.
-pub async fn serve<T, X, A>(
+pub async fn serve<T, X, Run, A, Check>(
     transport: &mut T,
     caller: &Did,
     expiration: u64,
@@ -189,8 +154,10 @@ pub async fn serve<T, X, A>(
 ) -> SessionEnd
 where
     T: Sink<ServerFrame, Error = FrameError> + Stream<Item = Inbound> + Unpin,
-    X: SignedExecution,
-    A: SignedAdmission,
+    X: SignedExecution<Run>,
+    Run: Future<Output = QueryResponse>,
+    A: SignedAdmission<Check>,
+    Check: Future<Output = bool>,
 {
     let start = loop {
         match transport.next().await {
@@ -212,7 +179,7 @@ where
     if public.did().ok().as_deref() != Some(caller.as_str()) {
         return SessionEnd::Closed;
     }
-    if !admission.admit().await || current_lifetime(expiration).is_none() {
+    if !admission().await || current_lifetime(expiration).is_none() {
         return SessionEnd::Closed;
     }
     let txn: Option<TransactionHandle> = match start.txn_id.as_deref().map(str::parse).transpose() {
@@ -233,7 +200,7 @@ where
     request.variables = start.variables;
     request.identity = Some(caller.clone());
     let mut ledger = SigningWaves::new(public);
-    let execution = execution.execute(request, signing, txn).fuse();
+    let execution = execution(request, signing, txn).fuse();
     futures::pin_mut!(execution);
     enum Event {
         Done(QueryResponse),

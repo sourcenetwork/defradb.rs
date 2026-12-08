@@ -11,7 +11,9 @@ use query::executor::{QueryRequest, QueryResponse};
 use query::txn::TransactionHandle;
 use web_time::{SystemTime, UNIX_EPOCH};
 
-use crate::stream::signing::{serve, Inbound, ServerFrame, SessionStart, WaveAnswer};
+use crate::stream::signing::{
+    serve, Inbound, ServerFrame, SessionStart, SignedAdmission, WaveAnswer,
+};
 use crate::stream::{Duplex, FrameError};
 
 const CREATE: &str = r#"mutation { add_User(input: {name: "Ann"}) { _docID } }"#;
@@ -103,15 +105,15 @@ fn kind(frame: &ServerFrame) -> String {
 }
 
 /// Every start the session accepts is admitted.
-fn admit_all() -> impl Fn() -> std::future::Ready<bool> {
+fn admit_all() -> impl SignedAdmission<std::future::Ready<bool>> {
     || std::future::ready(true)
 }
 
+/// How the server end reports its closed channel.
+type Closed = fn(mpsc::SendError) -> FrameError;
+
 type ServerEnd = Duplex<
-    futures::sink::SinkMapErr<
-        mpsc::UnboundedSender<ServerFrame>,
-        fn(mpsc::SendError) -> FrameError,
-    >,
+    futures::sink::SinkMapErr<mpsc::UnboundedSender<ServerFrame>, Closed>,
     mpsc::UnboundedReceiver<Inbound>,
 >;
 
@@ -123,8 +125,7 @@ fn socket() -> (
 ) {
     let (to_client, from_server) = mpsc::unbounded();
     let (to_server, from_client) = mpsc::unbounded();
-    let closed: fn(mpsc::SendError) -> FrameError =
-        |error| FrameError::Connection(error.to_string());
+    let closed: Closed = |error| FrameError::Connection(error.to_string());
     (
         Duplex::new(to_client.sink_map_err(closed), from_client),
         to_server,

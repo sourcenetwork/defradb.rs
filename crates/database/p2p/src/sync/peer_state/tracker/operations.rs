@@ -6,7 +6,9 @@ use cid::Cid;
 
 use super::PeerStateTracker;
 use crate::sync::peer_state::stats::PeerStats;
-use crate::topics::{DOC_SYNC_TOPIC, ENCRYPTION_TOPIC, SYNC_BRANCHABLE_TOPIC};
+use crate::topics::{
+    DOC_SYNC_TOPIC, ENCRYPTION_TOPIC, HYBRID_ENCRYPTION_TOPIC, SYNC_BRANCHABLE_TOPIC,
+};
 
 fn is_topic_or_subtopic(topic: &str, base: &str) -> bool {
     topic == base
@@ -17,6 +19,7 @@ fn is_topic_or_subtopic(topic: &str, base: &str) -> bool {
 
 fn is_data_subscription_topic(topic: &str) -> bool {
     topic != ENCRYPTION_TOPIC
+        && topic != HYBRID_ENCRYPTION_TOPIC
         && !is_topic_or_subtopic(topic, DOC_SYNC_TOPIC)
         && !is_topic_or_subtopic(topic, SYNC_BRANCHABLE_TOPIC)
 }

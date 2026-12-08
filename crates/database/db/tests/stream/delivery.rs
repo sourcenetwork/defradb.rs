@@ -162,12 +162,17 @@ fn kind<T>(frame: &DeliveryFrame<T>) -> &'static str {
     }
 }
 
+/// What reads the other end of a test socket.
+trait SocketPeer<T, F>: FnOnce(mpsc::UnboundedReceiver<DeliveryFrame<T>>) -> F {}
+
+impl<P, T, F> SocketPeer<T, F> for P where P: FnOnce(mpsc::UnboundedReceiver<DeliveryFrame<T>>) -> F {}
+
 /// Carry `frames` over an in-memory socket while `peer` reads the socket's
 /// other end; returns what `peer` returns.
 fn over_socket<S, T, P, F, R>(frames: S, peer: P) -> R
 where
     S: Stream<Item = DeliveryFrame<T>>,
-    P: FnOnce(mpsc::UnboundedReceiver<DeliveryFrame<T>>) -> F,
+    P: SocketPeer<T, F>,
     F: std::future::Future<Output = R>,
 {
     let (socket, other_end) = mpsc::unbounded();

@@ -58,11 +58,11 @@ pub use addr::{
     best_shareable_public_addr, canonical_peer_id, format_public_listen_addrs,
     parse_canonical_peer_id, parse_public_peer_addr,
 };
-pub use admission::AdmissionAuthority;
+pub use admission::{check_allowed_peer, AdmissionAuthority};
 pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use endpoint::spawn_endpoint;
 pub use error::{Error, Result};
-pub use hub::{spawn_hub, HubConfig};
+pub use hub::{check_hub_count, spawn_hub, HubConfig};
 pub use inbound_budget::peer_share_bytes;
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
 pub use seed::{generate_seed, load_or_generate_seed};

@@ -133,7 +133,7 @@ fn migrates_populated_v015_store_and_reopens_idempotently() -> Result<()> {
 
     let created = execute_ok(
         &node,
-        r#"mutation { create_Task(input: {task_id: "task-4", status: "pending", note: "post-migration"}) { task_id status note } }"#,
+        r#"mutation { add_Task(input: {task_id: "task-4", status: "pending", note: "post-migration"}) { task_id status note } }"#,
     )
     .await?;
     assert_eq!(

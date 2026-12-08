@@ -10,6 +10,7 @@ use crdt::stored::StoredField;
 use crdt::{CausalBlock, TaggedBlock};
 use defra_core::block::{Block, CrdtDelta, Encryption, FieldDelta};
 use document::Document;
+use query::fetcher::AnchoredDocument;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::{CType, CollectionVersion, FieldDescription, FieldKind, ScalarKind};
 use std::collections::VecDeque;
@@ -413,6 +414,98 @@ where
             })
     }
 
+    pub(crate) async fn get_document_at_anchor(
+        &self,
+        collection: &Arc<CollectionVersion>,
+        doc_id: &str,
+        anchor: query::fetcher::HistoricalAnchor<'_>,
+    ) -> Result<AnchoredDocument> {
+        use super::related_history::{cutoff, pending_versions, versions_through, Cutoff};
+        use crate::docid::map::{get_doc_id, peek_doc_ref, peek_doc_short_id};
+
+        let txn = self.txn.as_deref().ok_or(Error::TxnNotActive)?;
+        let store = txn.systemstore()?;
+        let Some(parent) = peek_doc_ref(&store, anchor.doc_id).await? else {
+            return Ok(AnchoredDocument::Unrecorded);
+        };
+        let cid = Self::parse_cid(anchor.cid)?;
+        // A parent version with no recorded position (one written before
+        // positions were recorded) takes the current related document.
+        let Some(cutoff) = cutoff(&store, parent.doc_short_id, &cid).await? else {
+            return Ok(AnchoredDocument::Unrecorded);
+        };
+        let Some(short_id) =
+            peek_doc_short_id(&store, collection.resolved_root_id(), doc_id).await?
+        else {
+            return Ok(AnchoredDocument::Absent);
+        };
+        // A cutoff the transaction itself wrote also sees the related
+        // document's versions the transaction wrote.
+        let pending = match cutoff {
+            Cutoff::Pending => pending_versions(&store, short_id).await?,
+            Cutoff::At(_) => Vec::new(),
+        };
+        let mut scan = versions_through(&store, short_id, &cutoff).await?;
+        let mut missing = RapidHashSet::new();
+        let blocks = async {
+            let mut blocks = RapidHashMap::new();
+            let mut budget = workers::Budget::new(128);
+            let mut pending = pending.into_iter();
+            loop {
+                let entry = match pending.next() {
+                    Some(entry) => entry,
+                    None => match scan.next().await? {
+                        Some(row) => row.value.to_vec(),
+                        None => break,
+                    },
+                };
+                budget.spend(1).await;
+                let root = Cid::try_from(entry.as_slice()).map_err(|error| {
+                    Error::Serialization(format!("invalid history CID: {error}"))
+                })?;
+                if !blocks.contains_key(&root) {
+                    // A recorded version whose block is gone was pruned by
+                    // retention: the related document cannot be read there.
+                    let Some(block) = self.find_block(txn, &root).await? else {
+                        let doc_id = get_doc_id(&store, short_id)
+                            .await?
+                            .unwrap_or_else(|| doc_id.to_string());
+                        return Err(Error::HistoryPruned {
+                            doc_id,
+                            cid: root.to_string(),
+                        });
+                    };
+                    self.collect_history(txn, root, block, &mut blocks, &mut missing)
+                        .await;
+                }
+            }
+            Ok::<_, Error>(blocks)
+        }
+        .await;
+        let closed = scan.close().await;
+        let mut blocks = blocks?;
+        closed?;
+        // A tombstone ends this short ID's lifetime, including on a concurrent branch.
+        if blocks.is_empty()
+            || blocks.values().any(|block| {
+                matches!(&block.delta, CrdtDelta::Composite(payload) if payload.status == 2)
+            })
+        {
+            return Ok(AnchoredDocument::Absent);
+        }
+        let doc_id = get_doc_id(&store, short_id)
+            .await?
+            .ok_or_else(|| Error::InvalidDocument(format!("no DocID for document {short_id}")))?;
+        let missing: Vec<Cid> = missing.into_iter().collect();
+        self.refuse_pruned(txn, std::slice::from_ref(&doc_id), &missing)
+            .await?;
+        self.decrypt_blocks(txn, &cid, &mut blocks).await?;
+        let mut blocks: Vec<_> = blocks.into_iter().collect();
+        blocks.sort_unstable_by_key(|(cid, block)| (block.delta.priority(), *cid));
+        replay_deltas(txn.crdts(), collection, &blocks, &doc_id)
+            .map(|document| AnchoredDocument::At(Box::new(document)))
+    }
+
     /// The document whose retained priority entries name `cid`, when this read
     /// names a commit a history prune deleted.
     async fn pruned_target(
@@ -539,6 +632,39 @@ where
         self.refuse_pruned(txn, doc_ids, &missing).await?;
         self.decrypt_blocks(txn, start_cid, &mut blocks).await?;
         Ok(blocks)
+    }
+
+    /// Every block reachable from `start`, into `blocks`; the CIDs the
+    /// blockstore does not hold go into `missing`.
+    async fn collect_history(
+        &self,
+        txn: &DbTxn<S>,
+        start: Cid,
+        block: Block,
+        blocks: &mut RapidHashMap<Cid, Block>,
+        missing: &mut RapidHashSet<Cid>,
+    ) {
+        let mut queue = VecDeque::new();
+        let mut budget = workers::Budget::new(128);
+        Self::enqueue_ancestors(&block, &mut queue);
+        blocks.insert(start, block);
+        while let Some(cid) = queue.pop_front() {
+            budget.spend(1).await;
+            if blocks.contains_key(&cid) || missing.contains(&cid) {
+                continue;
+            }
+            if let Ok(block) = self.load_block(txn, &cid).await {
+                Self::enqueue_ancestors(&block, &mut queue);
+                blocks.insert(cid, block);
+            } else {
+                missing.insert(cid);
+            }
+        }
+    }
+
+    fn enqueue_ancestors(block: &Block, queue: &mut VecDeque<Cid>) {
+        queue.extend(block.heads.iter().flatten().copied());
+        queue.extend(block.links.iter().flatten().map(|link| link.link));
     }
 
     /// Fail when a block the walk did not find is one of `doc_ids`' commits:

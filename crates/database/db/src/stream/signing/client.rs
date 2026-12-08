@@ -64,7 +64,7 @@ pub trait SignedGraph {
     fn is_complete(&self) -> bool;
     /// The signatures for one wave, released only when the wave holds
     /// exactly the graph's next blocks.
-    fn respond(&mut self, blocks: &[Bytes]) -> Result<Vec<Vec<u8>>, ClientSigningError>;
+    fn respond(&mut self, blocks: &[Bytes]) -> crate::Result<Vec<Vec<u8>>>;
     /// The response field of `request` when it is exactly this graph's
     /// mutation selecting the unaliased `_docID`, else `None`.
     fn response_key(&self, request: &QueryRequest) -> Option<String>;
@@ -80,11 +80,7 @@ pub struct SignedRequest {
 impl SignedRequest {
     /// `request`, to run inside `txn_id` when given, if it is exactly
     /// `graph`'s mutation.
-    pub fn new<G>(
-        request: QueryRequest,
-        txn_id: Option<&str>,
-        graph: &G,
-    ) -> Result<Self, ClientSigningError>
+    pub fn new<G>(request: QueryRequest, txn_id: Option<&str>, graph: &G) -> crate::Result<Self>
     where
         G: SignedGraph,
     {
@@ -136,6 +132,21 @@ pub async fn converse<T, G>(
     transport: &mut T,
     request: SignedRequest,
     graph: &mut G,
+) -> crate::Result<QueryResponse>
+where
+    T: Sink<ClientFrame, Error = FrameError>
+        + Stream<Item = Result<ServerFrame, FrameError>>
+        + Unpin,
+    G: SignedGraph,
+{
+    Ok(session(transport, request, graph).await?)
+}
+
+/// [`converse`], failing with the client-side reason.
+async fn session<T, G>(
+    transport: &mut T,
+    request: SignedRequest,
+    graph: &mut G,
 ) -> Result<QueryResponse, ClientSigningError>
 where
     T: Sink<ClientFrame, Error = FrameError>
@@ -167,7 +178,7 @@ where
         match frame {
             ServerFrame::MessageTooLarge => return Err(ClientSigningError::MessageTooLarge),
             ServerFrame::Wave { wave, blocks } => {
-                let signatures = graph.respond(&blocks)?;
+                let signatures = graph.respond(&blocks).map_err(signing_error)?;
                 let signatures = signatures.iter().map(hex::encode).collect();
                 transport
                     .send(ClientFrame::Signatures(WaveAnswer { wave, signatures }))
@@ -195,5 +206,13 @@ where
                 return Ok(response);
             }
         }
+    }
+}
+
+/// The client-side reason in `error`, which a [`SignedGraph`] answers with.
+fn signing_error(error: crate::Error) -> ClientSigningError {
+    match error {
+        crate::Error::ClientSigning(error) => error,
+        other => ClientSigningError::Protocol(other.to_string()),
     }
 }

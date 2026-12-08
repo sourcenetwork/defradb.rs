@@ -22,6 +22,22 @@ use reqwest::Error as HttpError;
 /// How long one embedding request may take unless the config sets another.
 pub const EMBEDDING_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a probe for a model's input limit may take, all its requests
+/// together: short, since the embedding request waits behind it.
+pub const EMBEDDING_LIMIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+mod fit;
+mod limit;
+
+pub use fit::{
+    call_embedding_fitting, call_embeddings_fitting, cut_to_chars, limit_in_refusal, RefusalLimit,
+    MAX_TRUNCATED_RETRIES,
+};
+pub use limit::{
+    known_embedding_input_tokens, reported_embedding_input_limit, truncate_embedding_input,
+    ReportedLimit,
+};
+
 /// Ollama's `prompt` form embeds one text per request: this many at once.
 const SINGLE_TEXT_CONCURRENCY: usize = 16;
 
@@ -34,6 +50,8 @@ pub struct EmbeddingCallError {
     pub message: String,
     /// Whether sending the request again may succeed.
     pub retryable: bool,
+    /// Whether the provider refused the input as longer than the model takes.
+    pub too_long: bool,
 }
 
 impl EmbeddingCallError {
@@ -42,6 +60,7 @@ impl EmbeddingCallError {
         Self {
             message: message.into(),
             retryable: false,
+            too_long: false,
         }
     }
 }
@@ -72,6 +91,7 @@ pub fn shared_client() -> crate::Result<Client> {
     let shared = client(edge::on_demand().map_err(|error| EmbeddingCallError {
         message: error.to_string(),
         retryable: true,
+        too_long: false,
     })?);
     #[cfg(target_arch = "wasm32")]
     let shared = Client::new();
@@ -187,15 +207,18 @@ async fn post_embedding_request(
     let transport = |error: HttpError| EmbeddingCallError {
         message: error.to_string(),
         retryable: true,
+        too_long: false,
     };
     let exchange = async {
         let resp = request.json(body).send().await.map_err(transport)?;
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
+            let too_long = fit::is_too_long(status.as_u16(), &text);
             return Err(EmbeddingCallError {
                 message: format!("embedding provider returned {}: {}", status, text),
-                retryable: status.as_u16() == 429 || status.is_server_error(),
+                retryable: !too_long && (status.as_u16() == 429 || status.is_server_error()),
+                too_long,
             });
         }
         resp.json::<serde_json::Value>().await.map_err(transport)
@@ -205,6 +228,7 @@ async fn post_embedding_request(
         .map_err(|_| EmbeddingCallError {
             message: format!("embedding provider gave no answer within {timeout:?}"),
             retryable: true,
+            too_long: false,
         })?
 }
 

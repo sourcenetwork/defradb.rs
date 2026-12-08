@@ -146,6 +146,19 @@ impl VectorNodeStore for MemoryNodeStore {
         Ok(())
     }
 
+    async fn iterate_aux_from<F>(&self, kind: u8, start: &[u8], mut visit: F) -> Result<()>
+    where
+        F: IterateAuxWhileCallback + MaybeSend,
+    {
+        let first = (kind, start.to_vec());
+        for ((entry_kind, key), value) in self.aux.range(first..) {
+            if *entry_kind != kind || visit(key, value)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// One writer and no transactions: every append is committed at once, so
     /// a store never has appends of its own to hand back.
     async fn pending_log_head(&self) -> Result<u64> {

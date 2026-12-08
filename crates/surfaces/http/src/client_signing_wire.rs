@@ -283,7 +283,10 @@ where
             }
             let value = serde_json::from_str(&text)
                 .map_err(|error| FrameError::Protocol(error.to_string()))?;
-            json::decode_server(value)
+            json::decode_server(value).map_err(|error| match error {
+                db::Error::StreamFrame(error) => error,
+                other => FrameError::Protocol(other.to_string()),
+            })
         })))
     }
 }

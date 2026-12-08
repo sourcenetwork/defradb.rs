@@ -168,6 +168,7 @@ fn every_optional_value_is_gos_encoding() {
         provider: "p".to_string(),
         template: String::new(),
         url: String::new(),
+        max_tokens: None,
     }];
     view.governance_root = Some("root".to_string());
     view.is_materialized = false;

@@ -119,6 +119,13 @@ Passing `null` for `depth`, `cid`, `docID`, `order`, `limit`, `offset` or `group
 
 `{custom: {_eq: {tree: "oak", age: 450}}}` matches documents whose JSON equals that object (deep, including nested arrays in order); `_eq: null` matches a null value but not `{}`; an object literal never matches strings, numbers, bools or arrays. A path filter (`{custom: {tree: {_eq: "oak"}}}`, `{custom: {nested: {_eq: {foo: "bar"}}}}`) compares the value at that path, combines under `_and`, and works inside `COUNT(Users: {filter: ...})` (returns 1).
 
+# `defra.query.json.sub-paths`: JSON path filters and scalar sub-selections
+
+- **Parents:** ["go.query.json"]
+- **Scenarios:** ["query::json::with_subpath_filter::a_two_level_json_path_filter_matches", "query::json::with_subpath_filter::a_two_level_json_path_filter_matches_through_an_index", "query::json::with_sub_selection::a_json_scalar_rejects_a_sub_selection"]
+
+A filter two levels under a JSON field returns the documents whose nested value matches, with or without an index on the JSON field; with the index, an execute explain reports index fetches. Selecting a sub-field under a JSON scalar fails with `Field "jsonField" of type "JSON" must not have a sub selection.`.
+
 # `go.query.json.neq`: JSON inequality
 
 - **Parents:** ["go.query.json"]
@@ -392,10 +399,9 @@ A parent filter on a child field (`Author(filter: {published: {rating: {_gt: 4.8
 # `go.query.one_to_many.time-travel`: Querying a parent at a commit with its relation
 
 - **Parents:** ["go.query.one_to_many"]
-- **Scenarios:** ["query.one_to_many.with-child-update-and-first-cid-and-doc-id", "query.one_to_many.with-cid-and-doc-id", "query.one_to_many.with-parent-update-and-first-cid-and-doc-id", "query.one_to_many.with-parent-update-and-last-cid-and-doc-id"]
-- **Go-Bug-Suspect:** "TestQueryOneToManyWithChildUpdateAndFirstCidAndDocID is marked 'for documentation reasons only. This is not desired behaviour': the related author renders at its latest state (age 22), not as of the book's commit"
+- **Scenarios:** ["query.one_to_many.with-child-update-and-first-cid-and-doc-id", "query.one_to_many.with-cid-and-doc-id", "query.one_to_many.with-parent-update-and-first-cid-and-doc-id", "query.one_to_many.with-parent-update-and-last-cid-and-doc-id", "acp::dac::deleted_history::a_historical_relation_checks_the_related_documents_read_permission", "query::one_to_many::with_cid_historical_relation::a_cid_written_in_the_transaction_resolves_its_relation", "query::one_to_many::with_cid_historical_relation::a_related_document_deleted_before_the_cutoff_is_null", "query::one_to_many::with_cid_historical_relation::a_cid_written_in_the_transaction_sees_the_transactions_related_writes", "query::one_to_many::with_cid_historical_relation::a_pruned_related_version_fails_with_history_pruned", "db::read::historical_relation::a_version_without_a_recorded_cutoff_reads_the_current_related_document"]
 
-`Book(cid: C, docID: X) { author { ... } }` returns the book's fields as of commit C (first CID gives rating 4.9 after an update to 4.5; last CID gives 4.5) while the related author is rendered at its current state.
+`Book(cid: C, docID: X) { author { ... } }` returns the book's fields as of commit C (first CID gives rating 4.9 after an update to 4.5; last CID gives 4.5). Its stored author reference resolves against the related document versions applied by this node through C's first application to X, in the node's durable history order. Each CID in a list supplies its own cutoff. Related commits applied later on this node, including late replication, do not advance that cutoff. Inside an explicit transaction, a C the transaction itself wrote and has not committed takes everything committed plus the transaction's own writes as its cutoff. Read permissions are checked when the query runs. An unreadable related document, or a related document absent or deleted at the cutoff, yields null for the relation. A related version that a retention prune removed fails the read with the history-pruned error, as the parent's own pruned version does. A parent version without a recorded cutoff falls back to the related document's current state, as reads did before cutoffs were recorded: this covers every version written before this change (an existing database opened by this release) and a document CID this node records no position for.
 
 # `go.query.one_to_many.child-order-paging`: Ordering and limiting rendered children
 

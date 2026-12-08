@@ -23,6 +23,9 @@ pub enum HttpError {
     Acp(#[source] std::sync::Arc<acp::Error>),
     #[cfg(feature = "server")]
     #[error("{0}")]
+    ClientSigning(#[source] std::sync::Arc<crate::client_signed::ClientSignedError>),
+    #[cfg(feature = "server")]
+    #[error("{0}")]
     Identity(#[source] std::sync::Arc<crate::identity_extractor::IdentityExtractionError>),
     #[error("{0}")]
     InternalOperation(#[source] Box<HttpError>),
@@ -172,6 +175,9 @@ impl HttpError {
         Option<WriteOutcome>,
     ) {
         let (status, message) = match self {
+            HttpError::ClientSigning(source) => {
+                return http_error_from_backend_message(source.to_string()).wire_parts();
+            }
             HttpError::Identity(source) => (StatusCode::FORBIDDEN, source.to_string()),
             HttpError::Acp(source) => (StatusCode::INTERNAL_SERVER_ERROR, source.to_string()),
             HttpError::InternalOperation(source) => {
@@ -446,6 +452,10 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         QueryError::Execution(message) => http_error_from_backend_message(message.clone()),
         QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
         QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message()),
+        QueryError::VectorPendingLimit(_) => HttpError::Refused {
+            message: message(),
+            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
+        },
         _ => HttpError::BadRequest(message()),
     }
 }
@@ -535,6 +545,10 @@ pub(crate) fn document_refused(error: &query::documents::Error) -> HttpError {
         Error::DocumentNotFound => HttpError::NotFound(message()),
         Error::Conflict => HttpError::TransactionConflict,
         Error::UniqueViolation(_) => HttpError::UniqueViolation(message()),
+        Error::VectorPendingLimit(_) => HttpError::Refused {
+            message: message(),
+            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
+        },
         Error::Request(_)
         | Error::SecondaryRelation(_)
         | Error::CollectionNotFound
@@ -1351,6 +1365,13 @@ pub(crate) fn internal_operation(source: HttpError) -> HttpError {
 impl From<crate::identity_extractor::IdentityExtractionError> for HttpError {
     fn from(source: crate::identity_extractor::IdentityExtractionError) -> Self {
         Self::Identity(std::sync::Arc::new(source))
+    }
+}
+
+#[cfg(feature = "server")]
+impl From<crate::client_signed::ClientSignedError> for HttpError {
+    fn from(source: crate::client_signed::ClientSignedError) -> Self {
+        Self::ClientSigning(std::sync::Arc::new(source))
     }
 }
 

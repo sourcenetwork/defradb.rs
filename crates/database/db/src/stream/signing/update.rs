@@ -19,6 +19,14 @@ pub fn history_request(doc_id: &str) -> QueryRequest {
 pub fn snapshot_from_response(
     doc_id: &str,
     response: &QueryResponse,
+) -> crate::Result<ClientUpdateSnapshot> {
+    Ok(history_snapshot(doc_id, response)?)
+}
+
+/// [`snapshot_from_response`], failing with the history's reason.
+fn history_snapshot(
+    doc_id: &str,
+    response: &QueryResponse,
 ) -> Result<ClientUpdateSnapshot, ClientUpdateError> {
     if !response.errors.is_empty() {
         return Err(ClientUpdateError::HistoryRead);
@@ -51,8 +59,10 @@ impl SignedGraph for ClientUpdateSignatures {
         self.is_complete()
     }
 
-    fn respond(&mut self, blocks: &[Bytes]) -> Result<Vec<Vec<u8>>, ClientSigningError> {
-        Ok(self.respond_checked(blocks)?)
+    fn respond(&mut self, blocks: &[Bytes]) -> crate::Result<Vec<Vec<u8>>> {
+        Ok(self
+            .respond_checked(blocks)
+            .map_err(ClientSigningError::from)?)
     }
 
     fn response_key(&self, request: &QueryRequest) -> Option<String> {

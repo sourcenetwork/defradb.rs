@@ -18,6 +18,7 @@ pub mod vector;
 pub use client::ClientIndexListing;
 pub use error::{Error, Result};
 pub use listing::index_listing;
+pub(crate) use listing::report_pending;
 pub use manager::{
     fulltext_index_description, fulltext_index_id, fulltext_index_name, BatchIndexResult,
     BulkIndexResult, IndexManager,

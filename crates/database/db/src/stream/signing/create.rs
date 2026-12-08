@@ -37,8 +37,10 @@ impl SignedGraph for ClientCreateSignatures {
         self.is_complete()
     }
 
-    fn respond(&mut self, blocks: &[Bytes]) -> Result<Vec<Vec<u8>>, ClientSigningError> {
-        Ok(self.respond_checked(blocks)?)
+    fn respond(&mut self, blocks: &[Bytes]) -> crate::Result<Vec<Vec<u8>>> {
+        Ok(self
+            .respond_checked(blocks)
+            .map_err(ClientSigningError::from)?)
     }
 
     /// The caller must build the graph from the exact intended input and a
@@ -68,8 +70,10 @@ impl SignedGraph for ClientCreateBatchSignatures {
         self.is_complete()
     }
 
-    fn respond(&mut self, blocks: &[Bytes]) -> Result<Vec<Vec<u8>>, ClientSigningError> {
-        Ok(self.respond_checked(blocks)?)
+    fn respond(&mut self, blocks: &[Bytes]) -> crate::Result<Vec<Vec<u8>>> {
+        Ok(self
+            .respond_checked(blocks)
+            .map_err(ClientSigningError::from)?)
     }
 
     /// The caller must build the graphs from the exact intended inputs and a

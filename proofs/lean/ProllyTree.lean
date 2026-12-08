@@ -2095,4 +2095,57 @@ theorem reclaimKeepsMarked (marked stored : List Nat) (node : Nat)
   intro deleted
   exact ((reclaimDeletesOnlyUnmarked marked stored node).mp deleted).2 live
 
+/-!
+## Reuse follows a path from a live root
+
+The publisher starts at a previous root and searches down at most one link
+per level. A matching hash proves the candidate is live, so its descendants
+can be skipped as well. A failed search leaves publication responsible for
+checking and writing that node and any unproven descendants.
+
+Rust anchor: `PreviousTree::contains` in
+`crates/engine/storage/src/stores/prolly_nodes/publish.rs`. The sorted
+upper keys select the next link in Rust. Here the selector can choose any
+real child link. A wrong choice may miss reuse, but can never invent it.
+-/
+
+-- A node is live if it is a published root or a child of a live node.
+inductive LiveNode (children : Nat → List Nat) (roots : List Nat) : Nat → Prop
+  -- A root is directly live.
+  | root {node : Nat} : node ∈ roots → LiveNode children roots node
+  -- A node linked from a live parent is live too.
+  | child {parent node : Nat} :
+      LiveNode children roots parent → node ∈ children parent → LiveNode children roots node
+
+-- Check the current hash and then follow at most one selected link per step.
+def reuseOnPath (select : Nat → Option Nat) (target : Nat) : Nat → Nat → Bool
+  -- With no steps left, only the current node can match.
+  | 0, node => node == target
+  -- With a step left, a miss can continue down the selected link.
+  | fuel + 1, node =>
+      node == target || (select node).any (reuseOnPath select target fuel)
+
+/-- A successful search can only reuse a node reached by the previous live roots. -/
+theorem reuseOnPathIsLive (children : Nat → List Nat) (roots : List Nat)
+    (select : Nat → Option Nat)
+    (realLink : ∀ parent next, select parent = some next → next ∈ children parent)
+    (target fuel node : Nat) (live : LiveNode children roots node)
+    (found : reuseOnPath select target fuel node = true) : LiveNode children roots target := by
+  -- A search proves reachability one child at a time.
+  induction fuel generalizing node with
+  | zero =>
+    -- With no link followed, the candidate equals the live node.
+    have same : node = target := by simpa [reuseOnPath] using found
+    exact same ▸ live
+  | succ fuel nextLevel =>
+    by_cases same : node = target
+    -- The search may stop immediately at the current live node.
+    · exact same ▸ live
+    -- Otherwise it must have found a real child link.
+    · cases link : select node with
+      | none => simp [reuseOnPath, same, link] at found
+      | some next =>
+        apply nextLevel next (LiveNode.child live (realLink node next link))
+        simpa [reuseOnPath, same, link] using found
+
 end ProllyTree

@@ -23,6 +23,15 @@ pub enum ClientSignedError {
     Session(#[from] ClientSigningError),
 }
 
+/// The session's failure in `error`, which the core reports as a
+/// client-signing error.
+fn session(error: db::Error) -> ClientSignedError {
+    match error {
+        db::Error::ClientSigning(error) => ClientSignedError::Session(error),
+        other => ClientSignedError::Session(ClientSigningError::Protocol(other.to_string())),
+    }
+}
+
 /// Execute one mutation with a client-owned precomputed graph: a create, an
 /// update or a delete. The caller must build `graph` from the exact intended
 /// input and a locally trusted schema. A connection failure after dispatch
@@ -33,11 +42,24 @@ pub async fn execute<G>(
     request: QueryRequest,
     txn_id: Option<&str>,
     graph: &mut G,
+) -> crate::Result<QueryResponse>
+where
+    G: SignedGraph,
+{
+    Ok(execute_signed(url, authorization, request, txn_id, graph).await?)
+}
+
+async fn execute_signed<G>(
+    url: &str,
+    authorization: &str,
+    request: QueryRequest,
+    txn_id: Option<&str>,
+    graph: &mut G,
 ) -> Result<QueryResponse, ClientSignedError>
 where
     G: SignedGraph,
 {
-    let request = SignedRequest::new(request, txn_id, graph)?;
+    let request = SignedRequest::new(request, txn_id, graph).map_err(session)?;
     nuclei::time::timeout(
         Duration::from_secs(90),
         conversation(url, authorization, request, graph),
@@ -47,10 +69,11 @@ where
 }
 
 /// Build the authenticated WebSocket handshake for a caller-owned transport.
-pub fn websocket_request(
-    url: &str,
-    authorization: &str,
-) -> Result<axum::http::Request<()>, ClientSignedError> {
+pub fn websocket_request(url: &str, authorization: &str) -> crate::Result<axum::http::Request<()>> {
+    Ok(handshake(url, authorization)?)
+}
+
+fn handshake(url: &str, authorization: &str) -> Result<axum::http::Request<()>, ClientSignedError> {
     let mut handshake = url
         .into_client_request()
         .map_err(|error| ClientSignedError::Request(error.to_string()))?;
@@ -80,14 +103,16 @@ pub async fn execute_with_socket<S, E, G>(
     request: QueryRequest,
     txn_id: Option<&str>,
     graph: &mut G,
-) -> Result<QueryResponse, ClientSignedError>
+) -> crate::Result<QueryResponse>
 where
     S: Sink<Message, Error = E> + Stream<Item = Result<Message, E>> + Unpin,
     E: std::fmt::Display,
     G: SignedGraph,
 {
-    let request = SignedRequest::new(request, txn_id, graph)?;
-    Ok(converse(&mut ClientSocket::new(socket), request, graph).await?)
+    let request = SignedRequest::new(request, txn_id, graph).map_err(session)?;
+    Ok(converse(&mut ClientSocket::new(socket), request, graph)
+        .await
+        .map_err(session)?)
 }
 
 async fn conversation<G>(
@@ -99,7 +124,7 @@ async fn conversation<G>(
 where
     G: SignedGraph,
 {
-    let handshake = websocket_request(url, authorization)?;
+    let handshake = handshake(url, authorization)?;
     let stream = net::connect(handshake.uri())
         .await
         .map_err(|error| ClientSigningError::Connection(error.to_string()))?;
@@ -107,5 +132,7 @@ where
         async_tungstenite::client_async_with_config(handshake, stream, Some(websocket_config()))
             .await
             .map_err(|error| ClientSigningError::Connection(error.to_string()))?;
-    Ok(converse(&mut ClientSocket::new(socket), request, graph).await?)
+    converse(&mut ClientSocket::new(socket), request, graph)
+        .await
+        .map_err(session)
 }

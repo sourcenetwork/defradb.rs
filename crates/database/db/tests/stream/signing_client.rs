@@ -9,6 +9,9 @@ use super::{converse, ClientSigningError, SignedGraph, SignedRequest};
 use crate::stream::Duplex;
 use query::executor::QueryRequest;
 
+/// How a test socket reports its closed channel.
+type Closed = fn(mpsc::SendError) -> crate::stream::FrameError;
+
 /// A graph that approves no mutation at all.
 struct ApprovesNothing;
 
@@ -25,8 +28,8 @@ impl SignedGraph for ApprovesNothing {
         true
     }
 
-    fn respond(&mut self, _: &[Bytes]) -> Result<Vec<Vec<u8>>, ClientSigningError> {
-        Err(ClientSigningError::Incomplete)
+    fn respond(&mut self, _: &[Bytes]) -> crate::Result<Vec<Vec<u8>>> {
+        Err(ClientSigningError::Incomplete.into())
     }
 
     fn response_key(&self, _: &QueryRequest) -> Option<String> {
@@ -52,8 +55,8 @@ fn approved_request() -> SignedRequest {
             true
         }
 
-        fn respond(&mut self, _: &[Bytes]) -> Result<Vec<Vec<u8>>, ClientSigningError> {
-            Err(ClientSigningError::Incomplete)
+        fn respond(&mut self, _: &[Bytes]) -> crate::Result<Vec<Vec<u8>>> {
+            Err(ClientSigningError::Incomplete.into())
         }
 
         fn response_key(&self, _: &QueryRequest) -> Option<String> {
@@ -74,14 +77,18 @@ fn approved_request() -> SignedRequest {
 fn a_graph_that_does_not_approve_the_request_sends_no_start() {
     let (to_server, mut from_client) = mpsc::unbounded();
     let (_to_client, from_server) = mpsc::unbounded();
-    let closed: fn(mpsc::SendError) -> crate::stream::FrameError =
-        |error| crate::stream::FrameError::Connection(error.to_string());
+    let closed: Closed = |error| crate::stream::FrameError::Connection(error.to_string());
     let mut socket = Duplex::new(to_server.sink_map_err(closed), from_server);
     let mut graph = ApprovesNothing;
     let error =
         futures_lite::future::block_on(converse(&mut socket, approved_request(), &mut graph));
     assert!(
-        matches!(error, Err(ClientSigningError::InputMismatch)),
+        matches!(
+            error,
+            Err(crate::Error::ClientSigning(
+                ClientSigningError::InputMismatch
+            ))
+        ),
         "{error:?}"
     );
     drop(socket);

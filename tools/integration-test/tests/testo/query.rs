@@ -105,6 +105,8 @@ mod json {
     mod with_nin;
     mod with_nlike;
     mod with_none;
+    mod with_sub_selection;
+    mod with_subpath_filter;
 }
 mod many_to_many {
     mod simple;
@@ -117,6 +119,7 @@ mod one_to_many {
     mod simple;
     mod with_average;
     mod with_cid_doc_id;
+    mod with_cid_historical_relation;
     mod with_count;
     mod with_count_filter;
     mod with_count_groupby;

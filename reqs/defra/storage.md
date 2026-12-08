@@ -202,7 +202,7 @@ Once a document is purged its DocID no longer resolves on this node, and neither
 # `defra.purge.history`: A purge deletes the document's history, unless the collection is branchable
 
 - **Parents:** ["defra.purge"]
-- **Scenarios:** ["db::collection::purge::purge_deletes_history_and_keeps_a_block_another_document_owns", "db::collection::purge::purging_every_owner_together_deletes_the_shared_block", "db::collection::purge::a_block_a_merge_adopts_during_the_purge_is_kept", "mutation::purge::a_purged_document_can_be_added_again", "db::collection::purge::purge_keeps_a_branchable_collections_history"]
+- **Scenarios:** ["db::collection::purge::purge_deletes_history_and_keeps_a_block_another_document_owns", "db::collection::purge::purging_every_owner_together_deletes_the_shared_block", "db::collection::purge::a_block_a_merge_adopts_during_the_purge_is_kept", "mutation::purge::a_purged_document_can_be_added_again", "db::collection::purge::purge_keeps_a_branchable_collections_history", "db::collection::purge::purge_drops_the_related_document_history", "db::collection::purge::truncate_drops_the_related_document_history"]
 
 A purge always deletes every block reachable from the document's heads that no other document owns: for a document created as `{"name":"Alice","age":40}` and updated once, both composite blocks, both first-version field blocks and the updated field block (five blocks) are gone. A field block is content-addressed, so two documents with the same `name` share one `name` block. Purging one of them keeps the shared block; purging the other later removes it. Purging both in one call removes it as well, whether the shared block is a current head or is reached only through an older version. A block another document comes to own while the purge runs (a merge that finds the block already stored) is kept. In a `@branchable` collection the history stays: the collection DAG links every version's composite (one collection block per document commit), so the purge keeps every block of the document's history, in the caller's transaction as in its own, and the collection's `_commits` and its sync stay whole; only the purged owner edges go. There is no option to keep or prune history.
 
@@ -632,6 +632,13 @@ A node with a replication filter also asks it in the P2P receive path. On arriva
 - **Scenarios:** ["net::gossip_admission::a_gossip_burst_over_the_admission_limits_loses_no_document", "net::gossip_admission::a_gossip_head_past_the_deferral_budget_is_reported"]
 
 Gossip has no reply and no retry, so a gossip head a node refuses for its per-peer rate limit or its pending-DAG capacity is kept as a durable pending record that takes no slot, and is fetched once a slot frees: a burst over both limits loses no document. These records are bounded by bytes, per source peer (`gossip_deferral_peer_bytes`) and in all (`gossip_deferral_total_bytes`). Past a budget the head is dropped, and the node reports a `p2p-gossip-head-dropped` event naming the peer and the root, so the application can resync it.
+
+# `defra.p2p.car_reply_budget`: A rooted CAR above one reply budget completes over later requests
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::multipart_car::a_document_above_one_car_reply_budget_replicates"]
+
+A document whose rooted DAG carries more than the 60 MiB single-reply budget replicates to a fresh peer. The responder sends a CAR bounded by the reply budget, and the requester's missing-frontier loop asks for the remainder until the document is complete. In the scenario, seven 9 MiB String fields push one document above the budget, and the receiver reads every field after two fetches. The scenario runs with the in-process and Rust HTTP clients. The Go HTTP client is not exercised because Go nodes do not support the Rust sync counters, and the CLI client is not exercised because its 63 MiB query is one process argument and exceeds the operating system's argument-length limit.
 
 # `defra.p2p.car_serve_lane`: A full CAR-serve lane waits and grants fairly
 

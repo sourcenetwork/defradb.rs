@@ -492,3 +492,17 @@ With a peer subscribed to a branchable collection, a GraphQL mutation whose seco
 - **Scenarios:** ["net::simple::replicator::with_symmetric_restart::a_restarted_replicator_target_keeps_accepting_its_peers_updates"]
 
 Two nodes that each list the other as a replicator for a collection continue to converge after one of them, as the other's target, restarts. The restart does not add the replicated collection to the target's P2P collection subscriptions. A document pushed before the restart is present on both. After the restarted target returns and reconnects, an update made on the node that did not restart reaches the restarted node.
+
+# `defra.mutation.add.create_alias_key`: A `create_` mutation answers under the name it was asked by
+
+- **Parents:** ["go.mutation.add.basic"]
+- **Scenarios:** ["mutation::add::simple::a_create_mutation_answers_under_its_own_name"]
+
+`create_Users(input: {name: "John"}) { name }` returns `{"create_Users": [{"name": "John"}]}`, while the same mutation written `add_Users` answers under `add_Users`, and an alias answers under the alias.
+
+# `defra.mutation.field_kinds.float32_stored_narrow`: A generated embedding is stored as float32
+
+- **Parents:** ["go.mutation.field_kinds.numeric"]
+- **Scenarios:** ["collection_version::vector_embedding::a_generated_embedding_is_stored_as_float32"]
+
+A vector the node's embedder returns for a `[Float32!]` field is narrowed to float32 before it is stored, as a client-written `Float32` value is, so the field's commit holds float32 values and its CID is the one those float32 values give. Reads return the float32 values.

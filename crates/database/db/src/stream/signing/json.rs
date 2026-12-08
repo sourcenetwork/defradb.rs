@@ -25,7 +25,12 @@ pub fn encode_server(frame: &ServerFrame) -> Value {
 }
 
 /// The server frame `value` holds, as a client reads it.
-pub fn decode_server(mut value: Value) -> Result<ServerFrame, FrameError> {
+pub fn decode_server(value: Value) -> crate::Result<ServerFrame> {
+    Ok(server_frame(value)?)
+}
+
+/// [`decode_server`], failing with the frame's reason.
+fn server_frame(mut value: Value) -> Result<ServerFrame, FrameError> {
     if value.get("error").and_then(Value::as_str) == Some(MESSAGE_TOO_LARGE) {
         return Ok(ServerFrame::MessageTooLarge);
     }
@@ -79,12 +84,18 @@ pub fn decode_start(text: &str) -> Inbound {
     }
 }
 
-/// A message after the first, as the server reads it: an answer, a readable
-/// message that is not one, or text that is not JSON.
+/// A message after the first, as the server reads it: an answer, another
+/// start, a readable message that is neither, or text that is not JSON.
 pub fn decode_answer(text: &str) -> Inbound {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return unreadable();
     };
+    if value.get("query").is_some() {
+        return match serde_json::from_value::<SessionStart>(value) {
+            Ok(start) => Inbound::Start(start),
+            Err(error) => Inbound::Malformed(error.to_string()),
+        };
+    }
     match serde_json::from_value::<WaveAnswer>(value) {
         Ok(answer) => Inbound::Signatures(answer),
         Err(error) => Inbound::Malformed(error.to_string()),
