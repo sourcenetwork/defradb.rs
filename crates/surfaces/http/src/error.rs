@@ -23,7 +23,7 @@ pub enum HttpError {
     Acp(#[source] std::sync::Arc<acp::Error>),
     #[cfg(feature = "server")]
     #[error("{0}")]
-    ClientSigning(#[source] std::sync::Arc<crate::client_signed_create::ClientSignedCreateError>),
+    ClientSigning(#[source] std::sync::Arc<crate::client_signed::ClientSignedError>),
     #[cfg(feature = "server")]
     #[error("{0}")]
     Identity(#[source] std::sync::Arc<crate::identity_extractor::IdentityExtractionError>),
@@ -1369,8 +1369,8 @@ impl From<crate::identity_extractor::IdentityExtractionError> for HttpError {
 }
 
 #[cfg(feature = "server")]
-impl From<crate::client_signed_create::ClientSignedCreateError> for HttpError {
-    fn from(source: crate::client_signed_create::ClientSignedCreateError) -> Self {
+impl From<crate::client_signed::ClientSignedError> for HttpError {
+    fn from(source: crate::client_signed::ClientSignedError) -> Self {
         Self::ClientSigning(std::sync::Arc::new(source))
     }
 }

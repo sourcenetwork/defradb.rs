@@ -8,7 +8,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "HTTP client-signed update",
         name: "fixed intent, live signing, relevant field and deciding authorization",
         axis: Tla,
-        anchor: "crates/surfaces/http/src/client_signing.rs run; crates/database/db/src/block/builder/client_update.rs and update transactions",
+        anchor: "crates/database/db/src/stream/signing/serve.rs serve; crates/database/db/src/block/builder/client_update.rs and update transactions",
         model_ref: "MC_ClientSignedUpdate_{Green,Red_*}.cfg / MC_ClientSignedUpdate_Disjoint.cfg",
         tiers: &[Boundary],
         bound_by: "crates/entry-points/defra-node/src/http_signing_tests.rs http_client_signs_a_single_document_update, http_client_signed_update_rechecks_acp_and_cancellation",

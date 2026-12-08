@@ -216,7 +216,7 @@ impl HttpRun for AddDocClientSigned {
             let request = action.request();
             let outcome = state
                 .block_on(network_edge().spawn(async move {
-                    defra_http::client_signed_create::execute(
+                    defra_http::client_signed::execute(
                         &socket,
                         &authorization,
                         request,

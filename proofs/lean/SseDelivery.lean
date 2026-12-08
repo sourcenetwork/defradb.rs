@@ -9,10 +9,11 @@ once through the plain path (`open_failure`): an invalid request the plain path
 refuses sends that error and completes, and a check that failed for a reason
 that passes keeps the stream. A subscription its client tagged with an origin
 skips, before any query, an update whose event carries the same tag: the
-client's own write. This models the decision in `graphql_sse` in
-`crates/surfaces/http/src/handlers/graphql/query.rs` (with
+client's own write. This models the decision in `graphql` in
+`crates/database/db/src/stream/delivery/graphql.rs` (with
 `subscription_accepts_origin` in `crates/engine/query/src/subscription.rs`),
-and the FFI subscription's per-update decision in
+which `graphql_sse` in `crates/surfaces/http/src/handlers/graphql/query.rs`
+runs, and the FFI subscription's per-update decision in
 `crates/entry-points/ffi/src/query/exec.rs`; the open check's ordering is
 `proofs/tla/SubscriptionOpenCheck.tla`, and the origin skip's race with the
 write's response is `proofs/tla/SubscriptionOrigin.tla`.
@@ -93,7 +94,7 @@ inductive OpenOutcome where
   | stream | errorThenComplete | complete
   deriving DecidableEq
 
--- The decision `open_failure` makes in `graphql_sse`.
+-- The decision `open_failure` makes in `graphql`.
 def openOutcome : OpenCheck → OpenOutcome
   -- A good request streams its updates.
   | .needsStream => .stream
