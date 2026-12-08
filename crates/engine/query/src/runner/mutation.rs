@@ -13,7 +13,7 @@ use crate::mapper::{Mutation, MutationType, Requestable};
 use crate::mutator::DocMutator;
 use crate::plan::{AddNode, DeleteNode, UpdateNode, UpsertNode};
 use crate::planner::PlanNode;
-use crate::query_parse::parse_mutations_with_limits;
+use crate::query_parse::{parse_mutations_with_limits, ParsedOperation};
 use crate::txn::TransactionRegistry;
 
 use super::plan_drive;
@@ -127,6 +127,21 @@ where
             QueryError::execution("mutations require a mutator; call with_mutator() first")
         })?;
 
+        if mutation_str.contains("export") {
+            if let ParsedOperation::Export(plan) = crate::query_parse::parse_request_with_limits(
+                mutation_str,
+                variables,
+                None,
+                self.query_limits,
+            )? {
+                if !plan.is_mutation() {
+                    return Err(QueryError::parse("Expected mutation but got query"));
+                }
+                return self
+                    .execute_export_text(plan, mutation_str, caller_identity, variables)
+                    .await;
+            }
+        }
         let mutations = parse_mutations_with_limits(mutation_str, variables, self.query_limits)?;
         // What this request writes is created by its caller.
         let runner = self.for_caller(caller_identity.as_ref());
@@ -711,7 +726,7 @@ where
 
     /// Execute a single mutation operation with ACP enforcement.
     #[allow(clippy::too_many_arguments)]
-    async fn execute_single_mutation(
+    pub(super) async fn execute_single_mutation(
         &self,
         mutation: &Mutation,
         mutator: Arc<dyn DocMutator>,
@@ -1783,6 +1798,59 @@ mod tests {
         assert_eq!(mutator.prepared_writes.load(Ordering::SeqCst), 1);
     })
     .unwrap()
+    }
+
+    /// An `@export` mutation prepared again under an attempt's bypass keeps
+    /// the request's time and the inputs it already resolved, and takes the
+    /// attempt's bypass instead of deciding one now. This needs preparation
+    /// and its first attempt to disagree on a DAC grant, which a live request
+    /// cannot make deterministic; the unit test forces that disagreement.
+    #[test]
+    fn an_export_mutation_prepared_again_keeps_its_time_and_inputs() {
+        workers::block_on(async {
+            let collection = CollectionVersion::new(
+                "User",
+                "v1",
+                "coll-user",
+                vec![
+                    FieldDescription::new(
+                        "1",
+                        "_docID",
+                        FieldKind::doc_id(),
+                        schema::CType::LwwRegister,
+                    ),
+                    FieldDescription::new(
+                        "2",
+                        "name",
+                        FieldKind::string(),
+                        schema::CType::LwwRegister,
+                    ),
+                ],
+            );
+            let runner = QueryRunner::new(MockFetcher::new(), vec![collection])
+                .with_mutator(Arc::new(CapturingMutator::new()));
+            let request = QueryRequest::new(
+                r#"mutation { create_User(input: {name: "a"}) { name @export(as: "n") } }"#,
+            );
+
+            let first = runner.prepare_mutations(&request).await.unwrap().unwrap();
+            assert!(!first.dac_bypass.bypassed);
+            let input = crate::prepared::PreparedInputRequest::new(
+                crate::prepared::PreparedInputKind::AcpDecision,
+                b"resolved".as_slice(),
+            );
+            first.inputs.insert(input.clone(), b"ok".as_slice());
+
+            let again = runner
+                .prepare_mutations_again(&request, &first, true)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(again.request_time, first.request_time);
+            assert_eq!(again.inputs.get(&input).as_deref(), Some(b"ok".as_slice()));
+            assert!(again.dac_bypass.bypassed);
+        })
+        .unwrap()
     }
 
     #[test]
