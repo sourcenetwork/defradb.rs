@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-a9b7a30f.js";
+            window.path_to_searchindex_js = "../searchindex-52447dd9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -189,7 +189,7 @@ Go node and a Rust node cannot connect and documents do not replicate between th
 info and active peers list pinc addresses (<code>&lt;peer id&gt;@&lt;ip&gt;:&lt;port&gt;</code>), not Go’s
 multiaddrs (<code>/ip4/&lt;ip&gt;/tcp/&lt;port&gt;/p2p/&lt;peer id&gt;</code>).</p>
 <ul>
-<li><strong>Direct connections (QUIC over UDP)</strong>: every Defra protocol, embedder stream
+<li><strong>Direct connections (pinc’s own encrypted transport over UDP)</strong>: every Defra protocol, embedder stream
 protocols included, is a tagged stream on one connection per peer. One endpoint task
 owns all pinc state and is commanded over a bounded channel
 (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/endpoint.rs"><code>crates/database/pinc/src/endpoint.rs</code></a>);
@@ -197,10 +197,14 @@ it runs on one edge thread over a nuclei UDP socket.</li>
 <li><strong>Topics through hubs</strong>: gossip head hints and the KMS key exchange are published on
 topics that hubs carry to every node that joined them
 (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/topics.rs"><code>crates/database/pinc/src/topics.rs</code></a>).
-A node names its hubs (<code>net.pinc_hubs</code>); <code>defradb hub</code> runs one. A node that names
-none syncs only over direct requests. A topic message is at most 64 KiB: a larger
-publish fails with <code>GossipTooLarge</code> before anything is sent, and the KMS splits its
-key requests so that each request and its reply fit (470 keys a request).</li>
+A node names its hubs (<code>net.pinc_hubs</code>); <code>defradb hub</code> runs one. Topics go only
+through hubs, never peer to peer: a node that names none syncs only over direct
+requests, and a node takes a hub’s message only while it holds a session with some
+peer. A topic message is at most 64 KiB: an update
+announcement over that goes to every connected peer as a direct PushLog request
+instead, a larger raw publish fails with <code>GossipTooLarge</code> before anything is sent, and
+the KMS splits its key requests so that each request and its reply fit (470 keys a
+request).</li>
 <li><strong>Relay through a hub</strong>: <code>defradb hub --relay</code> (off by default) also relays sessions
 between its members, so two nodes behind NATs reach each other by peer id alone,
 without knowing each other’s address, until a direct path works. It relays over UDP
@@ -240,7 +244,7 @@ through the node’s request path (<code>Node::execute_request</code>). Each pol
 recorded in the <code>defradb.pinc.stream.handler.hold</code> histogram.</p>
 <h2 id="peer-identity"><a class="header" href="#peer-identity">Peer identity</a></h2>
 <p>A node has one peer key (Ed25519, from the keyring: name <code>peer-key</code>); its seed is the
-pinc identity, and a peer is addressed as <code>&lt;peer id&gt;@&lt;udp address&gt;</code>. The QUIC layer
+pinc identity, and a peer is addressed as <code>&lt;peer id&gt;@&lt;udp address&gt;</code>. pinc’s handshake
 authenticates the connection; on top of it, an optional Defra identity challenge binds
 the peer’s Defra DID to the connection. An FFI node keeps its peer key in its store, so
 a node reopened on the same store keeps its peer id.</p>

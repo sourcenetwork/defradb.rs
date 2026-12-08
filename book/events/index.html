@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-a9b7a30f.js";
+            window.path_to_searchindex_js = "../searchindex-52447dd9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -283,7 +283,7 @@ wakes nobody (<code>Red_CounterNoWake</code>).</p>
 <tr><td>Order across collections</td><td>Not stated.</td><td>none</td></tr>
 <tr><td>Restart</td><td>The stream ends with the process; nothing resumes it.</td><td><code>proofs/survey/events.md</code> (live-only)</td></tr>
 <tr><td>Resubscription</td><td>A new stream sees only what is published after it. Subscribe, then read the journal.</td><td><code>ChangeDelivery.tla</code> <code>Red_ReadBeforeSubscribe</code></td></tr>
-<tr><td>Gap detection</td><td>The stream ends, and the end wakes a reader that already drained what it had.</td><td><code>crates/foundation/events/tests/unit/channel_bus.rs</code> <code>overflow_wakes_reader_that_drained_before_loss_was_recorded</code>; <code>SseDelivery</code> <code>LossEndsStream</code></td></tr>
+<tr><td>Gap detection</td><td>The stream ends, and the end wakes a reader that already drained what it had. A loss recorded after the last message, just before the queue ended, is checked on the end too, so it ends the stream for a resync instead of reading as a plain complete.</td><td><code>crates/foundation/events/tests/unit/channel_bus.rs</code> <code>overflow_wakes_reader_that_drained_before_loss_was_recorded</code>; <code>crates/database/db/tests/stream/delivery.rs</code> <code>a_loss_recorded_before_the_queue_ended_is_a_resync_not_a_plain_end</code>, <code>a_queue_that_ends_without_a_loss_completes_without_a_resync</code>; <code>SseDelivery</code> <code>LossEndsStream</code>, <code>DeliveryFrames</code> <code>INV_LossReported</code></td></tr>
 <tr><td>Combination</td><td>Supported: on every result and on the end of the stream (subscribing again first), read the update journal from the cursor.</td><td><code>ChangeDelivery.tla</code> <code>MC_ChangeDelivery_Green_Closing.cfg</code></td></tr>
 </tbody>
 </table>
