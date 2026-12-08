@@ -1,20 +1,74 @@
 use std::fmt::Debug;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use futures::sink::{Sink, SinkExt};
+use identity::auth::{Caller, Rejection};
+use identity::Did;
 use pgwire::api::auth::{
     finish_authentication, protocol_negotiation, save_startup_parameters_to_metadata,
     DefaultServerParameterProvider, StartupHandler,
 };
 use pgwire::api::{ClientInfo, PgWireConnectionState, METADATA_USER};
-use pgwire::error::{PgWireError, PgWireResult};
+use pgwire::error::{ErrorInfo, PgWireError, PgWireResult};
 use pgwire::messages::startup::Authentication;
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
 use tracing::{debug, warn};
 
-use identity::Identity;
+const IDENTITY_DID_KEY: &str = "identity_did";
+/// The `exp` of the token a session logged in with, in Unix seconds.
+const IDENTITY_EXPIRES_KEY: &str = "identity_expires_at";
 
-pub(super) const IDENTITY_DID_KEY: &str = "identity_did";
+/// Ends a session whose login token has expired: every statement checks it
+/// first, so a session lives exactly as long as the token it logged in
+/// with. An anonymous session has no token and never expires.
+pub(super) fn ensure_session_live<C>(client: &C) -> PgWireResult<()>
+where
+    C: ClientInfo,
+{
+    let Some(expires_at) = client
+        .metadata()
+        .get(IDENTITY_EXPIRES_KEY)
+        .and_then(|exp| exp.parse::<u64>().ok())
+    else {
+        return Ok(());
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(u64::MAX, |since| since.as_secs());
+    match now < expires_at {
+        true => Ok(()),
+        false => Err(refused(Rejection::Expired)),
+    }
+}
+
+/// The caller a session logged in as, with its login token's `exp`: each
+/// statement acts as it and carries the `exp` to dispatch, so one that waits
+/// past it runs nothing. `None` for an anonymous session.
+pub(super) fn session_caller<C>(client: &C) -> Option<Caller>
+where
+    C: ClientInfo,
+{
+    let metadata = client.metadata();
+    Some(Caller {
+        did: Did::new(metadata.get(IDENTITY_DID_KEY)?).ok()?,
+        expires_at: metadata.get(IDENTITY_EXPIRES_KEY)?.parse().ok()?,
+    })
+}
+
+/// The FATAL error ending a login or session whose token is refused, with
+/// the reason every surface gives for it (SQLSTATE `28000`, invalid
+/// authorization).
+fn refused<Reason>(rejection: Reason) -> PgWireError
+where
+    Reason: std::fmt::Display,
+{
+    PgWireError::UserError(Box::new(ErrorInfo::new(
+        "FATAL".to_owned(),
+        "28000".to_owned(),
+        rejection.to_string(),
+    )))
+}
 
 /// DID+JWT authentication handler for the PG wire protocol.
 ///
@@ -81,24 +135,17 @@ impl StartupHandler for DIDAuthHandler {
                     .cloned()
                     .unwrap_or_default();
 
-                let token_identity = identity::from_token(jwt_str.as_bytes()).map_err(|e| {
-                    warn!(error = %e, user = %user, "JWT token parsing failed");
-                    PgWireError::InvalidPassword(user.clone())
+                // Only an HTTP bearer accepts a verify-only BLS12-381 key;
+                // every other door, a Postgres password among them, refuses it.
+                let caller = identity::auth::verify_bearer_signing_key_only(
+                    jwt_str,
+                    &[self.audience.as_str()],
+                )
+                .map_err(|rejection| {
+                    warn!(reason = %rejection, user = %user, "JWT token refused");
+                    refused(rejection)
                 })?;
-                identity::refuse_verify_only_key(&token_identity).map_err(|e| {
-                    warn!(error = %e, user = %user, "JWT key type is not a Postgres identity");
-                    PgWireError::InvalidPassword(user.clone())
-                })?;
-
-                identity::verify_auth_token(&token_identity, &self.audience).map_err(|e| {
-                    warn!(error = %e, user = %user, "JWT token verification failed");
-                    PgWireError::InvalidPassword(user.clone())
-                })?;
-
-                let token_did = token_identity.did().map_err(|e| {
-                    warn!(error = %e, user = %user, "DID extraction from JWT failed");
-                    PgWireError::InvalidPassword(user.clone())
-                })?;
+                let token_did = caller.did;
 
                 if token_did.as_str() != user {
                     warn!(
@@ -110,9 +157,12 @@ impl StartupHandler for DIDAuthHandler {
                 }
 
                 debug!(did = token_did.as_str(), "PG auth successful");
-                client
-                    .metadata_mut()
-                    .insert(IDENTITY_DID_KEY.to_string(), token_did.as_str().to_string());
+                let metadata = client.metadata_mut();
+                metadata.insert(IDENTITY_DID_KEY.to_string(), token_did.as_str().to_string());
+                metadata.insert(
+                    IDENTITY_EXPIRES_KEY.to_string(),
+                    caller.expires_at.to_string(),
+                );
 
                 finish_authentication(client, &DefaultServerParameterProvider::default()).await?;
             }
@@ -257,10 +307,17 @@ mod tests {
                     )),
                 )
                 .await;
-            assert!(matches!(
-                started,
-                Err(PgWireError::InvalidPassword(user)) if user == did.as_str()
-            ));
+            // Refused like any other bad password, with the reason #3715
+            // gives every refused login: FATAL 28000 and why.
+            let Err(PgWireError::UserError(info)) = started else {
+                panic!("a BLS password is refused");
+            };
+            assert_eq!(info.code, "28000");
+            assert_eq!(info.severity, "FATAL");
+            assert_eq!(
+                info.message,
+                "Bls12381 is not supported for identity operations"
+            );
         })
         .unwrap();
     }

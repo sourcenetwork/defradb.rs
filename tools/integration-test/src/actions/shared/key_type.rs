@@ -6,4 +6,5 @@ pub enum KeyType {
     #[default]
     Secp256k1,
     Ed25519,
+    MlDsa65,
 }

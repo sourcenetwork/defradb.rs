@@ -1,27 +1,8 @@
-//! Pubsub-gossip transport for KMS request/reply, generic over any
-//! [`P2PTransport`] that supports raw gossip (`publish_raw` + `subscribe_raw`
-//! + `register_pubsub_rpc_topic`).
+//! Versioned KMS key requests over pubsub gossip.
 //!
-//! Wire-compatible with Go's `internal/kms/pubsub.go`, which layers the
-//! `sourcenetwork/go-libp2p-pubsub-rpc` request/response protocol over
-//! gossipsub:
-//!
-//! - The requester publishes a bare-CBOR `FetchEncryptionKeyRequest` on topic
-//!   `"encryption"` and tracks it by `CIDv1(raw, sha256(request_bytes))`.
-//! - The responder runs its handler and publishes the reply NOT on
-//!   `"encryption"` but on the requester's per-peer sub-topic
-//!   `"encryption/<requester_peer_id>/_response"`, wrapped in an
-//!   `internalResponse` dag-cbor envelope `{ID, From, Data, Err}` where `Data`
-//!   is the bare-CBOR `FetchEncryptionKeyReply` and `ID` echoes the request CID.
-//! - The requester, subscribed to `"encryption/<self>/_response"`, decodes the
-//!   envelope, correlates `ID` to the outstanding request, and unwraps the
-//!   ECIES reply blocks. The AAD binds the requester's ephemeral pubkey and the
-//!   responder's peer id — the latter taken from the verified gossip source of
-//!   the `_response` message (Go's `resp.From`).
-//!
-//! This re-uses the Go-fixture-verified [`crate::pubsub_rpc`] primitive
-//! (`Correlator` + envelope + topic naming + request-id derivation) rather than
-//! a bespoke single-slot reply path, so concurrent fetches correlate correctly.
+//! Requests publish on `encryption/v1`. The requester uses the existing
+//! per-peer reply topic and correlates replies by the request CID. The
+//! unversioned request topic is subscribed only to send a correlated refusal.
 
 use kms::{
     EncodedFetchRequest, FetchEncryptionKeyReply, FetchEncryptionKeyRequest, IncomingHandler,
@@ -40,7 +21,7 @@ use tracing::{debug, warn};
 
 use crate::peer_identity::PeerIdentityResolver;
 use crate::pubsub_rpc::{derive_request_id, Correlator, InternalResponse, PublishOptions};
-use crate::topics::{DefraTopic, ENCRYPTION_TOPIC};
+use crate::topics::{DefraTopic, ENCRYPTION_TOPIC, HYBRID_ENCRYPTION_TOPIC};
 use crate::transport::{P2PTransport, PeerId};
 
 /// Upper bound on how long `send_request` waits for at least one peer to be
@@ -78,8 +59,8 @@ const PENDING_CAP: usize = 32;
 ///
 /// Outgoing fetches are correlated by request-CID via [`Correlator`]; replies
 /// arrive on the local `encryption/<self>/_response` sub-topic as
-/// `internalResponse` envelopes. Inbound requests on `encryption` are answered
-/// by publishing an envelope on the caller's `_response` sub-topic.
+/// `internalResponse` envelopes. Hybrid requests and legacy refusals share the
+/// caller's reply sub-topic.
 pub struct PubsubKeyTransport<T>
 where
     T: P2PTransport,
@@ -105,7 +86,7 @@ where
     self_ref: regolith::sync::OnceCell<Weak<Self>>,
     /// The network runtime buffered requests are replayed on.
     edge: Edge,
-    /// Woken when a peer subscribes to the encryption topic
+    /// Woken when a peer subscribes to the `encryption/v1` topic
     /// ([`peer_subscribed`](Self::peer_subscribed)).
     subscribed: regolith::sync::Notify,
 }
@@ -114,9 +95,9 @@ impl<T> PubsubKeyTransport<T>
 where
     T: P2PTransport,
 {
-    /// Construct, subscribe to ENCRYPTION_TOPIC and the local `_response`
-    /// sub-topic, and register both for raw routing. Requests that arrive
-    /// before a handler is installed are replayed on `edge`.
+    /// Subscribe to both request topics and the local reply topic, and register
+    /// them for raw routing. Requests that arrive before a handler is installed
+    /// are replayed on `edge`.
     pub async fn new(
         transport: T,
         identity_resolver: Arc<dyn PeerIdentityResolver>,
@@ -130,7 +111,7 @@ where
     /// Called by the sync coordinator when a peer subscribes to `topic`: a
     /// request waiting for an encryption-topic subscriber looks again.
     pub fn peer_subscribed(&self, topic: &str) {
-        if topic == ENCRYPTION_TOPIC {
+        if topic == HYBRID_ENCRYPTION_TOPIC {
             self.subscribed.notify_waiters();
         }
     }
@@ -141,11 +122,11 @@ where
         &self.self_response_topic
     }
 
-    /// Called by the sync coordinator when a `GossipRawMessage` arrives on
-    /// the encryption topic or its `_response` sub-topic.
+    /// Called by the sync coordinator when a `GossipRawMessage` arrives on a
+    /// request topic or the local `_response` sub-topic.
     ///
-    /// - `topic == encryption`: treat as an inbound request — run the handler
-    ///   and publish the reply envelope on the caller's `_response` sub-topic.
+    /// - `encryption/v1`: serve a hybrid request on the caller's reply topic.
+    /// - `encryption`: refuse a legacy request on the caller's reply topic.
     /// - `topic == encryption/<self>/_response`: decode the `internalResponse`
     ///   envelope and route it to the correlator for the waiting `send_request`.
     pub async fn dispatch_incoming(&self, from_peer: String, topic: String, payload: Vec<u8>) {
@@ -178,9 +159,23 @@ where
             return;
         }
 
-        // Request path: bare-CBOR FetchEncryptionKeyRequest on the base topic.
-        if topic == ENCRYPTION_TOPIC {
+        // Request path: bare-CBOR FetchEncryptionKeyRequest on `encryption/v1`.
+        if topic == HYBRID_ENCRYPTION_TOPIC {
             self.handle_request(from_peer, payload).await;
+            return;
+        }
+        if topic == ENCRYPTION_TOPIC {
+            if from_peer != self.local_peer_id
+                && defra_core::cbor::from_slice::<FetchEncryptionKeyRequest>(&payload).is_ok()
+            {
+                self.publish_response(
+                    &from_peer,
+                    derive_request_id(&payload),
+                    Vec::new(),
+                    kms::Error::HybridKeyRequired.to_string(),
+                )
+                .await;
+            }
             return;
         }
 
@@ -190,7 +185,7 @@ where
         debug!(topic = %topic, "KMS dispatch: unexpected topic; dropping");
     }
 
-    /// Handle an inbound request on the base topic: decode, dispatch to the
+    /// Handle an inbound request on `encryption/v1`: decode, dispatch to the
     /// installed handler, then publish the reply on the caller's `_response`
     /// sub-topic wrapped in an `internalResponse` envelope (Go parity).
     async fn handle_request(&self, from: String, payload: Vec<u8>) {
@@ -265,9 +260,17 @@ where
             }
         };
 
-        // Go's serve side returns an empty reply (no blocks) when it holds or
-        // is authorized for nothing; it still publishes a response envelope so
-        // the requester's correlation slot resolves rather than timing out.
+        self.publish_response(&from, request_id, reply_bytes, err)
+            .await;
+    }
+
+    async fn publish_response(
+        &self,
+        from: &str,
+        request_id: Cid,
+        reply_bytes: Vec<u8>,
+        err: String,
+    ) {
         let envelope = InternalResponse {
             id: request_id.to_string(),
             err,
@@ -295,7 +298,7 @@ where
     }
 
     /// Block (bounded) until at least one peer is known to be subscribed to
-    /// the encryption topic, so the subsequent `flood_publish` has a target.
+    /// `encryption/v1`, so the subsequent `flood_publish` has a target.
     ///
     /// Returns as soon as a subscriber appears, or after
     /// [`SUBSCRIBER_WAIT_TIMEOUT`]. Timing out is not fatal: the caller still
@@ -306,7 +309,11 @@ where
             // Registered before the check, so a subscription that lands
             // between the two still wakes the wait.
             let subscribed = self.subscribed.notified();
-            match self.transport.topic_peers(DefraTopic::Encryption).await {
+            match self
+                .transport
+                .topic_peers(DefraTopic::from(HYBRID_ENCRYPTION_TOPIC))
+                .await
+            {
                 Ok(peers) if !peers.is_empty() => return,
                 Ok(_) => {}
                 Err(e) => {
@@ -316,7 +323,7 @@ where
             }
             if !Self::next_chance(subscribed, deadline.as_mut()).await {
                 warn!(
-                    "no encryption-topic subscriber appeared within {:?}; publishing anyway",
+                    "no encryption/v1 subscriber appeared within {:?}; publishing anyway",
                     SUBSCRIBER_WAIT_TIMEOUT
                 );
                 return;
@@ -324,7 +331,7 @@ where
         }
     }
 
-    /// Waits for a peer to subscribe to the encryption topic, or for the next
+    /// Waits for a peer to subscribe to `encryption/v1`, or for the next
     /// subscriber recheck, whichever comes first: `false` once `deadline`
     /// passes before either.
     async fn next_chance<D>(subscribed: regolith::sync::Notified<'_>, deadline: Pin<&mut D>) -> bool
@@ -374,6 +381,16 @@ where
             .await
             .map_err(|e| kms::Error::Internal(format!("register raw routing: {e}")))?;
         transport
+            .subscribe_raw(HYBRID_ENCRYPTION_TOPIC.to_string())
+            .await
+            .map_err(|e| kms::Error::Internal(format!("subscribe hybrid encryption: {e}")))?;
+        transport
+            .register_pubsub_rpc_topic(HYBRID_ENCRYPTION_TOPIC.to_string())
+            .await
+            .map_err(|e| {
+                kms::Error::Internal(format!("register hybrid encryption routing: {e}"))
+            })?;
+        transport
             .subscribe_raw(self_response_topic.clone())
             .await
             .map_err(|e| kms::Error::Internal(format!("subscribe encryption _response: {e}")))?;
@@ -416,9 +433,8 @@ where
     }
 
     async fn send_request(&self, req: EncodedFetchRequest) -> KmsResult<TransportReplyStream> {
-        // Register correlation by request-CID, then publish the raw request on
-        // the base topic. Go peers reply on `encryption/<self>/_response`,
-        // which `dispatch_incoming` routes into the correlator.
+        // Register by request CID before publishing on the hybrid topic.
+        // Replies on our per-peer sub-topic are routed into the correlator.
         // Multiple peers may answer, and an empty reply only means that peer
         // did not supply a key. This layer cannot verify ECIES envelopes or
         // content CIDs, so it keeps listening until the downstream KMS
@@ -434,7 +450,7 @@ where
 
         self.wait_for_subscriber().await;
         if let Err(e) = self
-            .publish(ENCRYPTION_TOPIC.to_string(), prep.data.clone())
+            .publish(HYBRID_ENCRYPTION_TOPIC.to_string(), prep.data.clone())
             .await
         {
             // Drop the correlation slot before returning so it doesn't linger.
@@ -444,7 +460,7 @@ where
         debug!(
             request_id = %prep.id,
             payload_len = prep.data.len(),
-            "KMS request published on encryption topic"
+            "KMS request published on encryption/v1"
         );
 
         // Adapt the pubsub_rpc response stream into the KMS reply stream
@@ -476,6 +492,11 @@ where
                         };
                         if let Some(err) = &resp.err {
                             debug!(from = %resp.from, error = %err, "KMS reply carried responder error");
+                            if err == &kms::Error::HybridKeyRequired.to_string()
+                                && tx.send(Err(kms::Error::HybridKeyRequired)).await.is_err()
+                            {
+                                break;
+                            }
                             continue;
                         }
                         let reply: FetchEncryptionKeyReply = match defra_core::cbor::from_slice(&resp.data) {
@@ -529,7 +550,7 @@ where
                         );
                         debug_assert_eq!(prep.id, id, "identical payload must re-derive the same request id");
                         if let Err(e) = transport
-                            .publish_raw(ENCRYPTION_TOPIC.to_string(), prep.data.clone())
+                            .publish_raw(HYBRID_ENCRYPTION_TOPIC.to_string(), prep.data.clone())
                             .await
                         {
                             debug!(request_id = %prep.id, error = %e, "KMS request republish failed; will retry");
@@ -599,6 +620,44 @@ mod tests {
     /// A fresh peer id, 64 hex digits as a pinc id is spelled.
     fn a_peer() -> String {
         hex::encode(uuid::Uuid::new_v4().as_bytes().repeat(2))
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.encryption.peer.hybrid_key_envelope.legacy_topic")]
+    fn legacy_request_gets_only_a_correlated_refusal() {
+        workers::block_on(async {
+            let transport = RacyTransport::new(0);
+            let published = transport.published.clone();
+            let caller = a_peer();
+            let kt = PubsubKeyTransport::new(
+                transport,
+                Arc::new(crate::AnonymousResolver),
+                edge::testing::edge(),
+            )
+            .await
+            .unwrap();
+            let req = FetchEncryptionKeyRequest {
+                identity: Vec::new(),
+                links: vec![vec![1]],
+                ephemeral_public_key: vec![2; 32],
+                explicit_replay_capability: None,
+            };
+            let payload = defra_core::cbor::to_vec(&req).unwrap();
+            let id = derive_request_id(&payload).to_string();
+            kt.dispatch_incoming(caller.clone(), ENCRYPTION_TOPIC.to_string(), payload)
+                .await;
+            let messages = published.load();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(
+                messages[0].0,
+                format!("{ENCRYPTION_TOPIC}/{caller}/_response")
+            );
+            let refusal = InternalResponse::from_cbor(&messages[0].1).unwrap();
+            assert_eq!(refusal.id, id);
+            assert_eq!(refusal.err, kms::Error::HybridKeyRequired.to_string());
+            assert!(refusal.data.is_empty());
+        })
+        .unwrap();
     }
 
     /// Mock transport that records raw publishes and mimics the race between
@@ -790,7 +849,7 @@ mod tests {
     /// Regression test for #976: `send_request` must wait for the encryption
     /// topic to have a known subscriber before publishing, so a fetch issued
     /// immediately on a key-miss does not fail with `InsufficientPeers`. The
-    /// request must be published on the base `encryption` topic.
+    /// request must be published on the hybrid `encryption/v1` topic.
     #[nuclei::test(start_paused = true)]
     async fn send_request_waits_for_subscriber_then_publishes() {
         let transport = RacyTransport::new(3);
@@ -820,7 +879,10 @@ mod tests {
         );
         let pubs = published.load();
         assert_eq!(pubs.len(), 1);
-        assert_eq!(pubs[0].0, ENCRYPTION_TOPIC, "request must go on base topic");
+        assert_eq!(
+            pubs[0].0, HYBRID_ENCRYPTION_TOPIC,
+            "request must go on encryption/v1"
+        );
         assert_eq!(pubs[0].1, b"fetch");
     }
 
@@ -844,7 +906,7 @@ mod tests {
         };
         let (sent, ()) = futures::join!(kt.send_request(request), async {
             crate::rt::time::sleep(Duration::from_millis(10)).await;
-            kt.peer_subscribed(ENCRYPTION_TOPIC);
+            kt.peer_subscribed(HYBRID_ENCRYPTION_TOPIC);
         });
 
         sent.expect("send_request must succeed");
@@ -1173,7 +1235,7 @@ mod tests {
                 );
                 assert!(
                     pubs.iter()
-                        .all(|(t, d)| t == ENCRYPTION_TOPIC && d == &payload),
+                        .all(|(t, d)| t == HYBRID_ENCRYPTION_TOPIC && d == &payload),
                     "republished bytes must be identical (same request-ID)"
                 );
             }
@@ -1238,7 +1300,7 @@ mod tests {
         })
     }
 
-    /// An inbound request on the base topic must be answered by publishing an
+    /// An inbound request on `encryption/v1` must be answered by publishing an
     /// internalResponse envelope on the caller's `_response` sub-topic.
     #[nuclei::test(threads = 0)]
     async fn inbound_request_publishes_reply_on_caller_response_topic() {
@@ -1307,8 +1369,12 @@ mod tests {
         };
         let req_bytes = defra_core::cbor::to_vec(&req).unwrap();
 
-        kt.dispatch_incoming(caller.to_string(), ENCRYPTION_TOPIC.to_string(), req_bytes)
-            .await;
+        kt.dispatch_incoming(
+            caller.to_string(),
+            HYBRID_ENCRYPTION_TOPIC.to_string(),
+            req_bytes,
+        )
+        .await;
 
         let pubs = published.load();
         let expected_topic = format!("{ENCRYPTION_TOPIC}/{caller}/_response");
@@ -1408,8 +1474,12 @@ mod tests {
             explicit_replay_capability: None,
         };
         let req_bytes = defra_core::cbor::to_vec(&req).unwrap();
-        kt.dispatch_incoming(caller.to_string(), ENCRYPTION_TOPIC.to_string(), req_bytes)
-            .await;
+        kt.dispatch_incoming(
+            caller.to_string(),
+            HYBRID_ENCRYPTION_TOPIC.to_string(),
+            req_bytes,
+        )
+        .await;
 
         install(
             Arc::clone(&kt),

@@ -24,7 +24,16 @@ where
         let is_active_explicitly_set = *is_active_explicitly_set;
         let mut new_schema = new_schema.clone();
         let old_version_id = &old_schema.version_id;
-        let actual_name = &old_schema.name;
+        let actual_name = {
+            let systemstore = txn.systemstore()?;
+            crate::collection::ops::registered_name_for_collection(
+                &systemstore,
+                &old_schema.collection_id,
+            )
+            .await?
+            .unwrap_or_else(|| old_schema.name.clone())
+        };
+        let actual_name = actual_name.as_str();
         let same_shape =
             new_schema.fields == old_schema.fields && new_schema.name == old_schema.name;
 
@@ -115,7 +124,7 @@ where
                 }
             }
             let collections = std::sync::Arc::clone(&self.collections);
-            let registered_name = actual_name.clone();
+            let registered_name = actual_name.to_owned();
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 collections.rcu(|old| {
                     let mut cache = old.clone();

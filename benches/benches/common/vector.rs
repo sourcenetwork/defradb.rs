@@ -293,6 +293,7 @@ pub async fn trained_ivfpq(
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     });
     let store = storage::RegolithStore::in_memory().expect("an in-memory store");
     let index =
@@ -348,6 +349,7 @@ pub async fn filled_hnsw(
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     });
     let store = storage::RegolithStore::in_memory().expect("an in-memory store");
     let index =

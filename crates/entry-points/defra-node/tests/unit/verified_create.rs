@@ -72,7 +72,9 @@ resources:
         let node = Node::builder().enable_signing().with_node_acp_owner(admin_did.clone()).build().await.unwrap();
         let node_did = node.node_identity_did().unwrap().to_owned();
         for did in [&node_did, &user_did, &agent_did] {
-            for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentUpdate, acp::nac::NodePermission::CollectionGet] {
+            // `verify-signature` reads the signed blocks back, as Go's
+            // `VerifySignature` requires.
+            for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentUpdate, acp::nac::NodePermission::CollectionGet, acp::nac::NodePermission::SignatureVerify] {
                 node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_nac_actor_relationship(permission.as_str(), did).await.unwrap();
             }
         }
@@ -182,7 +184,8 @@ fn verified_update_and_delete_use_exact_actor_and_transaction_state() {
         let node_did = node.node_identity_did().unwrap().to_owned();
         for did in [&node_did, &user_did, &other_did, &agent_did] {
             for permission in [acp::nac::NodePermission::DocumentRead, acp::nac::NodePermission::DocumentUpdate,
-                acp::nac::NodePermission::DocumentDelete, acp::nac::NodePermission::CollectionGet] {
+                acp::nac::NodePermission::DocumentDelete, acp::nac::NodePermission::CollectionGet,
+                acp::nac::NodePermission::SignatureVerify] {
                 node.with_identity(identity::Did::new(admin_did.clone()).unwrap()).add_nac_actor_relationship(permission.as_str(), did).await.unwrap();
             }
         }

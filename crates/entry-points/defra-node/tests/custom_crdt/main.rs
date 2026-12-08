@@ -62,6 +62,40 @@ fn a_custom_field_keeps_the_greatest_value_written() {
     .unwrap()
 }
 
+/// The store commits a local update's operand without merging it, so an
+/// operand whose part the type's merge refuses on the stored value fails the
+/// update when it is written. Committed, it would fail every read that folds
+/// it into the document.
+#[test]
+fn an_update_whose_part_the_merge_refuses_fails_and_leaves_the_document_readable() {
+    workers::block_on(async {
+        let node = Node::builder()
+            .with_crdt(MaxRegister::refusing_merge(13))
+            .build()
+            .await
+            .unwrap();
+        node.add_collection(SDL).await.unwrap();
+        let created = node
+            .execute(r#"mutation { add_Score(input: {player: "ann", best: 5}) { _docID } }"#)
+            .await;
+        assert!(!created.has_errors(), "{:?}", created.errors);
+        let refused = node
+            .execute(r#"mutation { update_Score(input: {best: 13}) { best } }"#)
+            .await;
+        assert!(
+            format!("{:?}", refused.errors)
+                .contains("document part identity changed without a schema transition"),
+            "the update fails when it is written: {:?}",
+            refused.errors
+        );
+        let read = node.execute("{ Score { best } }").await;
+        assert!(!read.has_errors(), "{:?}", read.errors);
+        assert_eq!(read.data.unwrap()["Score"][0]["best"], serde_json::json!(5));
+        node.shutdown().await.unwrap();
+    })
+    .unwrap()
+}
+
 #[test]
 fn a_node_without_the_type_keeps_the_definition_and_hides_the_field() {
     workers::block_on(async {
