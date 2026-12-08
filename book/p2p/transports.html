@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-52447dd9.js";
+            window.path_to_searchindex_js = "../searchindex-64c15aff.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -203,7 +203,7 @@ requests, and a node takes a hub’s message only while it holds a session with 
 peer. A topic message is at most 64 KiB: an update
 announcement over that goes to every connected peer as a direct PushLog request
 instead, a larger raw publish fails with <code>GossipTooLarge</code> before anything is sent, and
-the KMS splits its key requests so that each request and its reply fit (470 keys a
+the KMS splits its key requests so that each request and its reply fit (459 keys a
 request).</li>
 <li><strong>Relay through a hub</strong>: <code>defradb hub --relay</code> (off by default) also relays sessions
 between its members, so two nodes behind NATs reach each other by peer id alone,
