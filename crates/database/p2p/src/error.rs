@@ -75,7 +75,7 @@ pub enum Error {
     #[error("connection closed")]
     ConnectionClosed,
 
-    /// The peer reset or stopped a stream, with this QUIC code.
+    /// The peer reset or stopped a stream, with this pinc stream code.
     #[error("stream reset by the peer with code {0}")]
     StreamReset(u64),
 

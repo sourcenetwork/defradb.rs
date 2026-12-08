@@ -2175,7 +2175,7 @@ fn encrypted_create_replicates_plaintext_to_replicator() {
     .unwrap()
 }
 
-/// The accept-side allowlist can close QUIC after the local handshake, so
+/// The accept-side allowlist can close the pinc session after the local handshake, so
 /// rejection can surface either before or during the adapter's connected wait.
 fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
     if let Err(error) = result {

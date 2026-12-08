@@ -7,7 +7,7 @@ use crate::message::MAX_DOC_IDS;
 /// Default maximum number of concurrent DAG fetch tasks.
 ///
 /// Lowered from 16 to 4 for mobile client compatibility — 16 concurrent
-/// fetchers exhaust rate limiters and crash QUIC on constrained networks.
+/// fetchers exhaust rate limiters and crash the transport on constrained networks.
 pub const DEFAULT_MAX_CONCURRENT_DAG_FETCHES: usize = 4;
 
 /// Default maximum number of concurrent push tasks.
