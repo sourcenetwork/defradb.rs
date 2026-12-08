@@ -464,7 +464,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(runs['compile-native'][3]['VERAD_BINARY'], '/staged/verad')
         tests = [c for c in runner.calls if c[0] == 'test']
         self.assertEqual(len(tests), 1 + len(driver.LIVE_CASES))
-        self.assertEqual(len(tests[0][4]), 124)
+        self.assertEqual(len(tests[0][4]), 126)
         self.assertEqual({c[1] for c in tests[1:]}, {phase for phase, _ in driver.LIVE_CASES})
         for _, _, _, selectors, expected in tests[1:]:
             self.assertEqual(selectors, [expected[0], '--exact'])

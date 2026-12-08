@@ -24,9 +24,8 @@ use serde::Deserialize;
 
 use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
 use crate::request_path::Server;
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 use crate::validation::validate_collection_name;
 
 /// Maximum number of collections that can be specified in export request.
@@ -84,8 +83,6 @@ pub async fn export(
     identity: ExtractIdentity,
     Json(request): Json<ExportRequest>,
 ) -> crate::Result<Response> {
-    require_permission(&state, &identity, NodePermission::DocumentRead).await?;
-
     if !state.dev_mode {
         return Err(HttpError::Forbidden(
             OPERATION_REQUIRES_DEVELOPER_MODE.into(),
@@ -162,8 +159,6 @@ pub async fn import(
     identity: ExtractIdentity,
     body: Bytes,
 ) -> crate::Result<StatusCode> {
-    require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
-
     if !state.dev_mode {
         return Err(HttpError::Forbidden(
             OPERATION_REQUIRES_DEVELOPER_MODE.into(),

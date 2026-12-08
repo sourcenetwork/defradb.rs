@@ -35,7 +35,7 @@ fn served_document() -> Value {
                     })),
                     "/storage/stats": m::object(json!({
                         "get": m::object(json!({
-                            "x-defra-permission": "DocumentRead",
+                            "x-defra-permission": "dynamic",
                             "parameters": [m::object(json!({
                                 "name": "versions",
                                 "in": "query",

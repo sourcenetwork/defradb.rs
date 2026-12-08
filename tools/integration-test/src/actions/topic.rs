@@ -30,6 +30,11 @@ impl Default for KeptTopics {
     }
 }
 
+/// What reads a kept subscription while the test holds it.
+trait ReadTopicSubscription<R>: FnOnce(&mut P2pTopicSubscription) -> R {}
+
+impl<R, F> ReadTopicSubscription<R> for F where F: FnOnce(&mut P2pTopicSubscription) -> R {}
+
 impl KeptTopics {
     fn keep(&self, name: &str, subscription: P2pTopicSubscription) {
         let slot = Arc::new(SegQueue::new());
@@ -37,11 +42,10 @@ impl KeptTopics {
         self.0.insert(name.to_owned(), slot);
     }
 
-    fn with<R>(
-        &self,
-        name: &str,
-        read: impl FnOnce(&mut P2pTopicSubscription) -> R,
-    ) -> Result<R, Failure> {
+    fn with<R, F>(&self, name: &str, read: F) -> Result<R, Failure>
+    where
+        F: ReadTopicSubscription<R>,
+    {
         let slot = self
             .0
             .get(name)

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures::stream;
+use identity::auth::Caller;
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo, QueryResponse, Response};
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
@@ -26,7 +27,7 @@ impl DefraQueryHandler {
         group_columns: &[String],
         group_aggregates: &[AggregateExpr],
         txn_id: Option<&str>,
-        identity_did: Option<&str>,
+        caller: Option<&Caller>,
     ) -> PgWireResult<Response> {
         // Build field lists for each table (need join keys + selected fields)
         let primary_fields = build_field_list(primary_table, all_select_columns, joins, true);
@@ -56,7 +57,7 @@ impl DefraQueryHandler {
         debug!(graphql = %primary_graphql, "JOIN: querying primary table");
 
         let primary_response = self
-            .execute_graphql(&primary_graphql, txn_id, identity_did)
+            .execute_graphql(&primary_graphql, txn_id, caller)
             .await?;
 
         if primary_response.has_errors() {
@@ -132,7 +133,7 @@ impl DefraQueryHandler {
             debug!(graphql = %joined_graphql, "JOIN: querying joined table");
 
             let joined_response = self
-                .execute_graphql(&joined_graphql, txn_id, identity_did)
+                .execute_graphql(&joined_graphql, txn_id, caller)
                 .await?;
 
             let joined_docs = joined_response

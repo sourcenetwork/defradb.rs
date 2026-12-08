@@ -1,7 +1,7 @@
 ---- MODULE ClientSigningWaves ----
-\* The story. A client creates a document over the HTTP signing WebSocket.
+\* The story. A client creates documents over the HTTP signing WebSocket.
 \* The server builds the blocks and asks the client to sign them in waves:
-\* first the field blocks, then the composite block that names them. The
+\* first the field chunks, then the composite block that names them. The
 \* server numbers each wave; the client answers a wave by naming its number
 \* and sending one signature per block. The client may misbehave: answer a
 \* wave twice, answer a wave that was never asked for, or sign some other
@@ -12,7 +12,8 @@
 \* one, or a wave signed after the session refused an answer.
 \* Rust owner: crates/surfaces/http/src/client_signing_waves.rs
 \* SigningWaves::open and SigningWaves::answer, driven by
-\* crates/surfaces/http/src/client_signing.rs run.
+\* crates/surfaces/http/src/client_signing.rs run and run_operation. A successful response lets the
+\* same socket start a new operation with wave one; a refusal ends reuse.
 EXTENDS Naturals, FiniteSets, Sequences
 
 \* Each switch is one guard of SigningWaves; a RED configuration turns one off.
@@ -20,14 +21,14 @@ EXTENDS Naturals, FiniteSets, Sequences
 \* CheckWave: answer refuses a wave number that is not the open wave's.
 \* CheckGraph: answer refuses a signature that does not verify over its block.
 \* RefusalFinal: once the session refused, every later wave is refused too.
-CONSTANT CheckOnce, CheckWave, CheckGraph, RefusalFinal
+CONSTANT CheckOnce, CheckWave, CheckGraph, RefusalFinal, ResetLedger, CloseOnRefusal
 
 \* "f" is the field block, "c" the composite block, "x" a block outside the graph.
-Blocks == {"f", "c", "x"}
-\* The waves the server means to ask for, in order: fields, then the composite.
-Plan == <<{"f"}, {"c"}>>
+Blocks == {"f", "g", "c", "x"}
+\* The waves the server means to ask for: two field chunks, then the composite.
+Plan == <<{"f"}, {"g"}, {"c"}>>
 \* The most waves a session opens here: the plan plus one retry that asks again.
-MaxWaves == 3
+MaxWaves == 4
 
 \* issued: how many waves the server has opened (the open one's number).
 \* open: whether a wave is waiting for its answer.
@@ -35,13 +36,16 @@ MaxWaves == 3
 \* signed: how many accepted signatures each block has.
 \* refused: whether the session has refused an answer or a wave.
 \* badWave, badGraph, badAfterRefusal: a history of each violation, kept once seen.
-VARIABLES issued, open, asked, signed, refused, badWave, badGraph, badAfterRefusal
+VARIABLES operation, badRestart, issued, open, asked, signed, refused, badWave, badGraph, badAfterRefusal
 
 \* Every variable, for stuttering steps.
-vars == <<issued, open, asked, signed, refused, badWave, badGraph, badAfterRefusal>>
+vars == <<operation, badRestart, issued, open, asked, signed, refused, badWave, badGraph, badAfterRefusal>>
 
 \* A session starts with no wave opened, nothing signed and nothing refused.
-Init == /\ issued = 0
+Init == /\ operation = 1
+        \* Record whether the next operation ever inherited signing state.
+        /\ badRestart = FALSE
+        /\ issued = 0
         /\ open = FALSE
         /\ asked = {}
         /\ signed = [b \in Blocks |-> 0]
@@ -111,10 +115,26 @@ Stray ==
   /\ refused' = TRUE
   /\ UNCHANGED <<issued, open, asked, signed, badWave, badGraph, badAfterRefusal>>
 
-\* Any of these can happen next.
-Next == \/ OpenNext
-        \/ (\E n \in 1..MaxWaves : \E over \in SUBSET Blocks : Answer(n, over))
-        \/ Stray
+\* The socket takes a new Start after the old operation finishes.
+Restart ==
+  \* After a successful response the same socket takes one more Start.
+  /\ operation = 1 /\ ~open /\ issued >= Len(Plan)
+  \* A refusal is terminal for the connection.
+  /\ (CloseOnRefusal => ~refused)
+  \* Each new operation has its own numbering and signed set.
+  /\ operation' = 2
+  /\ issued' = IF ResetLedger THEN 0 ELSE issued
+  /\ signed' = IF ResetLedger THEN [b \in Blocks |-> 0] ELSE signed
+  \* Remember any inherited signing state or restart after refusal.
+  /\ badRestart' = (refused \/ issued' # 0 \/ \E b \in Blocks : signed'[b] # 0)
+  /\ UNCHANGED <<open, asked, refused, badWave, badGraph, badAfterRefusal>>
+
+\* A socket either advances the current operation or starts a fresh one.
+Next == \/ Restart
+        \/ /\ UNCHANGED <<operation, badRestart>>
+           /\ \/ OpenNext
+               \/ (\E n \in 1..MaxWaves : \E over \in SUBSET Blocks : Answer(n, over))
+               \/ Stray
 
 \* The whole behaviour: start, then take steps.
 Spec == Init /\ [][Next]_vars
@@ -137,4 +157,6 @@ INV_OpenWave == ~badWave
 INV_InGraph == ~badGraph
 \* After the session refuses, no wave is ever signed.
 INV_RefusalFinal == ~badAfterRefusal
+\* Reuse requires a clean ledger and a previous operation without refusal.
+INV_Reuse == ~badRestart
 ====

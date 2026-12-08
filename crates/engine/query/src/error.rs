@@ -229,6 +229,10 @@ pub enum QueryError {
     #[error("parse error: {0}")]
     Parse(String),
 
+    /// A write asked for no signature on a node in Vera mode.
+    #[error(transparent)]
+    UnsignedWriteInVeraMode(#[from] defra_core::signing_mode::UnsignedWriteInVeraMode),
+
     /// A mutation names a collection that does not exist. The text is
     /// GraphQL validation's, as a parse error; the collection API reports it
     /// in Go's collection words.
@@ -433,6 +437,7 @@ impl QueryError {
             #[cfg(target_arch = "wasm32")]
             Self::FullTextAnalyzerUnavailable(_) => true,
             Self::Parse(_)
+            | Self::UnsignedWriteInVeraMode(_)
             | Self::MutationName(_)
             | Self::UnknownMutationCollection(_)
             | Self::UnsupportedFieldType(_)

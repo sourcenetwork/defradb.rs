@@ -279,7 +279,7 @@ impl ApplicationTopics {
         &self,
         topic: &str,
         publishers: TopicPublishers,
-    ) -> Result<ApplicationTopicSubscription, P2PError> {
+    ) -> crate::Result<ApplicationTopicSubscription> {
         let wire_topic = wire_topic(topic)?;
         let allowed = publishers.resolve()?;
         let (messages, receiver) = mpsc::channel(SUBSCRIPTION_CAPACITY);
@@ -321,7 +321,7 @@ impl ApplicationTopics {
     }
 
     /// Publish `payload` on the application topic `topic`.
-    pub async fn publish(&self, topic: &str, payload: Vec<u8>) -> Result<String, P2PError> {
+    pub async fn publish(&self, topic: &str, payload: Vec<u8>) -> crate::Result<String> {
         let wire_topic = wire_topic(topic)?;
         let limit = self.max_payload();
         if payload.len() > limit {

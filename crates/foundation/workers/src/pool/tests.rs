@@ -94,15 +94,15 @@ fn the_monitor_reports_a_stuck_poll_once_and_routes_around_it() {
     stuck.heartbeat.begin(0, 5, "blocker");
     clock.advance(9_000);
     assert_eq!(
-        monitor::scan(&shared, clock.now_micros()),
+        monitor::scan(&shared, clock.now_micros(), None),
         0,
         "within the 10 ms limit"
     );
     clock.advance(2_000);
-    assert_eq!(monitor::scan(&shared, clock.now_micros()), 1);
+    assert_eq!(monitor::scan(&shared, clock.now_micros(), None), 1);
     assert!(stuck.is_stuck());
     assert_eq!(stuck.stats().long_polls, 1);
-    monitor::scan(&shared, clock.now_micros());
+    monitor::scan(&shared, clock.now_micros(), None);
     assert_eq!(stuck.stats().long_polls, 1, "reported once per task");
     for _ in 0..50 {
         assert_eq!(shared.route(Target::LeastLoaded).unwrap().id.index, 1);
@@ -121,7 +121,7 @@ fn an_idle_worker_is_never_marked_stuck() {
     shared.workers[0].heartbeat.begin(0, 5, "short");
     shared.workers[0].heartbeat.idle();
     clock.advance(20_000);
-    assert_eq!(monitor::scan(&shared, clock.now_micros()), 0);
+    assert_eq!(monitor::scan(&shared, clock.now_micros(), None), 0);
     assert!(!shared.workers[0].is_stuck());
 }
 
@@ -131,7 +131,7 @@ fn a_task_reported_before_is_not_reported_again() {
     let shared = bare(2, clock.clone());
     shared.workers[1].heartbeat.begin(0, 7 | REPORTED, "again");
     clock.advance(50_000);
-    assert_eq!(monitor::scan(&shared, clock.now_micros()), 1);
+    assert_eq!(monitor::scan(&shared, clock.now_micros(), None), 1);
     assert_eq!(shared.workers[1].stats().long_polls, 0);
     assert!(shared.workers[1].is_stuck(), "still routed around");
 }
@@ -146,7 +146,7 @@ fn a_stuck_workers_movable_work_moves_and_its_bound_work_stays() {
     let bound = queue(&shared, 0, Target::Worker(0));
     shared.workers[0].heartbeat.begin(0, 1, "blocker");
     clock.advance(20_000);
-    monitor::scan(&shared, clock.now_micros());
+    monitor::scan(&shared, clock.now_micros(), None);
     assert_eq!(shared.workers[0].stats().moved_out, 2);
     assert_eq!(shared.workers[0].load(), 1, "the bound job keeps its place");
     assert_eq!(shared.workers[1].load(), 2);
@@ -163,7 +163,7 @@ fn moved_work_stays_put_when_no_peer_has_room() {
     let waiting = queue(&shared, 0, Target::LeastLoaded);
     shared.workers[0].heartbeat.begin(0, 1, "blocker");
     clock.advance(20_000);
-    monitor::scan(&shared, clock.now_micros());
+    monitor::scan(&shared, clock.now_micros(), None);
     assert_eq!(shared.workers[0].load(), 1);
     assert_eq!(shared.workers[0].stats().moved_out, 0);
     drop((full, waiting));

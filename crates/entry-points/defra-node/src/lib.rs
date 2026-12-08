@@ -84,6 +84,8 @@ mod peer_key;
 mod peer_keyring;
 #[cfg(feature = "p2p")]
 mod pinc_runtime;
+#[cfg(not(target_arch = "wasm32"))]
+mod purge;
 mod request_path;
 mod scope;
 mod signed_query;
@@ -170,6 +172,8 @@ pub use lens::{LensConfig, LensModule, TransformId};
 pub use managed_p2p::{ManagedP2PSystem, ShutdownHandle};
 pub use node_builder::{NodeBuilder, StorageBackend, StoreProfile};
 pub use peer_keyring::PeerKeyring;
+#[cfg(not(target_arch = "wasm32"))]
+pub use purge::PurgeHandler;
 pub use query::owners::{DocumentAccessDecision, DocumentAccessMode};
 pub use query::QueryLimits;
 pub use query::{QueryExecutor, QueryRequest, QueryResponse, TransactionHandle};
@@ -177,6 +181,8 @@ pub use schema::CollectionVersion;
 pub use scope::{ActingFor, ScopedNode, TxnNode};
 pub use signer_credential::SignerCredential;
 pub use start_peer_key::StartPeerKey;
+#[cfg(not(target_arch = "wasm32"))]
+pub use storage::WipeTarget;
 pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
@@ -246,6 +252,12 @@ pub struct Node {
     /// Application-owned raw topics on the pinc peer.
     #[cfg(feature = "p2p")]
     application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
+    /// Takes the node's purge requests to its handler.
+    #[cfg(not(target_arch = "wasm32"))]
+    purge: Arc<purge::PurgeGate>,
+    /// What [`Node::shutdown_and_wipe`] wipes.
+    #[cfg(not(target_arch = "wasm32"))]
+    wipe_target: storage::WipeTarget,
     /// Idempotency guard for [`Node::shutdown`]: set by its first caller.
     shutdown_started: std::sync::atomic::AtomicBool,
     /// Set once the teardown has finished.
@@ -885,6 +897,11 @@ impl Node {
             self.wait_for_shutdown().await;
             return Ok(());
         }
+        self.teardown().await
+    }
+
+    /// The teardown [`Node::shutdown`]'s first caller runs.
+    async fn teardown(&self) -> Result<()> {
         tracing::info!("node shutdown: begin");
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -1490,6 +1507,10 @@ mod verified_edit_tests;
 #[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
 #[path = "../tests/unit/owed_report.rs"]
 mod owed_report_tests;
+
+#[cfg(all(test, feature = "vera", not(target_arch = "wasm32")))]
+#[path = "../tests/unit/vera_mode_signing.rs"]
+mod vera_mode_signing_tests;
 
 #[cfg(all(test, feature = "http"))]
 mod http_signing_tests;

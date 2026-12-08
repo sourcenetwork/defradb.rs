@@ -9,7 +9,7 @@ use serde::Serialize;
 use super::{map_p2p_bad_request, map_p2p_internal};
 use crate::error::peer_refused;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
+use crate::query_context::check_node_access;
 use crate::request_scope::bound;
 use crate::router::{peer, AppState, NodePermission};
 
@@ -35,8 +35,9 @@ pub async fn get_info(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<P2pInfoResponse>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
     let Some(p2p) = &state.p2p else {
+        // no P2P core operation runs to decide it, so ask the core here
+        check_node_access(&state, &identity, NodePermission::P2pPeerInfo).await?;
         return Ok(Json(Vec::new()));
     };
     let p2p = bound(p2p, &identity.context());
@@ -56,8 +57,6 @@ pub async fn sync_status(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<serde_json::Value>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
-
     let p2p = bound(state.require_p2p()?, &identity.context());
     let status = p2p.sync_status().await.map_err(map_p2p_internal)?;
     Ok(Json(status))
@@ -76,8 +75,6 @@ pub async fn peer_details(
     identity: ExtractIdentity,
     Path(peer_id): Path<String>,
 ) -> crate::Result<Json<serde_json::Value>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
-
     let peer_id = crate::router::TransportPeerId::new(peer_id).map_err(map_p2p_bad_request)?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     let details = p2p.peer_details(&peer_id).await.map_err(map_p2p_internal)?;
@@ -93,8 +90,6 @@ pub async fn get_shareable_address(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<ShareableAddressResponse>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
-
     let p2p = bound(state.require_p2p()?, &identity.context());
     let address = p2p.shareable_address().await.map_err(map_p2p_internal)?;
 
@@ -112,7 +107,6 @@ pub async fn active_peers(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<Vec<String>>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerActive).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     Ok(Json(peer::active_peers(&*p2p).await.map_err(peer_refused)?))
 }
@@ -123,7 +117,6 @@ pub async fn connect(
     identity: ExtractIdentity,
     Json(addresses): Json<Vec<String>>,
 ) -> crate::Result<()> {
-    require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::connect(&*p2p, &addresses).await.map_err(peer_refused)
 }
@@ -134,7 +127,6 @@ pub async fn disconnect(
     identity: ExtractIdentity,
     Json(addresses): Json<Vec<String>>,
 ) -> crate::Result<()> {
-    require_permission(&state, &identity, NodePermission::P2pPeerDisconnect).await?;
     let p2p = bound(state.require_p2p()?, &identity.context());
     peer::disconnect(&*p2p, &addresses)
         .await

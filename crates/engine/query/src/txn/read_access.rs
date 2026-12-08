@@ -6,7 +6,7 @@ use async_trait::async_trait;
 
 use super::context::{
     check_doc_access_with_projection_acp, decided_by_owed_archive,
-    is_doc_registered_with_projection_acp, AcpRegistrationProjection,
+    document_registration_with_projection, AcpRegistrationProjection,
 };
 
 /// Object access through a transaction's overlay. The NAC `bypass-dac`
@@ -45,7 +45,7 @@ impl ObjectAccessChecker for OverlayChecker<'_> {
                 explicit: true,
             });
         }
-        if !is_doc_registered_with_projection_acp(
+        match document_registration_with_projection(
             self.acp,
             self.projection,
             policy_id,
@@ -54,10 +54,29 @@ impl ObjectAccessChecker for OverlayChecker<'_> {
         )
         .await?
         {
-            return Ok(DocAccess {
-                has_access: self.acp.unregistered_documents_are_public(),
-                explicit: false,
-            });
+            acp::DocumentRegistration::Public => {
+                return Ok(DocAccess {
+                    has_access: true,
+                    explicit: false,
+                });
+            }
+            // Its creator's registration is on its way: until it lands
+            // nobody reads the object, and no collection policy opens it.
+            acp::DocumentRegistration::Awaited => {
+                return Ok(DocAccess {
+                    has_access: false,
+                    explicit: true,
+                });
+            }
+            acp::DocumentRegistration::Closed => {
+                return Ok(DocAccess {
+                    has_access: false,
+                    // Where absence is public, closed is an archived object or a
+                    // retired policy, which no collection policy reopens.
+                    explicit: self.acp.unregistered_documents_are_public(),
+                });
+            }
+            acp::DocumentRegistration::Live => {}
         }
 
         let has_access = check_doc_access_with_projection_acp(

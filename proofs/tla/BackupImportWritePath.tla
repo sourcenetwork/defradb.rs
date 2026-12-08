@@ -89,8 +89,7 @@
 \* changes no alias rule); a create is refused by a held alias, by a
 \* document whose content (and so whose new ID) a saved document or an
 \* earlier one of the same create already has, or by shutdown; one import
-\* per run; the edge, the caller, whether the node signs, whether
-\* `defradb start` has an identity of its own for an anonymous request and
+\* per run; the edge, the caller, whether the node signs and
 \* the FFI target are picked at the start; the drain's deadline is not modelled (past it the database
 \* closes under any request still running, the import's as any other's);
 \* only the Node edge's admission and its caller stopping are modelled.
@@ -110,7 +109,7 @@
 \* crates/surfaces/http/src/request_path.rs Server;
 \* crates/surfaces/http/src/pool_layer.rs runs_on_pool, ON_EDGE;
 \* crates/entry-points/cli/src/commands/start/server_query.rs
-\* setup_query_runner (with_default_identity);
+\* setup_query_runner;
 \* crates/entry-points/ffi/src/backup/import.rs defra_backup_import, FfiHost.
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -164,7 +163,6 @@ VARIABLES
   edge,       \* the edge the import came through
   caller,     \* who imports
   signs,      \* TRUE when the node signs with its identity
-  cliDefault, \* TRUE when `defradb start` was given an identity and its ACP is local
   target,    \* the FFI call's target: "node" or "txn"
   file,       \* the file being imported
   phase,      \* "start", "run", "done", "failed" or "dropped"
@@ -183,7 +181,7 @@ VARIABLES
   failedAt    \* the document a failed import stopped at, or 0
 
 \* Every variable, for stuttering steps.
-vars == <<edge, caller, signs, cliDefault, target, file, phase, driverOn, next, batch,
+vars == <<edge, caller, signs, target, file, phase, driverOn, next, batch,
           unit, rest, single, stage, store, committed, admitting, drained,
           claimed, failedAt>>
 
@@ -217,17 +215,15 @@ CreateSigner(c, s) ==
   ELSE c
 
 \* Who owns a create sent through edge `e` by caller `c`: the caller when it
-\* names one; an anonymous create on a signing Node acts as the node; one
-\* through `defradb start`'s server acts as the identity that server was
-\* given, when it has one and its ACP is local (its runner's default
-\* identity); an anonymous create anywhere else is owned by no one.
+\* names one; an anonymous create on a signing Node acts as the node; an
+\* anonymous create anywhere else is owned by no one, `defradb start`'s
+\* server included, whatever identity it was given (`authenticate` never
+\* falls back to one).
 CreateCreator(e, c, s) ==
   \* a named caller owns what it creates
   IF c # "anon" THEN c
   \* the Node fills in its own identity for an anonymous request
   ELSE IF e = "Node" /\ s THEN "node"
-  \* `defradb start`'s runner fills in the identity it was started with
-  ELSE IF e = "HttpCliStart" /\ cliDefault THEN "configured"
   \* elsewhere an anonymous create is owned by no one
   ELSE "none"
 
@@ -273,10 +269,9 @@ TypeOK ==
 
 \* The run's start.
 Init ==
-  \* any edge, caller, signing setting, `defradb start` identity, FFI target
+  \* any edge, caller, signing setting, FFI target
   \* and file
   /\ edge \in Edges /\ caller \in Callers /\ signs \in BOOLEAN
-  /\ cliDefault \in BOOLEAN
   /\ target \in {"node", "txn"} /\ file \in Files
   \* the import has not started
   /\ phase = "start" /\ driverOn = "caller"
@@ -318,7 +313,7 @@ Start ==
                                        /\ ~ImportRouteOnEdge
                                THEN "worker" ELSE "caller"
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, next, batch, unit, rest,
+  /\ UNCHANGED <<edge, caller, signs, target, file, next, batch, unit, rest,
                  single, stage, store, committed, admitting, drained, claimed,
                  failedAt>>
 
@@ -339,7 +334,7 @@ Gather ==
   /\ batch' = batch \cup {next}
   /\ next' = next + 1
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, phase, driverOn, unit,
+  /\ UNCHANGED <<edge, caller, signs, target, file, phase, driverOn, unit,
                  rest, single, stage, store, committed, admitting, drained,
                  claimed, failedAt>>
 
@@ -351,7 +346,7 @@ Flush ==
   \* the whole batch is the unit; it starts at the check
   /\ unit' = batch /\ batch' = {} /\ stage' = "check"
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, phase, driverOn, next,
+  /\ UNCHANGED <<edge, caller, signs, target, file, phase, driverOn, next,
                  rest, single, store, committed, admitting, drained, claimed,
                  failedAt>>
 
@@ -380,7 +375,7 @@ Check ==
        ELSE /\ stage' = "save"
             /\ UNCHANGED <<phase, unit, rest, single, failedAt>>
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, driverOn, next, batch,
+  /\ UNCHANGED <<edge, caller, signs, target, file, driverOn, next, batch,
                  store, committed, admitting, drained, claimed>>
 
 \* The record of document `d` as the import wrote it.
@@ -429,7 +424,7 @@ Save ==
             /\ stage' = "register"
             /\ UNCHANGED <<phase, unit, rest, single, failedAt>>
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, driverOn, next, batch,
+  /\ UNCHANGED <<edge, caller, signs, target, file, driverOn, next, batch,
                  store, admitting, drained, claimed>>
 
 \* Whether every alias of `u` may be registered to its document: free, or
@@ -485,7 +480,7 @@ Register ==
                    THEN FailSaved
                    ELSE AfterUnit /\ UNCHANGED <<phase, failedAt>>
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, driverOn, next, batch,
+  /\ UNCHANGED <<edge, caller, signs, target, file, driverOn, next, batch,
                  committed, admitting, drained, claimed>>
 
 \* The import ends once the file is done and nothing waits to be saved.
@@ -495,7 +490,7 @@ Finish ==
   \* it ends well
   /\ phase' = "done"
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, driverOn, next, batch,
+  /\ UNCHANGED <<edge, caller, signs, target, file, driverOn, next, batch,
                  unit, rest, single, stage, store, committed, admitting,
                  drained, claimed, failedAt>>
 
@@ -509,7 +504,7 @@ Claim ==
   \* remember the writer holds it
   /\ claimed' = TRUE
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, phase, driverOn, next,
+  /\ UNCHANGED <<edge, caller, signs, target, file, phase, driverOn, next,
                  batch, unit, rest, single, stage, committed, admitting,
                  drained, failedAt>>
 
@@ -525,7 +520,7 @@ Abandon ==
   /\ phase' = "dropped"
   /\ unit' = {} /\ rest' = {} /\ single' = FALSE /\ stage' = "idle"
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, driverOn, next, batch,
+  /\ UNCHANGED <<edge, caller, signs, target, file, driverOn, next, batch,
                  store, committed, admitting, drained, claimed, failedAt>>
 
 \* The node's shutdown stops admitting requests.
@@ -535,7 +530,7 @@ Close ==
   \* later requests are refused
   /\ admitting' = FALSE
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, phase, driverOn, next,
+  /\ UNCHANGED <<edge, caller, signs, target, file, phase, driverOn, next,
                  batch, unit, rest, single, stage, store, committed, drained,
                  claimed, failedAt>>
 
@@ -549,7 +544,7 @@ Drain ==
   \* the drain is over; the database closes
   /\ drained' = TRUE
   \* nothing else moves
-  /\ UNCHANGED <<edge, caller, signs, cliDefault, target, file, phase, driverOn, next,
+  /\ UNCHANGED <<edge, caller, signs, target, file, phase, driverOn, next,
                  batch, unit, rest, single, stage, store, committed,
                  admitting, claimed, failedAt>>
 

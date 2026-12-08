@@ -328,6 +328,11 @@ impl PendingRegistrations {
             .ok_or_else(|| Error::Storage("the transaction is no longer active".into()))
     }
 
+    /// The no-owner records of the same transaction.
+    pub fn unowned(&self) -> crate::UnownedDocuments {
+        crate::UnownedDocuments::sharing(self.view.clone())
+    }
+
     /// Record, in this transaction, the registration its create owes.
     pub async fn record(&self, pending: &PendingRegistration) -> Result<()> {
         self.active_view()?
