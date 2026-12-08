@@ -137,7 +137,7 @@ resources:
         assert!(!first.has_errors(), "{:?}", first.errors);
         let result = node.with_transaction(txn).execute_verified_create(replacement(&user_did, input.clone()), &graph, crate::SignerCredential::None).await;
         assert!(!result.has_errors(), "{:?}", result.errors);
-        let row = &result.data.as_ref().unwrap()["add_Replacement"][0];
+        let row = &result.data.as_ref().unwrap()["create_Replacement"][0];
         assert_eq!(row["_docID"], graph.doc_id());
         let cid = row["_version"][0]["cid"].as_str().unwrap().to_owned();
         node.with_transaction(txn).commit().await.unwrap();
@@ -382,7 +382,7 @@ fn verified_create_on_an_identity_only_node_is_signed_by_its_caller() {
         let txn = node.new_txn(false).await.map(|txn| txn.detach()).unwrap();
         let result = node.with_transaction(txn).execute_verified_create(request, &graph, crate::SignerCredential::None).await;
         assert!(!result.has_errors(), "{:?}", result.errors);
-        let row = &result.data.as_ref().unwrap()["add_PlainVerifiedRecord"][0];
+        let row = &result.data.as_ref().unwrap()["create_PlainVerifiedRecord"][0];
         assert_eq!(row["_docID"], graph.doc_id());
         let cid = row["_version"][0]["cid"].as_str().unwrap().to_owned();
         node.with_transaction(txn).commit().await.unwrap();
