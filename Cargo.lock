@@ -6309,6 +6309,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_urlencoded",
+ "socket2",
  "thiserror 2.0.21",
  "tower",
  "tower-service",
