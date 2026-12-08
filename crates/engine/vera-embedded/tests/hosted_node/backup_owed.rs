@@ -168,6 +168,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     ];
     let [laptop_addr, phone_addr] = [free_address(), free_address()];
     let identity = SoloGenesis {
+        sealed_bulletin: false,
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(serde_json::json!({
             "threshold": 1,

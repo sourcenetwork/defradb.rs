@@ -146,7 +146,7 @@ impl HostedNode {
             edge::compat(async {
                 AcpLightClient::for_deployment(
                     transport,
-                    self.consensus_key(),
+                    self.trusted,
                     genesis,
                     0,
                     FreshnessPolicy::default(),

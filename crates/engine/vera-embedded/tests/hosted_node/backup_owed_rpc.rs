@@ -62,6 +62,7 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     ];
     let [laptop_addr, phone_addr, rpc_addr] = [free_address(), free_address(), free_address()];
     let identity = SoloGenesis {
+        sealed_bulletin: false,
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(serde_json::json!({
             "threshold": 1,

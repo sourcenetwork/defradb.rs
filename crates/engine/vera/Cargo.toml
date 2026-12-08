@@ -76,6 +76,8 @@ net = { path = "../../building-blocks/net" }
 # The verified ACP provider and durable worker use native Vera clients.
 acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "a0c744c7d59df085bdbc05a814f8ee2e6a8f4e20", features = ["post-quantum"] }
 borsh = "1"
+# The device key a sealed bulletin reader proves its key with.
+ed25519-dalek.workspace = true
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d3966e7189e9043e3a012eeed133c6c0f32538d4" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"

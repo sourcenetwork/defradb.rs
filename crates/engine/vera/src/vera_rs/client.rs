@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use acp_light_client::ProofClient;
 use alloy_primitives::{Bytes, B256};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use serde::de::DeserializeOwned;
@@ -11,6 +10,7 @@ use vera_domain::{
     LIGHT_BLOCK_RESPONSE_BYTES, RECEIPT_RESPONSE_BYTES,
 };
 
+use super::follow::HolderTrust;
 use super::transport::RpcTransport;
 
 use net::http as http_client;
@@ -285,11 +285,11 @@ impl VeraRsClient {
     pub(crate) async fn receipt_with_live_finality(
         &self,
         hash: B256,
-        trusted: &ProofClient,
+        trusted: &HolderTrust,
     ) -> crate::Result<Option<ReceiptResponse>> {
         let response = self.fetch_receipt(hash).await?;
         if let Some(response) = &response {
-            edge::compat(trusted.verify_receipt_response(hash, response))
+            edge::compat(trusted.proofs().verify_receipt_response(hash, response))
                 .await
                 .map_err(|error| match error.downcast::<ReceiptResponseError>() {
                     Ok(receipt) => crate::ProviderError::from(ClientError::from(receipt)),
@@ -297,6 +297,11 @@ impl VeraRsClient {
                         crate::ProviderError::Unavailable(format!("receipt finality: {error}"))
                     }
                 })?;
+            // The proof client follows the schedule into the receipt's epoch;
+            // the holder check then names the device that signed it.
+            response
+                .verify_with_finality(hash, trusted)
+                .map_err(ClientError::from)?;
         }
         Ok(response)
     }

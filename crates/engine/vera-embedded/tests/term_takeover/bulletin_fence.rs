@@ -19,6 +19,8 @@ async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
         DeviceKey::generate().unwrap(),
     ];
     let device = keys[1].public_key().as_ref().try_into().unwrap();
+    let seed: [u8; 32] = keys[1].encode().as_slice().try_into().unwrap();
+    let reader_device = ed25519_dalek::SigningKey::from_bytes(&seed);
     let identity = SoloGenesis {
         sealed_bulletin: true,
         chain_id: CHAIN_ID,
@@ -57,13 +59,17 @@ async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
     let publisher = laptop_provider.delegation_audience().unwrap().worker;
     let namespace = "branch-fence";
     let key = DeviceEncryptionKey::from_seed(&[7; 32]);
+    let reader = laptop_provider
+        .prove_sealed_bulletin_reader(namespace, &reader_device, &key)
+        .await
+        .unwrap();
     for command in [
         Command::RegisterNamespace(namespace),
         Command::EnableNamespace(namespace),
         Command::SetReader {
             namespace,
             device,
-            public_key: Some(&key.public_key()),
+            reader: Some(&reader),
         },
     ] {
         let receipt = laptop_provider
@@ -91,7 +97,7 @@ async fn bulletin_fences_follow_the_branch_that_survived_takeover() {
         .submit_sealed_bulletin_with_revision(Command::SetReader {
             namespace,
             device,
-            public_key: None,
+            reader: None,
         })
         .await
         .unwrap();

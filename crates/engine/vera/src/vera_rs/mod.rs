@@ -50,7 +50,7 @@ pub use provider::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::RpcTransport;
 #[cfg(not(target_arch = "wasm32"))]
-pub use vera_client::bulletin::sealed::{DeviceEncryptionKey, SealedPost};
+pub use vera_client::bulletin::sealed::{DeviceEncryptionKey, ReaderPossession, SealedPost};
 pub use vera_delegation::signer::{
     signature_from_der, DelegationAlgorithm, DelegationSigner, Ed25519Signer, P256Signer,
     Secp256k1Signer, SignerError,

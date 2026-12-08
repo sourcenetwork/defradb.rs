@@ -33,7 +33,7 @@ use super::abi::{IAcp, ACP_ADDRESS};
 use super::bearer;
 use super::client::{HttpTransport, VeraRsClient};
 use super::did_spelling;
-use super::follow::{Follow, ProviderChain, ReadScope};
+use super::follow::{Follow, HolderTrust, ProviderChain, ReadScope};
 use super::header_catchup::NetworkHeaders;
 use super::policy_cmd;
 #[cfg(test)]
@@ -79,6 +79,8 @@ use verified::{verified, ProofReadError};
 
 pub struct VeraRsProvider {
     light_client: Arc<AcpLightClient>,
+    /// The finality the provider verifies receipts and revisions under.
+    trust: HolderTrust,
     client: Arc<VeraRsClient>,
     worker: Arc<regolith::sync::Mutex<NativeWorker>>,
     /// Where the provider stands with the deployment's terms.
@@ -197,10 +199,12 @@ impl Mldsa65FinalityConfig {
     }
 }
 
-enum FinalitySource<'a> {
-    Legacy(&'a str),
+enum FinalitySource {
+    Legacy(ConsensusPublicKey),
     Transition(Box<Mldsa65TransitionTrust>),
-    Live(Arc<Mldsa65LiveFinality>),
+    /// The live schedule, and the client it reads committee evidence
+    /// through when the provider was given it.
+    Live(Arc<Mldsa65LiveFinality>, Option<Arc<VeraClient>>),
 }
 
 /// Who a provider acts as: a secp256k1 key it is given, or a signer for a key
@@ -377,9 +381,25 @@ impl VeraRsProvider {
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
         let verifier = config
-            .restore_live_verifier(archive, historical_key, genesis, tuning.receipt_timeout)
+            .restore_live_verifier(
+                archive.clone(),
+                historical_key,
+                genesis,
+                tuning.receipt_timeout,
+            )
             .await?;
-        Self::with_live_verifier(rpc, acp, verifier, signer, worker, tuning, event_bus, edge).await
+        Self::with_live_finality(
+            rpc,
+            acp,
+            verifier,
+            Some(archive),
+            signer,
+            worker,
+            tuning,
+            event_bus,
+            edge,
+        )
+        .await
     }
 
     /// Verify embedded proofs with a live verifier rooted in the deployment's pinned schedule.
@@ -394,11 +414,27 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
+        Self::with_live_finality(rpc, acp, verifier, None, signer, worker, tuning, event_bus, edge)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn with_live_finality(
+        rpc: Arc<dyn RpcTransport>,
+        acp: Arc<dyn AcpTransport>,
+        verifier: Arc<Mldsa65LiveFinality>,
+        archive: Option<Arc<VeraClient>>,
+        signer: Arc<dyn DelegationSigner>,
+        worker: NativeWorker,
+        tuning: &AcpTuning,
+        event_bus: Option<Arc<dyn Bus>>,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
         let genesis = GenesisSource::Configured(verifier.genesis().0 .0);
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Live(verifier),
+            FinalitySource::Live(verifier, archive),
             genesis,
             Actor::Signer(signer),
             worker,
@@ -428,7 +464,7 @@ impl VeraRsProvider {
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Legacy(trusted_consensus_key),
+            FinalitySource::Legacy(trusted_key(trusted_consensus_key)?),
             genesis,
             Actor::Key(private_key),
             worker,
@@ -457,7 +493,7 @@ impl VeraRsProvider {
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Legacy(trusted_consensus_key),
+            FinalitySource::Legacy(trusted_key(trusted_consensus_key)?),
             genesis,
             Actor::Signer(signer),
             worker,
@@ -501,7 +537,7 @@ impl VeraRsProvider {
     async fn connect(
         rpc: Arc<dyn RpcTransport>,
         acp: Arc<dyn AcpTransport>,
-        finality: FinalitySource<'_>,
+        finality: FinalitySource,
         genesis: GenesisSource,
         actor: Actor<'_>,
         worker: NativeWorker,
@@ -509,10 +545,11 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
-        if let FinalitySource::Legacy(key) = finality {
-            trusted_key(key)?;
-        }
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
+        let live = match &finality {
+            FinalitySource::Live(finality, archive) => Some((finality.clone(), archive.clone())),
+            FinalitySource::Legacy(_) | FinalitySource::Transition(_) => None,
+        };
         let light_client = edge::compat(async {
             let named = match genesis {
                 GenesisSource::Configured(id) | GenesisSource::Hosted(id) => Some(id),
@@ -551,7 +588,7 @@ impl VeraRsProvider {
                     FreshnessPolicy::default(),
                 )
                 .map_err(|error| ProviderError::Config(format!("light client: {error}")))?,
-                FinalitySource::Live(trust) => AcpLightClient::with_live_finality(
+                FinalitySource::Live(trust, _) => AcpLightClient::with_live_finality(
                     acp,
                     trust,
                     ROOT_BOUND_CACHE_STALENESS,
@@ -594,6 +631,10 @@ impl VeraRsProvider {
             Ok::<_, ProviderError>(light_client)
         })
         .await?;
+        let trust = match live {
+            Some((finality, archive)) => HolderTrust::live(light_client.clone(), finality, archive),
+            None => HolderTrust::unsigned(light_client.clone()),
+        };
         let light_client_observability = Arc::new(AtomicU64::new(0));
         let receipt_fallback = Arc::new(Fallback::new(tuning.receipt_fallback));
 
@@ -615,7 +656,8 @@ impl VeraRsProvider {
             let unavailable =
                 |error: String| ProviderError::Unavailable(format!("Vera worker binding: {error}"));
             let head = client.holder_finalized_head(deployment).await?;
-            let holder = edge::compat(light_client.proof_client().verify_finalized_block(&head))
+            let holder = trust
+                .verified(&head)
                 .await
                 .map_err(|error| unavailable(error.to_string()))?;
             edge::compat(light_client.wait_for_height(holder.height, tuning.receipt_timeout))
@@ -625,8 +667,7 @@ impl VeraRsProvider {
             let response = edge::compat(light_client.read_current_record(ModuleId::Vera, &key))
                 .await
                 .map_err(|error| unavailable(error.to_string()))?;
-            let record = light_client
-                .proof_client()
+            let record = trust
                 .finalized_block(&response.revision)
                 .map_err(|error| unavailable(error.to_string()))?;
             check_worker_binding_revision(
@@ -653,6 +694,7 @@ impl VeraRsProvider {
             chain: ProviderChain {
                 client: client.clone(),
                 light_client: light_client.clone(),
+                trust: trust.clone(),
                 timeout: super::follow::replay_bound(
                     tuning.request_timeout,
                     tuning.receipt_timeout,
@@ -677,6 +719,7 @@ impl VeraRsProvider {
 
         let provider = Self {
             light_client,
+            trust,
             client,
             worker,
             follower,
@@ -955,7 +998,7 @@ impl VeraProvider for VeraRsProvider {
             .ok_or_else(|| ProviderError::Config("hybrid worker is not enrolled".into()))?;
         let binding = CommandKeyRecord::decode(&record)
             .map_err(|error| ProviderError::Unavailable(error.to_string()))?;
-        self.follower.still(epoch)?;
+        self.follower.still(epoch, &ReadScope::Unscoped)?;
         if binding.generation == next && binding.public_key == change.public_key {
             return Ok(());
         }
@@ -1053,6 +1096,15 @@ impl VeraProvider for VeraRsProvider {
         fence: &super::SealedBulletinFence,
     ) -> Result<Option<Vec<u8>>, super::SealedBulletinError> {
         Self::open_sealed_bulletin_after(self, namespace, post_id, device, key, fence).await
+    }
+
+    async fn prove_sealed_bulletin_reader(
+        &self,
+        namespace: &str,
+        device: &ed25519_dalek::SigningKey,
+        key: &super::DeviceEncryptionKey,
+    ) -> Result<super::ReaderPossession, SealedBulletinError> {
+        Self::prove_sealed_bulletin_reader(self, namespace, device, key).await
     }
 
     async fn open_sealed_bulletin_post(

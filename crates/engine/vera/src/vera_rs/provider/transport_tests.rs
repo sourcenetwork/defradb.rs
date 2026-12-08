@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::{GenesisSource, NativeWorker, ProviderError, VeraRsProvider};
 use crate::tuning::AcpTuning;
-use crate::vera_rs::client::tests::{Recorded, TRUSTED_KEY};
+use crate::vera_rs::client::tests::{trusted, Recorded, TRUSTED_KEY};
 
 /// Nothing listens here, so the URL path meets a node that serves nothing.
 const UNREACHABLE: &str = "http://127.0.0.1:1";
@@ -176,8 +176,7 @@ async fn a_node_that_serves_no_header_fails_as_an_unreachable_url_does() {
 pub(super) async fn silent_heads() -> acp_light_client::HeaderChain {
     edge::compat(async {
         let proofs =
-            acp_light_client::ProofClient::with_transport(Arc::new(Silent::default()), TRUSTED_KEY)
-                .expect("proof client");
+            acp_light_client::ProofClient::with_transport(Arc::new(Silent::default()), trusted());
         acp_light_client::HeaderChain::start(
             Arc::new(Silent::default()),
             proofs,

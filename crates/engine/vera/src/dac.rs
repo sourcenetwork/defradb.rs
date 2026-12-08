@@ -252,6 +252,25 @@ impl VeraDocumentACP {
             .await
     }
 
+    /// Sign a local device's acceptance of `key` as its sealed bulletin
+    /// reader key in `namespace`. The namespace owner submits the result
+    /// when it sets the reader.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        all(dylint_lib = "defra_code_shape", not(test)),
+        expect(crate_result, reason = "hosts branch on the sealed bulletin refusal")
+    )]
+    pub async fn prove_sealed_bulletin_reader(
+        &self,
+        namespace: &str,
+        device: &ed25519_dalek::SigningKey,
+        key: &crate::vera_rs::DeviceEncryptionKey,
+    ) -> Result<crate::vera_rs::ReaderPossession, crate::vera_rs::SealedBulletinError> {
+        self.provider
+            .prove_sealed_bulletin_reader(namespace, device, key)
+            .await
+    }
+
     /// Authenticate and open a sealed bulletin publication for a local device.
     #[cfg(not(target_arch = "wasm32"))]
     #[cfg_attr(

@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use super::fixtures::*;
 use super::*;
-use crate::vera_rs::client::tests::TRUSTED_KEY;
+use crate::vera_rs::client::tests::trusted;
 use crate::vera_rs::client::VeraRsClient;
 use crate::vera_rs::receipt_wait::Fallback;
 
@@ -103,24 +103,22 @@ async fn a_backup_reached_over_rpc_defers_the_check_and_serves_other_reads() {
     let light_client = edge::compat(async {
         AcpLightClient::with_transport(
             Arc::new(NoHeaders),
-            TRUSTED_KEY,
+            trusted(),
             10,
             FreshnessPolicy::default(),
         )
         .expect("light client")
     })
     .await;
+    let light_client = Arc::new(light_client);
     let request = Duration::from_secs(2);
     // Far longer than a backup takes to answer: the check ends at its
     // refusal, not at the bound.
     let bound = Duration::from_secs(30);
     let chain = ProviderChain {
         client: Arc::new(VeraRsClient::new(url, request, &edge).unwrap()),
-        light_client: Arc::new(light_client),
-        trusted: {
-            use commonware_codec::DecodeExt as _;
-            vera_domain::ConsensusPublicKey::decode(hex::decode(TRUSTED_KEY).unwrap()).unwrap()
-        },
+        trust: HolderTrust::unsigned(light_client.clone()),
+        light_client,
         timeout: bound,
         fallback: Arc::new(Fallback::new(Duration::from_millis(200))),
     };

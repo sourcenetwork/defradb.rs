@@ -13,7 +13,7 @@ use vera_domain::{
 
 use vera_modules::vera::command_keys::{command_key_record_key, CommandKeyRecord};
 
-use super::{Chain, Replay, Replayed};
+use super::{Chain, HolderTrust, Replay, Replayed};
 use crate::provider::ProviderError;
 use crate::vera_rs::client::{ClientError, VeraRsClient};
 use crate::vera_rs::receipt_wait::{until_receipt, Fallback, Start};
@@ -21,6 +21,8 @@ use crate::vera_rs::receipt_wait::{until_receipt, Fallback, Start};
 pub(crate) struct ProviderChain {
     pub client: Arc<VeraRsClient>,
     pub light_client: Arc<AcpLightClient>,
+    /// The finality receipts and their revisions verify under.
+    pub trust: HolderTrust,
     /// How long one replay may take, receipt included ([`replay_bound`]).
     pub timeout: Duration,
     /// Longest wait between two asks for a receipt with no new header.
@@ -49,8 +51,7 @@ impl ProviderChain {
     /// by a device the term replaced.
     pub(crate) fn admitted(&self, response: &ReceiptResponse) -> crate::Result<bool> {
         let block = self
-            .light_client
-            .proof_client()
+            .trust
             .finalized_block(&response.revision)
             .map_err(unavailable)?;
         Ok(self
@@ -62,7 +63,7 @@ impl ProviderChain {
 
     async fn receipt(&self, submission: B256) -> crate::Result<Option<ReceiptResponse>> {
         self.client
-            .receipt_with_live_finality(submission, self.light_client.proof_client())
+            .receipt_with_live_finality(submission, &self.trust)
             .await
             .map_err(unavailable)
     }
@@ -153,7 +154,7 @@ impl ProviderChain {
             response => response?,
         };
         let receipt = response
-            .verify_with_finality(submission, self.light_client.proof_client())
+            .verify_with_finality(submission, &self.trust)
             .map_err(unavailable)?;
         Ok(Replay::Answered(Replayed {
             executed: receipt.success(),

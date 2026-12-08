@@ -104,7 +104,7 @@ async fn a_supplied_nonce_gives_the_id_known_beforehand() {
     let owner = provider(&node, directory.path(), "ed25519", ed25519(42)).await;
     let expected = vera_client::predict_policy_id(
         POLICY,
-        &PolicyMarshalingType::ShortYaml,
+        PolicyMarshalingType::ShortYaml,
         &vera_client::PolicyNonce(nonce.0),
         &owner.self_did().expect("actor DID"),
     )

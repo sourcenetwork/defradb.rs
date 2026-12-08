@@ -88,6 +88,8 @@ vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a0c744c7d
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d3966e7189e9043e3a012eeed133c6c0f32538d4" }
 edge = { path = "../../foundation/edge", features = ["testing"] }
 events = { path = "../../foundation/events" }
+# The device key a sealed bulletin reader signs its key with.
+ed25519-dalek.workspace = true
 hex.workspace = true
 keyring = { path = "../../foundation/keyring", default-features = false }
 nuclei.workspace = true

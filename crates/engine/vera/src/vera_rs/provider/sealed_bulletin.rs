@@ -5,7 +5,7 @@ use borsh::BorshDeserialize;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use vera_client::bulletin::sealed::{
     encode_enable_namespace, encode_publish, encode_set_reader, DeviceEncryptionKey, Header,
-    RegisteredKey, SealedPost, SealedPostError,
+    ReaderPossession, RegisteredKey, SealedPost, SealedPostError,
 };
 use vera_client::BULLETIN_ADDRESS;
 use vera_domain::{Block, BlockId, ExecutionReceipt, LightBlock, RefusalKind, RefusingModule};
@@ -14,6 +14,7 @@ use vera_modules::vera::devices::{device_key, DeviceRecord};
 use zeroize::Zeroizing;
 
 use super::{access_request, submission, VeraRsProvider};
+use crate::vera_rs::follow::ReadScope;
 use crate::ProviderError;
 
 const CONCURRENT_PROOFS: usize = 4;
@@ -100,8 +101,10 @@ pub enum SealedBulletinCommand<'a> {
     SetReader {
         namespace: &'a str,
         device: [u8; 32],
-        /// A new key to set, or `None` to revoke the reader.
-        public_key: Option<&'a [u8; 1216]>,
+        /// The device's reader key with its proof that the device accepts
+        /// it ([`VeraRsProvider::prove_sealed_bulletin_reader`]), or `None`
+        /// to revoke the reader.
+        reader: Option<&'a ReaderPossession>,
     },
     Publish(&'a SealedPost),
 }
@@ -146,8 +149,8 @@ impl VeraRsProvider {
             SealedBulletinCommand::SetReader {
                 namespace,
                 device,
-                public_key,
-            } => encode_set_reader(&namespace_id(namespace)?, device, public_key),
+                reader,
+            } => encode_set_reader(&namespace_id(namespace)?, device, reader),
             SealedBulletinCommand::Publish(post) => {
                 self.check_worker_publication(post)?;
                 encode_publish(post).map_err(SealedPostError::from)?
@@ -390,6 +393,8 @@ impl VeraRsProvider {
             publisher: publisher.to_owned(),
             envelope_id: [0; 32],
             nonce: [0; 12],
+            // Sealing commits to the content key it draws.
+            key_commitment: [0; 32],
             recipients: keys.iter().map(|key| key.recipient.clone()).collect(),
         };
         let post = vera_client::bulletin::sealed::seal(header, &keys, plaintext)?;
@@ -476,7 +481,7 @@ impl VeraRsProvider {
         } else {
             self.wait_for_sealed_bulletin_revision(minimum_revision)
                 .await?;
-            self.follower.still(epoch)?;
+            self.follower.still(epoch, &ReadScope::Unscoped)?;
             minimum_revision
         };
         let (root, revision, committed) = self.certified_sealed_post(&namespace, post_id).await?;
@@ -516,13 +521,11 @@ impl VeraRsProvider {
         fence: Option<&SealedBulletinFence>,
     ) -> Result<u64, SealedBulletinError> {
         let head = self.client.holder_finalized_head(self.deployment).await?;
-        let holder_revision = edge::compat(
-            self.light_client
-                .proof_client()
-                .verify_finalized_block(&head),
-        )
-        .await
-        .map_err(|error| SealedBulletinError::FreshState(error.to_string()))?;
+        let holder_revision = self
+            .trust
+            .verified(&head)
+            .await
+            .map_err(|error| SealedBulletinError::FreshState(error.to_string()))?;
         let floor = reader_revision_floor(
             epoch,
             holder_revision.term,
@@ -535,7 +538,7 @@ impl VeraRsProvider {
                 Some(fence) => fence.unavailable(error),
                 None => error,
             })?;
-        self.follower.still(epoch)?;
+        self.follower.still(epoch, &ReadScope::Unscoped)?;
         let state = self.sealed_bulletin_state()?;
         if state.term != holder_revision.term
             || (state.height == holder_revision.height
@@ -573,11 +576,12 @@ impl VeraRsProvider {
         height: u64,
         fence: &SealedBulletinFence,
     ) -> Result<Block, SealedBulletinError> {
-        let trust = self.light_client.proof_client();
-        let light = edge::compat(trust.get_light_block(height))
+        let light = edge::compat(self.light_client.proof_client().get_light_block(height))
             .await
             .map_err(|error| fence.unavailable(error))?;
-        let block = edge::compat(trust.verify_finalized_block(&light))
+        let block = self
+            .trust
+            .verified(&light)
             .await
             .map_err(|error| fence.unavailable(error))?;
         if block.height != height {
@@ -757,7 +761,7 @@ impl VeraRsProvider {
         if self.sealed_bulletin_root()? != root {
             return Err(SealedBulletinError::StateChanged);
         }
-        self.follower.still(epoch)?;
+        self.follower.still(epoch, &ReadScope::Unscoped)?;
         Ok(())
     }
 }
@@ -790,6 +794,8 @@ fn reader_revision_floor(
     }
     Ok(minimum_revision.max(holder_height))
 }
+
+mod reader;
 
 #[cfg(test)]
 mod tests {
