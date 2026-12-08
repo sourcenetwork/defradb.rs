@@ -163,6 +163,10 @@ UNIT_NAMES = (
     "receipt_wait::tests::a_receipt_is_asked_for_at_the_next_verified_height_and_not_after_a_sleep",
     "receipt_wait::tests::with_no_header_each_wait_ends_at_its_fallback_and_an_unheard_send_is_sent_again",
     "worker::tests::pending_request_and_identity_survive_reopen",
+    "provider::sealed_bulletin::tests::a_new_holder_below_the_old_head_requires_a_new_term_check",
+    "provider::tests::staged_worker_requires_a_binding_proof_at_the_certified_holder_advance",
+    "worker::tests::configured_hybrid_signing_keeps_the_pending_command_and_sequence",
+    "worker::tests::pending_rotation_keeps_the_signature_of_the_key_it_replaces",
 )
 UNIT_TESTS = tuple("vera_rs::" + name for name in UNIT_NAMES)
 LIVE_CASES = (
