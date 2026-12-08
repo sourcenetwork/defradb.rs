@@ -122,6 +122,52 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // A collection is its own NAC object, keyed by its stable collection
+        // ID, whose parent is implicitly the node: one decision is the node
+        // arm first and then the collection's own relations, `owner` and
+        // `reader`. The owner holds every collection permission and a
+        // reader the reads alone. The creator's owner tuple is written in
+        // the collection's transaction and the collection's relations are
+        // removed in the delete's; the node's identity and an anonymous
+        // caller get none, and an add needs the node's `create-collection`
+        // or `patch-collection`. A committed yes obeyed the relations that
+        // allow it, a caller they allow is never refused, a reader neither
+        // deletes the collection nor grants a relation (the owner and a node
+        // admin grant `reader`), a committed decision read the tuples in its
+        // own transaction, so a revoke that lands first aborts it, and
+        // revoking a DID's node `admin` relation clears the ownership it
+        // holds on its collection in the same step. It is also checked in
+        // every state, not only at a commit: a reader never writes or
+        // patches but reads, an identity with no relation has no collection
+        // arm, the owner holds every permission, no relation is stored for
+        // `*`, and no `owner` is stored by the call. The call may name
+        // `owner` and `*`, so their refusals are modeled. A node permission
+        // stored for `*` authorizes every DID, as the store's direct check
+        // accepts the wildcard subject for any subject. `add-view` needs
+        // `read-document` on each source collection, which is a second check
+        // on the source's own object. Two grants or revokes may run at once:
+        // each reads its granter's authority inside the write that stores the
+        // relation, so one whose authority a concurrent revoke took loses its
+        // commit and is decided again. `writer` and `manager` are dropped for
+        // now.
+        family: "Node access control operations",
+        name: "INV_OwnerMatchesCreator / INV_NoStaleYes / INV_CommittedIsBounded / INV_NoWrongRefusal / INV_Isolation / INV_DeleteIsOwnersOnly / INV_AddAuthorized / INV_DeleteClearsRelations / INV_GrantsByAuthority / INV_NoWildcardRelation / INV_OwnerNeverGranted / INV_AdminRevokeClearsOwner / INV_NoStaleGrant",
+        axis: Tla,
+        anchor: "crates/engine/acp/src/nac/policy.rs create_node_policy; crates/engine/acp/src/nac/permission.rs NodePermission; crates/database/db/src/collection/ops/add/mod.rs add_collection; crates/database/db/src/collection/ops/create.rs create_collections_atomic; crates/database/db/src/collection/ops/delete.rs delete_collection_as, delete_collections_as; crates/surfaces/http/src/handlers/collections.rs delete_collections_by_names; crates/entry-points/cli/src/commands/client/collection/document.rs CollectionDeleteArgs::execute; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/definition/patch/mod.rs patch_collection_with_txn; crates/database/db/src/nac/write.rs NacManager::change_relationship_as, NacManager::in_write, NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs add_nac_actor_relationship_as, delete_nac_actor_relationship_as; crates/engine/query/src/runner/turn.rs lent; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner",
+        model_ref: "MC_CollectionOwnership_{Green,Red_OwnerOutsideTxn,Red_SkipNodeArm,Red_SkipOwnerArm,Red_NoRevalidate,Red_KeepOwnerOnDelete,Red_KeepRelationsOnDelete,Red_ReaderWrites,Red_ReaderPatches,Red_ReaderDeletes,Red_ReaderGrants,Red_WildcardGrant,Red_OwnerGrantable,Red_AddUnchecked,Red_KeepOwnerOnAdminRevoke,Red_RelAuthorityOutsideTxn,Red_NodeOwnsItsCollection}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Node access control operations",
+        name: "node_grant_works / nothing_without_grant_or_relation / owner_holds_every / reader_holds_only_reads / reader_alone_reaches_only_reads / reader_cannot_update_a_document / reader_cannot_delete_a_document / reader_cannot_patch_the_collection / reader_cannot_list_an_index / reader_cannot_add_an_index / reader_cannot_add_an_encrypted_index / reader_cannot_set_a_migration / reader_cannot_truncate_the_collection / reader_cannot_delete_the_collection / owner_deletes_the_collection / may_grant_iff / nobody_grants_the_owner / nobody_targets_the_wildcard / readers_and_strangers_grant_nothing / owner_and_admin_grant_a_reader / delete_asks_the_nodes_patch_permission / order_only_affects_cost / one_parent_tuple_arrow / no_parent_tuple_grants_only_relations",
+        axis: Lean,
+        anchor: "crates/engine/acp/src/nac/policy.rs create_node_policy; crates/engine/acp/src/nac/permission.rs NodePermission; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/nac/write.rs NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs add_nac_actor_relationship_as, delete_nac_actor_relationship_as; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner",
+        model_ref: "NacCollectionScope (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
         // A read whose bypass the engine resolves bypasses document access
         // control exactly when node access control is on and grants the
         // caller `bypass-dac`, decided at the read's own snapshot, and its

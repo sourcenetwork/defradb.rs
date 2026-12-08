@@ -387,3 +387,137 @@ After a reconnect or restart, a revocation finalized before a networked DefraDB 
 - **Scenarios:** ["signature::ml_dsa::ml_dsa_bearer_authenticates_over_http"]
 
 A Rust HTTP node accepts a bearer signed with `ML-DSA-65` whose `key_type` is `mldsa65`, `sub` is the hex public key, and `iss` is the matching `did:key` with multicodec `0x1211`. The actor can create and read its own protected document, and an ungranted actor reads nothing. A signature that fails verification receives HTTP 403 with `invalid auth token`.
+
+# `defra.acp.nac_collection_scope`: Collections are scoped to their creator
+
+- **Parents:** ["defra.acp"]
+- **Scope:** "specification only, for now: this is phase 1 of #3878. The code and the testo tests that carry these requirements' IDs land in phase 2; until then `proofs/tla/CollectionOwnership.tla` and `proofs/lean/NacCollectionScope.lean` bind the design, and the `Scenarios` lines are added with the tests"
+
+With NAC enabled, a collection is its own access-control resource: one object per collection, keyed by the collection's stable ID, with two relations, `owner` and `reader`. Every decision on a collection is the union of two arms: the node arm, which is the same permission checked on the node object (a node-wide grant), and the collection arm, which is the relations stored on that collection. The collection's parent is always the node, and it is implicit: no parent tuple is stored, and one decision reads both arms at the same snapshot. A collection with no `@policy` is private to its owner, the identities granted `reader` on it, and node-wide grants; a collection with no owner is private to its readers and node-wide grants alone. A `@policy` stays optional: it restricts further, document by document, inside a collection the caller already reaches.
+
+The collection-scoped permissions, with the relations that hold them on collection C:
+
+- Reads: `get-collection` and `read-document`: C's owner, a reader of C, or the same permission on the node.
+- Everything else scoped to C: the schema operations (`patch-collection`, setting the active version, which is checked as `patch-collection`, `new-index`, `delete-index`, `list-index`, `new-encrypted-index`, `delete-encrypted-index`, `list-encrypted-index`, `set-migration` and `truncate-collection`) and the document writes (`update-document` and `delete-document`; adding a document is checked as `update-document`): C's owner, or the same permission on the node.
+- Deleting C: C's owner, or `patch-collection` on the node (`...delete`).
+- Granting or revoking `reader` on C through the collection relationship call: C's owner or a node admin (`...grants`).
+
+Revoking a node `admin` relation removes the `owner` relation that DID holds on every collection in the revoke's transaction (`...owner_vs_admin`), so ownership does not outlive `admin`.
+
+`set-migration` names two collections and needs the owner of both, or `set-migration` on the node for the one it does not own (`...set_migration`).
+
+Some permissions name a collection but are not checked on the collection's own object, so they stay node-wide: `create-collection`, `add-view`, `refresh-view`, `gc-view`, `list-all-encrypted-index` (which names no single collection), and the P2P subscription set (`add-p2p-collection`, `delete-p2p-collection`, `list-p2p-collection`, `add-p2p-document`, `delete-p2p-document`, `list-p2p-document`, `sync-p2p-documents`, `sync-p2p-collection-versions`, `sync-p2p-branchable-collection`), which add a collection or document to the node's replication lists rather than act on the collection's data. Adding a document, by contrast, is checked as `update-document` on the collection: Go's document add reads its collection first (`get-collection`) and then checks `update-document`.
+
+Where an operation checks `get-collection` first in Go's order, because it reads the collection before it acts (a document write or read by document ID, a truncate, an index or an encrypted-index operation), the caller needs both: a node-wide grant of the operation's own permission without `get-collection` is still refused, naming `get-collection`, exactly as today. The owner holds both. A reader holds `get-collection` and `read-document` and nothing else, so its document reads pass and every other operation on C is refused naming the operation's own permission (`update-document`, `patch-collection`, `new-index` and so on) unless a node-wide grant supplies it.
+
+`writer`, `manager`, delegation by a manager, wildcard grants of a collection relation and a collection listing filtered by relation are dropped for now. Each permission's expression lists the relations that hold it, so a `writer` relation can be added later by adding it to the document writes' expressions and to the relationship call's grantable relations, without changing anything else here.
+
+# `defra.acp.nac_collection_scope.create`: Adding a collection needs `create-collection`
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+Adding a collection succeeds for an identity that holds the new node permission `create-collection`, and, for compatibility, for one that holds `patch-collection`. An identity holding neither is refused with `not authorized to perform operation. Permission: patch-collection`, the permission the add is checked against today, so an existing client's error text does not change. An anonymous caller acts as the wildcard, which holds `create-collection` (or `patch-collection`) only once it is granted, like any identity: it is allowed when the wildcard holds either and refused in the same words otherwise. `create-collection` is separate from `patch-collection` in Rust only: Go has no `create-collection` and checks a collection add as `patch-collection`, which the compatibility rule keeps.
+
+# `defra.acp.nac_collection_scope.owner_recorded`: The creator owns its collection
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+A collection added by a DID that is not the node's identity and not anonymous writes an `owner` relation for that DID on the collection, in the same transaction as the collection itself: either both are there after the commit or neither is. A collection added while NAC is disabled records no owner: a store that enables NAC later treats it as ownerless, as Go's `go.acp.nac.dac.nac-on` expects of a collection identity 2 added before NAC was re-enabled.
+
+# `defra.acp.nac_collection_scope.owner_permissions`: The owner holds every collection permission
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+The owner of a collection holds every collection-scoped permission on it: patching, deleting and truncating it, adding, deleting and listing its indexes, setting its migration, and reading, adding, updating and deleting its documents, all pass the NAC check for the owner without any other NAC grant. Reading and changing its documents still goes through DAC as well, so an owner without `bypass-dac` gets on those paths only what DAC grants it: no rows, a count of 0, no events, and no document changed, without an error (`defra.acp.nac_admin_dac_bypass_paths`). Ownership adds NAC permissions; it does not bypass DAC. Setting a migration still needs the destination collection too (`...set_migration`).
+
+An identity that holds only `create-collection` on the node may add a collection and then do everything to that collection. It cannot read or change any other collection through its node grants, though a `reader` relation granted to it on another collection lets it read there like any identity (`...grants`). An identity that adds a collection on the compatibility `patch-collection` grant alone owns what it creates and holds every collection permission there, which is more than `patch-collection` alone gave it before, and is the intended effect of ownership; that grant is node-wide, so it keeps the ability `patch-collection` already gave it on other collections.
+
+# `defra.acp.nac_collection_scope.reader_permissions`: A reader reads and nothing else
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+A DID granted `reader` on collection C holds `get-collection` and `read-document` on C: it may query C's documents, read one by its ID and look C up. It holds nothing else on C through that relation: adding, updating or deleting a document, patching, truncating or deleting C, any index or encrypted-index operation on C (listing included) and setting a migration on C are refused as they are refused to a caller holding only `get-collection`, naming the operation's own permission. Document reads still go through DAC, as the owner's do. A reader grants and revokes nothing on C.
+
+# `defra.acp.nac_collection_scope.node_grant`: A node-wide grant works on every collection
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+A DID granted a permission on the node object may exercise that permission on every collection, whether or not it holds any relation on that collection. The grant supplies only that permission: the request must still meet the operation's other checks, so a node-wide `update-document` without `get-collection` is refused naming `get-collection`, exactly as `...isolation` says. A node `admin` relation includes every node permission, since the policy makes each permission `this + owner + admin` (`create_node_policy` in `crates/engine/acp/src/nac/policy.rs`), so an admin may exercise every permission on every collection the same way.
+
+A revocation of the node-wide grant takes effect the same way: the next request is decided without that grant, on its remaining node-wide grants and the collection's relations.
+
+# `defra.acp.nac_collection_scope.isolation`: Another identity's collection is closed
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+With no node-wide grant and no relation on collection C, an identity holds nothing on C, and each operation is refused as the same operation is refused to a caller holding nothing today.
+
+A document read is not changed by this specification: it is refused as it is refused today, by the database core's one decision for every surface (`defra.acp.nac_core_decision`). A GraphQL query or subscription needs `get-collection`, so a caller holding it on neither the node nor C is refused with `not authorized to perform operation. Permission: get-collection`, over HTTP, the CLI and in process alike. `GET /api/v0/collections/{name}/document/{docID}` needs `get-collection` and then `read-document`, so a caller holding neither hears `... Permission: get-collection` and one holding `get-collection` alone hears `... Permission: read-document`.
+
+A document write or a truncate of C is refused with `not authorized to perform operation. Permission: get-collection` when the caller holds neither, and with `... Permission: update-document`, `delete-document` or `truncate-collection` when it holds `get-collection` but not the operation's own permission. An index operation on C (list, add or delete, plain or encrypted) is refused the same way, naming `get-collection` first and then `new-index`, `list-index`, `delete-index`, `new-encrypted-index`, `list-encrypted-index` or `delete-encrypted-index`; an index listing across every collection names no collection and is refused with its own node permission, `... Permission: list-index` or `... Permission: list-all-encrypted-index`.
+
+A patch of C, a delete of C and setting C's active version are refused with `not authorized to perform operation. Permission: patch-collection`, as `go.acp.nac.gates.collection-schema` has it, and setting a migration with `... Permission: set-migration`, as `go.acp.nac.gates.lens` has it. A collection route that names no existing collection still answers `collection '<name>' not found` to a caller that reaches the lookup. Nothing is changed in any refusal.
+
+# `defra.acp.nac_collection_scope.delete`: Deleting a collection is the owner's
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+Deleting collection C removes every relation on C (`owner` and `reader`) in the delete's transaction, so a collection added again under the same ID starts with no relation and is owned only by its new creator. The relations are removed in the delete's transaction whether or not NAC is enabled when the delete runs, so enabling NAC again finds no stale relation on a deleted collection. Deleting every version of C (`DELETE /api/v0/collections?name=...`, the CLI's `collection delete`, the FFI's delete) removes those relations with the last version; deleting only the active version (`active-only`) keeps them while another version of C remains. The delete is refused with `not authorized to perform operation. Permission: patch-collection` unless the caller is C's owner or holds `patch-collection` on the node: a reader of C cannot delete it.
+
+# `defra.acp.nac_collection_scope.batches`: A multi-collection change is all-or-nothing
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+A patch that names several collections and a delete that names several collections check every collection they name before changing any of them, and are all-or-nothing. Each collection is checked by its own authority: a patch needs to own each collection it names (or `patch-collection` node-wide), so the owner of A and B may patch both together. The first collection the caller lacks `patch-collection` on refuses the whole request with `not authorized to perform operation. Permission: patch-collection`, and nothing is changed in any of the collections: a patch or a delete touching one collection the caller owns and another it does not own is refused whole, whether or not it reads the other. A delete is decided on each collection by that collection's owner (`...delete`), while a caller holding node-wide `patch-collection` may delete every collection in the batch.
+
+A JSON patch (`PATCH /api/v0/collections`) that removes a collection's last version is a delete of that collection, not a patch of it: it is refused with `not authorized to perform operation. Permission: patch-collection` unless the caller is that collection's owner or holds `patch-collection` on the node. Patch removal and `DELETE /api/v0/collections/versions` for a collection's last version take the same owner-only authority as `...delete`.
+
+# `defra.acp.nac_collection_scope.views`: A view's collections record their owner
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+Adding a view creates its collections as adding a collection does, and each collection the view defines records its owner the same way: the DID that called `add-view` owns every collection the view defines, written in the view's transaction. `add-view` itself stays gated by `add-view` on the node (`go.acp.nac.gates.views`), and the view's collections then follow the owner rules above.
+
+A view reads its source collections' rows, so `add-view` also needs `read-document` on every collection the view's query names (as its owner, a reader of it, or node-wide): the node-wide `add-view` alone is not enough to materialize another owner's private rows into a view the caller then owns and can read. The source collections are checked after `add-view` and before the view's collections are created, refusing with `not authorized to perform operation. Permission: read-document` for the first source the caller cannot read; the same check runs when a materialized view is refreshed, so a view cannot be refreshed past a source grant the caller lost. A source that cannot be resolved refuses with `not authorized to perform operation. Permission: get-collection`, as a collection read does.
+
+# `defra.acp.nac_collection_scope.grants`: The owner and a node admin grant `reader`
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+The collection relationship call changes the `reader` relation of one DID on one collection, the collection counterpart of the node relationship call. Over HTTP, `POST /api/v0/acp/collection/relationship` adds it and `DELETE /api/v0/acp/collection/relationship` revokes it. Its body is the node call's body plus the collection: `{"Collection": "<name>", "Relation": "reader", "TargetActor": "<did>"}`, PascalCase as the node call's. A grant answers `{"ExistedAlready": <bool>}` and a revoke answers `{"RecordFound": <bool>}`, the node call's fields. The CLI adds `defradb client acp collection relationship add|delete --collection <name> --relation reader --actor <did>`, the node command's `--relation`/`--actor` flags with `--collection` added. Everything an embedded caller reaches is the same call, decided and written in one transaction with the tuple it changes.
+
+Who may grant or revoke `reader` on collection C: C's owner, or a node admin (a DID holding the node `admin` relation, which includes the node's own identity, the node owner), which is how a collection with no owner gets its first reader. No other authority exists: a reader of C, and a node-wide `add-nac-relation` or `delete-nac-relation` holder that is not a node admin, gain nothing on a collection this way, and the delegated node relationship rules are unchanged. `owner` is set once, by the create, and can be neither granted nor revoked through this call. The target is always one named DID: `*` is never a target, so no collection relation is held by everyone.
+
+Every refusal is the first that applies, in the node relationship call's order (`NacManager::decide_relationship`): NAC was never set up (`node acp is not configured`); the caller is neither C's owner nor a node admin (`not authorized to perform operation. Permission: add-nac-relation` for a grant, `... Permission: delete-nac-relation` for a revoke, the node call's words, though holding that node permission alone allows nothing here); NAC is off (`operation requires ACP, but ACP not available`); no identity acts (`node acp relationship operation requires identity`); no target is given (`acp relationship target actor must not be empty`); the relation is not `reader`, `owner` included (`relation not in resource`); the target is not a DID, `*` included (`actor must be a valid did`), for a grant and a revoke alike; no collection is named (`collection name can't be empty`); and the collection does not exist (`collection '<name>' not found`). The collection checks come last, because a collection variant resolves its collection once the node call's own checks pass, so a caller without the authority learns whether C exists from nothing.
+
+# `defra.acp.nac_collection_scope.revoke`: A revoke applies to the next request
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+A revoke takes the same authority as a grant: C's owner or a node admin may revoke `reader` on C, from a named DID. `owner` cannot be revoked through the call (`relation not in resource`), as it cannot be granted. A revoke for a DID that does not hold `reader` finds nothing to take and answers `{"RecordFound": false}` without changing anything, as Go's delete-relationship answer does.
+
+Once the revoke returns, the revoked relation no longer grants access: a request by the revoked DID is decided on its node-wide grants alone, exactly as one by an identity that never held `reader`. One holding a node-wide grant and a `reader` relation keeps its read access to that collection after the node-wide grant is revoked. A decision made at a snapshot before the revoke commits does not stand: the decision reads the relations in its own transaction, the commit is validated against them, and a revoke that lands first aborts the attempt and it is decided again. The same holds for a grant racing a revoke of its granter's authority: a grant decided by C's owner or a node admin whose ownership or `admin` relation is revoked before the grant commits loses its commit, is decided again on what committed, and is refused.
+
+# `defra.acp.nac_collection_scope.no_owner`: Some collections have no owner
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+Adding a collection as the node's own identity, or anonymously, writes no `owner` relation: such a collection is reached through node-wide grants, and through the `reader` relations a node admin grants on it (`...grants`). A collection added while NAC is disabled records no owner either, so enabling NAC later does not hand its creator ownership. A collection whose owner loses its node `admin` relation becomes ownerless the same way (`...owner_vs_admin`). A collection that arrives by P2P definition merge gets no owner relation, whatever DID's node received it.
+
+# `defra.acp.nac_collection_scope.owner_vs_admin`: Revoking `admin` takes the ownership it created
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+A DID that creates a collection, while it holds a node-wide relation or not, owns that collection like any other DID, the `admin` relation included. Revoking a node relation the DID holds takes that relation's node-wide arm away; only `admin` also takes ownership. Revoking `admin` from a DID removes every `owner` relation that DID holds on every collection in the same transaction as the revoke, so its collections become ownerless and are reached as any ownerless collection is: through node-wide grants and the readers a node admin grants on them (`...no_owner`). The DID keeps the `reader` relations it was granted on collections: one whose only access was its `admin` relation now sees nothing from a collection it created, as Go's `dac_access_matrix` expects, and one that was also granted `reader` there still reads it. Revoking any other node relation, `create-collection` for instance, leaves its ownership alone. No existing test changes.
+
+# `defra.acp.nac_collection_scope.set_migration`: A migration needs both collections
+
+- **Parents:** ["defra.acp.nac_collection_scope"]
+
+`set-migration` writes a lens onto the destination version, so it needs authority over the two collections it names: the collection that owns the source collection version, and the collection that owns the destination version, each resolved through its version. A caller must own the source's collection and the destination's collection, or hold `set-migration` node-wide for the one it does not own; the owner of collection A cannot point a migration at another owner's initial version of B and change B's `previous_version` without authority on B, and a reader of B has none.
+
+The source is checked before the destination. A caller lacking both hears `not authorized to perform operation. Permission: set-migration` for the source; the destination is checked next and refuses with the same text. Today `set_migration_as` checks only `set-migration` on the node and resolves the source version before either collection, so this adds both collections' arms.
+
+A version that is not known locally has no collection behind it and contributes no arm, so it is not checked: when only the source is unknown, only the destination's arm applies; when only the destination is unknown, only the source's arm applies; when both are unknown, `set-migration` on the node alone allows it.
+
+Registering a lens for a destination version that is not known locally writes a placeholder, and a later patch that produces that version ID copies the lens onto the new version's `previous_version` (`crates/database/db/src/definition/patch/store.rs`, the placeholder branch). The placeholder carries no real destination collection: it is stored under the source's collection or the orphan ID. Adoption is therefore a second migration decision, and it takes `set-migration` on the collection the patch changes, in addition to that patch's `patch-collection`: a caller who cannot set a migration on collection B cannot attach a lens to B's edge by registering it under a version ID B will later produce, even when the registered destination names another collection. A patch that adopts a lens without that authority is refused with `not authorized to perform operation. Permission: set-migration`, before any version is written.
