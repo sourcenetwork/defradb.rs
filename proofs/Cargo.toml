@@ -30,7 +30,7 @@ p2p = { path = "../crates/database/p2p" }
 # The refusal messages and codes `lean_refusal_vocab_matches_rust` binds to UniqueRefusal.lean.
 query = { path = "../crates/engine/query" }
 storage = { path = "../crates/engine/storage" }
-defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "63d99c0565832aad8f6487e692bf1f2a4a2b8ac7" }
+defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "d70cd07361992136520608fd29f8cef07380185f" }
 edge = { path = "../crates/foundation/edge" }
 nuclei.workspace = true
 
