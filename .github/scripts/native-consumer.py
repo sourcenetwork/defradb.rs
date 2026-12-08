@@ -35,6 +35,8 @@ VERA_URL = re.compile(
     r"(?:[?#].*)?",
     re.IGNORECASE)
 SDK_CRATES = ("vera-client", "vera-domain", "vera-modules")
+# Published with the SDK crates and declared under another name (`acp-light-client`).
+LIGHT_CLIENT = "vera-light-client"
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 UNIT_NAMES = (
     "bearer::caller_tests::a_delegation_names_its_signer_only_to_the_worker_and_deployment_it_was_made_for",
@@ -289,21 +291,50 @@ def sdk_versions(text):
     return versions
 
 
+def light_client_versions(text):
+    """Return the version of every light client declaration in a manifest.
+
+    The light client must be declared as `vera-light-client = "x.y.z"` or, under any name, as
+    `{ package = "vera-light-client", version = "x.y.z" }`. Any other form, a git source or another
+    key included, is refused, not skipped.
+    """
+    versions = []
+    for name, spec in dependencies(text):
+        if isinstance(spec, dict):
+            if spec.get("package", name) != LIGHT_CLIENT:
+                continue
+            version = spec.get("version")
+            if set(spec) - {"package", "version"}:
+                version = None
+        elif name == LIGHT_CLIENT:
+            version = spec
+        else:
+            continue
+        if not isinstance(version, str) or re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
+            raise Guard("the light client declaration must be a plain published version")
+        versions.append(version)
+    return versions
+
+
 def revision(root):
     """Return the pinned Vera harness revision after checking the SDK and node crate declarations."""
-    pins, versions = set(), []
+    pins, versions, light = set(), [], []
     for name in SDK_MANIFESTS:
         text = (root / name).read_text()
         pins.update(git_pins(text))
         versions += sdk_versions(text)
-    if len(versions) != 6 or len(set(versions)) != 1:
+        light += light_client_versions(text)
+    if len(versions) != 6 or len(light) != 1 or len(set(versions + light)) != 1:
         raise Guard("published native SDK declarations disagree or are missing")
     if len(pins) != 1:
         raise Guard("native harness revision is missing or ambiguous")
     pin = next(iter(pins))
     for name in NODE_MANIFESTS:
-        if set(git_pins((root / name).read_text())) != {pin}:
+        text = (root / name).read_text()
+        if set(git_pins(text)) != {pin}:
             raise Guard("node crates and the native harness pin different Vera revisions")
+        if set(light_client_versions(text)) - set(light):
+            raise Guard("node crates and the SDK declare different light client versions")
     return pin
 
 

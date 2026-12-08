@@ -308,11 +308,12 @@ opt-level = "z"
 [profile.release.package."tracing-subscriber"]
 opt-level = "z"
 
-[patch.crates-io]
-# Temporary: the unreleased Vera 0.2.0 crates, from vera.rs main.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "3c6af3a1dfc11b5d012c9803942b2483bc04bc30" }
+# The Vera node crates come from git, and in git they depend on the published
+# Vera crates by path. This builds them on the crates.io releases instead, so
+# the lockfile holds one copy of each published crate the node crates use.
+[patch."https://github.com/sourcenetwork/vera.rs"]
+vera-crypto = "=0.2.0"
+vera-domain = "=0.2.0"
+vera-identity = "=0.2.0"
+vera-modules = "=0.2.0"
+vera-permission = "=0.2.0"
