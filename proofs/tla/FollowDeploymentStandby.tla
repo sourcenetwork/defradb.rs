@@ -72,6 +72,8 @@
 \*   crates/engine/vera/src/vera_rs/provider.rs           admitted_to_read, admitted_read
 \*   crates/engine/vera/src/vera_rs/provider/submission.rs confirm_tx (admitted strictly)
 \*   crates/engine/vera-embedded/src/submission.rs        client_error, not_relayed (ClientError::Standby)
+\*   crates/engine/vera/src/vera_rs/client.rs             node_error (ClientError::Standby for a node
+\*       reached over JSON-RPC that answers as a backup)
 \*
 \* Correspondence table (model -> Rust):
 \*   role                 whether this device's Vera node is a backup or the active device
