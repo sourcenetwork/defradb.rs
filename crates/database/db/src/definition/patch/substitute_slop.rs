@@ -39,6 +39,7 @@ pub(super) fn substitute(
     op: &Value,
     stored: &RapidHashMap<String, CollectionVersion>,
     current: &RapidHashMap<String, CollectionVersion>,
+    registered_names: &RapidHashMap<String, String>,
 ) -> Result<Value> {
     let mut op = op.clone();
     let members = op
@@ -56,8 +57,8 @@ pub(super) fn substitute(
             .as_str()
             .ok_or_else(|| invalid(format!("{member:?} member must be a string")))?;
         let mut tokens = parse_pointer(pointer)?;
-        substitute_collection(&mut tokens, stored);
-        substitute_collection(&mut tokens, current);
+        substitute_collection(&mut tokens, stored, registered_names);
+        substitute_collection(&mut tokens, current, registered_names);
         let version = tokens.first().and_then(|id| current.get(id));
         if let Some(version) = version {
             let appends = is_add && member == "path";
@@ -98,11 +99,16 @@ where
 fn substitute_collection(
     tokens: &mut [String],
     versions: &RapidHashMap<String, CollectionVersion>,
+    registered_names: &RapidHashMap<String, String>,
 ) {
     let Some(collection) = tokens.first_mut() else {
         return;
     };
     if versions.contains_key(collection.as_str()) {
+        return;
+    }
+    if let Some(version_id) = registered_names.get(collection.as_str()) {
+        *collection = version_id.clone();
         return;
     }
     if let Some(active) = versions
