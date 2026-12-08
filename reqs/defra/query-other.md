@@ -119,6 +119,13 @@ Passing `null` for `depth`, `cid`, `docID`, `order`, `limit`, `offset` or `group
 
 `{custom: {_eq: {tree: "oak", age: 450}}}` matches documents whose JSON equals that object (deep, including nested arrays in order); `_eq: null` matches a null value but not `{}`; an object literal never matches strings, numbers, bools or arrays. A path filter (`{custom: {tree: {_eq: "oak"}}}`, `{custom: {nested: {_eq: {foo: "bar"}}}}`) compares the value at that path, combines under `_and`, and works inside `COUNT(Users: {filter: ...})` (returns 1).
 
+# `defra.query.json.sub-paths`: JSON path filters and scalar sub-selections
+
+- **Parents:** ["go.query.json"]
+- **Scenarios:** ["query::json::with_subpath_filter::a_two_level_json_path_filter_matches", "query::json::with_subpath_filter::a_two_level_json_path_filter_matches_through_an_index", "query::json::with_sub_selection::a_json_scalar_rejects_a_sub_selection"]
+
+A filter two levels under a JSON field returns the documents whose nested value matches, with or without an index on the JSON field; with the index, an execute explain reports index fetches. Selecting a sub-field under a JSON scalar fails with `Field "jsonField" of type "JSON" must not have a sub selection.`.
+
 # `go.query.json.neq`: JSON inequality
 
 - **Parents:** ["go.query.json"]
