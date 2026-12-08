@@ -137,6 +137,11 @@ pub struct Config {
     pub inbox_batch: usize,
     /// Task polls a worker runs per round before it looks at its inbox again.
     pub run_batch: usize,
+    /// How long a round's task polls run before the worker looks at its
+    /// inbox and timers again, whatever `run_batch` allows: a task that
+    /// yields often keeps each poll short, and this bounds how long a job
+    /// sent to its worker waits behind it.
+    pub turn_slice: Duration,
     /// Units of I/O the per-worker hook may run per poll between tasks.
     pub io_budget: usize,
     /// How long an idle worker spins before it parks.
@@ -186,6 +191,7 @@ impl Default for Config {
             inbox_bytes: 64 << 20,
             inbox_batch: 64,
             run_batch: 64,
+            turn_slice: Duration::from_millis(1),
             io_budget: 32,
             idle_spin: Duration::from_micros(50),
             stuck_after: Duration::from_millis(10),
@@ -296,6 +302,7 @@ impl fmt::Debug for Config {
             .field("inbox_bytes", &self.inbox_bytes)
             .field("inbox_batch", &self.inbox_batch)
             .field("run_batch", &self.run_batch)
+            .field("turn_slice", &self.turn_slice)
             .field("io_budget", &self.io_budget)
             .field("idle_spin", &self.idle_spin)
             .field("stuck_after", &self.stuck_after)

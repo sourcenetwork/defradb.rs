@@ -763,8 +763,10 @@ pub trait DocMutator: MaybeSendSync {
     ) -> Result<Vec<CreateResult>> {
         let mut results = Vec::with_capacity(docs.len());
         let mut misses = crate::prepared::FirstMiss::default();
+        let mut budget = workers::Budget::new(8);
         for doc in docs {
             results.extend(misses.keep(self.create(collection_name, doc).await)?);
+            budget.spend(1).await;
         }
         misses.finish(results)
     }
@@ -778,8 +780,10 @@ pub trait DocMutator: MaybeSendSync {
     ) -> Result<Vec<CreateResult>> {
         let mut results = Vec::with_capacity(docs.len());
         let mut misses = crate::prepared::FirstMiss::default();
+        let mut budget = workers::Budget::new(8);
         for doc in docs {
             results.extend(misses.keep(self.create_as(context, collection_name, doc).await)?);
+            budget.spend(1).await;
         }
         misses.finish(results)
     }
@@ -967,12 +971,14 @@ where
     M: DocMutator + ?Sized,
 {
     let mut prepared = Vec::with_capacity(docs.len());
+    let mut budget = workers::Budget::new(16);
     for doc in docs {
         prepared.push(
             mutator
                 .prepare_write_as(context, collection_name, doc, None)
                 .await?,
         );
+        budget.spend(1).await;
     }
     Ok(prepared)
 }

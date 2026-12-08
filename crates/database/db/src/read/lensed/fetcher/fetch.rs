@@ -66,11 +66,13 @@ where
 
         // Process each document, applying migration if needed
         let mut processed_docs = Vec::with_capacity(docs.len());
+        let mut budget = workers::Budget::new(64);
         for doc in docs {
             let processed = self
                 .process_document_query(doc, &collection, &datastore, has_migrations)
                 .await?;
             processed_docs.push(processed);
+            budget.spend(1).await;
         }
 
         if needs_migration_count > 0 {
@@ -103,11 +105,13 @@ where
 
         // Process each document, applying migration if needed
         let mut processed_docs = Vec::with_capacity(docs_with_status.len());
+        let mut budget = workers::Budget::new(64);
         for (doc, is_deleted) in docs_with_status {
             let processed = self
                 .process_document_query(doc, &collection, &datastore, has_migrations)
                 .await?;
             processed_docs.push((processed, is_deleted));
+            budget.spend(1).await;
         }
 
         Ok(processed_docs)
@@ -140,7 +144,9 @@ where
         // validation reads the parts it decides on itself. Each document's
         // identity and version are read once, for the check and the read.
         let mut identities = Vec::with_capacity(doc_ids.len());
+        let mut budget = workers::Budget::new(64);
         for id in doc_ids {
+            budget.spend(1).await;
             let identity = match document::DocID::from_string(id) {
                 Ok(doc_id) => collection
                     .resolve_doc_identity(&systemstore, &doc_id)
@@ -165,6 +171,7 @@ where
         let mut docs = Vec::with_capacity(identities.len());
         let mut missing_ids = Vec::new();
         for (id, identity) in identities {
+            budget.spend(1).await;
             let fetched = match identity {
                 Some((short_id, canonical, version)) => collection
                     .get_with_datastore_fields_at(&datastore, short_id, &canonical, fields, version)
@@ -201,8 +208,10 @@ where
 
         let mut docs = Vec::new();
         let mut missing_ids = Vec::new();
+        let mut budget = workers::Budget::new(64);
 
         for id_str in doc_ids {
+            budget.spend(1).await;
             // Go DefraDB treats invalid doc IDs as "not found" rather than errors.
             // This matches behavior where querying for a non-existent ID returns empty results.
             let doc_id = match document::DocID::from_string(id_str) {
@@ -282,11 +291,13 @@ where
 
         // Process each document, applying migration if needed
         let mut processed_docs = Vec::with_capacity(docs.len());
+        let mut budget = workers::Budget::new(64);
         for doc in docs {
             let processed = self
                 .process_document_query(doc, collection, datastore, has_migrations)
                 .await?;
             processed_docs.push(processed);
+            budget.spend(1).await;
         }
 
         if needs_migration_count > 0 {
@@ -338,6 +349,7 @@ where
         // Migrations may create or change the filtered field, so apply them
         // before evaluating the field value.
         let mut processed_docs = Vec::new();
+        let mut budget = workers::Budget::new(64);
         for doc in all_docs {
             let processed = self
                 .process_document_query(doc, &collection, &datastore, has_migrations)
@@ -349,6 +361,7 @@ where
             if is_match {
                 processed_docs.push(processed);
             }
+            budget.spend(1).await;
         }
 
         if needs_migration_count > 0 {

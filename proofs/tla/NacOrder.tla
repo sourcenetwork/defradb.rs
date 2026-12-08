@@ -89,8 +89,9 @@
 \*                                       crates/database/db/src/nac/mod.rs NacManager::initialize,
 \*                                       enable, purge;
 \*   - the edge's decision, one lookup   crates/database/db/src/nac/edge.rs EdgeSnapshot::check, check_all,
-\*     per permission                      decide (each identity's permissions, decided ahead by the
-\*                                       engine; the model's FirstMissingIn(snap, ...) is that lookup);
+\*     per permission                      decide, held (each identity's permissions, decided ahead by the
+\*                                       engine while yielding cooperatively; FirstMissingIn(snap, ...) is
+\*                                       that lookup);
 \*                                       crates/engine/acp/src/nac/node_acp/snapshot.rs NodeACP::copy_into;
 \*                                       crates/database/db/src/nac/write.rs NacManager::in_write
 \* HTTP operation traits return HttpError and delegate to private _message

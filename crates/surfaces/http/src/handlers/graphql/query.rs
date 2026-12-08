@@ -62,7 +62,9 @@ fn escaped_conflict_surface(response: &QueryResponse) -> Option<&'static str> {
 /// Parses the query into an AST to avoid false positives from `encrypted_`
 /// appearing inside string literals (e.g. filter values).
 pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> crate::Result<()> {
-    if state.p2p.is_some() {
+    // A field named `encrypted_…` must spell that prefix literally: GraphQL
+    // has no escapes in names, so a query without it needs no parse.
+    if state.p2p.is_some() || !query.contains("encrypted_") {
         return Ok(());
     }
     let parsed = match parse_request_with_limits(query, None, None, state.query_limits) {
@@ -139,6 +141,11 @@ pub(crate) fn graphql_is_write(
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> bool {
+    // Only an operation spelled with the case-sensitive `mutation` keyword is
+    // a mutation, so a document without it is a read and needs no parse.
+    if !query.contains("mutation") {
+        return false;
+    }
     match parse_request_with_limits(query, None, operation_name, limits) {
         Ok(ParsedOperation::Mutation { .. }) => true,
         Ok(_) => false,
@@ -726,5 +733,22 @@ mod tests {
         ));
         assert!(!selects_mutation("{ User { name } }", None));
         assert!(!selects_mutation("mutation { add_User(", None));
+    }
+
+    #[test]
+    fn a_request_without_the_keyword_or_prefix_decides_as_the_parse_does() {
+        let state = state_with_limits(QueryLimits::default());
+        assert!(check_encrypted_fields(&state, "{ User { name } }").is_ok());
+        assert!(check_encrypted_fields(&state, "{ encrypted_User { name } }").is_err());
+        assert!(!graphql_is_write(
+            "query GetUsers { User(filter: { name: { _eq: \"a\" } }) { _docID } }",
+            Some("GetUsers"),
+            QueryLimits::default()
+        ));
+        assert!(graphql_is_write(
+            "mutation { add_User(input: {}) { _docID } }",
+            None,
+            QueryLimits::default()
+        ));
     }
 }

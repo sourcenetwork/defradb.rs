@@ -96,6 +96,9 @@ enum Source {
     Empty,
 }
 
+/// Entries yielded from cache before yielding cooperatively to the worker.
+const SCAN_YIELD_SLICE: u32 = 64;
+
 /// A streaming scan over one key range.
 pub(crate) struct RegolithIterator {
     source: Source,
@@ -118,6 +121,7 @@ pub(crate) struct RegolithIterator {
     /// An entry `seek` pulled off to answer whether one exists, handed
     /// back by the next `next` rather than skipped.
     peeked: Option<KvPair>,
+    budget: workers::Budget,
 }
 
 impl RegolithIterator {
@@ -139,6 +143,7 @@ impl RegolithIterator {
             parts: opts.parts().map(Box::from),
             closed: false,
             peeked: None,
+            budget: workers::Budget::new(SCAN_YIELD_SLICE),
         };
         iter.position(Anchor::RangeStart);
         Ok(iter)
@@ -311,8 +316,16 @@ impl RegolithIterator {
     }
 
     /// The next entry inside the range, or `None` at its end.
+    ///
+    /// Spends cooperative yield budget before advancing the underlying cursor
+    /// so cancelling a pending `next()` future never loses an entry that was
+    /// already stepped (prefix-mismatch skips count against the same budget).
     async fn next_in_range(&mut self) -> Result<Option<KvPair>> {
-        while let Some(pair) = self.step().await? {
+        loop {
+            self.budget.spend(1).await;
+            let Some(pair) = self.step().await? else {
+                return Ok(None);
+            };
             // A reverse walk runs down to `start`, which is inclusive, so it
             // stops at the first key below it; a forward walk runs up to
             // `end`, which is not.
@@ -334,7 +347,6 @@ impl RegolithIterator {
             }
             return Ok(Some(pair));
         }
-        Ok(None)
     }
 }
 
@@ -444,6 +456,9 @@ impl Iterator for RegolithIterator {
         if self.closed {
             return Err(Error::Iterator("seek on a closed iterator".to_string()));
         }
+        // The entry an earlier seek pulled belongs to the old position: a
+        // seek cancelled at its budget yield must not leave it for `next`.
+        self.peeked = None;
         self.position(Anchor::At(key.to_vec()));
         // Pull the entry the seek landed on so the caller learns whether
         // one exists; `next` hands back that same entry.
@@ -532,6 +547,124 @@ mod scan_tests {
 
             assert!(snapshot_lookups > 0);
             assert_eq!(writing_lookups, snapshot_lookups);
+            store.close().await.unwrap();
+        })
+        .unwrap()
+    }
+
+    /// Cancelling a `next()` future that yielded on the cooperative budget
+    /// must not drop the next entry: polling `next()` again returns that exact
+    /// key rather than skipping it.
+    #[test]
+    fn cancelling_next_at_yield_boundary_does_not_drop_entry() {
+        use std::task::{Context, Poll, Waker};
+
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let store = RegolithStore::open(directory.path()).unwrap();
+            let total = SCAN_YIELD_SLICE as usize + 5;
+            let mut seed = store.new_txn(false).await.unwrap();
+            for row in 0..total {
+                seed.set(format!("k/{row:04}").as_bytes(), b"v")
+                    .await
+                    .unwrap();
+            }
+            seed.commit().await.unwrap();
+
+            let expected_key = format!("k/{:04}", SCAN_YIELD_SLICE - 1);
+
+            for readonly in [true, false] {
+                let txn = store.new_txn(readonly).await.unwrap();
+                let mut iter = txn
+                    .iterator(IterOptions::new().with_prefix(b"k/".to_vec()))
+                    .await
+                    .unwrap();
+
+                for row in 0..(SCAN_YIELD_SLICE as usize - 1) {
+                    let pair = iter.next().await.unwrap().expect("expected entry");
+                    assert_eq!(pair.key.as_slice(), format!("k/{row:04}").as_bytes());
+                }
+
+                // The SCAN_YIELD_SLICE-th call hits the cooperative yield boundary.
+                {
+                    let mut fut = iter.next();
+                    let waker = Waker::noop();
+                    let mut cx = Context::from_waker(waker);
+                    let polled = fut.as_mut().poll(&mut cx);
+                    assert!(
+                        matches!(polled, Poll::Pending),
+                        "expected cooperative yield on entry {} (readonly={readonly})",
+                        SCAN_YIELD_SLICE
+                    );
+                    // Drop the pending future without re-polling it.
+                }
+
+                let resumed = iter
+                    .next()
+                    .await
+                    .unwrap()
+                    .expect("cancelled yield must not skip entry");
+                assert_eq!(
+                    resumed.key.as_slice(),
+                    expected_key.as_bytes(),
+                    "entry at yield boundary must not be lost (readonly={readonly})"
+                );
+
+                iter.close().await.unwrap();
+                txn.discard();
+            }
+
+            store.close().await.unwrap();
+        })
+        .unwrap()
+    }
+
+    /// A seek cancelled at its yield leaves no entry from the seek before it:
+    /// the next `next` starts at the new position.
+    #[test]
+    fn a_seek_cancelled_at_its_yield_drops_the_earlier_seeks_entry() {
+        use std::task::{Context, Poll, Waker};
+
+        workers::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let store = RegolithStore::open(directory.path()).unwrap();
+            let mut seed = store.new_txn(false).await.unwrap();
+            for row in 0..2 * SCAN_YIELD_SLICE {
+                seed.set(format!("k/{row:04}").as_bytes(), b"v")
+                    .await
+                    .unwrap();
+            }
+            seed.commit().await.unwrap();
+
+            for readonly in [true, false] {
+                let txn = store.new_txn(readonly).await.unwrap();
+                let mut iter = txn
+                    .iterator(IterOptions::new().with_prefix(b"k/".to_vec()))
+                    .await
+                    .unwrap();
+                // Leave two units of the slice: the first seek spends one
+                // and keeps its entry, the second yields before it steps.
+                for _ in 0..SCAN_YIELD_SLICE - 2 {
+                    iter.next().await.unwrap().expect("an entry");
+                }
+                assert!(iter.seek(b"k/0010").await.unwrap());
+                {
+                    let mut seek = iter.seek(b"k/0050");
+                    let polled = seek.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                    assert!(
+                        matches!(polled, Poll::Pending),
+                        "the second seek yields on its budget (readonly={readonly})"
+                    );
+                }
+                let next = iter.next().await.unwrap().expect("an entry");
+                assert_eq!(
+                    next.key.as_slice(),
+                    b"k/0050",
+                    "next starts where the cancelled seek moved (readonly={readonly})"
+                );
+                iter.close().await.unwrap();
+                txn.discard();
+            }
             store.close().await.unwrap();
         })
         .unwrap()

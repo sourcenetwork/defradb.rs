@@ -523,13 +523,17 @@ impl PlanNode for UpsertNode {
                     );
                     UpsertInput::default()
                 });
+                let mut budget = workers::Budget::new(8);
                 for doc_id_str in doc_ids.clone() {
                     self.upsert_by_id(&doc_id_str, &input, utc_now).await?;
+                    budget.spend(1).await;
                 }
             } else if !self.inputs.is_empty() {
                 // Create new documents from inputs
+                let mut budget = workers::Budget::new(8);
                 for input in self.inputs.clone() {
                     self.create_new(&input).await?;
+                    budget.spend(1).await;
                 }
             } else if let Some(ref input) = self.single_input.clone() {
                 // Single input without docID - create new
