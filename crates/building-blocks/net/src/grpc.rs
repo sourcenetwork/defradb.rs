@@ -121,6 +121,7 @@ impl Endpoint {
         let connector = Connector {
             tls: Ok(TlsConnector::from(tls)),
             connect_timeout: self.connect_timeout,
+            tcp_keepalive: crate::connect::TcpKeepaliveConfig::default(),
             proxies: None,
             resolver: None,
         };

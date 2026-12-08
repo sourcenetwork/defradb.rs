@@ -21,7 +21,7 @@ use super::request::{Parts, RequestBuilder};
 use super::response::{within, Response};
 use super::url::IntoUrl;
 use super::Error;
-use crate::connect::{Connector, Resolve};
+use crate::connect::{Connector, Resolve, TcpKeepaliveConfig};
 use crate::rt::{Busy, ClientExecutor, Inflight, Timer};
 use crate::tls::{Certificate, ClientTls, TlsConnector, Version};
 
@@ -218,6 +218,7 @@ pub struct ClientBuilder {
     edge: Edge,
     timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
+    tcp_keepalive: TcpKeepaliveConfig,
     pool_idle_timeout: Option<Duration>,
     pool_max_idle_per_host: usize,
     proxies: bool,
@@ -232,6 +233,7 @@ impl std::fmt::Debug for ClientBuilder {
         f.debug_struct("ClientBuilder")
             .field("timeout", &self.timeout)
             .field("connect_timeout", &self.connect_timeout)
+            .field("tcp_keepalive", &self.tcp_keepalive)
             .field("pool_idle_timeout", &self.pool_idle_timeout)
             .field("pool_max_idle_per_host", &self.pool_max_idle_per_host)
             .field("proxies", &self.proxies)
@@ -249,6 +251,7 @@ impl ClientBuilder {
             edge,
             timeout: None,
             connect_timeout: None,
+            tcp_keepalive: TcpKeepaliveConfig::default(),
             pool_idle_timeout: Some(Duration::from_secs(90)),
             pool_max_idle_per_host: usize::MAX,
             proxies: true,
@@ -268,6 +271,25 @@ impl ClientBuilder {
 
     pub fn connect_timeout(mut self, limit: Duration) -> Self {
         self.connect_timeout = Some(limit);
+        self
+    }
+
+    /// Enables TCP keepalive probes after a connection is idle for `idle`.
+    pub fn tcp_keepalive(mut self, idle: Option<Duration>) -> Self {
+        self.tcp_keepalive.idle = idle;
+        self
+    }
+
+    /// Sets the interval between unanswered TCP keepalive probes.
+    pub fn tcp_keepalive_interval(mut self, interval: Option<Duration>) -> Self {
+        self.tcp_keepalive.interval = interval;
+        self
+    }
+
+    /// Sets the maximum number of unanswered TCP keepalive probes before the
+    /// kernel closes the connection.
+    pub fn tcp_keepalive_retries(mut self, retries: Option<u32>) -> Self {
+        self.tcp_keepalive.retries = retries;
         self
     }
 
@@ -353,6 +375,7 @@ impl ClientBuilder {
         let connector = Connector {
             tls: tls.map(TlsConnector::from),
             connect_timeout: self.connect_timeout,
+            tcp_keepalive: self.tcp_keepalive,
             proxies: proxies.clone(),
             resolver: self.resolver,
         };
