@@ -145,10 +145,10 @@ fn flat_returns_the_exact_ranking() {
 /// The two algorithms answer the same question, so on a corpus small enough for
 /// the graph to be exact they must return the same documents.
 #[test]
-fn flat_and_hnsw_agree_on_a_small_corpus() {
+fn flat_and_hnsw_agree_above_the_search_breadth() {
     workers::block_on(async {
         let mut corpus = crate::support::Corpus::new(0xA6B3);
-        let vectors = corpus.vectors(60, DIMENSIONS as usize);
+        let vectors = corpus.vectors(65, DIMENSIONS as usize);
         let query: Vec<f64> = vectors[3].iter().map(|x| *x as f64).collect();
 
         let flat = ranked(VectorAlgorithm::Flat, &vectors, &query, 5).await;
@@ -247,7 +247,7 @@ fn the_ivfpq_algorithm_is_selectable() {
 
         let store = RegolithStore::in_memory().unwrap();
         let mut corpus = crate::support::Corpus::new(0x1F);
-        let vectors = corpus.vectors(60, DIMENSIONS as usize);
+        let vectors = corpus.vectors(65, DIMENSIONS as usize);
 
         let mut write = txn(&store).await;
         for (i, vector) in vectors.iter().enumerate() {

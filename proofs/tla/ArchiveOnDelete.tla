@@ -121,7 +121,7 @@
 \*                        check_doc_access_with_projection,
 \*                        check_doc_access_with_prepared_inputs, doc_read_access and
 \*                        OverlayChecker::object_access: decided_by_owed_archive, then
-\*                        owed_creator, then is_doc_registered_with_projection (the
+\*                        owed_creator, then document_registration_with_projection (the
 \*                        unregistered rule), then the provider. First = "archive" is
 \*                        that order; the other values put a later check ahead of it
 \*   ReadHistory, HistoryActorOnly   check_commit_read_access_as -> decided_by_owed:

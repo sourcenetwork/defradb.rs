@@ -163,6 +163,14 @@ pub enum Error {
     #[cfg(feature = "p2p")]
     #[error("pinc peer failed to start: {0}")]
     PincStart(#[source] defra_p2p_adapter::Error),
+    /// An application topic operation was refused.
+    #[cfg(feature = "p2p")]
+    #[error(transparent)]
+    P2pTopic(defra_p2p_adapter::P2PError),
+    /// Application topics are available only through pinc.
+    #[cfg(feature = "p2p")]
+    #[error("application topics require the pinc transport")]
+    P2pTopicTransport,
     /// The HTTP server was configured on a node with no network runtime.
     #[error("the HTTP server needs the network runtime")]
     HttpNeedsNetwork,
@@ -204,6 +212,10 @@ pub enum Error {
     /// to keep.
     #[error("an identity-only node needs a node identity")]
     IdentityOnlyNeedsIdentity,
+    /// [`crate::NodeBuilder::with_identity_only`] on a node whose document
+    /// access control is Vera.
+    #[error(transparent)]
+    SigningOffInVeraMode(#[from] defra_core::signing_mode::SigningOffInVeraMode),
     /// Node ACP needs a node identity.
     #[error("can not start nac without identity")]
     NodeAcpNeedsIdentity,
@@ -230,6 +242,21 @@ pub enum Error {
     /// The in-memory regolith store did not open.
     #[error("failed to open in-memory regolith: {0}")]
     MemoryStoreOpen(#[source] storage::Error),
+    /// A purge was asked of a node not in development mode, Go's text.
+    #[error("operation not permitted whilst development mode is disabled. Operation: Purge")]
+    PurgeNeedsDevelopment,
+    /// A purge was asked of a node built without a purge handler.
+    #[error("purge needs the embedding application to wipe the store and restart the node: register a purge handler (NodeBuilder::with_purge_handler)")]
+    PurgeNeedsHandler,
+    /// `shutdown_and_wipe` was called on a node another caller shut down.
+    #[error("the node was already shut down by another caller; nothing was wiped")]
+    WipeAfterShutdown,
+    /// `shutdown_and_wipe` was called while another handle held the node.
+    #[error("the node shut down but another handle to it still holds its store open; drop every other handle before shutdown_and_wipe; nothing was wiped")]
+    WipeWhileHeld,
+    /// The store or a directory the node owns could not be wiped.
+    #[error("failed to wipe the store: {0}")]
+    Wipe(#[source] storage::Error),
     /// The database did not open.
     #[error("failed to open database: {0}")]
     DatabaseOpen(#[source] db::Error),

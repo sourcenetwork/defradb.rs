@@ -12,7 +12,7 @@ const BLOCK: usize = 6;
 /// Keeps a candidate unless an edge already kept is `alpha` times closer to it
 /// than the base is.
 ///
-/// At `alpha = 1` this is [`Heuristic`](super::Heuristic). Above 1 it keeps
+/// At `alpha = 1` the diversity comparison is HNSW's heuristic. Above 1 it keeps
 /// longer edges, which is what lets a graph stay navigable across inserts and
 /// deletes. Distances are Euclidean on the stored vectors whatever the index
 /// metric, because that is the space `alpha` is defined in; under cosine the
