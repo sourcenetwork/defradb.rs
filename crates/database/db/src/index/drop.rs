@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use defra_core::Action;
-use futures::channel::oneshot;
 use schema::IndexDescription;
 use serde::{Deserialize, Serialize};
 use storage::corekv::{
@@ -26,7 +25,7 @@ use crate::collection::Collection;
 use crate::database::action::{
     action_executions, delete_action_record, stage_action_failure, ActionExecutionLease,
 };
-use crate::database::spawn::spawn_task;
+use crate::database::spawn::spawn_reported;
 use crate::error::{Error, Result};
 use crate::index::manager::{retire_index_id, IndexType};
 use crate::index::pages::{Page, PAGE_ITEMS};
@@ -108,17 +107,14 @@ where
             dropped.progress.index.id,
         );
         self.publish_started_action(&dropped.lease);
-        let (done, outcome) = oneshot::channel();
         let db = Arc::clone(self);
-        spawn_task(self.pool(), "db::index_drop", async move {
-            let _ = done.send(
-                db.remove_dropped_entries(dropped.lease, dropped.collection_id, dropped.progress)
-                    .await,
-            );
-        });
         // The drop stands once its commit lands: a failed removal is logged
         // and kept on the drop record, which the next start finishes.
-        let _ = outcome.await;
+        let _ = spawn_reported(self.pool(), "db::index_drop", async move {
+            db.remove_dropped_entries(dropped.lease, dropped.collection_id, dropped.progress)
+                .await
+        })
+        .await;
         Ok(())
     }
 
