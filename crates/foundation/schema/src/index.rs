@@ -5,7 +5,7 @@
 use defra_core::vector::Metric;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::VectorIndexMaintenance;
+use crate::{DeferredVectorIndexConfig, VectorIndexMaintenance};
 
 /// Describes a field within an index.
 /// Matches Go's IndexedFieldDescription.
@@ -691,6 +691,10 @@ pub struct VectorIndexDescription {
         skip_serializing_if = "VectorIndexMaintenance::is_sync"
     )]
     pub maintenance: VectorIndexMaintenance,
+    /// The `deferred` object, only with `maintenance: DEFERRED`. Omitted when
+    /// unset.
+    #[serde(rename = "Deferred", default, skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<DeferredVectorIndexConfig>,
 }
 
 impl VectorIndexDescription {
@@ -914,6 +918,7 @@ impl VectorIndexDescription {
             ssg: matches!(algorithm, VectorAlgorithm::Ssg).then(SsgParams::default),
             diskann: matches!(algorithm, VectorAlgorithm::DiskAnn).then(DiskAnnParams::default),
             maintenance: VectorIndexMaintenance::Sync,
+            deferred: None,
         }
     }
 
@@ -939,6 +944,11 @@ impl VectorIndexDescription {
                 "index '{index_name}' cannot rank by {}: the {} algorithm does not order it",
                 self.metric.as_str(),
                 self.algorithm.as_str()
+            ));
+        }
+        if self.deferred.is_some() && !self.maintenance.is_deferred() {
+            errs.push(format!(
+                "index '{index_name}' cannot set deferred parameters unless maintenance is DEFERRED"
             ));
         }
         errs

@@ -19,4 +19,17 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        // An index's create or drop waits for the task it hands the work
+        // to, and that task lets go of the database before it answers. A
+        // caller that then closes, drops and reopens the directory finds it
+        // free even when the database has no pool whose stop waits for the task.
+        family: "Index build gate and close",
+        name: "INV_ReopenFindsDirectoryFree / LIVE_Reopens",
+        axis: Tla,
+        anchor: "crates/database/db/src/database/spawn.rs spawn_reported; crates/database/db/src/index/create.rs DB::backfill_defined_index; crates/database/db/src/index/drop.rs DB::drop_index; crates/database/db/src/index/in_txn.rs DB::create_index_in, DB::drop_index_in; crates/database/db/src/database/mod.rs DB::close",
+        model_ref: "MC_DetachedReport_{Green,Green_PooledAnswerFirst,Red_AnswerFirst}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/src/database/spawn.rs a_reported_task_lets_go_of_what_it_holds_before_its_output_arrives",
+    },
 ];

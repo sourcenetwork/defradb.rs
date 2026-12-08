@@ -48,6 +48,11 @@ pub struct PincEndpointConfig {
     /// How long a block sync (a CAR fetch) waits for a provider's blocks
     /// once its request is written.
     pub block_sync_timeout: Duration,
+    /// How long writing a request may go without the peer taking any of
+    /// its bytes, once its stream is open. A peer that stops taking them has
+    /// the stream reset then, so the request ends instead of waiting on it;
+    /// a slow peer that keeps taking bytes renews it.
+    pub request_write_timeout: Duration,
     /// The hubs topic broadcast runs through, as `<peer id>@<udp address>`,
     /// at most four. pinc topics travel through a hub: with none, a node's
     /// subscriptions and publishes reach no one. A hub that runs the relay
@@ -65,6 +70,8 @@ impl PincEndpointConfig {
     pub const DEFAULT_MAX_TASKS: usize = 8192;
     /// The default block sync timeout, Go's `net.p2pblocksynctimeout`.
     pub const DEFAULT_BLOCK_SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+    /// The default request write timeout, as long as a reply may take.
+    pub const DEFAULT_REQUEST_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
     pub fn new(seed: Zeroizing<[u8; 32]>, bind: SocketAddr) -> Self {
         Self {
@@ -76,6 +83,7 @@ impl PincEndpointConfig {
             max_connections: Self::DEFAULT_MAX_CONNECTIONS,
             max_tasks: Self::DEFAULT_MAX_TASKS,
             block_sync_timeout: Self::DEFAULT_BLOCK_SYNC_TIMEOUT,
+            request_write_timeout: Self::DEFAULT_REQUEST_WRITE_TIMEOUT,
             hubs: Vec::new(),
             stream_protocols: Vec::new(),
         }
@@ -91,6 +99,7 @@ impl std::fmt::Debug for PincEndpointConfig {
             .field("max_connections", &self.max_connections)
             .field("max_tasks", &self.max_tasks)
             .field("block_sync_timeout", &self.block_sync_timeout)
+            .field("request_write_timeout", &self.request_write_timeout)
             .field("hubs", &self.hubs)
             .field("stream_protocols", &self.stream_protocols.len())
             .finish_non_exhaustive()

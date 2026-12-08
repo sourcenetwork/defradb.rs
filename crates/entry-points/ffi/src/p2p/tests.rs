@@ -135,6 +135,30 @@ mod pinc {
         })
     }
 
+    /// `pinc_public_addrs` reach the node: its peer info lists them ahead
+    /// of the loopback address it binds.
+    #[test]
+    #[mantra_macros::req_test("defra.cli.pinc.public_addrs")]
+    fn a_public_address_is_listed_first() {
+        let listen = cstr("127.0.0.1:0");
+        let public = cstr("203.0.113.7:9171");
+        let node = node_with(NodeInitOptions {
+            disable_p2p: 0,
+            listening_addresses: listen.as_ptr(),
+            pinc_public_addrs: public.as_ptr(),
+            ..local_options()
+        });
+        address(node);
+        let info = ok_json(defra_p2p_info(node, 0));
+        assert!(
+            info[0]
+                .as_str()
+                .is_some_and(|addr| addr.ends_with("@203.0.113.7:9171")),
+            "{info}"
+        );
+        close(node);
+    }
+
     /// Polls `read` until it answers `want`, or fails after 20 seconds.
     fn eventually<R>(want: Value, read: R)
     where

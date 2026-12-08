@@ -129,6 +129,9 @@ pub enum Error {
     #[error("invalid ACP type: {0}")]
     InvalidAcpType(String),
 
+    #[error(transparent)]
+    SigningOffInVeraMode(#[from] defra_core::signing_mode::SigningOffInVeraMode),
+
     #[error("storage error: {0}")]
     Storage(#[from] storage::Error),
 
@@ -153,6 +156,8 @@ pub enum Error {
     #[error("signal handling error: {0}")]
     Signal(String),
 
+    #[error("purge stopped the node without wiping it: {0}")]
+    PurgeTeardown(String),
     #[error("JSON serialization error: {0}")]
     JsonSerialization(#[from] serde_json::Error),
 

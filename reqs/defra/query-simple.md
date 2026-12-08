@@ -515,6 +515,13 @@ A graph-only query on such an index must be answered from the vector index: orde
 
 The deferred backlog's part is checked by the db tests `index::deferred_vector::a_graph_only_search_leaves_out_the_backlog` and `a_graph_only_search_of_an_empty_graph_returns_nothing`: the node drains a deferred index on every commit, so no client scenario can hold a write in the backlog for a query to skip.
 
+# `defra.query.simple.similarity.hnsw_repeated_vectors`: HNSW keeps routes beyond the search breadth
+
+- **Parents:** ["go.query.simple.similarity"]
+- **Scenarios:** ["query::simple::with_similarity_hnsw_repeated_vectors::hnsw_finds_a_distinct_match_beyond_the_search_breadth"]
+
+With default HNSW settings, inserting 100 copies of `[0, 1, 0]` followed by one `[1, 0, 0]` returns the latter at similarity 1 for a `[1, 0, 0]` query with `limit: 1`.
+
 # `defra.query.simple.similarity.filtered_vector_warning`: Exact scoring for top-level filtered similarity
 
 - **Parents:** ["go.query.simple.similarity"]

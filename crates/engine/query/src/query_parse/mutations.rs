@@ -59,9 +59,13 @@ pub(super) fn parse_field_to_mutation(
         MutationType::Truncate => Mutation::truncate(&collection_name),
     };
 
-    // Capture GraphQL alias if present (e.g., "john: update_Users(...)")
-    if let Some(ref alias) = field.alias {
-        mutation = mutation.with_alias(alias.clone());
+    // Answer under the alias, or under the name written when it is not the canonical one.
+    match &field.alias {
+        Some(alias) => mutation = mutation.with_alias(alias.clone()),
+        None if mutation.output_name() != *field_name => {
+            mutation = mutation.with_alias(field_name.clone())
+        }
+        None => {}
     }
 
     // Track if input argument was present (even if null)

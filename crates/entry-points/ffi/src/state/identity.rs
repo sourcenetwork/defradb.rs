@@ -46,6 +46,7 @@ impl IdentityState {
             crypto::KeyType::Ed25519 => SigningKeyType::Ed25519,
             crypto::KeyType::Secp256k1 => SigningKeyType::Secp256k1,
             crypto::KeyType::Secp256r1 => SigningKeyType::Secp256r1,
+            crypto::KeyType::MlDsa65 => SigningKeyType::MlDsa65,
             other => return Err(crate::Error::UnsupportedIdentityKeyType(other)),
         };
         let private_key = Zeroizing::new(identity.private_key_bytes());

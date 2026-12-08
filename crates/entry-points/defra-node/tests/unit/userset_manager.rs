@@ -62,7 +62,7 @@ async fn create(
     collection: &str,
     name: &str,
 ) -> String {
-    let query = format!("mutation {{ create_{collection}(input:{{name:\"{name}\"}}) {{_docID}} }}");
+    let query = format!("mutation {{ add_{collection}(input:{{name:\"{name}\"}}) {{_docID}} }}");
     let result = node
         .execute_request(
             signer

@@ -331,6 +331,45 @@ impl Default for DatastoreConfig {
     }
 }
 
+impl DatastoreConfig {
+    /// Validate the datastore configuration.
+    pub fn validate(&self) -> Result<()> {
+        // A merge takes at least the collection root, so 0 fails every one.
+        if self.max_merge_depth == 0 {
+            return Err(Error::InvalidConfig(
+                "max merge depth must be at least 1".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_max_merge_depth_of_zero_is_refused() {
+        let config = DatastoreConfig {
+            max_merge_depth: 0,
+            ..DatastoreConfig::default()
+        };
+        let error = config.validate().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("max merge depth must be at least 1"),
+            "{error}"
+        );
+        assert!(DatastoreConfig {
+            max_merge_depth: 1,
+            ..DatastoreConfig::default()
+        }
+        .validate()
+        .is_ok());
+    }
+}
+
 /// Network configuration. An unknown key fails the load, naming it: a stale
 /// `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` would
 /// otherwise leave the node accepting every peer without a word.
@@ -348,7 +387,10 @@ pub struct NetConfig {
     /// each interface's address, never loopback.
     #[serde(default)]
     pub pinc_bind_addr: Option<std::net::IpAddr>,
-    /// The UDP port the pinc endpoint binds. Unset lets the OS pick one.
+    /// The UDP port the pinc endpoint binds. Unset binds
+    /// [`NetConfig::DEFAULT_PINC_PORT`], Go's default P2P port, so the node
+    /// comes back on the address its peers hold after a restart. `0` lets the
+    /// OS pick a port, which may change on each start.
     #[serde(default)]
     pub pinc_bind_port: Option<u16>,
     /// Addresses peers reach the node at that are on none of its
@@ -388,6 +430,10 @@ pub struct NetConfig {
     /// Max concurrent DAG fetches across all peers. Default: 4.
     #[serde(default = "default_max_concurrent_dag_fetches")]
     pub p2p_max_concurrent_dag_fetches: usize,
+    /// Max CAR serves run at once for peers catching up from this node.
+    /// Default: 16.
+    #[serde(default = "default_max_active_car_serves")]
+    pub p2p_max_active_car_serves: usize,
     /// Seconds an unacknowledged pending-DAG entry lives before eviction; an
     /// acknowledged entry does not expire. Default: 300.
     #[serde(default = "default_pending_dag_ttl_secs")]
@@ -426,6 +472,9 @@ fn default_max_pending_dags() -> usize {
 fn default_max_concurrent_dag_fetches() -> usize {
     p2p::sync::DEFAULT_MAX_CONCURRENT_DAG_FETCHES
 }
+fn default_max_active_car_serves() -> usize {
+    p2p::sync::DEFAULT_MAX_ACTIVE_CAR_SERVES
+}
 fn default_pending_dag_ttl_secs() -> u64 {
     p2p::sync::PENDING_DAG_TTL.as_secs()
 }
@@ -453,6 +502,7 @@ impl Default for NetConfig {
             p2p_max_doc_sync_request_doc_ids: default_max_doc_sync_request_doc_ids(),
             p2p_max_pending_dags: default_max_pending_dags(),
             p2p_max_concurrent_dag_fetches: default_max_concurrent_dag_fetches(),
+            p2p_max_active_car_serves: default_max_active_car_serves(),
             p2p_pending_dag_ttl_secs: default_pending_dag_ttl_secs(),
             p2p_rebroadcast_on_merge: false,
             p2p_push_queue_capacity: default_push_queue_capacity(),
@@ -463,17 +513,22 @@ impl Default for NetConfig {
 }
 
 impl NetConfig {
+    /// The UDP port the pinc endpoint binds when `pinc_bind_port` is unset:
+    /// 9171, the port Go DefraDB listens on by default.
+    pub const DEFAULT_PINC_PORT: u16 = 9171;
+
     /// The address the pinc endpoint binds: `pinc_bind_addr`, loopback when
-    /// unset, on `pinc_bind_port`, a port the OS picks when unset.
+    /// unset, on `pinc_bind_port`, [`Self::DEFAULT_PINC_PORT`] when unset.
     pub fn pinc_bind(&self) -> std::net::SocketAddr {
         std::net::SocketAddr::new(
             self.pinc_bind_addr
                 .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1])),
-            self.pinc_bind_port.unwrap_or(0),
+            self.pinc_bind_port.unwrap_or(Self::DEFAULT_PINC_PORT),
         )
     }
 
-    /// Validate the network configuration
+    /// Validate the network configuration: what the pinc endpoint would
+    /// refuse at start is refused here first, with the endpoint's words.
     pub fn validate(&self) -> Result<()> {
         if self.p2p_disabled {
             return Ok(());
@@ -481,6 +536,11 @@ impl NetConfig {
         for addr in self.peers.iter().chain(&self.pinc_hubs) {
             defra_pinc::parse_public_peer_addr(addr)
                 .map_err(|e| Error::InvalidConfig(format!("invalid pinc address {addr}: {e}")))?;
+        }
+        defra_pinc::check_hub_count(self.pinc_hubs.len())
+            .map_err(|e| Error::InvalidConfig(e.to_string()))?;
+        for id in &self.pinc_allowed_peers {
+            defra_pinc::check_allowed_peer(id).map_err(|e| Error::InvalidConfig(e.to_string()))?;
         }
         Ok(())
     }

@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use crate::request::{on_scope, Request};
 use crate::target::non_empty;
 use crate::types::DefraResult;
@@ -21,11 +19,7 @@ pub unsafe fn defra_encrypted_index_list(
 ) -> DefraResult {
     ffi_entry! {
         let collection_name = non_empty(collection_name);
-        let permission = match collection_name {
-            Some(_) => NodePermission::EncryptedIndexList,
-            None => NodePermission::EncryptedIndexListAll,
-        };
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, permission));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let node = try_ffi!(request.node_handle());
         let scope = try_ffi!(request.node_scope());
 

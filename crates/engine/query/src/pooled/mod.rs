@@ -358,6 +358,14 @@ impl QueryExecutor for PooledExecutor {
         self.inner.acp_light_client_status_as(context).await
     }
 
+    async fn check_node_access_as(
+        &self,
+        context: &RequestContext,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        self.inner.check_node_access_as(context, permission).await
+    }
+
     async fn nac_status_as(&self, context: &RequestContext) -> crate::Result<acp::nac::NacStatus> {
         self.inner.nac_status_as(context).await
     }

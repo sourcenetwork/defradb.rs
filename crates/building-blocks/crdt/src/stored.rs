@@ -129,6 +129,138 @@ impl Part<'_> {
     {
         crdts.part_crdt(self.kind).materialize(self)
     }
+
+    /// The part as an owned field, its bytes copied.
+    pub fn to_field(self) -> StoredField {
+        StoredField {
+            name: self.name.to_owned(),
+            kind: self.kind,
+            priority: self.priority,
+            value: self.value.to_vec(),
+        }
+    }
+
+    /// The part as an owned state for operand parts of `incoming` bytes to
+    /// merge into. A custom type may grow its state in place, so its copy
+    /// has room for them; a native type's merge puts a new buffer in place
+    /// of its state, so its copy has none.
+    pub fn to_merge_state(self, incoming: usize) -> StoredField {
+        let room = match self.kind {
+            ValueKind::Custom(_) => incoming,
+            _ => 0,
+        };
+        let mut value = Vec::with_capacity(self.value.len() + room);
+        value.extend_from_slice(self.value);
+        StoredField {
+            name: self.name.to_owned(),
+            kind: self.kind,
+            priority: self.priority,
+            value,
+        }
+    }
+}
+
+/// A document value read in place: each part borrows the stored bytes, so a
+/// reader copies only the parts it keeps.
+#[derive(Debug, Default, Clone)]
+pub struct StoredParts<'a> {
+    pub fields: BTreeMap<u32, Part<'a>>,
+}
+
+impl<'a> StoredParts<'a> {
+    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        Self::decode_inner(bytes, true)
+    }
+
+    fn decode_inner(bytes: &'a [u8], validate_values: bool) -> Option<Self> {
+        let mut input = bytes.strip_prefix(MAGIC)?;
+        let count = u32::from_be_bytes(take(&mut input, 4)?.try_into().ok()?) as usize;
+        // Every field has at least 21 bytes of header. Never allocate from an
+        // unchecked on-disk count, and never accept duplicate IDs or names.
+        if count > input.len() / 21 {
+            return None;
+        }
+        let mut fields = BTreeMap::new();
+        for _ in 0..count {
+            let id = u32::from_be_bytes(take(&mut input, 4)?.try_into().ok()?);
+            let kind = ValueKind::decode(&mut input)?;
+            let priority = u64::from_be_bytes(take(&mut input, 8)?.try_into().ok()?);
+            let name = std::str::from_utf8(take_sized(&mut input)?).ok()?;
+            let part = Part {
+                name,
+                kind,
+                priority,
+                value: take_sized(&mut input)?,
+            };
+            if name.is_empty()
+                || (validate_values && !part.is_valid())
+                || fields.insert(id, part).is_some()
+            {
+                return None;
+            }
+        }
+        let mut names: Vec<_> = fields.values().map(|part| part.name).collect();
+        names.sort_unstable();
+        if names.windows(2).any(|pair| pair[0] == pair[1]) {
+            return None;
+        }
+        input.is_empty().then_some(Self { fields })
+    }
+
+    /// Whether `part` at `id` names its field as this value does, so an
+    /// operand holding it applies here: the part this value holds at `id`
+    /// has the same name and kind, or, with none there, no part has the name.
+    pub fn admits(&self, id: u32, part: Part<'_>) -> bool {
+        match self.fields.get(&id) {
+            Some(stored) => stored.name == part.name && stored.kind == part.kind,
+            None => self.fields.values().all(|stored| stored.name != part.name),
+        }
+    }
+
+    pub fn materialize<C, R>(&self, collection: C, crdts: &R) -> Option<Document>
+    where
+        C: Into<Arc<CollectionVersion>>,
+        R: PartCrdts + ?Sized,
+    {
+        materialize(self.fields.values().copied(), collection, crdts)
+    }
+
+    /// The value as an owned document, every part's bytes copied.
+    pub fn to_document(&self) -> StoredDocument {
+        StoredDocument {
+            fields: self
+                .fields
+                .iter()
+                .map(|(id, part)| (*id, part.to_field()))
+                .collect(),
+        }
+    }
+}
+
+/// The document `parts` read as: a part of a custom type the node lacks
+/// stays stored, unread, since the node's queries do not have its field.
+fn materialize<'a, C, R>(
+    parts: impl Iterator<Item = Part<'a>>,
+    collection: C,
+    crdts: &R,
+) -> Option<Document>
+where
+    C: Into<Arc<CollectionVersion>>,
+    R: PartCrdts + ?Sized,
+{
+    let mut doc = Document::new(collection);
+    for part in parts {
+        let crdt = crdts.part_crdt(part.kind);
+        if crdt.registered().is_none() {
+            continue;
+        }
+        let value = crdt.materialize(part)?;
+        if !value.is_nil() {
+            doc.load(part.name.to_owned(), value);
+        }
+    }
+    doc.clean();
+    Some(doc)
 }
 
 /// `prefix`, then the document value of `parts`: what
@@ -200,7 +332,7 @@ impl StoredDocument {
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::decode_inner(bytes, true)
+        StoredParts::decode(bytes).map(|parts| parts.to_document())
     }
 
     /// Whether `bytes` are in this format rather than a whole CBOR value
@@ -209,64 +341,16 @@ impl StoredDocument {
         bytes.starts_with(MAGIC)
     }
 
-    fn decode_inner(bytes: &[u8], validate_values: bool) -> Option<Self> {
-        let mut input = bytes.strip_prefix(MAGIC)?;
-        let count = u32::from_be_bytes(take(&mut input, 4)?.try_into().ok()?) as usize;
-        // Every field has at least 21 bytes of header. Never allocate from an
-        // unchecked on-disk count, and never accept duplicate IDs or names.
-        if count > input.len() / 21 {
-            return None;
-        }
-        let mut fields = BTreeMap::new();
-        for _ in 0..count {
-            let id = u32::from_be_bytes(take(&mut input, 4)?.try_into().ok()?);
-            let kind = ValueKind::decode(&mut input)?;
-            let priority = u64::from_be_bytes(take(&mut input, 8)?.try_into().ok()?);
-            let name = std::str::from_utf8(take_sized(&mut input)?)
-                .ok()?
-                .to_owned();
-            let value = take_sized(&mut input)?.to_vec();
-            let field = StoredField {
-                name,
-                kind,
-                priority,
-                value,
-            };
-            if field.name.is_empty()
-                || (validate_values && !field.part().is_valid())
-                || fields.insert(id, field).is_some()
-            {
-                return None;
-            }
-        }
-        let mut names: Vec<_> = fields.values().map(|field| field.name.as_str()).collect();
-        names.sort_unstable();
-        if names.windows(2).any(|pair| pair[0] == pair[1]) {
-            return None;
-        }
-        input.is_empty().then_some(Self { fields })
-    }
-
     pub fn materialize<C, R>(&self, collection: C, crdts: &R) -> Option<Document>
     where
         C: Into<Arc<CollectionVersion>>,
         R: PartCrdts + ?Sized,
     {
-        let mut doc = Document::new(collection);
-        for field in self.fields.values() {
-            let crdt = crdts.part_crdt(field.kind);
-            // A part of a custom type the node lacks stays stored, unread: the
-            // node's queries do not have its field.
-            if crdt.registered().is_none() {
-                continue;
-            }
-            let value = crdt.materialize(field.part())?;
-            if !value.is_nil() {
-                doc.load(field.name.clone(), value);
-            }
-        }
-        doc.clean();
-        Some(doc)
+        materialize(
+            self.fields.values().map(StoredField::part),
+            collection,
+            crdts,
+        )
     }
 
     /// Apply one operand in commit order: each part merges into the part of
@@ -343,8 +427,8 @@ where
     R: PartCrdts + ?Sized,
 {
     (if StoredDocument::is_field_format(bytes) {
-        StoredDocument::decode_inner(bytes, false)
-            .and_then(|value| value.materialize(collection, crdts))
+        StoredParts::decode_inner(bytes, false)
+            .and_then(|parts| parts.materialize(collection, crdts))
             .ok_or_else(|| Error::CborDecode("invalid local document value".into()))
     } else {
         Document::from_cbor(bytes, collection)

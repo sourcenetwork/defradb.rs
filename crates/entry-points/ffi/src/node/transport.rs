@@ -68,6 +68,9 @@ fn sync_tuning(
     if options.max_concurrent_push_tasks > 0 {
         tuning.max_concurrent_push_tasks = options.max_concurrent_push_tasks;
     }
+    if options.max_active_car_serves > 0 {
+        tuning.max_active_car_serves = options.max_active_car_serves;
+    }
     if options.max_doc_sync_request_doc_ids > 0 {
         tuning.max_doc_sync_request_doc_ids = options.max_doc_sync_request_doc_ids;
     }
@@ -81,9 +84,10 @@ fn sync_tuning(
 }
 
 /// The pinc node `options` describe: it binds `listening_addresses` (one
-/// `ip:port`, loopback on a port the OS picks when empty), dials
-/// `peers` once started, runs topics through `pinc_hubs`, and admits the
-/// peers `pinc_allowed_peers` names, or every peer when it names none.
+/// `ip:port`, loopback on a port the OS picks when empty), lists
+/// `pinc_public_addrs` first, dials `peers` once started, runs topics
+/// through `pinc_hubs`, and admits the peers `pinc_allowed_peers` names, or
+/// every peer when it names none.
 ///
 /// # Safety
 ///
@@ -101,6 +105,14 @@ unsafe fn pinc(
             .map_err(|error| format!("invalid listening address '{}': {}", addr, error))?,
         _ => return Err("a pinc node listens on one address".to_string()),
     };
+    let public_addrs = split_comma_separated(&go_string(options.pinc_public_addrs))
+        .iter()
+        .map(|addr| {
+            addr.trim()
+                .parse()
+                .map_err(|error| format!("invalid pinc_public_addrs address '{addr}': {error}"))
+        })
+        .collect::<Result<Vec<std::net::SocketAddr>, String>>()?;
     let checked = |field: &str, addrs: Vec<String>| {
         addrs
             .into_iter()
@@ -128,6 +140,7 @@ unsafe fn pinc(
     };
     Ok(defra_node::TransportConfig::Pinc(defra_node::PincConfig {
         bind,
+        public_addrs,
         allowlist,
         hubs,
         bootstrap_peers,
@@ -193,6 +206,7 @@ mod tests {
             pinc_hubs: hubs.as_ptr(),
             pinc_allowed_peers: allowed.as_ptr(),
             max_concurrent_dag_fetches: 2,
+            max_active_car_serves: 3,
             ..NodeInitOptions::default()
         })
         .unwrap();
@@ -209,6 +223,7 @@ mod tests {
             _ => panic!("the allowlist was dropped"),
         }
         assert_eq!(config.sync.max_concurrent_dag_fetches, 2);
+        assert_eq!(config.sync.max_active_car_serves, 3);
     }
 
     #[test]
@@ -243,6 +258,13 @@ mod tests {
                     ..NodeInitOptions::default()
                 },
                 "pinc_hubs",
+            ),
+            (
+                NodeInitOptions {
+                    pinc_public_addrs: multiaddr.as_ptr(),
+                    ..NodeInitOptions::default()
+                },
+                "pinc_public_addrs",
             ),
         ] {
             let error = pinc_config(&options).unwrap_err();

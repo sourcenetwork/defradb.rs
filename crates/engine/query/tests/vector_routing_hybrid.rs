@@ -44,6 +44,7 @@ fn index(id: u32, metric: DistanceMetric, maintenance: VectorIndexMaintenance) -
         ssg: None,
         diskann: None,
         maintenance,
+        deferred: None,
     })
 }
 

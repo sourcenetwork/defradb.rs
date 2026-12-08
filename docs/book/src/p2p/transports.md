@@ -7,7 +7,7 @@ Go node and a Rust node cannot connect and documents do not replicate between th
 info and active peers list pinc addresses (`<peer id>@<ip>:<port>`), not Go's
 multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
 
-- **Direct connections (QUIC over UDP)**: every Defra protocol, embedder stream
+- **Direct connections (pinc's own encrypted transport over UDP)**: every Defra protocol, embedder stream
   protocols included, is a tagged stream on one connection per peer. One endpoint task
   owns all pinc state and is commanded over a bounded channel
   ([`crates/database/pinc/src/endpoint.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/endpoint.rs));
@@ -15,10 +15,14 @@ multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
 - **Topics through hubs**: gossip head hints and the KMS key exchange are published on
   topics that hubs carry to every node that joined them
   ([`crates/database/pinc/src/topics.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/topics.rs)).
-  A node names its hubs (`net.pinc_hubs`); `defradb hub` runs one. A node that names
-  none syncs only over direct requests. A topic message is at most 64 KiB: a larger
-  publish fails with `GossipTooLarge` before anything is sent, and the KMS splits its
-  key requests so that each request and its reply fit (470 keys a request).
+  A node names its hubs (`net.pinc_hubs`); `defradb hub` runs one. Topics go only
+  through hubs, never peer to peer: a node that names none syncs only over direct
+  requests, and a node takes a hub's message only while it holds a session with some
+  peer. A topic message is at most 64 KiB: an update
+  announcement over that goes to every connected peer as a direct PushLog request
+  instead, a larger raw publish fails with `GossipTooLarge` before anything is sent, and
+  the KMS splits its key requests so that each request and its reply fit (470 keys a
+  request).
 - **Relay through a hub**: `defradb hub --relay` (off by default) also relays sessions
   between its members, so two nodes behind NATs reach each other by peer id alone,
   without knowing each other's address, until a direct path works. It relays over UDP
@@ -34,10 +38,12 @@ The browser client runs no P2P.
 ## Binding and addresses
 
 `defradb start` binds `net.pinc_bind_addr`, `127.0.0.1` when unset, on
-`net.pinc_bind_port` (a port the OS picks when unset). Bound where other hosts can
-reach it with an empty `net.pinc_allowed_peers`, it logs a warning: any peer may
-connect. An embedder (`defra-node`, the FFI) that names no bind binds `127.0.0.1` on a
-port the OS picks too; it names `0.0.0.0:<port>` to listen on every interface.
+`net.pinc_bind_port` (9171, Go's port, when unset, so a restarted node comes back on the
+address its peers hold; `0` lets the OS pick a port, which may change on each start). Bound where
+other hosts can reach it with an empty `net.pinc_allowed_peers`, it logs a warning: any
+peer may connect. An embedder (`defra-node`, the FFI) that names no bind binds
+`127.0.0.1` on a port the OS picks, as a process may run more than one; it names
+`0.0.0.0:<port>` to listen on every interface.
 
 A node bound on a wildcard address lists one address per interface, never loopback or
 IPv6 link-local. The addresses in `net.pinc_public_addrs` (`--pinc-public-addrs`; for a
@@ -64,7 +70,7 @@ recorded in the `defradb.pinc.stream.handler.hold` histogram.
 ## Peer identity
 
 A node has one peer key (Ed25519, from the keyring: name `peer-key`); its seed is the
-pinc identity, and a peer is addressed as `<peer id>@<udp address>`. The QUIC layer
+pinc identity, and a peer is addressed as `<peer id>@<udp address>`. pinc's handshake
 authenticates the connection; on top of it, an optional Defra identity challenge binds
 the peer's Defra DID to the connection. An FFI node keeps its peer key in its store, so
 a node reopened on the same store keeps its peer id.

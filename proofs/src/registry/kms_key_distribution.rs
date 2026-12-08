@@ -1,16 +1,34 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "kms, db, db-merge";
+pub(super) const CRATES: &str = "kms, db, db-merge, p2p, crypto";
 
 pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "KMS key distribution",
+        name: "NoClassicalReply / NeedsBothKeys: legacy requests receive no key and hybrid replies require both keys",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/kms/pubsub_transport.rs dispatch_incoming",
+        model_ref: "MC_HybridKmsEnvelope_{Green,Red,OneKey_Red}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/src/kms/pubsub_transport.rs legacy_request_gets_only_a_correlated_refusal",
+    },
+    Property {
+        family: "KMS key distribution",
+        name: "decode_encode / other_version_refused: a hybrid envelope carries its body under one version",
+        axis: Lean,
+        anchor: "crates/foundation/crypto/src/encryption/hybrid_ecies.rs split_envelope",
+        model_ref: "HybridKmsEnvelope (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/foundation/crypto/src/encryption/hybrid_ecies.rs both_private_keys_and_the_original_ciphertext_are_required",
+    },
     Property {
         // The unauthorized-denied leg is now observable: a serve-side
         // `tracing::warn!("DEK release DENIED")` at the KMS policy check makes the
         // previously-silent denial loggable, and the behavioral test reads node0's
         // log to confirm node0 denies the DEK to an unauthorized node1's fetch.
         // ECIES secrecy of a released envelope remains a crypto Boundary (proven
-        // by crates/database/kms ecies_envelope unit tests).
+        // by the hybrid ECIES unit tests).
         family: "KMS key distribution",
         name: "INV_AuthorizedEventuallyGets / no-unauthorized-usable",
         axis: Tla,

@@ -3,15 +3,13 @@ use std::ffi::c_char;
 use crate::call::{self, DefraResultCallback, Reply};
 use crate::ffi_entry;
 use crate::helpers::{get_node_runner, get_rt};
-use crate::nac_check::admit_on_node;
 use crate::state::{GraphQLSubscriptionState, GRAPHQL_SUBSCRIPTIONS, NODES};
 use crate::target::{go_string, non_empty, resolve_caller, resolve_target, Caller, Target};
 use crate::types::DefraResult;
 use crate::{try_ffi, ERR_INVALID_NODE_HANDLE};
 
 use super::{
-    dac_bypass, nac_permission_for_query, subscription_accepts_doc_id, subscription_doc_ids,
-    subscription_to_scoped_query,
+    dac_bypass, subscription_accepts_doc_id, subscription_doc_ids, subscription_to_scoped_query,
 };
 
 /// Executes a GraphQL request on a node, or in a transaction, as the
@@ -190,9 +188,6 @@ async fn prepare(args: ExecArgs) -> Result<Prepared, DefraResult> {
     let identity_str = caller.did.clone();
     let node_ptr = target.node();
 
-    let permission = nac_permission_for_query(&query_str);
-    admit_on_node(node_ptr, identity_str.as_deref(), permission).await?;
-
     let did = match identity_str {
         Some(ref s) => match identity::Did::new(s) {
             Ok(d) => Some(d),
@@ -216,13 +211,11 @@ async fn prepare(args: ExecArgs) -> Result<Prepared, DefraResult> {
     );
     // The caller acts in the request's context, so DB-layer NAC checks
     // resolve it; a NAC admin/owner can read all documents.
-    let context = caller.present(
-        defra_core::RequestContext::default()
-            .with_txn(target.txn_id())
-            .with_identity(identity_str.clone())
-            .with_dac_bypass(dac_bypass(node_ptr, identity_str.as_deref()).await)
-            .with_signing_session(signing),
-    );
+    let context = caller
+        .context()
+        .with_txn(target.txn_id())
+        .with_dac_bypass(dac_bypass(node_ptr, identity_str.as_deref()).await)
+        .with_signing_session(signing);
 
     let variables = match vars_str {
         Some(vars) => Some(

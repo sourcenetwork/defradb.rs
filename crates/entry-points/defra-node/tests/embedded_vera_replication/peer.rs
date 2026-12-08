@@ -7,16 +7,7 @@ use std::path::{Path, PathBuf};
 use defra_node::{EmbeddedVeraTrust, Node};
 
 use super::actor::Actor;
-use super::assembly::{own, own_serving, seed, shared};
-
-/// How a peer writes its blocks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Blocks {
-    /// Signed with the node's key, or the key a request carries.
-    Signed,
-    /// Unsigned unless a request carries a key.
-    Unsigned,
-}
+use super::assembly::{outside, own, own_serving, seed, shared};
 
 /// Where a peer's Vera deployment runs.
 #[derive(Clone)]
@@ -30,6 +21,9 @@ pub enum Provider {
         rpc: SocketAddr,
         trust: EmbeddedVeraTrust,
     },
+    /// None: the node runs outside Vera mode, on the local engine, and
+    /// writes unsigned blocks unless a caller signs with its own key.
+    Outside,
 }
 
 /// What a peer is started with, kept so it can be started again.
@@ -42,7 +36,6 @@ pub struct PeerSpec {
     pub port: Option<u16>,
     pub provider: Provider,
     pub owner: Actor,
-    pub blocks: Blocks,
 }
 
 /// A DefraDB node whose Vera actor and node identity are `owner`. On a
@@ -58,7 +51,7 @@ pub struct Peer {
 
 impl Peer {
     /// A peer on a deployment of its own.
-    pub async fn start(home: &Path, chain_id: u64, owner: &Actor, blocks: Blocks) -> Self {
+    pub async fn start(home: &Path, chain_id: u64, owner: &Actor) -> Self {
         Self::from_spec(PeerSpec {
             home: home.to_path_buf(),
             port: None,
@@ -67,7 +60,6 @@ impl Peer {
                 serves: false,
             },
             owner: owner.clone(),
-            blocks,
         })
         .await
     }
@@ -82,7 +74,6 @@ impl Peer {
                 serves: true,
             },
             owner: owner.clone(),
-            blocks: Blocks::Signed,
         })
         .await
     }
@@ -101,7 +92,6 @@ impl Peer {
                     .clone(),
             },
             owner: owner.clone(),
-            blocks: Blocks::Signed,
         })
         .await
     }
@@ -119,13 +109,16 @@ impl Peer {
                 (own(&spec, *chain_id, None).await.expect("node"), None)
             }
             Provider::Shared { rpc, trust } => (shared(&spec, *rpc, trust).await, None),
+            Provider::Outside => (outside(&spec).await, None),
         };
         let policy = seed().id().expect("policy ID");
-        node.anonymous()
-            .get_dac_policy(&policy)
-            .await
-            .expect("policy read")
-            .expect("seeded policy");
+        if !matches!(spec.provider, Provider::Outside) {
+            node.anonymous()
+                .get_dac_policy(&policy)
+                .await
+                .expect("policy read")
+                .expect("seeded policy");
+        }
         if node.get_collection("Users").expect("collections").is_none() {
             node.add_collection(&format!(
                 "type Users @policy(id: \"{policy}\", resource: \"users\") {{ \
@@ -156,6 +149,18 @@ impl Peer {
     /// Stop this peer and start it again over the same directories.
     pub async fn restart(self) -> Self {
         let spec = self.spec.clone();
+        self.node.shutdown().await.expect("shutdown");
+        drop(self.node);
+        Self::from_spec(spec).await
+    }
+
+    /// Stop this peer and open its store again outside Vera mode: the
+    /// writer a node in Vera mode refuses the unsigned documents of.
+    pub async fn reopen_outside_vera(self) -> Self {
+        let spec = PeerSpec {
+            provider: Provider::Outside,
+            ..self.spec.clone()
+        };
         self.node.shutdown().await.expect("shutdown");
         drop(self.node);
         Self::from_spec(spec).await

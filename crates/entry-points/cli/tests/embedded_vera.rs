@@ -44,19 +44,21 @@ struct RunningNode {
 impl RunningNode {
     /// Starts a node on `root` that logs to `node-{name}.log` there.
     async fn start(root: &Path, name: &str) -> Self {
+        Self::start_with(root, name, &["--no-p2p"]).await
+    }
+
+    /// [`Self::start`], with `network` saying how the node takes part in
+    /// P2P.
+    async fn start_with(root: &Path, name: &str, network: &[&str]) -> Self {
         let (log, output) = common::NodeLog::create(root.join(format!("node-{name}.log")));
         let child = Command::new(env!("CARGO_BIN_EXE_defradb"))
             .arg("--rootdir")
             .arg(root)
             .args(["--url", common::ANY_PORT])
             .args(common::LOG_FLAGS)
+            .args(["start", "--identity", IDENTITY, "--store", "memory"])
+            .args(network)
             .args([
-                "start",
-                "--identity",
-                IDENTITY,
-                "--store",
-                "memory",
-                "--no-p2p",
                 "--document-acp-type",
                 "vera-embedded",
                 "--vera-deployment-id",
@@ -210,4 +212,20 @@ async fn policy_add_with_a_nonce_names_one_policy_however_often_it_is_sent() {
     assert_ne!(drawn, first);
     assert_ne!(drawn, drawn_again);
     node.stop().await;
+}
+
+/// A node started on Vera with P2P runs the access a remote provider runs
+/// under: replicated documents are held to Vera's registrations, unsigned
+/// ones of a collection under a policy are refused, and what the node owes
+/// on a replica is registered.
+#[nuclei::test]
+async fn a_started_vera_node_runs_strict_replicated_document_access() {
+    let root = tempfile::tempdir().unwrap();
+    let node =
+        RunningNode::start_with(root.path(), "networked", &["--pinc-bind-addr", "127.0.0.1"]).await;
+    let logs = node.stop().await;
+    assert!(
+        logs.contains("Replicated documents are held to Vera's registrations (strict access)"),
+        "{logs}"
+    );
 }
