@@ -13,9 +13,14 @@
 //! - reply encapsulation: `version ‖ X-Wing ciphertext (1120)`;
 //! - sealed block: `version ‖ nonce (12) ‖ AES-GCM ciphertext and tag ‖ HMAC (32)`.
 //!
-//! A value of another version or length, the version 1 format included, is
-//! refused with [`Error::UnsupportedEnvelope`].
+//! A value of another version or length, the version 1 format included, and a
+//! version 2 key that is not a valid X-Wing key are refused with
+//! [`Error::UnsupportedEnvelope`].
 
+use std::cell::Cell;
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use hpke::kem::{Kem, XWingRejectNonContrib as XWing};
@@ -24,9 +29,9 @@ use rand::CryptoRng;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-use crate::encryption::aes::{decrypt_aes, encrypt_aes};
+use crate::encryption::aes::decrypt_aes;
 use crate::error::{crypto_error, Error};
-use crate::types::{AES_KEY_SIZE, HMAC_KEY_SIZE, HMAC_SIZE};
+use crate::types::{AES_KEY_SIZE, AES_NONCE_SIZE, HMAC_KEY_SIZE, HMAC_SIZE};
 use crate::Result;
 
 /// The version byte that leads every value of the envelope.
@@ -40,6 +45,9 @@ pub const PUBLIC_KEY_SIZE: usize = 1 + XWING_KEY_SIZE;
 pub const ENCAPSULATION_SIZE: usize = 1 + XWING_CIPHERTEXT_SIZE;
 /// Bytes a sealed block adds before the AES-GCM output and the HMAC: the version.
 pub const ENVELOPE_OVERHEAD: usize = 1;
+const AES_TAG_SIZE: usize = 16;
+/// The shortest block [`ReplySealer::seal`] writes: an empty plaintext.
+const MIN_SEALED_SIZE: usize = ENVELOPE_OVERHEAD + AES_NONCE_SIZE + AES_TAG_SIZE + HMAC_SIZE;
 type RecordKeys = Zeroizing<[u8; AES_KEY_SIZE + HMAC_KEY_SIZE]>;
 
 fn system_rng() -> rand::rand_core::UnwrapErr<rand::rngs::SysRng> {
@@ -99,9 +107,11 @@ pub struct Recipient {
 }
 
 impl Recipient {
+    /// Refuses with [`Error::UnsupportedEnvelope`] any value that is not a
+    /// version 2 X-Wing key, one of the right shape that fails validation too.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let key = <XWing as Kem>::PublicKey::from_bytes(versioned(bytes, PUBLIC_KEY_SIZE)?)
-            .map_err(|_| crypto_error("invalid X-Wing encapsulation key"))?;
+            .map_err(|_| Error::UnsupportedEnvelope)?;
         Ok(Self {
             key,
             public_key: bytes.try_into().expect("checked against PUBLIC_KEY_SIZE"),
@@ -124,21 +134,50 @@ impl Recipient {
         encapsulation.push(VERSION);
         encapsulation.extend_from_slice(&ciphertext.to_bytes());
         let keys = derive_keys(&shared.0, &self.public_key, &encapsulation, context)?;
-        Ok((ReplySealer { keys }, encapsulation))
+        Ok((
+            ReplySealer {
+                keys,
+                sealed: Cell::new(0),
+            },
+            encapsulation,
+        ))
     }
 }
 
 /// Seals the blocks of one reply under its encapsulation's keys.
 pub struct ReplySealer {
     keys: RecordKeys,
+    sealed: Cell<u64>,
 }
 
 impl ReplySealer {
-    /// Seals `plaintext` under a fresh nonce, binding `aad`.
+    /// Seals `plaintext`, binding `aad`. Every block of a reply shares one
+    /// AES key, so the nonce counts the blocks this sealer has sealed: it is
+    /// distinct per block whatever the process-wide nonce source does.
     pub fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
-        let (encrypted, _) = encrypt_aes(plaintext, &self.keys[..AES_KEY_SIZE], aad, true)?;
-        let mut envelope = Vec::with_capacity(ENVELOPE_OVERHEAD + encrypted.len() + HMAC_SIZE);
+        let count = self.sealed.get();
+        self.sealed.set(
+            count
+                .checked_add(1)
+                .ok_or_else(|| crypto_error("hybrid envelope nonce exhausted"))?,
+        );
+        let mut nonce = [0; AES_NONCE_SIZE];
+        nonce[AES_NONCE_SIZE - 8..].copy_from_slice(&count.to_be_bytes());
+        let cipher = Aes256Gcm::new_from_slice(&self.keys[..AES_KEY_SIZE])
+            .map_err(|_| crypto_error("invalid hybrid envelope AES key"))?;
+        #[allow(deprecated)]
+        let encrypted = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
+            .map_err(|_| crypto_error("hybrid envelope encryption failed"))?;
+        let mut envelope = Vec::with_capacity(MIN_SEALED_SIZE + plaintext.len());
         envelope.push(VERSION);
+        envelope.extend_from_slice(&nonce);
         envelope.extend_from_slice(&encrypted);
         let tag = record_mac(&self.keys, &envelope)?.finalize().into_bytes();
         envelope.extend_from_slice(&tag);
@@ -152,12 +191,12 @@ pub struct ReplyOpener {
 }
 
 impl ReplyOpener {
-    /// Opens one sealed block, binding `aad`.
-    pub fn open(&self, envelope: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+    /// Opens one sealed block, binding `aad`. The plaintext is wiped on drop.
+    pub fn open(&self, envelope: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         if envelope.first() != Some(&VERSION) {
             return Err(Error::UnsupportedEnvelope);
         }
-        if envelope.len() < ENVELOPE_OVERHEAD + HMAC_SIZE {
+        if envelope.len() < MIN_SEALED_SIZE {
             return Err(crate::error::ciphertext_too_short());
         }
         let (authenticated, tag) = envelope.split_at(envelope.len() - HMAC_SIZE);
@@ -170,6 +209,7 @@ impl ReplyOpener {
             &self.keys[..AES_KEY_SIZE],
             aad,
         )
+        .map(Zeroizing::new)
     }
 }
 

@@ -21,7 +21,7 @@ multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
   peer. A topic message is at most 64 KiB: an update
   announcement over that goes to every connected peer as a direct PushLog request
   instead, a larger raw publish fails with `GossipTooLarge` before anything is sent, and
-  the KMS splits its key requests so that each request and its reply fit (470 keys a
+  the KMS splits its key requests so that each request and its reply fit (459 keys a
   request).
 - **Relay through a hub**: `defradb hub --relay` (off by default) also relays sessions
   between its members, so two nodes behind NATs reach each other by peer id alone,

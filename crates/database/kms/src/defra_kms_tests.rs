@@ -255,6 +255,27 @@ fn serve_request_returns_block_bytes_sealed_under_x_wing() {
             kms.serve_request(from.clone(), version_1).await,
             Err(crate::Error::UnsupportedEnvelope)
         ));
+        // Version 2 and the right length, but no valid ML-KEM-768 key.
+        let mut invalid = vec![0xff; req_pub.len()];
+        invalid[0] = 2;
+        let invalid = crate::FetchEncryptionKeyRequest {
+            ephemeral_public_key: invalid,
+            ..req.clone()
+        };
+        assert!(matches!(
+            kms.serve_request(from.clone(), invalid).await,
+            Err(crate::Error::UnsupportedEnvelope)
+        ));
+        let nothing_released = crate::FetchEncryptionKeyRequest {
+            links: vec![],
+            ..req.clone()
+        };
+        let empty = kms
+            .serve_request(from.clone(), nothing_released)
+            .await
+            .unwrap();
+        assert!(empty.blocks.is_empty());
+        assert!(empty.ephemeral_public_key.is_empty());
         let reply = kms.serve_request(from, req).await.unwrap();
         assert_eq!(reply.links.len(), 1);
         assert_eq!(reply.blocks.len(), 1);

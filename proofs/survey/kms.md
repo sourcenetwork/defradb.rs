@@ -36,4 +36,8 @@ crate is already covered by the committed KMS TLA+ slice (`Kms_DESIGN.md`,
 `MC_Kms_*` runs) under the key envelope's recipient-binding assumption. The dual-gate
 NAC/DAC release decision is also reachable via the ACP soundness/auth slices.
 Remaining code (wire CBOR, stores, transport plumbing, AAD byte-layout) is
-glue/IO validated by unit + integration tests. No new TLA+ or Lean slice needed.
+glue/IO validated by unit + integration tests. The key envelope itself is
+modelled by `proofs/tla/HybridKmsEnvelope.tla` (harvest-now-decrypt-later:
+no key of this line under X25519 alone, refusals carry no key) and
+`proofs/lean/HybridKmsEnvelope.lean` (framing, version refusals and the
+sealed-block floor); no further slice is needed.

@@ -272,7 +272,7 @@ impl RemoteKeys {
         opener: &ReplyOpener,
         block_env: &[u8],
     ) -> Result<[u8; 32]> {
-        let block_bytes = opener.open(block_env, &cid.to_bytes()).map_err(|error| {
+        let mut block_bytes = opener.open(block_env, &cid.to_bytes()).map_err(|error| {
             tracing::warn!(error = %error, cid = %cid, "Hybrid envelope open failed on KMS reply");
             match crate::ecies_envelope::envelope_error(error) {
                 Error::Crypto(reason) => {
@@ -288,6 +288,8 @@ impl RemoteKeys {
                 "Rejecting invalid encryption block from KMS peer"
             );
         })?;
+        // Moved out only once verified: a refused block is wiped with its buffer.
+        let block_bytes = std::mem::take(&mut *block_bytes);
         self.tier
             .put(cid, StoredKey { key, block_bytes })
             .await
