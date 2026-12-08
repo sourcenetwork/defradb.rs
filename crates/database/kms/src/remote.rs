@@ -1,6 +1,6 @@
 //! Keys fetched from peers, as an [`inputs::Source`]: one wire request per
-//! batch of CIDs that share an explicit-replay capability, with one
-//! ephemeral key, fanned out over every transport.
+//! batch of CIDs that share an explicit-replay capability, with one fresh
+//! X-Wing key, fanned out over every transport.
 //!
 //! A peer authorizes the requesting node (and the capability), never the
 //! user behind the request, so one peer answer serves every caller asking
@@ -39,8 +39,8 @@ pub(crate) struct RemoteKeys {
     pub(crate) transports: Vec<Arc<dyn KeyTransport>>,
     /// Node identity sent on cross-peer requests and authenticated by peers.
     pub(crate) node_identity: Did,
-    /// Test-only deterministic ephemeral. `None` in prod: fresh per request.
-    pub(crate) test_ephemeral: Arc<AtomOption<x25519_dalek::StaticSecret>>,
+    /// Test-only seed of the request's X-Wing key. `None` in prod: fresh per request.
+    pub(crate) test_recipient_seed: Arc<AtomOption<[u8; 32]>>,
     /// Edge listener for keys this request made usable.
     pub(crate) arrivals: Arc<AtomOption<Arc<dyn crate::service::KeyArrivalListener>>>,
 }
@@ -72,7 +72,11 @@ impl inputs::Source for RemoteKeys {
     fn retryable(&self, error: &Error) -> bool {
         !matches!(
             error,
-            Error::WireEncode(_) | Error::Crypto(_) | Error::Unsupported(_) | Error::NoTransport
+            Error::WireEncode(_)
+                | Error::Crypto(_)
+                | Error::KeyEnvelope(_)
+                | Error::Unsupported(_)
+                | Error::NoTransport
         )
     }
 
@@ -116,10 +120,11 @@ async fn next_reply(
 }
 
 impl RemoteKeys {
-    fn ephemeral(&self) -> Result<x25519_dalek::StaticSecret> {
-        match self.test_ephemeral.load() {
-            Some(secret) => Ok((*secret).clone()),
-            None => crypto::generate_x25519().map_err(|error| Error::Crypto(error.to_string())),
+    /// The request's X-Wing key: fresh for every request, never stored.
+    fn recipient(&self) -> crypto::XWingDecapsulationKey {
+        match self.test_recipient_seed.load() {
+            Some(seed) => crypto::XWingDecapsulationKey::from_seed(&seed),
+            None => crypto::XWingDecapsulationKey::generate(),
         }
     }
 
@@ -133,12 +138,11 @@ impl RemoteKeys {
         // Cross-peer DEK access is authorized as the requesting node. Go
         // responders still consume this legacy wire field, while Rust
         // responders bind it to the authenticated transport peer.
-        let eph = self.ephemeral()?;
-        let our_eph_pub = x25519_dalek::PublicKey::from(&eph).as_bytes().to_vec();
+        let recipient = self.recipient();
         let req = FetchEncryptionKeyRequest {
             identity: self.node_identity.to_string().into_bytes(),
             links: keys.iter().map(|key| key.cid.to_bytes()).collect(),
-            ephemeral_public_key: our_eph_pub.clone(),
+            ephemeral_public_key: recipient.encapsulation_key().advertise(),
             explicit_replay_capability: capability.map(str::to_owned),
         };
         let payload =
@@ -205,9 +209,25 @@ impl RemoteKeys {
                 unavailable = Some(error);
                 continue;
             }
-            // AAD binds OUR (requester) ephemeral pubkey and the RESPONDER's
-            // peer id, matching the serve side.
-            let aad = crate::ecies_envelope::make_associated_data(&our_eph_pub, &responder_peer_id);
+            // A reply that releases nothing carries no encapsulation.
+            if reply.blocks.is_empty() {
+                continue;
+            }
+            // The key schedule binds OUR advertised key and the RESPONDER's
+            // peer id, matching the serve side. A reply without an X-Wing
+            // encapsulation opens nothing.
+            let opener = match crate::key_envelope::open_reply(
+                &recipient,
+                &reply.ephemeral_public_key,
+                &responder_peer_id,
+            ) {
+                Ok(opener) => opener,
+                Err(error) => {
+                    tracing::warn!(responder = %responder_peer_id, %error, "Rejecting KMS reply");
+                    unavailable = Some(error);
+                    continue;
+                }
+            };
             let mut arrived = ArrivedKeys {
                 listener: &self.arrivals,
                 cids: Vec::new(),
@@ -225,10 +245,7 @@ impl RemoteKeys {
                 if answers[index].is_some() {
                     continue;
                 }
-                match self
-                    .accept(cid, &eph, block_env, &reply.ephemeral_public_key, &aad)
-                    .await
-                {
+                match self.accept(cid, &opener, block_env).await {
                     Ok(key) => {
                         arrived.cids.push(cid);
                         answers[index] = Some(Ok(Arc::new(Zeroizing::new(key))));
@@ -249,17 +266,14 @@ impl RemoteKeys {
     async fn accept(
         &self,
         cid: EncryptionCid,
-        eph: &x25519_dalek::StaticSecret,
+        opener: &crypto::EnvelopeOpener,
         block_env: &[u8],
-        responder_eph: &[u8],
-        aad: &[u8],
     ) -> Result<[u8; 32]> {
-        let block_bytes =
-            crate::ecies_envelope::unwrap_with_private(block_env, eph, responder_eph, aad)
-                .map_err(|error| {
-                    tracing::warn!(error = %error, cid = %cid, "ECIES unwrap failed on KMS reply");
-                    Error::Crypto(format!("unwrap encryption block {cid}: {error}"))
-                })?;
+        let mut opened = opener.open(block_env, &cid.to_bytes()).map_err(|error| {
+            tracing::warn!(error = %error, cid = %cid, "Key envelope refused on KMS reply");
+            Error::KeyEnvelope(error)
+        })?;
+        let block_bytes = std::mem::take(&mut *opened);
         let key = verified_key(&cid, &block_bytes).inspect_err(|error| {
             tracing::warn!(
                 error = %error,

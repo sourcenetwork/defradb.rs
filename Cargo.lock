@@ -2773,7 +2773,9 @@ dependencies = [
  "hex",
  "hkdf 0.12.4",
  "hmac 0.12.1",
+ "hpke",
  "k256 0.14.0",
+ "ml-kem",
  "multibase",
  "multihash-codetable",
  "p256 0.14.0",
@@ -2785,6 +2787,8 @@ dependencies = [
  "serde_json",
  "serial_test",
  "sha2 0.10.9",
+ "sha3 0.12.0",
+ "shake",
  "subtle",
  "thiserror 2.0.21",
  "unsigned-varint",
@@ -5741,7 +5745,6 @@ dependencies = [
  "uuid",
  "vera",
  "workers",
- "x25519-dalek",
  "zeroize",
 ]
 

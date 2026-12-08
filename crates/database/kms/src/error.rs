@@ -38,6 +38,12 @@ pub enum Error {
     #[error("crypto failure: {0}")]
     Crypto(String),
 
+    /// The hybrid key envelope was refused: a request or reply without an
+    /// X-Wing key or encapsulation, an unknown version, or a sealed key that
+    /// failed authentication. Never retried: the same bytes fail the same way.
+    #[error("key envelope refused: {0}")]
+    KeyEnvelope(crypto::EnvelopeError),
+
     /// A KeyStore backend (memory, keyring, enclave, threshold) failed.
     #[error("storage failure: {0}")]
     Storage(String),

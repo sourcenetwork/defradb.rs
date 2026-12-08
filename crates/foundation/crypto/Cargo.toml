@@ -28,6 +28,9 @@ p256 = "0.14"              # secp256r1 (P-256) support
 x25519-dalek = { version = "3.0", features = ["static_secrets"] }     # X25519 ECDH for ECIES
 hkdf = "0.12"             # HKDF key derivation for ECIES
 hmac = "0.12"             # HMAC authentication for ECIES
+# X-Wing (X25519 + ML-KEM-768) for the hybrid key envelope: the crate and
+# version Vera uses for sealed bulletin payloads and its transport.
+hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "chacha", "mlkem", "x25519"] }
 rand.workspace = true     # Random number generation for keys and nonces
 subtle = "2.5"            # Constant-time operations for key comparison
 zeroize = "1.8"           # Secure memory zeroing for sensitive data
@@ -60,6 +63,10 @@ serde_json.workspace = true
 serial_test = "4.0"
 multihash-codetable.workspace = true
 serde_ipld_dagcbor.workspace = true  # DAG-CBOR for Go interop serialization tests
+# X-Wing's components, to show one component secret alone opens no envelope.
+ml-kem = { version = "=0.3.4", default-features = false }
+sha3 = { version = "0.12", default-features = false }
+shake = { version = "0.1", default-features = false }
 
 [lints]
 workspace = true

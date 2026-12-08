@@ -60,7 +60,6 @@ zeroize = "1.8"
 hex.workspace = true
 uuid = { workspace = true }
 cid = { workspace = true }
-x25519-dalek = { version = "3.0", features = ["static_secrets"] }
 # The KMS's bounded channels, on every target.
 async-channel = "2"
 

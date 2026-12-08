@@ -421,7 +421,7 @@ async fn cancelling_a_reply_notifies_keys_stored_before_a_later_put_blocks() {
         tier: Arc::new(crate::tier::KeyTier::new(store.clone(), 4096)),
         transports: vec![transport],
         node_identity: node(),
-        test_ephemeral: Arc::new(kovan::AtomOption::none()),
+        test_recipient_seed: Arc::new(kovan::AtomOption::none()),
         arrivals,
     };
     let keys: Vec<_> = cids

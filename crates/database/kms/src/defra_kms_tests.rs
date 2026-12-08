@@ -123,6 +123,9 @@ impl crate::policy::AccessPolicy for AllowDelegatedActor {
     }
 }
 
+/// The seed of the requester's X-Wing key in tests that prepare a reply.
+const REQUESTER_SEED: [u8; 32] = [3; 32];
+
 fn node_did() -> identity::Did {
     "did:key:znode".parse().unwrap()
 }
@@ -201,7 +204,7 @@ fn get_keys_local_with_deny_policy_returns_access_denied() {
 }
 
 #[test]
-fn serve_request_returns_ecies_wrapped_block_bytes() {
+fn serve_request_returns_block_bytes_sealed_under_x_wing() {
     workers::block_on(async {
         let store: Arc<dyn crate::KeyStore> = Arc::new(MemoryKeyStore::new());
         let policy: Arc<dyn crate::policy::AccessPolicy> = Arc::new(AllowAll);
@@ -225,10 +228,8 @@ fn serve_request_returns_ecies_wrapped_block_bytes() {
             .await
             .unwrap();
 
-        let requester = crypto::generate_x25519().unwrap();
-        let req_pub = x25519_dalek::PublicKey::from(&requester)
-            .as_bytes()
-            .to_vec();
+        let requester = crypto::XWingDecapsulationKey::from_seed(&REQUESTER_SEED);
+        let req_pub = requester.encapsulation_key().advertise();
         let req = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:zalice".to_vec(),
             links: vec![cid.to_bytes()],
@@ -243,14 +244,14 @@ fn serve_request_returns_ecies_wrapped_block_bytes() {
         let reply = kms.serve_request(from, req).await.unwrap();
         assert_eq!(reply.links.len(), 1);
         assert_eq!(reply.blocks.len(), 1);
-        let aad = crate::ecies_envelope::make_associated_data(&req_pub, "peer-1");
-        let unwrapped = crate::unwrap_with_private(
-            &reply.blocks[0],
-            &requester,
-            &reply.ephemeral_public_key,
-            &aad,
-        )
-        .unwrap();
+        assert_eq!(reply.ephemeral_public_key.len(), 1121);
+        assert_eq!(reply.ephemeral_public_key[0], 2);
+        assert_eq!(reply.blocks[0][0], 2);
+        let unwrapped =
+            crate::key_envelope::open_reply(&requester, &reply.ephemeral_public_key, "peer-1")
+                .unwrap()
+                .open(&reply.blocks[0], &cid.to_bytes())
+                .unwrap();
         let block = defra_core::Encryption::from_dag_cbor(&unwrapped).unwrap();
 
         assert_eq!(block.key.len(), 32);
@@ -288,13 +289,11 @@ fn serve_request_authorizes_authenticated_peer_not_claimed_identity() {
             any_doc_resolver(),
             node_did(),
         );
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::XWingDecapsulationKey::from_seed(&REQUESTER_SEED);
         let request = crate::wire::FetchEncryptionKeyRequest {
             identity: allowed_did.to_string().into_bytes(),
             links: vec![cid.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.encapsulation_key().advertise(),
             explicit_replay_capability: None,
         };
 
@@ -362,13 +361,11 @@ fn serve_request_accepts_collection_bound_replay_delegation() {
             any_doc_resolver(),
             node_did(),
         );
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::XWingDecapsulationKey::from_seed(&REQUESTER_SEED);
         let request = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:zrequester-node".to_vec(),
             links: vec![cid.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.encapsulation_key().advertise(),
             explicit_replay_capability: Some("signed-capability".into()),
         };
         let peer = |collection_id: &str| crate::service::PeerIdentity {
@@ -405,7 +402,7 @@ fn serve_request_skips_unknown_cids() {
         let store: Arc<dyn crate::KeyStore> = Arc::new(MemoryKeyStore::new());
         let policy: Arc<dyn crate::policy::AccessPolicy> = Arc::new(AllowAll);
         let kms = DefraKms::new(store, vec![], policy, any_doc_resolver(), node_did());
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::XWingDecapsulationKey::from_seed(&REQUESTER_SEED);
         let unknown: crate::EncryptionCid =
             "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
                 .parse()
@@ -413,9 +410,7 @@ fn serve_request_skips_unknown_cids() {
         let req = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:zalice".to_vec(),
             links: vec![unknown.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.encapsulation_key().advertise(),
             explicit_replay_capability: None,
         };
         let from = crate::service::PeerIdentity {
@@ -516,6 +511,11 @@ fn get_keys_identifies_the_requesting_node_on_the_wire() {
             defra_core::cbor::from_slice(&payload).unwrap();
         assert_eq!(request.identity, node.to_string().into_bytes());
         assert_ne!(request.identity, user.to_string().into_bytes());
+        // The request advertises a fresh X-Wing key, led by the version, and
+        // no X25519 key an older responder could wrap to.
+        assert_eq!(request.ephemeral_public_key.len(), 1217);
+        assert_eq!(request.ephemeral_public_key[0], 2);
+        crypto::XWingEncapsulationKey::from_advertised(&request.ephemeral_public_key).unwrap();
     })
     .unwrap()
 }
@@ -546,13 +546,11 @@ fn get_keys_fans_out_when_local_miss() {
             .await
             .unwrap();
 
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::XWingDecapsulationKey::from_seed(&REQUESTER_SEED);
         let req = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:znode".to_vec(),
             links: vec![peer_cid.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.encapsulation_key().advertise(),
             explicit_replay_capability: None,
         };
         let reply = peer_kms
@@ -579,7 +577,7 @@ fn get_keys_fans_out_when_local_miss() {
             any_doc_resolver(),
             node_did(),
         );
-        kms.set_ephemeral_for_test(requester);
+        kms.set_recipient_seed_for_test(REQUESTER_SEED);
 
         let results = kms.get_keys(&ctx, &[peer_cid]).await.unwrap();
         let map = results.wait_all().await.unwrap();
@@ -614,13 +612,11 @@ fn get_keys_ignores_failed_transport_when_another_resolves_key() {
             .await
             .unwrap();
 
-        let requester = crypto::generate_x25519().unwrap();
+        let requester = crypto::XWingDecapsulationKey::from_seed(&REQUESTER_SEED);
         let req = crate::wire::FetchEncryptionKeyRequest {
             identity: b"did:key:znode".to_vec(),
             links: vec![peer_cid.to_bytes()],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&requester)
-                .as_bytes()
-                .to_vec(),
+            ephemeral_public_key: requester.encapsulation_key().advertise(),
             explicit_replay_capability: None,
         };
         let reply = peer_kms
@@ -645,7 +641,7 @@ fn get_keys_ignores_failed_transport_when_another_resolves_key() {
             any_doc_resolver(),
             node_did(),
         );
-        kms.set_ephemeral_for_test(requester);
+        kms.set_recipient_seed_for_test(REQUESTER_SEED);
 
         let map = kms
             .get_keys(&ctx, &[peer_cid])
@@ -768,25 +764,19 @@ fn get_keys_rejects_reply_length_mismatch() {
 #[test]
 fn get_keys_rejects_encryption_block_with_mismatched_cid() {
     workers::block_on(async {
-        let requester = crypto::generate_x25519().unwrap();
-        let requester_pub = x25519_dalek::PublicKey::from(&requester)
-            .as_bytes()
-            .to_vec();
-        let responder = crypto::generate_x25519().unwrap();
+        let requester = crypto::XWingDecapsulationKey::from_seed(&REQUESTER_SEED);
+        let requester_pub = requester.encapsulation_key().advertise();
         let actual_block = defra_core::Encryption::new(vec![7u8; 32]);
         let actual_bytes = actual_block.to_dag_cbor().unwrap();
         let requested_cid = defra_core::Encryption::new(vec![8u8; 32])
             .generate_cid()
             .unwrap();
-        let aad = crate::ecies_envelope::make_associated_data(&requester_pub, "peer");
-        let envelope =
-            crate::wrap_for_requester(&actual_bytes, &requester_pub, &responder, &aad).unwrap();
+        let (sealer, encapsulation) =
+            crate::key_envelope::seal_reply(&requester_pub, "peer").unwrap();
         let reply = crate::FetchEncryptionKeyReply {
             links: vec![requested_cid.to_bytes()],
-            blocks: vec![envelope],
-            ephemeral_public_key: x25519_dalek::PublicKey::from(&responder)
-                .as_bytes()
-                .to_vec(),
+            blocks: vec![sealer.seal(&actual_bytes, &requested_cid.to_bytes())],
+            ephemeral_public_key: encapsulation,
         };
         let fake = FakeTransport::new(Ok((reply, "peer".to_string())));
         let store: Arc<dyn crate::KeyStore> = Arc::new(MemoryKeyStore::new());
@@ -799,7 +789,7 @@ fn get_keys_rejects_encryption_block_with_mismatched_cid() {
             any_doc_resolver(),
             node_did(),
         );
-        kms.set_ephemeral_for_test(requester);
+        kms.set_recipient_seed_for_test(REQUESTER_SEED);
 
         let result = kms
             .get_keys(&RequestContext::anonymous(), &[requested_cid])
@@ -810,6 +800,224 @@ fn get_keys_rejects_encryption_block_with_mismatched_cid() {
 
         assert!(matches!(result, Err(crate::Error::Crypto(_))));
         assert!(inspect_store.get(&requested_cid).await.unwrap().is_none());
+    })
+    .unwrap()
+}
+
+/// A key holder with one document key, and the CID of that key.
+async fn key_holder() -> (DefraKms, EncryptionCid) {
+    let kms = DefraKms::new(
+        Arc::new(MemoryKeyStore::new()),
+        vec![],
+        Arc::new(AllowAll),
+        any_doc_resolver(),
+        node_did(),
+    );
+    kms.set_local_peer_id("peer".into());
+    let (cid, _) = kms
+        .generate_key(
+            &RequestContext::anonymous(),
+            KeyScope::Document {
+                doc_id: "d1".into(),
+                field: None,
+            },
+        )
+        .await
+        .unwrap();
+    (kms, cid)
+}
+
+fn request_with_key(cid: &EncryptionCid, key: Vec<u8>) -> crate::FetchEncryptionKeyRequest {
+    crate::FetchEncryptionKeyRequest {
+        identity: b"did:key:znode".to_vec(),
+        links: vec![cid.to_bytes()],
+        ephemeral_public_key: key,
+        explicit_replay_capability: None,
+    }
+}
+
+fn from_node() -> crate::service::PeerIdentity {
+    crate::service::PeerIdentity {
+        peer_id: "requester".into(),
+        authenticated_did: Some("did:key:znode".parse().unwrap()),
+        explicit_replay_authorization: None,
+    }
+}
+
+#[test]
+fn a_request_without_an_x_wing_key_is_refused_without_key_material() {
+    workers::block_on(async {
+        let (kms, cid) = key_holder().await;
+        let advertised = crypto::XWingDecapsulationKey::from_seed(&REQUESTER_SEED)
+            .encapsulation_key()
+            .advertise();
+        let released = kms
+            .serve_request(from_node(), request_with_key(&cid, advertised.clone()))
+            .await
+            .unwrap();
+        assert_eq!(released.blocks.len(), 1, "the same key is released to an X-Wing request");
+
+        let mut other_version = advertised;
+        other_version[0] = 3;
+        for (key, refusal) in [
+            (vec![9; 32], crypto::EnvelopeError::ClassicalRecipientKey),
+            (vec![], crypto::EnvelopeError::MissingRecipientKey),
+            (other_version, crypto::EnvelopeError::UnsupportedVersion(3)),
+        ] {
+            let refused = kms
+                .serve_request(from_node(), request_with_key(&cid, key))
+                .await;
+            assert!(
+                matches!(&refused, Err(crate::Error::KeyEnvelope(reason)) if *reason == refusal),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(
+            crate::Error::KeyEnvelope(crypto::EnvelopeError::ClassicalRecipientKey).to_string(),
+            "key envelope refused: only an X25519 key was advertised, not an X-Wing encapsulation key"
+        );
+    })
+    .unwrap()
+}
+
+/// Asks for `cid` through a transport answering `reply`, with the
+/// requester's key seeded by [`REQUESTER_SEED`]; the outcome and whether the
+/// key was stored.
+async fn ask(cid: EncryptionCid, reply: crate::FetchEncryptionKeyReply) -> (crate::Result<()>, bool) {
+    let store: Arc<dyn crate::KeyStore> = Arc::new(MemoryKeyStore::new());
+    let kms = DefraKms::new(
+        Arc::clone(&store),
+        vec![Arc::new(FakeTransport::new(Ok((reply, "peer".to_string()))))],
+        Arc::new(AllowAll),
+        any_doc_resolver(),
+        node_did(),
+    );
+    kms.set_recipient_seed_for_test(REQUESTER_SEED);
+    let result = kms
+        .get_keys(&RequestContext::anonymous(), &[cid])
+        .await
+        .unwrap()
+        .wait_all()
+        .await
+        .map(drop);
+    (result, store.get(&cid).await.unwrap().is_some())
+}
+
+/// The holder's reply to an X-Wing request from [`REQUESTER_SEED`].
+async fn hybrid_reply() -> (EncryptionCid, crate::FetchEncryptionKeyReply) {
+    let (kms, cid) = key_holder().await;
+    let advertised = crypto::XWingDecapsulationKey::from_seed(&REQUESTER_SEED)
+        .encapsulation_key()
+        .advertise();
+    let reply = kms
+        .serve_request(from_node(), request_with_key(&cid, advertised))
+        .await
+        .unwrap();
+    (cid, reply)
+}
+
+#[test]
+fn a_hybrid_reply_releases_the_key() {
+    workers::block_on(async {
+        let (cid, reply) = hybrid_reply().await;
+        let (result, stored) = ask(cid, reply).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert!(stored);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_classical_reply_is_refused_and_nothing_is_stored() {
+    workers::block_on(async {
+        let (cid, mut reply) = hybrid_reply().await;
+        reply.ephemeral_public_key = vec![9; 32];
+        let (result, stored) = ask(cid, reply).await;
+        assert!(
+            matches!(
+                result,
+                Err(crate::Error::KeyEnvelope(crypto::EnvelopeError::ClassicalEnvelope))
+            ),
+            "{result:?}"
+        );
+        assert!(!stored);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_sealed_key_of_another_version_is_refused() {
+    workers::block_on(async {
+        let (cid, mut reply) = hybrid_reply().await;
+        reply.blocks[0][0] = 1;
+        let (result, stored) = ask(cid, reply).await;
+        assert!(
+            matches!(
+                result,
+                Err(crate::Error::KeyEnvelope(crypto::EnvelopeError::UnsupportedVersion(1)))
+            ),
+            "{result:?}"
+        );
+        assert!(!stored);
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_tampered_sealed_key_or_encapsulation_fails_authentication() {
+    workers::block_on(async {
+        for tamper in [
+            |reply: &mut crate::FetchEncryptionKeyReply| {
+                let last = reply.blocks[0].len() - 1;
+                reply.blocks[0][last] ^= 1;
+            },
+            |reply: &mut crate::FetchEncryptionKeyReply| reply.blocks[0][20] ^= 1,
+            |reply: &mut crate::FetchEncryptionKeyReply| reply.ephemeral_public_key[5] ^= 1,
+            |reply: &mut crate::FetchEncryptionKeyReply| reply.ephemeral_public_key[1120] ^= 1,
+        ] {
+            let (cid, mut reply) = hybrid_reply().await;
+            tamper(&mut reply);
+            let (result, stored) = ask(cid, reply).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(crate::Error::KeyEnvelope(crypto::EnvelopeError::Authentication))
+                ),
+                "{result:?}"
+            );
+            assert!(!stored);
+        }
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_reply_answered_for_another_peer_fails_authentication() {
+    workers::block_on(async {
+        let (cid, reply) = hybrid_reply().await;
+        let store: Arc<dyn crate::KeyStore> = Arc::new(MemoryKeyStore::new());
+        let kms = DefraKms::new(
+            Arc::clone(&store),
+            vec![Arc::new(FakeTransport::new(Ok((reply, "another-peer".to_string()))))],
+            Arc::new(AllowAll),
+            any_doc_resolver(),
+            node_did(),
+        );
+        kms.set_recipient_seed_for_test(REQUESTER_SEED);
+        let result = kms
+            .get_keys(&RequestContext::anonymous(), &[cid])
+            .await
+            .unwrap()
+            .wait_all()
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(crate::Error::KeyEnvelope(crypto::EnvelopeError::Authentication))
+            ),
+            "{result:?}"
+        );
+        assert!(store.get(&cid).await.unwrap().is_none());
     })
     .unwrap()
 }

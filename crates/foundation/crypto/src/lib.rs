@@ -5,6 +5,7 @@
 //! - Digital signatures (ECDSA, EdDSA)
 //! - Symmetric encryption (AES-256-GCM)
 //! - Asymmetric encryption (ECIES)
+//! - The hybrid key envelope (X-Wing: X25519 + ML-KEM-768)
 //! - Searchable encryption (HMAC-based equality tags)
 //! - DID key generation
 //!
@@ -49,6 +50,10 @@ pub use did::{create_did_key, parse_did_key};
 pub use encryption::{
     aes::{decrypt_aes, encrypt_aes},
     ecies::{decrypt_ecies, encrypt_ecies, EciesOptions, EciesOptionsBuilder},
+    hybrid::{
+        EnvelopeError, EnvelopeOpener, EnvelopeSealer, XWingDecapsulationKey,
+        XWingEncapsulationKey,
+    },
     nonce::generate_nonce,
 };
 

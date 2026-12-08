@@ -11,7 +11,7 @@ use integration_test::scenario::{Common, Eventually};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-/// More keys than the 470 a reply fitting one topic message holds, and more
+/// More keys than the 459 a reply fitting one topic message holds, and more
 /// than the 512 the KMS batched before pinc reported its limit.
 const DOCS: usize = 600;
 

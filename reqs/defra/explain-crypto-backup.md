@@ -471,7 +471,41 @@ After a subscribed peer receives an encrypted document's blocks but not yet its 
 - **Parents:** ["go.encryption.peer"]
 - **Scenarios:** ["encryption::peer_kms_batch::a_peer_gets_the_keys_of_more_encrypted_documents_than_one_topic_message_holds", "tests::topics::an_oversized_raw_publish_fails_its_caller_and_is_counted", "tests::topics::a_raw_publish_of_one_whole_topic_message_is_delivered", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
 
-A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (470) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
+A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (459) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
+
+# `defra.encryption.peer.hybrid_envelope`: Keys between peers travel in an X-Wing envelope
+
+- **Parents:** ["go.encryption.peer"]
+
+A key a node's KMS releases to a peer is wrapped in a hybrid envelope: X-Wing key agreement (X25519 and ML-KEM-768, FIPS 203; both must hold), then HKDF-SHA256, AES-256-GCM and HMAC-SHA256. A wrapped key outlives the connection it crossed, so it carries post-quantum protection of its own beside pinc's. Go's KMS wraps keys with the classical X25519 envelope only; Rust nodes and Go nodes run different transports (pinc and libp2p) and exchange no key, and Rust nodes of this line neither send nor accept the classical envelope. Nothing on this line was deployed with data that must stay readable, so nothing needs the classical envelope to keep working.
+
+# `defra.encryption.peer.hybrid_envelope.exchange`: Two nodes exchange keys under the hybrid envelope
+
+- **Parents:** ["defra.encryption.peer.hybrid_envelope"]
+- **Scenarios:** ["encryption::peer_hybrid_envelope::a_peer_reads_documents_and_fields_encrypted_on_another_node", "encryption::peer_hybrid_envelope::a_restarted_key_holder_wraps_its_stored_keys_for_a_peer", "defra_kms::tests::serve_request_returns_block_bytes_sealed_under_x_wing", "defra_kms::tests::a_hybrid_reply_releases_the_key", "defra_kms::tests::get_keys_identifies_the_requesting_node_on_the_wire", "remote::tests::every_missing_key_of_a_call_goes_out_in_one_wire_request"]
+
+The requesting node makes a fresh X-Wing key pair for each key request, keeps its secret in memory only for that request (wiped when the request ends), and advertises the encapsulation key in the request's `EphemeralPublicKey` field as the version byte `2` followed by the 1216-byte key (1217 bytes). The key holder encapsulates once per reply and returns `2` followed by the 1120-byte X-Wing ciphertext (1121 bytes) in the reply's `EphemeralPublicKey` field; each released encryption block is `2 ‖ nonce (12) ‖ AES-GCM ciphertext and tag ‖ HMAC (32)`, sealed with the block's CID as associated data. The key schedule binds the version, the whole encapsulation key, the whole X-Wing ciphertext, and `base64(advertised key ‖ key holder's peer id)` as the classical envelope's associated data did. A document encrypted with `encrypt: true`, and a field listed in `encryptedFields`, on one node are read in plaintext on a peer that fetched their keys, and so are documents a key holder stored before it restarted. Indicative sizes, counted once: an encoded request grows by 1187 bytes and an encoded reply by 1091 bytes, plus 1 byte per wrapped key (a 39-byte encryption block wraps to 100 bytes); one 64 KiB pinc topic message holds the reply for at most 459 keys, against 470 before. Indicative times, measured once on an Apple M-series laptop in a release build: key pair 0.04 ms, wrap one key (encapsulate and seal) 0.05 ms, unwrap one key (decapsulate and open) 0.06 ms.
+
+# `defra.encryption.peer.hybrid_envelope.both_halves`: One component secret alone opens no envelope
+
+- **Parents:** ["defra.encryption.peer.hybrid_envelope"]
+- **Scenarios:** ["encryption::hybrid::tests::one_component_secret_alone_opens_nothing", "encryption::hybrid::tests::a_non_contributory_x25519_share_is_refused", "encryption::hybrid::tests::the_vector_is_repeatable"]
+
+Someone who holds the requester's X25519 secret but not its ML-KEM-768 secret, or the ML-KEM-768 secret but not the X25519 secret, cannot open a wrapped key: the X-Wing combiner hashes both shared secrets, and the X25519 shared secret alone derives no key that opens it. An X25519 share that yields the all-zero secret is refused with `key envelope refused: authentication failed`.
+
+# `defra.encryption.peer.hybrid_envelope.refused`: A request or reply without an X-Wing key is refused, by reason
+
+- **Parents:** ["defra.encryption.peer.hybrid_envelope"]
+- **Scenarios:** ["defra_kms::tests::a_request_without_an_x_wing_key_is_refused_without_key_material", "defra_kms::tests::a_classical_reply_is_refused_and_nothing_is_stored", "defra_kms::tests::a_sealed_key_of_another_version_is_refused", "kms::pubsub_transport::tests::a_key_envelope_refusal_reaches_the_requester_typed", "encryption::hybrid::tests::advertised_keys_are_refused_by_reason", "encryption::hybrid::tests::encapsulations_and_payloads_are_refused_by_version", "key_envelope::tests::every_refusal_a_responder_sends_reads_back"]
+
+There is no silent downgrade. A key holder answers a request whose `EphemeralPublicKey` is a bare 32-byte X25519 key (the classical request of Go and of earlier Rust nodes) with `key envelope refused: only an X25519 key was advertised, not an X-Wing encapsulation key`, an empty one with `key envelope refused: no X-Wing encapsulation key was advertised`, one led by another version byte with `key envelope refused: unsupported envelope version <v>`, and one whose ML-KEM-768 key fails the FIPS 203 check with `key envelope refused: the advertised X-Wing encapsulation key is invalid`. It refuses before reading any key, so the refusal carries no key material. The refusal travels in the response envelope's `Err`, correlated to the request by its ID, and a requester of this line reports it as that error. An older requester ignores `Err` and reports the key unavailable once its wait ends: the wire carries the reason, the older client shows only `key unavailable`. A requester refuses a reply whose `EphemeralPublicKey` is a bare X25519 key with `key envelope refused: the envelope is the classical X25519 envelope`, and a wrapped key led by another version byte with `key envelope refused: unsupported envelope version <v>`, and stores nothing from it. An older responder cannot read a 1217-byte advertised key as an X25519 key, so it answers a request of this line with an error and no key.
+
+# `defra.encryption.peer.hybrid_envelope.authenticated`: A changed wrapped key, encapsulation or context fails authentication
+
+- **Parents:** ["defra.encryption.peer.hybrid_envelope"]
+- **Scenarios:** ["defra_kms::tests::a_tampered_sealed_key_or_encapsulation_fails_authentication", "defra_kms::tests::a_reply_answered_for_another_peer_fails_authentication", "encryption::hybrid::tests::a_changed_payload_aad_or_context_fails_authentication", "key_envelope::tests::a_reply_bound_to_another_peer_does_not_open"]
+
+A wrapped key whose bytes changed, a reply whose X-Wing ciphertext changed (in its ML-KEM part or its X25519 part), a wrapped key presented under another block's CID, and a reply attributed to a peer other than the one that sealed it all fail with `key envelope refused: authentication failed`; the requester stores nothing from it.
 
 # `defra.backup.import.signed_and_replicated`: An imported document is signed and replicated as a created one is
 

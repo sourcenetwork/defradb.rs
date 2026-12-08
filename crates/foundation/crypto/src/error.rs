@@ -15,6 +15,8 @@ pub enum Error {
     BatchIdentity(#[source] hex::FromHexError),
     #[error("unsupported sig type: {0}")]
     UnsupportedSignatureType(String),
+    #[error("key envelope refused: {0}")]
+    Envelope(#[from] crate::encryption::hybrid::EnvelopeError),
     #[error("{operation}: {source}")]
     BatchVerification {
         operation: &'static str,

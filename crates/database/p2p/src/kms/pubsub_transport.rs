@@ -14,10 +14,14 @@
 //!   `internalResponse` dag-cbor envelope `{ID, From, Data, Err}` where `Data`
 //!   is the bare-CBOR `FetchEncryptionKeyReply` and `ID` echoes the request CID.
 //! - The requester, subscribed to `"encryption/<self>/_response"`, decodes the
-//!   envelope, correlates `ID` to the outstanding request, and unwraps the
-//!   ECIES reply blocks. The AAD binds the requester's ephemeral pubkey and the
-//!   responder's peer id — the latter taken from the verified gossip source of
-//!   the `_response` message (Go's `resp.From`).
+//!   envelope, correlates `ID` to the outstanding request, and opens the
+//!   X-Wing-sealed reply blocks. The key schedule binds the requester's
+//!   advertised key and the responder's peer id — the latter taken from the
+//!   verified gossip source of the `_response` message (Go's `resp.From`).
+//!   A responder that refuses the key envelope says so in the envelope's
+//!   `Err`, correlated by `ID`; the requester reports it as
+//!   `kms::Error::KeyEnvelope`. Older requesters ignore `Err` and see the key
+//!   as unavailable when their wait ends.
 //!
 //! This re-uses the Go-fixture-verified [`crate::pubsub_rpc`] primitive
 //! (`Correlator` + envelope + topic naming + request-id derivation) rather than
@@ -475,7 +479,17 @@ where
                             break;
                         };
                         if let Some(err) = &resp.err {
-                            debug!(from = %resp.from, error = %err, "KMS reply carried responder error");
+                            // A refused key envelope is a protocol answer:
+                            // the requester reports it, typed. Any other
+                            // responder error leaves the key to other peers.
+                            if let Some(refusal) = kms::refusal_from_wire(err) {
+                                warn!(from = %resp.from, error = %err, "KMS peer refused the key envelope");
+                                if tx.send(Err(kms::Error::KeyEnvelope(refusal))).await.is_err() {
+                                    break;
+                                }
+                            } else {
+                                debug!(from = %resp.from, error = %err, "KMS reply carried responder error");
+                            }
                             continue;
                         }
                         let reply: FetchEncryptionKeyReply = match defra_core::cbor::from_slice(&resp.data) {
@@ -1001,6 +1015,108 @@ mod tests {
             .expect("reply must succeed");
         assert_eq!(got_reply, key_reply);
         assert_eq!(responder_id, key_responder.to_string());
+    }
+
+    /// A responder that refuses the key envelope answers with the refusal in
+    /// the response's `Err`, and the requester reports it typed; a responder
+    /// error of any other kind still leaves the key to other peers.
+    #[nuclei::test(threads = 0)]
+    async fn a_key_envelope_refusal_reaches_the_requester_typed() {
+        struct RefusingHandler;
+        #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+        #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+        impl IncomingHandler for RefusingHandler {
+            async fn handle(
+                &self,
+                _from: kms::PeerIdentity,
+                _req: FetchEncryptionKeyRequest,
+            ) -> KmsResult<FetchEncryptionKeyReply> {
+                Err(kms::Error::KeyEnvelope(
+                    crypto::EnvelopeError::ClassicalRecipientKey,
+                ))
+            }
+        }
+
+        let responder_transport = RacyTransport::new(0);
+        let published = responder_transport.published.clone();
+        let responder = PubsubKeyTransport::new(
+            responder_transport,
+            Arc::new(crate::AnonymousResolver),
+            edge::testing::edge(),
+        )
+        .await
+        .unwrap();
+        responder.install_handler(Arc::new(RefusingHandler));
+
+        let requester = PubsubKeyTransport::new(
+            RacyTransport::new(1),
+            Arc::new(crate::AnonymousResolver),
+            edge::testing::edge(),
+        )
+        .await
+        .unwrap();
+        let request = FetchEncryptionKeyRequest {
+            identity: b"did:key:zrequester".to_vec(),
+            links: vec![vec![1]],
+            ephemeral_public_key: vec![2; 32],
+            explicit_replay_capability: None,
+        };
+        let payload = defra_core::cbor::to_vec(&request).unwrap();
+        let mut rx = requester
+            .send_request(EncodedFetchRequest {
+                payload: payload.clone(),
+                request_id: "r1".to_string(),
+            })
+            .await
+            .expect("send_request");
+
+        let caller = a_peer();
+        responder
+            .dispatch_incoming(caller.to_string(), ENCRYPTION_TOPIC.to_string(), payload)
+            .await;
+        let reply_topic = format!("{ENCRYPTION_TOPIC}/{caller}/_response");
+        let refusal = published
+            .load()
+            .iter()
+            .find(|(topic, _)| *topic == reply_topic)
+            .map(|(_, bytes)| bytes.clone())
+            .expect("the refusal is published on the caller's _response sub-topic");
+        let envelope = InternalResponse::from_cbor(&refusal).unwrap();
+        assert!(envelope.data.is_empty(), "a refusal carries no key material");
+        assert_eq!(
+            envelope.err,
+            "key envelope refused: only an X25519 key was advertised, not an X-Wing encapsulation key"
+        );
+
+        let request_id = crate::pubsub_rpc::derive_request_id(&defra_core::cbor::to_vec(&request).unwrap());
+        let other_error = InternalResponse {
+            id: request_id.to_string(),
+            err: "key unavailable".into(),
+            data: Vec::new(),
+            from: Vec::new(),
+        };
+        for bytes in [other_error.to_cbor().unwrap(), refusal] {
+            requester
+                .dispatch_incoming(
+                    a_peer().to_string(),
+                    requester.self_response_topic().to_string(),
+                    bytes,
+                )
+                .await;
+        }
+        let first = crate::rt::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("the refusal arrives within the timeout")
+            .expect("an item");
+        assert!(
+            matches!(
+                first,
+                Err(kms::Error::KeyEnvelope(
+                    crypto::EnvelopeError::ClassicalRecipientKey
+                ))
+            ),
+            "{first:?}"
+        );
     }
 
     #[nuclei::test(threads = 0)]

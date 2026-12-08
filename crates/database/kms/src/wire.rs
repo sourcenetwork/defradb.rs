@@ -6,10 +6,13 @@
 //!
 //! No envelope (Version/MessageID/Pubkey/Signature etc.) — Go publishes
 //! bare CBOR on gossipsub topic "encryption" and matches replies by
-//! cryptographic compatibility (the requester's ephemeral pubkey is
-//! wrapped into each ECIES reply block).
+//! cryptographic compatibility.
 //! Rust may add an optional signed replay capability; older Go and Rust
 //! decoders ignore that unknown map field.
+//!
+//! The field layout is Go's, but the key fields are not: Rust carries the
+//! hybrid X-Wing envelope in them (`key_envelope`), which Go does not speak.
+//! A Go node and a Rust node of this line exchange no key.
 
 use serde::{Deserialize, Serialize};
 
@@ -70,8 +73,9 @@ pub struct FetchEncryptionKeyRequest {
     #[serde(rename = "Links", with = "vec_of_bytes")]
     pub links: Vec<Vec<u8>>,
 
-    /// Requester's per-request X25519 ephemeral public key. Used by the
-    /// responder to ECIES-wrap each reply block.
+    /// Requester's per-request X-Wing encapsulation key, led by the envelope
+    /// version (1217 bytes). A bare 32-byte X25519 key is the classical
+    /// request, which is refused.
     #[serde(rename = "EphemeralPublicKey", with = "serde_bytes")]
     pub ephemeral_public_key: Vec<u8>,
 
@@ -93,13 +97,13 @@ pub struct FetchEncryptionKeyReply {
     #[serde(rename = "Links", with = "vec_of_bytes")]
     pub links: Vec<Vec<u8>>,
 
-    /// ECIES-encrypted `Encryption` block bytes, one per `links` entry.
+    /// `Encryption` block bytes sealed under the reply's X-Wing keys with the
+    /// block's CID as associated data, one per `links` entry.
     #[serde(rename = "Blocks", with = "vec_of_bytes")]
     pub blocks: Vec<Vec<u8>>,
 
-    /// Responder's per-request X25519 ephemeral public key (informational;
-    /// `crypto::encrypt_ecies` prepends a per-block ephemeral pubkey into each
-    /// `blocks` entry too).
+    /// Responder's X-Wing encapsulation to the requester's key, led by the
+    /// envelope version (1121 bytes); empty when the reply releases nothing.
     #[serde(rename = "EphemeralPublicKey", with = "serde_bytes")]
     pub ephemeral_public_key: Vec<u8>,
 }
