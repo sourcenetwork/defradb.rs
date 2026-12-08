@@ -30,16 +30,16 @@ use vera_node::{
 use super::{config, now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
 
 /// How long a catch-up, a switch or a settlement may take.
-const PATIENCE: Duration = Duration::from_secs(120);
+pub(super) const PATIENCE: Duration = Duration::from_secs(120);
 
-fn free_address() -> SocketAddr {
+pub(super) fn free_address() -> SocketAddr {
     std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .expect("free port")
 }
 
 /// `change` approved by the deployment's only operator, whose secret key is 1.
-fn certify(change: TermChange) -> TermCertificate {
+pub(super) fn certify(change: TermChange) -> TermCertificate {
     let mut secret = [0u8; 32];
     secret[31] = 1;
     let key = vera_client::Secp256k1SigningKey::from_bytes((&secret).into()).unwrap();
@@ -92,17 +92,17 @@ async fn hosted_height(node: &HostedNode) -> u64 {
     status["finalizedHeight"].as_u64().unwrap_or(0)
 }
 
-async fn height(node: &EmbeddedNode) -> u64 {
+pub(super) async fn height(node: &EmbeddedNode) -> u64 {
     let status: vera_jsonrpc::NodeStatus = node.rpc().call_empty("vera_nodeStatus").await.unwrap();
     status.finalized_height.unwrap_or(0)
 }
 
-trait Attempt<Fut>: FnMut() -> Fut {}
+pub(super) trait Attempt<Fut>: FnMut() -> Fut {}
 
 impl<F, Fut> Attempt<Fut> for F where F: FnMut() -> Fut {}
 
 /// Asks `attempt` until it holds, for at most [`PATIENCE`].
-async fn eventually<F, Fut>(what: &str, mut attempt: F)
+pub(super) async fn eventually<F, Fut>(what: &str, mut attempt: F)
 where
     F: Attempt<Fut>,
     Fut: std::future::Future<Output = bool>,
@@ -124,7 +124,7 @@ fn settling(refusal: Option<&TermRefusal>) -> bool {
 }
 
 /// The change that takes the deployment over from `node`'s newest block.
-async fn takeover_from(node: &EmbeddedNode) -> TermChange {
+pub(super) async fn takeover_from(node: &EmbeddedNode) -> TermChange {
     let deadline = Instant::now() + PATIENCE;
     loop {
         match node.takeover_change().await {
