@@ -15,6 +15,7 @@ mod purge;
 mod query_timeout;
 mod storage_checkpoint;
 mod storage_stats;
+mod storage_tuning;
 mod truncate_validator;
 mod vector_memory_budget;
 mod version;
