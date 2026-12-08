@@ -18,6 +18,7 @@ async fn patch(db: &DB<RegolithStore>, txn: &mut DbTxn<RegolithStore>, ops: Valu
         &raw,
         None,
         db.lens_store().clone(),
+        None,
     )
     .await
     .unwrap();

@@ -8,6 +8,7 @@
 //! validated together before each changed collection is stored.
 
 mod added;
+mod embedding_switch;
 mod in_place;
 mod outcome;
 mod patch_slop;
@@ -25,6 +26,7 @@ use crate::collection::Collection;
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
 pub(crate) use outcome::{forget_cached_collections, Patched};
+use query::{error::QueryError, prepared::PreparedInputMemo};
 use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CollectionSource, CollectionVersion};
 use serde_json::Value;
@@ -73,23 +75,48 @@ where
         patch: &str,
         migration: Option<lens::LensConfig>,
     ) -> Result<()> {
-        let mut txn = self.new_txn(false).await?;
-        self.check_node_access_in_txn(
-            context,
-            txn.acpstore()?,
-            acp::nac::NodePermission::CollectionPatch,
-        )
-        .await?;
         let raw = validate::operations(patch)?;
-        let lens_store = std::sync::Arc::new(crate::txn::lenses::TxnLensStore::new(
-            self.lens_store().clone(),
-        ));
-        let patched = self
-            .patch_collection_with_txn(&mut txn, context, &raw, migration, lens_store)
+        let inputs = PreparedInputMemo::default();
+        loop {
+            let mut txn = self.new_txn(false).await?;
+            self.check_node_access_in_txn(
+                context,
+                txn.acpstore()?,
+                acp::nac::NodePermission::CollectionPatch,
+            )
             .await?;
-        txn.commit().await?;
-        self.after_patch(patched, None).await;
-        Ok(())
+            let lens_store = std::sync::Arc::new(crate::txn::lenses::TxnLensStore::new(
+                self.lens_store().clone(),
+            ));
+            let patched = match self
+                .patch_collection_with_txn(
+                    &mut txn,
+                    context,
+                    &raw,
+                    migration.clone(),
+                    lens_store,
+                    Some(&inputs),
+                )
+                .await
+            {
+                // A switch's vectors are fetched outside the transaction,
+                // and the patch runs again once they are local.
+                Err(Error::Query(QueryError::NeedsInput(request))) => {
+                    txn.discard()?;
+                    inputs
+                        .answer_wave(&request, |wave| {
+                            crate::write::prepare::resolve_inputs(self, context, wave)
+                        })
+                        .await?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+                Ok(patched) => patched,
+            };
+            txn.commit().await?;
+            self.after_patch(patched, None).await;
+            return Ok(());
+        }
     }
 
     /// [`Self::patch_collection`]'s reads and writes, in `txn`, for the
@@ -104,6 +131,7 @@ where
         raw: &[Value],
         migration: Option<lens::LensConfig>,
         lens_store: std::sync::Arc<dyn lens::TransformStore>,
+        inputs: Option<&PreparedInputMemo>,
     ) -> Result<Patched> {
         let old_versions = self.get_all_collection_versions_with_txn(txn).await?;
         let versions: RapidHashMap<String, CollectionVersion> = old_versions
@@ -199,7 +227,27 @@ where
             validate_index_fields(version)?;
         }
         for patched in &changed {
+            if patched.old_schema.is_generated()
+                && patched.old_schema.is_active != patched.new_schema.is_active
+                && old_versions.iter().any(|version| {
+                    version.collection_id == patched.old_schema.collection_id
+                        && version.embedding_generation.is_some()
+                })
+            {
+                return Err(Error::InvalidPatch(
+                    "the active chunk embedding generation can only change through a chunk embedding switch".into(),
+                ));
+            }
             self.validate_changed(txn, patched).await?;
+        }
+        if migration.is_some()
+            && changed.iter().any(|p| {
+                schema::definition_validation::chunk_embedding_switch(&p.old_schema, &p.new_schema)
+            })
+        {
+            return Err(Error::InvalidPatch(
+                "a lens cannot be supplied with a chunk embedding switch".into(),
+            ));
         }
         if migration.is_some() && changed.len() > 1 {
             return Err(Error::InvalidPatch(
@@ -230,6 +278,22 @@ where
         let mut migration = migration;
         let mut stored = Vec::new();
         for patched in changed {
+            if schema::definition_validation::chunk_embedding_switch(
+                &patched.old_schema,
+                &patched.new_schema,
+            ) {
+                let Some(inputs) = inputs else {
+                    return Err(Error::InvalidPatch(
+                        "a chunk embedding switch cannot run in an explicit transaction".into(),
+                    ));
+                };
+                stored.push(
+                    self.switch_chunk_embeddings(txn, context, patched, inputs, lens_store.clone())
+                        .await?,
+                );
+                continue;
+            }
+
             if self.update_version_in_place(txn, &patched).await? {
                 continue;
             }
@@ -264,6 +328,11 @@ where
             new_schema,
             ..
         } = patched;
+        if old_schema.embedding_generation != new_schema.embedding_generation {
+            return Err(Error::InvalidPatch(
+                "embedding generation is assigned by a chunk embedding switch".into(),
+            ));
+        }
         if old_schema.policy.is_none() && new_schema.policy.is_some() {
             if !old_schema.is_active {
                 return Err(Error::InvalidPatch(format!(
