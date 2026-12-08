@@ -44,6 +44,9 @@ pub struct State {
     /// `NewNode { isDocumentAcpTest }` started it.
     pub vera: Option<Arc<crate::shared_vera::SharedVera>>,
     pub vera_name: Option<String>,
+    /// The radio the test's nodes with local links are devices on, once a
+    /// `NewNode { localLinks }` made it.
+    pub radio: Option<Arc<defra_node::defra_pinc::MemoryRadio>>,
 }
 
 /// The transactions a test has begun. Shared by every clone of the state, and

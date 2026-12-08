@@ -116,6 +116,11 @@ pub enum FetchFailureCause {
 pub enum TransportEvent<ResponseToken> {
     PeerConnected(PeerId),
     PeerDisconnected(PeerId),
+    /// A local link to the peer proved its identity: the peer is near, with
+    /// no network needed between the two.
+    PeerLinkUp(PeerId),
+    /// The last local link to the peer closed.
+    PeerLinkDown(PeerId),
     PushLogRequest {
         peer_id: PeerId,
         request: PushLogRequest,
@@ -259,6 +264,8 @@ impl<ResponseToken> TransportEvent<ResponseToken> {
         match self {
             Self::PeerConnected(_) => "peer_connected",
             Self::PeerDisconnected(_) => "peer_disconnected",
+            Self::PeerLinkUp(_) => "peer_link_up",
+            Self::PeerLinkDown(_) => "peer_link_down",
             Self::PushLogRequest { .. } => "pushlog_request",
             Self::GossipMessage { .. } => "gossip_message",
             Self::GossipRawMessage { .. } => "gossip_raw_message",
@@ -308,6 +315,8 @@ impl<ResponseToken> TransportEvent<ResponseToken> {
 
             Self::PeerConnected(_)
             | Self::PeerDisconnected(_)
+            | Self::PeerLinkUp(_)
+            | Self::PeerLinkDown(_)
             | Self::BlockSyncProgress { .. }
             | Self::BlockSyncComplete { .. }
             | Self::BlockSyncBlockReceived { .. }
@@ -384,8 +393,9 @@ pub struct PeerFetchStats {
 /// The live connection to one peer, as far as the transport can see it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PeerConnectionInfo {
-    /// `direct` or `relay`: how the selected connection reaches the peer. A
-    /// session a hub relays reads `relay` until a direct path takes over.
+    /// `direct`, `relay` or `link`: how the selected connection reaches the
+    /// peer. A session a hub relays reads `relay` until a direct path takes
+    /// over. A local link has no address to show.
     pub path: &'static str,
     /// The peer's address on the selected connection; none on a relayed
     /// path, which has no address of the peer's own.

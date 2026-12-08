@@ -252,6 +252,50 @@ pub struct NodeInitOptions {
     /// NAT, a forwarded port). The node lists them first. Empty lists only
     /// the addresses it binds.
     pub pinc_public_addrs: *const c_char,
+    /// Optional local links: the host's radio, which opens byte channels to
+    /// nearby devices (Bluetooth LE L2CAP channels on a phone) that the node
+    /// runs P2P over. Set `link_host_open`, `link_host_send`,
+    /// `link_host_close` and `link_host_resume` together, or none; they need
+    /// P2P. Report what the radio does with the `defra_link_*` calls. A
+    /// `DefraLinkOpenCallback`, spelled out so C sees a nullable function
+    /// pointer.
+    ///
+    /// The node calls them on its network thread, which never waits on
+    /// them: each must return at once, be thread-safe, and not call back
+    /// into DefraDB from inside the call. They and `link_host_context` must
+    /// stay valid until `defra_node_close`.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(anonymous_callback, reason = "preserve the generated C field type")
+    )]
+    pub link_host_open: Option<unsafe extern "C" fn(context: usize, request: u64, device: u64)>,
+    /// The link host's `DefraLinkSendCallback`; see `link_host_open`.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(anonymous_callback, reason = "preserve the generated C field type")
+    )]
+    pub link_host_send: Option<
+        unsafe extern "C" fn(context: usize, link: u64, bytes: *const u8, len: usize) -> c_int,
+    >,
+    /// The link host's `DefraLinkCloseCallback`; see `link_host_open`.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(anonymous_callback, reason = "preserve the generated C field type")
+    )]
+    pub link_host_close: Option<unsafe extern "C" fn(context: usize, link: u64)>,
+    /// The link host's `DefraLinkResumeCallback`; see `link_host_open`.
+    #[cfg_attr(
+        dylint_lib = "defra_code_shape",
+        expect(anonymous_callback, reason = "preserve the generated C field type")
+    )]
+    pub link_host_resume: Option<unsafe extern "C" fn(context: usize, link: u64)>,
+    /// Passed back to the link host's callbacks on every call.
+    pub link_host_context: usize,
+    /// The most local links open at once, 1 to 16. 0 means use default (4).
+    pub max_links: c_int,
+    /// Reserved, so the struct has no padding: leave it zero. Short of a C API
+    /// break (`c-api:break`), it never becomes a field and new fields go last.
+    pub _reserved6: u32,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -324,6 +368,13 @@ impl Default for NodeInitOptions {
             _reserved5: 0,
             max_active_car_serves: 0,
             pinc_public_addrs: ptr::null(),
+            link_host_open: None,
+            link_host_send: None,
+            link_host_close: None,
+            link_host_resume: None,
+            link_host_context: 0,
+            max_links: 0,
+            _reserved6: 0,
         }
     }
 }

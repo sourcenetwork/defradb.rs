@@ -49,6 +49,8 @@ pub(crate) struct Extras {
     pub access_hooks: Option<AccessHooks>,
     #[cfg(feature = "p2p")]
     pub stream_protocols: Vec<defra_pinc::StreamRegistration>,
+    #[cfg(feature = "p2p")]
+    pub local_links: Option<defra_pinc::LinkConfig>,
     #[cfg(feature = "otel")]
     pub telemetry: Option<TelemetryHandle>,
 }
@@ -338,6 +340,7 @@ where
                 start_peer_key.as_ref(),
                 network.sibling(),
                 extras.stream_protocols,
+                extras.local_links,
                 persistence == crate::Persistence::Persistent,
             )
             .await

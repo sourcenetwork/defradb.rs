@@ -49,6 +49,16 @@ pub struct ReplayPacing {
 #[serde(transparent)]
 pub struct HoldMerges(pub String);
 
+/// A node's local links: it joins the test's radio, on which
+/// `LinkInRange` brings it near other such nodes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalLinksSpec {
+    /// The most links open at once; `None` keeps the default of 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_links: Option<usize>,
+}
+
 /// Starts a node. Without options it is a plain in-process node; every option below is one of the corpus's ways to start one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,6 +236,10 @@ pub struct NewNode {
     /// Boxed to keep `Actions` within clippy's `large_enum_variant` bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_merges: Option<Box<HoldMerges>>,
+    /// A Rust node with local links on the test's radio, under the
+    /// in-process client: local links are an embedder API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_links: Option<Box<LocalLinksSpec>>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,6 +315,7 @@ impl Op for NewNode {
         probe.write_validator = None;
         probe.replication_filter = None;
         probe.hold_merges = None;
+        probe.local_links = None;
         if probe != Self::default() {
             let options = serde_json::to_string(&probe).unwrap_or_default();
             return Err(Failure::unsupported(format!("{} {options}", Self::name())));
@@ -409,8 +424,10 @@ impl Op for NewNode {
                 log_level: "info",
             },
         };
+        let local_links = self.local_links(state)?;
         let cli_process = self.cli_process.then(|| self.cli_launch(&start));
         let spec = NodeSpec {
+            local_links,
             network: start.network,
             dir,
             pinc_bind: start.pinc_bind,
@@ -597,6 +614,31 @@ fn cli_config_start(
 }
 
 impl NewNode {
+    /// The node's place on the test's radio, made on the first node that
+    /// asks, with the links `localLinks` describes.
+    fn local_links(&self, state: &mut State) -> Result<Option<crate::nodes::NodeLinks>, Failure> {
+        let Some(spec) = &self.local_links else {
+            return Ok(None);
+        };
+        if state.client_type() != ClientType::InProcess {
+            return Err(Failure::unsupported(format!(
+                "{} argument localLinks under {:?}: local links are an embedder API",
+                Self::name(),
+                state.client_type()
+            )));
+        }
+        let radio = state
+            .radio
+            .get_or_insert_with(defra_node::defra_pinc::MemoryRadio::new);
+        let (side, mut config) = radio
+            .join()
+            .ok_or_else(|| Failure::operation("the test's radio holds no more nodes".to_owned()))?;
+        if let Some(max) = spec.max_links {
+            config.max_links = max;
+        }
+        Ok(Some(crate::nodes::NodeLinks { side, config }))
+    }
+
     /// Starts the Vera node the test's later nodes share for document ACP,
     /// as Go's `setupRemoteDAC` starts its Vera service. It is no DefraDB
     /// node, so it takes no node index and no other option.
