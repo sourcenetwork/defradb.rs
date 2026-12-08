@@ -62,6 +62,9 @@ fn node(root: &TempDir, name: &str, hub: &str) -> (Running, String, common::Node
             common::ANY_PORT,
             "--pinc-bind-addr",
             "127.0.0.1",
+            // Two nodes run on this host, and 9171 holds one.
+            "--pinc-bind-port",
+            "0",
             "--pinc-hubs",
             hub,
             "--rootdir",

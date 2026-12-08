@@ -1,5 +1,3 @@
-use acp::nac::NodePermission;
-
 use crate::request::Request;
 use crate::types::DefraResult;
 use crate::{ffi_async, ffi_entry, try_ffi};
@@ -8,7 +6,7 @@ use crate::{ffi_async, ffi_entry, try_ffi};
 ///
 pub fn defra_action_list(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::ActionList));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let node = try_ffi!(request.require_node("action list"));
         let database = try_ffi!(request.database());
         let context = request.context();

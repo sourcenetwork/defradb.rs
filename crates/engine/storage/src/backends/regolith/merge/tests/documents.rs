@@ -100,17 +100,23 @@ fn mixed_parts(
     kind: ValueKind,
 ) -> impl regolith::testing::proptest::strategy::Strategy<Value = StoredDocument> + Clone {
     use regolith::testing::proptest::prelude::*;
-    let part = (0u32..4, 1u64..4, -1000i64..1000).prop_map(move |(id, priority, value)| {
+    parts_with(kind, (-1000i64..1000).prop_map(NormalValue::Int))
+}
+
+/// The parts [`mixed_parts`] makes, with their values drawn from `values`.
+fn parts_with<V>(
+    kind: ValueKind,
+    values: V,
+) -> impl regolith::testing::proptest::strategy::Strategy<Value = StoredDocument> + Clone
+where
+    V: regolith::testing::proptest::strategy::Strategy<Value = NormalValue> + Clone,
+{
+    use regolith::testing::proptest::prelude::*;
+    let part = (0u32..4, 1u64..4, values).prop_map(move |(id, priority, value)| {
         let field = if id < 3 {
-            CounterField::stored(
-                format!("count{id}"),
-                kind,
-                priority,
-                &NormalValue::Int(value),
-            )
-            .unwrap()
+            CounterField::stored(format!("count{id}"), kind, priority, &value).unwrap()
         } else {
-            LwwField::stored(format!("field{id}"), priority, &NormalValue::Int(value)).unwrap()
+            LwwField::stored(format!("field{id}"), priority, &value).unwrap()
         };
         (id, field)
     });
@@ -672,4 +678,255 @@ fn a_whole_document_put_conflicts_with_a_json_operand_committed_after_its_read()
         assert!(!stored.fields.contains_key(&1));
     })
     .unwrap()
+}
+
+/// A long chain of operands on one row: the shape a write-heavy row
+/// accumulates when compaction has not folded its operands. Folding the
+/// operands among themselves before they meet the base must give the value
+/// applying them one at a time gives, for a part whose type folds exactly.
+#[test]
+fn a_long_operand_chain_folds_into_the_base_once_with_the_same_result() {
+    use crdt::field::TextField;
+
+    // A Text part is a state type whose merge replaces in commit order, so a
+    // chain of them exercises the exact-fold path over many operands.
+    let part = |priority, value: &str| StoredDocument {
+        fields: [(
+            0,
+            TextField::stored("text0".into(), priority, &NormalValue::String(value.into()))
+                .unwrap(),
+        )]
+        .into(),
+    };
+    let base = part(1, "base");
+    let chain: Vec<StoredDocument> = (2..=40).map(|priority| part(priority, "x")).collect();
+    let operands: Vec<Vec<u8>> = chain
+        .iter()
+        .map(|operand| document_parts(operand).unwrap())
+        .collect();
+    let refs: Vec<&[u8]> = operands.iter().map(Vec::as_slice).collect();
+
+    let merged = DefraMergeOperator::default()
+        .full_merge(b"doc", Some(&base.encode().unwrap()), &refs)
+        .expect("the chain merges");
+    let mut one_at_a_time = base.clone();
+    for operand in &chain {
+        one_at_a_time
+            .apply(operand.clone(), &crdt::Crdts::default())
+            .unwrap();
+    }
+    assert_eq!(merged, one_at_a_time.encode().unwrap());
+
+    // With no base yet the operands still land one at a time, as before.
+    let without_base = DefraMergeOperator::default()
+        .full_merge(b"doc", None, &refs)
+        .expect("the chain merges on its own");
+    let mut expected = StoredDocument::default();
+    for operand in &chain {
+        expected
+            .apply(operand.clone(), &crdt::Crdts::default())
+            .unwrap();
+    }
+    assert_eq!(without_base, expected.encode().unwrap());
+
+    // A chain whose part type does not fold exactly keeps its order: float
+    // counters round, so the operand-first path must not take them. On a
+    // base of 1.0, `1e20` then `-1e20` one at a time loses the 1.0 to
+    // rounding and gives 0.0; folded first they cancel and give 1.0.
+    let float = |value: f64| StoredDocument {
+        fields: [(
+            0,
+            CounterField::stored(
+                "count".into(),
+                ValueKind::Float64,
+                1,
+                &NormalValue::Float64(value),
+            )
+            .unwrap(),
+        )]
+        .into(),
+    };
+    let floats: Vec<Vec<u8>> = [1e20, -1e20]
+        .iter()
+        .map(|value| document_parts(&float(*value)).unwrap())
+        .collect();
+    let refs: Vec<&[u8]> = floats.iter().map(Vec::as_slice).collect();
+    let merged = DefraMergeOperator::default()
+        .full_merge(b"doc", Some(&float(1.0).encode().unwrap()), &refs)
+        .expect("the float chain merges");
+    let mut one_at_a_time = float(1.0);
+    for value in [1e20, -1e20] {
+        one_at_a_time
+            .apply(float(value), &crdt::Crdts::default())
+            .unwrap();
+    }
+    assert_eq!(one_at_a_time.fields[&0].value, 0f64.to_be_bytes());
+    assert_eq!(merged, one_at_a_time.encode().unwrap());
+}
+
+/// Operands that clash with each other, two IDs under one name, are refused
+/// on the operand-first path as applying them one at a time refuses them.
+#[test]
+fn clashing_operands_are_refused_with_or_without_the_operand_fold() {
+    let operands: Vec<Vec<u8>> = [
+        field(1, 1, NormalValue::Int(1)),
+        StoredDocument {
+            fields: [(
+                2,
+                LwwField::stored("field1".into(), 2, &NormalValue::Int(2)).unwrap(),
+            )]
+            .into(),
+        },
+    ]
+    .iter()
+    .map(|operand| document_parts(operand).unwrap())
+    .collect();
+    let refs: Vec<&[u8]> = operands.iter().map(Vec::as_slice).collect();
+    let base = field(1, 0, NormalValue::Int(0)).encode().unwrap();
+    assert_eq!(
+        DefraMergeOperator::default().full_merge(b"doc", Some(&base), &refs),
+        None
+    );
+    assert_eq!(
+        DefraMergeOperator::default().full_merge(b"doc", None, &refs),
+        None
+    );
+}
+
+/// Differential check of the operand-first path: for any base and any run of
+/// operands, `full_merge` gives the bytes applying the operands to the base
+/// one at a time gives. Integer counter and LWW parts fold exactly and go on
+/// the binary counter, at every run length and shape of the stack; an operand
+/// with a float counter does not, lands the stack before it and keeps its
+/// order, with values up to `1e20` whose sums round.
+#[test]
+fn a_binary_counter_operand_fold_applies_like_one_operand_at_a_time() {
+    use regolith::testing::proptest::collection::vec;
+    use regolith::testing::proptest::prelude::*;
+    use regolith::testing::proptest::test_runner::{Config, TestCaseError, TestRunner};
+
+    for kind in [ValueKind::Int64, ValueKind::Float64] {
+        let values = if kind == ValueKind::Float64 {
+            prop_oneof![
+                (-1000i64..1000).prop_map(|value| NormalValue::Float64(value as f64)),
+                (-1e20f64..1e20).prop_map(NormalValue::Float64),
+            ]
+            .boxed()
+        } else {
+            (-1000i64..1000).prop_map(NormalValue::Int).boxed()
+        };
+        let parts = parts_with(kind, values);
+        let mut runner = TestRunner::new(Config {
+            failure_persistence: None,
+            ..Config::default()
+        });
+        runner
+            .run(&(parts.clone(), vec(parts, 2..40)), |(base, operands)| {
+                let encoded: Vec<Vec<u8>> = operands
+                    .iter()
+                    .map(|operand| document_parts(operand).unwrap())
+                    .collect();
+                let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
+                let merged = DefraMergeOperator::default()
+                    .full_merge(b"doc", Some(&base.encode().unwrap()), &refs)
+                    .ok_or_else(|| TestCaseError::fail("the operands must merge"))?;
+                let mut one_at_a_time = base;
+                for operand in operands {
+                    one_at_a_time
+                        .apply(operand, &crdt::Crdts::default())
+                        .ok_or_else(|| TestCaseError::fail("each operand must apply"))?;
+                }
+                if merged != one_at_a_time.encode().unwrap() {
+                    return Err(TestCaseError::fail(
+                        "the binary-counter fold changed the merged value",
+                    ));
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+/// Runs of exact operands around operands that do not fold exactly: each run
+/// lands on the document before the inexact operand applies, so the float
+/// sums keep their commit order and the whole read matches applying the
+/// operands one at a time.
+#[test]
+fn exact_runs_around_an_inexact_operand_land_in_commit_order() {
+    let count = |value: i64| {
+        (
+            0u32,
+            CounterField::stored(
+                "count0".into(),
+                ValueKind::Int64,
+                1,
+                &NormalValue::Int(value),
+            )
+            .unwrap(),
+        )
+    };
+    let float = |value: f64| {
+        (
+            1u32,
+            CounterField::stored(
+                "count1".into(),
+                ValueKind::Float64,
+                1,
+                &NormalValue::Float64(value),
+            )
+            .unwrap(),
+        )
+    };
+    let lww = |priority: u64, value: i64| {
+        (
+            2u32,
+            LwwField::stored("field2".into(), priority, &NormalValue::Int(value)).unwrap(),
+        )
+    };
+    let base = StoredDocument {
+        fields: [count(0), float(1.0), lww(1, 0)].into(),
+    };
+    // exact, exact, float, exact, exact, float, exact: the stack lands before
+    // each float and once more at the end.
+    let chain = [
+        StoredDocument {
+            fields: [count(5), lww(2, 1)].into(),
+        },
+        StoredDocument {
+            fields: [count(7)].into(),
+        },
+        StoredDocument {
+            fields: [float(1e20)].into(),
+        },
+        StoredDocument {
+            fields: [count(-3), lww(3, 2)].into(),
+        },
+        StoredDocument {
+            fields: [count(11)].into(),
+        },
+        StoredDocument {
+            fields: [float(-1e20)].into(),
+        },
+        StoredDocument {
+            fields: [count(13), lww(4, 3)].into(),
+        },
+    ];
+    let operands: Vec<Vec<u8>> = chain
+        .iter()
+        .map(|operand| document_parts(operand).unwrap())
+        .collect();
+    let refs: Vec<&[u8]> = operands.iter().map(Vec::as_slice).collect();
+
+    let merged = DefraMergeOperator::default()
+        .full_merge(b"doc", Some(&base.encode().unwrap()), &refs)
+        .expect("the mixed run merges");
+    let mut one_at_a_time = base;
+    for operand in chain {
+        one_at_a_time
+            .apply(operand, &crdt::Crdts::default())
+            .unwrap();
+    }
+    // One at a time, `1.0 + 1e20` rounds the 1.0 away before `-1e20` lands.
+    assert_eq!(one_at_a_time.fields[&1].value, 0f64.to_be_bytes());
+    assert_eq!(merged, one_at_a_time.encode().unwrap());
 }

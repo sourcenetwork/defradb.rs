@@ -2,8 +2,6 @@
 //! the Rust aliases that used to sit beside them must not.
 //!
 //! Go's client posts policies to `/acp/document/policy` and views to `/view`.
-//! Each route needs its own permission entry or it silently falls to the safe
-//! default.
 
 mod common;
 use common::*;
@@ -170,68 +168,6 @@ fn a_method_mismatch_answers_405() {
             for path in ["/api/v0/acp/document/policy", "/api/v0/view/refresh"] {
                 let (status, _) = Call::post(path).method(Method::PUT).send().await;
                 assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
-            }
-        })
-        .unwrap();
-}
-
-// ---------------------------------------------------------------------------
-// Permissions
-// ---------------------------------------------------------------------------
-
-/// Every Go path in this file, with the permission it carries.
-const GO_PATHS: &[(&str, NodePermission)] = &[
-    ("/api/v0/acp/document/policy", NodePermission::DacPolicyAdd),
-    ("/api/v0/view", NodePermission::ViewAdd),
-    ("/api/v0/view/refresh", NodePermission::ViewRefresh),
-];
-
-#[test]
-fn every_new_path_carries_its_own_permission() {
-    edge::testing::edge()
-        .block_on(async {
-            for (go_path, expected) in GO_PATHS {
-                assert_eq!(
-                    route_permission(go_path, &Method::POST),
-                    RoutePermission::Required(*expected),
-                    "{go_path}"
-                );
-            }
-        })
-        .unwrap();
-}
-
-/// The guard for the trap this change could have shipped: a route registered
-/// without a permission entry falls to `Required(DocumentRead)`, which would
-/// let a read-only actor register a DAC policy.
-#[test]
-fn no_new_path_falls_to_the_safe_default() {
-    edge::testing::edge()
-        .block_on(async {
-            for (go_path, _) in GO_PATHS {
-                assert_ne!(
-                    route_permission(go_path, &Method::POST),
-                    RoutePermission::Required(NodePermission::DocumentRead),
-                    "{go_path} is not in the permission table"
-                );
-            }
-        })
-        .unwrap();
-}
-
-/// Go's client talks to `/api/v1`, so the v1 form has to resolve to the same
-/// permission as the v0 form it is normalized onto.
-#[test]
-fn both_api_versions_resolve_the_same_permission() {
-    edge::testing::edge()
-        .block_on(async {
-            for (go_path, _) in GO_PATHS {
-                let v1_path = go_path.replacen("/api/v0/", "/api/v1/", 1);
-                assert_eq!(
-                    route_permission(&v1_path, &Method::POST),
-                    route_permission(go_path, &Method::POST),
-                    "{v1_path}"
-                );
             }
         })
         .unwrap();

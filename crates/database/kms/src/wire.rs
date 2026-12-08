@@ -1,15 +1,9 @@
-//! Go-wire-compatible CBOR types for the KMS pubsub protocol.
+//! CBOR types for the KMS pubsub protocol.
 //!
-//! Matches Go's `internal/kms/pubsub.go`:
-//!   fetchEncryptionKeyRequest { Identity []byte, Links [][]byte, EphemeralPublicKey []byte }
-//!   fetchEncryptionKeyReply   { Links [][]byte, Blocks [][]byte, EphemeralPublicKey []byte }
-//!
-//! No envelope (Version/MessageID/Pubkey/Signature etc.) — Go publishes
-//! bare CBOR on gossipsub topic "encryption" and matches replies by
-//! cryptographic compatibility (the requester's ephemeral pubkey is
-//! wrapped into each ECIES reply block).
-//! Rust may add an optional signed replay capability; older Go and Rust
-//! decoders ignore that unknown map field.
+//! Hybrid requests use the versioned topic while retaining the CBOR field
+//! names used by the previous protocol. The request's ephemeral-key field
+//! carries both public keys, and each wrapped block carries its own version
+//! and ML-KEM ciphertext.
 
 use serde::{Deserialize, Serialize};
 
@@ -58,7 +52,7 @@ mod vec_of_bytes {
     }
 }
 
-/// KMS fetch request published on the `"encryption"` topic.
+/// KMS fetch request published on the hybrid encryption topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FetchEncryptionKeyRequest {
     /// DID of the requesting node. Retained for Go wire compatibility; Rust
@@ -70,8 +64,7 @@ pub struct FetchEncryptionKeyRequest {
     #[serde(rename = "Links", with = "vec_of_bytes")]
     pub links: Vec<Vec<u8>>,
 
-    /// Requester's per-request X25519 ephemeral public key. Used by the
-    /// responder to ECIES-wrap each reply block.
+    /// Requester's X25519 public key followed by its ML-KEM-768 public key.
     #[serde(rename = "EphemeralPublicKey", with = "serde_bytes")]
     pub ephemeral_public_key: Vec<u8>,
 
@@ -97,9 +90,7 @@ pub struct FetchEncryptionKeyReply {
     #[serde(rename = "Blocks", with = "vec_of_bytes")]
     pub blocks: Vec<Vec<u8>>,
 
-    /// Responder's per-request X25519 ephemeral public key (informational;
-    /// `crypto::encrypt_ecies` prepends a per-block ephemeral pubkey into each
-    /// `blocks` entry too).
+    /// Responder's X25519 public key, shared across blocks in this reply.
     #[serde(rename = "EphemeralPublicKey", with = "serde_bytes")]
     pub ephemeral_public_key: Vec<u8>,
 }

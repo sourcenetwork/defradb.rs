@@ -129,8 +129,6 @@ pub mod index_adapter;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod nac_adapter;
 #[cfg(feature = "server")]
-pub mod nac_guard;
-#[cfg(feature = "server")]
 pub mod openapi;
 #[cfg(feature = "server")]
 pub mod pool_layer;
@@ -157,14 +155,14 @@ pub mod mock;
 
 pub use error::{HttpError, Result};
 #[cfg(feature = "server")]
-pub use identity_extractor::{ExtractIdentity, ExtractTokenIdentity, IdentityExtractionError};
+pub use identity_extractor::{audience_for_url, ExtractIdentity, IdentityExtractionError};
 #[cfg(feature = "server")]
 pub use router::{
     create_router, create_router_with_rest, create_router_with_state, AppState, AppStateBuilder,
 };
 pub use router::{
     IndexFieldInfo, IndexInfo, IndexOperations, NacStatus, NodeAcpOperations, NodePermission,
-    PermissionCheck,
+    PurgeOperations, PurgeRefusal,
 };
 #[cfg(feature = "server")]
 pub use server::{
