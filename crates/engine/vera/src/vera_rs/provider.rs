@@ -509,6 +509,9 @@ impl VeraRsProvider {
         event_bus: Option<Arc<dyn Bus>>,
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
+        if let FinalitySource::Legacy(key) = finality {
+            trusted_key(key)?;
+        }
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
         let light_client = edge::compat(async {
             let named = match genesis {
