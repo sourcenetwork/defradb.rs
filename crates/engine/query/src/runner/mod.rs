@@ -32,6 +32,7 @@ mod dac_bypass;
 mod encrypted_select_tests;
 mod executor;
 mod explain;
+mod export;
 mod fetcher;
 mod filter_index;
 #[cfg(test)]
