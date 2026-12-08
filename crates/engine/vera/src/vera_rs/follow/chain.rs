@@ -31,7 +31,7 @@ pub(crate) struct ProviderChain {
 /// replay learns it within the bound and the check defers. A send that ends
 /// retryable is sent again, and when only a later send meets the backup the
 /// bound can run out first: the replay times out, the term stays unchecked,
-/// and the next provider call checks it again.
+/// and the next provider call that decides or sends checks it again.
 pub(crate) fn replay_bound(request: Duration, receipt: Duration) -> Duration {
     receipt.max(request.saturating_mul(3))
 }

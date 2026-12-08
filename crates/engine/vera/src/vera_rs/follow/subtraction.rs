@@ -7,10 +7,14 @@
 //! (`collection.create`, checked on every gated create). Only those are
 //! read, so a declared name holding ` - ` is no subtraction. A resource,
 //! permission or create-rule key the walk does not know counts as
-//! subtracting, so an expression kind a later acp adds errs toward keeping a
-//! grant owed.
+//! subtracting, and so does a policy stored in a format other than the one
+//! this walk reads, so an expression kind a later acp adds errs toward
+//! keeping a grant owed.
 
 use serde_json::{Map, Value};
+
+/// The stored policy format the walk reads (acp's `format`).
+const POLICY_FORMAT: u64 = 2;
 
 /// The keys of a stored resource that hold no expression.
 const RESOURCE_PLAIN: [&str; 5] = ["name", "doc", "owner", "relations", "management"];
@@ -20,11 +24,15 @@ const PERMISSION_PLAIN: [&str; 2] = ["name", "doc"];
 const PERMISSION_EXPRESSIONS: [&str; 2] = ["expression", "effective"];
 
 /// Whether an expression of the policy whose record is `record` (the JSON
-/// Vera stores) subtracts a relation. `true` when the record cannot be read.
+/// Vera stores) subtracts a relation. `true` when the record cannot be read
+/// or is in another format.
 pub(crate) fn record_subtracts(record: &[u8]) -> bool {
     let Ok(record) = serde_json::from_slice::<Value>(record) else {
         return true;
     };
+    if record["policy"]["format"].as_u64() != Some(POLICY_FORMAT) {
+        return true;
+    }
     match &record["policy"]["resources"] {
         Value::Array(resources) => resources.iter().any(resource_subtracts),
         _ => true,
