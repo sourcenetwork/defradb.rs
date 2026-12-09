@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-6f329a28.js";
+            window.path_to_searchindex_js = "../searchindex-e5ef2406.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -308,6 +308,28 @@ reads a client’s own updates back. Go has no such header and ignores it.</p>
 </thead>
 <tbody>
 <tr><td>Which events are skipped</td><td>Exactly the events whose tag equals the subscription’s; a subscription or event without a tag skips nothing.</td><td><code>reqs/defra/change-delivery.md</code> <code>defra.events.origin.skip-own</code>; <code>tools/integration-test/tests/testo/subscription/with_origin.rs</code>; <code>SseDelivery</code> <code>origin_skips_only_own</code>; <code>SubscriptionOrigin.tla</code> <code>INV_NoQueryForOwn</code>, <code>INV_OthersDelivered</code></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="skipping-another-collections-updates"><a class="header" href="#skipping-another-collections-updates">Skipping another collection’s updates</a></h3>
+<p>A GraphQL subscription whose root field is a plain collection selection reads one collection. When the stream
+opens it resolves that collection’s stable ID, once, and from then on skips, before building the query, an
+update another collection published, so a node serving many idle streams pays no query for collections they do
+not read. A relation or <code>_join</code> selection still reads its root collection alone, and <code>_commits</code>, root aggregates
+and the journal’s own fields name no collection, so they keep every update exactly as before. A view keeps every
+update too: its rows come from its source query, whose writes carry the source’s collection ID. The update’s
+collection is read through <code>Update::observation_collection_id</code>; comparing <code>collection_id</code> would drop a chunk
+rebuild or a merge of the subscribed collection, whose <code>collection_id</code> is a version ID. Filtering needs the
+collection to resolve when the stream opens: a stream whose lookup fails then (traced as a warning) stays
+unfiltered for its whole life, and keeps every update rather than going silent. Go filters the same way for a
+plain <code>Select</code>, views included (<code>#4909</code>), and fails the subscription when the lookup fails.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Question</th><th>Answer</th><th>Evidence</th></tr>
+</thead>
+<tbody>
+<tr><td>Which events are skipped</td><td>Exactly another collection’s, once the stream resolved its collection at open, each counted and traced when it reaches the collection filter (the origin filter runs first); an update of the subscribed collection is never skipped for its collection, and a selection naming no collection, a view, or a stream whose collection did not resolve skips nothing.</td><td><code>reqs/defra/change-delivery.md</code> <code>defra.events.collection.skip-other</code>, <code>.own</code>, <code>.root</code>, <code>.unfiltered</code>; <code>tools/integration-test/tests/testo/subscription/with_collection.rs</code>; <code>crates/database/db/tests/stream/delivery.rs</code>; <code>SubscriptionCollection.tla</code> <code>INV_NoQueryForOther</code>, <code>INV_SameSkipped</code>; <code>SseDelivery</code> <code>collection_skip_only_other</code>, <code>same_collection_queried</code>, <code>version_id_would_be_skipped</code></td></tr>
 </tbody>
 </table>
 </div>
