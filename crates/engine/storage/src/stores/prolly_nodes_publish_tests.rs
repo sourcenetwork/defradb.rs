@@ -1,14 +1,14 @@
 use std::future::Future as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
 use prolly::{tree::DEFAULT_TARGET, Item, MemStore, Node, Store as _, Tree};
 
-use super::schedule::run_schedule;
-use super::tests::{entries, entry, node_keys, publish, sweep};
-use super::{node_key, ProllyNodes, ROOTS_KEY};
+use super::schedule::{reclaim_page, run_schedule};
+use super::tests::{entries, entry, mark, node_keys, publish, sweep};
+use super::{node_key, ProllyNodes, NODES_PER_SWEEP, ROOTS_KEY};
 use crate::backends::RegolithStore;
 use crate::corekv::{engine_retry_options, RetryAttemptError};
 
@@ -30,6 +30,7 @@ async fn stored(store: &RegolithStore, node: &Node) -> Option<Vec<u8>> {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.publish.with_root")]
 fn a_put_is_readable_before_and_after_its_publish() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -53,6 +54,7 @@ fn a_put_is_readable_before_and_after_its_publish() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.publish.with_root")]
 fn publication_only_stores_nodes_named_by_its_roots() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -85,6 +87,7 @@ fn publication_only_stores_nodes_named_by_its_roots() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.keeps_live")]
 fn sweep_protects_all_trees_only_while_the_publication_owner_lists_them() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -113,6 +116,8 @@ fn sweep_protects_all_trees_only_while_the_publication_owner_lists_them() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.publish.with_root")]
+#[mantra_macros::req_test("defra.prolly.reclaim.keeps_live")]
 fn an_edit_stores_nothing_until_the_transaction_that_publishes_its_root() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -147,6 +152,7 @@ fn an_edit_stores_nothing_until_the_transaction_that_publishes_its_root() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.publish.with_root")]
 fn a_missing_root_leaves_the_other_nodes_pending() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -180,6 +186,8 @@ fn a_missing_root_leaves_the_other_nodes_pending() {
 /// with `stall`, waits forever.
 struct FailFirstWrite {
     inner: Arc<RegolithStore>,
+    /// Transactions that run before the one that fails.
+    skip: AtomicUsize,
     failed: AtomicBool,
     stall: bool,
 }
@@ -209,7 +217,11 @@ impl crate::corekv::Store for FailFirstWrite {
         options: crate::corekv::RetryOptions,
         attempt: crate::corekv::RetryAttempt,
     ) -> Result<crate::corekv::RetryAttemptValue, RetryAttemptError> {
-        if !self.failed.swap(true, Ordering::SeqCst) {
+        let skipped = self
+            .skip
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        if !skipped && !self.failed.swap(true, Ordering::SeqCst) {
             if self.stall {
                 std::future::pending::<()>().await;
             }
@@ -228,6 +240,7 @@ impl crate::corekv::Store for FailFirstWrite {
 fn failing(regolith: &Arc<RegolithStore>, stall: bool) -> ProllyNodes<FailFirstWrite> {
     let store = Arc::new(FailFirstWrite {
         inner: Arc::clone(regolith),
+        skip: AtomicUsize::new(0),
         failed: AtomicBool::new(false),
         stall,
     });
@@ -235,6 +248,7 @@ fn failing(regolith: &Arc<RegolithStore>, stall: bool) -> ProllyNodes<FailFirstW
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.publish.with_root")]
 fn a_failed_publish_keeps_its_nodes_pending_and_the_next_publish_writes_them() {
     workers::block_on(async {
         let regolith = Arc::new(RegolithStore::in_memory().unwrap());
@@ -260,6 +274,7 @@ fn a_failed_publish_keeps_its_nodes_pending_and_the_next_publish_writes_them() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.publish.with_root")]
 fn a_publish_dropped_before_its_commit_keeps_its_nodes_pending() {
     workers::block_on(async {
         let regolith = Arc::new(RegolithStore::in_memory().unwrap());
@@ -291,6 +306,7 @@ fn a_publish_dropped_before_its_commit_keeps_its_nodes_pending() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.deletes_unreachable")]
 fn pages_reclaim_every_node_the_live_root_left_behind() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -319,9 +335,12 @@ fn pages_reclaim_every_node_the_live_root_left_behind() {
         assert!(before > memory.len(), "the edits left old nodes");
 
         let page = (before / 4).max(1);
+        let mut marks = mark(&store).await;
         let mut start = None;
         loop {
-            let report = ProllyNodes::reclaim(&*store, start, page).await.unwrap();
+            let report = ProllyNodes::reclaim(&*store, &mut marks, start, page)
+                .await
+                .unwrap();
             assert!(report.scanned <= page);
             start = report.next_start;
             if start.is_none() {
@@ -337,6 +356,7 @@ fn pages_reclaim_every_node_the_live_root_left_behind() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.reclaim.schedule")]
 fn the_scheduler_reclaims_old_nodes_and_keeps_the_live_root() {
     let pool = workers::Pool::start(workers::Config::unplaced(1)).unwrap();
     pool.submit_and_wait(workers::Target::Worker(0), || async {
@@ -379,5 +399,9 @@ fn the_scheduler_reclaims_old_nodes_and_keeps_the_live_root() {
     pool.shutdown_blocking().unwrap();
 }
 
+#[path = "prolly_nodes_publish_tests/in_txn.rs"]
+mod in_txn;
 #[path = "prolly_nodes_publish_tests/reuse.rs"]
 mod reuse;
+#[path = "prolly_nodes_publish_tests/schedule.rs"]
+mod schedule;

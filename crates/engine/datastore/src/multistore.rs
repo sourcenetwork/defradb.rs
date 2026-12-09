@@ -877,6 +877,25 @@ impl RootView {
     }
 }
 
+/// A prolly publication staged through the root view commits with the rest
+/// of its transaction (`Publication::stage`).
+impl storage::stores::prolly_nodes::ProllyTxn for RootView {
+    fn read<'txn>(
+        &'txn self,
+        key: &'txn [u8],
+    ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, Option<Bytes>> {
+        Box::pin(self.txn.root_get_engine(key))
+    }
+
+    fn write<'txn>(
+        &'txn mut self,
+        key: &'txn [u8],
+        value: &'txn [u8],
+    ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, ()> {
+        Box::pin(self.txn.root_set_engine(key, value))
+    }
+}
+
 /// Helper to prefix a key with namespace.
 fn prefix_key(namespace: Namespace, key: &[u8]) -> Vec<u8> {
     let mut prefixed = Vec::with_capacity(1 + key.len());

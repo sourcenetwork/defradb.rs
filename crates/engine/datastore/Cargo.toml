@@ -35,6 +35,8 @@ defra-core = { path = "../../foundation/defra-core" }
 [dev-dependencies]
 # Testing
 futures.workspace = true
+mantra-macros = "0.9"
+prolly = { path = "../../foundation/prolly" }
 regolith.workspace = true
 workers = { path = "../../foundation/workers" }
 

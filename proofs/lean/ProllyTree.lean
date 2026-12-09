@@ -2071,8 +2071,8 @@ theorem decode_refuses_trailing (l : Nat) (is : List (List Nat × List Nat)) (x 
 ## Reclamation deletes only unmarked nodes
 
 The story, in plain words. A sweep has a page of stored node names and the set
-of names its live roots mark (`ReclaimNodes::run` and `mark_roots` in
-`crates/engine/storage/src/stores/prolly_nodes.rs`). It deletes the names on
+of names its live roots mark (`ReclaimNodes::run` and `mark_from` in
+`crates/engine/storage/src/stores/prolly_nodes/reclaim.rs`). It deletes the names on
 the page that the marks do not contain. So a marked node is never deleted, and
 every unmarked node on the page is.
 -/
@@ -2147,5 +2147,86 @@ theorem reuseOnPathIsLive (children : Nat → List Nat) (roots : List Nat)
       | some next =>
         apply nextLevel next (LiveNode.child live (realLink node next link))
         simpa [reuseOnPath, same, link] using found
+
+/-!
+## A sweep's page keeps every node the newest roots reach
+
+The story, in plain words. A sweep marks, from one snapshot, every node its
+roots named then (`ProllyNodes::mark`), and keeps those marks for all its
+pages. Roots published later can name nodes the marks lack. Before each
+page the sweep, and then the page's delete transaction, walks down from the
+roots it reads, stopping at marked nodes (`Marks::catch_up`, `mark_from` in
+`crates/engine/storage/src/stores/prolly_nodes/reclaim.rs`).
+A marked node's children are marked too, so nothing the walk skips below a
+marked node is unmarked. Every node the newest roots reach is then marked or
+found by the walk, and the page deletes neither kind. The found nodes join
+the marks, which stay closed under children for the next page.
+-/
+
+-- The nodes the walk finds: a root the marks lack, or an unmarked child of
+-- a node it found. It never opens a marked node.
+inductive Remarked (children : Nat → List Nat) (marked : Nat → Prop) (roots : List Nat) :
+    Nat → Prop
+  -- An unmarked root is found.
+  | root {node : Nat} : node ∈ roots → ¬ marked node → Remarked children marked roots node
+  -- An unmarked child of a found node is found.
+  | child {parent node : Nat} :
+      Remarked children marked roots parent → node ∈ children parent → ¬ marked node →
+      Remarked children marked roots node
+
+/-- A snapshot's marks, everything its roots reach, hold every child of a marked node. -/
+theorem snapshotMarksClosed (children : Nat → List Nat) (roots : List Nat)
+    (parent node : Nat) (marked : LiveNode children roots parent)
+    (link : node ∈ children parent) : LiveNode children roots node :=
+  -- A child of a reached node is reached.
+  LiveNode.child marked link
+
+/-- With marks closed under children, every node the roots reach is marked or found. -/
+theorem remarkCoversLive (children : Nat → List Nat) (marked : Nat → Prop) (roots : List Nat)
+    (closed : ∀ parent node, marked parent → node ∈ children parent → marked node)
+    (node : Nat) (live : LiveNode children roots node) :
+    marked node ∨ Remarked children marked roots node := by
+  -- Follow the path from a root down to the node.
+  induction live with
+  | @root top inRoots =>
+    -- A root is marked, or the walk starts from it.
+    by_cases m : marked top
+    · exact Or.inl m
+    · exact Or.inr (Remarked.root inRoots m)
+  | @child parent below _ link above =>
+    -- A marked child needs nothing more.
+    by_cases m : marked below
+    · exact Or.inl m
+    -- Otherwise its parent was marked, which marks it too, or found, which finds it.
+    · cases above with
+      | inl pm => exact Or.inl (closed parent below pm link)
+      | inr found => exact Or.inr (Remarked.child found link m)
+
+/-- A page deletes no node the roots it read reach, when the walk found all it should. -/
+theorem pageKeepsLive (children : Nat → List Nat) (marks found page roots : List Nat)
+    (closed : ∀ parent node, parent ∈ marks → node ∈ children parent → node ∈ marks)
+    (walk : ∀ node, Remarked children (· ∈ marks) roots node → node ∈ found)
+    (node : Nat) (live : LiveNode children roots node) :
+    node ∉ reclaimUnmarked (marks ++ found) page := by
+  -- The page keeps whatever the marks or the walk hold.
+  apply reclaimKeepsMarked
+  rcases remarkCoversLive children (· ∈ marks) roots closed node live with m | f
+  · exact List.mem_append_left _ m
+  · exact List.mem_append_right _ (walk node f)
+
+/-- The marks with the walk's finds added stay closed under children for the next page. -/
+theorem extendedMarksClosed (children : Nat → List Nat) (marks found roots : List Nat)
+    (closed : ∀ parent node, parent ∈ marks → node ∈ children parent → node ∈ marks)
+    (walk : ∀ node, Remarked children (· ∈ marks) roots node → node ∈ found)
+    (sound : ∀ node, node ∈ found → Remarked children (· ∈ marks) roots node)
+    (parent node : Nat) (marked : parent ∈ marks ++ found) (link : node ∈ children parent) :
+    node ∈ marks ++ found := by
+  -- A child already marked stays marked.
+  by_cases m : node ∈ marks
+  · exact List.mem_append_left _ m
+  -- Otherwise its parent cannot be marked, so the walk found the parent and then the child.
+  · rcases List.mem_append.mp marked with pm | pf
+    · exact absurd (closed parent node pm link) m
+    · exact List.mem_append_right _ (walk node (Remarked.child (sound parent pf) link m))
 
 end ProllyTree

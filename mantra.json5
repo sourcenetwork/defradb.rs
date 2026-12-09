@@ -42,6 +42,11 @@
             // it until filtered sync's p2p service (#4044) calls it, so its
             // tests drive the walk in the `prolly` crate.
             { path: "crates/foundation/prolly/", source: "content", pattern: "*.rs" },
+            // Prolly node publication and reclaim: nothing a client calls
+            // publishes a root until filtered sync's drain (#4044) does, so
+            // the stores and the drain's transaction view test them.
+            { path: "crates/engine/storage/", source: "content", pattern: "*.rs" },
+            { path: "crates/engine/datastore/", source: "content", pattern: "*.rs" },
         ],
     }],
 }
