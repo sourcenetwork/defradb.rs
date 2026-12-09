@@ -84,6 +84,9 @@ pub struct NodeSpec {
     /// The hubs the node names in place of the process's shared ones: a
     /// Rust node under every client.
     pub pinc_hubs: Vec<String>,
+    /// The certificate the node trusts besides the system's roots for a
+    /// `wss://` hub carrier, as a PEM path.
+    pub pinc_hub_ca: Option<std::path::PathBuf>,
     /// The node's pinc key seed for every start, so its peer id is known
     /// before it starts: a Rust node under every client.
     pub peer_key: Option<[u8; 32]>,
@@ -861,6 +864,7 @@ fn pinc_transport(
             Some(_) => Vec::new(),
             None => hubs,
         },
+        hub_ca: spec.pinc_hub_ca.clone(),
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };
@@ -905,7 +909,7 @@ fn spawn_hub(seed: u8, relay: bool) -> String {
     let mut config = defra_node::PincHubConfig::new(defra_node::Zeroizing::new([seed; 32]), bind);
     config.relay = relay;
     config.members = defra_node::defra_pinc::PincAllowlistConfig::AcceptAll;
-    let (ticket, task) = workers::block_on(
+    let (ticket, _, task) = workers::block_on(
         edge.clone()
             .spawn(async move { defra_node::spawn_pinc_hub(config, edge).await }),
     )

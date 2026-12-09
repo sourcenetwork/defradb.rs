@@ -3258,7 +3258,6 @@ dependencies = [
  "query",
  "rapidhash",
  "regolith",
- "rustls",
  "schema",
  "serde",
  "serde_json",
@@ -3394,6 +3393,7 @@ name = "defra-pinc"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "cid",
  "crypto",
@@ -3407,6 +3407,7 @@ dependencies = [
  "kovan",
  "mantra-macros",
  "multihash-codetable",
+ "net",
  "nuclei",
  "p2p",
  "pinc",
@@ -3416,6 +3417,7 @@ dependencies = [
  "rapidhash",
  "regolith",
  "serde",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "telemetry",
  "thiserror 2.0.21",

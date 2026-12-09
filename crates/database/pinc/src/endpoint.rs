@@ -27,16 +27,19 @@ use p2p::transport::{MessageId, PeerAddr, PeerConnectionInfo, PeerId, TransportE
 
 use super::addr::{advertised, node_id, node_to_peer_id, socket_addrs};
 use super::admission::Allowlist;
+use super::carrier_stream::CarrierStream;
 use super::command::{Command, Reply};
 use super::config::PincEndpointConfig;
 use super::directory::PeerDirectory;
 use super::disconnect_gate::{DisconnectGate, PincAdmission};
 use super::fetch_stats::FetchStats;
-use super::hub::{hubs, limits};
+use super::hub::limits;
+use super::hub_ticket::hubs;
 use super::inbound_budget::InboundBudget;
 use super::local_link::bridge::LinkBridge;
 use super::local_link::io::RoutedIo;
 use super::local_link::LinkAddr;
+use super::node_carrier;
 use super::reply_table::ReplyTable;
 use super::services::ALPN_MUX;
 use super::stream_protocols::StreamProtocols;
@@ -172,6 +175,31 @@ impl pinc::Io for NucleiIo {
     }
 }
 
+/// Read one carrier's next bytes into `buf`, which pinc hands back.
+async fn read_carrier(
+    stream: &CarrierStream,
+    mut buf: Vec<u8>,
+) -> (std::io::Result<usize>, Vec<u8>) {
+    let read = stream.read(&mut buf).await;
+    (read, buf)
+}
+
+/// Write one carrier's `buf` from `from`, which pinc hands back.
+async fn write_carrier(
+    stream: &CarrierStream,
+    buf: Vec<u8>,
+    from: usize,
+) -> (std::io::Result<usize>, Vec<u8>) {
+    let slice = buf.get(from..).unwrap_or_default();
+    let wrote = stream.write(slice).await;
+    (wrote, buf)
+}
+
+/// End one carrier's stream.
+async fn close_carrier(stream: CarrierStream) {
+    stream.shutdown().await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run(
     config: PincEndpointConfig,
@@ -221,19 +249,29 @@ async fn run(
         let allowlist = Allowlist::from_config(&config.allowlist)?;
         let gate = DisconnectGate::default();
         let directory = PeerDirectory::default();
-        let hubs = hubs(&config.hubs)?;
-        let ep = pinc::Pinc::builder()
+        let (rels, wss) = hubs(&config.hubs)?;
+        let base = pinc::Pinc::builder()
             .seed(&config.seed)
             .map_err(|source| PincError::protocol("pinc identity", source))?
             .alpn(ALPN_MUX)
             .local_addr(local)
             .limits(limits(config.max_connections))
-            .relays(hubs)
+            .relays(rels.clone())
             .discovery(pinc::Records::new(directory.clone()))
             .acp(PincAdmission {
                 allowlist: allowlist.clone(),
                 gate: gate.clone(),
-            })
+            });
+        // A hub named by a ws:// or wss:// ticket is reached over a carrier
+        // these closures open. Installing them always costs nothing for a hub
+        // that names UDP alone: pinc asks for an open only for a relay that
+        // has a carrier address.
+        let tls = node_carrier::HubTls::build(config.hub_ca.as_deref(), wss).await?;
+        let open = async move |relay: &pinc::Relay, kind: pinc::CarrierKind| {
+            node_carrier::dial_websocket(relay, kind, tls.as_ref()).await
+        };
+        let ep = base
+            .carriers(open, read_carrier, write_carrier, close_carrier)
             .build_io(RoutedIo {
                 socket: Rc::new(socket),
                 links: links.as_ref().map(|(_, io, _)| Rc::clone(io)),

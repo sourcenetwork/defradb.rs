@@ -307,6 +307,7 @@ fn a_hub_serves_its_counters_read_only_with_diagnostics() {
             "refusals": {},
             "uncounted_refusals": 0,
             "max_counted_peers": 1024,
+            "carriers_opened": 0,
         })
     );
 

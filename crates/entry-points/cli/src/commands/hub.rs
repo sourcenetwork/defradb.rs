@@ -1,12 +1,16 @@
 //! `defradb hub`: a pinc hub, which the topics and the KMS key exchange of the
 //! nodes naming it in `net.pinc_hubs` run through, and with `--relay` the
-//! sessions of nodes that cannot reach each other directly. It admits only
-//! the nodes it lists with `--member`, or every node with `--open`. With
-//! `--diagnostics` it also serves its counters over HTTP, read-only.
+//! sessions of nodes that cannot reach each other directly. With `--ws` it
+//! also takes WebSocket stream carriers, so a node whose UDP is blocked still
+//! reaches it. It admits only the nodes it lists with `--member`, or every
+//! node with `--open`. With `--diagnostics` it also serves its counters over
+//! HTTP, read-only.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{header, StatusCode};
@@ -35,9 +39,27 @@ pub struct HubArgs {
 
     /// Also run pinc's relay role: nodes naming the hub that cannot reach
     /// each other directly (behind NATs) reach each other through it, by
-    /// peer id. Off by default: the hub then carries topics only.
+    /// peer id. Off by default: the hub then carries topics only. `--ws`
+    /// turns it on, since stream carriers exist only in the relay role.
     #[arg(long)]
     pub relay: bool,
+
+    /// A WebSocket carrier address to bind (`<ip>:<port>`), printed as
+    /// `<peer id>@ws://<ip>:<port>` after the hub's own address. Repeatable.
+    /// Implies `--relay`: carriers are how a node whose UDP is blocked still
+    /// reaches the hub.
+    #[arg(long, value_name = "ADDR")]
+    pub ws: Vec<SocketAddr>,
+
+    /// The PEM certificate chain that puts every `--ws` listener behind
+    /// `wss://`, with `--ws-tls-key`.
+    #[arg(long, value_name = "PEM", requires_all = ["ws", "ws_tls_key"])]
+    pub ws_tls_cert: Option<PathBuf>,
+
+    /// The PEM private key for `--ws-tls-cert`. The pair is all or nothing:
+    /// either flag alone is refused, as is either without `--ws`.
+    #[arg(long, value_name = "PEM", requires_all = ["ws", "ws_tls_cert"])]
+    pub ws_tls_key: Option<PathBuf>,
 
     /// A node the hub admits, by peer id (the part of a node's address
     /// before `@`). Repeatable. A hub is closed: it admits only its members,
@@ -86,7 +108,20 @@ impl HubArgs {
         let seed = defra_pinc::load_or_generate_seed(Some(&key_file)).await?;
         let mut hub_config = defra_pinc::HubConfig::new(seed, self.bind);
         hub_config.public_addrs = self.public_addr.clone();
-        hub_config.relay = self.relay;
+        let ws_tls = match (&self.ws_tls_cert, &self.ws_tls_key) {
+            (Some(cert), Some(key)) => Some((cert.clone(), key.clone())),
+            (None, None) => None,
+            // clap holds `--ws-tls-cert` and `--ws-tls-key` to each other.
+            _ => return Err(Error::IncompleteHubTls),
+        };
+        if !self.ws.is_empty() && !self.relay {
+            info!(
+                "--ws names WebSocket carriers, which need pinc's relay role: running with --relay"
+            );
+        }
+        hub_config.relay = self.relay || !self.ws.is_empty();
+        hub_config.ws = self.ws.clone();
+        hub_config.ws_tls = ws_tls;
         let members = match self.open {
             true => defra_pinc::PincAllowlistConfig::AcceptAll,
             false => {
@@ -96,18 +131,27 @@ impl HubArgs {
         let member_count = defra_pinc::hub_member_count(&members)?.unwrap_or(0);
         hub_config.members = members;
         let refusals = hub_config.refusals.clone();
-        let (address, hub) = defra_pinc::spawn_hub(hub_config, edge.clone()).await?;
+        let carriers_opened = Arc::new(AtomicU64::new(0));
+        hub_config.carriers_opened = Some(Arc::clone(&carriers_opened));
+        let relay = hub_config.relay;
+        let (address, carriers, hub) = defra_pinc::spawn_hub(hub_config, edge.clone()).await?;
         let diagnostics = match self.diagnostics {
             Some(bind) => Some(
-                self.serve_diagnostics(bind, member_count, refusals, edge)
+                self.serve_diagnostics(bind, member_count, refusals, carriers_opened, edge)
                     .await?,
             ),
             None => None,
         };
+        // The hub's own ticket is the first line, as it always was, so a
+        // reader that takes one line still gets the address nodes name it by.
         println!("{address}");
+        for carrier in &carriers {
+            println!("{carrier}");
+        }
         info!(
             %address,
-            relay = self.relay,
+            carriers = carriers.len(),
+            relay,
             open = self.open,
             members = member_count,
             "pinc hub running"
@@ -137,6 +181,7 @@ impl HubArgs {
         bind: SocketAddr,
         members: usize,
         refusals: defra_pinc::HubRefusals,
+        carriers_opened: Arc<AtomicU64>,
         edge: edge::Edge,
     ) -> Result<edge::Task<net::Result<()>>> {
         let bind_error = |source| Error::HubDiagnosticsBind {
@@ -164,6 +209,7 @@ impl HubArgs {
                     refusals: refusals.counts(),
                     uncounted_refusals: refusals.uncounted(),
                     max_counted_peers: defra_pinc::MAX_COUNTED_PEERS,
+                    carriers_opened: carriers_opened.load(Ordering::Relaxed),
                 };
                 async move { Json(stats) }
             })
@@ -203,6 +249,9 @@ struct HubStats {
     uncounted_refusals: u64,
     /// How many peers it counts one by one.
     max_counted_peers: usize,
+    /// How many WebSocket carriers its relay took: zero unless it serves
+    /// `--ws`.
+    carriers_opened: u64,
 }
 
 #[cfg(test)]
@@ -234,5 +283,84 @@ mod tests {
             Some(SocketAddr::from(([127, 0, 0, 1], 0)))
         );
         assert_eq!(diagnostics(&[]), None);
+    }
+
+    fn hub(args: &[&str]) -> std::result::Result<HubArgs, clap::Error> {
+        Wrapper::try_parse_from(std::iter::once("hub").chain(args.iter().copied())).map(|w| w.hub)
+    }
+
+    fn ws(args: &[&str]) -> Vec<SocketAddr> {
+        hub(args).expect("hub arguments").ws
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.hub.ws")]
+    fn ws_is_repeatable_and_absent_by_default() {
+        assert_eq!(ws(&[]), Vec::new());
+        assert_eq!(ws(&["--relay"]), Vec::new());
+        assert_eq!(
+            ws(&["--ws", "127.0.0.1:0"]),
+            vec![SocketAddr::from(([127, 0, 0, 1], 0))]
+        );
+        assert_eq!(
+            ws(&["--ws", "127.0.0.1:0", "--ws", "[::1]:0"]),
+            vec![
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+                SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 0))
+            ]
+        );
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.hub.ws")]
+    fn a_ws_address_that_is_not_ip_port_is_refused() {
+        let error = hub(&["--ws", "localhost:0"]).expect_err("not an ip");
+        assert!(error.to_string().contains("invalid value"), "{error}");
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.hub.ws.tls")]
+    fn the_tls_pair_is_all_or_nothing() {
+        let cert = PathBuf::from("/tmp/cert.pem");
+        let key = PathBuf::from("/tmp/key.pem");
+        let parsed = hub(&[
+            "--ws",
+            "127.0.0.1:0",
+            "--ws-tls-cert",
+            cert.to_str().unwrap(),
+            "--ws-tls-key",
+            key.to_str().unwrap(),
+        ])
+        .expect("a pair");
+        assert_eq!(parsed.ws_tls_cert.as_ref(), Some(&cert));
+        assert_eq!(parsed.ws_tls_key.as_ref(), Some(&key));
+
+        // Either half alone is refused, by clap, before the hub starts.
+        for half in [
+            vec![
+                "--ws",
+                "127.0.0.1:0",
+                "--ws-tls-cert",
+                cert.to_str().unwrap(),
+            ],
+            vec!["--ws", "127.0.0.1:0", "--ws-tls-key", key.to_str().unwrap()],
+        ] {
+            let error = hub(&half).expect_err("an incomplete pair");
+            let text = error.to_string();
+            assert!(
+                text.contains("--ws-tls-key") || text.contains("--ws-tls-cert"),
+                "{text}"
+            );
+        }
+
+        // A TLS pair without `--ws` names no listener to protect.
+        let error = hub(&[
+            "--ws-tls-cert",
+            cert.to_str().unwrap(),
+            "--ws-tls-key",
+            key.to_str().unwrap(),
+        ])
+        .expect_err("no listener");
+        assert!(error.to_string().contains("--ws"), "{error}");
     }
 }

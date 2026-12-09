@@ -19,6 +19,7 @@ fn default_start_args() -> StartArgs {
         pinc_bind_port: None,
         pinc_public_addrs: None,
         pinc_hubs: None,
+        pinc_hub_ca: None,
         pinc_allowed_peers: None,
         pinc_max_connections: None,
         max_txn_retries: None,
@@ -166,6 +167,26 @@ fn test_apply_to_config_removed_store_is_refused() {
     }
 }
 
+/// `--pinc-hub-ca` is resolved against `rootdir` at the point it is applied:
+/// `Config::load` resolved the file's paths already, and the flag arrives
+/// after, so without this a relative flag reaches pinc relative to the
+/// process's working directory instead.
+#[test]
+fn test_a_relative_hub_ca_flag_resolves_against_the_rootdir() {
+    let mut config = Config {
+        rootdir: "/srv/node".into(),
+        ..Config::default()
+    };
+    let mut args = default_start_args();
+    args.pinc_hub_ca = Some("certs/hub.pem".into());
+    args.apply_to_config(&mut config).expect("the flag applies");
+    assert_eq!(
+        config.net.pinc_hub_ca,
+        Some("/srv/node/certs/hub.pem".into()),
+        "a relative `--pinc-hub-ca` must read the file the config file's own relative paths name, not one in the working directory"
+    );
+}
+
 #[test]
 fn test_apply_to_config_all_flags() {
     let mut config = Config::default();
@@ -176,6 +197,7 @@ fn test_apply_to_config_all_flags() {
         pinc_bind_port: Some(4001),
         pinc_public_addrs: Some(vec!["203.0.113.9:4001".parse().unwrap()]),
         pinc_hubs: Some(vec!["hub1".to_string()]),
+        pinc_hub_ca: Some(std::path::PathBuf::from("/path/to/hub-ca.pem")),
         pinc_allowed_peers: Some(vec!["peer1".to_string()]),
         pinc_max_connections: Some(8),
         max_txn_retries: Some(10),
@@ -282,6 +304,10 @@ fn test_apply_to_config_all_flags() {
         vec!["203.0.113.9:4001".parse::<std::net::SocketAddr>().unwrap()]
     );
     assert_eq!(config.net.pinc_hubs, vec!["hub1"]);
+    assert_eq!(
+        config.net.pinc_hub_ca,
+        Some(std::path::PathBuf::from("/path/to/hub-ca.pem"))
+    );
     assert_eq!(config.net.pinc_allowed_peers, vec!["peer1"]);
     assert_eq!(config.net.pinc_max_connections, 8);
     assert!(config.net.p2p_disabled);
@@ -414,6 +440,7 @@ const P2P_START_FLAGS: &[&str] = &[
     "pinc-bind-port",
     "pinc-public-addrs",
     "pinc-hubs",
+    "pinc-hub-ca",
     "pinc-allowed-peers",
     "pinc-max-connections",
     "no-p2p",
