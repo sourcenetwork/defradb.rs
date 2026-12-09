@@ -75,7 +75,7 @@ rust-stemmers = "1.2"
 unicode-segmentation.workspace = true
 
 [build-dependencies]
-stop-words = { version = "0.9", default-features = false, features = ["nltk"] }
+stop-words = { version = "0.10", default-features = false, features = ["nltk"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bm25 = { workspace = true, features = ["default_tokenizer"] }
