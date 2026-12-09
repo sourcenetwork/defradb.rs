@@ -112,6 +112,18 @@ impl HostedNode {
     /// [`RemoveDevice`]: AdministrativeCommand::RemoveDevice
     pub async fn administer(&self, signed: &SignedAdministrativeRequest) -> crate::Result<()> {
         let rpc = self.rpc().await?;
+        match self.unless_stopped(self.refresh_finality(&rpc)).await {
+            Bounded::Done(result) => result?,
+            Bounded::Elapsed => {
+                return Err(HostError::Trust(format!(
+                    "committee verification did not catch up within {:?}",
+                    self.start_deadline
+                ))
+                .into());
+            }
+            Bounded::Stopped => return Err(HostError::NotRunning.into()),
+            Bounded::Runtime(error) => return Err(HostError::Runtime(error).into()),
+        }
         let wire = self.carried(signed)?;
         let submission: B256 = self
             .ask(
@@ -127,7 +139,7 @@ impl HostedNode {
                     "submission {submission:#x} has no receipt within {:?}",
                     self.start_deadline
                 ))
-                .into())
+                .into());
             }
             Bounded::Stopped => return Err(HostError::NotRunning.into()),
             Bounded::Runtime(error) => return Err(HostError::Runtime(error).into()),

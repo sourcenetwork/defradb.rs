@@ -15,7 +15,7 @@ use vera_domain::{
     ExecutionReceipt, LightBlockError, Mldsa65TransitionTrust, ReceiptResponse,
     ReceiptResponseError,
 };
-use vera_jsonrpc::LocalRpc;
+use vera_jsonrpc::{LocalRpc, NodeStatus};
 
 use super::{HostError, HostedNode};
 
@@ -69,6 +69,39 @@ impl HomeFinality {
 }
 
 impl HostedNode {
+    /// Catch up to the finalized epoch before an administrative request can apply.
+    pub(super) async fn refresh_finality(&self, rpc: &LocalRpc) -> Result<(), HostError> {
+        let status: NodeStatus = self.ask(rpc, "vera_nodeStatus", vec![]).await?;
+        let Some(epoch) = status.finalized_epoch else {
+            return Ok(());
+        };
+        loop {
+            let latest = self.finality.latest_epoch();
+            if latest >= epoch {
+                return Ok(());
+            }
+            self.admit_committee(rpc, latest + 1).await?;
+        }
+    }
+
+    async fn admit_committee(&self, rpc: &LocalRpc, epoch: u64) -> Result<(), HostError> {
+        let evidence: Option<serde_json::Value> = self
+            .ask(
+                rpc,
+                "vera_getMldsa65CommitteeEvidence",
+                vec![json!(format!("{epoch:#x}"))],
+            )
+            .await?;
+        let evidence = evidence.ok_or_else(|| {
+            HostError::Trust(format!(
+                "the node has no committee evidence for epoch {epoch}"
+            ))
+        })?;
+        let bytes =
+            serde_json::to_vec(&evidence).map_err(|error| HostError::Trust(error.to_string()))?;
+        self.finality.admit(epoch, &bytes)
+    }
+
     /// `answer`'s receipt of `submission`, verified under the home's
     /// committees, following them into the revision's epoch first.
     pub(super) async fn verified_receipt(
@@ -86,21 +119,7 @@ impl HostedNode {
                         break;
                     }
                     let next = self.finality.latest_epoch() + 1;
-                    let evidence: Option<serde_json::Value> = self
-                        .ask(
-                            rpc,
-                            "vera_getMldsa65CommitteeEvidence",
-                            vec![json!(format!("{next:#x}"))],
-                        )
-                        .await?;
-                    let evidence = evidence.ok_or_else(|| {
-                        HostError::Trust(format!(
-                            "the node has no committee evidence for epoch {next}"
-                        ))
-                    })?;
-                    let bytes = serde_json::to_vec(&evidence)
-                        .map_err(|error| HostError::Trust(error.to_string()))?;
-                    self.finality.admit(next, &bytes)?;
+                    self.admit_committee(rpc, next).await?;
                 }
                 verified => {
                     return verified.map_err(|error| HostError::Administration(error.to_string()));
