@@ -40,7 +40,7 @@ pub use error::Error;
 /// A result from a worker operation.
 pub type Result<Value> = std::result::Result<Value, Error>;
 pub use hook::{Hook, HookFactory, HookProgress};
-pub use os::{current_affinity, ContextSwitches, Outcome};
+pub use os::{current_affinity, set_current_affinity, ContextSwitches, Outcome};
 #[cfg(not(target_family = "wasm"))]
 pub use placement::{edge_cores, EdgeCores};
 pub use pool::{
