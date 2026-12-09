@@ -721,3 +721,61 @@ async fn a_listed_backup_enrolls_its_own_voter_key() {
     backup.stop().await.unwrap();
     active.stop().await.unwrap();
 }
+
+#[nuclei::test]
+#[ignore = "Finalizes 65 short epochs; nightly Vera feature tests"]
+#[mantra_macros::req_test("defra.acp.vera_embedded_device_terms")]
+async fn a_cold_host_verifies_committee_history_before_its_first_device_change() {
+    use vera_embedded::{DeviceKey, HostDevice, Switching};
+    use vera_node::{EmbeddedNode, SoloGenesis};
+
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let creator = DeviceKey::generate().unwrap();
+    let mut settings = config(directory.path());
+    let identity = SoloGenesis {
+        sealed_bulletin: false,
+        chain_id: DEPLOYMENT,
+        operators: serde_json::from_value(serde_json::json!({
+            "threshold": 1,
+            "keys": [ACCOUNT_KEY],
+        }))
+        .unwrap(),
+        timestamp: settings.deployment.created,
+        policies: Vec::new(),
+        devices: vec![creator.public_key()],
+    };
+    let record = support::home(&identity, &[directory.path()]);
+    let switching = Switching::new(creator, Vec::new());
+    let mut seed = support::validating(directory.path(), &record, settings.listen);
+    seed.switching = Some(switching.clone());
+    seed.pacing = None;
+    let node = EmbeddedNode::start(seed).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(1_200);
+    loop {
+        let status: vera_jsonrpc::NodeStatus =
+            node.rpc().call_empty("vera_nodeStatus").await.unwrap();
+        if status.finalized_epoch.is_some_and(|epoch| epoch >= 65) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "65 epochs finalized");
+        edge.sleep(Duration::from_millis(250)).await;
+    }
+    let genesis = node.genesis_id().0;
+    node.stop().await.unwrap();
+
+    settings.device = HostDevice::Active {
+        record: Some(record),
+        switching: Some(switching),
+    };
+    let host = HostedNode::start(settings, &edge).await.unwrap();
+    assert_eq!(host.genesis_id(), genesis);
+    let joining = DeviceKey::generate().unwrap().public_key();
+    let request = host
+        .device_request(DeviceChange::Add(joining.clone()), now() + 300)
+        .await
+        .unwrap();
+    host.administer(&approved(request)).await.unwrap();
+    assert!(lists(&host, &joining).await);
+    host.stop().await.unwrap();
+}
