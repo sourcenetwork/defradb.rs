@@ -81,6 +81,26 @@ fn disconnect(from: &str, to: &[&str]) -> Actions {
     .into()
 }
 
+/// Wait until `name` observes a connection from each of `peers`.
+fn connected(name: &str, peers: &[&str]) -> Actions {
+    WaitForPeersEvents {
+        connected: Some(peers.iter().map(|peer| (*peer).into()).collect()),
+        common: on(name),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// Wait until `name` observes each of `peers` lose its last connection.
+fn disconnected(name: &str, peers: &[&str]) -> Actions {
+    WaitForPeersEvents {
+        disconnected: Some(peers.iter().map(|peer| (*peer).into()).collect()),
+        common: on(name),
+        ..Default::default()
+    }
+    .into()
+}
+
 fn peers(name: &str, addresses: &[&str]) -> Actions {
     let addresses: Vec<_> = addresses.iter().map(|peer| m::r(peer)).collect();
     ActivePeers {
@@ -123,7 +143,10 @@ fn a_disconnected_peer_is_not_dialed_back_from_either_side() {
         connect("db1", "db2"),
         peers("db1", &["peer0", "peer2"]),
         learned("db2", &["db1"]),
+        connected("db0", &["db1", "db2"]),
         disconnect("db1", &["db0", "db2"]),
+        disconnected("db0", &["db1"]),
+        disconnected("db2", &["db1"]),
     ]);
     actions.extend(node("db3", "peer3"));
     actions.extend([
@@ -135,6 +158,9 @@ fn a_disconnected_peer_is_not_dialed_back_from_either_side() {
         learned("db0", &["db3"]),
         learned("db3", &["db0"]),
         learned("db2", &["db3"]),
+        connected("db1", &["db3"]),
+        connected("db0", &["db3"]),
+        connected("db2", &["db3"]),
         peers("db3", &["peer0", "peer1", "peer2"]),
         peers("db1", &["peer3"]),
         peers("db0", &["peer2", "peer3"]),
@@ -147,6 +173,8 @@ fn a_disconnected_peer_is_not_dialed_back_from_either_side() {
         learned("db4", &["db0"]),
         connect("db4", "db1"),
         learned("db1", &["db4"]),
+        connected("db1", &["db4"]),
+        connected("db0", &["db4"]),
         peers("db1", &["peer3", "peer4"]),
         peers("db0", &["peer2", "peer3", "peer4"]),
     ]);
@@ -162,9 +190,12 @@ fn a_disconnected_peer_cannot_connect_back() {
     actions.extend(node("db0", "peer0"));
     actions.extend(node("db1", "peer1"));
     actions.extend([
+        watch("db0"),
         connect("db1", "db0"),
+        connected("db0", &["db1"]),
         peers("db1", &["peer0"]),
         disconnect("db1", &["db0"]),
+        disconnected("db0", &["db1"]),
         ConnectPeers {
             target: "db1".into(),
             expected_error: Some(
@@ -189,10 +220,14 @@ fn an_explicit_connect_lifts_a_disconnect() {
     actions.extend(node("db0", "peer0"));
     actions.extend(node("db1", "peer1"));
     actions.extend([
+        watch("db0"),
         connect("db1", "db0"),
+        connected("db0", &["db1"]),
         disconnect("db1", &["db0"]),
+        disconnected("db0", &["db1"]),
         peers("db1", &[]),
         connect("db1", "db0"),
+        connected("db0", &["db1"]),
         peers("db1", &["peer0"]),
         peers("db0", &["peer1"]),
     ]);
@@ -220,7 +255,9 @@ fn a_replicator_lifts_a_disconnect() {
     }
     actions.extend([
         connect("db0", "db1"),
+        connected("db1", &["db0"]),
         disconnect("db0", &["db1"]),
+        disconnected("db1", &["db0"]),
         peers("db0", &[]),
         AddReplicator {
             target: "db1".into(),
@@ -256,6 +293,7 @@ fn a_replicator_lifts_a_disconnect() {
             ..Default::default()
         }
         .into(),
+        connected("db1", &["db0"]),
         peers("db0", &["peer1"]),
         peers("db1", &["peer0"]),
     ]);
@@ -291,6 +329,7 @@ fn a_restarted_peer_is_dialed_back() {
         .into(),
         watch("db0"),
         connect("db2", "db0"),
+        connected("db0", &["db2"]),
         peers("db0", &["peer2"]),
         Restart {
             stop: true,
@@ -311,12 +350,14 @@ fn a_restarted_peer_is_dialed_back() {
             ..Default::default()
         }
         .into(),
+        disconnected("db0", &["db2"]),
     ]);
     actions.extend(node("db3", "peer3"));
     actions.extend([
         connect("db3", "db2"),
         connect("db3", "db0"),
         learned("db0", &["db3"]),
+        connected("db0", &["db2", "db3"]),
         peers("db0", &["peer2_restarted", "peer3"]),
     ]);
     execute(integration_test::scenario_id!(), actions);

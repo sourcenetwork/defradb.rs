@@ -24,6 +24,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// on it. Once the command returns, this thread waits while it shuts down in
 /// order, its owner thread dropping it outside any async context.
 fn main() -> ExitCode {
+    let cli = Cli::parse();
     // CI's comparison run sets it to 0 to run every shard without multishot
     // receive buffers.
     if let Some(recv_buffers) = std::env::var("DEFRA_NUCLEI_RECV_BUFFERS")
@@ -38,7 +39,6 @@ fn main() -> ExitCode {
             ..Default::default()
         });
     }
-    let cli = Cli::parse();
     // Load configuration (flags → env → config file → defaults)
     let config = match Config::load(&cli) {
         Ok(config) => config,
@@ -47,10 +47,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let runtime = match edge::EdgeRuntime::start(edge::EdgeConfig {
-        placement: edge_placement(&cli, &config),
-        ..edge::EdgeConfig::default()
-    }) {
+    let runtime = match edge::EdgeRuntime::start(edge_config(&cli, &config)) {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("Error: {error}");
@@ -76,6 +73,24 @@ fn main() -> ExitCode {
                 ExitCode::from(commit.exit_code())
             })
         }
+    }
+}
+
+/// Long-running server commands keep the default core-reserved network runtime;
+/// short-lived CLI commands (`client`, `version`, ...) need one unpinned thread.
+/// Either way the threads are placed as the worker pool is.
+fn edge_config(cli: &Cli, config: &Config) -> edge::EdgeConfig {
+    let placement = edge_placement(cli, config);
+    match &cli.command {
+        Command::Start(_) | Command::Hub(_) => edge::EdgeConfig {
+            placement,
+            ..edge::EdgeConfig::default()
+        },
+        _ => edge::EdgeConfig {
+            threads: Some(std::num::NonZeroUsize::MIN),
+            placement,
+            ..edge::EdgeConfig::default()
+        },
     }
 }
 
