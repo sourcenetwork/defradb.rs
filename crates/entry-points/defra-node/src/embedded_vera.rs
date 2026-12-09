@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::node_acp::{verified_acp_setup, DocumentAcpSetup};
+use crate::node_acp::{DocumentAcpSetup, verified_acp_setup};
 use crate::{EmbeddedVeraConfig, EmbeddedVeraTransport, Error, Result};
 
 /// Starts the Vera node, then builds document ACP on its in-process
@@ -23,36 +23,7 @@ pub(crate) async fn start(
     edge: &edge::Edge,
     store: Arc<storage::RegolithStore>,
 ) -> Result<DocumentAcpSetup> {
-    let transport = match &config.transport {
-        EmbeddedVeraTransport::Provided(transport) => transport.clone(),
-        EmbeddedVeraTransport::KeyringValidator {
-            create,
-            allow_backups,
-        } => {
-            let keyring = Arc::clone(&config.keyring);
-            let create = *create;
-            let validator = edge
-                .spawn_blocking(move || validator_transport_seed(keyring.as_ref(), create))
-                .await
-                .map_err(Error::EdgeRuntime)??;
-            vera_embedded::HostTransport {
-                validator: Some(validator),
-                allow_backups: *allow_backups,
-                ..Default::default()
-            }
-        }
-    };
-    let host = vera_embedded::HostConfig {
-        transport,
-        data_dir: config.data_dir.clone(),
-        deployment: config.deployment.clone(),
-        device: config.device.clone(),
-        listen: config.listen,
-        dialable: config.dialable,
-        start_deadline: config.start_deadline,
-        stop_deadline: config.stop_deadline,
-    };
-    let node = vera_embedded::HostedNode::start_serving(host, config.rpc_listen, edge).await?;
+    let node = open_embedded_vera_host(config, edge).await?;
     let threads = node.threads();
     tracing::info!(
         chain_id = node.chain_id(),
@@ -89,6 +60,43 @@ pub(crate) async fn start(
     let mut setup = verified_acp_setup(provider, edge, config.tuning.request_timeout, store);
     setup.embedded_vera = Some(node);
     Ok(setup)
+}
+
+/// Open the embedded Vera host without opening DefraDB or serving document ACP.
+pub async fn open_embedded_vera_host(
+    config: &EmbeddedVeraConfig,
+    edge: &edge::Edge,
+) -> Result<vera_embedded::HostedNode> {
+    let transport = match &config.transport {
+        EmbeddedVeraTransport::Provided(transport) => transport.clone(),
+        EmbeddedVeraTransport::KeyringValidator {
+            create,
+            allow_backups,
+        } => {
+            let keyring = Arc::clone(&config.keyring);
+            let create = *create;
+            let validator = edge
+                .spawn_blocking(move || validator_transport_seed(keyring.as_ref(), create))
+                .await
+                .map_err(Error::EdgeRuntime)??;
+            vera_embedded::HostTransport {
+                validator: Some(validator),
+                allow_backups: *allow_backups,
+                ..Default::default()
+            }
+        }
+    };
+    let host = vera_embedded::HostConfig {
+        transport,
+        data_dir: config.data_dir.clone(),
+        deployment: config.deployment.clone(),
+        device: config.device.clone(),
+        listen: config.listen,
+        dialable: config.dialable,
+        start_deadline: config.start_deadline,
+        stop_deadline: config.stop_deadline,
+    };
+    Ok(vera_embedded::HostedNode::start_serving(host, config.rpc_listen, edge).await?)
 }
 
 fn embedded_signer(
