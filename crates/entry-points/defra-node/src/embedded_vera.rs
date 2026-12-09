@@ -99,17 +99,25 @@ async fn open_embedded_vera_host(
     Ok(vera_embedded::HostedNode::start_serving(host, config.rpc_listen, edge).await?)
 }
 
-/// An embedded backup opened for term recovery before the database is started.
+/// An existing embedded home opened for term recovery before starting the database.
 pub struct EmbeddedVeraRecovery {
     host: vera_embedded::HostedNode,
     runtime: edge::EdgeRuntime,
 }
 
 impl EmbeddedVeraRecovery {
-    /// Open the backup using its local keys. The recovery host exposes no HTTP RPC.
+    /// Open the backup, or reopen an already certified successor using its local keys.
+    /// The recovery host exposes no HTTP RPC.
     pub async fn open(config: &EmbeddedVeraConfig) -> Result<Self> {
-        if !matches!(&config.device, crate::EmbeddedVeraDevice::Backup { .. }) {
-            return Err(Error::EmbeddedVeraRecoveryRequiresBackup);
+        if !matches!(
+            &config.device,
+            crate::EmbeddedVeraDevice::Backup { .. }
+                | crate::EmbeddedVeraDevice::Active {
+                    record: Some(_),
+                    ..
+                }
+        ) {
+            return Err(Error::EmbeddedVeraRecoveryRequiresHome);
         }
         let mut config = config.clone();
         config.rpc_listen = None;
