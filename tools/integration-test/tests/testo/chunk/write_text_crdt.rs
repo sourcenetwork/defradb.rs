@@ -41,17 +41,31 @@ fn replicate(from: &str, to: &str) -> Actions {
     .into()
 }
 
-fn read_chunk(node: &str, text: &str, version: &str) -> Actions {
+#[derive(Clone, Copy)]
+enum Version {
+    Merged,
+    Followup,
+}
+
+impl Version {
+    fn label(self) -> &'static str {
+        match self {
+            Version::Merged => "merged",
+            Version::Followup => "followup",
+        }
+    }
+}
+
+fn read_chunk(node: &str, text: &str, version: Version) -> Actions {
     let identity = |field: &str| {
         m::all(json!([
             m::nonempty_string(),
-            m::same(&format!("{version}.{field}")),
+            m::same(&format!("{}.{field}", version.label())),
         ]))
     };
     let source = match version {
-        "merged" => m::all(json!([m::nonempty_string(), m::r("merged.source")])),
-        "followup" => m::all(json!([m::nonempty_string(), m::not(m::r("merged.source"))])),
-        _ => identity("source"),
+        Version::Merged => m::all(json!([m::nonempty_string(), m::r("merged.source")])),
+        Version::Followup => m::all(json!([m::nonempty_string(), m::not(m::r("merged.source"))])),
     };
     eventually(
         Request {
@@ -142,8 +156,8 @@ fn concurrent_text_edits_rebuild_the_merged_chunks() {
         replicate("db0", "db1"),
         replicate("db1", "db0"),
         capture_tied_source("db0"),
-        read_chunk("db0", MERGED, "merged"),
-        read_chunk("db1", MERGED, "merged"),
+        read_chunk("db0", MERGED, Version::Merged),
+        read_chunk("db1", MERGED, Version::Merged),
         NewNode {
             network: true,
             common: on(Some("db2")),
@@ -163,10 +177,10 @@ fn concurrent_text_edits_rebuild_the_merged_chunks() {
         }
         .into(),
         replicate("db0", "db2"),
-        read_chunk("db2", MERGED, "merged"),
+        read_chunk("db2", MERGED, Version::Merged),
         update("db0", "alpha BRAVE beta gamma!!"),
-        read_chunk("db1", "alpha BRAVE beta gamma!!", "followup"),
-        read_chunk("db2", "alpha BRAVE beta gamma!!", "followup"),
+        read_chunk("db1", "alpha BRAVE beta gamma!!", Version::Followup),
+        read_chunk("db2", "alpha BRAVE beta gamma!!", Version::Followup),
         DeleteDoc {
             collection: "Note".into(),
             doc_id: Text::reference("note"),
