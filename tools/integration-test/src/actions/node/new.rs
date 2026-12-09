@@ -15,6 +15,18 @@ use testo::prelude::*;
 /// first batch, so the corpus sizes its collections against this batch.
 const GO_BACKFILL_BATCH_DOCS: usize = 100;
 
+/// The host's genesis read access opt-in for one collection: the reader its
+/// genesis grants is the node an immutable field names, or everyone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenesisReadAccessSpec {
+    pub collection: String,
+    /// The immutable field naming the reader; `None` opts the collection
+    /// in as public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addressed_by: Option<String>,
+}
+
 /// A Rust node's admission limits: its pending-DAG map, per-peer rate bucket
 /// (tokens, and tokens refilled per second), and CAR-serve lane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -154,6 +166,9 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// A Rust node whose host opts one collection into genesis read access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genesis_read_access: Option<Box<GenesisReadAccessSpec>>,
     /// A Rust node that embeds with the test's model when an `@embedding`
     /// gives no URL, every vector moved by this much in each dimension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,6 +295,11 @@ impl Op for NewNode {
 
     fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
+        if self.process.is_some() && self.genesis_read_access.is_some() {
+            return Err(Failure::unsupported(
+                "genesisReadAccess requires a Rust node hosted by the test harness",
+            ));
+        }
         if self.is_document_acp_test {
             return self.start_shared_vera(state);
         }
@@ -292,6 +312,7 @@ impl Op for NewNode {
         probe.admission = None;
         probe.replay_pacing = None;
         probe.refuse_reads = None;
+        probe.genesis_read_access = None;
         probe.embedding_shift = None;
         probe.accept_truncate = None;
         probe.expected_truncate_filters.clear();
@@ -472,6 +493,7 @@ impl Op for NewNode {
             admission: self.admission.as_deref().cloned(),
             replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
+            genesis_read_access: self.genesis_read_access.as_deref().cloned(),
             embedding_url,
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),

@@ -77,6 +77,7 @@ mod dac {
     mod p2p {
         mod add;
         mod delete;
+        mod incoming_genesis;
         mod public_update;
         mod replicator;
         mod replicator_with_doc_actor_relationship;
