@@ -514,6 +514,47 @@ fn a_blocking_jobs_panicking_destructor_does_not_hold_the_stop() {
     );
 }
 
+/// A caller that stops waiting for room in the blocking queue (its task was
+/// stopped, its timeout passed) handed the pool no job, so the pool's stop
+/// waits for nothing of its: it completes as soon as the queued jobs ran.
+#[test]
+#[mantra_macros::req_test("defra.node_options.compiled_queries.cache.reopen")]
+fn a_submitter_that_stopped_waiting_for_room_does_not_hold_the_stop() {
+    let pool = Pool::start(Config {
+        blocking_queue: 1,
+        shutdown_deadline: Duration::from_secs(5),
+        ..small(1)
+    })
+    .unwrap();
+    let running = Arc::new(Event::new());
+    let release = Arc::new(Event::new());
+    let gate = (Arc::clone(&running), Arc::clone(&release));
+    let first = block_on(pool.spawn_blocking(move || {
+        let (running, release) = gate;
+        running.set();
+        block_on(release.wait()).unwrap();
+    }))
+    .unwrap()
+    .unwrap();
+    block_on(running.wait()).unwrap();
+    let second = block_on(pool.spawn_blocking(|| ())).unwrap().unwrap();
+    {
+        let mut third = std::pin::pin!(pool.spawn_blocking(|| ()));
+        assert!(
+            poll_once(third.as_mut()).is_pending(),
+            "the queue is full, so the third job waits for room"
+        );
+    }
+    release.set();
+    assert_eq!(first.wait(), Ok(()));
+    assert_eq!(second.wait(), Ok(()));
+    assert_eq!(
+        block_on(pool.stop()).unwrap(),
+        Ok(()),
+        "the stop waited for a submitter that had already gone"
+    );
+}
+
 #[test]
 fn a_one_worker_pool_serves_every_target_and_measures_its_own_polls() {
     let pool = Pool::start(Config {
