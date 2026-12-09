@@ -44,6 +44,8 @@ inductive RelExpr
   | this
   | computedUserset
   | tupleToUserset
+  -- ELI5: the rule names its one target, so no parent tuple is stored.
+  | fixedTargetUserset
   | union
   | intersection
   | difference
@@ -54,6 +56,7 @@ def toDefraDB : RelExpr → String
   | .this            => "This"
   | .computedUserset => "ComputedUserset"
   | .tupleToUserset  => "TupleToUserset"
+  | .fixedTargetUserset => "FixedTargetUserset"
   | .union           => "Union"
   | .intersection    => "Intersection"
   | .difference      => "Difference"
@@ -61,7 +64,8 @@ def toDefraDB : RelExpr → String
 end RelExpr
 
 def relExprs : List RelExpr :=
-  [.this, .computedUserset, .tupleToUserset, .union, .intersection, .difference]
+  [.this, .computedUserset, .tupleToUserset, .fixedTargetUserset, .union,
+   .intersection, .difference]
 
 structure Vocabulary where
   domain : String

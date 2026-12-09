@@ -165,6 +165,9 @@ testo explain::simple::with_invalid_request::execute_explain_reports_a_run_time_
 testo explain::execute::acp::execute_explain_counts_only_documents_the_caller_may_read
 # Go does not count the field of a document its request filter rejects in execute explain; Rust keeps the scan's counters.
 testo explain::execute::acp::execute_explain_filtered_empty_keeps_the_scan_counters
+# Go's execute explain has no permission filter node and counts the unreadable children of the indexed join; Rust reports the
+# `permissionFilterNode` that drops them and counts only the readable reads (#3339).
+testo acp::dac::relation_filters::an_indexed_one_to_many_filter_explains_only_readable_child_reads
 # Go's parity pin refuses a filtered truncate of a branchable collection.
 testo collection::truncate::branchable_filter::filtered_truncate_of_a_branchable_collection_removes_only_the_matches
 # Go's parity pin refuses a filtered truncate of a branchable collection.

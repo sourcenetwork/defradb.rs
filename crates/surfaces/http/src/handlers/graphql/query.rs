@@ -26,7 +26,8 @@ where
 use db::stream::delivery::{self, DeliveryQuery, SubscriptionRequest};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::subscription::{
-    is_subscription_operation_with_limits, validate_subscription_with_limits,
+    is_subscription_operation_with_limits, subscription_collection_filter,
+    subscription_collection_name_with_limits, validate_subscription_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
@@ -435,7 +436,9 @@ pub async fn graphql_transactional(
 /// `/graphql` SSE behavior. Each update event triggers the subscription query
 /// to be re-executed against the current database state. A subscription sent
 /// with the `x-defradb-origin` header skips, before any query, the updates
-/// made by requests sent with the same tag (Go has no such header).
+/// made by requests sent with the same tag (Go has no such header). A plain
+/// collection selection skips, before any query, another collection's
+/// updates, as Go's does.
 ///
 /// SSE event format:
 /// - `event: next` + `data: {json}` for each result
@@ -462,6 +465,13 @@ async fn graphql_sse(
                 .and_then(|did| identity.context().bearer_token_for(did.as_str())),
         )
         .with_origin(identity.context().origin().map(str::to_owned));
+    let collection_id = subscription_collection_id(
+        &state,
+        &request.query,
+        request.variables.as_ref(),
+        request.operation_name.as_deref(),
+    )
+    .await;
     let subscriber = SubscriptionRequest {
         query: request.query,
         operation_name: request.operation_name,
@@ -469,6 +479,7 @@ async fn graphql_sse(
         identity: did,
         context,
         limits: state.query_limits,
+        collection_id,
     };
     let closing = state.edge.closing();
     // Signing configuration is fixed; authorization is resolved for each event.
@@ -484,6 +495,38 @@ async fn graphql_sse(
         closing,
         queries,
     )))
+}
+
+/// The stable ID of the collection a subscription's plain root selection
+/// reads, resolved once when the stream opens, so the delivery skips another
+/// collection's update before its query. `None`, for every other shape, a
+/// view, or a name the lookup cannot resolve, skips nothing: a lookup that
+/// fails is traced, and the stream keeps every update rather than going
+/// silent.
+async fn subscription_collection_id(
+    state: &AppState,
+    query: &str,
+    variables: Option<&serde_json::Value>,
+    operation_name: Option<&str>,
+) -> Option<String> {
+    let name = subscription_collection_name_with_limits(
+        query,
+        variables,
+        operation_name,
+        state.query_limits,
+    )?;
+    match state
+        .collection_lookup
+        .as_ref()?
+        .find_collection_by_name(&name)
+        .await
+    {
+        Ok(found) => found.as_ref().and_then(subscription_collection_filter),
+        Err(error) => {
+            tracing::warn!(%error, %name, "GraphQL subscription could not resolve its collection; handling every update");
+            None
+        }
+    }
 }
 
 /// The queries a GraphQL subscription runs, in its subscriber's context.

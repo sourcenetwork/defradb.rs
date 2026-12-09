@@ -39,8 +39,6 @@ regolith = { workspace = true }
 # Async
 async-trait = { workspace = true }
 futures = { workspace = true }
-# Tasks and timers on the browser's event loop.
-n0-future.workspace = true
 futures-lite.workspace = true
 # std::time::Instant and SystemTime panic in a browser. This is std verbatim
 # off-wasm, so native timing behavior is untouched.
@@ -90,6 +88,10 @@ kms = ["dep:kms"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 nuclei = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Tasks and timers on the browser's event loop.
+n0-future.workspace = true
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 sha2 = { workspace = true, features = ["asm"] }

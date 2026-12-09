@@ -116,3 +116,34 @@ fn an_unknown_resource_or_an_unmanaged_relation_has_no_source() {
     assert!(sources(&policy).is_empty());
     assert!(policy.management_sources("other", "reader").is_empty());
 }
+
+/// A fixed-target arrow may name an object of this same resource, possibly
+/// the object asked about: its relation, and what that relation reads, count.
+#[test]
+fn a_fixed_target_arrow_to_this_resource_reads_its_relation() {
+    let policy = policy(vec![
+        Relation::direct("reader"),
+        Relation::direct("editor"),
+        Relation::computed("viewer", computed("editor")),
+        Relation::computed(
+            "writer",
+            RelationExpression::fixed_target_userset("doc", "doc", "viewer"),
+        )
+        .with_manages(vec!["reader"]),
+    ]);
+    assert_eq!(sources(&policy), ["editor", "viewer", "writer"]);
+}
+
+#[test]
+fn a_fixed_target_arrow_to_another_resource_reads_nothing_here() {
+    let policy = policy(vec![
+        Relation::direct("reader"),
+        Relation::direct("admin"),
+        Relation::computed(
+            "writer",
+            RelationExpression::fixed_target_userset("node", "node", "admin"),
+        )
+        .with_manages(vec!["reader"]),
+    ]);
+    assert_eq!(sources(&policy), ["writer"]);
+}

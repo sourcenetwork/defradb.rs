@@ -130,6 +130,7 @@ jobs:
           - { family: groupby, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: historical_relation, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: http_nac_create, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: http_nac_update, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: identity, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: projected_create, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: introspection, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
@@ -153,6 +154,7 @@ jobs:
           - { family: sift, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: startup, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: subscription_event, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: subscription_fanout, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: text_merge, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: json_merge, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: transaction, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }

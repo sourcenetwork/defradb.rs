@@ -248,6 +248,47 @@ where
         results
     }
 
+    /// Evaluate `relations` on one object in order, with one result cache and
+    /// a fresh work budget per relation, up to and including the first
+    /// `subject` does not hold or that fails: one outcome per relation
+    /// checked. Relations that share sub-expressions (an `owner` or `admin`
+    /// arm) evaluate them once, and each relation gets the full step budget a
+    /// check of its own would get, so a caller entitled to every relation is
+    /// never refused because their traversals summed past the limit.
+    pub async fn check_in_order<'relation, Relations>(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+        relations: Relations,
+        subject: &Did,
+    ) -> Vec<Result<bool>>
+    where
+        Relations: IntoIterator<Item = &'relation str>,
+    {
+        let cache = Arc::new(CheckCache::new());
+        let mut outcomes = Vec::new();
+        for relation in relations {
+            cache.budget.reset_steps();
+            let outcome = self
+                .check_with_cache(
+                    policy_id,
+                    resource,
+                    object_id,
+                    relation,
+                    subject,
+                    cache.clone(),
+                )
+                .await;
+            let granted = matches!(outcome, Ok(true));
+            outcomes.push(outcome);
+            if !granted {
+                break;
+            }
+        }
+        outcomes
+    }
+
     async fn check_with_cache(
         &self,
         policy_id: &str,
@@ -374,6 +415,9 @@ mod check_blocking_tests {
     impl ZanzibarStore for YieldingStore {
         async fn store_policy(&self, policy: &Policy) -> crate::error::Result<()> {
             self.0.store_policy(policy).await
+        }
+        async fn replace_policy(&self, policy: &Policy) -> crate::error::Result<bool> {
+            self.0.replace_policy(policy).await
         }
         async fn get_policy(&self, policy_id: &str) -> crate::error::Result<Option<Policy>> {
             self.0.get_policy(policy_id).await
