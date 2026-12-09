@@ -34,19 +34,16 @@ async fn node(with_type: bool, path: Option<&Path>) -> Node {
     node_on(&[], with_type, path).await
 }
 
-/// A loopback hub, running until its task is dropped: what reaches a node
-/// over its collection's topic goes through it.
+/// An open loopback hub, running until its task is dropped: what reaches a
+/// node over its collection's topic goes through it.
 async fn hub() -> (String, edge::Task<()>) {
     let seed = defra_pinc::generate_seed().unwrap();
-    defra_node::spawn_pinc_hub(
-        defra_node::PincHubConfig::new(
-            seed,
-            std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-        ),
-        edge::testing::edge(),
-    )
-    .await
-    .unwrap()
+    let bind = std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let mut config = defra_node::PincHubConfig::new(seed, bind);
+    config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
+    defra_node::spawn_pinc_hub(config, edge::testing::edge())
+        .await
+        .unwrap()
 }
 
 /// A node on `hubs`.

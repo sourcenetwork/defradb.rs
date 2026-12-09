@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 /// - `This`: Direct lookup of stored tuples
 /// - `ComputedUserset`: Check a different relation on the same object
 /// - `TupleToUserset`: Follow a relation, then check another relation
+/// - `FixedTargetUserset`: Check a relation on one object named here, with no
+///   tuple stored
 /// - `Union`: OR of multiple expressions (short-circuit)
 /// - `Intersection`: AND of multiple expressions
 /// - `Difference`: Left AND NOT right
@@ -23,6 +25,22 @@ pub enum RelationExpression {
 
     TupleToUserset {
         tuple_relation: String,
+        computed_relation: String,
+    },
+
+    /// A fixed-target arrow: check `computed_relation` on the one object named
+    /// by `target_resource` and `target_object_id`, for the same subject. No
+    /// tuple names that object — unlike [`Self::TupleToUserset`], which walks
+    /// stored parent tuples — so an object whose parent is implicit (a
+    /// collection whose parent is always the node) needs no parent tuple.
+    ///
+    /// The relation is evaluated exactly as a tuple-to-userset target is:
+    /// same cache key, budget charge, trail depth and cycle taint. It has no
+    /// text form — it is built in code and stored as JSON, so
+    /// [`RelationExpression::parse`] keeps refusing a two-arrow spelling.
+    FixedTargetUserset {
+        target_resource: String,
+        target_object_id: String,
         computed_relation: String,
     },
 
@@ -57,6 +75,20 @@ impl RelationExpression {
         }
     }
 
+    /// A fixed-target arrow: `computed_relation` on the object
+    /// `target_resource:target_object_id`, with no tuple stored.
+    pub fn fixed_target_userset(
+        target_resource: impl Into<String>,
+        target_object_id: impl Into<String>,
+        computed_relation: impl Into<String>,
+    ) -> Self {
+        Self::FixedTargetUserset {
+            target_resource: target_resource.into(),
+            target_object_id: target_object_id.into(),
+            computed_relation: computed_relation.into(),
+        }
+    }
+
     pub fn union(exprs: Vec<RelationExpression>) -> Self {
         Self::Union(exprs)
     }
@@ -86,6 +118,15 @@ impl std::fmt::Display for RelationExpression {
                 tuple_relation,
                 computed_relation,
             } => write!(f, "{}->{}", tuple_relation, computed_relation),
+            Self::FixedTargetUserset {
+                target_resource,
+                target_object_id,
+                computed_relation,
+            } => write!(
+                f,
+                "{}->{}->{}",
+                target_resource, target_object_id, computed_relation
+            ),
             Self::Union(exprs) => {
                 let parts: Vec<_> = exprs.iter().map(|e| e.to_string()).collect();
                 write!(f, "({})", parts.join(" + "))

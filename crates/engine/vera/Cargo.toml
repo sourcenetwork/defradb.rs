@@ -14,7 +14,7 @@ bench = false
 [dependencies]
 
 # The network runtime the clients' connections and the providers' tasks run on.
-edge = { path = "../../foundation/edge" }
+edge = { path = "../../foundation/edge", features = ["compat"] }
 
 # Serialization
 serde.workspace = true

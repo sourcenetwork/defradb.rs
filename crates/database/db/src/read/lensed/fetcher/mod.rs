@@ -242,33 +242,33 @@ where
             .map_err(query::error::QueryError::from)
     }
 
-    async fn check_verified_node_permission(
+    async fn check_verified_node_permissions(
         &self,
         identity: &identity::Did,
-        permission: acp::nac::NodePermission,
-    ) -> query::error::Result<Option<bool>> {
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
         let Some(nac) = self.db.nac_manager() else {
-            return Ok(Some(true));
+            return Ok(Some(acp::nac::NodeDecision::Granted));
         };
         let txn = &*self.shared_txn()?;
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         let bound = nac
-            .check_bound_permission_in_txn(view, identity, permission, false)
+            .decide_bound_in_txn(view, identity, permissions, false)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         if bound.is_none() && !nac.is_enabled().await {
-            return Ok(Some(true));
+            return Ok(Some(acp::nac::NodeDecision::Granted));
         }
         Ok(bound)
     }
 
-    async fn check_node_permission(
+    async fn check_node_permissions(
         &self,
         identity: &identity::Did,
-        permission: acp::nac::NodePermission,
-    ) -> query::error::Result<Option<bool>> {
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
         if self.db.nac_manager().is_none() {
             return Ok(None);
         }
@@ -277,17 +277,17 @@ where
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         self.db
-            .holds_node_permission_in_txn(view, Some(identity), permission)
+            .decide_node_permissions_in_txn(view, Some(identity), permissions)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
-    async fn check_bound_node_permission(
+    async fn check_bound_node_permissions(
         &self,
         identity: &identity::Did,
-        permission: acp::nac::NodePermission,
+        permissions: &[acp::nac::NodePermission],
         require_active: bool,
-    ) -> query::error::Result<Option<bool>> {
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
         let Some(nac) = self.db.nac_manager() else {
             return Ok(None);
         };
@@ -295,7 +295,7 @@ where
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        nac.check_bound_permission_in_txn(view, identity, permission, require_active)
+        nac.decide_bound_in_txn(view, identity, permissions, require_active)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
@@ -407,8 +407,9 @@ where
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        nac.check_permission_in_txn(view, identity, acp::nac::NodePermission::DacBypass)
+        nac.decide_in_txn(view, identity, &[acp::nac::NodePermission::DacBypass])
             .await
+            .map(acp::nac::NodeDecision::is_granted)
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
@@ -868,5 +869,62 @@ where
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
         self.get_view_cache_items_impl(collection_id).await
+    }
+
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        let txn = self.shared_txn()?;
+        let (collection, _, _) =
+            crate::collection::loader::get_collection_with_lazy_load_query(&*txn, collection_name)
+                .await?;
+        let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
+        if has_migrations {
+            return Ok(None);
+        }
+        crate::read::sagax_raw::open_txn_raw_collection_stream(
+            &txn,
+            collection_name,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        )
+        .await
+    }
+
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        params: &query::planner::index_selection::IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        let txn = self.shared_txn()?;
+        let (collection, _, _) =
+            crate::collection::loader::get_collection_with_lazy_load_query(&*txn, collection_name)
+                .await?;
+        let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
+        if has_migrations {
+            return Ok(None);
+        }
+        crate::read::sagax_raw::open_txn_raw_index_stream(
+            &txn,
+            collection_name,
+            params,
+            crate::read::sagax_raw::RawIndexStreamOpts {
+                show_deleted,
+                need_doc_id,
+                limit_hint,
+                lens_store: Some(&self.lens_store),
+                check_owed: true,
+                dedup_limit: crate::read::sagax_raw::MAX_INDEX_DEDUP_IDS,
+            },
+        )
+        .await
     }
 }

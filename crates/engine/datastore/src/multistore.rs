@@ -811,6 +811,12 @@ fn prefix_key(namespace: Namespace, key: &[u8]) -> Vec<u8> {
 
 /// Helper to unprefix a key.
 fn unprefix_key(namespace: Namespace, key: &[u8]) -> Result<Vec<u8>> {
+    check_prefix(namespace, key)?;
+    Ok(key[1..].to_vec())
+}
+
+/// Fails unless `key` starts with the namespace byte.
+fn check_prefix(namespace: Namespace, key: &[u8]) -> Result<()> {
     if key.is_empty() {
         return Err(Error::EmptyKey);
     }
@@ -822,7 +828,7 @@ fn unprefix_key(namespace: Namespace, key: &[u8]) -> Result<Vec<u8>> {
             key[0]
         )));
     }
-    Ok(key[1..].to_vec())
+    Ok(())
 }
 
 /// Helper to prefix iterator options.
@@ -858,6 +864,21 @@ impl Iterator for NamespacedIterator {
             }
             None => Ok(None),
         }
+    }
+
+    async fn next_page(
+        &mut self,
+        max_entries: usize,
+        max_bytes: usize,
+        out: &mut Vec<storage::corekv::KvPair>,
+    ) -> Result<bool> {
+        let from = out.len();
+        let more = self.iter.next_page(max_entries, max_bytes, out).await?;
+        for pair in &mut out[from..] {
+            check_prefix(self.namespace, &pair.key)?;
+            pair.key.drain(..1);
+        }
+        Ok(more)
     }
 
     async fn close(&mut self) -> Result<()> {

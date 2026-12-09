@@ -98,7 +98,7 @@ pub fn subscription_accepts_origin(
 /// unknown or which reads more than one collection, never skips: the update is
 /// handled exactly as it is without this check.
 ///
-/// Read the event's collection through [`events::Update::observation_collection_id`]:
+/// Read the event's collection through `events::Update::observation_collection_id`:
 /// a chunk rebuild and a merge publish a version ID in `collection_id` and the
 /// stable ID only there.
 pub fn subscription_accepts_collection(

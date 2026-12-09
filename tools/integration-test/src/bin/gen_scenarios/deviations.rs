@@ -27,6 +27,9 @@ enum Edit {
     /// Every `explainScan` matcher expects scan metric `metric` above zero
     /// rather than Go's exact count.
     PositiveScanMetric { metric: &'static str },
+    /// Every `query.benchmarkIndex` step expects the indexed query to beat the
+    /// base one by `factor` rather than Go's factor.
+    BenchmarkFactor { factor: u64 },
 }
 
 const BRANCHABLE: &[Edit] = &[
@@ -69,6 +72,12 @@ const GRANT_RACE_SIGNING_REASON: &str = "The source node signs the protected doc
      protected document; the scenario still checks that a non-creator reads the multi-block \
      document once the grant race settles.";
 
+const INDEX_SPEEDUP: &[Edit] = &[Edit::BenchmarkFactor { factor: 1 }];
+
+const INDEX_SPEEDUP_REASON: &str = "Go requires the indexed query to run at least twice as fast. \
+     defradb.rs compiles the non-indexed filter, so at 500 documents both queries cost little more \
+     than a request does, and the test requires the indexed query to be faster.";
+
 const ENTRIES: &[(&str, &[Edit], &str)] = &[
     (
         "acp.dac.p2p.subscribe_grant_race.acp_p2_p_subscribe_multi_block_doc_non_creator_reads_after_grants_land_remote_dac",
@@ -102,11 +111,22 @@ const ENTRIES: &[(&str, &[Edit], &str)] = &[
     ),
 ];
 
-/// Applies scenario `id`'s deviation to `steps`, the corpus steps in wire
-/// form, and returns its reason; `None`, and `steps` untouched, when the
-/// scenario has none.
+/// Deviations of every scenario that runs a step of the op, whatever its ID.
+const BY_OP: &[(&str, &[Edit], &str)] =
+    &[("query.benchmarkIndex", INDEX_SPEEDUP, INDEX_SPEEDUP_REASON)];
+
+/// Applies the deviation of scenario `id`, or of an op its `steps` run, to
+/// `steps`, the corpus steps in wire form, and returns its reason; `None`, and
+/// `steps` untouched, when there is none.
 pub fn apply(id: &str, steps: &mut [Value]) -> Option<&'static str> {
-    let (_, edits, reason) = ENTRIES.iter().find(|(entry, _, _)| *entry == id)?;
+    let (_, edits, reason) = ENTRIES
+        .iter()
+        .find(|(entry, _, _)| *entry == id)
+        .or_else(|| {
+            BY_OP
+                .iter()
+                .find(|(op, _, _)| steps.iter().any(|step| has_op(step, op)))
+        })?;
     for edit in *edits {
         for step in steps.iter_mut() {
             edit_step(edit, step);
@@ -115,9 +135,19 @@ pub fn apply(id: &str, steps: &mut [Value]) -> Option<&'static str> {
     Some(reason)
 }
 
+fn has_op(step: &Value, op: &str) -> bool {
+    step.get("op").and_then(Value::as_str) == Some(op)
+}
+
 fn edit_step(edit: &Edit, step: &mut Value) {
     if let Edit::PositiveScanMetric { metric } = edit {
         positive_scan_metric(step, metric);
+        return;
+    }
+    if let Edit::BenchmarkFactor { factor } = edit {
+        if has_op(step, "query.benchmarkIndex") {
+            benchmark_factor(step, *factor);
+        }
         return;
     }
     let Some(map) = step.as_object_mut() else {
@@ -191,6 +221,25 @@ fn positive_scan_metric(value: &mut Value, metric: &str) {
         Value::Array(items) => {
             for item in items {
                 positive_scan_metric(item, metric);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn benchmark_factor(value: &mut Value, factor: u64) {
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("factor") && map.contains_key("repetitions") {
+                map.insert("factor".to_owned(), serde_json::json!(factor));
+            }
+            for child in map.values_mut() {
+                benchmark_factor(child, factor);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                benchmark_factor(item, factor);
             }
         }
         _ => {}
