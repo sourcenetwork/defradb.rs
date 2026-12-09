@@ -48,6 +48,7 @@ impl Node {
 
     async fn send_owed_after_takeover(&self) {
         if let Err(error) = self.core().send_all_owed_acp().await {
+            self.ops().document_acp.schedule_owed_retry(true);
             tracing::warn!(%error, "the Vera take-over completed; owed ACP work remains");
         }
     }
@@ -61,6 +62,7 @@ impl Node {
         hosted.complete_switch().await?;
         if hosted.is_active().await {
             if let Err(error) = self.core().send_all_owed_acp().await {
+                self.ops().document_acp.schedule_owed_retry(true);
                 tracing::warn!(%error, "the Vera switch completed; owed ACP work remains");
             }
         }

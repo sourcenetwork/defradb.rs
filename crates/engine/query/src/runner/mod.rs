@@ -890,7 +890,7 @@ where
     fn promote_head(
         &self,
         provider: &Arc<dyn CollectionProvider>,
-        epoch: Option<u64>,
+        epoch: Option<crate::collection_provider::SchemaEpoch>,
         schema: &async_graphql::dynamic::Schema,
     ) {
         if let Some(epoch) = epoch {

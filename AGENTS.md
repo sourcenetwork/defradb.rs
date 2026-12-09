@@ -339,7 +339,9 @@ that is correct but slower is not done.
   runtime ambiently, and no other runtime is built.
 - The network runtime runs on cores of its own: sized from the machine, it holds a quarter of the cores alone in the
   workers' CPU ledger (`workers::EdgeCores`), one nuclei shard pinned per CPU there, and a worker pool plans its
-  workers on the rest and sets nothing aside for it. Network threads and database workers never share a core.
+  workers on the rest and sets nothing aside for it. Network threads and database workers never share a core. It is
+  given the pool's placement (`EdgeConfig::placement`) and pins by the same rule the pool does, so `unpinned`, and
+  `auto` on a process that may run on every online CPU, run it unpinned holding nothing.
 - No crate of ours depends on tokio, `tokio-stream` or `tokio-util`, tests and tools included, except `edge`, which owns
   the one tokio runtime `edge::compat` enters.
   Every socket of ours is a nuclei socket: `net` serves HTTP and gRPC, is the HTTP client in place of reqwest, and is

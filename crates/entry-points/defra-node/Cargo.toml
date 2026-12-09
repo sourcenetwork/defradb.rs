@@ -135,6 +135,8 @@ vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265a
 vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }
 vera-domain = "0.2.0"
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d3966e7189e9043e3a012eeed133c6c0f32538d4" }
+# One-shot submission fault injection for embedded Vera takeover retry tests.
+vera-embedded = { path = "../../engine/vera-embedded", features = ["node", "testing"] }
 kovan.workspace = true
 crypto = { path = "../../foundation/crypto" }
 tempfile = "3"

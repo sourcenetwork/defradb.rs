@@ -188,7 +188,7 @@ fn main() {
     let others = std::env::var("DEFRA_SUBSCRIPTION_BENCH_OTHER_COLLECTIONS")
         .map_or(80, |value| value.parse().expect("a collection count"));
     let guard = common::load_guard();
-    let runtime = common::server_edge();
+    let runtime = common::server_edge(workers::Placement::default());
     let edge = runtime.edge().clone();
 
     let mut family = Family::new(

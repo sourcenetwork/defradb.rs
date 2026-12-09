@@ -465,6 +465,28 @@ impl HostedNode {
         })
     }
 
+    /// Fail the next `count` native submission RPCs on transports bound to
+    /// this hosted node with a transient unavailability error, for tests.
+    #[cfg(feature = "testing")]
+    pub fn fail_next_submissions(&self, count: usize) {
+        self.link.fail_next_submissions(count);
+    }
+
+    /// While `fail` is true, fail every native submission RPC on transports
+    /// bound to this hosted node with a transient unavailability error, for
+    /// tests.
+    #[cfg(feature = "testing")]
+    pub fn fail_submissions(&self, fail: bool) {
+        self.link.fail_submissions(fail);
+    }
+
+    /// How many native submission RPCs have failed due to injected transient
+    /// faults on this hosted node, for tests.
+    #[cfg(feature = "testing")]
+    pub fn failed_submissions(&self) -> usize {
+        self.link.failed_submissions()
+    }
+
     /// `work`'s value, unless the start deadline passes first or a stop
     /// begins: either drops `work` where it stands. The stop is looked at
     /// before every step of `work`, so once it began `work` takes no other

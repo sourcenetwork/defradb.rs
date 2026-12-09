@@ -104,6 +104,8 @@ required-features = ["generator"]
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
 rcgen = "0.14"
 rustls.workspace = true
+defra-node = { path = "../../crates/entry-points/defra-node", features = ["embedded-vera"] }
+vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
 vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }

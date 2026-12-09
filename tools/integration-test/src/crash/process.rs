@@ -126,9 +126,13 @@ impl NodeProcess {
     }
 
     fn next(&self) -> crate::Result<Said> {
-        workers::block_on(workers::timeout(DEADLINE, self.said.recv_async()))?
-            .map_err(|_| Error::CrashTimeout(DEADLINE))?
-            .ok_or(Error::CrashGone)
+        // Park this thread for the deadline: an off-worker timer would run on
+        // the default pool, a node's, and end early when that node stops.
+        match workers::block_on_timeout(self.said.recv_async(), DEADLINE) {
+            Ok(said) => said.ok_or(Error::CrashGone),
+            Err(workers::Error::TimedOut) => Err(Error::CrashTimeout(DEADLINE)),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn line(&self) -> crate::Result<String> {

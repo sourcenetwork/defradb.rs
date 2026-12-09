@@ -91,9 +91,11 @@ mod dac {
     mod query {
         mod with_cid_shared_field;
     }
+    mod owed_drain_retry;
     mod register_and_delete;
     mod register_and_read;
     mod register_and_update;
+    mod relation_filters;
     mod relation_objects;
     mod remote_dac_cli;
     mod similarity;

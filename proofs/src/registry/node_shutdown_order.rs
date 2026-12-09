@@ -39,6 +39,19 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/entry-points/defra-node/tests/pinc_sweep_shutdown.rs shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes",
     },
     Property {
+        // P2P's abort of a sweep lands only before a merge's commit: the
+        // sweep's background work runs through the same fenced stop as a
+        // stop group member, so a commit holds the abort off until its
+        // post-commit work ran.
+        family: "Node shutdown order",
+        name: "INV_AbortNeverCutsPostCommit: P2P's abort of a sweep never ends it between a merge's durable commit and that commit's post-commit work",
+        axis: Tla,
+        anchor: "crates/foundation/workers/src/pool/background.rs until; crates/foundation/workers/src/stop_group.rs fenced, CommitFence::hold; crates/engine/storage/src/backends/regolith/retry.rs transact",
+        model_ref: "MC_NodeShutdown_{Green,Red_SweepCutsPostCommit}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/storage/src/backends/regolith/post_commit.rs an_abort_waits_for_a_durable_retry_commits_post_commit_work",
+    },
+    Property {
         // A node dropped without shutdown aborts every task its shutdown set
         // holds, including the transaction sweep and Prolly reclaim. Drop
         // returns immediately, even while the node's pool is retained.

@@ -742,6 +742,8 @@ jobs:
     steps:
       - uses: runs-on/action@v2
       - uses: actions/checkout@v7
+      # The conformance tests build integration-test, which links dbus through the keyring.
+      - run: .github/scripts/install-linux-ci-deps.sh
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:

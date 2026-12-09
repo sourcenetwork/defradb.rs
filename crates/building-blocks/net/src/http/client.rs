@@ -23,7 +23,7 @@ use super::url::IntoUrl;
 use super::Error;
 use crate::connect::{Connector, Resolve, TcpKeepaliveConfig};
 use crate::rt::{Busy, ClientExecutor, Inflight, Timer};
-use crate::tls::{Certificate, ClientTls, TlsConnector, Version};
+use crate::tls::{Certificate, ClientTls, LazyTls, Version};
 
 /// How many redirects a request follows before it fails.
 const REDIRECT_LIMIT: usize = 10;
@@ -60,12 +60,7 @@ impl Client {
     /// TLS configuration cannot be built, the client still serves plain HTTP
     /// and every HTTPS request fails with the reason.
     pub fn new(edge: Edge) -> Self {
-        let builder = ClientBuilder::new(edge);
-        let tls = builder
-            .tls
-            .config()
-            .map_err(|error| Arc::from(error.to_string()));
-        builder.assemble(tls)
+        ClientBuilder::new(edge).assemble()
     }
 
     /// A builder of a client on `edge`.
@@ -366,14 +361,14 @@ impl ClientBuilder {
     }
 
     pub fn build(self) -> crate::Result<Client> {
-        let tls = self.tls.config().map_err(Error::builder)?;
-        Ok(self.assemble(Ok(tls)))
+        self.tls.validate().map_err(Error::builder)?;
+        Ok(self.assemble())
     }
 
-    fn assemble(self, tls: Result<Arc<rustls::ClientConfig>, Arc<str>>) -> Client {
+    fn assemble(self) -> Client {
         let proxies = self.proxies.then(|| Arc::new(Matcher::from_system()));
         let connector = Connector {
-            tls: tls.map(TlsConnector::from),
+            tls: LazyTls::new(self.tls),
             connect_timeout: self.connect_timeout,
             tcp_keepalive: self.tcp_keepalive,
             proxies: proxies.clone(),

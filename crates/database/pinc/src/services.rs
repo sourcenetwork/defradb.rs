@@ -36,10 +36,6 @@ const MAX_RECORD_MSG_SIZE: usize = 4 * 1024;
 pub const MAX_SHARED_PEERS: usize = 16;
 const MAX_PEERS_MSG_SIZE: usize = MAX_SHARED_PEERS * 2 * MAX_RECORD_MSG_SIZE;
 
-/// The length of the service-record pointer a node publishes in its record's
-/// hints: 38 bytes.
-pub const SERVICE_POINTER_LEN: usize = 38;
-
 /// How urgent a service's traffic is, highest first. Each priority has its
 /// own inbound byte budget, so a slow bulk transfer cannot starve an ack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

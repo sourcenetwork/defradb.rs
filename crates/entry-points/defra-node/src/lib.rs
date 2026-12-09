@@ -797,6 +797,15 @@ impl Node {
             .map(vera_embedded::HostedNode::consensus_addr)
     }
 
+    /// How many registrations and relationship changes this node still owes
+    /// its external document ACP provider, split between retryable and parked
+    /// entries. Returns zeros under local ACP.
+    pub async fn owed_acp_count(&self) -> Result<acp::OwedCount> {
+        let acp = self.ops().document_acp;
+        self.on_acp(move || async move { Ok(acp.owed_count().await?) })
+            .await
+    }
+
     /// The limits queries on this node run under.
     pub fn query_limits(&self) -> QueryLimits {
         self.query_limits
