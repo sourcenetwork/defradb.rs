@@ -22,6 +22,7 @@ mod relay;
 mod request_write;
 mod send_ahead;
 mod sticky_disconnect;
+mod tcp_carrier;
 mod topics;
 mod two_stream;
 mod ws_carrier;

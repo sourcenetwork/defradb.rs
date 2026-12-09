@@ -1,9 +1,9 @@
 //! How a node names its hubs: the ticket syntax, and what each scheme means.
 //!
 //! One address per ticket: `<peer id>@<ip>:<port>` is the hub's UDP socket,
-//! `<peer id>@ws://<ip>:<port>` a WebSocket carrier in the clear,
-//! `<peer id>@wss://<ip>:<port>` one behind TLS, and `<peer id>@tcp://<ip>:<port>`
-//! a plain TCP one. A single address keeps a
+//! `<peer id>@tcp://<ip>:<port>` a plain TCP carrier,
+//! `<peer id>@ws://<ip>:<port>` a WebSocket carrier in the clear, and
+//! `<peer id>@wss://<ip>:<port>` one behind TLS. A single address keeps a
 //! ticket whole through `--pinc-hubs` and the FFI, which both split on
 //! commas, and `NodeAddr` already parses the scheme.
 //!
@@ -127,16 +127,25 @@ mod tests {
     fn each_scheme_sets_exactly_one_address_field() {
         let (udp, tls) = relay("10.0.0.7:9000");
         assert_eq!(udp.udp, Some("10.0.0.7:9000".parse().unwrap()));
+        assert_eq!(udp.tcp, None);
         assert_eq!(udp.ws, None);
+        assert!(tls.is_empty());
+
+        let (tcp, tls) = relay("tcp://10.0.0.7:9000");
+        assert_eq!(tcp.udp, None);
+        assert_eq!(tcp.tcp, Some("10.0.0.7:9000".parse().unwrap()));
+        assert_eq!(tcp.ws, None);
         assert!(tls.is_empty());
 
         let (ws, tls) = relay("ws://10.0.0.7:9000");
         assert_eq!(ws.udp, None);
+        assert_eq!(ws.tcp, None);
         assert_eq!(ws.ws, Some("10.0.0.7:9000".parse().unwrap()));
         assert!(tls.is_empty());
 
         let (wss, tls) = relay("wss://10.0.0.7:9000");
         assert_eq!(wss.udp, None);
+        assert_eq!(wss.tcp, None);
         assert_eq!(wss.ws, Some("10.0.0.7:9000".parse().unwrap()));
         assert!(tls.contains(&"10.0.0.7:9000".parse().unwrap()));
     }

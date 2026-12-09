@@ -239,7 +239,8 @@ pub struct PincConfig {
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
     pub block_sync_timeout: std::time::Duration,
-    /// The pinc hubs topics run through, as `<peer id>@<udp address>`. With
+    /// The pinc hubs topics run through, as `<peer id>@<udp address>`, or
+    /// with one stream carrier address (`tcp://`, `ws://`, `wss://`). With
     /// none, gossip and the KMS key exchange reach no one.
     pub hubs: Vec<String>,
     /// The certificate the node trusts besides the system's roots when it

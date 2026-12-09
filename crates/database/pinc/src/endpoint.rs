@@ -262,13 +262,13 @@ async fn run(
                 allowlist: allowlist.clone(),
                 gate: gate.clone(),
             });
-        // A hub named by a ws:// or wss:// ticket is reached over a carrier
-        // these closures open. Installing them always costs nothing for a hub
-        // that names UDP alone: pinc asks for an open only for a relay that
-        // has a carrier address.
+        // A hub named by a carrier ticket (tcp://, ws:// or wss://) is
+        // reached over a carrier these closures open. Installing them always
+        // costs nothing for a hub that names UDP alone: pinc asks for an open
+        // only for a relay that has a carrier address.
         let tls = node_carrier::HubTls::build(config.hub_ca.as_deref(), wss).await?;
         let open = async move |relay: &pinc::Relay, kind: pinc::CarrierKind| {
-            node_carrier::dial_websocket(relay, kind, tls.as_ref()).await
+            node_carrier::dial_carrier(relay, kind, tls.as_ref()).await
         };
         let ep = base
             .carriers(open, read_carrier, write_carrier, close_carrier)

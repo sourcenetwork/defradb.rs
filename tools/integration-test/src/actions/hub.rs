@@ -23,6 +23,10 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a started hub may take to log where it serves its counters.
 const DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a started hub may take to print the address and carrier lines a
+/// scenario reads.
+const ADDRESS_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long `WaitForCliHubRefusal` waits for the hub to count a refusal,
 /// and how often it reads the hub's counters meanwhile.
 const REFUSAL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -82,6 +86,10 @@ pub struct StartCliHub {
     /// so its ticket names one a node with no UDP path still reaches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ws: bool,
+    /// Bind a plain TCP carrier listener on a loopback address the OS picks,
+    /// so its ticket names one a node with no UDP path still reaches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tcp: bool,
     /// Put the WebSocket listener behind TLS (`wss://`) with a self-signed
     /// certificate, whose PEM path a node names as its `pincHubCa`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -157,7 +165,7 @@ impl Op for StartCliHub {
         if self.open {
             command.arg("--open");
         }
-        if self.relay || self.ws {
+        if self.relay || self.ws || self.tcp {
             command.arg("--relay");
         }
         if self.ws {
@@ -174,6 +182,9 @@ impl Op for StartCliHub {
                 command.args(["--ws-tls-cert"]).arg(cert);
                 command.args(["--ws-tls-key"]).arg(key);
             }
+        }
+        if self.tcp {
+            command.args(["--tcp", "127.0.0.1:0"]);
         }
         let mut child = command
             .stdin(Stdio::null())
@@ -196,31 +207,29 @@ impl Op for StartCliHub {
         }
         hub.running.push(child);
         // The hub prints its own ticket first, then one line per stream
-        // carrier it serves (`--ws`). Every line goes out as printed; a
-        // scenario names the one it wants (`/address`, `/addresses/N`).
-        // One `--ws` listener prints one carrier line after the address, so
-        // exactly that many are read: nothing waits for the hub to exit.
-        let mut address = String::new();
-        let mut carrier_lines: Vec<String> = Vec::new();
-        if let Some(stdout) = stdout {
-            let mut reader = BufReader::new(stdout);
-            reader
-                .read_line(&mut address)
-                .map_err(|e| Failure::operation(format!("could not read the hub address: {e}")))?;
-            let count = usize::from(self.ws);
-            for _ in 0..count {
-                let mut line = String::new();
-                reader.read_line(&mut line).map_err(|e| {
-                    Failure::operation(format!("could not read a hub carrier address: {e}"))
-                })?;
-                if line.trim().is_empty() {
-                    return Err(Failure::operation(
-                        "the hub printed no WebSocket carrier address".to_owned(),
-                    ));
-                }
-                carrier_lines.push(line);
-            }
+        // carrier it serves (`--ws`, then `--tcp`). Every line goes out as
+        // printed; a scenario names the one it wants (`/address`,
+        // `/addresses/N`). One `--ws` and one `--tcp` listener print one
+        // carrier line each after the address, so exactly that many are read:
+        // nothing waits for the hub to exit.
+        let count = usize::from(self.ws) + usize::from(self.tcp);
+        let mut printed = match stdout {
+            Some(stdout) => printed_lines(stdout, count + 1)?,
+            None => Vec::new(),
+        };
+        let Some(address) = printed.first().cloned() else {
+            return Err(Failure::operation("the hub printed no address".to_owned()));
+        };
+        printed.remove(0);
+        if printed.len() < count {
+            return Err(Failure::operation(format!(
+                "hub {} printed {} carrier line(s) where its {} listener(s) promise {count}",
+                self.name,
+                printed.len(),
+                count
+            )));
         }
+        let carrier_lines = printed;
         let address = address.trim();
         let Some((peer_id, _)) = address.split_once('@') else {
             return Err(Failure::operation(format!(
@@ -253,6 +262,33 @@ impl Op for StartCliHub {
         }
         Ok(answer)
     }
+}
+
+/// The first `want` lines `stdout` carries, read on a thread so a hub that
+/// prints fewer fails the step under [`ADDRESS_TIMEOUT`] instead of blocking
+/// on a pipe that stays open while the hub runs.
+fn printed_lines(
+    stdout: impl std::io::Read + Send + 'static,
+    want: usize,
+) -> Result<Vec<String>, Failure> {
+    let (tx, rx) = unbounded::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.try_send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut lines = Vec::with_capacity(want);
+    while lines.len() < want {
+        match workers::block_on(workers::timeout(ADDRESS_TIMEOUT, rx.recv_async())) {
+            Ok(Ok(Some(line))) => lines.push(line),
+            // The channel closed, or the timeout elapsed: a hub that printed
+            // fewer lines than the step expects.
+            Ok(_) | Err(_) => break,
+        }
+    }
+    Ok(lines)
 }
 
 /// A self-signed certificate for `127.0.0.1`, written under `root`, as the

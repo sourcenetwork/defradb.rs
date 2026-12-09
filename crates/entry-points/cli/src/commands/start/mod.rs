@@ -64,8 +64,8 @@ pub struct StartArgs {
     pub pinc_public_addrs: Option<Vec<std::net::SocketAddr>>,
 
     /// The pinc hubs topics run through, each `<peer id>@<address>` with one
-    /// address: `<ip>:<port>` for UDP, `ws://<ip>:<port>` or
-    /// `wss://<ip>:<port>` for a WebSocket carrier
+    /// address: `<ip>:<port>` for UDP, `tcp://<ip>:<port>` for a plain TCP
+    /// carrier, `ws://<ip>:<port>` or `wss://<ip>:<port>` for a WebSocket one
     #[arg(long, value_delimiter = ',')]
     pub pinc_hubs: Option<Vec<String>>,
 
