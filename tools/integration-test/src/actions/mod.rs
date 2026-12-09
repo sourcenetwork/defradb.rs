@@ -11,6 +11,7 @@ mod http_auth;
 mod hub;
 mod index;
 mod lens;
+mod link;
 mod list_actions;
 mod nac;
 mod node;
@@ -39,6 +40,7 @@ pub use http_auth::HttpAuth;
 pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubRefusal};
 pub use index::*;
 pub use lens::*;
+pub use link::{LinkInRange, LinkOutOfRange, PeerPath};
 pub use list_actions::ListActions;
 pub use nac::*;
 pub use node::*;
@@ -196,6 +198,9 @@ client_actions! {
         StartCliHub,
         StopCliHub,
         WaitForCliHubRefusal,
+        LinkInRange,
+        LinkOutOfRange,
+        PeerPath,
         ArmCommitFault,
         StorageStats,
         Connect,

@@ -106,9 +106,9 @@ impl HubRefusals {
 
 /// How many distinct peers a hub given `config` admits, read as the hub
 /// reads them, so ids naming one peer (in another case, or padded) count
-/// once; `None` for an open hub. Fails as [`HubMembers::from_config`] does.
-pub fn hub_member_count(config: &PincAllowlistConfig) -> Result<Option<usize>> {
-    Allowlist::parse(config, "pinc hub member").map(|members| members.listed())
+/// once; `None` for an open hub. Fails on an id that is not a pinc peer id.
+pub fn hub_member_count(config: &PincAllowlistConfig) -> crate::Result<Option<usize>> {
+    Ok(Allowlist::parse(config, "pinc hub member")?.listed())
 }
 
 impl HubMembers {

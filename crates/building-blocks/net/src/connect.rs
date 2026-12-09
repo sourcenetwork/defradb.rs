@@ -29,6 +29,16 @@ pub(crate) mod error;
 /// after the system's connect timeout.
 const FALLBACK_DELAY: Duration = Duration::from_millis(300);
 
+/// Boxed future returned by [`Resolve::resolve`].
+pub type ResolveFuture<E> = Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, E>> + Send>>;
+
+/// Resolves a host name and port to socket addresses for an HTTP client.
+pub trait Resolve: Send + Sync {
+    type Error;
+
+    fn resolve(&self, host: String, port: u16) -> ResolveFuture<Self::Error>;
+}
+
 /// A connection to `uri`'s host on a nuclei socket, for a protocol spoken
 /// over it directly (a WebSocket): TLS with the system's root certificates
 /// for `https` and `wss`, HTTP/1.1 offered by ALPN, no proxy.
@@ -42,11 +52,39 @@ pub async fn connect(uri: &Uri) -> crate::Result<ClientStream> {
     let connector = Connector {
         tls: Ok(TlsConnector::from(tls)),
         connect_timeout: None,
+        tcp_keepalive: TcpKeepaliveConfig::default(),
         proxies: None,
+        resolver: None,
     };
     Ok(ClientStream(
         connector.connect(uri.clone()).await?.into_stream(),
     ))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TcpKeepaliveConfig {
+    pub(crate) idle: Option<Duration>,
+    pub(crate) interval: Option<Duration>,
+    pub(crate) retries: Option<u32>,
+}
+
+impl TcpKeepaliveConfig {
+    fn apply(&self, stream: &std::net::TcpStream) -> io::Result<()> {
+        if self.idle.is_none() && self.interval.is_none() && self.retries.is_none() {
+            return Ok(());
+        }
+        let mut keepalive = socket2::TcpKeepalive::new();
+        if let Some(idle) = self.idle {
+            keepalive = keepalive.with_time(idle);
+        }
+        if let Some(interval) = self.interval {
+            keepalive = keepalive.with_interval(interval);
+        }
+        if let Some(retries) = self.retries {
+            keepalive = keepalive.with_retries(retries);
+        }
+        socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive)
+    }
 }
 
 #[derive(Clone)]
@@ -54,7 +92,9 @@ pub(crate) struct Connector {
     /// The TLS client, or why it could not be built: HTTPS fails with it.
     pub(crate) tls: Result<TlsConnector, Arc<str>>,
     pub(crate) connect_timeout: Option<Duration>,
+    pub(crate) tcp_keepalive: TcpKeepaliveConfig,
     pub(crate) proxies: Option<Arc<Matcher>>,
+    pub(crate) resolver: Option<Arc<dyn Resolve<Error = io::Error>>>,
 }
 
 impl Service<Uri> for Connector {
@@ -124,9 +164,12 @@ impl Connector {
         let connecting = async {
             let addresses: Vec<SocketAddr> = match host.parse::<IpAddr>() {
                 Ok(ip) => vec![SocketAddr::new(ip, port)],
-                Err(_) => nuclei::net::lookup_host((host.to_owned(), port))
-                    .await?
-                    .collect(),
+                Err(_) => match &self.resolver {
+                    Some(resolver) => resolver.resolve(host.to_owned(), port).await?,
+                    None => nuclei::net::lookup_host((host.to_owned(), port))
+                        .await?
+                        .collect(),
+                },
             };
             if addresses.is_empty() {
                 return Err(io::Error::new(
@@ -136,6 +179,7 @@ impl Connector {
             }
             let socket = first_connected(addresses).await?;
             socket.get_ref().set_nodelay(true)?;
+            self.tcp_keepalive.apply(socket.get_ref())?;
             Ok(Stream::Plain(socket))
         };
         match self.connect_timeout {
@@ -197,4 +241,41 @@ fn host(uri: &Uri) -> io::Result<&str> {
     uri.host()
         .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the URL has no host"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TcpKeepaliveConfig;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    #[test]
+    fn tcp_keepalive_config_applies_only_when_configured() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let default_stream = TcpStream::connect(addr).unwrap();
+        let _server_default = listener.accept().unwrap();
+        TcpKeepaliveConfig::default()
+            .apply(&default_stream)
+            .unwrap();
+        assert!(!socket2::SockRef::from(&default_stream).keepalive().unwrap());
+
+        let configured_stream = TcpStream::connect(addr).unwrap();
+        let _server_configured = listener.accept().unwrap();
+        let config = TcpKeepaliveConfig {
+            idle: Some(Duration::from_secs(15)),
+            interval: Some(Duration::from_secs(5)),
+            retries: Some(3),
+        };
+        config.apply(&configured_stream).unwrap();
+        let sock = socket2::SockRef::from(&configured_stream);
+        assert!(sock.keepalive().unwrap());
+        assert_eq!(sock.tcp_keepalive_time().unwrap(), Duration::from_secs(15));
+        assert_eq!(
+            sock.tcp_keepalive_interval().unwrap(),
+            Duration::from_secs(5)
+        );
+        assert_eq!(sock.tcp_keepalive_retries().unwrap(), 3);
+    }
 }

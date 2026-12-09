@@ -19,7 +19,7 @@ pub enum ScenarioError {
     #[error("relational expectation exceeded 1000000 matching visits; add discriminating literal fields or explicit ordering")]
     Exhausted,
     #[error("{0}")]
-    GoNode(#[from] crate::go_node::GoNodeError),
+    Process(#[from] crate::process::StartError),
     #[error("this test binary: {0}")]
     CrashExecutable(#[source] std::io::Error),
     #[error("start the node's process: {0}")]

@@ -13,6 +13,7 @@ mod exchange;
 mod hub_members;
 mod identity;
 mod inbound_admission;
+mod local_link;
 mod mux;
 mod peer_identity;
 mod protocol_streams;

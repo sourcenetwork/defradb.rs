@@ -144,6 +144,9 @@ address>`), and `identity_ptr` (an identity handle the node signs as). Leave
 so only this host can connect; `0.0.0.0:<port>` listens on every interface.
 A node behind a NAT or a forwarded port lists the addresses peers reach it at
 in `pinc_public_addrs`, comma-separated `ip:port`, ahead of the ones it binds.
+`pinc_max_connections` caps the established sessions with peers (0 keeps 64); pinc
+reserves about 360 KiB per slot when the node starts, so a phone may want
+fewer. A peer past the cap is refused; no open session is closed for it.
 
 For device-bound or delegated identities:
 

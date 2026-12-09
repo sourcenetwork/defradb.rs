@@ -64,6 +64,8 @@ pub struct NodeBuilder {
     access_hooks: Option<AccessHooks>,
     #[cfg(feature = "p2p")]
     stream_protocols: Vec<defra_pinc::StreamRegistration>,
+    #[cfg(feature = "p2p")]
+    local_links: Option<defra_pinc::LinkConfig>,
     #[cfg(feature = "otel")]
     telemetry_handle: Option<TelemetryHandle>,
     crdts: Vec<crdt::Registration>,
@@ -656,6 +658,18 @@ impl NodeBuilder {
         self
     }
 
+    /// Carry the node's P2P connections over the embedder's local links too,
+    /// such as a phone's Bluetooth LE channels: a nearby peer is reached with
+    /// no network between the two. The embedder drives its radio through the
+    /// [`defra_pinc::LocalLinks`] handle that came with `links`' port. `build`
+    /// fails without a P2P transport, and for a `max_links` outside 1 to
+    /// [`defra_pinc::LinkConfig::MAX_LINKS`].
+    #[cfg(feature = "p2p")]
+    pub fn with_local_links(mut self, links: defra_pinc::LinkConfig) -> Self {
+        self.local_links = Some(links);
+        self
+    }
+
     /// Which requests may reach a transaction this node began. Unset, only
     /// requests acting as the identity that began it;
     /// [`db::TxnOwnership::Embedder`] suits a node whose embedding process is
@@ -687,6 +701,13 @@ impl NodeBuilder {
             && matches!(self.config.transport, TransportConfig::None)
         {
             return Err(Error::StreamProtocolsNeedP2P);
+        }
+        #[cfg(feature = "p2p")]
+        if let Some(links) = &self.local_links {
+            if matches!(self.config.transport, TransportConfig::None) {
+                return Err(Error::LocalLinksNeedP2P);
+            }
+            links.validate()?;
         }
 
         #[cfg(feature = "http")]
@@ -743,6 +764,8 @@ impl NodeBuilder {
             access_hooks: self.access_hooks.take(),
             #[cfg(feature = "p2p")]
             stream_protocols: std::mem::take(&mut self.stream_protocols),
+            #[cfg(feature = "p2p")]
+            local_links: self.local_links.take(),
             #[cfg(feature = "otel")]
             telemetry: self.telemetry_handle.take(),
         };
