@@ -413,6 +413,16 @@ pub struct NetConfig {
     /// requests.
     #[serde(default)]
     pub pinc_hubs: Vec<String>,
+    /// The most established sessions with peers the node holds, 1 to 65,536
+    /// (default 64). pinc's session table, which the node's hubs share, holds
+    /// the power of two at or above it, and pinc reserves about 360 KiB per
+    /// slot of it when the node starts: at a power of two the hubs count
+    /// against the limit. A peer that would go past either is refused, and no
+    /// open session is closed to make room. A dial is checked against it only
+    /// as it starts, so racing dials can go past it, up to the table
+    /// (sourcenetwork/pinc#786). With P2P off it is not checked.
+    #[serde(default = "default_pinc_max_connections")]
+    pub pinc_max_connections: usize,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
     #[serde(default = "default_rate_limit_burst")]
     pub p2p_rate_limit_burst: u32,
@@ -457,6 +467,9 @@ pub struct NetConfig {
     pub p2p_max_active_pushes_per_peer: usize,
 }
 
+fn default_pinc_max_connections() -> usize {
+    defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS
+}
 fn default_rate_limit_burst() -> u32 {
     500
 }
@@ -497,6 +510,7 @@ impl Default for NetConfig {
             pinc_public_addrs: Vec::new(),
             pinc_allowed_peers: Vec::new(),
             pinc_hubs: Vec::new(),
+            pinc_max_connections: default_pinc_max_connections(),
             p2p_rate_limit_burst: default_rate_limit_burst(),
             p2p_rate_limit_rate: default_rate_limit_rate(),
             p2p_max_doc_sync_request_doc_ids: default_max_doc_sync_request_doc_ids(),
@@ -542,6 +556,8 @@ impl NetConfig {
         for id in &self.pinc_allowed_peers {
             defra_pinc::check_allowed_peer(id).map_err(|e| Error::InvalidConfig(e.to_string()))?;
         }
+        defra_pinc::PincEndpointConfig::check_max_connections(self.pinc_max_connections)
+            .map_err(|e| Error::InvalidConfig(e.to_string()))?;
         Ok(())
     }
 }

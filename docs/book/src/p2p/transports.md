@@ -50,6 +50,15 @@ IPv6 link-local. The addresses in `net.pinc_public_addrs` (`--pinc-public-addrs`
 hub, `--public-addr`), such as a public address in front of a NAT, are listed first.
 A hub on a wildcard bind with no address to list fails to start.
 
+A node holds at most `net.pinc_max_connections` (`--pinc-max-connections`; the FFI's
+`pinc_max_connections`; 64 by default) established sessions with peers. pinc's session
+table, which the hubs share, holds the power of two at or above it, about 360 KiB reserved
+per slot at start. A peer past either is refused, and no open session is closed to make
+room. pinc checks the limit when a dial starts and when an incoming handshake ends, not
+when a dial completes, so racing dials can go past it, up to the table
+([pinc#786](https://github.com/sourcenetwork/pinc/issues/786)). With P2P off the setting
+is not checked, like the other pinc settings.
+
 A block sync (a CAR fetch) waits `block_sync_timeout` (30 s by default; the FFI's
 `p2p_block_sync_timeout_ms`) for a provider's blocks.
 

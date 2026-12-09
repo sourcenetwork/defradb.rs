@@ -25,6 +25,8 @@ pub enum Error {
     },
     #[error("a pinc node names at most {max} hubs, not {count}")]
     TooManyHubs { max: usize, count: usize },
+    #[error("the pinc connection limit must be between 1 and {max}, not {count}")]
+    MaxConnections { max: usize, count: usize },
     #[error("transport error: failed to bind {socket} {address}: {source}")]
     Bind {
         socket: &'static str,
