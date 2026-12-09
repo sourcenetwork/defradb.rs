@@ -44,7 +44,11 @@ impl Submission {
                 | Error::NotManager { .. }
                 | Error::PermissionDenied(_)
                 | Error::DocumentNotRegistered(_)
-                | Error::InvalidRelation(_)),
+                | Error::InvalidRelation(_)
+                | Error::InvalidPolicy(_)
+                | Error::PolicyNotFound(_)
+                | Error::ResourceNotFound(_)
+                | Error::RelationNotFound { .. }),
             ) => Self::Refused {
                 reason: error.to_string(),
             },
