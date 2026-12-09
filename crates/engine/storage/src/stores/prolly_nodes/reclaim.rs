@@ -10,12 +10,11 @@ use prolly::Hash;
 use rapidhash::{HashSetExt, RapidHashSet};
 
 use super::{
-    add_children, node_hash, node_keys, read_node, read_roots, reclaim_error, ProllyNodes,
-    ProllyTxn,
+    add_children, all_roots, node_hash, node_keys, read_node, reclaim_error, ProllyNodes, ProllyTxn,
 };
 use crate::corekv::{
     engine_retry_options, transact, MaybeSendSync, RetryAttemptFn, RetryAttemptFuture,
-    RetryAttemptValue, RetryTxn, Store, DEFAULT_MAX_TXN_RETRIES,
+    RetryAttemptIO, RetryAttemptValue, RetryTxn, Store, TxnCallbacks, DEFAULT_MAX_TXN_RETRIES,
 };
 
 /// How many nodes a mark reads before it lets the worker's other tasks run.
@@ -57,15 +56,15 @@ impl Marks {
         self.len() > 2 * self.marked.max(MARKS_FLOOR)
     }
 
-    /// Marks what the live roots in a fresh snapshot reach and the marks
-    /// lack. Read outside any transaction, it never conflicts.
+    /// Marks what every tree's live roots in a fresh snapshot reach and the
+    /// marks lack. Read outside any transaction, it never conflicts.
     async fn catch_up<S>(&mut self, store: &S) -> crate::Result<()>
     where
         S: Store,
     {
         let snapshot = store.new_txn(true).await.map_err(reclaim_error)?;
         let found = async {
-            let roots = read_roots(&*snapshot).await?;
+            let roots = all_roots(&*snapshot, false).await?;
             mark_from(&*snapshot, roots, &self.nodes).await
         }
         .await;
@@ -100,17 +99,18 @@ pub struct ReclaimPage {
 
 pub(super) type LiveRootsFuture<'txn> = MaybeBoxFuture<'txn, crate::corekv::Result<Vec<Hash>>>;
 
-/// How a page's delete transaction reads the live roots: the stored list, or
-/// in tests a list read with a publication injected after it.
+/// How a page's delete transaction reads every tree's live roots: the stored
+/// roots, scanned validated, or in tests roots read with a publication
+/// injected after them.
 pub(super) trait LiveRoots: MaybeSendSync {
-    fn read<'txn>(&'txn self, txn: &'txn mut dyn RetryTxn) -> LiveRootsFuture<'txn>;
+    fn read<'txn>(&'txn self, io: &'txn dyn RetryAttemptIO) -> LiveRootsFuture<'txn>;
 }
 
 struct StoredRoots;
 
 impl LiveRoots for StoredRoots {
-    fn read<'txn>(&'txn self, txn: &'txn mut dyn RetryTxn) -> LiveRootsFuture<'txn> {
-        Box::pin(async move { read_roots(&*txn).await })
+    fn read<'txn>(&'txn self, io: &'txn dyn RetryAttemptIO) -> LiveRootsFuture<'txn> {
+        Box::pin(all_roots(io, true))
     }
 }
 
@@ -227,8 +227,9 @@ where
     Ok(found)
 }
 
-/// One attempt at one page. It reads the live roots in its own transaction,
-/// so a run that lost to a root's publication marks what that root adds.
+/// One attempt at one page. It scans every tree's live roots in its own
+/// transaction, validated, so a run that lost to any tree's publication marks
+/// what that root adds.
 struct ReclaimNodes<R> {
     keys: Vec<Vec<u8>>,
     roots: Arc<R>,
@@ -241,8 +242,9 @@ where
 {
     fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
-            let roots = self.roots.read(txn).await?;
-            let found = mark_from(&*txn, roots, &self.marks).await?;
+            let mut io = txn.begin_attempt_io()?;
+            let roots = self.roots.read(&*io).await?;
+            let found = mark_from(&*io, roots, &self.marks).await?;
             let mut deleted = 0u64;
             for key in &self.keys {
                 let Some(hash) = node_hash(key) else {
@@ -251,9 +253,10 @@ where
                 if self.marks.contains(&hash) || found.contains(&hash) {
                     continue;
                 }
-                txn.delete(key).await?;
+                io.delete(key).await?;
                 deleted += 1;
             }
+            txn.finish_attempt_io(io, TxnCallbacks::default())?;
             Ok(Box::new((found, deleted)) as RetryAttemptValue)
         })
     }

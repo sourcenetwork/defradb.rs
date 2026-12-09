@@ -3090,6 +3090,7 @@ dependencies = [
  "multihash",
  "n0-future",
  "p2p",
+ "prolly",
  "proptest",
  "query",
  "rand 0.10.3",

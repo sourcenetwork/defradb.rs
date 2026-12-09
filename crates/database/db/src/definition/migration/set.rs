@@ -364,6 +364,15 @@ where
                     Some(&dest_version_id),
                 )
                 .await?;
+                let mut rooted = dst_col.clone();
+                crate::collection::populate_collection_root_id(&systemstore, &mut rooted).await?;
+                crate::sync_query::restart_backfills(
+                    &systemstore,
+                    &txn.datastore()?,
+                    rooted.resolved_root_id(),
+                    Some(&self.owed.requests),
+                )
+                .await?;
             }
         }
 

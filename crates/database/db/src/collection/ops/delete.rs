@@ -116,6 +116,24 @@ where
             .await
             .map_err(Error::from)?;
 
+        // The collection's queries go with its last version.
+        let mut versions = systemstore
+            .iterator(
+                IterOptions::new()
+                    .with_prefix(CollectionVersionKey::collection_prefix(&collection_id)),
+            )
+            .await?;
+        let remaining = versions.next().await.map_err(Error::Storage)?.is_some();
+        versions.close().await.map_err(Error::Storage)?;
+        if !remaining {
+            crate::sync_query::forget_collection(
+                &systemstore,
+                collection.schema().resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
+        }
+
         // Remove from transaction's cache
         txn.uncache_collection(name);
 

@@ -332,12 +332,13 @@ where
                 &blockstore,
                 &headstore,
                 &doc_id_string,
-                doc_short_id,
+                crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
                 collection.version_id(),
                 attempt.context.signing(),
                 attempt.context.batch_session(),
                 attempt.prepared_inputs.as_ref(),
                 Some(heads.into_owned()),
+                Some(&self.db.owed.requests),
             )
             .await
             .map_err(|error| error.into_query_error_in("failed to write delete block"))?;
@@ -582,12 +583,13 @@ where
                     &blockstore,
                     &headstore,
                     &canonical_id.to_string(),
-                    doc_short_id,
+                    crate::block::builder::DocRef::new(collection.resolved_root_id(), doc_short_id),
                     collection.version_id(),
                     attempt.context.signing(),
                     attempt.context.batch_session(),
                     attempt.prepared_inputs.as_ref(),
                     Some(heads.into_owned()),
+                    Some(&self.db.owed.requests),
                 )
                 .await
                 .map_err(|error| error.into_query_error_in("failed to write delete block"))?;

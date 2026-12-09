@@ -80,7 +80,14 @@ where
                 }
             }
         }
-        crate::block::heads::document::commit(headstore, context.doc_short_id, &write)
+        let note = context
+            .collection
+            .as_ref()
+            .map(|collection| crate::sync_query::NoteTo {
+                collection_root_id: collection.resolved_root_id(),
+                requests: Some(&self.db.owed.requests),
+            });
+        crate::block::heads::document::commit(headstore, context.doc_short_id, &write, note)
             .await
             .map_err(MergeError::from_storage_boundary)?;
         state.reads.wrote_heads(context.doc_short_id, &write);

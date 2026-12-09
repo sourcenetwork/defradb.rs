@@ -102,20 +102,49 @@ where
         doc_id_str: &str,
         doc_short_id: u64,
     ) -> std::result::Result<FieldMergeResult, MergeError> {
-        self.merge_field_delta_in_txn(
-            datastore,
-            headstore,
-            cid,
-            delta,
-            fallback_collection_id,
-            doc_id_str,
-            doc_short_id,
-            None,
-            None,
-            &mut super::block_reads::BlockReads::default(),
-            true,
-        )
-        .await
+        let result = self
+            .merge_field_delta_in_txn(
+                datastore,
+                headstore,
+                cid,
+                delta,
+                fallback_collection_id,
+                doc_id_str,
+                doc_short_id,
+                None,
+                None,
+                &mut super::block_reads::BlockReads::default(),
+                true,
+            )
+            .await?;
+        // A standalone field block changes the document's value without
+        // moving its composite heads, so the head commit's note misses it.
+        if result.applied && !result.deferred {
+            self.note_field_merge(headstore, doc_id_str, doc_short_id)
+                .await
+                .map_err(MergeError::from_storage_boundary)?;
+        }
+        Ok(result)
+    }
+
+    /// Notes a document a standalone field block changed for its
+    /// collection's sync queries. The document's collection never changes,
+    /// so its reference is read unvalidated.
+    async fn note_field_merge(
+        &self,
+        headstore: &NamespaceView,
+        doc_id_str: &str,
+        doc_short_id: u64,
+    ) -> crate::Result<()> {
+        let systemstore = headstore.sibling(storage::namespace::Namespace::Systemstore);
+        let Some(doc_ref) = crate::docid::map::peek_doc_ref(&systemstore, doc_id_str).await? else {
+            return Ok(());
+        };
+        let note = crate::sync_query::NoteTo {
+            collection_root_id: doc_ref.collection_short_id,
+            requests: Some(&self.db.owed.requests),
+        };
+        crate::sync_query::note(headstore, note, doc_short_id).await
     }
 
     /// [`merge_field_in_txn`](Self::merge_field_in_txn), or with `standalone`

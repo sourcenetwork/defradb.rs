@@ -23,7 +23,7 @@ where
 
     /// Every target that may owe work, each with a label for logs. The sweep
     /// visits them all.
-    fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>, Self::Error>;
+    async fn targets(&self, db: &DB<S>) -> Result<Vec<(String, Target)>, Self::Error>;
 
     /// The next page of `target`'s waiting list, read on a snapshot. Work
     /// owed after it stays owed.

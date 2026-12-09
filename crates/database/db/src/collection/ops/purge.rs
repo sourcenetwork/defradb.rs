@@ -240,6 +240,13 @@ where
                 .delete(&crate::block::heads::document::set_key(doc_short_id))
                 .await
                 .map_err(Error::from)?;
+            // The drain finds the purged document through the query's member
+            // index, since the purge drops its short-ID mapping.
+            let note = crate::sync_query::NoteTo {
+                collection_root_id: collection.resolved_root_id(),
+                requests: txn.owed_requests(),
+            };
+            crate::sync_query::note(&headstore, note, doc_short_id).await?;
             delete_prefix(
                 &headstore,
                 HeadstorePriorityKey::document_prefix(doc_short_id),

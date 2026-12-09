@@ -78,13 +78,21 @@ where
         .map_err(crate::Error::from)
 }
 
-/// Merge a write into the document's set. One per set per transaction.
+/// Merge a write into the document's set, and note the document for every
+/// sync query of its collection (`note`; `None` only where the collection is
+/// unknown, or where the write moves heads between layouts without changing
+/// them). One per set per transaction.
 pub async fn commit(
     writer: &datastore::NamespaceView,
     doc_short_id: u64,
     write: &Write,
+    note: Option<crate::sync_query::NoteTo<'_>>,
 ) -> crate::Result<()> {
-    merge_set(writer, &set_key(doc_short_id), write).await
+    merge_set(writer, &set_key(doc_short_id), write).await?;
+    match note {
+        Some(to) => crate::sync_query::note(writer, to, doc_short_id).await,
+        None => Ok(()),
+    }
 }
 
 /// The key of a head's publication guard in the earlier layout, which the

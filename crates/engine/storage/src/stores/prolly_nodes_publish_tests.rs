@@ -7,8 +7,10 @@ use std::time::Duration;
 use prolly::{tree::DEFAULT_TARGET, Item, MemStore, Node, Store as _, Tree};
 
 use super::schedule::{reclaim_page, run_schedule};
-use super::tests::{entries, entry, mark, node_keys, publish, sweep};
-use super::{node_key, ProllyNodes, NODES_PER_SWEEP, ROOTS_KEY};
+use super::tests::{
+    entries, entry, mark, node_keys, publish, publish_tree, sweep, tree_roots, TREE,
+};
+use super::{node_key, roots_key, ProllyNodes, NODES_PER_SWEEP};
 use crate::backends::RegolithStore;
 use crate::corekv::{engine_retry_options, RetryAttemptError};
 
@@ -69,7 +71,7 @@ fn publication_only_stores_nodes_named_by_its_roots() {
 
         let snapshot = crate::corekv::Store::new_txn(&*store, true).await.unwrap();
         assert_eq!(
-            &snapshot.get(ROOTS_KEY).await.unwrap().unwrap()[..],
+            &snapshot.get(&roots_key(TREE)).await.unwrap().unwrap()[..],
             &hash.0
         );
         assert_eq!(
@@ -87,26 +89,33 @@ fn publication_only_stores_nodes_named_by_its_roots() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.prolly.publish.per_tree")]
 #[mantra_macros::req_test("defra.prolly.reclaim.keeps_live")]
-fn sweep_protects_all_trees_only_while_the_publication_owner_lists_them() {
+#[mantra_macros::req_test("defra.prolly.reclaim.deletes_unreachable")]
+fn a_sweep_keeps_every_trees_roots_until_a_tree_is_emptied() {
     workers::block_on(async {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
-        let mut owner = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+        let mut first_publisher = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
+        let mut second_publisher = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
         let first = leaf();
-        let first_root = owner.put(first.clone()).await.unwrap();
-        publish(&mut owner, &[first_root]).await;
-
+        let first_root = first_publisher.put(first.clone()).await.unwrap();
+        publish_tree(&mut first_publisher, b"first", &[first_root]).await;
         let mut second = leaf();
         second.items[0].value = b"second tree".to_vec();
-        let second_root = owner.put(second.clone()).await.unwrap();
-        publish(&mut owner, &[first_root, second_root]).await;
+        let second_root = second_publisher.put(second.clone()).await.unwrap();
+        publish_tree(&mut second_publisher, b"second", &[second_root]).await;
+
+        assert_eq!(
+            tree_roots(&store, b"first").await,
+            Some(first_root.0.to_vec()),
+            "publishing the second tree left the first tree's roots alone"
+        );
         assert_eq!(sweep(&store).await.deleted, 0);
         assert_eq!(stored(&store, &first).await, Some(first.encode()));
         assert_eq!(stored(&store, &second).await, Some(second.encode()));
 
-        // Simulate a second owner who ignores the first tree's live root.
-        let mut independent = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
-        publish(&mut independent, &[second_root]).await;
+        publish_tree(&mut first_publisher, b"first", &[]).await;
+        assert_eq!(tree_roots(&store, b"first").await, None);
         assert_eq!(stored(&store, &first).await, Some(first.encode()));
         assert_eq!(sweep(&store).await.deleted, 1);
         assert_eq!(stored(&store, &first).await, None);
@@ -162,7 +171,7 @@ fn a_missing_root_leaves_the_other_nodes_pending() {
         let pending = regolith.pending_bytes();
 
         let error = regolith
-            .publish(&[prolly::Hash::of(b"missing"), hash])
+            .publish(TREE, &[prolly::Hash::of(b"missing"), hash])
             .await
             .unwrap_err();
         assert!(
@@ -258,7 +267,7 @@ fn a_failed_publish_keeps_its_nodes_pending_and_the_next_publish_writes_them() {
         let pending = nodes.pending_bytes();
         assert!(pending > 0);
 
-        let error = nodes.publish(&[hash]).await.unwrap_err();
+        let error = nodes.publish(TREE, &[hash]).await.unwrap_err();
         assert!(
             error.to_string().contains("injected write failure"),
             "{error}"
@@ -266,7 +275,7 @@ fn a_failed_publish_keeps_its_nodes_pending_and_the_next_publish_writes_them() {
         assert_eq!(nodes.pending_bytes(), pending, "nothing was written");
         assert_eq!(nodes.get(&hash).await.unwrap().as_deref(), Some(&node));
 
-        nodes.publish(&[hash]).await.unwrap();
+        nodes.publish(TREE, &[hash]).await.unwrap();
         assert_eq!(nodes.pending_bytes(), 0);
         assert_eq!(stored(&regolith, &node).await, Some(node.encode()));
     })
@@ -285,7 +294,7 @@ fn a_publish_dropped_before_its_commit_keeps_its_nodes_pending() {
 
         {
             let roots = [hash];
-            let mut publishing = std::pin::pin!(nodes.publish(&roots));
+            let mut publishing = std::pin::pin!(nodes.publish(TREE, &roots));
             let polled = publishing
                 .as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()));
@@ -298,7 +307,7 @@ fn a_publish_dropped_before_its_commit_keeps_its_nodes_pending() {
             "a dropped publish loses no put"
         );
 
-        nodes.publish(&[hash]).await.unwrap();
+        nodes.publish(TREE, &[hash]).await.unwrap();
         assert_eq!(nodes.pending_bytes(), 0);
         assert_eq!(stored(&regolith, &node).await, Some(node.encode()));
     })

@@ -43,7 +43,7 @@ pub(super) async fn write_chunk_delete(author: &Node, chunk_id: &str) -> cid::Ci
         &txn.blockstore().unwrap(),
         &txn.headstore().unwrap(),
         chunk_id,
-        doc_ref.doc_short_id,
+        doc_ref,
         chunks.version_id(),
         None,
     )

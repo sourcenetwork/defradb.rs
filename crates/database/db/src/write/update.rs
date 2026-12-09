@@ -121,6 +121,7 @@ where
         stores.headstore,
         &built,
         context.batch_session(),
+        Some(&db.owed.requests),
     )
     .await
     .map_err(|error| {

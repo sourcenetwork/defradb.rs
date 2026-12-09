@@ -80,7 +80,7 @@ fn current_composite_frontier_retains_lower_priority_sibling() {
         let mut heads = storage::merge::head_set::Write::default();
         heads.add(&db::block::heads::document::name("C", &first_cid), 1);
         heads.add(&db::block::heads::document::name("C", &second_cid), 2);
-        db::block::heads::document::commit(&txn.headstore().unwrap(), doc_short_id, &heads)
+        db::block::heads::document::commit(&txn.headstore().unwrap(), doc_short_id, &heads, None)
             .await
             .unwrap();
         txn.headstore()
@@ -277,7 +277,7 @@ fn multi_head_doc_reads_acknowledged_after_ladder() {
             .unwrap();
         let mut heads = storage::merge::head_set::Write::default();
         heads.add(&db::block::heads::document::name("C", &remote_cid), 1);
-        db::block::heads::document::commit(&txn.headstore().unwrap(), doc_short_id, &heads)
+        db::block::heads::document::commit(&txn.headstore().unwrap(), doc_short_id, &heads, None)
             .await
             .unwrap();
         txn.headstore()

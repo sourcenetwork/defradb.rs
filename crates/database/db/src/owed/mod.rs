@@ -34,7 +34,7 @@ pub use timer::Timer;
 
 pub(crate) use drive::{Drive, Driven};
 pub(crate) use kind::{Kind, Page, Planned, Worked};
-pub(crate) use log::{first_page, position, waiting};
+pub(crate) use log::{first_page, item_bytes, position, waiting};
 pub(crate) use note::{ask, owe, Asks};
 pub(crate) use page::run_page;
 pub(crate) use size::PageSize;
