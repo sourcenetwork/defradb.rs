@@ -77,6 +77,42 @@ fn active(stranded: &Stranded) -> EmbeddedVeraDevice {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
+fn a_stopped_takeover_restarts_with_the_devices_own_voter() {
+    workers::block_on(async {
+        let stranded = stranded().await;
+        let hosted = vera(&stranded.phone);
+        let address = stranded.phone.embedded_vera_consensus_addr();
+        assert!(address.is_some());
+        assert!(matches!(
+            hosted.restart(active(&stranded)).await,
+            Err(Error::Host(HostError::Running))
+        ));
+
+        let voters = stranded.directory.path().join("vera/mldsa65-voters");
+        let withheld = stranded.directory.path().join("withheld-voters");
+        std::fs::rename(&voters, &withheld).expect("set aside the phone's voter key");
+        let failed = hosted.take_over(stranded.certificate.clone()).await;
+        std::fs::rename(&withheld, &voters).expect("restore the phone's voter key");
+
+        let error = failed.expect_err("the accepted takeover needs the local voter key");
+        assert!(
+            matches!(&error, Error::Host(error) if !error.node_runs()),
+            "{error}"
+        );
+        hosted
+            .restart(active(&stranded))
+            .await
+            .expect("restart with the phone's own voter");
+        assert!(hosted.is_active().await);
+        assert_eq!(hosted.term().await.expect("accepted term"), 1);
+        assert_eq!(stranded.phone.embedded_vera_consensus_addr(), address);
+        stranded.phone.shutdown().await.expect("phone shutdown");
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
 fn a_stop_during_a_switch_starts_no_node() {
     workers::block_on(async {
         let stranded = stranded().await;
