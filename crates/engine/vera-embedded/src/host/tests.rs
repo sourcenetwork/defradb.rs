@@ -225,3 +225,10 @@ async fn an_unreadable_active_record_fails_only_a_backups_start() {
         "a failed start leaves no node running"
     );
 }
+
+#[test]
+fn startup_trust_failure_reports_a_stopped_node() {
+    let receipt_error = HostError::Trust("invalid home committee".into());
+    assert!(receipt_error.node_runs());
+    assert!(!HostError::StartTrust(Box::new(receipt_error)).node_runs());
+}

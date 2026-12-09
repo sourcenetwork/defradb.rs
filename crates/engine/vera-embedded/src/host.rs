@@ -73,8 +73,9 @@ pub struct Deployment {
     /// with: normally the key of the device that creates the deployment,
     /// its [`Switching::device_key`](vera_node::Switching::device_key), which
     /// becomes the holder of term 0. Vera adds no key, so a host lists its
-    /// own. Every listed device votes under an ML-DSA-65 voter key it
-    /// generates in its own directory; no key moves between devices. A majority of the listed
+    /// own. The creator enrolls its local ML-DSA-65 voter key at genesis.
+    /// Other devices enroll their own keys and become eligible in the next
+    /// epoch. A majority of the listed
     /// devices approves a term change ([`HostedNode::approve_term`],
     /// [`HostedNode::term_approvals_required`]); later devices are listed
     /// by the account key ([`HostedNode::device_request`]). Part of the
@@ -209,6 +210,8 @@ pub enum HostError {
     Enrollment(#[source] vera_node::EmbedError),
     #[error("the home's finality cannot be verified: {0}")]
     Trust(String),
+    #[error("the home's finality cannot be verified at startup: {0}")]
+    StartTrust(#[source] Box<HostError>),
     #[error("the embedded Vera node did not approve the term change: {0}")]
     Approve(#[source] vera_node::EmbedError),
     #[error("the embedded Vera node holds no device list: {0}")]
@@ -437,7 +440,9 @@ impl HostedNode {
         };
         let record = node.record().map_err(HostError::Start)?;
         let genesis_id = node.genesis_id().0;
-        let finality = finality::HomeFinality::new(voter::trust(&record, genesis_id)?);
+        let trust = voter::trust(&record, genesis_id)
+            .map_err(|error| HostError::StartTrust(Box::new(error)))?;
+        let finality = finality::HomeFinality::new(trust);
         Ok(Self {
             link: Link::hosted(&node, config.device.is_backup()),
             record,
