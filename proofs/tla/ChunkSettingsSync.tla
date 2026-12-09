@@ -11,10 +11,13 @@
 \* any peer can forge: the honest ones ("Good"), others ("Other"), or a
 \* `maxChars` below the minimum ("TooSmall"). The settings here stand for
 \* everything the code compares: the chunked fields with their `maxChars`,
-\* `overlap` and splitter version, and the chunk parent. A block naming
-\* another splitter version is "Other": the same text would be cut with
-\* other rules. A first version on rules this node lacks is still "Good"; the
-\* node refuses to cut its text, which this model does not need.
+\* `overlap` and splitter version, the chunk parent, and the `@fulltext` a
+\* chunk collection is indexed with. A block naming another splitter version
+\* is "Other": the same text would be cut with other rules. So is a block
+\* naming other `@fulltext`: the passages already cut would be ranked by an
+\* index that indexes other fields. A first version on rules this node lacks
+\* is still "Good"; the node refuses to cut its text, which this model does
+\* not need.
 \* Each block also carries the collection's name: the one version 1 has
 \* ("Article") or a new one ("Story"). Chunks find their parent by name, so
 \* a rename of a `@chunk` collection counts as changed settings too.
@@ -40,7 +43,10 @@
 \*   previous version's settings, `schema::ensure_chunk_settings_kept`
 \*   (MergeGuard). Both compare through `crates/foundation/schema/src/chunk_rules.rs`
 \*   `chunk_settings_change`, whose `ChunkSettingsChange::Name` branch
-\*   refuses a rename (NameCheck). A block that names a collection and has
+\*   refuses a rename (NameCheck) and whose `ChunkSettingsChange::FullText`
+\*   branch refuses a change to a chunk collection's `fulltext_indexes`,
+\*   compared by field name in `chunk_fulltext` (the settings branch above).
+\*   A block that names a collection and has
 \*   heads is a renaming patch, never a first version, so it meets the same
 \*   guard. Modeled by `MergeFirst` and `MergePatch`.
 \* * `crates/database/db/src/chunk/user_writes.rs` `ensure_keeps_first_chunk_settings`,

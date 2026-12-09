@@ -412,3 +412,61 @@ fn an_embedding_field_named_source_cid_is_refused() {
         "{err}"
     );
 }
+
+#[test]
+fn a_fulltext_of_a_chunked_field_indexes_the_chunk_text() {
+    let sdl = r#"type Article {
+        title: String
+        body: String @chunk(maxChars: 64) @fulltext(language: "spanish", k1: 1.5, b: 0.5)
+    }"#;
+    let collections = parse_sdl(sdl).unwrap();
+    let (article, chunk) = (&collections[0], &collections[1]);
+    assert!(article.fulltext_indexes.is_empty());
+    let [fulltext] = chunk.fulltext_indexes.as_slice() else {
+        panic!("one index on the chunks: {:?}", chunk.fulltext_indexes);
+    };
+    assert_eq!(fulltext.field_name, "text");
+    assert_eq!(
+        (fulltext.language.as_str(), fulltext.k1, fulltext.b),
+        ("spanish", 1.5, 0.5)
+    );
+}
+
+#[test]
+fn a_fulltext_of_a_field_that_is_not_chunked_stays_on_the_parent() {
+    let sdl = r#"type Article {
+        title: String @fulltext
+        body: String @chunk
+    }"#;
+    let collections = parse_sdl(sdl).unwrap();
+    let (article, chunk) = (&collections[0], &collections[1]);
+    let names: Vec<&str> = article
+        .fulltext_indexes
+        .iter()
+        .map(|fulltext| fulltext.field_name.as_str())
+        .collect();
+    assert_eq!(names, vec!["title"]);
+    assert!(chunk.fulltext_indexes.is_empty());
+}
+
+#[test]
+fn each_chunked_field_carries_only_its_own_fulltext() {
+    let sdl = r#"type Article {
+        body: String @chunk(maxChars: 64) @fulltext(language: "spanish")
+        summary: String @chunk(maxChars: 64) @fulltext(language: "french")
+    }"#;
+    let collections = parse_sdl(sdl).unwrap();
+    let language_of = |chunk: &str| {
+        let collection = collections
+            .iter()
+            .find(|collection| collection.name == chunk)
+            .unwrap();
+        let [fulltext] = collection.fulltext_indexes.as_slice() else {
+            panic!("one index on {chunk}: {:?}", collection.fulltext_indexes);
+        };
+        assert_eq!(fulltext.field_name, "text");
+        fulltext.language.clone()
+    };
+    assert_eq!(language_of("Article__body_chunk"), "spanish");
+    assert_eq!(language_of("Article__summary_chunk"), "french");
+}

@@ -96,6 +96,16 @@ where
                     }
                     Requestable::Select(nested_select) => {
                         if nested_select.field.name == "GROUP" {
+                            // Passage aliases are scored from the chunk index, so queue them.
+                            if current_collection.chunk_of.is_some()
+                                && current_select.group_by.is_some()
+                            {
+                                worklist.push((
+                                    nested_select,
+                                    current_collection.clone(),
+                                    scope_path.clone(),
+                                ));
+                            }
                             continue;
                         }
 

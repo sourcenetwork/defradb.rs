@@ -526,6 +526,18 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_reaches_an_empty_fulltext_index_list() {
+        let versions = [("v1".to_string(), version())].into_iter().collect();
+        let patch = serde_json::json!([{
+            "op": "add",
+            "path": "/v1/FullTextIndexes/-",
+            "value": {"FieldName": "name", "Language": "english", "K1": 1.2, "B": 0.75},
+        }]);
+        let patched = patch_slop::apply_patch(&patch, &versions).unwrap();
+        assert_eq!(patched["v1"].fulltext_indexes[0].field_name, "name");
+    }
+
+    #[test]
     fn a_missing_fulltext_field_is_refused() {
         let mut version = version();
         version.fulltext_indexes = vec![FullTextIndexDescription::new("missing")];

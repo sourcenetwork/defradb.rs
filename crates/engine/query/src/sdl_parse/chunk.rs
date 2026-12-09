@@ -14,7 +14,8 @@ use schema::{
 use crate::error::{QueryError, Result};
 
 use super::directives::{
-    directive_u32, get_directive_arg, known_directive_arguments, ChunkDirective, IndexConfig,
+    directive_u32, get_directive_arg, known_directive_arguments, ChunkDirective, FullTextConfig,
+    IndexConfig,
 };
 use super::parser::{ParsedField, ParsedType, ParsedTypeDef, ParsedTypeDirectives, SdlParser};
 
@@ -114,6 +115,18 @@ fn take_embedded_fields(parent: &mut ParsedTypeDef, chunked: &str) -> Result<Vec
         .collect()
 }
 
+/// Moves the parent `@fulltext` of `chunked` onto its chunks, so the index
+/// ranks passages rather than the whole text.
+fn take_fulltext_field(parent: &mut ParsedTypeDef, chunked: &str) -> Option<FullTextConfig> {
+    parent
+        .fields
+        .iter_mut()
+        .find(|field| field.name == chunked)?
+        .directives
+        .fulltext
+        .take()
+}
+
 impl SdlParser<'_> {
     /// Adds the generated chunk type for every `@chunk` field,
     /// with the settings both sides record. They are set before IDs are
@@ -185,6 +198,7 @@ impl SdlParser<'_> {
                 continue;
             };
             let embedded = take_embedded_fields(parent, &spec.field)?;
+            let fulltext = take_fulltext_field(parent, &spec.field);
             parent.directives.chunked_fields.push(ChunkedField {
                 field_name: spec.field.clone(),
                 max_chars: spec.config.max_chars,
@@ -209,9 +223,12 @@ impl SdlParser<'_> {
                 .position(|name| *name == spec.parent)
                 .map_or(self.definition_order.len(), |i| i + 1);
             self.definition_order.insert(position, chunk_type.clone());
+            let mut text = field(CHUNK_TEXT_FIELD, scalar("String", false));
+            // Passages are ranked here; on the parent it would rank a text no document has.
+            text.directives.fulltext = fulltext;
             let mut fields = vec![
                 source,
-                field(CHUNK_TEXT_FIELD, scalar("String", false)),
+                text,
                 field(CHUNK_HASH_FIELD, scalar("String", false)),
                 field(CHUNK_SOURCE_CID_FIELD, scalar("String", false)),
             ];

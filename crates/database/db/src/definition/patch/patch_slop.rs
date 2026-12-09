@@ -56,7 +56,7 @@ pub(super) fn apply_patch(
 fn go_json(version: &CollectionVersion) -> Result<Value> {
     let mut json = serde_json::to_value(version).map_err(|e| invalid(e.to_string()))?;
     if let Value::Object(members) = &mut json {
-        for key in ["Indexes", "VectorEmbeddings"] {
+        for key in ["Indexes", "VectorEmbeddings", "FullTextIndexes"] {
             members
                 .entry(key)
                 .or_insert_with(|| Value::Array(Vec::new()));
