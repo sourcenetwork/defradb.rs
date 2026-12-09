@@ -77,7 +77,7 @@ shipped code, on two axes matching the two tools:
 | Axis | What it checks | Needs a binary? | Entry |
 |---|---|---|---|
 | **Lean (auto)** | `lean/Conformance.lean` emits a JSON contract (vocabularies derived from the Lean models); the live Rust types are asserted to still match — anti-drift | no | `tests/lean_conformance.rs` |
-| **TLA (behavioral)** | each family's invariant is driven against the **running DefraDB binary** via the backbone `defra-harness` | yes | `tests/tla_conformance.rs` |
+| **TLA (behavioral)** | each family's invariant is driven against the **running DefraDB binary** via Testo's integration launcher | yes | `tests/tla_conformance.rs` |
 
 [`src/registry.rs`](src/registry.rs) is the spine: every *Modeled* family maps
 to its family file under [`src/registry/`](src/registry) — its headline invariant,
@@ -177,8 +177,8 @@ design's knobs, with the model's invariants holding and the run settled at the
 end. A deadlock names the first event the model forbids.
 
 The test that ran a cluster of these binaries and replayed its trace ran its
-nodes through `defra-harness`, which does not start pinc nodes yet; it returns
-with #3411. The recorded replays in `tla/` (`MC_P2PDelivery_Trace_*`) still run
+nodes through the old harness, which did not start pinc nodes; it returns with
+#3411. The recorded replays in `tla/` (`MC_P2PDelivery_Trace_*`) still run
 under `run-all.sh`.
 
 Each run leaves `events.jsonl`, the module, the configuration and `tlc.out` in

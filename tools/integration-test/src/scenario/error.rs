@@ -20,6 +20,8 @@ pub enum ScenarioError {
     Exhausted,
     #[error("{0}")]
     Process(#[from] crate::process::StartError),
+    #[error(transparent)]
+    Launcher(#[from] crate::launcher::Error),
     #[error("this test binary: {0}")]
     CrashExecutable(#[source] std::io::Error),
     #[error("start the node's process: {0}")]
