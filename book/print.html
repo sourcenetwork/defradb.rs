@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-a61e3729.js";
+            window.path_to_searchindex_js = "searchindex-46e1daae.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-88eb4745.js"></script>
@@ -3201,6 +3201,19 @@ blocking threads) running a round:</p>
 <li>poll its hook, which is the <a href="https://sourcenetwork.github.io/regolith/">regolith</a> <code>IoQueue</code> machinery,</li>
 <li>fire timers from its deadline queue (periodic jobs, the idle sweep).</li>
 </ol>
+<p><code>--worker-placement</code> (<code>DEFRA_WORKER_PLACEMENT</code>, <code>workers.placement</code>) places the workers
+and the network runtime’s threads alike. Linux defaults to <code>spread</code>, with the network
+runtime on cores of its own; macOS defaults to <code>unpinned</code>, since it refuses the pin. The
+CPU ledger that keeps pools apart is the process’s own, so processes that share a host
+plan the same cores and pin the same threads to them. Several processes on one set of
+CPUs run <code>unpinned</code>, which pins neither workers nor network threads and holds no CPU.</p>
+<p><code>auto</code> is an opt-in for an embedder or a test harness: it pins as <code>spread</code> when the
+process may run on only part of the host’s online CPUs (a container cpuset, <code>taskset</code>,
+systemd <code>CPUAffinity</code>), and runs unpinned otherwise. A narrowed set does not mean the CPUs
+are this process’s alone: containers given the same <code>--cpuset-cpus</code>, units under one
+systemd slice with <code>AllowedCPUs=</code>, or every process on a host booted with <code>isolcpus=</code>
+share one, and under <code>auto</code> each of them pins the same threads to the same CPUs in it.
+Those processes run <code>unpinned</code> too.</p>
 <p>Tasks are spawned with <code>spawn_local</code> and never migrate: a waker from any thread puts
 the task back on <em>its</em> worker’s run queue. Data-path futures need not be <code>Send</code>.</p>
 <h2 id="routing-at-the-edge"><a class="header" href="#routing-at-the-edge">Routing at the edge</a></h2>
