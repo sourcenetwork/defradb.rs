@@ -1,14 +1,17 @@
-use sqlparser::ast::{DuplicateTreatment, Expr, FunctionArgExpr, GroupByExpr, SelectItem};
+use sqlparser::ast::{
+    BinaryOperator, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
+    FunctionArguments, GroupByExpr, SelectItem, UnaryOperator, Value,
+};
 
 use crate::error::PgCompatError;
 
 use super::expr::{expr_to_field_name, translate_where};
-use super::{extract_table_name, AggFunc, AggregateExpr, SqlStatement};
+use super::{extract_table_name, AggFunc, AggregateExpr, HavingOp, HavingPredicate, SqlStatement};
 
 pub(super) fn is_aggregate_query(select: &sqlparser::ast::Select) -> bool {
     select.projection.iter().any(|item| match item {
         SelectItem::UnnamedExpr(expr) | SelectItem::ExprWithAlias { expr, .. } => {
-            parse_aggregate_function(expr).is_some()
+            aggregate_function(expr).is_some()
         }
         _ => false,
     })
@@ -117,7 +120,13 @@ pub(super) fn translate_group_by(
             _ => continue,
         };
 
-        if let Some(mut agg) = parse_aggregate_function(expr) {
+        let aggregate = if select.having.is_some() {
+            parse_having_aggregate(expr)?
+                .map(|(func, field)| aggregate_expr(func, field.map(str::to_owned), false))
+        } else {
+            parse_aggregate_function(expr)
+        };
+        if let Some(mut agg) = aggregate {
             if let Some(a) = alias {
                 agg.alias = a;
             } else if agg.alias.is_empty() {
@@ -132,7 +141,11 @@ pub(super) fn translate_group_by(
 
     let filter = select.selection.as_ref().map(translate_where).transpose()?;
 
-    let having_filter = select.having.as_ref().map(translate_having).transpose()?;
+    let having_filter = select
+        .having
+        .as_ref()
+        .map(|expr| translate_having(expr, &aggregates))
+        .transpose()?;
 
     Ok(SqlStatement::GroupBy {
         table_name,
@@ -144,104 +157,183 @@ pub(super) fn translate_group_by(
     })
 }
 
+fn aggregate_function(expr: &Expr) -> Option<(AggFunc, &Function)> {
+    let Expr::Function(func) = expr else {
+        return None;
+    };
+    let kind = match func.name.to_string().to_lowercase().as_str() {
+        "count" => AggFunc::Count,
+        "sum" => AggFunc::Sum,
+        "avg" => AggFunc::Avg,
+        "min" => AggFunc::Min,
+        "max" => AggFunc::Max,
+        _ => return None,
+    };
+    Some((kind, func))
+}
+
 fn parse_aggregate_function(expr: &Expr) -> Option<AggregateExpr> {
-    match expr {
-        Expr::Function(func) => {
-            let name = func.name.to_string().to_lowercase();
-            let agg_func = match name.as_str() {
-                "count" => AggFunc::Count,
-                "sum" => AggFunc::Sum,
-                "avg" => AggFunc::Avg,
-                "min" => AggFunc::Min,
-                "max" => AggFunc::Max,
-                _ => return None,
-            };
-
-            let (field, distinct) = match &func.args {
-                sqlparser::ast::FunctionArguments::List(arg_list) => {
-                    let is_distinct = matches!(
-                        arg_list.duplicate_treatment,
-                        Some(DuplicateTreatment::Distinct)
-                    );
-                    let f = if arg_list.args.is_empty() {
-                        None
-                    } else {
-                        match &arg_list.args[0] {
-                            sqlparser::ast::FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => None,
-                            sqlparser::ast::FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => {
-                                expr_to_field_name(e).ok()
-                            }
-                            _ => None,
-                        }
-                    };
-                    (f, is_distinct)
+    let (kind, func) = aggregate_function(expr)?;
+    let (field, distinct) = match &func.args {
+        FunctionArguments::List(args) => {
+            let field = match args.args.first() {
+                Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))) => {
+                    expr_to_field_name(expr).ok()
                 }
-                sqlparser::ast::FunctionArguments::None => (None, false),
-                sqlparser::ast::FunctionArguments::Subquery(_) => (None, false),
+                _ => None,
             };
-
-            let alias = match &agg_func {
-                AggFunc::Count => "count".to_string(),
-                AggFunc::Sum => format!("sum_{}", field.as_deref().unwrap_or("all")),
-                AggFunc::Avg => format!("avg_{}", field.as_deref().unwrap_or("all")),
-                AggFunc::Min => format!("min_{}", field.as_deref().unwrap_or("all")),
-                AggFunc::Max => format!("max_{}", field.as_deref().unwrap_or("all")),
-            };
-
-            Some(AggregateExpr {
-                func: agg_func,
-                field,
-                alias,
-                distinct,
-            })
+            let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
+            (field, distinct)
         }
-        _ => None,
+        FunctionArguments::None | FunctionArguments::Subquery(_) => (None, false),
+    };
+    Some(aggregate_expr(kind, field, distinct))
+}
+
+fn aggregate_expr(func: AggFunc, field: Option<String>, distinct: bool) -> AggregateExpr {
+    let column = field.as_deref().unwrap_or("all");
+    let alias = match func {
+        AggFunc::Count => "count".to_string(),
+        AggFunc::Sum => format!("sum_{column}"),
+        AggFunc::Avg => format!("avg_{column}"),
+        AggFunc::Min => format!("min_{column}"),
+        AggFunc::Max => format!("max_{column}"),
+    };
+    AggregateExpr {
+        func,
+        field,
+        alias,
+        distinct,
     }
 }
 
-fn translate_having(expr: &Expr) -> Result<String, PgCompatError> {
+fn peel_nested(mut expr: &Expr) -> &Expr {
+    while let Expr::Nested(inner) = expr {
+        expr = inner;
+    }
+    expr
+}
+
+// Unlike the legacy aggregate parser, this only accepts AST shapes that the
+// grouped result can represent without losing arguments or modifiers.
+fn parse_having_aggregate(expr: &Expr) -> Result<Option<(AggFunc, Option<&str>)>, PgCompatError> {
+    let Some((kind, func)) = aggregate_function(peel_nested(expr)) else {
+        return Ok(None);
+    };
+    if func.uses_odbc_syntax
+        || !matches!(func.parameters, FunctionArguments::None)
+        || func.filter.is_some()
+        || func.null_treatment.is_some()
+        || func.over.is_some()
+        || !func.within_group.is_empty()
+    {
+        return Err(unsupported_having_modifiers());
+    }
+
+    let invalid_args = || {
+        PgCompatError::UnsupportedSql(
+            "HAVING aggregates require one column argument or COUNT(*)".into(),
+        )
+    };
+    let FunctionArguments::List(args) = &func.args else {
+        return Err(invalid_args());
+    };
+    if args.duplicate_treatment.is_some() || !args.clauses.is_empty() {
+        return Err(unsupported_having_modifiers());
+    }
+    let field = match args.args.as_slice() {
+        [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] if kind == AggFunc::Count => None,
+        [FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))] => {
+            let column = match peel_nested(expr) {
+                Expr::Identifier(ident) => ident,
+                Expr::CompoundIdentifier(parts) => parts.last().ok_or_else(invalid_args)?,
+                _ => return Err(invalid_args()),
+            };
+            Some(column.value.as_str())
+        }
+        _ => return Err(invalid_args()),
+    };
+    Ok(Some((kind, field)))
+}
+
+fn unsupported_having_modifiers() -> PgCompatError {
+    PgCompatError::UnsupportedSql("HAVING aggregates do not support function modifiers".into())
+}
+
+fn translate_having(
+    expr: &Expr,
+    aggregates: &[AggregateExpr],
+) -> Result<HavingPredicate, PgCompatError> {
+    use BinaryOperator::*;
     match expr {
-        Expr::BinaryOp {
-            left,
-            op: sqlparser::ast::BinaryOperator::And,
-            right,
-        } => Ok(format!(
-            "({}) AND ({})",
-            translate_having(left)?,
-            translate_having(right)?
-        )),
-        Expr::BinaryOp {
-            left,
-            op: sqlparser::ast::BinaryOperator::Or,
-            right,
-        } => Ok(format!(
-            "({}) OR ({})",
-            translate_having(left)?,
-            translate_having(right)?
-        )),
         Expr::BinaryOp { left, op, right } => {
-            let left_str = format!("{}", left);
-            let right_str = format!("{}", right);
-            let op_str = match op {
-                sqlparser::ast::BinaryOperator::Gt => ">",
-                sqlparser::ast::BinaryOperator::GtEq => ">=",
-                sqlparser::ast::BinaryOperator::Lt => "<",
-                sqlparser::ast::BinaryOperator::LtEq => "<=",
-                sqlparser::ast::BinaryOperator::Eq => "==",
-                sqlparser::ast::BinaryOperator::NotEq => "!=",
+            let comparison = match op {
+                And | Or => {
+                    let children = Box::new((
+                        translate_having(left, aggregates)?,
+                        translate_having(right, aggregates)?,
+                    ));
+                    return Ok(if *op == And {
+                        HavingPredicate::And(children)
+                    } else {
+                        HavingPredicate::Or(children)
+                    });
+                }
+                Eq => HavingOp::Eq,
+                NotEq => HavingOp::Ne,
+                Gt => HavingOp::Gt,
+                GtEq => HavingOp::Ge,
+                Lt => HavingOp::Lt,
+                LtEq => HavingOp::Le,
                 _ => {
                     return Err(PgCompatError::UnsupportedSql(format!(
-                        "unsupported HAVING operator: {}",
-                        op
+                        "unsupported HAVING operator: {op}"
                     )))
                 }
             };
-            Ok(format!("{} {} {}", left_str, op_str, right_str))
+            let (func, field) = parse_having_aggregate(left)?.ok_or_else(|| {
+                PgCompatError::UnsupportedSql("HAVING requires an aggregate on the left".into())
+            })?;
+            // Grouped GraphQL returns one result key per aggregate function.
+            let mut projected = aggregates.iter().filter(|agg| agg.func == func);
+            if !projected
+                .next()
+                .is_some_and(|agg| agg.field.as_deref() == field)
+                || projected.next().is_some()
+            {
+                return Err(PgCompatError::UnsupportedSql(format!(
+                    "HAVING aggregate must match a uniquely projected function: {left}"
+                )));
+            }
+            let (operand, sign) = match right.as_ref() {
+                Expr::UnaryOp {
+                    op: UnaryOperator::Minus,
+                    expr,
+                } => (expr.as_ref(), -1.0),
+                Expr::UnaryOp {
+                    op: UnaryOperator::Plus,
+                    expr,
+                } => (expr.as_ref(), 1.0),
+                expr => (expr, 1.0),
+            };
+            let threshold = match operand {
+                Expr::Value(value) => match &value.value {
+                    Value::Number(number, _) => number.parse::<f64>().ok(),
+                    _ => None,
+                },
+                _ => None,
+            }
+            .filter(|number| number.is_finite())
+            .ok_or_else(|| {
+                PgCompatError::UnsupportedSql(
+                    "HAVING requires a finite numeric literal on the right".into(),
+                )
+            })? * sign;
+            Ok(HavingPredicate::Compare(func, comparison, threshold))
         }
-        Expr::Nested(inner) => translate_having(inner),
+        Expr::Nested(inner) => translate_having(inner, aggregates),
         _ => Err(PgCompatError::UnsupportedSql(format!(
-            "unsupported HAVING expression: {}",
-            expr
+            "unsupported HAVING expression: {expr}"
         ))),
     }
 }
