@@ -86,6 +86,7 @@ pub(crate) struct IndexPlan {
 /// Lowered & prepared `sagax` execution artifact ready to run against `DocFetcher`.
 pub(crate) struct LoweredQuery {
     pub(crate) collection_name: String,
+    pub(crate) version_id: String,
     pub(crate) plan_bytes: Vec<u8>,
     pub(crate) prepared: Arc<KeptPlan>,
     pub(crate) params: Vec<ScalarValue>,
@@ -574,9 +575,7 @@ pub(crate) fn lower_select(
     supports_index_queries: bool,
 ) -> Result<Option<LoweredQuery>> {
     // Bail out immediately on features reserved for Volcano.
-    if collection.query.is_some()
-        || collection.chunk_of.is_some()
-        || collection.policy.is_some()
+    if !super::is_sagax_eligible_collection(collection)
         || select.is_encrypted
         || select.is_cursor
         || select.cursor_params.is_some()
@@ -1515,7 +1514,7 @@ fn flatten_and_vec(expr: Expr) -> Vec<Expr> {
 #[allow(clippy::too_many_arguments)]
 fn build_lowered(
     select: &Select,
-    _collection: &CollectionVersion,
+    collection: &CollectionVersion,
     runtime: &SagaxRuntime,
     doc_id_mode: DocIdMode,
     output: OutputKind,
@@ -1532,6 +1531,7 @@ fn build_lowered(
     };
     Ok(Some(LoweredQuery {
         collection_name: select.collection_name.clone(),
+        version_id: collection.version_id.clone(),
         plan_bytes,
         prepared: Arc::new(prepared),
         params,

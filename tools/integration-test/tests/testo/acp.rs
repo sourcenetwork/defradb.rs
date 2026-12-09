@@ -93,6 +93,7 @@ mod dac {
         mod with_cid_shared_field;
     }
     mod owed_drain_retry;
+    mod query_fast_path;
     mod register_and_delete;
     mod register_and_read;
     mod register_and_update;

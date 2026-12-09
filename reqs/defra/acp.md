@@ -600,3 +600,13 @@ The rewrite never clears the body first: a check that runs beside the upgrade re
 - **Scenarios:** ["acp::nac::policy_upgrade::a_restart_keeps_grants_and_create_collection_works"]
 
 A node that granted `read-document` before a restart still holds it after: the startup rewrite finds the stored body already current, writes nothing, and leaves every relationship tuple in place. `create-collection` is grantable on the restarted node, and `explain` lists both grants afterwards. The restart scenario proves this. The upgrade from an older body is proven in process, at the store and `NodeACP` level, and by a user-facing `Node` start on a disk store seeded with an old body (`...policy_upgrade`): testo cannot write a policy body, so it cannot make a node start on an old one. That start also proves the three things a restart must keep that no testo step reaches: a temporarily disabled NAC stays disabled (it is re-enabled only by an authorized re-enable), the stored owner survives a start that names another one, and a second start replaces no body at all.
+
+# `defra.acp.query_fast_path`: A query answers with the access decision its collection's active version makes
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::dac::query_fast_path::a_policy_bound_after_a_query_was_planned_protects_the_next_read"]
+- **Scope:** "the compiled-query report is a Rust node surface with no HTTP, CLI or Go counterpart, so its scenario runs in-process; a request pinned to a collection version and the fast path's own admission are crate tests (`crates/database/db/tests/sagax_security_boundaries.rs`), because no testo client sends a pinned-version request"
+
+A query answer never depends on whether the node compiled it. A collection under an access policy, a view, a `@chunk` collection, and an embedded-only collection are answered by the ordinary path, on every version of the collection: binding a policy to a collection after a query was planned protects that query as it protects the next one, and a caller the policy refuses gets the same refusal, and a caller it allows the same rows, as on a node with compiled queries off. A request that selects a collection version never answers through the fused fast path, which makes no access decision; it answers through the ordinary path and gets that path's answer, including for a selected version whose policy-less lineage a later version bound a policy to (the ordinary path's own decision for that request is `defra.acp.bind_existing`).
+
+A remembered query is never answered for a request that selects a collection version, carries variables or an operation name, or comes from a caller node access control has not decided for this request.
