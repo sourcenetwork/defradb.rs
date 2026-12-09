@@ -1,6 +1,7 @@
 //! The compiled-query store of a database: registration, recovery, keys and counters.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use query::sagax_bridge::{SagaxConfig, SagaxRuntime};
 use query::{QueryExecutor, QueryRequest, QueryRunner};
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
-use storage::RegolithStore;
+use storage::{RegolithStore, RegolithStoreOptions};
 
 const SDL: &str = r#"
     type User { name: String age: Int }
@@ -32,6 +33,13 @@ const QUERIES: [&str; 4] = [
 async fn seeded(docs: i64) -> (Arc<DB<RegolithStore>>, Vec<CollectionVersion>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let db = Arc::new(DB::open_from_arc(store).await.unwrap());
+    populate(db, docs).await
+}
+
+async fn populate(
+    db: Arc<DB<RegolithStore>>,
+    docs: i64,
+) -> (Arc<DB<RegolithStore>>, Vec<CollectionVersion>) {
     let versions = db
         .add_collection(&RequestContext::ambient(), SDL)
         .await
@@ -230,6 +238,11 @@ fn compiled_queries_start_registers_and_recovers() {
     wait_until("recovery of the stored plans", || {
         handle.runtime().metrics().cache.index_len as u64 >= persisted
     });
+    let recovered = handle.runtime().metrics().cache.index_len as u64;
+    assert!(
+        recovered >= persisted,
+        "{recovered} recovered, {persisted} compiled"
+    );
     settle(handle.runtime());
     workers::block_on(async {
         let compiled = compiled(&db, &versions, handle.runtime());
@@ -242,7 +255,7 @@ fn compiled_queries_start_registers_and_recovers() {
     let stats = handle.stats();
     assert_eq!(
         stats.prepared,
-        QUERIES.len() as u64 - persisted,
+        QUERIES.len() as u64 - recovered,
         "a recovered plan is not prepared again"
     );
     assert_eq!(stats.answered, QUERIES.len() as u64);
@@ -443,4 +456,82 @@ fn an_embedded_store_gets_the_smallest_limits_unless_a_size_is_given() {
     let server = CompiledQueryOptions::for_store(Some(dir.path()), None, None, false);
     assert_eq!(server.cache_bytes, None);
     assert_eq!(server.memory_bytes, None);
+}
+
+#[test]
+fn stopping_the_job_task_waits_for_the_round_a_blocking_thread_runs() {
+    let pool = workers::Pool::start(storage::with_worker_io(workers::Config::unplaced(1))).unwrap();
+    let store = RegolithStore::open_with_options(
+        "job-task-stop",
+        RegolithStoreOptions::memory().placed_on(&pool),
+    )
+    .unwrap();
+    let db = Arc::new(
+        DB::with_options(store, db::DbOptions::default().with_pool(pool.clone())).unwrap(),
+    );
+    let (db, versions) = workers::block_on(populate(db, 20)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let handle = workers::block_on(CompiledQueries::start(&db, options(dir.path(), None)))
+        .unwrap()
+        .unwrap();
+
+    let entered = Arc::new(AtomicBool::new(false));
+    let released = Arc::new(AtomicBool::new(false));
+    let (inside, held) = (entered.clone(), released.clone());
+    let blocker = workers::block_on(pool.spawn_blocking(move || {
+        inside.store(true, Ordering::Release);
+        wait_until("the release", || held.load(Ordering::Acquire));
+    }))
+    .unwrap()
+    .unwrap();
+    wait_until("the blocking thread to be taken", || {
+        entered.load(Ordering::Acquire)
+    });
+
+    workers::block_on(async {
+        let runner = compiled(&db, &versions, handle.runtime());
+        run(&runner, QUERIES[0]).await;
+    })
+    .unwrap();
+    wait_until("the round to be handed over", || handle.round_running());
+
+    let jobs_run = handle.runtime().metrics().jobs.jobs_run;
+    let (runtime, task) = handle.into_task();
+    let task = task.unwrap();
+    task.abort();
+    let mut ended = Box::pin(task.ended());
+    workers::block_on(async {
+        assert!(
+            workers::timeout(Duration::from_millis(200), ended.as_mut())
+                .await
+                .is_err(),
+            "the job task ended while a round still held the store"
+        );
+        released.store(true, Ordering::Release);
+        assert!(
+            workers::timeout(Duration::from_secs(10), ended.as_mut())
+                .await
+                .is_ok(),
+            "the job task never ended"
+        );
+    })
+    .unwrap();
+    drop(ended);
+    drop(blocker);
+    assert_eq!(
+        runtime.metrics().jobs.jobs_run,
+        jobs_run,
+        "a stopped round started a job"
+    );
+    assert_eq!(
+        Arc::strong_count(&runtime),
+        1,
+        "something still holds the store after the job task ended"
+    );
+    drop(runtime);
+
+    let again = workers::block_on(CompiledQueries::start(&db, options(dir.path(), None)))
+        .unwrap()
+        .unwrap();
+    release(again);
 }
