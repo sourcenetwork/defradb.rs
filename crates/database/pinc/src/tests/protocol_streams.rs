@@ -258,6 +258,7 @@ impl StreamHandler for Echo {
 /// fills it and waits on the stream window, while the endpoint still serves a
 /// different protocol on the same connection.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.handler_thread")]
 fn a_slow_reader_only_stalls_its_own_stream() {
     run(async {
         let release = Arc::new(regolith::sync::Event::new());
@@ -447,6 +448,7 @@ impl StreamHandler for Late {
 /// allows 5 s. The handler runs to its reply: only the protocol's deadline
 /// bounds it.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.own")]
 fn a_handler_runs_past_the_edge_task_deadline_up_to_its_own() {
     let runtime = edge::EdgeRuntime::start(edge::EdgeConfig {
         deadline: Duration::from_millis(200),
@@ -500,6 +502,7 @@ impl StreamHandler for Wedged {
 /// At the deadline the node stops the stream at once, so the opener's
 /// pending write fails with code 7 while the handler is still stuck.
 #[test]
+#[mantra_macros::req_test("defra.stream_protocols.deadline.blocked")]
 fn an_upload_to_a_stuck_handler_is_stopped_at_its_deadline() {
     run(async {
         let tag: &'static [u8] = b"/test/wedged/1";
