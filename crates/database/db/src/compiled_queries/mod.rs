@@ -7,13 +7,16 @@
 //! published; the cache is read back before `start` returns, so the first query finds
 //! it; jobs run on the pool's blocking threads when the database has a pool,
 //! never on a database worker; the cache keys derive from the store's at-rest key and are never
-//! printed.
+//! printed; stopping the job task waits for the round a blocking thread still runs, and a round
+//! takes no job once the stop began.
 
+mod job_task;
 mod sharing;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use job_task::JobTask;
 use query::sagax_bridge::{CompiledQueryStats, SagaxConfig, SagaxRuntime};
 use regolith::sync::Notify;
 use schema::CollectionVersion;
@@ -25,6 +28,7 @@ use crate::collection::epoch::EpochedCollections;
 use crate::collection::{Collection, CollectionMap};
 use crate::database::DB;
 use crate::error::{Error, Result};
+use job_task::Rounds;
 
 /// The smallest on-disk limit the compiled-query cache accepts.
 pub const MIN_CACHE_BYTES: u64 = 16 * 1024 * 1024;
@@ -129,7 +133,8 @@ impl std::fmt::Debug for CompiledQueryOptions {
 /// A database's compiled-query runtime and the task that runs its jobs; dropping it stops the task.
 pub struct CompiledQueries {
     runtime: Arc<SagaxRuntime>,
-    runner: Option<crate::Background>,
+    runner: Option<JobTask>,
+    rounds: Arc<Rounds>,
     inbox: PeerInbox,
     sharing: bool,
 }
@@ -189,20 +194,23 @@ impl CompiledQueries {
                 }
             }),
         );
-        while run_round(&runtime, &inbox, pool.as_ref())
+        let rounds = Rounds::new();
+        while run_round(&runtime, &inbox, pool.as_ref(), &rounds)
             .await
             .map_err(Error::CompiledQueryRecovery)?
         {}
         let task_inbox = inbox.clone();
         let task_runtime = runtime.clone();
         let task_wake = wake.clone();
+        let task_rounds = rounds.clone();
         let runner = spawn_background(database.pool(), "compiled-queries", move || {
-            run_jobs(task_runtime, task_inbox, task_wake, pool)
+            run_jobs(task_runtime, task_inbox, task_wake, pool, task_rounds)
         });
         wake.notify_one();
         Ok(Self {
             runtime,
-            runner: Some(runner.into()),
+            runner: Some(JobTask::new(runner.into(), rounds.clone())),
+            rounds,
             inbox,
             sharing: options.sharing,
         })
@@ -225,13 +233,18 @@ impl CompiledQueries {
     }
 
     /// Hands the job task to the caller, which stops it, and keeps the runtime for its stats.
-    pub fn into_task(mut self) -> (Arc<SagaxRuntime>, Option<crate::Background>) {
+    pub fn into_task(mut self) -> (Arc<SagaxRuntime>, Option<JobTask>) {
         (self.runtime.clone(), self.runner.take())
     }
 
     /// The runtime to hand to a query runner.
     pub fn runtime(&self) -> &Arc<SagaxRuntime> {
         &self.runtime
+    }
+
+    /// Whether a round of jobs is out on a blocking thread.
+    pub fn round_running(&self) -> bool {
+        self.rounds.running()
     }
 
     /// Stops the job task; a later call and the drop do nothing more.
@@ -280,11 +293,22 @@ async fn run_round(
     runtime: &SagaxRuntime,
     inbox: &PeerInbox,
     pool: Option<&Pool>,
+    rounds: &Arc<Rounds>,
 ) -> workers::Result<bool> {
     match pool {
         Some(pool) => {
+            let pass = rounds.pass().await;
             let round = inbox.clone();
-            pool.spawn_blocking(move || round.round()).await?.await
+            let stop = rounds.clone();
+            pool.spawn_blocking(move || {
+                let more = round.round_until_stopped(&stop);
+                // The round holds the runtime, which holds the directory lock: it goes first.
+                drop(round);
+                drop(pass);
+                more
+            })
+            .await?
+            .await
         }
         None => {
             while runtime.run_job() {
@@ -306,11 +330,12 @@ async fn run_jobs(
     inbox: PeerInbox,
     wake: Arc<Notify>,
     pool: Option<Pool>,
+    rounds: Arc<Rounds>,
 ) {
     loop {
         wake.notified().await;
         loop {
-            match run_round(&runtime, &inbox, pool.as_ref()).await {
+            match run_round(&runtime, &inbox, pool.as_ref(), &rounds).await {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => {

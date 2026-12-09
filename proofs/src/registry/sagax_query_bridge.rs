@@ -1,6 +1,6 @@
 use super::{Axis::*, Property, Tier::*};
 
-pub(super) const CRATES: &str = "db, query";
+pub(super) const CRATES: &str = "db, defra-node, query";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -29,6 +29,33 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "MC_SagaxRawStream_{Green,Red_LiveMarkedDeleted}.cfg",
         tiers: &[Behavioral],
         bound_by: "crates/database/db/tests/sagax_parity.rs sagax_show_deleted_preserves_live_and_deleted_flags",
+    },
+    Property {
+        family: "Sagax query bridge",
+        name: "INV_DirectoryFreeAtReopen",
+        axis: Tla,
+        anchor: "crates/database/db/src/compiled_queries/job_task.rs Rounds, JobTask::ended; crates/database/db/src/compiled_queries/mod.rs run_round; crates/database/db/src/compiled_queries/sharing.rs PeerInbox::round_until_stopped; crates/entry-points/defra-node/src/background_tasks.rs BackgroundTasks::shutdown; crates/entry-points/defra-node/src/lib.rs Node::compiled_queries",
+        model_ref: "MC_CompiledQueryShutdown_{Green,Red_NoWait,Red_PassFirst,Red_TaskNotAwaited,Red_WaitRunsOut,Red_ReopenBeforeDrop}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "crates/database/db/tests/compiled_queries.rs stopping_the_job_task_waits_for_the_round_a_blocking_thread_runs; crates/entry-points/defra-node/tests/compiled_queries.rs a_node_on_disk_releases_its_directory_on_shutdown; tools/integration-test/tests/testo/node/compiled_queries.rs a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free",
+    },
+    Property {
+        family: "Sagax query bridge",
+        name: "INV_AtMostOneJobStartsAfterStop",
+        axis: Tla,
+        anchor: "crates/database/db/src/compiled_queries/job_task.rs Rounds, JobTask::ended; crates/database/db/src/compiled_queries/mod.rs run_round; crates/database/db/src/compiled_queries/sharing.rs PeerInbox::round_until_stopped; crates/entry-points/defra-node/src/background_tasks.rs BackgroundTasks::shutdown",
+        model_ref: "MC_CompiledQueryShutdown_{Green,Red_NoStopCheck}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "crates/database/db/tests/compiled_queries.rs stopping_the_job_task_waits_for_the_round_a_blocking_thread_runs; crates/entry-points/defra-node/tests/compiled_queries.rs a_node_on_disk_releases_its_directory_on_shutdown; tools/integration-test/tests/testo/node/compiled_queries.rs a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free",
+    },
+    Property {
+        family: "Sagax query bridge",
+        name: "PROP_ShutdownEnds",
+        axis: Tla,
+        anchor: "crates/database/db/src/compiled_queries/job_task.rs Rounds, JobTask::ended; crates/database/db/src/compiled_queries/mod.rs run_round; crates/database/db/src/compiled_queries/sharing.rs PeerInbox::round_until_stopped; crates/entry-points/defra-node/src/background_tasks.rs BackgroundTasks::shutdown",
+        model_ref: "MC_CompiledQueryShutdown_Green.cfg",
+        tiers: &[Behavioral],
+        bound_by: "crates/database/db/tests/compiled_queries.rs stopping_the_job_task_waits_for_the_round_a_blocking_thread_runs; crates/entry-points/defra-node/tests/compiled_queries.rs a_node_on_disk_releases_its_directory_on_shutdown; tools/integration-test/tests/testo/node/compiled_queries.rs a_node_reopened_on_its_store_at_once_finds_its_compiled_queries_free",
     },
     Property {
         family: "Sagax query bridge",
