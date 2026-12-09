@@ -1,6 +1,7 @@
 //! One request being built.
 
 use std::fmt::Display;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -33,19 +34,34 @@ impl Parts {
     }
 }
 
+#[derive(Clone)]
+enum BuildError {
+    Message(String),
+    Form(Arc<serde_urlencoded::ser::Error>),
+}
+
+impl From<BuildError> for Error {
+    fn from(error: BuildError) -> Self {
+        match error {
+            BuildError::Message(message) => Self::Builder(message),
+            BuildError::Form(source) => Self::Form(source),
+        }
+    }
+}
+
 /// A request being built. The first invalid part is kept and returned by
 /// [`send`](Self::send).
 #[derive(Clone)]
 pub struct RequestBuilder {
     client: Client,
-    parts: Result<Parts, String>,
+    parts: Result<Parts, BuildError>,
 }
 
 impl RequestBuilder {
     pub(crate) fn new(client: Client, parts: crate::Result<Parts>) -> Self {
         Self {
             client,
-            parts: parts.map_err(|error| error.to_string()),
+            parts: parts.map_err(|error| BuildError::Message(error.to_string())),
         }
     }
 
@@ -66,8 +82,10 @@ impl RequestBuilder {
         <HeaderValue as TryFrom<V>>::Error: Display,
     {
         self.map(|parts| {
-            let name = HeaderName::try_from(name).map_err(|error| error.to_string())?;
-            let value = HeaderValue::try_from(value).map_err(|error| error.to_string())?;
+            let name = HeaderName::try_from(name)
+                .map_err(|error| BuildError::Message(error.to_string()))?;
+            let value = HeaderValue::try_from(value)
+                .map_err(|error| BuildError::Message(error.to_string()))?;
             parts.headers.append(name, value);
             Ok(())
         })
@@ -87,7 +105,7 @@ impl RequestBuilder {
     {
         self.map(|parts| {
             let mut value = HeaderValue::try_from(format!("Bearer {token}"))
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| BuildError::Message(error.to_string()))?;
             value.set_sensitive(true);
             parts.headers.insert(AUTHORIZATION, value);
             Ok(())
@@ -101,12 +119,31 @@ impl RequestBuilder {
     {
         self.map(|parts| {
             parts.body = serde_json::to_vec(value)
-                .map_err(|error| error.to_string())?
+                .map_err(|error| BuildError::Message(error.to_string()))?
                 .into();
             if !parts.headers.contains_key(CONTENT_TYPE) {
                 parts
                     .headers
                     .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            }
+            Ok(())
+        })
+    }
+
+    /// `value` as a URL-encoded form body, with its content type.
+    pub fn form<T>(self, value: &T) -> Self
+    where
+        T: Serialize + ?Sized,
+    {
+        self.map(|parts| {
+            parts.body = serde_urlencoded::to_string(value)
+                .map_err(|error| BuildError::Form(Arc::new(error)))?
+                .into();
+            if !parts.headers.contains_key(CONTENT_TYPE) {
+                parts.headers.insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("application/x-www-form-urlencoded"),
+                );
             }
             Ok(())
         })
@@ -125,7 +162,8 @@ impl RequestBuilder {
         T: Serialize + ?Sized,
     {
         self.map(|parts| {
-            let encoded = serde_urlencoded::to_string(query).map_err(|error| error.to_string())?;
+            let encoded = serde_urlencoded::to_string(query)
+                .map_err(|error| BuildError::Message(error.to_string()))?;
             if !encoded.is_empty() {
                 let joined = match parts.url.query() {
                     Some(existing) if !existing.is_empty() => format!("{existing}&{encoded}"),
@@ -152,14 +190,14 @@ impl RequestBuilder {
     }
 
     pub async fn send(self) -> crate::Result<Response> {
-        let parts = self.parts.map_err(Error::Builder)?;
+        let parts = self.parts.map_err(Error::from)?;
         Ok(self.client.execute(parts).await?)
     }
 }
 
-trait MapCallback: FnOnce(&mut Parts) -> Result<(), String> {}
+trait MapCallback: FnOnce(&mut Parts) -> Result<(), BuildError> {}
 
 impl<CallbackImplementation> MapCallback for CallbackImplementation where
-    CallbackImplementation: FnOnce(&mut Parts) -> Result<(), String> + ?Sized
+    CallbackImplementation: FnOnce(&mut Parts) -> Result<(), BuildError> + ?Sized
 {
 }

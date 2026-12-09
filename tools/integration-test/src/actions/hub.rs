@@ -1,13 +1,14 @@
 //! `defradb hub` run as the process an operator starts (`defra.cli.hub`):
 //! started on a rootdir of its own, stopped with a signal, and started again
-//! on the same rootdir. The hub is the Rust CLI binary under every client.
+//! on the same rootdir. The hub is the Rust CLI binary under every client;
+//! each start serves its counters (`--diagnostics 127.0.0.1:0`).
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use regolith::sync::SegQueue;
+use regolith::sync::{unbounded, Atom, SegQueue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -19,11 +20,23 @@ use crate::test_case::State;
 /// How long a stopped hub may take to exit.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A hub's rootdir, kept across a stop so a start reuses its key file, and
-/// its process while it runs.
+/// How long a started hub may take to log where it serves its counters.
+const DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long `WaitForCliHubRefusal` waits for the hub to count a refusal,
+/// and how often it reads the hub's counters meanwhile.
+const REFUSAL_TIMEOUT: Duration = Duration::from_secs(20);
+const REFUSAL_POLL: Duration = Duration::from_millis(50);
+
+/// What a hub logs once its counters are served, followed by their URL.
+const DIAGNOSTICS_LINE: &str = "Providing hub diagnostics at ";
+
+/// A hub's rootdir, kept across a stop so a start reuses its key file, its
+/// process while it runs, and the URL of its running process's counters.
 pub struct CliHub {
     root: TempDir,
     running: SegQueue<Child>,
+    stats_url: Atom<String>,
 }
 
 impl Drop for CliHub {
@@ -46,13 +59,22 @@ pub enum HubSignal {
     Terminate,
 }
 
-/// Starts `defradb hub --bind 127.0.0.1:0` on the rootdir of hub `name`,
-/// made on its first start, and answers `{"address", "peerId"}` from the
-/// address it prints. The key file is the default `<rootdir>/hub.key`.
+/// Starts `defradb hub --bind 127.0.0.1:0 --diagnostics 127.0.0.1:0` on the
+/// rootdir of hub `name`, made on its first start, and answers
+/// `{"address", "peerId"}` from the address it prints, once it serves its
+/// counters. The key file is the default `<rootdir>/hub.key`. `members` are
+/// the peer key seeds (`NewNode::peer_key_seed`) of the nodes it lists with
+/// `--member`; `open` passes `--open` and `relay` `--relay`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartCliHub {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relay: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,22 +115,58 @@ impl Op for StartCliHub {
                 let hub = Arc::new(CliHub {
                     root,
                     running: SegQueue::new(),
+                    stats_url: Atom::new(String::new()),
                 });
                 state.cli_hubs.insert(self.name.clone(), Arc::clone(&hub));
                 hub
             }
         };
-        let mut child = Command::new(&binary)
+        let mut command = Command::new(&binary);
+        command
             .args(["hub", "--bind", "127.0.0.1:0", "--no-telemetry"])
-            // Logs go to stderr, so standard output carries the address alone.
-            .args(["--log-output", "stderr", "--rootdir"])
+            .args(["--diagnostics", "127.0.0.1:0"])
+            // Text logs go to stderr, so standard output carries the address
+            // alone and `diagnostics_url` reads a plain line, whatever
+            // `DEFRA_LOG_FORMAT` the test inherits.
+            .args([
+                "--log-format",
+                "text",
+                "--log-output",
+                "stderr",
+                "--rootdir",
+            ])
             .arg(hub.root.path())
+            // `RUST_LOG` takes the place of the hub's level (`cli::logging`),
+            // so an inherited filter cannot hide its INFO diagnostics line.
+            .env("RUST_LOG", "info");
+        for seed in &self.members {
+            command.args(["--member", &crate::scenario::identity::peer_id(*seed)]);
+        }
+        if self.open {
+            command.arg("--open");
+        }
+        if self.relay {
+            command.arg("--relay");
+        }
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| Failure::operation(format!("could not start the hub: {e}")))?;
         let stdout = child.stdout.take();
+        let (served_tx, served) = unbounded::<String>();
+        if let Some(stderr) = child.stderr.take() {
+            // Drained to its end, so the hub never blocks on a full pipe;
+            // only the URL of its counters is kept.
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if let Some(url) = diagnostics_url(&line) {
+                        let _ = served_tx.try_send(url.to_owned());
+                    }
+                }
+            });
+        }
         hub.running.push(child);
         let mut line = String::new();
         if let Some(stdout) = stdout {
@@ -122,11 +180,122 @@ impl Op for StartCliHub {
                 "the hub printed no address: {address:?}"
             )));
         };
+        let url =
+            match workers::block_on(workers::timeout(DIAGNOSTICS_TIMEOUT, served.recv_async())) {
+                Ok(Ok(Some(url))) => url,
+                _ => {
+                    return Err(Failure::operation(format!(
+                        "hub {} served no diagnostics within {DIAGNOSTICS_TIMEOUT:?}",
+                        self.name
+                    )))
+                }
+            };
+        hub.stats_url.store(url);
         Ok(json!({ "address": address, "peerId": peer_id }))
     }
 }
 
+/// The URL in a hub's `Providing hub diagnostics at <url>` line, which ends
+/// at whitespace or at a colour escape.
+fn diagnostics_url(line: &str) -> Option<&str> {
+    let url = line.split_once(DIAGNOSTICS_LINE)?.1;
+    url.split(|c: char| c.is_whitespace() || c == '\x1b').next()
+}
+
 impl Action for StartCliHub {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
+    }
+}
+
+/// Reads hub `name`'s counters (`GET /api/v1/hub/stats`) until they count a
+/// refusal of the node of peer key seed `peer_key_seed`
+/// (`NewNode::peer_key_seed`), for up to 20 s, and answers `{"refusals"}`:
+/// the proof that the hub's refusal path ran for that node.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitForCliHubRefusal {
+    pub name: String,
+    pub peer_key_seed: u64,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error: Option<String>,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+impl Op for WaitForCliHubRefusal {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> Result<Value, Failure> {
+        self.common.plain(Self::name())?;
+        let hub = state
+            .cli_hubs
+            .get(&self.name)
+            .ok_or_else(|| Failure::operation(format!("no hub {}", self.name)))?;
+        let url = hub.stats_url.load_clone();
+        let peer_id = crate::scenario::identity::peer_id(self.peer_key_seed);
+        let deadline = Instant::now() + REFUSAL_TIMEOUT;
+        loop {
+            let budget = deadline.saturating_duration_since(Instant::now());
+            let stats: Value =
+                serde_json::from_str(&fetch(state, url.clone(), budget)?).map_err(|e| {
+                    Failure::operation(format!("hub {} answered no stats: {e}", self.name))
+                })?;
+            if let Some(refusals) = stats["refusals"][&peer_id].as_u64().filter(|n| *n >= 1) {
+                return Ok(json!({ "refusals": refusals }));
+            }
+            if Instant::now() > deadline {
+                return Err(Failure::operation(format!(
+                    "hub {} counted no refusal of {peer_id} within {REFUSAL_TIMEOUT:?}: {stats}",
+                    self.name
+                )));
+            }
+            std::thread::sleep(REFUSAL_POLL);
+        }
+    }
+}
+
+/// The body of a `GET url`, run on the network edge within `budget`: a hub
+/// that stops answering mid-request fails the poll by its deadline.
+fn fetch(state: &State, url: String, budget: Duration) -> Result<String, Failure> {
+    let edge = crate::client_type::network_edge();
+    let task = edge.clone().spawn(async move {
+        let response = net::http::Client::new(edge)
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("GET {url}: {e}"))?;
+        response
+            .bytes()
+            .await
+            .map_err(|e| format!("GET {url}: {e}"))
+    });
+    let body = state
+        .block_on(task.within(budget))
+        .map_err(|e| {
+            Failure::operation(format!(
+                "the hub's stats did not answer within {budget:?}: {e}"
+            ))
+        })?
+        .map_err(Failure::operation)?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+impl Action for WaitForCliHubRefusal {
     type TState = State;
 
     fn execute(&self, state: &mut State) {

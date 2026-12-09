@@ -572,6 +572,9 @@ fn a_second_start_writes_no_policy_body() {
     .unwrap();
 }
 
+/// A change made to one relation of a policy body.
+type RelationEdit<'edit> = dyn Fn(&mut zanzibar::Relation) + 'edit;
+
 /// A node refuses to start on a stored body no build wrote, and leaves it as
 /// it was instead of replacing it: an older-looking body whose `admin` reads a
 /// relation it does not have, restricts the subjects of `owner`, or manages a
@@ -580,21 +583,20 @@ fn a_second_start_writes_no_policy_body() {
 #[test]
 #[mantra_macros::req_test("defra.acp.nac_collection_scope.policy_upgrade")]
 fn a_disk_node_refuses_a_body_no_build_wrote_and_keeps_it() {
-    let node_relation_edited =
-        |body: Policy, name: &str, edit: &dyn Fn(&mut zanzibar::Relation)| {
-            let mut policy = body;
-            for resource in &mut policy.resources {
-                if resource.name != NODE_RESOURCE_NAME {
-                    continue;
-                }
-                for relation in &mut resource.relations {
-                    if relation.name == name {
-                        edit(relation);
-                    }
+    let node_relation_edited = |body: Policy, name: &str, edit: &RelationEdit<'_>| {
+        let mut policy = body;
+        for resource in &mut policy.resources {
+            if resource.name != NODE_RESOURCE_NAME {
+                continue;
+            }
+            for relation in &mut resource.relations {
+                if relation.name == name {
+                    edit(relation);
                 }
             }
-            policy
-        };
+        }
+        policy
+    };
     let dangling_admin = node_relation_edited(an_older_body(), ADMIN_RELATION, &|relation| {
         relation.expression = zanzibar::RelationExpression::union(vec![
             zanzibar::RelationExpression::this(),

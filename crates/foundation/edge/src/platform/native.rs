@@ -225,15 +225,35 @@ fn own(config: EdgeConfig, gate: Arc<Gate>, control: Arc<Control>, started: Star
         Some(threads) => workers::EdgeCores::unpinned(threads),
         None => workers::EdgeCores::reserve(),
     });
-    crate::compat::start_timer();
-    let compat = match crate::compat::runtime(&config, &cores) {
-        Ok(compat) => compat,
-        Err(error) => {
-            let _ = started.send(Err(EdgeError::Start(error.to_string())));
-            return;
+    #[cfg(feature = "compat")]
+    let compat = {
+        // Validate the stack size before starting compat threads so a
+        // below-minimum setting fails without spawning and tearing down a
+        // compat runtime first.
+        if let Some(bytes) = config.thread_stack_size {
+            if let Err(error) = Runtime::builder()
+                .worker_threads(0)
+                .thread_stack_size(bytes)
+                .build()
+            {
+                let _ = started.send(Err(EdgeError::Start(error.to_string())));
+                return;
+            }
+        }
+        crate::compat::start_timer();
+        match crate::compat::runtime(&config, &cores) {
+            Ok(compat) => compat,
+            Err(error) => {
+                let _ = started.send(Err(EdgeError::Start(error.to_string())));
+                return;
+            }
         }
     };
-    let runtime = match build(&config, &cores, compat.handle()) {
+    #[cfg(feature = "compat")]
+    let built = build(&config, &cores, compat.handle());
+    #[cfg(not(feature = "compat"))]
+    let built = build(&config, &cores);
+    let runtime = match built {
         Ok(runtime) => runtime,
         Err(error) => {
             let _ = started.send(Err(EdgeError::Start(error.to_string())));
@@ -264,6 +284,7 @@ fn own(config: EdgeConfig, gate: Arc<Gate>, control: Arc<Control>, started: Star
     let drained = runtime.block_on(drain_gate(&gate, &shared, config.drain));
     shared.stop();
     runtime.shutdown_timeout(config.stop);
+    #[cfg(feature = "compat")]
     compat.shutdown_timeout(config.stop);
 
     if drained.is_complete() {
@@ -293,25 +314,29 @@ impl Drop for Finished<'_> {
 /// own, nuclei pins each shard to one CPU of the calling thread's affinity,
 /// which [`workers::EdgeCores::reserve`] set to them, and every thread that
 /// starts later pins itself there. The hook keeps `cores`, so the hold
-/// outlives the last thread placed through it. Each thread also enters the
-/// edge's tokio runtime, so [`Compat`](crate::Compat) futures polled on it
-/// run there.
+/// outlives the last thread placed through it. When the `compat` feature is
+/// enabled, each thread also enters the edge's tokio runtime.
 fn build(
     config: &EdgeConfig,
     cores: &Arc<workers::EdgeCores>,
-    compat: &tokio::runtime::Handle,
+    #[cfg(feature = "compat")] compat: &tokio::runtime::Handle,
 ) -> std::io::Result<Runtime> {
-    let builder = Runtime::builder()
+    let mut builder = Runtime::builder()
         .thread_name(config.thread_name.clone())
         .worker_threads(cores.threads())
         .pin_workers(cores.is_pinned())
         .local_spawn_margin(0);
+    if let Some(bytes) = config.thread_stack_size {
+        builder = builder.thread_stack_size(bytes);
+    }
     let hook = config.on_thread_start.clone();
     let cores = Arc::clone(cores);
+    #[cfg(feature = "compat")]
     let compat = compat.clone();
     builder
         .on_thread_start(move || {
             cores.pin_current_thread();
+            #[cfg(feature = "compat")]
             crate::compat::enter(&compat);
             if let Some(hook) = &hook {
                 hook();

@@ -106,6 +106,16 @@ pub struct ApiConfig {
     /// set, instead of rebuilding it per query. Default: true.
     #[serde(default = "default_introspection_cache")]
     pub introspection_cache: bool,
+    /// Compile the queries the node runs and keep the compiled form. Default: true.
+    #[serde(default = "default_compiled_queries")]
+    pub compiled_queries: bool,
+    /// Tell peers the query shapes this node compiled and prepare the ones they tell. It takes
+    /// effect with P2P and compiled queries on. Default: true.
+    #[serde(default = "default_compiled_query_sharing")]
+    pub compiled_query_sharing: bool,
+    /// On-disk limit of the compiled queries in bytes. Default: 536870912 (512 MiB).
+    #[serde(default = "default_compiled_query_cache_bytes")]
+    pub compiled_query_cache_bytes: u64,
     /// Postgres wire protocol address (empty = disabled). Default: "" (disabled).
     #[cfg(feature = "postgres")]
     #[serde(default)]
@@ -160,6 +170,18 @@ fn default_introspection_cache() -> bool {
     true
 }
 
+fn default_compiled_queries() -> bool {
+    true
+}
+
+fn default_compiled_query_sharing() -> bool {
+    true
+}
+
+fn default_compiled_query_cache_bytes() -> u64 {
+    db::compiled_queries::DEFAULT_CACHE_BYTES
+}
+
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
@@ -182,6 +204,9 @@ impl Default for ApiConfig {
             query_max_fragment_nesting: default_query_max_fragment_nesting(),
             query_max_join_rows: default_query_max_join_rows(),
             introspection_cache: default_introspection_cache(),
+            compiled_queries: default_compiled_queries(),
+            compiled_query_sharing: default_compiled_query_sharing(),
+            compiled_query_cache_bytes: default_compiled_query_cache_bytes(),
             #[cfg(feature = "postgres")]
             pg_address: String::new(),
         }
@@ -413,6 +438,16 @@ pub struct NetConfig {
     /// requests.
     #[serde(default)]
     pub pinc_hubs: Vec<String>,
+    /// The most established sessions with peers the node holds, 1 to 65,536
+    /// (default 64). pinc's session table, which the node's hubs share, holds
+    /// the power of two at or above it, and pinc reserves about 360 KiB per
+    /// slot of it when the node starts: at a power of two the hubs count
+    /// against the limit. A peer that would go past either is refused, and no
+    /// open session is closed to make room. A dial is checked against it only
+    /// as it starts, so racing dials can go past it, up to the table
+    /// (sourcenetwork/pinc#786). With P2P off it is not checked.
+    #[serde(default = "default_pinc_max_connections")]
+    pub pinc_max_connections: usize,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
     #[serde(default = "default_rate_limit_burst")]
     pub p2p_rate_limit_burst: u32,
@@ -457,6 +492,9 @@ pub struct NetConfig {
     pub p2p_max_active_pushes_per_peer: usize,
 }
 
+fn default_pinc_max_connections() -> usize {
+    defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS
+}
 fn default_rate_limit_burst() -> u32 {
     500
 }
@@ -497,6 +535,7 @@ impl Default for NetConfig {
             pinc_public_addrs: Vec::new(),
             pinc_allowed_peers: Vec::new(),
             pinc_hubs: Vec::new(),
+            pinc_max_connections: default_pinc_max_connections(),
             p2p_rate_limit_burst: default_rate_limit_burst(),
             p2p_rate_limit_rate: default_rate_limit_rate(),
             p2p_max_doc_sync_request_doc_ids: default_max_doc_sync_request_doc_ids(),
@@ -542,6 +581,8 @@ impl NetConfig {
         for id in &self.pinc_allowed_peers {
             defra_pinc::check_allowed_peer(id).map_err(|e| Error::InvalidConfig(e.to_string()))?;
         }
+        defra_pinc::PincEndpointConfig::check_max_connections(self.pinc_max_connections)
+            .map_err(|e| Error::InvalidConfig(e.to_string()))?;
         Ok(())
     }
 }

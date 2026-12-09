@@ -117,6 +117,7 @@ jobs:
           - { family: child_page, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: chunk_rank, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: chunk_read, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: compiled_query_node, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: crypto, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: contention, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: cursor_codec, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
@@ -129,6 +130,7 @@ jobs:
           - { family: groupby, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: historical_relation, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: http_nac_create, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: http_nac_update, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: identity, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: projected_create, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: introspection, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
@@ -146,6 +148,7 @@ jobs:
           - { family: read_baseline, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: replication_filter, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: retry_markers, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: sagax_embed_eval, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: response_memory, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: schema_validate, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: sift, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }

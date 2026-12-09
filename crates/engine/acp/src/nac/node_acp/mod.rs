@@ -167,7 +167,7 @@ where
             // or an older one's that the startup upgrade rewrites. Anything
             // else is refused rather than silently replaced, so a corrupt or
             // foreign body is never overwritten with `create_node_policy()`.
-            validate_stored_node_policy(&stored).map_err(Error::InvalidPolicy)?;
+            validate_stored_node_policy(&stored)?;
             let policy = if stored == create_node_policy() {
                 validate_node_policy(&stored)
                     .map_err(|error| Error::InvalidPolicy(error.to_string()))?;

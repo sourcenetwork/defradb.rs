@@ -49,6 +49,7 @@ pub mod chunk;
 pub mod client;
 pub use client::{Client, DbClient};
 pub mod collection;
+pub mod compiled_queries;
 pub use collection::stream::BackfillSource;
 pub mod database;
 // Definition validation moved to the `schema` crate (was #791 substitute

@@ -226,7 +226,12 @@ fn validate_node_policy_detail(policy: &Policy) -> Result<(), String> {
 /// resource this build adds — that is what the startup upgrade rewrites — but
 /// it can never have been written by a defradb node if it fails these checks,
 /// so accepting it would mean silently replacing something that is not ours.
-pub fn validate_stored_node_policy(policy: &Policy) -> Result<(), String> {
+pub fn validate_stored_node_policy(policy: &Policy) -> crate::Result<()> {
+    stored_node_policy_refusal(policy).map_err(crate::Error::InvalidPolicy)
+}
+
+/// Why [`validate_stored_node_policy`] refuses `policy`, in words.
+fn stored_node_policy_refusal(policy: &Policy) -> Result<(), String> {
     if policy.id != NODE_POLICY_ID {
         return Err(format!(
             "stored NAC policy has ID '{}', expected '{}'",
@@ -483,6 +488,11 @@ fn validate_collection_resource(policy: &Policy) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change made to one relation of a policy body.
+    trait RelationEdit: Fn(&mut Relation) {}
+
+    impl<Edit> RelationEdit for Edit where Edit: Fn(&mut Relation) {}
 
     #[test]
     fn test_create_node_policy() {
@@ -784,7 +794,7 @@ mod tests {
     }
 
     /// Apply `edit` to the relation `name` on `node` in `policy`.
-    fn with_node_relation(mut policy: Policy, name: &str, edit: impl Fn(&mut Relation)) -> Policy {
+    fn with_node_relation(mut policy: Policy, name: &str, edit: impl RelationEdit) -> Policy {
         for resource in &mut policy.resources {
             if resource.name != NODE_RESOURCE_NAME {
                 continue;
@@ -819,7 +829,9 @@ mod tests {
         // A foreign ID is refused.
         let mut wrong_id = create_node_policy();
         wrong_id.id = "someone-elses-policy".into();
-        let error = validate_stored_node_policy(&wrong_id).unwrap_err();
+        let error = validate_stored_node_policy(&wrong_id)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("someone-elses-policy"), "{error}");
 
         // No `node` resource is refused.
@@ -827,7 +839,9 @@ mod tests {
         no_node
             .resources
             .retain(|resource| resource.name != NODE_RESOURCE_NAME);
-        let error = validate_stored_node_policy(&no_node).unwrap_err();
+        let error = validate_stored_node_policy(&no_node)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(NODE_RESOURCE_NAME), "{error}");
 
         // A missing owner relation is refused.
@@ -839,7 +853,9 @@ mod tests {
                     .retain(|relation| relation.name != OWNER_RELATION);
             }
         }
-        let error = validate_stored_node_policy(&no_owner).unwrap_err();
+        let error = validate_stored_node_policy(&no_owner)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(OWNER_RELATION), "{error}");
 
         // A relation no build declares is refused.
@@ -851,13 +867,15 @@ mod tests {
                     .push(Relation::direct("not-a-nac-relation"));
             }
         }
-        let error = validate_stored_node_policy(&foreign).unwrap_err();
+        let error = validate_stored_node_policy(&foreign)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("not-a-nac-relation"), "{error}");
     }
 
     /// Apply `edit` to the relation `name` of `resource` in a copy of the
     /// current body.
-    fn edited(resource: &str, name: &str, edit: impl Fn(&mut Relation)) -> Policy {
+    fn edited(resource: &str, name: &str, edit: impl RelationEdit) -> Policy {
         let mut policy = create_node_policy();
         for declared in &mut policy.resources {
             if declared.name != resource {
@@ -898,7 +916,9 @@ mod tests {
                 RelationExpression::computed_userset("missing"),
             ])
         });
-        let error = validate_stored_node_policy(&dangling).unwrap_err();
+        let error = validate_stored_node_policy(&dangling)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(ADMIN_RELATION), "{error}");
 
         // A permission any reader of `owner` would not hold: direct grants only.
@@ -907,7 +927,9 @@ mod tests {
             NodePermission::DacBypass.as_str(),
             |relation| relation.expression = RelationExpression::this(),
         );
-        let error = validate_stored_node_policy(&direct_only).unwrap_err();
+        let error = validate_stored_node_policy(&direct_only)
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains(NodePermission::DacBypass.as_str()),
             "{error}"
@@ -917,12 +939,14 @@ mod tests {
         let owner_manages = edited(NODE_RESOURCE_NAME, OWNER_RELATION, |relation| {
             relation.manages = vec![OWNER_RELATION.into()]
         });
-        let error = validate_stored_node_policy(&owner_manages).unwrap_err();
+        let error = validate_stored_node_policy(&owner_manages)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(OWNER_RELATION), "{error}");
 
         // A resource no build writes.
         let extra = create_node_policy().with_resource(Resource::new("elsewhere"));
-        let error = validate_stored_node_policy(&extra).unwrap_err();
+        let error = validate_stored_node_policy(&extra).unwrap_err().to_string();
         assert!(error.contains("elsewhere"), "{error}");
     }
 
@@ -944,7 +968,9 @@ mod tests {
                 ));
             },
         );
-        let error = validate_stored_node_policy(&over_granting).unwrap_err();
+        let error = validate_stored_node_policy(&over_granting)
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains(NodePermission::CollectionPatch.as_str()),
             "{error}"
@@ -959,7 +985,9 @@ mod tests {
             let managing = edited(COLLECTION_RESOURCE_NAME, name, |relation| {
                 relation.manages = vec![COLLECTION_OWNER_RELATION.into()]
             });
-            let error = validate_stored_node_policy(&managing).unwrap_err();
+            let error = validate_stored_node_policy(&managing)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains(name), "{error}");
         }
 
@@ -972,7 +1000,9 @@ mod tests {
             let restricted = edited(COLLECTION_RESOURCE_NAME, name, |relation| {
                 relation.subject_restriction = Some(zanzibar::SubjectRestriction::Entity)
             });
-            let error = validate_stored_node_policy(&restricted).unwrap_err();
+            let error = validate_stored_node_policy(&restricted)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains(name), "{error}");
         }
 
@@ -988,7 +1018,9 @@ mod tests {
                 resource.relations.push(reader);
             }
         }
-        let error = validate_stored_node_policy(&repeated).unwrap_err();
+        let error = validate_stored_node_policy(&repeated)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("more than once"), "{error}");
     }
 
@@ -1004,7 +1036,9 @@ mod tests {
                 .expect("the current body declares the resource")
                 .clone();
             repeated.resources.push(resource);
-            let error = validate_stored_node_policy(&repeated).unwrap_err();
+            let error = validate_stored_node_policy(&repeated)
+                .unwrap_err()
+                .to_string();
             assert!(
                 error.contains(name) && error.contains("more than once"),
                 "{error}"
@@ -1021,7 +1055,9 @@ mod tests {
                 resource.relations.push(owner);
             }
         }
-        let error = validate_stored_node_policy(&repeated).unwrap_err();
+        let error = validate_stored_node_policy(&repeated)
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains(OWNER_RELATION) && error.contains("more than once"),
             "{error}"
@@ -1065,7 +1101,9 @@ mod tests {
                 error.to_string().contains(dropped),
                 "the refusal names the offending relation: {error}"
             );
-            let error = validate_stored_node_policy(&policy).unwrap_err();
+            let error = validate_stored_node_policy(&policy)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains(dropped), "{error}");
         }
     }
@@ -1100,7 +1138,9 @@ mod tests {
                 let restricted = with_node_relation(body.clone(), name, |relation| {
                     relation.subject_restriction = Some(zanzibar::SubjectRestriction::Entity)
                 });
-                let error = validate_stored_node_policy(&restricted).unwrap_err();
+                let error = validate_stored_node_policy(&restricted)
+                    .unwrap_err()
+                    .to_string();
                 assert!(
                     error.contains(name) && error.contains("restricts"),
                     "{case} body, restricted {name}: {error}"
@@ -1112,7 +1152,7 @@ mod tests {
         for resource in &mut gated.resources {
             resource.collection_create = Some(OWNER_RELATION.into());
         }
-        let error = validate_stored_node_policy(&gated).unwrap_err();
+        let error = validate_stored_node_policy(&gated).unwrap_err().to_string();
         assert!(error.contains("create rule"), "{error}");
     }
 
@@ -1148,7 +1188,7 @@ mod tests {
             ("older body, undeclared entry", dangling),
             ("older body, missing entry", missing),
         ] {
-            let error = validate_stored_node_policy(&body).unwrap_err();
+            let error = validate_stored_node_policy(&body).unwrap_err().to_string();
             assert!(
                 error.contains(ADMIN_RELATION) && error.contains("managed relations"),
                 "{case}: {error}"
@@ -1197,7 +1237,7 @@ mod tests {
             ("node permission in the older form", older_form),
             ("collection create rule", gated),
         ] {
-            let error = validate_stored_node_policy(&body).unwrap_err();
+            let error = validate_stored_node_policy(&body).unwrap_err().to_string();
             assert!(
                 error.contains("not the body this build writes"),
                 "{case}: {error}"
