@@ -421,7 +421,7 @@ impl<'a> Positions<'a> {
         match input {
             "CommitsFilterArg" => {
                 return match field {
-                    "_and" | "_or" => Some("[CommitsFilterArg!]!".to_string()),
+                    "_and" | "_or" => Some("[CommitsFilterArg!]".to_string()),
                     "fieldName" => Some("CommitsFieldNameFilterArg".to_string()),
                     "height" => Some("CommitsHeightFilterArg".to_string()),
                     _ => None,
@@ -466,7 +466,7 @@ impl<'a> Positions<'a> {
         if let Some(collection_name) = input.strip_suffix("__CountSelector") {
             return match field {
                 "filter" => Some(format!("{collection_name}FilterArg")),
-                "groupBy" => Some(format!("[{collection_name}Field!]!")),
+                "groupBy" => Some(format!("[{collection_name}Field!]")),
                 "limit" | "offset" => Some("Int".to_string()),
                 _ => None,
             };
@@ -486,10 +486,10 @@ impl<'a> Positions<'a> {
     fn filter_field(&self, collection_name: &str, field: &str) -> Option<String> {
         match field {
             "_alias" => return Some("JSON".to_string()),
-            "_and" => return Some(format!("[{collection_name}FilterArg!]!")),
+            "_and" => return Some(format!("[{collection_name}FilterArg!]")),
             "_docID" => return Some("IDOperatorBlock".to_string()),
             "_not" => return Some(format!("{collection_name}FilterArg")),
-            "_or" => return Some(format!("[{collection_name}FilterArg!]!")),
+            "_or" => return Some(format!("[{collection_name}FilterArg!]")),
             _ => {}
         }
         let collection = self.collections.get(collection_name)?;
@@ -668,18 +668,22 @@ impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
                     self.directives(&field.directives)?;
                     if let Some(position) = self.positions.field(&parent, &field.name) {
                         for (name, value) in &field.arguments {
-                            let expected = match name.as_str() {
-                                "docIDs" | "_docIDs" => position
-                                    .args
-                                    .iter()
-                                    .find(|(argument, _)| argument == "docID")
-                                    .map(|(_, expected)| expected),
-                                _ => position
-                                    .args
-                                    .iter()
-                                    .find(|(argument, _)| argument == name)
-                                    .map(|(_, expected)| expected),
-                            };
+                            let expected = position
+                                .args
+                                .iter()
+                                .find(|(argument, _)| argument == name)
+                                .map(|(_, expected)| expected)
+                                .or_else(|| {
+                                    matches!(name.as_str(), "docIDs" | "_docIDs")
+                                        .then(|| {
+                                            position
+                                                .args
+                                                .iter()
+                                                .find(|(argument, _)| argument == "docID")
+                                                .map(|(_, expected)| expected)
+                                        })
+                                        .flatten()
+                                });
                             if let Some(expected) = expected {
                                 self.value(value, expected)?;
                             }
@@ -748,7 +752,7 @@ fn select_args(collection: &str) -> Vec<(String, String)> {
         ("cid".into(), "[ID!]".into()),
         ("docID".into(), "[ID!]".into()),
         ("filter".into(), format!("{collection}FilterArg")),
-        ("groupBy".into(), format!("[{collection}Field!]!")),
+        ("groupBy".into(), format!("[{collection}Field!]")),
         ("limit".into(), "Int".into()),
         ("offset".into(), "Int".into()),
         ("order".into(), format!("[{collection}OrderArg]")),
@@ -762,7 +766,7 @@ fn commits_args() -> Vec<(String, String)> {
         ("depth".into(), "Int".into()),
         ("docID".into(), "[ID!]".into()),
         ("filter".into(), "CommitsFilterArg".into()),
-        ("groupBy".into(), "[commitFields!]!".into()),
+        ("groupBy".into(), "[commitFields!]".into()),
         ("limit".into(), "Int".into()),
         ("offset".into(), "Int".into()),
         ("order".into(), "[commitsOrderArg]".into()),
@@ -773,7 +777,7 @@ fn list_join_args(target: &str) -> Vec<(String, String)> {
     vec![
         ("docID".into(), "[ID!]".into()),
         ("filter".into(), format!("{target}FilterArg")),
-        ("groupBy".into(), format!("[{target}Field!]!")),
+        ("groupBy".into(), format!("[{target}Field!]")),
         ("limit".into(), "Int".into()),
         ("offset".into(), "Int".into()),
         ("order".into(), format!("[{target}OrderArg]")),
@@ -908,8 +912,8 @@ fn list_or_filter_operator_field(input: &str, field: &str) -> Option<String> {
     let name = input.strip_suffix("FilterArg")?;
     let scalar = name.strip_prefix("NotNull").unwrap_or(name);
     match field {
-        "_and" => Some(format!("[{input}!]!")),
-        "_or" => Some(format!("[{input}!]!")),
+        "_and" => Some(format!("[{input}!]")),
+        "_or" => Some(format!("[{input}!]")),
         "_eq" | "_neq" => Some(scalar.to_string()),
         "_in" | "_nin" => Some(format!("[{scalar}]")),
         _ => None,

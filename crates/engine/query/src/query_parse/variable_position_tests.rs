@@ -108,6 +108,19 @@ fn disabled_check_accepts_compatible_wrappers() {
 
 #[cfg(not(feature = "introspection"))]
 #[test]
+fn disabled_check_matches_native_nullable_lists_and_named_doc_ids() {
+    let collection = Arc::new(CollectionVersion::new("User", "user", "user", vec![]));
+    for query in [
+        "query($f: [UserFilterArg!], $g: [UserField!]) { User(filter: {_and: $f}, groupBy: $g) { _docID } }",
+        "mutation($ids: [ID]) { delete_User(docIDs: $ids) { _docID } }",
+    ] {
+        let document = graphql_parser::parse_query::<String>(query).expect("document");
+        check_document(&document, std::slice::from_ref(&collection)).expect(query);
+    }
+}
+
+#[cfg(not(feature = "introspection"))]
+#[test]
 fn disabled_check_uses_inline_array_selector_positions() {
     let collection = Arc::new(CollectionVersion::new(
         "User",
