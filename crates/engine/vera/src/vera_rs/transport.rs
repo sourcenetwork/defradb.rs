@@ -14,6 +14,14 @@ pub trait RpcTransport: MaybeSendSync + 'static {
         max_bytes: usize,
     ) -> MaybeBoxFuture<'request, crate::Result<serde_json::Value>>;
 
+    /// Return a holder head resolved over an embedded device channel, when available.
+    fn embedded_holder_head(
+        &self,
+        _deployment: u64,
+    ) -> MaybeBoxFuture<'_, crate::Result<Option<vera_domain::LightBlock>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Ask the deployment's configured holder for source-side encryption evidence.
     /// Replica transports must route to the holder or return an error.
     /// The caller independently verifies the finalized revision.

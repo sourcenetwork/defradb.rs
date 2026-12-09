@@ -4,7 +4,7 @@
 //! actor and nonce asked for, and its ID is returned. Modeled by
 //! proofs/tla/VeraPolicyCreate.tla.
 
-use alloy_sol_types::{SolCall, SolEvent};
+use alloy_sol_types::SolEvent;
 use vera_client::random_policy_nonce;
 use vera_domain::{RefusalKind, RefusingModule};
 use vera_modules::acp::types::PolicyRecord;
@@ -49,13 +49,8 @@ impl VeraRsProvider {
             vera_client::DelegationScope::CreatePolicy,
         )
         .await?;
-        let call = IAcp::bearerCreatePolicyCall {
-            bearerToken: token,
-            policy: policy_yaml.as_bytes().to_vec().into(),
-            marshalType: 1,
-            nonce: nonce.0.into(),
-        };
-        let confirmed = self.confirm_tx(call.abi_encode().into()).await?;
+        let calldata = vera_delegation::abi::create_policy_calldata(token, policy_yaml, nonce.0);
+        let confirmed = self.confirm_tx(calldata).await?;
         if !confirmed.receipt.success() {
             return self.adopt_existing(policy_yaml, nonce, &confirmed).await;
         }

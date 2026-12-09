@@ -76,7 +76,7 @@ pub use vera_domain::{
     term_device_quorum, DeviceApproval, PublicKey, TermApproval, TermCertificate, TermChange,
     TermError, MAX_TERM_DEVICE_APPROVALS,
 };
-pub use vera_jsonrpc::LocalRpc;
+pub use vera_jsonrpc::{LocalRpc, TransportSuite};
 /// Administrative requests and their operator approvals.
 #[cfg(feature = "node")]
 pub use vera_modules::vera::administration::{

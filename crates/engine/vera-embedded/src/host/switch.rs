@@ -42,6 +42,25 @@ impl HostedNode {
         Ok(running(&*self.held.read().await)?.identity().clone())
     }
 
+    /// Wait for a verified successor that prevents this host from serving as active.
+    pub async fn superseded_at_start(&self) -> HostError {
+        if !self.is_active().await {
+            return std::future::pending().await;
+        }
+        let Some(certificate) = self.demoted().await else {
+            return std::future::pending().await;
+        };
+        let slot = self.held.read().await;
+        if let Some(node) = slot.node.as_ref() {
+            if let Err(error) = node.cache_follow_transport(&certificate.change).await {
+                tracing::warn!(%error, "could not cache the former holder's transport proof");
+            }
+        }
+        HostError::Start(EmbedError::Term(vera_node::TermRefusal::Superseded(
+            Box::new(certificate),
+        )))
+    }
+
     /// Whether the node runs as the deployment's validator: as its only
     /// device or as the active one. `false` for a backup and once stopped.
     pub async fn is_active(&self) -> bool {
@@ -129,8 +148,19 @@ impl HostedNode {
         &self,
         authorization: impl Into<TermAuthorization>,
     ) -> crate::Result<()> {
-        let authorization = authorization.into();
-        let change = change_of(&authorization);
+        let authorization = match authorization.into() {
+            TermAuthorization::Classical(certificate)
+                if self.config.transport.device.is_some()
+                    && !certificate.approvals.is_empty()
+                    && certificate.devices.is_empty() =>
+            {
+                self.account_transport_authorization(certificate)
+                    .await?
+                    .into()
+            }
+            authorization => authorization,
+        };
+        let change = *authorization.change();
         let record = self.record.clone();
         let heading = move |device: &HostDevice| activated(device, record);
         let routed = self.routed(authorization);
@@ -169,7 +199,7 @@ impl HostedNode {
         authorization: impl Into<TermAuthorization>,
     ) -> crate::Result<Vec<DiscardedSubmission>> {
         let authorization = authorization.into();
-        let change = change_of(&authorization);
+        let change = *authorization.change();
         let record = self.record.clone();
         let heading =
             move |device: &HostDevice| following(device, record, change.holder.as_slice());
@@ -289,14 +319,6 @@ enum Routed {
         Box<vera_node::HybridTermAuthorization>,
         vera_client::HybridRpcEndpoint,
     ),
-}
-
-/// The term change `authorization` approves.
-fn change_of(authorization: &TermAuthorization) -> TermChange {
-    match authorization {
-        TermAuthorization::Classical(certificate) => certificate.change,
-        TermAuthorization::Hybrid(authorization) => authorization.certificate.change,
-    }
 }
 
 /// The slot a switch writes, settled even when its caller drops the switch.

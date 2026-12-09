@@ -442,7 +442,10 @@ impl HostedNode {
         let genesis_id = node.genesis_id().0;
         let trust = voter::trust(&record, genesis_id)
             .map_err(|error| HostError::StartTrust(Box::new(error)))?;
-        let finality = finality::HomeFinality::new(trust);
+        let terms = node
+            .accepted_home_terms()
+            .map_err(|error| HostError::StartTrust(Box::new(HostError::refused(error))))?;
+        let finality = finality::HomeFinality::new(trust.with_home_terms(terms));
         Ok(Self {
             link: Link::hosted(&node, config.device.is_backup()),
             record,

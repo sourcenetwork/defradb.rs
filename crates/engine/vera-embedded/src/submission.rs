@@ -173,6 +173,99 @@ pub trait SubmissionForwarder: MaybeSendSync {
 }
 
 impl RpcTransport for EmbeddedTransport {
+    #[cfg(feature = "node")]
+    fn embedded_holder_head(
+        &self,
+        deployment: u64,
+    ) -> MaybeBoxFuture<'_, vera::Result<Option<vera_domain::LightBlock>>> {
+        Box::pin(async move {
+            let Some(target) = self.rpc.target() else {
+                return Err(vera::ProviderError::Unavailable(
+                    "the embedded Vera node is stopped".into(),
+                ));
+            };
+            let Some(query) = &target.holder_head else {
+                return Ok(None);
+            };
+            let unavailable = |reason: String| vera::ProviderError::Unavailable(reason);
+            let fetch = async {
+                let head = query
+                    .query()
+                    .await
+                    .map_err(|error| unavailable(error.to_string()))?;
+                loop {
+                    if !self
+                        .rpc
+                        .target()
+                        .is_some_and(|current| Arc::ptr_eq(&current, &target))
+                    {
+                        return Err(unavailable(
+                            "Vera holder changed while reading its finalized head".into(),
+                        ));
+                    }
+                    let status = call_on(
+                        self,
+                        &target.rpc,
+                        "vera_nodeStatus",
+                        serde_json::json!([]),
+                        64 << 10,
+                        self.request_timeout,
+                    )
+                    .await
+                    .map_err(client_error)?;
+                    let status: vera_client::NodeStatus =
+                        serde_json::from_value(status).map_err(ClientError::from)?;
+                    if status.chain_id != deployment {
+                        return Err(ClientError::InvalidResponse(
+                            "holder status names another chain",
+                        )
+                        .into());
+                    }
+                    if status
+                        .finalized_height
+                        .is_some_and(|height| height >= head.height)
+                    {
+                        break;
+                    }
+                    self.edge.sleep(std::time::Duration::from_millis(50)).await;
+                }
+                let proof = call_on(
+                    self,
+                    &target.rpc,
+                    "vera_getLightBlock",
+                    serde_json::json!([head.height]),
+                    vera_domain::LIGHT_BLOCK_RESPONSE_BYTES,
+                    self.request_timeout,
+                )
+                .await
+                .map_err(client_error)?;
+                let proof: vera_domain::LightBlock =
+                    serde_json::from_value(proof).map_err(ClientError::from)?;
+                if proof.height != head.height || proof.block_hash.parse().ok() != Some(head.block)
+                {
+                    return Err(ClientError::InvalidResponse(
+                        "holder proof differs from its authenticated head",
+                    )
+                    .into());
+                }
+                if !self
+                    .rpc
+                    .target()
+                    .is_some_and(|current| Arc::ptr_eq(&current, &target))
+                {
+                    return Err(unavailable(
+                        "Vera holder changed while reading its finalized head".into(),
+                    ));
+                }
+                Ok(Some(proof))
+            };
+            self.edge
+                .timeout(self.request_timeout, fetch)
+                .await
+                .map_err(|error| unavailable(error.to_string()))?
+        })
+    }
+
     fn call_holder<'request>(
         &'request self,
         method: &'request str,

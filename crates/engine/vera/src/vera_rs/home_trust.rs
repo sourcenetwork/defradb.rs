@@ -9,8 +9,8 @@
 
 use std::num::NonZeroU64;
 
-use commonware_codec::DecodeExt as _;
-use vera_domain::{BlockId, ConsensusPublicKey, Mldsa65TransitionTrust};
+use commonware_codec::{Copying, DecodeExt as _};
+use vera_domain::{BlockId, ConsensusPublicKey, HomeTerms, Mldsa65TransitionTrust, PublicKey};
 
 use crate::provider::ProviderError;
 
@@ -28,6 +28,8 @@ pub struct HomeTrust {
     pub activation_commitment: [u8; 32],
     /// The borsh-encoded committee of epoch 0.
     pub committee: Vec<u8>,
+    /// The creator's Ed25519 public identity, which holds term 0.
+    pub creator: [u8; 32],
 }
 
 impl HomeTrust {
@@ -49,10 +51,11 @@ impl HomeTrust {
             self.activation_commitment.into(),
         )
         .map_err(|error| failed(&error))?;
-        Ok(Mldsa65TransitionTrust::new(
-            historical_key,
-            activation,
-            self.epoch_length,
-        ))
+        let creator =
+            PublicKey::decode(Copying(self.creator.as_slice())).map_err(|error| failed(&error))?;
+        Ok(
+            Mldsa65TransitionTrust::new(historical_key, activation, self.epoch_length)
+                .with_home_terms(HomeTerms::new(creator)),
+        )
     }
 }

@@ -17,6 +17,42 @@ use super::switching::{
     certify, device, free_address, identity, pair, until_settled, vera, Paired, PATIENCE,
 };
 
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
+fn offline_recovery_refuses_a_backup_without_switching() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().expect("recovery directory");
+        let keyring = keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
+            .expect("keyring");
+        let config = defra_node::EmbeddedVeraConfig {
+            transport: Default::default(),
+            data_dir: directory.path().join("vera"),
+            deployment: identity(),
+            device: EmbeddedVeraDevice::Backup {
+                record: Vec::new(),
+                active: free_address(),
+                switching: None,
+            },
+            listen: free_address(),
+            dialable: None,
+            start_deadline: PATIENCE,
+            stop_deadline: Duration::from_secs(30),
+            actor: defra_node::EmbeddedVeraActor::Secp256k1Key(vec![4; 32]),
+            rpc_listen: None,
+            worker_dir: directory.path().join("worker"),
+            keyring: std::sync::Arc::new(keyring),
+            tuning: Default::default(),
+        };
+        let edge = edge::testing::edge();
+        assert!(matches!(
+            defra_node::EmbeddedVeraRecovery::open(&config, &edge).await,
+            Err(defra_node::Error::EmbeddedVeraRecoveryRequiresHome)
+        ));
+        assert!(!config.data_dir.exists());
+    })
+    .unwrap();
+}
+
 /// The phone, a backup of the laptop, once the laptop stopped, with the
 /// certificate of the phone's takeover and the public genesis record.
 struct Stranded {

@@ -38,11 +38,18 @@ pub(crate) struct Link {
 pub(crate) struct LinkedRpc {
     pub rpc: LocalRpc,
     pub backup: bool,
+    #[cfg(feature = "node")]
+    pub holder_head: Option<vera_node::HolderHeadQuery>,
 }
 
 impl Link {
     pub(crate) fn new(rpc: LocalRpc, backup: bool) -> Self {
-        Self::with_target(LinkedRpc { rpc, backup })
+        Self::with_target(LinkedRpc {
+            rpc,
+            backup,
+            #[cfg(feature = "node")]
+            holder_head: None,
+        })
     }
 
     fn with_target(target: LinkedRpc) -> Self {
@@ -99,6 +106,7 @@ impl Link {
         self.replace_target(LinkedRpc {
             rpc: rpc.clone(),
             backup,
+            holder_head: None,
         });
     }
 
@@ -160,6 +168,7 @@ impl LinkedRpc {
         Self {
             rpc: node.rpc().clone(),
             backup,
+            holder_head: backup.then(|| node.holder_head_query()),
         }
     }
 }

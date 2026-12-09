@@ -751,16 +751,26 @@ async fn a_cold_host_verifies_committee_history_before_its_first_device_change()
     seed.switching = Some(switching.clone());
     seed.pacing = None;
     let node = EmbeddedNode::start(seed).await.unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(1_200);
-    loop {
-        let status: vera_jsonrpc::NodeStatus =
-            node.rpc().call_empty("vera_nodeStatus").await.unwrap();
-        if status.finalized_epoch.is_some_and(|epoch| epoch >= 65) {
-            break;
+    let rpc = node.rpc();
+    edge.timeout(Duration::from_secs(1_200), async {
+        let mut headers = rpc
+            .subscribe("vera_subscribeHeaders", Vec::new(), 128)
+            .await
+            .expect("finalized header subscription");
+        loop {
+            let status: vera_jsonrpc::NodeStatus = rpc.call_empty("vera_nodeStatus").await.unwrap();
+            if status.finalized_epoch.is_some_and(|epoch| epoch >= 65) {
+                break;
+            }
+            headers
+                .next::<vera_domain::GossipHeader>()
+                .await
+                .expect("finalized header stream ended")
+                .expect("finalized header");
         }
-        assert!(std::time::Instant::now() < deadline, "65 epochs finalized");
-        edge.sleep(Duration::from_millis(250)).await;
-    }
+    })
+    .await
+    .expect("65 epochs finalized");
     let genesis = node.genesis_id().0;
     node.stop().await.unwrap();
 

@@ -11,7 +11,7 @@ use alloy_sol_types::SolCall as _;
 use serde_json::json;
 use vera_client::{
     administration::DeviceTransportEnrollment,
-    devices::{device_transport_key, DeviceTransportEvidence},
+    devices::{device_transport_key, DeviceTransportEvidence, DeviceTransportKey},
 };
 use vera_domain::{FinalityTrust, ModuleId, PublicKey, ViewCallResult};
 use vera_jsonrpc::LocalRpc;
@@ -117,12 +117,153 @@ impl HostedNode {
         })
     }
 
+    /// Verify transport evidence against the home's authenticated committee history.
+    pub async fn verify_device_transport(
+        &self,
+        context: &DeviceTransportEnrollmentContext,
+        evidence: &DeviceTransportEvidence,
+        minimum: u64,
+    ) -> crate::Result<DeviceTransportKey> {
+        self.checked_device_transport(context, evidence, minimum)
+            .await?
+            .ok_or_else(|| HostError::Trust("device has no certified transport key".into()).into())
+    }
+
+    async fn checked_device_transport(
+        &self,
+        context: &DeviceTransportEnrollmentContext,
+        evidence: &DeviceTransportEvidence,
+        minimum: u64,
+    ) -> crate::Result<Option<DeviceTransportKey>> {
+        if context.genesis_id != self.genesis_id() || evidence.height() < minimum {
+            return Err(HostError::Trust(
+                "transport proof does not match the expected home or height".into(),
+            )
+            .into());
+        }
+        let rpc = self.rpc().await?;
+        let epoch_length = self.home_trust_root()?.epoch_length.get();
+        let epoch = evidence.height() / epoch_length;
+        match self
+            .unless_stopped(self.refresh_finality_through(&rpc, epoch))
+            .await
+        {
+            super::Bounded::Done(result) => result?,
+            super::Bounded::Elapsed => {
+                return Err(HostError::Trust(
+                    "transport proof committee catch-up timed out".into(),
+                )
+                .into());
+            }
+            super::Bounded::Stopped => return Err(HostError::NotRunning.into()),
+            super::Bounded::Runtime(error) => return Err(HostError::Runtime(error).into()),
+        }
+        let binding = self
+            .finality
+            .with_schedule(|trust| {
+                evidence.verify(&context.genesis_id, &context.device, minimum, trust)
+            })
+            .map_err(|error| HostError::Trust(error.to_string()))?;
+        if binding
+            .as_ref()
+            .is_some_and(|key| key.admission != context.admission)
+        {
+            return Err(HostError::Trust(
+                "transport proof does not certify the expected admission".into(),
+            )
+            .into());
+        }
+        Ok(binding)
+    }
+
+    /// Report the live handshake suites and connections of the local Vera node.
+    pub async fn transport_status(&self) -> crate::Result<Option<vera_jsonrpc::TransportStatus>> {
+        let rpc = self.rpc().await?;
+        let status: vera_jsonrpc::NodeStatus = self.ask(&rpc, "vera_nodeStatus", vec![]).await?;
+        Ok(status.transport)
+    }
+
+    /// Attach the successor's locally verified transport proof to an account
+    /// certificate while its cut is current. Vera verifies the signatures
+    /// when it accepts the resulting authorization.
+    pub(super) async fn account_transport_authorization(
+        &self,
+        certificate: vera_domain::TermCertificate,
+    ) -> crate::Result<vera_node::AccountTermAuthorization> {
+        let change = &certificate.change;
+        let rpc = self.rpc().await?;
+        self.refresh_finality(&rpc).await?;
+        let evidence: vera_client::HybridTermEvidence = self
+            .ask(
+                &rpc,
+                "vera_getHybridTermEvidence",
+                vec![json!(change.cut), json!([change.holder])],
+            )
+            .await?;
+        let genesis = alloy_primitives::B256::from(self.genesis_id());
+        self.finality
+            .with_schedule(|trust| {
+                evidence.verify_account_holder_transport(change, &genesis, trust)
+            })
+            .map_err(|error| HostError::Trust(error.to_string()))?;
+        Ok(vera_node::AccountTermAuthorization {
+            certificate,
+            evidence,
+        })
+    }
+
     /// Export a finalized binding suitable for the backup's proof cache.
     pub async fn device_transport_evidence(
         &self,
         device: &[u8; 32],
         minimum: u64,
         trust: &impl FinalityTrust,
+    ) -> crate::Result<DeviceTransportEvidence> {
+        let response = self.read_device_transport_evidence(device, minimum).await?;
+        if response
+            .verify(&self.genesis_id(), device, minimum, trust)
+            .map_err(|error| HostError::Administration(error.to_string()))?
+            .is_none()
+        {
+            return Err(
+                HostError::Administration("device has no certified transport key".into()).into(),
+            );
+        }
+        Ok(response)
+    }
+
+    /// Export a binding checked under the home's own committee schedule.
+    pub async fn certified_device_transport_evidence(
+        &self,
+        context: &DeviceTransportEnrollmentContext,
+        minimum: u64,
+    ) -> crate::Result<DeviceTransportEvidence> {
+        let evidence = self
+            .read_device_transport_evidence(&context.device, minimum)
+            .await?;
+        self.verify_device_transport(context, &evidence, minimum)
+            .await?;
+        Ok(evidence)
+    }
+
+    /// Read the certified binding, distinguishing proved absence from read failures.
+    pub async fn current_device_transport_evidence(
+        &self,
+        context: &DeviceTransportEnrollmentContext,
+    ) -> crate::Result<Option<(DeviceTransportEvidence, DeviceTransportKey)>> {
+        let evidence = self
+            .read_device_transport_evidence(&context.device, 0)
+            .await?;
+        Ok(self
+            .checked_device_transport(context, &evidence, 0)
+            .await?
+            .map(|binding| (evidence, binding)))
+    }
+
+    async fn read_device_transport_evidence(
+        &self,
+        device: &[u8; 32],
+        minimum: u64,
     ) -> crate::Result<DeviceTransportEvidence> {
         let rpc = self.rpc().await?;
         let response: DeviceTransportEvidence = self
@@ -136,15 +277,6 @@ impl HostedNode {
                 ],
             )
             .await?;
-        if response
-            .verify(&self.genesis_id(), device, minimum, trust)
-            .map_err(|error| HostError::Administration(error.to_string()))?
-            .is_none()
-        {
-            return Err(
-                HostError::Administration("device has no certified transport key".into()).into(),
-            );
-        }
         Ok(response)
     }
 

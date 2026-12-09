@@ -58,7 +58,10 @@ impl HostedNode {
     /// admitting each later committee from the node's committee evidence
     /// only when its predecessor certified it.
     pub fn home_trust(&self) -> crate::Result<Mldsa65TransitionTrust> {
-        Ok(trust(&self.record, self.genesis_id)?)
+        let terms = self
+            .finality
+            .with_schedule(|schedule| schedule.home_terms().clone());
+        Ok(trust(&self.record, self.genesis_id)?.with_home_terms(terms))
     }
 }
 
@@ -93,5 +96,10 @@ fn root(record: &[u8], genesis_id: [u8; 32]) -> Result<HomeTrust, HostError> {
         historical_key: root.anchor.historical_key.encode().to_vec(),
         activation_commitment: root.anchor.activation_commitment.0,
         committee: root.committee,
+        creator: root
+            .creator
+            .as_ref()
+            .try_into()
+            .map_err(|error| failed(&error))?,
     })
 }

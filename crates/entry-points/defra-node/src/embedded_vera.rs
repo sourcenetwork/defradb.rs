@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use futures::future::{select, Either};
+
 use crate::node_acp::{verified_acp_setup, DocumentAcpSetup};
 use crate::{EmbeddedVeraConfig, EmbeddedVeraTransport, Error, Result};
 
@@ -54,9 +56,22 @@ pub(crate) async fn start(
         &config.tuning,
         event_bus,
         edge,
+    );
+    // The former holder can learn the certified successor while ACP is still
+    // waiting for a fresh header. Return the term refusal so the caller can
+    // reopen the host as a backup.
+    let provider = match select(
+        std::pin::pin!(node.superseded_at_start()),
+        std::pin::pin!(provider),
     )
-    .await;
-    let provider = Arc::new(provider.map_err(Error::VeraProvider)?);
+    .await
+    {
+        Either::Left((superseded, _)) => {
+            node.stop().await?;
+            return Err(Error::EmbeddedVera(superseded.into()));
+        }
+        Either::Right((provider, _)) => Arc::new(provider.map_err(Error::VeraProvider)?),
+    };
     let mut setup = verified_acp_setup(provider, edge, config.tuning.request_timeout, store);
     setup.embedded_vera = Some(node);
     Ok(setup)
@@ -102,20 +117,22 @@ async fn open_embedded_vera_host(
 /// An existing embedded home opened for term recovery before starting the database.
 pub struct EmbeddedVeraRecovery {
     host: vera_embedded::HostedNode,
-    runtime: edge::EdgeRuntime,
 }
 
 impl EmbeddedVeraRecovery {
     /// Open the backup, or reopen an already certified successor using its local keys.
-    /// The recovery host exposes no HTTP RPC.
-    pub async fn open(config: &EmbeddedVeraConfig) -> Result<Self> {
+    /// The recovery host exposes no HTTP RPC. The caller owns the network runtime.
+    pub async fn open(config: &EmbeddedVeraConfig, edge: &edge::Edge) -> Result<Self> {
         if !matches!(
             &config.device,
-            crate::EmbeddedVeraDevice::Backup { .. }
-                | crate::EmbeddedVeraDevice::Active {
-                    record: Some(_),
-                    ..
-                }
+            crate::EmbeddedVeraDevice::Backup {
+                switching: Some(_),
+                ..
+            } | crate::EmbeddedVeraDevice::Active {
+                record: Some(_),
+                switching: Some(_),
+                ..
+            }
         ) {
             return Err(Error::EmbeddedVeraRecoveryRequiresHome);
         }
@@ -124,24 +141,18 @@ impl EmbeddedVeraRecovery {
         if let EmbeddedVeraTransport::KeyringValidator { create, .. } = &mut config.transport {
             *create = false;
         }
-        let runtime = edge::EdgeRuntime::start(edge::EdgeConfig::default())?;
-        let host = open_embedded_vera_host(&config, runtime.edge()).await?;
-        Ok(Self { host, runtime })
+        let host = open_embedded_vera_host(&config, edge).await?;
+        Ok(Self { host })
     }
 
-    /// The backup that provides and applies a certified recovery cut.
+    /// The device that provides and applies a certified recovery cut.
     pub fn host(&self) -> &vera_embedded::HostedNode {
         &self.host
     }
 
-    /// Close the host and its runtime before releasing the caller's store lock.
+    /// Stop the host before releasing the caller's store lock.
     pub async fn close(self) -> Result<()> {
-        let stopped = self.host.stop().await;
-        drop(self.host);
-        let drained = self.runtime.shutdown_async().await;
-        stopped?;
-        drained?;
-        Ok(())
+        Ok(self.host.stop().await?)
     }
 }
 

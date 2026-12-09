@@ -33,7 +33,7 @@ native = ["db/native", "defra-p2p-adapter?/native"]
 vera = ["dep:vera"]
 # Run a single-validator Vera node in this process for document ACP. Native
 # only. The Vera node builds a runtime of its own; see AGENTS.md.
-embedded-vera = ["vera", "native", "dep:vera-embedded"]
+embedded-vera = ["vera", "native", "dep:vera-embedded", "dep:futures"]
 # Compile hot queries to machine code. Default-on; without it they run vectorized.
 machine-code = ["db/machine-code"]
 # Lens WASM execution. Default-on; without it set_migration fails explicitly.
@@ -72,6 +72,7 @@ db = { path = "../../database/db", default-features = false }
 storage = { path = "../../engine/storage" }
 query = { path = "../../engine/query" }
 events = { path = "../../foundation/events" }
+futures = { workspace = true, optional = true }
 acp = { path = "../../engine/acp" }
 vera = { path = "../../engine/vera", optional = true }
 vera-embedded = { path = "../../engine/vera-embedded", optional = true, features = ["node"] }
