@@ -152,6 +152,7 @@ mod nac {
     mod add_view;
     mod connect_p2p_peer;
     mod core_decision;
+    mod create_collection_grant;
     mod dac_access_by_empty_user_nac_off;
     mod dac_access_by_node_owner_nac_on;
     mod dac_access_by_owner_nac_off;
@@ -186,6 +187,7 @@ mod nac {
     mod nac_start;
     mod new_encrypted_index;
     mod new_index;
+    mod policy_upgrade;
     mod read_document;
     mod refresh_view;
     mod relation_admin {

@@ -279,6 +279,25 @@ impl ZanzibarStore for MemoryZanzibarStore {
         Ok(())
     }
 
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool> {
+        // `HopscotchMap` is lock-free and offers no compare-and-swap, so a
+        // `delete_policy` racing this could otherwise be overwritten by the
+        // insert below and resurrect a policy. This store is the in-memory
+        // fixture the engine's tests drive from one task; a store that serves
+        // concurrent writers is the persistent one, whose `replace_policy`
+        // compares and writes in one transaction. The upgrade decides
+        // idempotence from the value it reads here, which is correct for that
+        // single writer.
+        Ok(match self.policies.get(&policy.id) {
+            None => false,
+            Some(stored) if &stored == policy => false,
+            Some(_) => {
+                self.policies.insert(policy.id.clone(), policy.clone());
+                true
+            }
+        })
+    }
+
     async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>> {
         Ok(self.policies.get(policy_id))
     }

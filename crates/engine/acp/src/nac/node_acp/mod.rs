@@ -27,7 +27,8 @@ use kovan::{Atom, AtomOption};
 use crate::error::{Error, Result};
 use crate::nac::permission::NodePermission;
 use crate::nac::policy::{
-    validate_node_policy, NODE_POLICY_ID, NODE_RESOURCE_NAME, OWNER_RELATION,
+    create_node_policy, validate_node_policy, validate_stored_node_policy, NODE_POLICY_ID,
+    NODE_RESOURCE_NAME, OWNER_RELATION,
 };
 use zanzibar::{Subject, ZanzibarStore};
 
@@ -142,17 +143,40 @@ where
     ///
     /// Should be called during startup to restore NAC state. Whether NAC is
     /// configured, its owner and its disabled flag are read from the store;
-    /// the policy body is parsed only when the shared snapshot lacks it. Only
-    /// `enable` writes that body, always [`create_node_policy`], so publishing
-    /// what a scope read cannot put a different body in the snapshot.
+    /// the policy body is parsed only when the shared snapshot lacks it.
+    ///
+    /// A stored body from an older build differs from [`create_node_policy`]:
+    /// the current body is published for decisions, and
+    /// [`Self::upgrade_policy`] rewrites the stored one in place at startup.
+    /// The two bodies share the relationships, and the upgrade decides and
+    /// writes the body in one transaction, so publishing the current body
+    /// here is safe: a node permission decides the same either way, and a
+    /// check never reads an absent body.
+    ///
+    /// A stored body that does not deserialize still fails this call: the
+    /// store parses it on the way out, and a body this build cannot read is
+    /// not a body an older build wrote. The upgrade overwrites only a body
+    /// that parses as a policy, never a corrupt one.
     ///
     /// [`create_node_policy`]: crate::nac::create_node_policy
     pub async fn load(&self) -> Result<()> {
         let configured = if self.engine.snapshot().lookup.has_policy(NODE_POLICY_ID) {
             self.store.has_policy(NODE_POLICY_ID).await?
-        } else if let Some(policy) = self.store.get_policy(NODE_POLICY_ID).await? {
-            validate_node_policy(&policy)
-                .map_err(|error| Error::InvalidPolicy(error.to_string()))?;
+        } else if let Some(stored) = self.store.get_policy(NODE_POLICY_ID).await? {
+            // The stored body must be one a defradb build wrote: this build's,
+            // or an older one's that the startup upgrade rewrites. Anything
+            // else is refused rather than silently replaced, so a corrupt or
+            // foreign body is never overwritten with `create_node_policy()`.
+            validate_stored_node_policy(&stored)?;
+            let policy = if stored == create_node_policy() {
+                validate_node_policy(&stored)
+                    .map_err(|error| Error::InvalidPolicy(error.to_string()))?;
+                stored
+            } else {
+                // An older body: publish the current one for decisions. The
+                // rewrite replaces the stored body in its own transaction.
+                create_node_policy()
+            };
             self.engine.edit(|engine| engine.add_policy(&policy));
             true
         } else {
@@ -210,6 +234,39 @@ where
 
     pub async fn owner(&self) -> Option<Did> {
         self.owner.load().map(|g| (*g).clone())
+    }
+
+    /// Rewrite a stored NAC policy that differs from [`create_node_policy`],
+    /// leaving every relationship tuple untouched.
+    ///
+    /// The store decides and writes in one transaction: it compares the body
+    /// it reads with the current one, writes only when they differ and a body
+    /// is stored at all, and reports whether it wrote. So a body already
+    /// current writes nothing (a second start is a no-op), a node whose NAC
+    /// was never configured stores no policy and is left alone, and a commit
+    /// conflict surfaces as a conflict
+    /// ([`crate::Error::is_conflict`]) for the caller's retrying write path to
+    /// run again rather than failing startup. A stored body that is not a
+    /// policy is refused, never overwritten.
+    ///
+    /// The body and the relationships live under separate keys, and the
+    /// rewrite is one write of the body key, so a check or a relationship
+    /// write that commits first is not lost, and a check that reads either
+    /// body decides the same node permissions. The snapshot is left as it is:
+    /// [`Self::load`] already published the current body for decisions.
+    ///
+    /// [`create_node_policy`]: crate::nac::create_node_policy
+    pub async fn upgrade_policy(&self) -> Result<bool> {
+        let current = create_node_policy();
+        let wrote = self.store.replace_policy(&current).await?;
+        if wrote {
+            tracing::info!(
+                target: "nac::audit",
+                event = "nac_policy_upgraded",
+                "stored NAC policy upgraded in place; relationships untouched"
+            );
+        }
+        Ok(wrote)
     }
 }
 

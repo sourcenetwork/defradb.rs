@@ -102,6 +102,33 @@ impl ZanzibarStore for TransactionZanzibarStore {
         self.written(&policy.id)
     }
 
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool> {
+        let key = Self::policy_key(&policy.id);
+        let value = serde_json::to_vec(policy)?;
+        let Some(existing) = self.get_value(key.as_bytes()).await? else {
+            // No stored body in this view: nothing to upgrade, and writing one
+            // here would create a policy with no owner.
+            return Ok(false);
+        };
+        if existing.as_ref() == value.as_slice() {
+            return Ok(false);
+        }
+        // A body that is not a policy is not one an older build wrote: refuse
+        // it instead of overwriting bytes this code cannot read.
+        serde_json::from_slice::<Policy>(existing.as_ref()).map_err(|error| {
+            Error::InvalidPolicy(format!(
+                "stored policy '{}' does not parse as a policy: {}",
+                policy.id, error
+            ))
+        })?;
+        self.view
+            .set(key.as_bytes(), &value)
+            .await
+            .map_err(|e| Error::Serialization(format!("replace_policy: set key: {}", e)))?;
+        self.written(&policy.id)?;
+        Ok(true)
+    }
+
     async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>> {
         let key = Self::policy_key(policy_id);
 

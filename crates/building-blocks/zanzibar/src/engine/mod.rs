@@ -416,6 +416,9 @@ mod check_blocking_tests {
         async fn store_policy(&self, policy: &Policy) -> crate::error::Result<()> {
             self.0.store_policy(policy).await
         }
+        async fn replace_policy(&self, policy: &Policy) -> crate::error::Result<bool> {
+            self.0.replace_policy(policy).await
+        }
         async fn get_policy(&self, policy_id: &str) -> crate::error::Result<Option<Policy>> {
             self.0.get_policy(policy_id).await
         }

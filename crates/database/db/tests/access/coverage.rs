@@ -114,7 +114,14 @@ const NOT_AN_OPERATION: &[NodePermission] = &[DacBypass, DacEnable, DacDisable, 
 /// Ungated by design, mirroring Go: the merge/replication apply path and the
 /// peer-driven sync ops are not `checkNodeAccess`-gated in Go (`Merge()` even
 /// clears identity). Only document-level DAC applies during merge.
+///
+/// `CollectionCreate` is here too: no site checks it in this phase. Adding a
+/// collection keeps checking `CollectionPatch` (the compatibility rule of
+/// `defra.acp.nac_collection_scope.create` is #3882), and the collection arm
+/// that reads a collection's own object is #3883. The relation exists so
+/// `create-collection` can be granted and explained from this phase on.
 const UNGATED_BY_DESIGN: &[NodePermission] = &[
+    CollectionCreate,
     P2pSyncDocuments,
     P2pSyncCollectionVersions,
     P2pSyncBranchableCollection,

@@ -272,4 +272,128 @@ mod unit_tests {
         })
         .unwrap()
     }
+
+    /// The body the build before the `collection` resource stored, as its
+    /// `create_node_policy` built it: the node resource alone, every
+    /// permission but `create-collection` with `this + owner + admin`, and an
+    /// `admin` that manages that same permission list.
+    fn old_node_policy() -> acp::Policy {
+        use acp::nac::{create_node_policy, NODE_RESOURCE_NAME};
+
+        let added = NodePermission::CollectionCreate.as_str();
+        let mut policy = create_node_policy();
+        policy
+            .resources
+            .retain(|resource| resource.name == NODE_RESOURCE_NAME);
+        for resource in &mut policy.resources {
+            resource.relations.retain(|relation| relation.name != added);
+            for relation in &mut resource.relations {
+                relation.manages.retain(|managed| managed != added);
+            }
+        }
+        policy
+    }
+
+    /// An existing node upgrades its stored policy at start: the body becomes
+    /// the current one in one write, every grant survives, and
+    /// `create-collection` then works. A second start writes nothing, and a
+    /// node that never configured NAC stores no policy to upgrade.
+    ///
+    /// Requirement: `defra.acp.nac_collection_scope.policy_upgrade`.
+    #[test]
+    #[mantra_macros::req_test("defra.acp.nac_collection_scope.policy_upgrade")]
+    fn an_old_policy_upgrades_at_start_and_keeps_its_grants() {
+        use acp::nac::{create_node_policy, NODE_OBJECT_ID, NODE_POLICY_ID, NODE_RESOURCE_NAME};
+        use zanzibar::{Relationship, ZanzibarStore};
+
+        workers::block_on(async {
+            let store = std::sync::Arc::new(acp::PersistentZanzibarStore::from_store(
+                std::sync::Arc::new(storage::RegolithStore::in_memory().unwrap()),
+            ));
+            let owner = test_did();
+            let granted = test_did2();
+
+            // A store as an older node left it: the old body, its owner, and a
+            // `patch-collection` grant.
+            store.store_policy(&old_node_policy()).await.unwrap();
+            for (relation, subject) in [
+                (acp::nac::OWNER_RELATION, owner.clone()),
+                (NodePermission::CollectionPatch.as_str(), granted.clone()),
+            ] {
+                store
+                    .store_relationship(
+                        NODE_POLICY_ID,
+                        &Relationship::with_entity(
+                            NODE_RESOURCE_NAME,
+                            NODE_OBJECT_ID,
+                            relation,
+                            subject,
+                        ),
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            // The node starts, holding the old body.
+            let started = restarted(&store, NacConfig::new().with_enabled());
+            started.initialize(Some(&owner)).await.unwrap();
+            assert_eq!(started.status().await, NacStatus::Enabled);
+            assert_eq!(
+                store.get_policy(NODE_POLICY_ID).await.unwrap().unwrap(),
+                create_node_policy(),
+                "the stored body is the current one"
+            );
+
+            // Every grant survives the rewrite.
+            assert!(started
+                .check_permission(&granted, NodePermission::CollectionPatch)
+                .await
+                .unwrap());
+            assert!(started
+                .check_permission(&owner, NodePermission::CollectionPatch)
+                .await
+                .unwrap());
+            // `create-collection` did not exist before, so it is not held yet.
+            assert!(!started
+                .check_permission(&granted, NodePermission::CollectionCreate)
+                .await
+                .unwrap());
+            // The owner grants it after the upgrade, on the same node.
+            assert!(started
+                .add_permission_grant(&owner, &granted, NodePermission::CollectionCreate)
+                .await
+                .unwrap());
+            assert!(started
+                .check_permission(&granted, NodePermission::CollectionCreate)
+                .await
+                .unwrap());
+
+            // A second start finds the current body, writes nothing, and keeps
+            // every grant.
+            let again = restarted(&store, NacConfig::new().with_enabled());
+            again.initialize(Some(&owner)).await.unwrap();
+            assert!(again
+                .check_permission(&granted, NodePermission::CollectionCreate)
+                .await
+                .unwrap());
+            assert!(again
+                .check_permission(&granted, NodePermission::CollectionPatch)
+                .await
+                .unwrap());
+            assert_eq!(
+                store.get_policy(NODE_POLICY_ID).await.unwrap().unwrap(),
+                create_node_policy()
+            );
+
+            // A node whose NAC was never configured stores no policy.
+            let fresh = std::sync::Arc::new(acp::PersistentZanzibarStore::from_store(
+                std::sync::Arc::new(storage::RegolithStore::in_memory().unwrap()),
+            ));
+            let untouched = restarted(&fresh, NacConfig::default());
+            untouched.initialize(None).await.unwrap();
+            assert!(!untouched.is_enabled().await);
+            assert!(fresh.get_policy(NODE_POLICY_ID).await.unwrap().is_none());
+        })
+        .unwrap()
+    }
 }
