@@ -35,12 +35,15 @@ impl HomeFinality {
         &self,
         answer: &ReceiptResponse,
         submission: B256,
-    ) -> Result<ExecutionReceipt, ReceiptResponseError> {
+    ) -> (Result<ExecutionReceipt, ReceiptResponseError>, u64) {
         let schedule = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        answer.verify_with_finality(submission, &*schedule).cloned()
+        (
+            answer.verify_with_finality(submission, &*schedule).cloned(),
+            schedule.latest_epoch(),
+        )
     }
 
     fn admit(&self, epoch: u64, evidence: &[u8]) -> Result<(), HostError> {
@@ -111,15 +114,15 @@ impl HostedNode {
         submission: B256,
     ) -> Result<ExecutionReceipt, HostError> {
         for admitted in 0..=MAX_COMMITTEES {
-            match self.finality.verify(answer, submission) {
+            let (verified, latest) = self.finality.verify(answer, submission);
+            match verified {
                 Err(ReceiptResponseError::Finality(LightBlockError::UntrustedFinalityEpoch(
                     epoch,
-                ))) if self.finality.latest_epoch() < epoch => {
+                ))) if latest < epoch => {
                     if admitted == MAX_COMMITTEES {
                         break;
                     }
-                    let next = self.finality.latest_epoch() + 1;
-                    self.admit_committee(rpc, next).await?;
+                    self.admit_committee(rpc, latest + 1).await?;
                 }
                 verified => {
                     return verified.map_err(|error| HostError::Administration(error.to_string()));
