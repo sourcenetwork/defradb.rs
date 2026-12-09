@@ -414,6 +414,20 @@ fn shutdown_past_its_deadline_abandons_what_is_left() {
 }
 
 #[test]
+fn async_stop_past_its_deadline_abandons_what_is_left() {
+    let pool = Pool::start(Config {
+        shutdown_deadline: Duration::from_millis(20),
+        ..small(1)
+    })
+    .unwrap();
+    let never = block_on(pool.submit(Target::Worker(0), std::future::pending::<()>))
+        .unwrap()
+        .unwrap();
+    assert_eq!(block_on(pool.stop()).unwrap(), Err(Error::TimedOut));
+    assert_eq!(never.wait(), Err(Error::ShutDown));
+}
+
+#[test]
 fn a_one_worker_pool_serves_every_target_and_measures_its_own_polls() {
     let pool = Pool::start(Config {
         stuck_after: Duration::from_millis(1),
