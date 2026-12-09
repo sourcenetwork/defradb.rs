@@ -1,7 +1,5 @@
 //! Typed causes of a client connection failure.
 
-use std::sync::Arc;
-
 /// Why a client socket, TLS session or proxy tunnel could not be opened.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -25,6 +23,4 @@ pub enum ConnectError {
         )]
         source: crate::BoxError,
     },
-    #[error("{0}")]
-    Configuration(Arc<str>),
 }
