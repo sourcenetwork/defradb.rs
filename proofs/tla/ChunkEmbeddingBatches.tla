@@ -6,9 +6,10 @@
 \* deadline, counted from when the window is queued. Any input of the write
 \* can fail (a batch, or a sibling input such as a signature); once one has,
 \* the write starts no further window.
-\* Answers from a completed window stay in the request's memo. If a later
-\* window fails and the request is attempted again, the retry asks only for
-\* the texts the memo does not hold.
+\* Answers stay in the request's memo text by text, also when the answer
+\* they came in with failed: a window that fails partway keeps the texts it
+\* did answer. If a later window fails and the request is attempted again,
+\* the retry asks only for the texts the memo does not hold.
 \* What must never happen: a window that runs out of time only because the
 \* write's earlier windows used it, a window started after the write has
 \* already failed, or a retry asking again for a text the memo already holds.
@@ -28,7 +29,7 @@ EXTENDS Naturals, FiniteSets
 \* CapWindow: a window holds at most Flights texts.
 \* FreshDeadline: a window's deadline starts when it is queued.
 \* StopOnFailure: a failed input stops the write from starting windows.
-\* KeepAnswers: a window's answers stay in the request's memo.
+\* KeepAnswers: a window's answered texts stay in the request's memo.
 CONSTANTS CapWindow, FreshDeadline, StopOnFailure, KeepAnswers
 
 \* Three chunks need two windows when a window holds two.
@@ -95,7 +96,7 @@ Queue ==
     \* Time, failures and the answers this request holds do not change here.
     /\ UNCHANGED <<elapsed, failed, late, everAnswered, memo, attempt>>
 
-\* The window in flight answers, fully or with a failure.
+\* The window in flight answers: some of its texts, or all of them, or none.
 Answer ==
     \* There is a window in flight.
     /\ window # {}
@@ -103,19 +104,22 @@ Answer ==
     /\ ~failed
     \* It takes one round per Flights texts; past its deadline it is late.
     /\ late' = (late \/ Rounds(window) > left)
-    \* Some answer may fail, which fails the write.
-    /\ \E ok \in BOOLEAN : failed' = (failed \/ ~ok)
-    \* A successful window answers every text in it.
-    /\ everAnswered' = IF ~failed' THEN everAnswered \cup window ELSE everAnswered
-    \* A successful window stays in the memo only when the rule is on.
-    /\ memo' = IF KeepAnswers /\ ~failed' THEN memo \cup window ELSE memo
-    \* The write's clock moves on by the rounds this window took.
-    /\ elapsed' = elapsed + Rounds(window)
-    \* Nothing is in flight any more.
-    /\ window' = {}
-    /\ left' = 0
-    \* The waiting chunks, the failure history and the retry's bookkeeping stay.
-    /\ UNCHANGED <<waiting, afterFailure, reasked, attempt>>
+    \* The model answers some texts of the window; a failed request is one
+    \* whose texts are not all among them.
+    /\ \E answered \in SUBSET window :
+        /\ failed' = (failed \/ answered # window)
+        \* The texts it answered are answered for good.
+        /\ everAnswered' = everAnswered \cup answered
+        \* They stay in the memo even when the window fails, each answer kept
+        \* as it arrived, only when the rule is on.
+        /\ memo' = IF KeepAnswers THEN memo \cup answered ELSE memo
+        \* The write's clock moves on by the rounds this window took.
+        /\ elapsed' = elapsed + Rounds(window)
+        \* Nothing is in flight any more.
+        /\ window' = {}
+        /\ left' = 0
+        \* The waiting chunks, the failure history and the retry's bookkeeping stay.
+        /\ UNCHANGED <<waiting, afterFailure, reasked, attempt>>
 
 \* A sibling input (a signature, another input) fails the write at any time.
 SiblingFails ==
