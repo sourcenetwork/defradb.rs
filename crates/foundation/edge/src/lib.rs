@@ -20,14 +20,15 @@
 //! replacing it replaces this crate alone. Natively it is one nuclei
 //! runtime; on wasm32 it is the browser's event loop, behind the same
 //! handle (without the blocking calls a browser cannot make). A build
-//! that starts no networking starts no runtime; a component given no
-//! `Edge` that needs one reaches the process's [`on_demand`] runtime,
-//! started the first time it is needed.
+//! that starts no networking starts no runtime; on native targets, a
+//! component given no `Edge` that needs one reaches the process's
+//! `on_demand` runtime, started the first time it is needed.
 //!
 //! A library that binds its own sockets on tokio, and takes none of ours,
-//! is reached through [`compat`], the one place tokio is entered.
+//! is reached through `compat` (behind the `compat` feature), the one place
+//! tokio is entered.
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "compat"))]
 mod compat;
 mod config;
 mod contain;
@@ -47,7 +48,7 @@ mod task_set;
 pub mod testing;
 mod timer;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "compat"))]
 pub use compat::{compat, Compat};
 pub use config::{EdgeConfig, ThreadStart};
 pub use error::EdgeError;

@@ -22,7 +22,7 @@ over crates/building-blocks/zanzibar/src/engine/mod.rs
 evaluation, first missing first); crates/database/db/src/access/nac.rs
 `DB::check_node_access_as`, `DB::check_node_access_in_txn` (the check), and, for a
 write in an explicit transaction, crates/engine/query/src/runner/turn.rs
-`QueryRunner::lent` with `lent_node_permission`. A permission checked alone
+`QueryRunner::refused_by_node_access` with `lent_node_permission`. A permission checked alone
 includes the P2P adapter's gate, crates/surfaces/p2p-adapter/src/pinc.rs
 `PincP2PAdapter::check_nac`, which runs that check for every peer operation,
 the `get-p2p-peer-info` reads among them. The Rust checks are the testo

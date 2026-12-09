@@ -69,8 +69,9 @@
 \*                                       DB::encrypted_indexes_as, DB::all_encrypted_indexes_as
 \*                                       (an encrypted index changed or listed outside one,
 \*                                       checked in that operation's transaction)
-\*   - a write in an explicit            crates/engine/query/src/runner/turn.rs QueryRunner::lent,
-\*     transaction, whose refusal          lent_node_permission: decides go_order in one call,
+\*   - a write in an explicit            crates/engine/query/src/runner/turn.rs
+\*     transaction, whose refusal          QueryRunner::refused_by_node_access, lent_node_permission:
+\*                                         decides go_order in one call,
 \*     names the first missing one         names the first missing permission, never
 \*                                         answers empty
 \*   - the caller with no identity       crates/entry-points/defra-node/src/ops/request.rs Node::admitted_caller

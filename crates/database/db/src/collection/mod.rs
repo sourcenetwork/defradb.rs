@@ -718,6 +718,11 @@ impl Collection {
         key
     }
 
+    /// Key prefix of this collection's deletion markers.
+    pub(crate) fn deleted_key_prefix(&self) -> Vec<u8> {
+        storage::keys::deleted_doc_prefix(&self.def.collection_id)
+    }
+
     /// Generate the key prefix for iterating collection documents.
     pub(crate) fn collection_key_prefix(&self) -> Vec<u8> {
         let mut key = Vec::new();
