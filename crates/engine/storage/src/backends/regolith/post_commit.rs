@@ -403,6 +403,37 @@ mod post_commit_tests {
         });
     }
 
+    /// An abort of background work (a sweep) taken while a retry commit's
+    /// post-commit work runs waits for that work to end, as a stop group's
+    /// stop does.
+    #[test]
+    fn an_abort_waits_for_a_durable_retry_commits_post_commit_work() {
+        crate::backends::test_suite::on_workers(|| async {
+            let store = RegolithStore::in_memory().unwrap();
+            let gate = Gate::default();
+            let (sweeper, swept) = (store.clone(), gate.clone());
+            let sweep = workers::spawn_background(None, "test::sweep", move || async move {
+                let _ = sweeper
+                    .transact_retry(RetryOptions::new(2), Box::new(GatedAttempt(swept)))
+                    .await;
+            });
+            workers::timeout(std::time::Duration::from_secs(5), gate.entered.wait())
+                .await
+                .expect("the commit's post-commit work started");
+            sweep.abort();
+            gate.release.set();
+            workers::timeout(std::time::Duration::from_secs(5), sweep)
+                .await
+                .expect("the aborted sweep ended")
+                .expect("the sweep ended on its worker");
+            assert!(
+                gate.ended.is_set(),
+                "the abort cut the durable commit's post-commit work off"
+            );
+            assert_eq!(read(&store, b"fenced").await.as_deref(), Some(&b"v"[..]));
+        });
+    }
+
     /// A commit's panicking event goes out while another commit's thread
     /// drains the stream; that thread must not panic.
     #[test]

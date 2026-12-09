@@ -144,6 +144,14 @@
 \*                   close timeout, for every transaction and commit still
 \*                   holding a store slot, so regolith never closes under a
 \*                   storage call the pool's stop gave up on.
+\*   SweepFenced    crates/foundation/workers/src/pool/background.rs until,
+\*                   which runs background work through stop_group::fenced:
+\*                   a commit holds the work's CommitFence until its
+\*                   post-commit work ran, and the abort waits for it, so
+\*                   P2P's abort of a sweep lands only before a commit. RED
+\*                   MC_NodeShutdown_Red_SweepCutsPostCommit.cfg; test
+\*                   an_abort_waits_for_a_durable_retry_commits_post_commit_work
+\*                   in crates/engine/storage/src/backends/regolith/post_commit.rs.
 
 EXTENDS Naturals  \* numbers, for comparing step positions
 
@@ -156,7 +164,8 @@ CONSTANTS
   CommitsAdmitted,  \* TRUE: in-process begins and commits are admitted as requests are
   EndsOpenTransactions, \* TRUE: shutdown ends transactions left open
   SweepsHeld,       \* TRUE: P2P's shutdown stops and awaits the sweep
-  CloseWaitsForCalls \* TRUE: regolith's close waits for a storage call still running
+  CloseWaitsForCalls, \* TRUE: regolith's close waits for a storage call still running
+  SweepFenced       \* TRUE: the sweep's abort waits for a commit's post-commit work
 
 Tasks == {"redrive", "service", "sweep"}  \* the three background tasks modeled
 
@@ -202,9 +211,14 @@ VARIABLES
   flush,          \* telemetry: "pending", "thread" (on its own thread) or "done"
   callerJoined,   \* TRUE if the shutdown caller ran the exporter join itself
   poolGaveUp,     \* TRUE once the pool's stop deadline passed on a task in a call
-  closeFailed     \* TRUE once regolith's close timed out waiting for a call
+  closeFailed,    \* TRUE once regolith's close timed out waiting for a call
+  sweepWrite,     \* the sweep's one merge: "none" (not committed),
+                  \* "committed" (durable, post-commit work still to run) or
+                  \* "settled" (its post-commit work ran)
+  cut             \* TRUE once the sweep's abort ended it between the two
 
-taskVars == <<status, inOp>>                                    \* the tasks
+writeVars == <<sweepWrite, cut>>                     \* the sweep's merge
+taskVars == <<status, inOp, writeVars>>                         \* the tasks
 reqVars == <<inflight, commits, admitting, overdue, markerLost>> \* requests
 endVars == <<storeOpen, txnOpen, closeWaited, flush, callerJoined, poolGaveUp,
              closeFailed>>                                 \* the end
@@ -228,6 +242,8 @@ TypeOK ==
   /\ callerJoined \in BOOLEAN                            \* a flag
   /\ poolGaveUp \in BOOLEAN                              \* a flag
   /\ closeFailed \in BOOLEAN                             \* a flag
+  /\ sweepWrite \in {"none", "committed", "settled"}     \* a known merge state
+  /\ cut \in BOOLEAN                                     \* a flag
 
 Init ==
   /\ phase = "Running"                       \* the node is serving
@@ -247,6 +263,8 @@ Init ==
   /\ callerJoined = FALSE                    \* the caller joined nothing
   /\ poolGaveUp = FALSE                      \* the pool has not stopped
   /\ closeFailed = FALSE                     \* regolith has not closed
+  /\ sweepWrite = "none"                     \* the sweep committed nothing yet
+  /\ cut = FALSE                             \* nothing was cut
 
 \* ---- What tasks and requests do on their own ----
 
@@ -257,21 +275,45 @@ BeginOp(t) ==
   /\ ~inOp[t]                                \* one call at a time
   /\ ~(poolGaveUp /\ Host(t) = "pool")       \* and whose pool still polls it
   /\ inOp' = [inOp EXCEPT ![t] = TRUE]       \* it is now inside storage
-  /\ UNCHANGED <<phase, status, reqVars, p2pDown, deadlinePassed, endVars>>
+  /\ UNCHANGED <<phase, status, reqVars, p2pDown, deadlinePassed, endVars, writeVars>>
 
 \* The storage call returns.
 EndOp(t) ==
   /\ inOp[t]                                 \* it was inside storage
   /\ inOp' = [inOp EXCEPT ![t] = FALSE]      \* now it is out
-  /\ UNCHANGED <<phase, status, reqVars, p2pDown, deadlinePassed, endVars>>
+  /\ UNCHANGED <<phase, status, reqVars, p2pDown, deadlinePassed, endVars, writeVars>>
 
 \* An aborted task reaches its next poll outside a storage call and ends,
-\* whether or not anyone still waits for it.
+\* whether or not anyone still waits for it. With SweepFenced the sweep's
+\* commit fence holds the abort off while a commit's post-commit work is
+\* still to run (workers::Background's until, stop_group::fenced).
 Finish(t) ==
   /\ status[t] \in {"stopping", "abandoned"} \* it was aborted
   /\ ~inOp[t]                                \* its current call is over
+  /\ (t = "sweep" /\ SweepFenced) => sweepWrite # "committed" \* MUTATION sweep_fenced: no fence
   /\ status' = [status EXCEPT ![t] = "done"] \* it has ended
-  /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars>>
+  /\ cut' = (cut \/ (t = "sweep" /\ sweepWrite = "committed")) \* cut between them
+  /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars,
+                 sweepWrite>>
+
+\* The sweep's merge commits inside its storage call: durable from here. It
+\* may be aborted already; the abort lands at its next poll, after this.
+SweepCommits ==
+  /\ inOp["sweep"]                          \* inside its storage call
+  /\ status["sweep"] # "done"               \* the sweep still runs
+  /\ sweepWrite = "none"                    \* keep the instance small: one merge
+  /\ sweepWrite' = "committed"              \* durable; post-commit work to run
+  /\ UNCHANGED <<phase, status, inOp, cut, reqVars, p2pDown, deadlinePassed,
+                 endVars>>
+
+\* The committed merge's post-commit work runs (composite release, ACP
+\* registration, field-block finalization, events) on the sweep's polls.
+SweepSettles ==
+  /\ sweepWrite = "committed"               \* post-commit work is due
+  /\ status["sweep"] # "done"               \* and the sweep still runs it
+  /\ sweepWrite' = "settled"                \* it ran
+  /\ UNCHANGED <<phase, status, inOp, cut, reqVars, p2pDown, deadlinePassed,
+                 endVars>>
 
 \* A request arrives while the node still admits them.
 Arrive ==
@@ -350,7 +392,7 @@ Abort ==
                   THEN "stopping"            \* held: told to stop
                   ELSE status[t]]            \* not held: nobody tells it
   /\ phase' = "Await"                        \* next: wait for them
-  /\ UNCHANGED <<inOp, reqVars, p2pDown, deadlinePassed, endVars>>
+  /\ UNCHANGED <<inOp, reqVars, p2pDown, deadlinePassed, endVars, writeVars>>
 
 \* Shutdown waits until every task it holds has ended.
 Await ==
@@ -387,7 +429,7 @@ P2PStart ==
                      /\ status[t] = "running"
                   THEN "stopping"            \* P2P's: told to stop
                   ELSE status[t]]            \* any other: left as it is
-  /\ UNCHANGED <<phase, inOp, reqVars, deadlinePassed, endVars>>
+  /\ UNCHANGED <<phase, inOp, reqVars, deadlinePassed, endVars, writeVars>>
 
 \* P2P's wait for the sweep it aborted passes TASK_STOP_TIMEOUT before the
 \* sweep ended (a storage call that runs long, a busy worker): P2P stops
@@ -398,7 +440,7 @@ SweepStopTimesOut ==
   /\ SweepsHeld                              \* and waits for the sweep
   /\ status["sweep"] = "stopping"            \* which has not ended yet
   /\ status' = [status EXCEPT !["sweep"] = "abandoned"] \* waited for no more
-  /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars>>
+  /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars, writeVars>>
 
 \* P2P's shutdown returns, once the service ended if it waits for it, and
 \* once the sweep it holds ended or its wait for it timed out.
@@ -431,7 +473,10 @@ EndTxns ==
   /\ UNCHANGED <<taskVars, reqVars, p2pDown, deadlinePassed, storeOpen,
                  closeWaited, flush, callerJoined, poolGaveUp, closeFailed>>
 
-\* The pool stops. A background task still on it is dropped with its worker.
+\* The pool stops. A background task still on it is dropped with its worker,
+\* and that drop consults no commit fence: only P2P's abort waits for one, so
+\* a sweep the pool stops can end inside a commit's post-commit work. That is
+\* why the promise below is about the abort, not about every stop.
 StopWorkers ==
   /\ phase = "StopWorkers"                   \* this step
   /\ \A t \in Tasks : Host(t) = "pool" => ~inOp[t] \* every worker reached a poll
@@ -440,7 +485,7 @@ StopWorkers ==
   /\ inOp' = [t \in Tasks |->                \* and is out of storage
                 IF Host(t) = "pool" THEN FALSE ELSE inOp[t]]
   /\ phase' = "CloseStore"                   \* next: regolith
-  /\ UNCHANGED <<reqVars, p2pDown, deadlinePassed, endVars>>
+  /\ UNCHANGED <<reqVars, p2pDown, deadlinePassed, endVars, writeVars>>
 
 \* The pool's stop deadline passes with a pool task still inside one storage
 \* call: that task keeps its worker, every other pool task ends, and the
@@ -453,7 +498,7 @@ StopWorkersTimesOut ==
   /\ poolGaveUp' = TRUE                      \* the pool gave up on the rest
   /\ phase' = "CloseStore"                   \* next: regolith
   /\ UNCHANGED <<inOp, reqVars, p2pDown, deadlinePassed, storeOpen, txnOpen,
-                 closeWaited, flush, callerJoined, closeFailed>>
+                 closeWaited, flush, callerJoined, closeFailed, writeVars>>
 
 \* A task the pool gave up on finishes its storage call, and its worker drops
 \* it at its next poll: it was aborted, or the worker stops.
@@ -463,7 +508,7 @@ WorkerDrops(t) ==
   /\ ~inOp[t]                                \* out of its storage call
   /\ status[t] # "done"                      \* not ended yet
   /\ status' = [status EXCEPT ![t] = "done"] \* dropped
-  /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars>>
+  /\ UNCHANGED <<phase, inOp, reqVars, p2pDown, deadlinePassed, endVars, writeVars>>
 
 \* A storage call still running from a task the pool gave up on.
 CallLeft == poolGaveUp /\ \E t \in Tasks : Host(t) = "pool" /\ inOp[t]
@@ -522,11 +567,12 @@ DropRuntime ==
   /\ commits' = IF CommitsAdmitted THEN 0 ELSE commits \* and an admitted write
   /\ phase' = "Done"                         \* shutdown returns
   /\ UNCHANGED <<admitting, overdue, markerLost, p2pDown, deadlinePassed,
-                 endVars>>
+                 endVars, writeVars>>
 
 \* Any one thing happens.
 Next ==
   \/ \E t \in Tasks : BeginOp(t) \/ EndOp(t) \/ Finish(t) \/ WorkerDrops(t) \* a task acts
+  \/ SweepCommits \/ SweepSettles                         \* the sweep's merge
   \/ Arrive \/ Complete \/ ArriveCommit \/ CompleteCommit  \* requests, writes
   \/ BeginTxn                                             \* a transaction left open
   \/ ThreadFlush \/ DeadlinePasses \/ SweepStopTimesOut    \* time and threads
@@ -549,6 +595,7 @@ Spec ==
   /\ WF_vars(FlushAccepted \/ FlushRefused) /\ WF_vars(DropRuntime)
   /\ \A t \in Tasks : WF_vars(EndOp(t)) /\ WF_vars(Finish(t)) \* tasks move
   /\ \A t \in Tasks : WF_vars(WorkerDrops(t))
+  /\ WF_vars(SweepSettles)                            \* post-commit work runs
   /\ WF_vars(DeadlinePasses) /\ WF_vars(ThreadFlush)  \* time and threads
 
 \* ---- What must hold ----
@@ -570,6 +617,11 @@ INV_NothingDetached ==
 \* close came only once its storage call ended, and it starts no other.
 INV_AbandonedSweepEndsBeforeClose ==
   (status["sweep"] = "abandoned" /\ ~storeOpen) => poolGaveUp /\ ~inOp["sweep"]
+
+\* P2P's abort of the sweep never ends it between a merge's durable commit
+\* and that commit's post-commit work: a replay would find the block merged
+\* and never run that work again.
+INV_AbortNeverCutsPostCommit == ~cut
 
 \* The shutdown caller never runs the exporter join itself.
 INV_CallerNeverJoinsExporter == ~callerJoined
