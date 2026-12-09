@@ -10,6 +10,7 @@
 use crate::common::counting_store::CountingStore;
 use crate::common::schema::parsed;
 use db::AutoCommitMutator;
+use db::DbDocFetcher;
 use db::LensedAutoCommitFetcher;
 use db::DB;
 use document::Document;
@@ -307,6 +308,98 @@ fn empty_in_probes_share_the_estimation_budget() {
             Some(10)
         );
         assert!(db.store().point_gets() - before <= 13);
+    })
+    .unwrap()
+}
+
+/// `_in` values share one scan budget instead of starting a fresh slice for
+/// every value.
+#[test]
+fn an_in_scan_yields_across_its_values() {
+    workers::block_on(async {
+        use query::planner::index_selection::{IndexScanParams, IndexScanType};
+        use query::DocFetcher;
+        let db = seeded_db().await;
+        let fetcher = DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        let params = IndexScanParams {
+            index_name: "Events_hour_ASC".into(),
+            scan_type: IndexScanType::InScan {
+                values: (0..HOURS)
+                    .map(|hour| NormalValue::String(format!("h{hour:03}")))
+                    .collect(),
+                suffix_values: vec![],
+            },
+            limit: None,
+            offset: 0,
+            value_filter: None,
+            cursor_seek: None,
+        };
+        {
+            let mut scan = std::pin::pin!(fetcher.get_by_index_scan("Events", &params));
+            assert!(futures::poll!(scan.as_mut()).is_pending());
+        }
+        fetcher.take_txn().await.unwrap().discard().unwrap();
+    })
+    .unwrap()
+}
+
+/// Small `_or` branches also spend one shared budget as they are combined.
+#[test]
+fn an_or_scan_yields_across_its_branches() {
+    workers::block_on(async {
+        use query::planner::index_selection::{IndexScanParams, IndexScanType};
+        use query::DocFetcher;
+        let db = seeded_db().await;
+        let fetcher = DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        let params = IndexScanParams {
+            index_name: "Events_hour_ASC".into(),
+            scan_type: IndexScanType::OrScan {
+                branches: (0..HOURS)
+                    .map(|hour| IndexScanType::InScan {
+                        values: vec![NormalValue::String(format!("h{hour:03}"))],
+                        suffix_values: vec![],
+                    })
+                    .collect(),
+            },
+            limit: None,
+            offset: 0,
+            value_filter: None,
+            cursor_seek: None,
+        };
+        {
+            let mut scan = std::pin::pin!(fetcher.get_by_index_scan("Events", &params));
+            assert!(futures::poll!(scan.as_mut()).is_pending());
+        }
+        fetcher.take_txn().await.unwrap().discard().unwrap();
+    })
+    .unwrap()
+}
+
+/// Resolving a small index page shares the scan's budget instead of starting
+/// an unbounded second loop.
+#[test]
+fn index_resolution_shares_the_scan_budget() {
+    workers::block_on(async {
+        use query::planner::index_selection::{IndexScanParams, IndexScanType};
+        use query::DocFetcher;
+        let db = seeded_db().await;
+        let fetcher = DbDocFetcher::new(db.new_txn(true).await.unwrap());
+        let params = IndexScanParams {
+            index_name: "Events_market_ASC".into(),
+            scan_type: IndexScanType::PrefixScan {
+                prefix_values: vec![],
+                reverse: false,
+            },
+            limit: Some(32),
+            offset: 0,
+            value_filter: None,
+            cursor_seek: None,
+        };
+        {
+            let mut scan = std::pin::pin!(fetcher.get_by_index_scan("Events", &params));
+            assert!(futures::poll!(scan.as_mut()).is_pending());
+        }
+        fetcher.take_txn().await.unwrap().discard().unwrap();
     })
     .unwrap()
 }
