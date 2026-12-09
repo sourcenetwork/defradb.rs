@@ -219,9 +219,9 @@ impl State {
         if self.client_type() != ClientType::GoHttp || !spec.network {
             return Ok(());
         }
-        let rust = spec.needs_rust_node();
+        let rust = spec.runs_rust_under_go_http();
         let mixed = self.nodes.0.iter().any(|(other, slot)| {
-            other != name && slot.spec.network && slot.spec.needs_rust_node() != rust
+            other != name && slot.spec.network && slot.spec.runs_rust_under_go_http() != rust
         });
         match mixed {
             true => Err(Failure::unsupported(format!(
