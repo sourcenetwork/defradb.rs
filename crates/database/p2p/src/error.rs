@@ -79,6 +79,10 @@ pub enum Error {
     #[error("stream reset by the peer with code {0}")]
     StreamReset(u64),
 
+    /// The receive gate could not read the state needed to decide.
+    #[error("receive gate unavailable: {0}")]
+    ReceiveGateUnavailable(String),
+
     /// A request is larger than the stream protocol it is opened for accepts.
     #[error(
         "a request of {len} bytes is larger than stream protocol {tag:?} accepts ({max} bytes)"
@@ -628,6 +632,12 @@ mod tests {
         assert_eq!(
             rate_limited.backpressure_reply_message(),
             Some(RATE_LIMITED_MESSAGE)
+        );
+        let undecided_gate = Error::ReceiveGateUnavailable("catalog read failed".into());
+        assert_eq!(
+            undecided_gate.backpressure_reply_message(),
+            None,
+            "one document's local lookup failure must not park the whole peer"
         );
 
         let ordinary_denial = Error::AccessDenied {

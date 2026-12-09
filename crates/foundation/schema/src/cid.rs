@@ -31,20 +31,21 @@ pub struct BlockWithCid {
 /// whose history is verifiable when another's is not, is a different
 /// collection.
 ///
-/// A schema opts into carrying them by declaring a governance root. Without
-/// one, nothing here but the `@chunk` settings reaches the delta, and every
-/// identity is byte-identical to what it was before any of this existed,
-/// whatever `@immutable`, `@policy(relation:)` or `@branchable` the schema
-/// carries. The gate is the root because identity is
-/// derived from the schema: an opt-in that lived in node configuration would
-/// let two nodes running the same schema disagree about what a collection is,
-/// which is the failure the commitment exists to rule out.
+/// A governance root opts the schema into the governance commitments. Without
+/// one, only `@local` and the `@chunk` settings reach the delta, whatever
+/// `@immutable`, `@policy(relation:)` or `@branchable` the schema carries.
+/// The governance gate is the root because identity is derived from the
+/// schema: an opt-in that lived in node configuration would let two nodes
+/// running the same schema disagree about what a collection is, which is the
+/// failure the commitment exists to rule out.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Commitments<'a> {
     /// The governance root claiming the collection, from `@governed`.
     pub governance_root: Option<&'a str>,
     /// Whether the collection's history is one verifiable entity.
     pub is_branchable: bool,
+    /// Whether the collection is local to this node.
+    pub is_local: bool,
     /// The collection's policy, as a CID over its reference.
     ///
     /// **Version ID only.** The collection ID derivation leaves this unset, so
@@ -88,6 +89,7 @@ impl<'a> Commitments<'a> {
         Self {
             governance_root: version.governance_root.as_deref(),
             is_branchable: version.is_branchable,
+            is_local: version.is_local,
             policy_cid: policy_commitment(version.policy.as_ref()),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
@@ -258,9 +260,8 @@ pub fn generate_collection_cid_full_with_query(
 /// Helper to build a CollectionDefinitionDeltaPayload with optional fields.
 /// Build the delta a collection's identity is a CID over.
 ///
-/// The commitments enter only when the schema declared a governance root:
-/// without one the bytes are exactly what they were before governance
-/// existed, so no collection anyone has today changes identity.
+/// Governance commitments enter only when the schema declared a governance
+/// root. Local-only and chunk settings enter independently of that root.
 fn build_collection_delta(
     name: Option<&str>,
     priority: u64,
@@ -284,6 +285,9 @@ fn build_collection_delta(
         if let Some(policy) = commitments.policy_cid {
             delta = delta.with_policy_cid(policy);
         }
+    }
+    if commitments.is_local {
+        delta = delta.with_local(true);
     }
     // Sorted, so the order fields appear in the SDL doesn't change the identity.
     let mut chunked: Vec<ChunkedFieldDelta> = commitments

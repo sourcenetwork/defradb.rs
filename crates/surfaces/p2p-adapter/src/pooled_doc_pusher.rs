@@ -251,6 +251,10 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.get_collection_name(collection_id)
     }
 
+    fn collection_is_local(&self, name: &str) -> P2PResult<bool> {
+        self.inner.collection_is_local(name)
+    }
+
     fn list_collections(&self) -> P2PResult<Vec<String>> {
         self.inner.list_collections()
     }
@@ -378,6 +382,9 @@ mod tests {
         }
         fn get_collection_name(&self, _: &str) -> P2PResult<Option<String>> {
             Ok(None)
+        }
+        fn collection_is_local(&self, _: &str) -> P2PResult<bool> {
+            Ok(false)
         }
         fn list_collections(&self) -> P2PResult<Vec<String>> {
             Ok(Vec::new())

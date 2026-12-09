@@ -163,85 +163,86 @@ where
         // Store field and collection definition blocks in blockstore for Bitswap sync.
         // Go stores these blocks so peers can fetch them via Bitswap during collection version sync.
         let blockstore = txn.blockstore()?;
+        if !schema.is_local {
+            // Store each field definition block
+            // IMPORTANT: Go uses priority=1 for ALL fields during AddCollection (not incrementing).
+            // This was verified by comparing actual Go AddCollection output with manual CID generation.
+            // Only fields with non-empty FieldID are stored (secondary relations are excluded).
+            // Fields must be sorted: _docID first, then alphabetically by name (matches Go).
+            let mut sorted_fields: Vec<&schema::FieldDescription> =
+                schema.fields.iter().filter(|f| !f.id.is_empty()).collect();
+            sorted_fields.sort_by(|a, b| {
+                if a.name == "_docID" {
+                    std::cmp::Ordering::Less
+                } else if b.name == "_docID" {
+                    std::cmp::Ordering::Greater
+                } else {
+                    a.name.cmp(&b.name)
+                }
+            });
 
-        // Store each field definition block
-        // IMPORTANT: Go uses priority=1 for ALL fields during AddCollection (not incrementing).
-        // This was verified by comparing actual Go AddCollection output with manual CID generation.
-        // Only fields with non-empty FieldID are stored (secondary relations are excluded).
-        // Fields must be sorted: _docID first, then alphabetically by name (matches Go).
-        let mut sorted_fields: Vec<&schema::FieldDescription> =
-            schema.fields.iter().filter(|f| !f.id.is_empty()).collect();
-        sorted_fields.sort_by(|a, b| {
-            if a.name == "_docID" {
-                std::cmp::Ordering::Less
-            } else if b.name == "_docID" {
-                std::cmp::Ordering::Greater
-            } else {
-                a.name.cmp(&b.name)
+            let commitments = schema::Commitments::of(&schema);
+            let mut field_cids = Vec::with_capacity(sorted_fields.len());
+            for field in &sorted_fields {
+                // Generate field block with priority=1 (matches Go)
+                match schema::generate_field_block_with_priority_and_heads(
+                    field,
+                    1,
+                    &[],
+                    commitments.is_governed(),
+                ) {
+                    Ok(block_with_cid) => {
+                        blockstore
+                            .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
+                            .await
+                            .map_err(Error::from)?;
+                        field_cids.push(block_with_cid.cid);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            field_name = %field.name,
+                            error = %e,
+                            "Failed to generate field block CID"
+                        );
+                    }
+                }
             }
-        });
 
-        let commitments = schema::Commitments::of(&schema);
-        let mut field_cids = Vec::with_capacity(sorted_fields.len());
-        for field in &sorted_fields {
-            // Generate field block with priority=1 (matches Go)
-            match schema::generate_field_block_with_priority_and_heads(
-                field,
-                1,
-                &[],
-                commitments.is_governed(),
+            // Store the collection definition block.
+            // For views, include query_select and query_transform so the stored block's
+            // CID matches the version_id (which was computed with these fields).
+            let (qs_bytes_for_block, qt_cid_for_block) = if let Some(ref qs) = schema.query {
+                let select_json = schema::query_select_json_bytes(&qs.query).unwrap_or_default();
+                let transform_cid = qs
+                    .transform
+                    .as_ref()
+                    .and_then(|t| cid::Cid::try_from(t.as_str()).ok());
+                (Some(select_json), transform_cid)
+            } else {
+                (None, None)
+            };
+            match schema::generate_collection_block_full_with_query(
+                Some(&schema.name),
+                &field_cids,
+                1,   // priority=1 for new collections
+                &[], // no heads for new collections
+                qs_bytes_for_block.as_deref(),
+                qt_cid_for_block.as_ref(),
+                commitments,
             ) {
                 Ok(block_with_cid) => {
                     blockstore
                         .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
                         .await
                         .map_err(Error::from)?;
-                    field_cids.push(block_with_cid.cid);
                 }
                 Err(e) => {
                     tracing::warn!(
-                        field_name = %field.name,
+                        collection_name = %name,
                         error = %e,
-                        "Failed to generate field block CID"
+                        "Failed to generate collection block"
                     );
                 }
-            }
-        }
-
-        // Store the collection definition block.
-        // For views, include query_select and query_transform so the stored block's
-        // CID matches the version_id (which was computed with these fields).
-        let (qs_bytes_for_block, qt_cid_for_block) = if let Some(ref qs) = schema.query {
-            let select_json = schema::query_select_json_bytes(&qs.query).unwrap_or_default();
-            let transform_cid = qs
-                .transform
-                .as_ref()
-                .and_then(|t| cid::Cid::try_from(t.as_str()).ok());
-            (Some(select_json), transform_cid)
-        } else {
-            (None, None)
-        };
-        match schema::generate_collection_block_full_with_query(
-            Some(&schema.name),
-            &field_cids,
-            1,   // priority=1 for new collections
-            &[], // no heads for new collections
-            qs_bytes_for_block.as_deref(),
-            qt_cid_for_block.as_ref(),
-            commitments,
-        ) {
-            Ok(block_with_cid) => {
-                blockstore
-                    .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
-                    .await
-                    .map_err(Error::from)?;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    collection_name = %name,
-                    error = %e,
-                    "Failed to generate collection block"
-                );
             }
         }
 

@@ -98,7 +98,7 @@ fn a_plain_collection_is_gos_js_object() {
             r#""KindDescription":{"Unique":false},"#,
             r#""Unique":false}],"#,
             r#""EncryptedIndexes":[],"Policy":null,"IsActive":true,"IsMaterialized":true,"#,
-            r#""IsBranchable":false,"IsEmbeddedOnly":false,"IsPlaceholder":false,"#,
+            r#""IsBranchable":false,"IsLocal":false,"IsEmbeddedOnly":false,"IsPlaceholder":false,"#,
             r#""VectorEmbeddings":[]}"#,
         )
     );
@@ -186,7 +186,7 @@ fn every_optional_value_is_gos_encoding() {
             r#""Indexes":[],"#,
             r#""EncryptedIndexes":[{"FieldName":"points","Type":"equality"}],"#,
             r#""Policy":{"ID":"policy","ResourceName":"users"},"#,
-            r#""IsActive":true,"IsMaterialized":false,"IsBranchable":true,"#,
+            r#""IsActive":true,"IsMaterialized":false,"IsBranchable":true,"IsLocal":false,"#,
             r#""IsEmbeddedOnly":false,"IsPlaceholder":false,"#,
             r#""VectorEmbeddings":[{"FieldName":"points","Fields":["name"],"Model":"m","#,
             r#""Provider":"p","Template":"","URL":""}]}"#,

@@ -804,6 +804,24 @@ fn a_governance_root_changes_the_delta_bytes() {
     assert_ne!(encode(&governed), encode(&other));
 }
 
+#[test]
+fn local_only_round_trips_and_is_absent_for_remote_collections() {
+    let remote = CollectionDefinitionDeltaPayload::new(1).with_name("Agent");
+    let local = remote.clone().with_local(true);
+    assert!(!serde_ipld_dagcbor::to_vec(&remote)
+        .unwrap()
+        .windows(b"local".len())
+        .any(|window| window == b"local"));
+
+    let bytes = serde_ipld_dagcbor::to_vec(&local).unwrap();
+    let decoded: CollectionDefinitionDeltaPayload = serde_ipld_dagcbor::from_slice(&bytes).unwrap();
+    assert_eq!(decoded, local);
+    assert_eq!(
+        CollectionDefinitionDeltaPayload::try_from(&Ipld::try_from(&local).unwrap()).unwrap(),
+        local
+    );
+}
+
 /// Both commitment flags refuse a wrong-typed value rather than reading it as
 /// false. The serde codec rejects the same bytes, so a lenient reading here
 /// would let the two decoders disagree about whether a peer's field is

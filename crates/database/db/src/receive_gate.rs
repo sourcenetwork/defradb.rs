@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use defra_core::block::CrdtDelta;
 use defra_core::Block;
+use p2p::error::Error as P2PError;
 use p2p::sync::receive_gate::{ArrivalRefusal, GateBlocks, ReceiveGate};
 use storage::Store;
 
@@ -29,12 +30,43 @@ impl<S> DbReceiveGate<S>
 where
     S: Store,
 {
-    /// A gate for `db`. `signed_only` says the node is in Vera mode. `None`
-    /// when it is not and `db` has no replication filter, so there is
-    /// nothing to ask and the receive path stays as it was.
-    pub fn new(db: Arc<crate::database::DB<S>>, signed_only: bool) -> Option<Self> {
-        (signed_only || db.options().replication_filter.is_some())
-            .then_some(Self { db, signed_only })
+    /// A gate for `db`. It always enforces local-only collections. In Vera
+    /// mode it also refuses unsigned documents under a policy, and a
+    /// configured replication filter adds its document decision.
+    pub fn new(db: Arc<crate::database::DB<S>>, signed_only: bool) -> Self {
+        Self { db, signed_only }
+    }
+
+    async fn version_is_local(&self, version_id: &str) -> p2p::error::Result<bool> {
+        self.db
+            .get_collection_by_version_id_full(version_id)
+            .await
+            .map(|collection| collection.is_some_and(|collection| collection.schema().is_local))
+            .map_err(|error| P2PError::ReceiveGateUnavailable(error.to_string()))
+    }
+
+    async fn block_targets_local_collection(&self, block: &Block) -> p2p::error::Result<bool> {
+        if matches!(
+            &block.delta,
+            CrdtDelta::CollectionDefinition(payload) if payload.is_local
+        ) {
+            return Ok(true);
+        }
+        if let Some(version_id) = block.delta.collection_version_id() {
+            if self.version_is_local(version_id).await? {
+                return Ok(true);
+            }
+        }
+        if matches!(&block.delta, CrdtDelta::CollectionDefinition(_)) {
+            if let Some(heads) = &block.heads {
+                for head in heads {
+                    if self.version_is_local(&head.to_string()).await? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -50,22 +82,32 @@ where
         doc_id: &str,
         head: &[u8],
         blocks: &dyn GateBlocks,
-    ) -> bool {
-        let Some(filter) = self.db.options().replication_filter.as_ref() else {
-            return true;
+    ) -> p2p::error::Result<bool> {
+        if let Ok(head) = Block::from_dag_cbor(head) {
+            if self.block_targets_local_collection(&head).await? {
+                return Ok(false);
+            }
+        }
+        let collection = match self.db.find_collection_by_id(collection_id) {
+            Ok(Some(collection)) => collection,
+            Ok(None) => return Ok(true),
+            Err(error) => return Err(P2PError::ReceiveGateUnavailable(error.to_string())),
         };
-        let Ok(Some(collection)) = self.db.find_collection_by_id(collection_id) else {
-            return true;
+        if collection.schema().is_local {
+            return Ok(false);
+        }
+        let Some(filter) = self.db.options().replication_filter.as_ref() else {
+            return Ok(true);
         };
         // A branchable collection's head commits many documents at once.
         if collection.schema().is_branchable {
-            return true;
+            return Ok(true);
         }
         let Ok(head) = Block::from_dag_cbor(head) else {
-            return true;
+            return Ok(true);
         };
         if !matches!(head.delta, CrdtDelta::Composite(_)) {
-            return true;
+            return Ok(true);
         }
         let mut fields = FieldValues::default();
         for link in head.links.iter().flatten() {
@@ -77,7 +119,7 @@ where
                 add_field_values(&mut fields, &block);
             }
         }
-        filter.allow_replication(collection_id, collection.name(), doc_id, &fields)
+        Ok(filter.allow_replication(collection_id, collection.name(), doc_id, &fields))
     }
 
     async fn refusal(

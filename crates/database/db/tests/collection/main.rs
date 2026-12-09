@@ -10,6 +10,7 @@ mod delete;
 mod encrypted_index_client;
 mod encrypted_index_concurrent;
 mod if_missing;
+mod local_only;
 mod map;
 mod name;
 mod part_ids;

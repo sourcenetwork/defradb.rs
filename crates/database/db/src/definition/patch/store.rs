@@ -472,60 +472,62 @@ where
             let blockstore = txn.blockstore()?;
 
             let commitments = schema::Commitments::of(&new_schema);
-            let mut field_cids = Vec::new();
-            for update in super::version::field_definition_updates(&new_schema, old_schema) {
-                let field = &new_schema.fields[update.index];
-                match schema::generate_field_block_with_priority_and_heads(
-                    field,
-                    1,
-                    &update.heads,
-                    commitments.is_governed(),
+            if !new_schema.is_local {
+                let mut field_cids = Vec::new();
+                for update in super::version::field_definition_updates(&new_schema, old_schema) {
+                    let field = &new_schema.fields[update.index];
+                    match schema::generate_field_block_with_priority_and_heads(
+                        field,
+                        1,
+                        &update.heads,
+                        commitments.is_governed(),
+                    ) {
+                        Ok(block_with_cid) => {
+                            blockstore
+                                .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
+                                .await
+                                .map_err(Error::from)?;
+                            field_cids.push(block_with_cid.cid);
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                field_name = %field.name,
+                                error = %e,
+                                "Failed to generate field block for patch"
+                            );
+                        }
+                    }
+                }
+
+                // Generate and store the collection definition block
+                let name_changed = new_schema.name != old_schema.name;
+                let col_name = if name_changed {
+                    Some(new_schema.name.as_str())
+                } else {
+                    None
+                };
+                match schema::generate_collection_block_full_with_query(
+                    col_name,
+                    &field_cids,
+                    collection_priority,
+                    &collection_heads,
+                    query_select.as_deref(),
+                    query_transform.as_ref(),
+                    commitments,
                 ) {
                     Ok(block_with_cid) => {
                         blockstore
                             .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
                             .await
                             .map_err(Error::from)?;
-                        field_cids.push(block_with_cid.cid);
                     }
                     Err(e) => {
                         tracing::warn!(
-                            field_name = %field.name,
+                            collection_name = %actual_name,
                             error = %e,
-                            "Failed to generate field block for patch"
+                            "Failed to generate collection block for patch"
                         );
                     }
-                }
-            }
-
-            // Generate and store the collection definition block
-            let name_changed = new_schema.name != old_schema.name;
-            let col_name = if name_changed {
-                Some(new_schema.name.as_str())
-            } else {
-                None
-            };
-            match schema::generate_collection_block_full_with_query(
-                col_name,
-                &field_cids,
-                collection_priority,
-                &collection_heads,
-                query_select.as_deref(),
-                query_transform.as_ref(),
-                commitments,
-            ) {
-                Ok(block_with_cid) => {
-                    blockstore
-                        .set(&block_with_cid.cid.to_bytes(), &block_with_cid.bytes)
-                        .await
-                        .map_err(Error::from)?;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        collection_name = %actual_name,
-                        error = %e,
-                        "Failed to generate collection block for patch"
-                    );
                 }
             }
         }

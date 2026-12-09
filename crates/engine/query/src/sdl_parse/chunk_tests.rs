@@ -17,6 +17,12 @@ fn chunk_generates_a_collection_after_its_parent() {
 }
 
 #[test]
+fn chunk_collection_inherits_local_only() {
+    let collections = parse_sdl("type LocalArticle @local { body: String @chunk }").unwrap();
+    assert!(collections.iter().all(|collection| collection.is_local));
+}
+
+#[test]
 fn chunk_collection_has_source_text_and_hash() {
     let collections = parse_sdl(SDL).unwrap();
     let (article, chunk) = (&collections[0], &collections[1]);

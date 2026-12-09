@@ -89,6 +89,7 @@ where
         let meta = |collection: &schema::CollectionVersion, doc_ids| BlockAcpMeta {
             collection_id: collection.collection_id.clone(),
             is_branchable: collection.is_branchable,
+            is_local: collection.is_local,
             policy: self
                 .db
                 .effective_policy_for_version(collection)
@@ -155,6 +156,15 @@ where
         }
         Some((doc_ids, collection_short_id?))
     }
+
+    async fn version_is_local(&self, version_id: &str) -> bool {
+        self.db
+            .get_collection_by_version_id_full(version_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|collection| collection.schema().is_local)
+    }
 }
 
 #[async_trait]
@@ -169,11 +179,27 @@ where
         }
 
         if Signature::from_dag_cbor(data).is_ok() {
-            return BlockClass::Allow;
+            return self.classify_indexed(cid).await.unwrap_or(BlockClass::Deny);
         }
 
         match DefraBlock::from_dag_cbor(data) {
             Ok(block) => {
+                if let defra_core::block::CrdtDelta::CollectionDefinition(payload) = &block.delta {
+                    let mut head_is_local = false;
+                    if let Some(heads) = &block.heads {
+                        for head in heads {
+                            if self.version_is_local(&head.to_string()).await {
+                                head_is_local = true;
+                                break;
+                            }
+                        }
+                    }
+                    return if payload.is_local || head_is_local {
+                        BlockClass::Local
+                    } else {
+                        BlockClass::Allow
+                    };
+                }
                 if block.delta.is_definition() {
                     return BlockClass::Allow;
                 }
@@ -189,6 +215,9 @@ where
                     Ok(Some(collection)) => collection,
                     Ok(None) | Err(_) => return BlockClass::Deny,
                 };
+                if collection.schema().is_local {
+                    return BlockClass::Local;
+                }
                 match self.attributed_meta(collection.schema(), cid, &block).await {
                     Some(meta) => BlockClass::Data(meta),
                     None => BlockClass::Deny,
@@ -200,7 +229,13 @@ where
     }
 
     async fn classify_indexed(&self, cid: &Cid) -> Option<BlockClass> {
-        self.indexed_meta(cid).await.map(BlockClass::Data)
+        self.indexed_meta(cid).await.map(|meta| {
+            if meta.is_local {
+                BlockClass::Local
+            } else {
+                BlockClass::Data(meta)
+            }
+        })
     }
 }
 
@@ -322,6 +357,116 @@ mod tests {
         let bytes = block.to_dag_cbor().unwrap();
         let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
         (cid, bytes)
+    }
+
+    fn local_definition_block() -> (cid::Cid, Vec<u8>) {
+        let block = defra_core::Block::new(
+            defra_core::CrdtDelta::CollectionDefinition(
+                defra_core::CollectionDefinitionDeltaPayload::new(1)
+                    .with_name("LocalOnly")
+                    .with_local(true),
+            ),
+            vec![],
+            vec![],
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+        (cid, bytes)
+    }
+
+    #[nuclei::test]
+    async fn classifier_denies_local_only_definition_blocks() {
+        let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        let (cid, bytes) = local_definition_block();
+        assert_eq!(
+            DbBlockClassifier::new(db).classify(&cid, &bytes).await,
+            BlockClass::Local
+        );
+    }
+
+    #[nuclei::test]
+    async fn classifier_denies_definition_patches_for_local_only_collections() {
+        let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type LocalUser @local { name: String }",
+        )
+        .await
+        .unwrap();
+        let local = collection(&db, "LocalUser").await;
+        let block = defra_core::Block::new(
+            defra_core::CrdtDelta::CollectionDefinition(
+                defra_core::CollectionDefinitionDeltaPayload::new(1),
+            ),
+            vec![cid::Cid::try_from(local.version_id.as_str()).unwrap()],
+            vec![],
+        );
+        let bytes = block.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+        assert_eq!(
+            DbBlockClassifier::new(db).classify(&cid, &bytes).await,
+            BlockClass::Local
+        );
+    }
+
+    #[nuclei::test]
+    async fn classifier_denies_data_for_local_only_collections() {
+        let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type LocalUser @local { name: String }",
+        )
+        .await
+        .unwrap();
+        let local = collection(&db, "LocalUser").await;
+        let (cid, bytes) = data_block(&local.version_id);
+        assert_eq!(
+            DbBlockClassifier::new(db).classify(&cid, &bytes).await,
+            BlockClass::Local
+        );
+    }
+
+    #[nuclei::test]
+    async fn classifier_denies_signature_blocks_owned_by_a_local_only_collection() {
+        let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type LocalUser @local { name: String }",
+        )
+        .await
+        .unwrap();
+        let local = db.get_collection("LocalUser").unwrap().unwrap();
+        let signature = defra_core::Signature::new(
+            defra_core::SignatureHeader::new(
+                defra_core::SignatureType::EdDSA,
+                b"public-key".to_vec(),
+            ),
+            b"signature".to_vec(),
+        );
+        let bytes = signature.to_dag_cbor().unwrap();
+        let cid = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+
+        let txn = db.new_txn(false).await.unwrap();
+        {
+            let systemstore = txn.systemstore().unwrap();
+            db::docid::map::set_doc_id_mapping(
+                &systemstore,
+                local.resolved_root_id(),
+                1,
+                "local-doc",
+            )
+            .await
+            .unwrap();
+            db::docid::map::set_block_doc_id_mapping(&systemstore, &cid.to_string(), "local-doc")
+                .await
+                .unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        assert_eq!(
+            DbBlockClassifier::new(db).classify(&cid, &bytes).await,
+            BlockClass::Local
+        );
     }
 
     #[nuclei::test]
@@ -537,6 +682,7 @@ mod tests {
         let meta = BlockAcpMeta {
             collection_id: "collection1".to_string(),
             is_branchable: false,
+            is_local: false,
             policy: Some(("policy1".to_string(), "users".to_string())),
             doc_ids: vec!["doc1".to_string()],
         };

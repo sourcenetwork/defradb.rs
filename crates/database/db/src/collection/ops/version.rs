@@ -354,12 +354,15 @@ where
         {
             return Ok(Some(c));
         }
-        // Search all stored versions (including inactive)
-        let all_versions = self.get_all_collection_versions().await?;
-        Ok(all_versions
-            .into_iter()
-            .find(|v| v.version_id == version_id)
-            .map(|schema| Collection::new(schema, self.crdts().clone())))
+        // Inactive versions are stored under a key that names the version.
+        let txn = self.new_txn(true).await?;
+        let stored = {
+            let systemstore = txn.systemstore()?;
+            crate::definition::loader::get_collection_by_version_id(&systemstore, version_id)
+                .await?
+        };
+        let _ = txn.discard();
+        Ok(stored.map(|schema| Collection::new(schema, self.crdts().clone())))
     }
 
     /// Get the active collection versions, from the in-memory cache.
