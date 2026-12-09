@@ -62,34 +62,34 @@ pub(super) fn request_actor(request: &QueryRequest) -> Option<Did> {
 pub(super) async fn turn_node_permission(
     fetcher: &dyn DocFetcher,
     identity: &Did,
-    permission: acp::nac::NodePermission,
+    permissions: &[acp::nac::NodePermission],
     require_bound: bool,
-) -> crate::error::Result<Option<bool>> {
+) -> crate::error::Result<Option<acp::nac::NodeDecision>> {
     if require_bound {
         fetcher
-            .check_bound_node_permission(identity, permission, false)
+            .check_bound_node_permissions(identity, permissions, false)
             .await
     } else {
-        fetcher.check_node_permission(identity, permission).await
+        fetcher.check_node_permissions(identity, permissions).await
     }
 }
 
-/// Node authorization for `permission` as a lent turn decides it: through
+/// Node authorization for `permissions` as a lent turn decides it: through
 /// the verified check when the request requires transactional authority,
 /// otherwise as [`turn_node_permission`] does.
 async fn lent_node_permission(
     fetcher: &dyn DocFetcher,
     identity: &Did,
-    permission: acp::nac::NodePermission,
+    permissions: &[acp::nac::NodePermission],
     require_authority: bool,
     require_bound: bool,
-) -> crate::error::Result<Option<bool>> {
+) -> crate::error::Result<Option<acp::nac::NodeDecision>> {
     if require_authority {
         fetcher
-            .check_verified_node_permission(identity, permission)
+            .check_verified_node_permissions(identity, permissions)
             .await
     } else {
-        turn_node_permission(fetcher, identity, permission, require_bound).await
+        turn_node_permission(fetcher, identity, permissions, require_bound).await
     }
 }
 
@@ -334,40 +334,31 @@ where
         require_authority: bool,
         require_bound_nac: bool,
     ) -> Option<QueryResponse> {
+        // An operation that needs no permission is not checked.
+        let permission = permission?;
         let nac_identity = actor.clone().unwrap_or_else(Did::wildcard);
-        // Checked in Go's order, so a refused write names the first permission
-        // it lacks, as the same write outside a transaction does.
-        let mut nac_check = Ok(Some(true));
-        let mut denied = None;
-        for needed in permission.into_iter().flat_map(NodePermission::go_order) {
-            nac_check = lent_node_permission(
-                fetcher,
-                &nac_identity,
-                needed,
-                require_authority,
-                require_bound_nac,
-            )
-            .await;
-            if !matches!(nac_check, Ok(Some(true))) {
-                denied = Some(needed);
-                break;
-            }
-        }
+        // Go's order, decided in one evaluation, so a refused write names the
+        // first permission it lacks, as the same write outside a transaction
+        // does.
+        let nac_check = lent_node_permission(
+            fetcher,
+            &nac_identity,
+            &permission.go_order(),
+            require_authority,
+            require_bound_nac,
+        )
+        .await;
         match nac_check {
             // A refusal, read or write, is Go's error naming the first
             // missing permission, as in autocommit.
-            Ok(Some(false)) => Some(denied.map_or_else(
-                || QueryResponse::error("not authorized to perform operation"),
-                super::executor::not_authorized,
-            )),
-            Ok(Some(true)) => None,
+            Ok(Some(acp::nac::NodeDecision::Refused(denied))) => {
+                Some(super::executor::not_authorized(denied))
+            }
+            Ok(Some(acp::nac::NodeDecision::Granted)) => None,
             Ok(None) if require_bound_nac || require_authority => Some(QueryResponse::error(
                 "transaction-bound node authorization is unavailable",
             )),
-            Ok(None) => match permission {
-                Some(permission) => check_nac_permission(self, actor, permission).await,
-                None => None,
-            },
+            Ok(None) => check_nac_permission(self, actor, permission).await,
             Err(error) => Some(QueryResponse::error(error.to_string())),
         }
     }

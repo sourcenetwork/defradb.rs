@@ -91,27 +91,29 @@ where
                     let fetcher = ctx.doc_fetcher();
                     // A transfer deletes one owner tuple and adds another.
                     if nac_configured && node_did.as_ref() != Some(&actor) {
-                        for permission in [
-                            acp::NodePermission::DacRelationAdd,
-                            acp::NodePermission::DacRelationDelete,
-                        ] {
-                            match fetcher
-                                .check_bound_node_permission(&actor, permission, false)
-                                .await?
-                            {
-                                Some(true) => {}
-                                Some(false) => {
-                                    return Err(query::QueryError::permission_denied(
-                                        "node relationship permission denied",
-                                    )
-                                    .into())
-                                }
-                                None => {
-                                    return Err(query::QueryError::execution(
-                                        "transaction-bound node authorization is unavailable",
-                                    )
-                                    .into())
-                                }
+                        match fetcher
+                            .check_bound_node_permissions(
+                                &actor,
+                                &[
+                                    acp::NodePermission::DacRelationAdd,
+                                    acp::NodePermission::DacRelationDelete,
+                                ],
+                                false,
+                            )
+                            .await?
+                        {
+                            Some(acp::nac::NodeDecision::Granted) => {}
+                            Some(acp::nac::NodeDecision::Refused(_)) => {
+                                return Err(query::QueryError::permission_denied(
+                                    "node relationship permission denied",
+                                )
+                                .into())
+                            }
+                            None => {
+                                return Err(query::QueryError::execution(
+                                    "transaction-bound node authorization is unavailable",
+                                )
+                                .into())
                             }
                         }
                     }
