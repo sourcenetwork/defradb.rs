@@ -269,6 +269,10 @@ impl Config {
             self.acp.vera_address = addr.clone();
         }
         #[cfg(feature = "vera")]
+        if let Some(seconds) = cli.vera_trust_period {
+            self.acp.vera_trust_period = seconds;
+        }
+        #[cfg(feature = "vera")]
         if let Some(ref key) = cli.vera_consensus_key {
             self.acp.vera_consensus_key = key.clone();
         }
