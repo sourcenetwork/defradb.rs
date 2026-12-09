@@ -55,6 +55,28 @@ impl HostedNode {
         .await
     }
 
+    /// This device's voter key enrollment ([`voter_enrollment`](Self::voter_enrollment))
+    /// as the administrative request for the account key to approve, at the
+    /// sequence this node's state expects next. It expires at the supplied
+    /// Unix timestamp. The active device applies it
+    /// ([`administer`](Self::administer)); a backup's state may lag behind
+    /// the active device's, and a request at a sequence already taken is
+    /// refused there.
+    pub async fn voter_enrollment_request(
+        &self,
+        expires_at: u64,
+    ) -> crate::Result<AdministrativeRequest> {
+        let rpc = self.rpc().await?;
+        let sequence = self.administrative_sequence(&rpc).await?;
+        let enrollment = self.voter_enrollment(sequence).await?;
+        Ok(AdministrativeRequest {
+            genesis_id: self.genesis_id,
+            sequence,
+            expires_at,
+            command: AdministrativeCommand::EnrollDeviceVoterKey(enrollment.encode()),
+        })
+    }
+
     pub(super) async fn administrative_request(
         &self,
         command: AdministrativeCommand,
@@ -71,7 +93,7 @@ impl HostedNode {
     }
 
     /// Send `signed` to the node and return once a finalized block applied
-    /// it, its receipt verified against the deployment's consensus key.
+    /// it, its receipt verified under the home's committees.
     ///
     /// Only the active device takes it: a backup refuses submissions. The
     /// wait ends at the start deadline and when a stop begins; the request
@@ -90,6 +112,18 @@ impl HostedNode {
     /// [`RemoveDevice`]: AdministrativeCommand::RemoveDevice
     pub async fn administer(&self, signed: &SignedAdministrativeRequest) -> crate::Result<()> {
         let rpc = self.rpc().await?;
+        match self.unless_stopped(self.refresh_finality(&rpc)).await {
+            Bounded::Done(result) => result?,
+            Bounded::Elapsed => {
+                return Err(HostError::Trust(format!(
+                    "committee verification did not catch up within {:?}",
+                    self.start_deadline
+                ))
+                .into());
+            }
+            Bounded::Stopped => return Err(HostError::NotRunning.into()),
+            Bounded::Runtime(error) => return Err(HostError::Runtime(error).into()),
+        }
         let wire = self.carried(signed)?;
         let submission: B256 = self
             .ask(
@@ -105,7 +139,7 @@ impl HostedNode {
                     "submission {submission:#x} has no receipt within {:?}",
                     self.start_deadline
                 ))
-                .into())
+                .into());
             }
             Bounded::Stopped => return Err(HostError::NotRunning.into()),
             Bounded::Runtime(error) => return Err(HostError::Runtime(error).into()),
@@ -169,10 +203,7 @@ impl HostedNode {
                 .ask(rpc, "vera_getReceiptProof", vec![json!(submission)])
                 .await?;
             if let Some(answer) = answer {
-                return answer
-                    .verify(submission, &self.trusted)
-                    .cloned()
-                    .map_err(|error| HostError::Administration(error.to_string()));
+                return self.verified_receipt(rpc, &answer, submission).await;
             }
             self.edge.sleep(RECEIPT_POLL).await;
         }

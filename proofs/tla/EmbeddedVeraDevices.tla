@@ -68,7 +68,7 @@
 \* crates/engine/vera-embedded/src/host/tests.rs
 \* a_stop_begun_under_a_device_change_drops_the_change (Bounded);
 \* crates/entry-points/defra-node/tests/embedded_vera/device_rebind.rs
-\* a_restart_after_a_failed_switch_binds_the_port_the_first_node_bound
+\* a_switch_binds_the_port_the_first_node_bound
 \* (RebindsFirst).
 
 CONSTANTS

@@ -11,7 +11,7 @@ use crate::provider::{
 };
 use crate::tuning::AcpTuning;
 use acp_light_client::{
-    AcpLightClient, AcpTransport, FreshnessPolicy, HttpWsTransport,
+    AcpLightClient, AcpTransport, FollowedSchedule, FreshnessPolicy, HttpWsTransport,
     ObjectRegistration as LightObjectRegistration,
 };
 use alloy_primitives::{Bytes, FixedBytes, B256};
@@ -23,9 +23,7 @@ use vera_client::administration::{
     Mldsa65EvidenceStore, Mldsa65LiveFinality, Mldsa65ScheduleAnchor,
 };
 use vera_client::VeraClient;
-use vera_domain::{
-    BlockId, ConsensusPublicKey, FinalityTrust as _, Mldsa65TransitionTrust, ModuleId,
-};
+use vera_domain::{BlockId, ConsensusPublicKey, FinalityTrust, Mldsa65TransitionTrust, ModuleId};
 use vera_modules::acp::types::PolicyRecord;
 use vera_modules::vera::command_keys::{command_key_record_key, CommandKeyRecord};
 
@@ -201,10 +199,12 @@ impl Mldsa65FinalityConfig {
 
 enum FinalitySource {
     Legacy(Box<ConsensusPublicKey>),
-    Transition(Box<Mldsa65TransitionTrust>),
     /// The live schedule, and the client it reads committee evidence
     /// through when the provider was given it.
     Live(Arc<Mldsa65LiveFinality>, Option<Arc<VeraClient>>),
+    /// A pinned schedule that follows committee rotations through the
+    /// node's own committee evidence, in memory.
+    Followed(Arc<FollowedSchedule>),
 }
 
 /// Who a provider acts as: a secp256k1 key it is given, or a signer for a key
@@ -292,6 +292,41 @@ impl VeraRsProvider {
             Arc::new(acp),
             trusted_consensus_key,
             genesis,
+            signer,
+            worker,
+            tuning,
+            event_bus,
+            edge,
+        )
+        .await
+    }
+
+    /// As [`with_transition`](Self::with_transition), over HTTP and a
+    /// WebSocket at `rpc_url`, as [`new`](Self::new) reaches its node: for a
+    /// home, whose finality a consensus key does not verify.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn new_with_trust(
+        rpc_url: String,
+        trust: Mldsa65TransitionTrust,
+        signer: Arc<dyn DelegationSigner>,
+        worker: NativeWorker,
+        tuning: &AcpTuning,
+        event_bus: Option<Arc<dyn Bus>>,
+        edge: &edge::Edge,
+    ) -> crate::Result<Self> {
+        let acp = NetworkHeaders {
+            inner: Arc::new(
+                HttpWsTransport::new(&rpc_url, &derive_ws_url(&rpc_url))
+                    .map_err(|e| ProviderError::Config(format!("light client: {e}")))?,
+            ),
+            timeout: tuning.request_timeout,
+            edge: edge.clone(),
+        };
+        let rpc = HttpTransport::new(rpc_url, tuning.request_timeout, edge)?;
+        Self::with_transition(
+            Arc::new(rpc),
+            Arc::new(acp),
+            trust,
             signer,
             worker,
             tuning,
@@ -509,6 +544,10 @@ impl VeraRsProvider {
     /// Open a provider with the deployment's verified mixed-era finality schedule.
     ///
     /// Its pinned genesis and finality policy apply to headers, state proofs and receipts.
+    /// Later committees are admitted from the node's committee evidence, each
+    /// only when its predecessor certified it, and kept in memory. A home's
+    /// revision of the newest certified term is accepted only when that
+    /// term's holder signed it.
     #[allow(clippy::too_many_arguments)]
     pub async fn with_transition(
         rpc: Arc<dyn RpcTransport>,
@@ -521,10 +560,11 @@ impl VeraRsProvider {
         edge: &edge::Edge,
     ) -> crate::Result<Self> {
         let genesis = GenesisSource::Configured(trust.genesis().0 .0);
+        let schedule = Arc::new(FollowedSchedule::new(trust, acp.clone()));
         Self::connect(
             rpc,
             acp,
-            FinalitySource::Transition(Box::new(trust)),
+            FinalitySource::Followed(schedule),
             genesis,
             Actor::Signer(signer),
             worker,
@@ -549,8 +589,15 @@ impl VeraRsProvider {
     ) -> crate::Result<Self> {
         let genesis_id = Arc::new(regolith::sync::OnceCell::new());
         let live = match &finality {
-            FinalitySource::Live(finality, archive) => Some((finality.clone(), archive.clone())),
-            FinalitySource::Legacy(_) | FinalitySource::Transition(_) => None,
+            FinalitySource::Live(finality, archive) => Some((
+                finality.clone() as Arc<dyn FinalityTrust + Send + Sync>,
+                archive.clone(),
+            )),
+            FinalitySource::Followed(schedule) => Some((
+                schedule.clone() as Arc<dyn FinalityTrust + Send + Sync>,
+                None,
+            )),
+            FinalitySource::Legacy(_) => None,
         };
         let light_client = edge::compat(async {
             let named = match genesis {
@@ -583,9 +630,9 @@ impl VeraRsProvider {
                     ),
                 }
                 .map_err(|error| ProviderError::Config(format!("light client: {error}")))?,
-                FinalitySource::Transition(trust) => AcpLightClient::with_transition(
+                FinalitySource::Followed(schedule) => AcpLightClient::with_followed_schedule(
                     acp,
-                    *trust,
+                    schedule,
                     ROOT_BOUND_CACHE_STALENESS,
                     FreshnessPolicy::default(),
                 )

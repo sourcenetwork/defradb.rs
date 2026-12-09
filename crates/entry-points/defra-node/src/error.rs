@@ -138,6 +138,11 @@ pub enum Error {
     #[error(transparent)]
     EmbeddedVera(#[from] vera_embedded::Error),
 
+    /// Recovery can open only a device of an existing shared home.
+    #[cfg(feature = "embedded-vera")]
+    #[error("embedded Vera recovery requires an existing shared home")]
+    EmbeddedVeraRecoveryRequiresHome,
+
     /// The configured keyring could not supply the validator's transport seed.
     #[cfg(feature = "embedded-vera")]
     #[error("failed to open the embedded Vera validator transport key: {0}")]

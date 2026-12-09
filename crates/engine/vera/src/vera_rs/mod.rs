@@ -62,6 +62,6 @@ pub use worker::NativeWorker;
 pub use vera_client::HybridRpcEndpoint;
 
 #[cfg(not(target_arch = "wasm32"))]
-mod voter_staging;
+mod home_trust;
 #[cfg(not(target_arch = "wasm32"))]
-pub use voter_staging::voter_enrollment_context;
+pub use home_trust::HomeTrust;

@@ -37,7 +37,7 @@ required-features = ["node"]
 
 [features]
 # Start and stop the node itself, on the network runtime's cores.
-node = ["dep:vera-node", "dep:vera-client", "vera-client/post-quantum", "dep:vera-modules", "dep:alloy-sol-types", "dep:alloy-primitives", "dep:serde"]
+node = ["dep:vera-node", "dep:vera-client", "vera-client/post-quantum", "dep:vera-modules", "dep:vera-permission", "vera-permission/post-quantum", "dep:alloy-sol-types", "dep:alloy-primitives", "dep:serde"]
 
 [dependencies]
 # The two transports the vera.rs provider is built on, and their errors.
@@ -50,10 +50,10 @@ edge = { path = "../../foundation/edge" }
 # The embedded node's in-process method table. The revision is the one
 # `tools/integration-test` pins for `vera-harness`; the native consumer check
 # refuses a difference.
-vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a0c744c7d59df085bdbc05a814f8ee2e6a8f4e20" }
+vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }
 
 # The node a host starts with the `node` feature, at the same revision.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a0c744c7d59df085bdbc05a814f8ee2e6a8f4e20", optional = true }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a", optional = true }
 # The encoding of the node's consensus key, and of the newest block a
 # header subscription starts with.
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d3966e7189e9043e3a012eeed133c6c0f32538d4" }
@@ -64,6 +64,8 @@ vera-domain = "0.2.0"
 # list as state holds it, and the native signer that submits them.
 vera-modules = { version = "0.2.0", optional = true }
 vera-client = { version = "0.2.0", optional = true }
+# The home's committee of epoch 0, verified against its genesis record.
+vera-permission = { version = "0.2.0", optional = true }
 alloy-sol-types = { workspace = true, optional = true }
 alloy-primitives = { workspace = true, optional = true }
 # The host's record of the address a backup's active device moved to.
@@ -77,14 +79,16 @@ thiserror.workspace = true
 
 [dev-dependencies]
 # The light client's freshness limit, at the revision `crates/engine/vera` builds on.
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "a0c744c7d59df085bdbc05a814f8ee2e6a8f4e20" }
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }
 # The document ACP layer the stopped-node test asks through.
 acp = { path = "../../engine/acp" }
 identity = { path = "../../building-blocks/identity" }
 # The term certificate the takeover test approves as the deployment's operator.
 vera-client = "0.2.0"
 # The node the tests host in their own process.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a0c744c7d59df085bdbc05a814f8ee2e6a8f4e20" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }
+# The genesis record of a home that lists several devices' voter keys.
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d3966e7189e9043e3a012eeed133c6c0f32538d4" }
 edge = { path = "../../foundation/edge", features = ["testing"] }
 events = { path = "../../foundation/events" }

@@ -31,6 +31,13 @@ pub(crate) async fn create_document_acp(
         #[cfg(feature = "vera")]
         crate::DocumentAcpConfig::Vera(remote)
         | crate::DocumentAcpConfig::VeraTransition(remote, _) => {
+            if remote.home.is_some() && matches!(config, crate::DocumentAcpConfig::VeraTransition(..))
+            {
+                return Err(Error::VeraProvider(vera::ProviderError::Config(
+                    "Vera home trust and an explicit ML-DSA transition pin are mutually exclusive"
+                        .into(),
+                )));
+            }
             let edge = remote_edge(network)?;
             let worker = {
                 let (directory, keyring, deployment) = (
@@ -45,7 +52,25 @@ pub(crate) async fn create_document_acp(
                 .map_err(Error::EdgeRuntime)?
                 .map_err(Error::VeraProvider)?
             };
-            let provider = if let crate::DocumentAcpConfig::VeraTransition(_, finality) = config {
+            let provider = if let Some(home) = &remote.home {
+                let signer: Arc<dyn vera::vera_rs::DelegationSigner> = match &remote.actor {
+                    crate::VeraActor::Secp256k1Key(key) => Arc::new(
+                        vera::vera_rs::Secp256k1Signer::from_slice(key)
+                            .map_err(|error| Error::VeraProvider(error.into()))?,
+                    ),
+                    crate::VeraActor::Signer(signer) => Arc::clone(signer),
+                };
+                vera::VeraRsProvider::new_with_trust(
+                    remote.rpc_address.clone(),
+                    home.schedule().map_err(Error::VeraProvider)?,
+                    signer,
+                    worker,
+                    &remote.tuning,
+                    event_bus,
+                    &edge,
+                )
+                .await
+            } else if let crate::DocumentAcpConfig::VeraTransition(_, finality) = config {
                 let genesis = remote.genesis_id.ok_or_else(|| {
                     Error::VeraProvider(vera::ProviderError::Config(
                         "ML-DSA finality requires a configured Vera genesis ID".into(),
@@ -264,6 +289,7 @@ mod tests {
                     rpc_address: "http://127.0.0.1:1".into(),
                     consensus_key: "not-a-key".into(),
                     genesis_id: None,
+                    home: None,
                     deployment_id: 9001,
                     actor: crate::VeraActor::Secp256k1Key(vec![7; 32]),
                     worker_dir: worker_dir.clone(),

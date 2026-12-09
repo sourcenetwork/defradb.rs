@@ -12,7 +12,6 @@
 use std::sync::Arc;
 
 use acp_light_client::{AcpLightClient, ProofClient};
-use vera_client::administration::Mldsa65LiveFinality;
 use vera_client::VeraClient;
 use vera_domain::{Block, FinalityTrust, HomeSigner, LightBlock, LightBlockError, TermChange};
 
@@ -24,12 +23,12 @@ pub(crate) struct HolderTrust {
     live: Option<Live>,
 }
 
-/// A live schedule names the device that signed a home's revision. The
-/// light client's proof client verifies under the same schedule and does
-/// not name it.
+/// A schedule that follows committee rotations names the device that
+/// signed a home's revision. The light client's proof client verifies under
+/// the same schedule and does not name it.
 #[derive(Clone)]
 struct Live {
-    finality: Arc<Mldsa65LiveFinality>,
+    finality: Arc<dyn FinalityTrust + Send + Sync>,
     /// The client the schedule reads committee evidence through, when the
     /// provider was given it: it holds the certified term as well, so its
     /// certified reads refuse the same revisions.
@@ -48,8 +47,8 @@ pub(crate) enum RevisionError {
 }
 
 impl HolderTrust {
-    /// Under a consensus key or a pinned schedule: no revision names a
-    /// signer, and the light client's verification stands as it is.
+    /// Under a consensus key: no revision names a signer, and the light
+    /// client's verification stands as it is.
     pub(crate) fn unsigned(light_client: Arc<AcpLightClient>) -> Self {
         Self {
             light_client,
@@ -57,10 +56,12 @@ impl HolderTrust {
         }
     }
 
-    /// Under a live schedule, which names a home's signer.
+    /// Under a schedule the light client follows, persisted
+    /// (`Mldsa65LiveFinality`) or in memory (`FollowedSchedule`): either
+    /// names a home's signer.
     pub(crate) fn live(
         light_client: Arc<AcpLightClient>,
-        finality: Arc<Mldsa65LiveFinality>,
+        finality: Arc<dyn FinalityTrust + Send + Sync>,
         archive: Option<Arc<VeraClient>>,
     ) -> Self {
         Self {

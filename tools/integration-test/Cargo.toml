@@ -106,7 +106,7 @@ rcgen = "0.14"
 rustls.workspace = true
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a0c744c7d59df085bdbc05a814f8ee2e6a8f4e20" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }
 mantra-macros = "0.9"
 vera-client = "0.2.0"
 vera-domain = "0.2.0"

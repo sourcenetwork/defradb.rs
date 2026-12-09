@@ -18,28 +18,6 @@ pub use crate::vera_config::VeraActor as EmbeddedVeraActor;
 pub enum EmbeddedVeraTransport {
     /// Use the supplied seeds and proof endpoint.
     Provided(vera_embedded::HostTransport),
-    /// Follow locally and relay signed writes to the active device's RPC endpoint.
-    PairedBackup {
-        /// Device credentials and the RPC route used to refresh proof evidence.
-        transport: vera_embedded::HostTransport,
-        /// Finality pins provisioned with the verified deployment anchor.
-        finality: Option<crate::Mldsa65FinalityConfig>,
-    },
-    /// Reopen a retired voter using the local committee archive and its certified follow route.
-    RetiredBackup {
-        /// Protected device credentials and the certified successor's RPC route.
-        transport: vera_embedded::HostTransport,
-        /// Finality pins matching the original installed deployment.
-        finality: crate::Mldsa65FinalityConfig,
-    },
-    /// Serve as a switchable active device and retain its authenticated follow route.
-    PairedActive {
-        /// Admitted device credentials. A recovered promotion supplies the certified
-        /// validator seed from its own keyring. Otherwise the incumbent's keyring slot is used.
-        transport: vera_embedded::HostTransport,
-        /// Pinned finality of this deployment.
-        finality: crate::Mldsa65FinalityConfig,
-    },
     /// Use a validator seed in the configured keyring.
     KeyringValidator {
         /// Create the seed if it is absent when initializing a deployment.
@@ -57,8 +35,8 @@ impl Default for EmbeddedVeraTransport {
 
 /// vera.rs document ACP from a single-validator Vera node the DefraDB node
 /// starts before document ACP and stops on shutdown. The node is reached
-/// in-process; every read is still verified against the deployment's
-/// consensus key.
+/// in-process; every read is still verified under the home's committees,
+/// rooted in its genesis record.
 #[derive(Clone)]
 pub struct EmbeddedVeraConfig {
     /// Directory the Vera node owns. It must not hold another store.
@@ -68,8 +46,8 @@ pub struct EmbeddedVeraConfig {
     /// their deployment from its record instead.
     pub deployment: EmbeddedVeraDeployment,
     /// Which of the account's devices this node's Vera node is: the only
-    /// one, the active one with the key material the host holds, or a
-    /// backup of the active one.
+    /// one, the active one, or a backup of the active one. Each holds its
+    /// own keys alone.
     pub device: EmbeddedVeraDevice,
     /// Host-held hybrid transport keys and the proof refresh endpoint.
     pub transport: EmbeddedVeraTransport,
@@ -153,6 +131,7 @@ impl Eq for EmbeddedVeraConfig {}
 pub struct EmbeddedVeraTrust {
     /// The deployment's chain identifier.
     pub chain_id: u64,
-    /// Hex consensus key every proof and header is verified against.
-    pub consensus_key: String,
+    /// The home's trust root, which every proof and header is verified
+    /// under.
+    pub home: vera::vera_rs::HomeTrust,
 }

@@ -325,8 +325,9 @@ fn a_verified_update_is_refused_when_the_chain_cannot_be_reached() {
             .with_http(defra_node::HttpConfig::with_listener(listener).unwrap())
             .with_vera(VeraConfig {
                 rpc_address: format!("http://{rpc}"),
-                consensus_key: trust.consensus_key,
+                consensus_key: String::new(),
                 genesis_id: None,
+                home: Some(trust.home),
                 deployment_id: trust.chain_id,
                 actor: VeraActor::Signer(Arc::clone(&actor)),
                 worker_dir: home.path().join("worker"),

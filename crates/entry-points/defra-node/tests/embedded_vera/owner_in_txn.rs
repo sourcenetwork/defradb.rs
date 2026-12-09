@@ -201,10 +201,9 @@ impl Home {
             trust.chain_id,
         )
         .expect("worker");
-        let provider = vera::VeraRsProvider::new_with_signer(
+        let provider = vera::VeraRsProvider::new_with_trust(
             format!("http://{}", self.rpc),
-            &trust.consensus_key,
-            vera::vera_rs::GenesisSource::Unnamed,
+            trust.home.schedule().expect("home trust"),
             Arc::clone(&self.signer),
             worker,
             &vera::AcpTuning::default(),

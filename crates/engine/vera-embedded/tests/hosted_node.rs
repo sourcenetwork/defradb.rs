@@ -17,6 +17,8 @@ mod backup_owed;
 mod backup_owed_rpc;
 #[path = "hosted_node/sealed_bulletin.rs"]
 mod sealed_bulletin;
+#[path = "support/home.rs"]
+mod support;
 
 const DEPLOYMENT: u64 = 9404;
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
@@ -69,12 +71,13 @@ async fn once_the_node_stops_the_provider_verifies_no_new_decision() {
         .expect("keyring");
     let worker =
         NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT).expect("worker");
-    let provider = VeraRsProvider::with_transport(
+    let provider = VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        node.consensus_key(),
-        vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-        &[42; 32],
+        node.home_trust().expect("home trust"),
+        std::sync::Arc::new(
+            vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+        ),
         worker,
         &tuning,
         None,
@@ -109,39 +112,13 @@ async fn once_the_node_stops_the_provider_verifies_no_new_decision() {
 }
 
 #[nuclei::test]
-async fn a_retirement_wait_does_not_block_an_ordinary_stop() {
-    let directory = tempfile::tempdir().unwrap();
-    let edge = edge::testing::edge();
-    let node = HostedNode::start(config(directory.path()), &edge)
-        .await
-        .expect("hosted node");
-    assert!(node.is_active().await);
-    assert_eq!(node.planned_retirement(), None);
-
-    let thread_watch = node.retirement_watch().expect("watch for the active node");
-    let waiting = node.wait_for_planned_retirement();
-    let (retired, stopped) = edge
-        .timeout(Duration::from_secs(10), async {
-            futures::join!(waiting, node.stop())
-        })
-        .await
-        .expect("ordinary stop must not wait on the retirement watcher");
-    assert_eq!(retired, None);
-    stopped.expect("stop");
-    assert_eq!(thread_watch.wait().await, None);
-    assert!(node.retirement_watch().is_none());
-    assert!(!node.is_active().await);
-    assert!(node.complete_switch().await.is_err());
-}
-
-#[nuclei::test]
 async fn a_stopped_nodes_deployment_is_reopened_by_the_next() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
     let first = HostedNode::start(config(directory.path()), &edge)
         .await
         .expect("hosted node");
-    let key = first.consensus_key().to_owned();
+    let genesis = first.genesis_id();
     // A transport that outlives the node does not keep its directory.
     let transport = first.transport(Duration::from_secs(5));
     first.stop().await.expect("stop");
@@ -164,7 +141,7 @@ async fn a_stopped_nodes_deployment_is_reopened_by_the_next() {
     let second = HostedNode::start(config(directory.path()), &edge)
         .await
         .expect("reopened node");
-    assert_eq!(second.consensus_key(), key);
+    assert_eq!(second.genesis_id(), genesis);
     second.stop().await.expect("stop");
 }
 
@@ -233,12 +210,13 @@ async fn a_dropped_provider_lets_go_of_its_worker_at_once() {
     let keyring = keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
         .expect("keyring");
     let worker_dir = directory.path().join("worker");
-    let provider = VeraRsProvider::with_transport(
+    let provider = VeraRsProvider::with_transition(
         transport.clone(),
         transport.clone(),
-        node.consensus_key(),
-        vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-        &[42; 32],
+        node.home_trust().expect("home trust"),
+        std::sync::Arc::new(
+            vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+        ),
         NativeWorker::open(&worker_dir, &keyring, DEPLOYMENT).expect("worker"),
         &tuning,
         None,
@@ -309,22 +287,21 @@ async fn a_node_on_port_zero_reports_the_port_it_bound() {
     ));
 }
 
-/// An active device whose host holds the key material and passes no
-/// switching is a lone validator: it refuses any device listed at runtime
-/// and goes on serving, under the same consensus key.
+/// An active device that passes no switching is a lone validator: it
+/// refuses any device listed at runtime and goes on serving the same
+/// deployment.
 #[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
 async fn a_host_held_lone_validator_refuses_devices_and_runs_on() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
     let mut config = config(directory.path());
-    let deployment = config.deployment.deal(config.listen).expect("deployment");
     config.device = vera_embedded::HostDevice::Active {
-        deployment: Box::new(deployment),
+        record: None,
         switching: None,
     };
     let node = HostedNode::start(config, &edge).await.expect("hosted node");
-    let key = node.consensus_key().to_owned();
+    let genesis = node.genesis_id();
 
     let device = vera_embedded::Device {
         key: vera_embedded::DeviceKey::generate()
@@ -349,7 +326,7 @@ async fn a_host_held_lone_validator_refuses_devices_and_runs_on() {
     vera::vera_rs::RpcTransport::call(&transport, "vera_nodeStatus", serde_json::json!([]), 4096)
         .await
         .expect("the node serves on");
-    assert_eq!(node.consensus_key(), key);
+    assert_eq!(node.genesis_id(), genesis);
     node.stop().await.expect("stop");
 }
 
@@ -501,12 +478,13 @@ async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
     let tuning = AcpTuning::default();
     let transport = Arc::new(node.transport(tuning.request_timeout));
     let connect = |worker| {
-        VeraRsProvider::with_transport(
+        VeraRsProvider::with_transition(
             transport.clone(),
             transport.clone(),
-            node.consensus_key(),
-            vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-            &[42; 32],
+            node.home_trust().expect("home trust"),
+            std::sync::Arc::new(
+                vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+            ),
             worker,
             &tuning,
             None,
@@ -646,145 +624,158 @@ async fn staged_hybrid_worker_activates_only_after_certified_enrollment() {
     node.stop().await.unwrap();
 }
 
+/// A backup the account key listed enrolls the voter key it generated in its
+/// own directory, and its active device applies the enrollment. No key
+/// moves: the active device keeps its own voter key and the backup holds
+/// one seed. Within the epoch of the enrollment the key does not count yet,
+/// so a takeover is refused with `NotListed` and the backup runs on.
 #[nuclei::test]
-async fn a_hybrid_backup_stages_and_reissues_a_distinct_finality_voter_key() {
-    use commonware_codec::{Copying, DecodeExt as _};
-    use vera_embedded::{DeviceKey, HostDevice, TransportSeed};
+#[mantra_macros::req_test("defra.acp.vera_embedded_device_terms")]
+async fn a_listed_backup_enrolls_its_own_voter_key() {
+    use vera_embedded::{DeviceKey, HostDevice, Switching, TermRefusal};
 
     let active_dir = tempfile::tempdir().unwrap();
     let backup_dir = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
-    let device = DeviceKey::generate().unwrap();
-    let listed: [u8; 32] = device.public_key().as_ref().try_into().unwrap();
+    let creator = DeviceKey::generate().unwrap();
+    let joining = DeviceKey::generate().unwrap();
 
-    let validator = TransportSeed::generate().unwrap();
     let mut settings = config(active_dir.path());
-    settings.deployment.devices.push(device.public_key());
-    let deployment = settings
-        .deployment
-        .deal_with_transport(settings.listen, Some(&validator))
-        .unwrap();
-    settings.transport.validator = Some(validator);
+    settings.deployment.devices.push(creator.public_key());
     settings.device = HostDevice::Active {
-        deployment: Box::new(deployment.clone()),
-        switching: Some(vera_embedded::Switching::new(
-            DeviceKey::generate().unwrap(),
-            Vec::new(),
-        )),
+        record: None,
+        switching: Some(Switching::new(creator.clone(), Vec::new())),
     };
-    let active = HostedNode::start_serving(settings, Some("127.0.0.1:0".parse().unwrap()), &edge)
-        .await
-        .unwrap();
-
-    let joining_seed = TransportSeed::generate().unwrap();
-    let challenge = active.device_transport_context(listed).await.unwrap();
-    assert_eq!(challenge.genesis_id, active.genesis_id());
-    assert_eq!(challenge.device, listed);
-    let enrollment = joining_seed
-        .device_enrollment(
-            &challenge.genesis_id,
-            challenge.sequence,
-            challenge.device,
-            challenge.admission,
-        )
-        .unwrap();
+    let active = HostedNode::start(settings, &edge).await.unwrap();
     let request = active
-        .device_transport_request(&enrollment, now() + 300)
+        .device_request(DeviceChange::Add(joining.public_key()), now() + 300)
         .await
         .unwrap();
     active.administer(&approved(request)).await.unwrap();
-    let bytes = hex::decode(active.consensus_key()).unwrap();
-    let trusted = vera_domain::ConsensusPublicKey::decode(Copying(bytes.as_slice())).unwrap();
-    let evidence = active
-        .device_transport_evidence(&listed, 0, &trusted)
+    active
+        .set_devices(vec![vera_embedded::Device {
+            key: joining.public_key(),
+            address: "127.0.0.1:1".parse().unwrap(),
+        }])
         .await
         .unwrap();
 
     let mut settings = config(backup_dir.path());
     settings.device = HostDevice::Backup {
-        record: deployment.record().to_vec(),
+        record: active.record().to_vec(),
         active: active.consensus_addr(),
-        switching: Some(vera_embedded::Switching::new(device, Vec::new())),
+        switching: Some(Switching::new(
+            joining.clone(),
+            vec![vera_embedded::Device {
+                key: creator.public_key(),
+                address: active.consensus_addr(),
+            }],
+        )),
     };
-    let joining_public = joining_seed.public_key();
-    settings.transport.device = Some(joining_seed);
-    settings.transport.proof_rpc = Some(format!("http://{}", active.rpc_addr().unwrap()));
     let backup = HostedNode::start(settings, &edge).await.unwrap();
-    let proof = backup
-        .device_transport_evidence(&listed, evidence.height(), &trusted)
-        .await
-        .unwrap();
-    assert!(proof.height() >= evidence.height());
+    let listed = <[u8; 32]>::try_from(joining.public_key().as_ref()).unwrap();
+    let request = loop {
+        // The backup signs against the admission its own state holds.
+        match backup.voter_enrollment_request(now() + 300).await {
+            Ok(request) => break request,
+            Err(_)
+                if !backup
+                    .devices()
+                    .await
+                    .is_ok_and(|set| set.listed().any(|d| d == listed)) =>
+            {
+                edge.sleep(Duration::from_millis(100)).await;
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    active.administer(&approved(request)).await.unwrap();
 
-    let tuning = AcpTuning::default();
-    let route = format!("http://{}", active.rpc_addr().unwrap());
-    assert!(matches!(
-        active.stage_voter_key(&route, None, &tuning, None).await,
-        Err(vera_embedded::Error::Host(HostError::VoterStaging(reason)))
-            if reason.contains("must be an embedded backup")
-    ));
-    let initial_sequence = active
-        .device_transport_context(listed)
-        .await
-        .unwrap()
-        .sequence;
-    let staged = backup
-        .stage_voter_key(&route, None, &tuning, None)
-        .await
-        .unwrap();
-    let identity = deployment.keys().public_key();
-    let identity_bytes: [u8; 32] = identity.as_ref().try_into().unwrap();
-    let address = vera_node::validator_address(&identity);
-    assert_eq!(staged.enrollment.identity, identity_bytes);
-    assert_ne!(staged.enrollment.identity, listed);
-    assert_ne!(staged.enrollment.public_key, joining_public);
-    assert_eq!(staged.enrollment.address, address.0);
-    assert_eq!(
-        active
-            .device_transport_context(listed)
-            .await
-            .unwrap()
-            .sequence,
-        initial_sequence
+    let seeds = |directory: &Path| {
+        std::fs::read_dir(directory.join("mldsa65-voters"))
+            .map(Iterator::count)
+            .unwrap_or(0)
+    };
+    assert_eq!(seeds(backup_dir.path()), 1);
+    assert_eq!(seeds(active_dir.path()), 1);
+
+    let change = backup.takeover_change().await.unwrap();
+    let certificate = vera_embedded::TermCertificate::by_operators(
+        change,
+        vec![vera_client::term::approve_term(&change, 0, &account()).unwrap()],
     );
-
-    let other = DeviceKey::generate().unwrap().public_key();
-    let change = active
-        .device_request(DeviceChange::Add(other), now() + 300)
+    let refused = backup
+        .take_over(certificate)
         .await
-        .unwrap();
-    active.administer(&approved(change)).await.unwrap();
-    let reissued = backup
-        .stage_voter_key(&route, None, &tuning, Some(staged.key_id.0))
-        .await
-        .unwrap();
-    assert_eq!(reissued.key_id, staged.key_id);
-    assert_eq!(reissued.enrollment.public_key, staged.enrollment.public_key);
-    assert_eq!(reissued.enrollment.admission, staged.enrollment.admission);
-    assert_eq!(
-        active
-            .device_transport_context(listed)
-            .await
-            .unwrap()
-            .sequence,
-        initial_sequence + 1
+        .expect_err("the key counts from the next epoch");
+    let Error::Host(refused) = refused else {
+        panic!("expected a host error, got {refused}");
+    };
+    assert!(
+        matches!(refused.term_refusal(), Some(TermRefusal::NotListed { .. })),
+        "{refused}"
     );
+    assert!(refused.node_runs());
+    assert!(!backup.is_active().await);
 
-    let seeds = backup_dir.path().join("mldsa65-voters");
-    assert_eq!(std::fs::read_dir(&seeds).unwrap().count(), 1);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = seeds.join(format!("{}.seed", hex::encode(staged.key_id)));
-        assert_eq!(
-            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-    assert!(!active_dir.path().join("mldsa65-voters").exists());
-
-    assert!(!active_dir.path().join("mldsa65-transport").exists());
-    assert!(!backup_dir.path().join("mldsa65-transport").exists());
     backup.stop().await.unwrap();
     active.stop().await.unwrap();
+}
+
+#[nuclei::test]
+#[ignore = "Finalizes 65 short epochs; nightly Vera feature tests"]
+#[mantra_macros::req_test("defra.acp.vera_embedded_device_terms")]
+async fn a_cold_host_verifies_committee_history_before_its_first_device_change() {
+    use vera_embedded::{DeviceKey, HostDevice, Switching};
+    use vera_node::{EmbeddedNode, SoloGenesis};
+
+    let directory = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let creator = DeviceKey::generate().unwrap();
+    let mut settings = config(directory.path());
+    let identity = SoloGenesis {
+        sealed_bulletin: false,
+        chain_id: DEPLOYMENT,
+        operators: serde_json::from_value(serde_json::json!({
+            "threshold": 1,
+            "keys": [ACCOUNT_KEY],
+        }))
+        .unwrap(),
+        timestamp: settings.deployment.created,
+        policies: Vec::new(),
+        devices: vec![creator.public_key()],
+    };
+    let record = support::home(&identity, &[directory.path()]);
+    let switching = Switching::new(creator, Vec::new());
+    let mut seed = support::validating(directory.path(), &record, settings.listen);
+    seed.switching = Some(switching.clone());
+    seed.pacing = None;
+    let node = EmbeddedNode::start(seed).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(1_200);
+    loop {
+        let status: vera_jsonrpc::NodeStatus =
+            node.rpc().call_empty("vera_nodeStatus").await.unwrap();
+        if status.finalized_epoch.is_some_and(|epoch| epoch >= 65) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "65 epochs finalized");
+        edge.sleep(Duration::from_millis(250)).await;
+    }
+    let genesis = node.genesis_id().0;
+    node.stop().await.unwrap();
+
+    settings.device = HostDevice::Active {
+        record: Some(record),
+        switching: Some(switching),
+    };
+    let host = HostedNode::start(settings, &edge).await.unwrap();
+    assert_eq!(host.genesis_id(), genesis);
+    let joining = DeviceKey::generate().unwrap().public_key();
+    let request = host
+        .device_request(DeviceChange::Add(joining.clone()), now() + 300)
+        .await
+        .unwrap();
+    host.administer(&approved(request)).await.unwrap();
+    assert!(lists(&host, &joining).await);
+    host.stop().await.unwrap();
 }

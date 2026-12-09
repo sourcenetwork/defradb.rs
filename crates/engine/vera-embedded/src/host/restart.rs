@@ -7,7 +7,6 @@
 //! the provider built on the host's transports reaches it without being
 //! built again.
 
-use commonware_codec::Encode as _;
 use futures::future::{select, Either};
 use vera_node::EmbeddedNode;
 
@@ -55,12 +54,6 @@ impl HostedNode {
             return Err(HostError::NotRunning);
         }
         let mut held = self.held.replace().await;
-        if let Some(retirement) = self
-            .planned_retirement()
-            .filter(|_| held.node.is_some() || device.is_some() || !held.device.is_backup())
-        {
-            return Err(HostError::Retired(retirement));
-        }
         if held.node.is_some() {
             return Err(HostError::Running);
         }
@@ -92,7 +85,7 @@ impl HostedNode {
             Bounded::Stopped => return Err(HostError::NotRunning),
             Bounded::Runtime(error) => return Err(HostError::Runtime(error)),
         };
-        if hex::encode(node.consensus_key().encode()) != self.consensus_key {
+        if node.genesis_id().0 != self.genesis_id {
             held.device = earlier;
             let stop = self.stop_foreign(node).await.err().map(Box::new);
             return Err(HostError::OtherDeployment {

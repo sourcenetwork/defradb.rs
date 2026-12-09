@@ -38,42 +38,6 @@ fn config(directory: &Path) -> HostConfig {
 }
 
 #[nuclei::test]
-async fn a_retired_target_is_unroutable_and_cannot_restart_as_active() {
-    let directory = tempfile::tempdir().unwrap();
-    let edge = edge::testing::edge();
-    let host = HostedNode::start(config(directory.path()), &edge)
-        .await
-        .expect("hosted node");
-    let retirement = vera_node::PlannedVoterRetirement {
-        term: 3,
-        cut: vera_domain::TermCut {
-            height: 127,
-            block: alloy_primitives::B256::repeat_byte(9),
-        },
-        successor_epoch: 4,
-    };
-
-    // Hold the slot exclusively to check that the status and transport read
-    // the retirement signal without waiting for a switch to release it.
-    let replacing = host.held.replace().await;
-    host.link.retire_fixture(retirement);
-    assert_eq!(host.planned_retirement(), Some(retirement));
-    assert!(host.link.rpc().is_none());
-    assert!(!host.is_active().await);
-    drop(replacing);
-
-    assert!(matches!(
-        host.complete_switch().await,
-        Err(Error::Host(HostError::Retired(record))) if record == retirement
-    ));
-    assert!(matches!(
-        host.restart(HostDevice::Alone).await,
-        Err(Error::Host(HostError::Retired(record))) if record == retirement
-    ));
-    host.stop().await.expect("stop");
-}
-
-#[nuclei::test]
 async fn follow_recovery_refuses_a_stopped_active_slot() {
     let directory = tempfile::tempdir().unwrap();
     let edge = edge::testing::edge();
@@ -163,11 +127,20 @@ async fn a_stop_begun_under_a_device_change_drops_the_change() {
 /// The announced address and the account's devices reach the node's
 /// settings as the host configured them. An active device of a shared
 /// deployment switches even while it lists no device, so one can be added
-/// later; a host-held lone validator starts without switching, as a node
-/// with no peers.
-#[test]
+/// later; a lone validator starts without switching, as a node with no
+/// peers. A device that took the deployment over opens it from its record,
+/// as a validator.
+#[nuclei::test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
-fn the_announced_address_and_the_devices_reach_the_node() {
+async fn the_announced_address_and_the_devices_reach_the_node() {
+    let created = tempfile::tempdir().unwrap();
+    let edge = edge::testing::edge();
+    let host = HostedNode::start(config(created.path()), &edge)
+        .await
+        .expect("hosted node");
+    let record = host.record().to_vec();
+    host.stop().await.expect("stop");
+
     let directory = tempfile::tempdir().unwrap();
     let mut config = config(directory.path());
     config.dialable = Some("192.0.2.7:7400".parse().expect("address"));
@@ -175,24 +148,9 @@ fn the_announced_address_and_the_devices_reach_the_node() {
     assert_eq!(alone.p2p_dialable, config.dialable);
     assert!(alone.switching.is_none(), "a lone device does not switch");
 
-    let deployment = config
-        .deployment
-        .deal("127.0.0.1:0".parse().expect("address"))
-        .expect("deployment");
-    config.device = HostDevice::Active {
-        deployment: Box::new(deployment.clone()),
-        switching: None,
-    };
-    let held = device::settings(&config).expect("settings");
-    assert_eq!(held.p2p_dialable, config.dialable);
-    assert!(
-        held.switching.is_none(),
-        "a host-held lone validator does not switch"
-    );
-
     let key = DeviceKey::generate().expect("transport key");
     config.device = HostDevice::Active {
-        deployment: Box::new(deployment.clone()),
+        record: None,
         switching: Some(Switching::new(key.clone(), Vec::new())),
     };
     let active = device::settings(&config).expect("settings");
@@ -201,12 +159,23 @@ fn the_announced_address_and_the_devices_reach_the_node() {
     assert!(switching.devices.is_empty());
     assert_eq!(switching.device_key.public_key(), key.public_key());
 
+    config.device = HostDevice::Active {
+        record: Some(record.clone()),
+        switching: Some(Switching::new(key.clone(), Vec::new())),
+    };
+    let took_over = device::settings(&config).expect("settings");
+    assert!(
+        matches!(took_over.role, vera_node::DeviceRole::Active),
+        "a device that took over validates"
+    );
+    assert_eq!(took_over.genesis.chain_id, 9406);
+
     let other = Device {
         key: DeviceKey::generate().expect("transport key").public_key(),
         address: "192.0.2.8:7400".parse().expect("address"),
     };
     config.device = HostDevice::Backup {
-        record: deployment.record().to_vec(),
+        record,
         active: "192.0.2.8:7400".parse().expect("address"),
         switching: Some(Switching::new(key, vec![other.clone()])),
     };
@@ -230,17 +199,14 @@ async fn an_unreadable_active_record_fails_only_a_backups_start() {
     let host = HostedNode::start(config(alone.path()), &edge)
         .await
         .expect("a lone validator does not read the record");
+    let record = host.record().to_vec();
     host.stop().await.expect("stop");
 
     let directory = tempfile::tempdir().unwrap();
     unreadable(directory.path());
     let mut backup = config(directory.path());
-    let deployment = backup
-        .deployment
-        .deal("127.0.0.1:0".parse().expect("address"))
-        .expect("deployment");
     backup.device = HostDevice::Backup {
-        record: deployment.record().to_vec(),
+        record,
         active: "127.0.0.1:9".parse().expect("address"),
         switching: None,
     };
@@ -258,4 +224,11 @@ async fn an_unreadable_active_record_fails_only_a_backups_start() {
         !refused.node_runs(),
         "a failed start leaves no node running"
     );
+}
+
+#[test]
+fn startup_trust_failure_reports_a_stopped_node() {
+    let receipt_error = HostError::Trust("invalid home committee".into());
+    assert!(receipt_error.node_runs());
+    assert!(!HostError::StartTrust(Box::new(receipt_error)).node_runs());
 }

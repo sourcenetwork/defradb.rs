@@ -10,14 +10,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use defra_node::vera_embedded::{
-    Device, DeviceKey, DeviceRefusal, Error as VeraError, HostError, SoloDeployment, Switching,
+    Device, DeviceKey, DeviceRefusal, Error as VeraError, HostError, Switching,
 };
 use defra_node::{EmbeddedVeraDevice, Error, Node};
 use vera::vera_rs::RpcTransport as _;
 
-use super::switching::{
-    certify, device, eventually, free_address, identity, listing, until_settled, vera,
-};
+use super::switching::{certify, device, eventually, free_address, until_settled, vera};
 use super::{create_user, created, reads_doc, users, POLICY};
 
 /// How long a device the active one no longer lists is watched for a block.
@@ -41,13 +39,13 @@ fn refusal(result: defra_node::Result<()>) -> DeviceRefusal {
 }
 
 /// The laptop, active and listing no device, on a port the system picks.
-pub(super) async fn laptop(directory: &Path, deployment: &SoloDeployment, key: &DeviceKey) -> Node {
+pub(super) async fn laptop(directory: &Path, deployment: &[u8], key: &DeviceKey) -> Node {
     device(
         directory,
         42,
         "127.0.0.1:0".parse().expect("address"),
         EmbeddedVeraDevice::Active {
-            deployment: Box::new(deployment.clone()),
+            record: Some(deployment.to_vec()),
             switching: Some(Switching::new(key.clone(), Vec::new())),
         },
     )
@@ -58,7 +56,7 @@ pub(super) async fn laptop(directory: &Path, deployment: &SoloDeployment, key: &
 /// account's other device.
 pub(super) async fn phone(
     directory: &Path,
-    deployment: &SoloDeployment,
+    deployment: &[u8],
     key: &DeviceKey,
     listen: SocketAddr,
     laptop: Device,
@@ -68,7 +66,7 @@ pub(super) async fn phone(
         43,
         listen,
         EmbeddedVeraDevice::Backup {
-            record: deployment.record().to_vec(),
+            record: deployment.to_vec(),
             active: laptop.address,
             switching: Some(Switching::new(key.clone(), vec![laptop])),
         },
@@ -110,7 +108,7 @@ fn a_backup_added_at_runtime_catches_up_and_a_removed_one_is_cut_off() {
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let deployment = listing(&[&keys[0]]).deal(free_address()).expect("deployment");
+        let deployment = super::home::deal(&[(&keys[0], directories[0].path())]);
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
         let address = laptop
             .embedded_vera_consensus_addr()
@@ -197,9 +195,10 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
             DeviceKey::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         ];
-        let deployment = listing(&[&keys[0], &keys[1]])
-            .deal(free_address())
-            .expect("deployment");
+        let deployment = super::home::deal(&[
+            (&keys[0], directories[0].path()),
+            (&keys[1], directories[1].path()),
+        ]);
         let laptop = laptop(directories[0].path(), &deployment, &keys[0]).await;
         let address = laptop.embedded_vera_consensus_addr().expect("listener");
         let phone_listen = free_address();
@@ -229,7 +228,7 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
         let change = until_settled(|| vera(&laptop).hand_over(&successor)).await;
         let certificate = certify(change);
         phone
-            .take_over_embedded_vera(deployment.keys().clone(), certificate.clone())
+            .take_over_embedded_vera(certificate.clone())
             .await
             .expect("the phone takes over");
         let discarded = vera(&laptop).follow(certificate).await.expect("follow");
@@ -247,7 +246,7 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
         let change = until_settled(|| vera(&phone).hand_over(&successor)).await;
         let certificate = certify(change);
         laptop
-            .take_over_embedded_vera(deployment.keys().clone(), certificate.clone())
+            .take_over_embedded_vera(certificate.clone())
             .await
             .expect("the laptop takes over again");
         vera(&phone).follow(certificate).await.expect("follow");
@@ -266,7 +265,7 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
         let change = until_settled(|| vera(&laptop).hand_over(&successor)).await;
         let certificate = certify(change);
         phone
-            .take_over_embedded_vera(deployment.keys().clone(), certificate.clone())
+            .take_over_embedded_vera(certificate.clone())
             .await
             .expect("the phone takes over again");
         vera(&laptop).follow(certificate).await.expect("follow");
@@ -278,21 +277,19 @@ fn a_device_list_set_at_runtime_outlives_a_handover_and_its_return() {
     .unwrap();
 }
 
-/// A device whose host holds the key material and passes no switching is a
-/// lone validator: a device listed at runtime is refused, and the node goes
-/// on finalizing.
+/// An active device that passes no switching is a lone validator: a device
+/// listed at runtime is refused, and the node goes on finalizing.
 #[test]
 #[mantra_macros::req_test("defra.acp.vera_embedded_devices")]
-fn a_host_held_lone_validator_refuses_devices_and_runs_on() {
+fn a_lone_active_device_refuses_devices_and_runs_on() {
     workers::block_on(async {
         let directory = tempfile::tempdir().unwrap();
-        let deployment = identity().deal(free_address()).expect("deployment");
         let alone = device(
             directory.path(),
             42,
             "127.0.0.1:0".parse().expect("address"),
             EmbeddedVeraDevice::Active {
-                deployment: Box::new(deployment),
+                record: None,
                 switching: None,
             },
         )

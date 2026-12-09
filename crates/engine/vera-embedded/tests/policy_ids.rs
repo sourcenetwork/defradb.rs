@@ -66,11 +66,10 @@ async fn provider(
         .expect("keyring");
     let worker = NativeWorker::open(&directory.join(name).join("worker"), &keyring, DEPLOYMENT)
         .expect("worker");
-    VeraRsProvider::with_signer(
+    VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        node.consensus_key(),
-        vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
+        node.home_trust().expect("home trust"),
         signer,
         worker,
         &tuning,
