@@ -296,6 +296,12 @@ pub struct NodeInitOptions {
     /// Reserved, so the struct has no padding: leave it zero. Short of a C API
     /// break (`c-api:break`), it never becomes a field and new fields go last.
     pub _reserved6: u32,
+    /// The most established pinc sessions with peers, 1 to 65536. 0 keeps the
+    /// default, 64. pinc reserves about 360 KiB per slot when the node
+    /// starts, for the power of two at or above it, and the node's hubs share
+    /// those slots. A peer past the limit is refused; no open session is
+    /// closed for it.
+    pub pinc_max_connections: usize,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -375,6 +381,7 @@ impl Default for NodeInitOptions {
             link_host_context: 0,
             max_links: 0,
             _reserved6: 0,
+            pinc_max_connections: 0,
         }
     }
 }

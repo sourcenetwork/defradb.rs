@@ -71,6 +71,13 @@ pub struct StartArgs {
     #[arg(long, value_delimiter = ',')]
     pub pinc_allowed_peers: Option<Vec<String>>,
 
+    /// The most established pinc sessions with peers, 1 to 65536 (default: 64).
+    /// pinc reserves about 360 KiB per slot when the node starts, for the
+    /// power of two at or above this; the node's hubs share those slots. A
+    /// peer past the limit is refused; no open session is closed for it
+    #[arg(long)]
+    pub pinc_max_connections: Option<usize>,
+
     /// Specify the maximum number of retries per transaction
     #[arg(long)]
     pub max_txn_retries: Option<u32>,
@@ -596,6 +603,9 @@ impl StartArgs {
         }
         if let Some(ref peers) = self.pinc_allowed_peers {
             config.net.pinc_allowed_peers = peers.clone();
+        }
+        if let Some(max) = self.pinc_max_connections {
+            config.net.pinc_max_connections = max;
         }
         if let Some(retries) = self.max_txn_retries {
             config.datastore.max_txn_retries = retries;

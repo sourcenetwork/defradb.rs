@@ -2,7 +2,8 @@
 //! unless set, as Go) and `net.pinc_bind_port`, the extra addresses
 //! `net.pinc_public_addrs` lists, inbound admission from
 //! `net.pinc_allowed_peers`, topics through the hubs `net.pinc_hubs` names,
-//! and a dial of each of `net.peers` at start.
+//! at most `net.pinc_max_connections` sessions with peers, and a dial of
+//! each of `net.peers` at start.
 
 use std::sync::Arc;
 
@@ -46,6 +47,7 @@ impl Node {
             )
         };
         endpoint.hubs = config.net.pinc_hubs.clone();
+        endpoint.max_connections = config.net.pinc_max_connections;
         // Without a hub topics reach no peer, which matters only to a node
         // configured to have some: a peerless node starts quietly.
         match (endpoint.hubs.is_empty(), config.net.peers.is_empty()) {

@@ -93,6 +93,7 @@ fn test_net_config_defaults() {
     );
     assert!(config.pinc_allowed_peers.is_empty());
     assert!(config.pinc_hubs.is_empty());
+    assert_eq!(config.pinc_max_connections, 64);
 }
 
 #[test]
@@ -231,6 +232,29 @@ fn test_net_config_validate_refuses_what_the_endpoint_would() {
             assert_eq!(message, "a pinc node names at most 4 hubs, not 5")
         }
         other => panic!("a fifth hub passed: {other:?}"),
+    }
+}
+
+/// The connection limit is checked with the config against the range pinc
+/// can run, so a node never starts on a table pinc would refuse.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.max_connections")]
+fn test_net_config_validate_refuses_a_connection_limit_pinc_cannot_run() {
+    let limit = |pinc_max_connections| NetConfig {
+        pinc_max_connections,
+        ..Default::default()
+    };
+    for ok in [1, 2, 65_536] {
+        assert!(limit(ok).validate().is_ok(), "{ok} was refused");
+    }
+    for refused in [0, 65_537] {
+        match limit(refused).validate() {
+            Err(Error::InvalidConfig(message)) => assert_eq!(
+                message,
+                format!("the pinc connection limit must be between 1 and 65536, not {refused}")
+            ),
+            other => panic!("a connection limit of {refused} passed: {other:?}"),
+        }
     }
 }
 

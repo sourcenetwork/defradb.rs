@@ -38,9 +38,17 @@ pub struct PincEndpointConfig {
     pub allowlist: PincAllowlistConfig,
     /// The node's DID identity, which answers identity challenges.
     pub node_identity: Option<Arc<identity::RawIdentity>>,
-    /// The most sessions at once. pinc reserves about 360 KiB of tables per
-    /// session slot when it starts, so this is sized to the node, not left at
-    /// pinc's default of 1024.
+    /// The most established sessions with peers. pinc's session table, which
+    /// hub sessions share, holds the power of two at or above it, so at a
+    /// power of two the hubs count against it. A peer that would go past
+    /// either is refused: one past the table is dropped before its handshake
+    /// (counted in pinc's `NodeStats::dropped_in`), one past this limit is
+    /// closed as busy once its handshake ends. No open session is closed to
+    /// make room. pinc reserves about 360 KiB per table slot when it starts,
+    /// so this is sized to the node, not left at pinc's default of 1024.
+    /// pinc checks a dial against it only as the dial starts, so dials racing
+    /// each other or an incoming handshake can go past it, up to the table
+    /// (sourcenetwork/pinc#786).
     pub max_connections: usize,
     /// The most tasks the endpoint runs at once: its own loops, one per
     /// connection, stream, dial and request. A command that needs one more
@@ -76,6 +84,21 @@ impl PincEndpointConfig {
     pub const DEFAULT_BLOCK_SYNC_TIMEOUT: Duration = Duration::from_secs(30);
     /// The default request write timeout, as long as a reply may take.
     pub const DEFAULT_REQUEST_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// The most sessions an endpoint can hold, pinc's own ceiling.
+    pub const MAX_CONNECTIONS: usize = pinc::MAX_CONNECTIONS;
+
+    /// Whether pinc can run a session table of `count` slots; the error
+    /// names the accepted range.
+    pub fn check_max_connections(count: usize) -> crate::Result<()> {
+        match (1..=Self::MAX_CONNECTIONS).contains(&count) {
+            true => Ok(()),
+            false => Err(crate::Error::MaxConnections {
+                max: Self::MAX_CONNECTIONS,
+                count,
+            }),
+        }
+    }
 
     pub fn new(seed: Zeroizing<[u8; 32]>, bind: SocketAddr) -> Self {
         Self {
