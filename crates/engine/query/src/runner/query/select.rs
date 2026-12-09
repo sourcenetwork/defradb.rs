@@ -122,22 +122,30 @@ where
         plan::validate_root_select(select, &collection)?;
 
         if let Some(ref sagax) = self.sagax {
-            if collection.policy.is_none()
-                && self.read_validator.is_none()
-                && collection.query.is_none()
-                && collection.chunk_of.is_none()
+            if self.read_validator.is_none()
+                && self.context().collection_version().is_none()
+                && crate::sagax_bridge::is_sagax_eligible_collection(&collection)
             {
-                if let Some(lowered) = crate::sagax_bridge::lower::lower_select(
-                    select,
-                    &collection,
-                    sagax,
-                    fetcher.supports_index_queries(),
-                )? {
-                    if let Some(val) =
-                        crate::sagax_bridge::exec::execute_lowered(&lowered, fetcher).await?
-                    {
-                        sagax.count_answered();
-                        return Ok(val);
+                let schema_committed = match &self.committed_collection_provider {
+                    Some(committed) => committed
+                        .get_collection(&select.collection_name)
+                        .await?
+                        .is_some_and(|c| Arc::ptr_eq(&c, &collection) || *c == *collection),
+                    None => true,
+                };
+                if schema_committed {
+                    if let Some(lowered) = crate::sagax_bridge::lower::lower_select(
+                        select,
+                        &collection,
+                        sagax,
+                        fetcher.supports_index_queries(),
+                    )? {
+                        if let Some(val) =
+                            crate::sagax_bridge::exec::execute_lowered(&lowered, fetcher).await?
+                        {
+                            sagax.count_answered();
+                            return Ok(val);
+                        }
                     }
                 }
             }

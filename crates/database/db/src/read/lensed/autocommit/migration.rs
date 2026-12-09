@@ -23,10 +23,66 @@ impl<S> LensedAutoCommitFetcher<S>
 where
     S: Store,
 {
+    /// Check whether `collection` has any lens migrations registered in the
+    /// given snapshot's `systemstore`, which `schema_version` names. Fails
+    /// closed (propagates errors) and inspects the exact same snapshot as the
+    /// caller's transaction.
+    ///
+    /// Cached per committed schema version: every catalog write advances that
+    /// version in its own transaction, so one version names one immutable
+    /// collection view, and a value read at a different version is never
+    /// served. `None` (a scope that made catalog writes of its own) reads the
+    /// version index directly.
+    pub(super) async fn has_migrations_in_systemstore(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        collection: &Collection,
+        schema_version: Option<u64>,
+    ) -> query::error::Result<bool> {
+        let cache_key = format!(
+            "{}:{}",
+            collection.schema().collection_id,
+            collection.schema().version_id
+        );
+        if let Some(version) = schema_version {
+            if let Some(cached) = self.migrations_present.get(version, &cache_key) {
+                return Ok(*cached);
+            }
+        }
+        // Every version in the snapshot is scanned, not just the target: a root
+        // version can be the target of an inverse lens, which lives on the newer
+        // version's `previous_version` link. Keying on the target's own
+        // `previous_version` would skip that transform and read the stored bytes.
+        let versions = crate::definition::loader::get_collections_by_collection_id_known(
+            systemstore,
+            &collection.schema().collection_id,
+            Some(collection),
+        )
+        .await
+        .map_err(|e| {
+            query::error::QueryError::execution(format!(
+                "failed to load collection versions: {}",
+                e
+            ))
+        })?;
+        let has_migrations = versions.iter().any(|version| {
+            version
+                .previous_version
+                .as_ref()
+                .is_some_and(|prev| prev.transform.is_some())
+        });
+        if let Some(version) = schema_version {
+            self.migrations_present
+                .publish(version, &cache_key, &Arc::new(has_migrations));
+        }
+        Ok(has_migrations)
+    }
+
     /// Load migration context for a collection, using cache when available.
     ///
     /// Results are cached per collection, target version, and committed
-    /// migration-graph generation.
+    /// migration-graph generation. Errors reading storage or building a
+    /// non-empty collection's history are propagated and never cached.
     pub(super) async fn load_migration_context(
         &self,
         collection: &Collection,
@@ -41,11 +97,7 @@ where
                 return Ok((generation, context.0, context.1.clone()));
             }
 
-            let history = self.load_collection_history(collection).await.ok();
-
-            let has_migrations = history
-                .as_ref()
-                .is_some_and(|h| h.values().any(|link| link.transform.is_some()));
+            let (has_migrations, history) = self.load_migration_state(collection).await?;
 
             let context = Arc::new((has_migrations, if has_migrations { history } else { None }));
 
@@ -63,6 +115,66 @@ where
 
             return Ok((generation, context.0, context.1.clone()));
         }
+    }
+
+    async fn load_migration_state(
+        &self,
+        collection: &Collection,
+    ) -> query::error::Result<(bool, Option<RapidHashMap<String, TargetedHistoryLink>>)> {
+        let collection_id = &collection.schema().collection_id;
+        let target_version_id = &collection.schema().version_id;
+
+        let txn = self.db.new_txn(true).await.map_err(|e| {
+            query::error::QueryError::execution(format!(
+                "failed to create transaction for history lookup: {}",
+                e
+            ))
+        })?;
+        let systemstore = match txn.systemstore() {
+            Ok(store) => store,
+            Err(e) => {
+                let _ = txn.discard();
+                return Err(query::error::QueryError::execution(format!(
+                    "failed to get systemstore: {}",
+                    e
+                )));
+            }
+        };
+
+        let versions_res = crate::definition::loader::get_collections_by_collection_id_known(
+            &systemstore,
+            collection_id,
+            Some(collection),
+        )
+        .await;
+        drop(systemstore);
+        let _ = txn.discard();
+
+        let versions = versions_res.map_err(|e| {
+            query::error::QueryError::execution(format!(
+                "failed to load collection versions: {}",
+                e
+            ))
+        })?;
+
+        if versions.is_empty() {
+            return Ok((false, None));
+        }
+
+        let has_migrations = versions.iter().any(|version| {
+            version
+                .previous_version
+                .as_ref()
+                .is_some_and(|prev| prev.transform.is_some())
+        });
+        let history =
+            Self::build_collection_history(&versions, target_version_id).ok_or_else(|| {
+                query::error::QueryError::execution(format!(
+                    "failed to build migration history for collection {}",
+                    collection_id
+                ))
+            })?;
+        Ok((has_migrations, Some(history)))
     }
 
     /// Check if a document needs migration.

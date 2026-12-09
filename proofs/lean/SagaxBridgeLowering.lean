@@ -402,4 +402,171 @@ theorem writable_index_scan_never_elides_deleted_point_read :
     selectMarkerStrategy StreamKind.index false = MarkerStrategy.perDocPointRead :=
   writable_raw_stream_uses_per_doc_point_read StreamKind.index
 
+-- Snapshot-time facts checked before opening a raw zero-copy stream for sagax.
+-- Models crates/engine/query/src/sagax_bridge/mod.rs is_sagax_eligible_collection,
+-- crates/database/db/src/read/sagax_raw.rs raw_stream_matches, and
+-- crates/database/db/src/read/lensed/autocommit/migration.rs has_migrations_in_systemstore.
+structure RawStreamCheck where
+  -- Version ID the query was lowered against.
+  expectedVersion : Nat
+  -- Version ID actually loaded inside the stream's read snapshot.
+  snapshotVersion : Nat
+  -- Whether the snapshot's collection still holds the index the plan lowered against.
+  indexInSnapshot : Bool
+  -- Whether the snapshot collection carries an inline ACP policy.
+  hasPolicy : Bool
+  -- Whether the snapshot collection carries a synced policy CID binding.
+  hasPolicyCid : Bool
+  -- Whether the snapshot collection is a view.
+  isView : Bool
+  -- Whether the snapshot collection is a `@chunk` child collection.
+  isChunk : Bool
+  -- Whether the snapshot collection is embedded-only.
+  isEmbeddedOnly : Bool
+  -- Whether any version of the collection in the snapshot has a lens transform.
+  hasMigrations : Bool
+
+-- Whether the collection schema itself is eligible for raw sagax execution and P2P catalog registration.
+def isCollectionEligible (c : RawStreamCheck) : Bool :=
+  -- No inline policy, no bound policy CID, not a view, not a chunk collection, and not embedded-only.
+  !c.hasPolicy && !c.hasPolicyCid && !c.isView && !c.isChunk && !c.isEmbeddedOnly
+
+-- Whether a raw stream may be opened in the read snapshot: the version matches, the schema is
+-- eligible, and no lens migration applies in that snapshot.
+def admitRawStream (c : RawStreamCheck) : Bool :=
+  -- Version match closes TOCTOU schema/policy swaps and pinned-version bypasses; eligibility and
+  -- migration checks ensure ACP, views, chunks, and lenses are never skipped.
+  (c.expectedVersion == c.snapshotVersion) && isCollectionEligible c && !c.hasMigrations
+
+-- Promise: a raw stream is never opened when the snapshot's collection version differs from the
+-- version the query was lowered against.
+theorem raw_stream_rejects_version_mismatch (c : RawStreamCheck)
+    (hDiff : c.expectedVersion ≠ c.snapshotVersion) :
+    admitRawStream c = false := by
+  -- Because the two version IDs differ, their boolean equality check evaluates to false.
+  have hNeq : (c.expectedVersion == c.snapshotVersion) = false := beq_false_of_ne hDiff
+  -- Substituting false into the leading conjunction short-circuits admission to false.
+  simp [admitRawStream, hNeq]
+
+-- Whether a raw index stream may be opened in the read snapshot: collection admission, plus the
+-- index the plan lowered against still being in the snapshot. A dropped index keeps the version
+-- ID, so only this check can tell the plan is stale.
+def admitRawIndexStream (c : RawStreamCheck) : Bool :=
+  -- The index must be there for the plan to read what it planned to read.
+  admitRawStream c && c.indexInSnapshot
+
+-- Promise: a raw index stream is never opened for an index the snapshot no longer holds, which is
+-- what a plan lowered before the index was dropped names.
+theorem raw_stream_rejects_dropped_index (c : RawStreamCheck)
+    (hDropped : c.indexInSnapshot = false) :
+    admitRawIndexStream c = false := by
+  -- The trailing conjunct is false.
+  simp [admitRawIndexStream, hDropped]
+
+-- Promise: a raw stream is never opened for a collection with a policy, policy CID, view query,
+-- chunk parent, embedded-only flag, or lens migration.
+theorem raw_stream_rejects_protected_or_migrated (c : RawStreamCheck)
+    (hBlocked : c.hasPolicy = true ∨ c.hasPolicyCid = true ∨ c.isView = true ∨
+      c.isChunk = true ∨ c.isEmbeddedOnly = true ∨ c.hasMigrations = true) :
+    admitRawStream c = false := by
+  -- Inspect whichever blocking condition holds; each forces a negated conjunct to false.
+  rcases hBlocked with h | h | h | h | h | h <;>
+    simp [admitRawStream, isCollectionEligible, h]
+
+-- Transaction context checked before a select may touch global sagax bindings or remembered queries.
+-- Models crates/engine/query/src/runner/query/select.rs and
+-- crates/engine/query/src/runner/turn.rs.
+structure TxnSagaxGate where
+  -- Whether the request runs inside an explicit transaction.
+  inExplicitTxn : Bool
+  -- Whether the transaction is read-only.
+  isReadonly : Bool
+  -- Whether the collection schema matches the database's committed schema.
+  matchesCommittedSchema : Bool
+
+-- Whether lowering through the shared sagax runtime is allowed without polluting global bindings.
+def mayLowerInTxn (g : TxnSagaxGate) : Bool :=
+  -- Read-only transactions see only committed schemas; writable ones must match committed state.
+  g.isReadonly || g.matchesCommittedSchema
+
+-- Whether a query may be stored in the global remembered-query cache.
+def mayRememberInTxn (g : TxnSagaxGate) : Bool :=
+  -- Only standalone read-only queries may populate the global remembered cache.
+  !g.inExplicitTxn && g.isReadonly
+
+-- Request facts the select decides the fused path on before lowering.
+-- Models crates/engine/query/src/runner/query/select.rs QueryRunner::execute_select_attempt.
+structure SelectGate where
+  -- Whether the request selects a collection version rather than the active one.
+  selectsVersion : Bool
+  -- Whether the cached collection the plan would be lowered against is eligible.
+  collectionEligible : Bool
+
+-- Whether a select may answer on the fused path at all.
+def mayUseFusedPath (g : SelectGate) : Bool :=
+  -- A selected version may predate the policy its collection's active version binds, so the
+  -- fused path, which makes no access decision, never serves one.
+  !g.selectsVersion && g.collectionEligible
+
+-- Promise: a request that selects a collection version never answers on the fused path.
+theorem selected_version_never_uses_fused_path (g : SelectGate)
+    (hSelected : g.selectsVersion = true) :
+    mayUseFusedPath g = false := by
+  -- Negating true gives false, and false short-circuits the conjunction.
+  simp [mayUseFusedPath, hSelected]
+
+-- Promise: an uncommitted schema change inside a writable transaction never lowers through the
+-- global sagax runtime and never writes to the global remembered-query cache.
+theorem uncommitted_schema_never_pollutes_sagax (g : TxnSagaxGate)
+    (hWrite : g.isReadonly = false)
+    (hUncommitted : g.matchesCommittedSchema = false) :
+    mayLowerInTxn g = false ∧ mayRememberInTxn g = false := by
+  -- Both predicates reduce directly to false when writable and uncommitted.
+  simp [mayLowerInTxn, mayRememberInTxn, hWrite, hUncommitted]
+
+-- Promise: an explicit transaction never writes to the global remembered-query cache.
+theorem explicit_txn_never_remembers (g : TxnSagaxGate)
+    (hExplicit : g.inExplicitTxn = true) :
+    mayRememberInTxn g = false := by
+  -- Negating true gives false immediately.
+  simp [mayRememberInTxn, hExplicit]
+
+-- Result produced by running a remembered query through sagax.
+-- Models crates/engine/query/src/runner/remembered.rs run_remembered / answer_remembered.
+inductive RememberedOutcome where
+  -- The remembered plan produced a JSON answer.
+  | answered
+  -- The fetcher declined raw streaming (or an index owes a reindex), so Volcano should run.
+  | declined
+  -- Execution or the query deadline returned an error.
+  | failed
+
+-- Action the runner takes after attempting a remembered query.
+inductive RememberedAction where
+  -- Return the answered JSON response immediately.
+  | returnAnswer
+  -- Fall back to the full parse/plan/Volcano path.
+  | fallbackToVolcano
+  -- Return the execution or timeout error immediately without re-running the query.
+  | propagateError
+  deriving DecidableEq
+
+-- Decision mapping a remembered execution outcome to the runner's action.
+def handleRemembered (o : RememberedOutcome) : RememberedAction :=
+  match o with
+  -- Answered: return the result directly.
+  | RememberedOutcome.answered => RememberedAction.returnAnswer
+  -- Declined: fall back to Volcano cleanly.
+  | RememberedOutcome.declined => RememberedAction.fallbackToVolcano
+  -- Failed (including timeout): propagate the error immediately.
+  | RememberedOutcome.failed => RememberedAction.propagateError
+
+-- Promise: an execution or timeout error from a remembered query is propagated immediately and
+-- never triggers a second full query execution.
+theorem remembered_error_never_falls_back :
+    handleRemembered RememberedOutcome.failed = RememberedAction.propagateError ∧
+    handleRemembered RememberedOutcome.failed ≠ RememberedAction.fallbackToVolcano := by
+  -- Both conjuncts hold directly by definition unfolding and constructor distinctness.
+  exact ⟨rfl, by decide⟩
+
 end SagaxBridgeLowering

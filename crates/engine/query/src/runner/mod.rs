@@ -214,6 +214,13 @@ where
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
     /// Optional embedded `sagax` vectorized/JIT query runtime.
     pub(crate) sagax: Option<Arc<crate::sagax_bridge::SagaxRuntime>>,
+    /// Whether this runner executes inside an explicit transaction rather than
+    /// a standalone autocommit read.
+    pub(crate) in_explicit_txn: bool,
+    /// When running inside a writable transaction, the committed collection
+    /// provider used to verify that a collection schema is committed before
+    /// touching the global `sagax` runtime.
+    pub(crate) committed_collection_provider: Option<Arc<dyn CollectionProvider>>,
     #[cfg(feature = "testing")]
     plan_ready: Option<Arc<PlanReady>>,
     /// The context of the request this runner serves; `None` for a runner
@@ -250,6 +257,8 @@ where
             introspection_cache: self.introspection_cache.clone(),
             chunk_cuts: self.chunk_cuts.clone(),
             sagax: self.sagax.clone(),
+            in_explicit_txn: self.in_explicit_txn,
+            committed_collection_provider: self.committed_collection_provider.clone(),
             context: self.context.clone(),
             #[cfg(feature = "testing")]
             plan_ready: self.plan_ready.clone(),
@@ -287,6 +296,8 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }
@@ -317,6 +328,8 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }
@@ -353,6 +366,8 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }
@@ -388,6 +403,8 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }
@@ -422,6 +439,8 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             sagax: None,
+            in_explicit_txn: false,
+            committed_collection_provider: None,
             context: None,
         }
     }

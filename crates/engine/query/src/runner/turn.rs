@@ -517,6 +517,9 @@ where
             };
         let mut scoped_runner = this.scoped_runner(scoped_acp);
         scoped_runner.collection_provider = txn_provider.clone();
+        if !txn_ctx.is_readonly() {
+            scoped_runner.committed_collection_provider = Some(self.collection_provider.clone());
+        }
         if !scoped_runner.acp.supports_transactions() {
             // Even transaction-context implementations without an ACP
             // projection must never fall back to mutating an external
@@ -597,7 +600,19 @@ where
                             )
                             .await
                     } else {
-                        if !require_bound_nac && !require_authority {
+                        let result = scoped_runner
+                            .execute_selects_internal(
+                                &selects,
+                                fetcher.as_ref(),
+                                identity,
+                                &mut warnings,
+                            )
+                            .await?;
+                        if !self.in_explicit_txn
+                            && txn_ctx.is_readonly()
+                            && !require_bound_nac
+                            && !require_authority
+                        {
                             scoped_runner
                                 .remember(
                                     &request,
@@ -608,14 +623,7 @@ where
                                 )
                                 .await;
                         }
-                        scoped_runner
-                            .execute_selects_internal(
-                                selects,
-                                fetcher.as_ref(),
-                                identity,
-                                &mut warnings,
-                            )
-                            .await
+                        Ok(result)
                     }
                 }
                 ParsedOperation::Mutation {

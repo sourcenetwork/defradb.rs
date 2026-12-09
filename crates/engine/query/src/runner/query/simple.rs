@@ -224,6 +224,7 @@ mod tests {
         async fn open_raw_collection_stream(
             &self,
             _: &str,
+            _: &str,
             _: bool,
             _: bool,
             _: Option<usize>,
@@ -232,6 +233,7 @@ mod tests {
         }
         async fn open_raw_index_stream(
             &self,
+            _: &str,
             _: &str,
             _: &IndexScanParams,
             _: bool,
