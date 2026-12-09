@@ -63,7 +63,6 @@ mod embedded_vera_config;
 mod embedded_vera_devices;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
-#[cfg(feature = "embedded-vera")]
 mod error;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
@@ -166,7 +165,6 @@ pub use embedded_vera_config::{
     EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraDevice,
     EmbeddedVeraNode, EmbeddedVeraPolicy, EmbeddedVeraTransport, EmbeddedVeraTrust,
 };
-#[cfg(feature = "embedded-vera")]
 pub use error::{Error, Result};
 pub use events::EventName;
 pub use keyring;
