@@ -13,8 +13,12 @@ use schema::VectorAlgorithm;
 /// How often the sweep looks for due rebuilds. A due check is one meta read
 /// per HNSW index, so a short interval would be cheap; this stays deliberate
 /// because a rebuild that fires is anything but.
-#[cfg(not(target_arch = "wasm32"))]
 const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Indexes one sweep opens between yields. A rebuild is a whole graph, so the
+/// slice is counted in indexes: one per slice is already more than a page can
+/// afford to miss, and holding fewer would never make progress.
+const SWEEP_SLICE: u32 = 1;
 
 impl<S> DB<S>
 where
@@ -47,6 +51,26 @@ where
         .into()
     }
 
+    /// The same sweep on the page's one worker: sweep now, then once per
+    /// `SWEEP_INTERVAL` on the page's timer, until the database is dropped.
+    /// The driver differs from the native one; the sweep does not.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn run_vector_rebuild_sweep<T>(db: std::sync::Weak<Self>, mut sleep: T)
+    where
+        T: crate::owed::PageSleep,
+    {
+        loop {
+            let Some(handle) = db.upgrade() else {
+                return;
+            };
+            if let Err(error) = handle.rebuild_due_vector_indexes().await {
+                tracing::warn!(error = %error, "Vector index rebuild sweep failed");
+            }
+            drop(handle);
+            sleep(SWEEP_INTERVAL).await;
+        }
+    }
+
     /// Rebuilds every HNSW index whose engine says a rebuild is due, and
     /// merges every DiskANN index with anything pending.
     ///
@@ -55,6 +79,7 @@ where
     /// rather than failing the sweep: one index's store trouble must not
     /// starve the others.
     pub async fn rebuild_due_vector_indexes(&self) -> crate::error::Result<()> {
+        let mut budget = workers::Budget::new(SWEEP_SLICE);
         for name in self.list_collections()? {
             let Some(collection) = self.get_collection(&name)? else {
                 continue;
@@ -63,6 +88,9 @@ where
                 let Some(vector) = desc.vector() else {
                     continue;
                 };
+                // Counted before the work, so every path through this index
+                // yields, including the ones that skip it.
+                budget.spend(1).await;
                 if !matches!(
                     vector.algorithm,
                     VectorAlgorithm::Hnsw | VectorAlgorithm::DiskAnn

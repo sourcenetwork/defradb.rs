@@ -4,9 +4,25 @@
 
 use db::index::vector::engine::ann::VectorIndexEngine;
 use db::index::vector::engine::hnsw::Hnsw;
+use db::index::vector::index::LIVE_EPOCH;
 use db::index::vector::params::{Params, DEFAULT_M};
-use db::index::vector::store::{MemoryNodeStore, NodeId};
+use db::index::vector::store::{KvNodeStore, MemoryNodeStore, Meta, NodeId, VectorNodeStore};
+use db::{
+    AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB,
+};
 use defra_core::vector::{dot, squared_euclidean, Metric, Tier};
+use defra_wasm::DefraClient;
+use query::QueryRunner;
+use schema::{
+    DistanceMetric, IndexDescription, IndexKind, IndexedFieldDescription, VectorAlgorithm,
+    VectorIndexDescription,
+};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use storage::backends::regolith::RegolithStore;
+use storage::corekv::Key;
+use storage::keys::systemstore::CollectionKey;
+use wasm_bindgen::JsValue;
 use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -224,4 +240,554 @@ async fn the_graph_returns_the_nearest_neighbours() {
         overlap >= K - 1,
         "browser recall must match the host's: got {found:?}, exact {exact:?}"
     );
+}
+
+#[wasm_bindgen_test]
+async fn browser_refuses_a_vector_index_kind_it_cannot_run() {
+    let config = serde_wasm_bindgen::to_value(&json!({ "dbName": "vector_refused" })).unwrap();
+    let mut client = DefraClient::create(config).await.unwrap();
+
+    // The kinds whose build runs inside a write, with no sweep to yield it.
+    for algorithm in ["IVF_PQ", "IVF_FLAT", "SSG"] {
+        let error = client
+            .add_collection(&format!(
+                "type Doc {{ e: [Float32!] @index(vector: {{dimensions: 8, alg: {algorithm}}}) }}"
+            ))
+            .await
+            .unwrap_err();
+        let message = JsValue::from(error).as_string().unwrap_or_default();
+        assert!(
+            message.contains(algorithm),
+            "the refusal must name the kind it refused: {message}"
+        );
+        assert!(
+            message.contains("use 'hnsw' or 'flat' instead"),
+            "the refusal must name a kind that works instead: {message}"
+        );
+    }
+
+    // The sweep runs here, so the kinds it maintains are still declarable, and
+    // so is the one that builds nothing: the refusal is not vector indexes.
+    for (n, algorithm) in ["HNSW", "DISKANN", "FLAT"].into_iter().enumerate() {
+        client
+            .add_collection(&format!(
+                "type Kept{n} {{ e: [Float32!] @index(vector: {{dimensions: 8, alg: {algorithm}}}) }}"
+            ))
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{algorithm} must still be declarable in the browser: {}",
+                    JsValue::from(error).as_string().unwrap_or_default()
+                )
+            });
+    }
+}
+
+/// An IVF index an earlier build declared, or another host replicated in,
+/// must not make the store unopenable or its collection unpatchable.
+///
+/// The refusal above answers at declaration; the load and patch paths carry
+/// stored descriptions they did not declare, so both must leave them alone —
+/// the full-text language check makes the same split, for the same reason.
+#[allow(clippy::arc_with_non_send_sync)]
+#[wasm_bindgen_test]
+async fn a_stored_index_the_browser_cannot_run_still_loads_and_patches() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let db = Arc::new(DB::from_arc(Arc::clone(&store)).unwrap());
+    let mut stored = db
+        .add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Doc { title: String, e: [Float32!] }",
+        )
+        .await
+        .unwrap()
+        .remove(0);
+
+    // Rewrite the stored definition to name IVF_FLAT on the vector field, which
+    // is what a store written by native, or replicated in, would hold.
+    stored.indexes = vec![IndexDescription {
+        name: "e_vector_idx".into(),
+        id: 1,
+        fields: vec![IndexedFieldDescription {
+            name: "e".into(),
+            descending: false,
+        }],
+        unique: false,
+        kind: Some(IndexKind::Vector(VectorIndexDescription::with_defaults(
+            VectorAlgorithm::IvfFlat,
+            DistanceMetric::Cosine,
+            4,
+        ))),
+        auto_generated: false,
+    }];
+    let txn = db.new_txn(false).await.unwrap();
+    txn.systemstore()
+        .unwrap()
+        .set(
+            &CollectionKey::new(&stored.version_id).bytes(),
+            &serde_json::to_vec(&stored).unwrap(),
+        )
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    drop(db);
+
+    // Reopening must not fail, though this build cannot maintain the index.
+    let db = Arc::new(DB::open_from_arc(store).await.unwrap());
+    let reopened = db.get_collection("Doc").unwrap().unwrap();
+    assert_eq!(
+        reopened.schema().indexes[0].vector().unwrap().algorithm,
+        VectorAlgorithm::IvfFlat
+    );
+
+    // An unrelated declaration must still be accepted: a patch validates every
+    // collection in the store, so a creation-scoped refusal that leaked into
+    // that path would refuse here for an index the patch never mentions.
+    db.add_collection(
+        &defra_core::RequestContext::ambient(),
+        "type Other { n: Int }",
+    )
+    .await
+    .expect("a stored index this build cannot run must not block a new collection");
+}
+
+/// A collection of lists, each with a vector, driven through the client so the
+/// sweep, the owed drain and the reload all take their real paths.
+async fn library_client(db_name: &str) -> DefraClient {
+    let config = serde_wasm_bindgen::to_value(&json!({ "dbName": db_name })).unwrap();
+    let mut client = DefraClient::create(config).await.unwrap();
+    client
+        .add_collection(
+            "type Track { title: String, e: [Float32!] @index(vector: {dimensions: 4, alg: HNSW}) }",
+        )
+        .await
+        .unwrap();
+    client
+}
+
+/// The same client reopened on `db_name`, whose schema is already in the store
+/// the first client persisted: adding it again must keep what is there rather
+/// than refuse the reload.
+async fn reloaded_client(db_name: &str) -> DefraClient {
+    let config = serde_wasm_bindgen::to_value(&json!({ "dbName": db_name })).unwrap();
+    let mut client = DefraClient::create(config).await.unwrap();
+    client
+        .add_collection_if_missing(
+            "type Track { title: String, e: [Float32!] @index(vector: {dimensions: 4, alg: HNSW}) }",
+        )
+        .await
+        .unwrap();
+    client
+}
+
+fn track_input(title: &str, vector: [f64; 4]) -> String {
+    format!(
+        r#"{{title: "{title}", e: [{}, {}, {}, {}]}}"#,
+        vector[0], vector[1], vector[2], vector[3]
+    )
+}
+
+/// `k` nearest titles by exhaustive scan of the same document set, so the
+/// index is checked against the answer rather than against itself. Cosine, the
+/// metric an `alg:` index defaults to, so the scan and the index rank alike.
+fn expected_nearest(vectors: &[(String, [f64; 4])], query: [f64; 4], k: usize) -> Vec<String> {
+    let cosine = |v: [f64; 4]| {
+        let dot: f64 = (0..4).map(|i| v[i] * query[i]).sum();
+        let scale = v.iter().map(|x| x * x).sum::<f64>().sqrt()
+            * query.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if scale == 0.0 {
+            0.0
+        } else {
+            dot / scale
+        }
+    };
+    let mut scored: Vec<(f64, String)> = vectors
+        .iter()
+        .map(|(title, v)| (cosine(*v), title.clone()))
+        .collect();
+    // Nearest first, as `order: {sim: DESC}` returns them.
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().take(k).map(|(_, t)| t).collect()
+}
+
+#[wasm_bindgen_test]
+async fn the_vector_index_stays_correct_across_many_writes_and_a_reload() {
+    let db_name = "vector_sweep_reload";
+    let mut client = library_client(db_name).await;
+
+    // Deterministic, so a failure is reproducible: a spread corpus, then
+    // updates, then deletes. The counts are chosen so the deletes put the
+    // graph past `Hnsw::should_rebuild`'s threshold (waste at least 64 and at
+    // least a quarter of the live count) and a rebuild is genuinely owed by
+    // the time the reload opens the database again.
+    let mut corpus = Corpus(0x5EE9_1234);
+    let mut live: Vec<(String, [f64; 4])> = Vec::new();
+    for i in 0..160 {
+        let vector = [
+            corpus.component(),
+            corpus.component(),
+            corpus.component(),
+            corpus.component(),
+        ];
+        let title = format!("track-{i:03}");
+        let created: Value = serde_wasm_bindgen::from_value(
+            client
+                .exec_request(
+                    &format!(
+                        "mutation {{ add_Track(input: {}) {{ title }} }}",
+                        track_input(&title, vector)
+                    ),
+                    JsValue::UNDEFINED,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(created["gql"].get("errors").is_none(), "{created}");
+        live.push((title, vector));
+    }
+
+    // Updates: replace every third vector in place. The index must forget the
+    // old vector, not merely add the new one.
+    for i in (0..live.len()).step_by(3) {
+        let moved = [
+            corpus.component(),
+            corpus.component(),
+            corpus.component(),
+            corpus.component(),
+        ];
+        let title = live[i].0.clone();
+        let updated: Value = serde_wasm_bindgen::from_value(
+            client
+                .exec_request(
+                    &format!(
+                        "mutation {{ update_Track(filter: {{title: {{_eq: \"{title}\"}}}}, input: {}) {{ title }} }}",
+                        track_input(&title, moved)
+                    ),
+                    JsValue::UNDEFINED,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(updated["gql"].get("errors").is_none(), "{updated}");
+        live[i].1 = moved;
+    }
+
+    // Deletes: drop three in five, leaving 64 live against 96 tombstones, so
+    // the graph is past the rebuild threshold and the deleted vectors must
+    // stop being reachable.
+    let mut survivors = Vec::new();
+    let mut deleted_titles: Vec<String> = Vec::new();
+    for (i, (title, vector)) in live.into_iter().enumerate() {
+        if i % 5 < 3 {
+            let deleted: Value = serde_wasm_bindgen::from_value(
+                client
+                    .exec_request(
+                        &format!(
+                            "mutation {{ delete_Track(filter: {{title: {{_eq: \"{title}\"}}}}) {{ title }} }}"
+                        ),
+                        JsValue::UNDEFINED,
+                    )
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(deleted["gql"].get("errors").is_none(), "{deleted}");
+            deleted_titles.push(title);
+        } else {
+            survivors.push((title, vector));
+        }
+    }
+
+    let k = 5;
+    let mut queries = Vec::new();
+    for _ in 0..6 {
+        queries.push([
+            corpus.component(),
+            corpus.component(),
+            corpus.component(),
+            corpus.component(),
+        ]);
+    }
+
+    let expected: Vec<Vec<String>> = queries
+        .iter()
+        .map(|q| expected_nearest(&survivors, *q, k))
+        .collect();
+
+    /// The titles one nearest-neighbour query returns, checked against the
+    /// exhaustive answer and against what must not be reachable.
+    async fn nearest(
+        client: &DefraClient,
+        query: [f64; 4],
+        k: usize,
+        expected: &[String],
+        deleted: &[String],
+    ) -> Vec<String> {
+        let result: Value = serde_wasm_bindgen::from_value(
+            client
+                .exec_request(
+                    &format!(
+                        "{{ Track(order: {{_alias: {{sim: DESC}}}}, limit: {k}) {{ title sim: SIMILARITY(e: {{vector: [{}, {}, {}, {}]}}) }} }}",
+                        query[0], query[1], query[2], query[3]
+                    ),
+                    JsValue::UNDEFINED,
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(result["gql"].get("errors").is_none(), "{result}");
+        let found: Vec<String> = result["gql"]["data"]["Track"]
+            .as_array()
+            .expect("a nearest-neighbour result set")
+            .iter()
+            .map(|row| row["title"].as_str().unwrap().to_string())
+            .collect();
+
+        // A delete must be gone, not merely ranked low. Search skips a
+        // tombstoned node itself, so this holds whether or not a rebuild has
+        // reclaimed it yet; it checks the delete reached the index at all.
+        for gone in deleted {
+            assert!(
+                !found.contains(gone),
+                "deleted {gone} must not be reachable, got {found:?}"
+            );
+        }
+
+        // The graph is approximate, so recall is checked as the host's own
+        // graph test checks it: at most one of `k` may differ.
+        let overlap = found
+            .iter()
+            .filter(|title| expected.contains(title))
+            .count();
+        assert!(
+            overlap + 1 >= k,
+            "the graph must agree with the exhaustive answer: got {found:?}, want {expected:?}"
+        );
+        found
+    }
+
+    let mut before_reload = Vec::new();
+    for (i, query) in queries.iter().enumerate() {
+        before_reload.push(nearest(&client, *query, k, &expected[i], &deleted_titles).await);
+    }
+
+    // Close and reopen: the index is read back from what the writes committed,
+    // and the reopened database starts its own sweep on the first pass. Every
+    // answer must still agree with the exhaustive one and no deleted document
+    // may come back. The graph is approximate, so a reload may legitimately
+    // order a tie differently; it may not lose more than the same one-of-`k`
+    // the pre-reload checks allow.
+    client.close().await.unwrap();
+    let client = reloaded_client(db_name).await;
+
+    for (i, query) in queries.iter().enumerate() {
+        let after = nearest(&client, *query, k, &expected[i], &deleted_titles).await;
+        let kept = after
+            .iter()
+            .filter(|title| before_reload[i].contains(title))
+            .count();
+        assert!(
+            kept + 1 >= k,
+            "query {i} must answer as it did before the reload: got {after:?}, had {:?}",
+            before_reload[i]
+        );
+    }
+}
+
+/// Two HNSW indexes on one collection, so one sweep has two slices to walk.
+const SWEEP_SDL: &str = "type Track { title: String, e: [Float32!] @index(vector: {dimensions: 4, alg: HNSW}), f: [Float32!] @index(vector: {dimensions: 4, alg: HNSW}) }";
+
+/// The `(short id, index id)` pair a sweep walks for each index of `Track`.
+fn sweep_indexes(db: &Arc<DB<RegolithStore>>) -> Vec<(u32, u32)> {
+    let collection = db.require_collection("Track").unwrap();
+    let short_id = collection.resolved_root_id();
+    collection
+        .schema()
+        .indexes
+        .iter()
+        .filter(|index| index.vector().is_some())
+        .map(|index| (short_id, index.id))
+        .collect()
+}
+
+/// One index's stored graph counters, read on a snapshot.
+async fn stored_meta(db: &Arc<DB<RegolithStore>>, (short_id, index_id): (u32, u32)) -> Meta {
+    let txn = db.new_txn(true).await.unwrap();
+    let meta = {
+        let mut view = txn.datastore().unwrap();
+        let store = KvNodeStore::new(&mut view, short_id, index_id, LIVE_EPOCH);
+        store.get_meta().await.unwrap().expect("a built graph")
+    };
+    let _ = txn.discard();
+    meta
+}
+
+/// The client's own runner over `db`, so writes take the path a page's
+/// mutation takes.
+#[allow(clippy::arc_with_non_send_sync)]
+fn page_runner(
+    db: &Arc<DB<RegolithStore>>,
+) -> QueryRunner<LensedAutoCommitFetcher<RegolithStore>, DbTransactionRegistry<RegolithStore>> {
+    QueryRunner::with_arc_registry_and_provider(
+        LensedAutoCommitFetcher::new(Arc::clone(db)),
+        DbCollectionProvider::new_arc(Arc::clone(db)),
+        Arc::new(DbTransactionRegistry::new(Arc::clone(db))),
+    )
+    .with_mutator(Arc::new(AutoCommitMutator::new(Arc::clone(db))))
+}
+
+/// The sweep on the page's one worker: the driver `DefraClient` starts, over
+/// the same database, must rebuild a graph its tombstones have wasted.
+///
+/// Tombstones alone would not prove it: search skips a deleted node itself, so
+/// only the graph's own counters show whether anything reclaimed them. A
+/// rebuild is due at 64 tombstones or a quarter of the live count, whichever
+/// is larger. `waste` falling from 96 to zero with the live count unchanged is
+/// what a completed rebuild leaves behind: nothing else writes that counter.
+#[allow(clippy::arc_with_non_send_sync)]
+#[wasm_bindgen_test]
+async fn the_page_sweep_rebuilds_a_wasted_graph() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let db = Arc::new(DB::open_from_arc(store).await.unwrap());
+    db.add_collection(&defra_core::RequestContext::ambient(), SWEEP_SDL)
+        .await
+        .unwrap();
+    let runner = page_runner(&db);
+    let indexes = sweep_indexes(&db);
+
+    let mut corpus = Corpus(0x3959_0001);
+    for i in 0..160 {
+        let vector = corpus.vector(4);
+        let created = runner
+            .execute_mutation_with_identity_and_vars(
+                &format!(
+                    r#"mutation {{ add_Track(input: {{title: "t{i:03}", e: {vector:?}, f: {vector:?}}}) {{ title }} }}"#
+                ),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(created.get("add_Track").is_some(), "{created}");
+    }
+    // Three in five go, leaving 64 live against 96 tombstones: past both
+    // terms of the rebuild trigger.
+    for i in (0..160).filter(|i| i % 5 < 3) {
+        let deleted = runner
+            .execute_mutation_with_identity_and_vars(
+                &format!(
+                    r#"mutation {{ delete_Track(filter: {{title: {{_eq: "t{i:03}"}}}}) {{ title }} }}"#
+                ),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(deleted.get("delete_Track").is_some(), "{deleted}");
+    }
+
+    for index in &indexes {
+        let meta = stored_meta(&db, *index).await;
+        assert_eq!(meta.live, 64, "the live count the sweep reads: {meta:?}");
+        assert!(
+            meta.waste >= 64 && meta.waste >= meta.live / 4,
+            "the fixture must owe a rebuild: {meta:?}"
+        );
+    }
+
+    // Exactly the driver the client spawns: the same `Weak<DB>`, the page's
+    // timer replaced by one that returns at once, so each round is immediate.
+    let sweep = DB::run_vector_rebuild_sweep(Arc::downgrade(&db), |_| futures::future::ready(()));
+    futures::pin_mut!(sweep);
+
+    // Polled by hand rather than spawned, so a poll that comes back `Pending`
+    // is visible: the sweep is bounded, and this is the boundary.
+    let mut boundaries = 0;
+    let mut wrote_mid_sweep = false;
+    let mut polls = 0;
+    loop {
+        polls += 1;
+        assert!(polls < 512, "the sweep must finish, not spin");
+        let settled = {
+            let mut zero = true;
+            for index in &indexes {
+                zero &= stored_meta(&db, *index).await.waste == 0;
+            }
+            zero
+        };
+        if settled && boundaries > 0 {
+            break;
+        }
+        if futures::poll!(sweep.as_mut()).is_pending() {
+            boundaries += 1;
+            // A slice boundary holds no lock and no open transaction: a page's
+            // write must land here, with the sweep suspended mid-pass.
+            if !wrote_mid_sweep {
+                let vector = corpus.vector(4);
+                let late = page_runner(&db)
+                    .execute_mutation_with_identity_and_vars(
+                        &format!(
+                            r#"mutation {{ add_Track(input: {{title: "late", e: {vector:?}, f: {vector:?}}}) {{ title }} }}"#
+                        ),
+                        None,
+                        None,
+                    )
+                    .await
+                    .expect("a write must land while the sweep is suspended");
+                assert!(late.get("add_Track").is_some(), "{late}");
+                wrote_mid_sweep = true;
+            }
+            // Let whatever the sweep is waiting on settle before polling again.
+            gloo_timers::future::TimeoutFuture::new(0).await;
+        }
+    }
+
+    assert!(
+        boundaries > 0,
+        "the sweep must come back Pending between indexes, not run in one poll"
+    );
+    assert!(wrote_mid_sweep, "the sweep must reach a slice boundary");
+
+    for index in &indexes {
+        let meta = stored_meta(&db, *index).await;
+        // From 96 tombstones to none, with the live count held: the sweep
+        // dropped them, and nothing else writes `waste`.
+        assert_eq!(
+            meta.waste, 0,
+            "the rebuilt graph carries no waste: {meta:?}"
+        );
+        // 64 survivors, and the write that landed mid-sweep if this index's
+        // rebuild had not yet snapshotted the graph when it arrived.
+        assert!(
+            (64..=65).contains(&meta.live),
+            "the rebuilt graph holds the survivors: {meta:?}"
+        );
+    }
+
+    // A graph the page rebuilt must still answer, with nothing deleted in it.
+    let nearest = runner
+        .execute_query_with_identity_and_vars(
+            r#"{ Track(order: {_alias: {sim: DESC}}, limit: 5) { title sim: SIMILARITY(e: {vector: [1, 0, 0, 0]}) } }"#,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let titles: Vec<&str> = nearest["Track"]
+        .as_array()
+        .expect("a nearest-neighbour result set")
+        .iter()
+        .map(|row| row["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles.len(), 5, "{nearest}");
+    for i in (0..160).filter(|i| i % 5 < 3) {
+        let gone = format!("t{i:03}");
+        assert!(
+            !titles.contains(&gone.as_str()),
+            "a deleted {gone} must not be reachable: {titles:?}"
+        );
+    }
 }

@@ -496,7 +496,9 @@ impl IndexManager {
         }
 
         if let IndexKind::Vector(vector) = &kind {
-            let errs = vector.creation_errors(&name);
+            let mut errs = vector.creation_errors(&name);
+            // Declaring an index is the one moment a browser can still say no.
+            errs.extend(vector.browser_creation_errors(&name));
             if !errs.is_empty() {
                 return Err(Error::Other(errs.join("; ")));
             }

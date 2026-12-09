@@ -153,6 +153,7 @@ pub fn validate_new_collections(new_collections: &[CollectionVersion]) -> crate:
     let validators: &[Validator] = &[
         validate_embedding_and_kind_compatible,
         validate_vector_index_metrics,
+        validate_browser_vector_indexes,
         validate_embedding_fields_for_generation,
         validate_embedding_provider_and_model,
         validate_relation_name_unique,

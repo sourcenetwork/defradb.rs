@@ -65,6 +65,7 @@ pub struct DefraClient {
     pub(crate) event_bus: Arc<events::ChannelBus>,
     pub(crate) identity: Option<ClientIdentity>,
     deferred_drain: futures::future::AbortHandle,
+    vector_sweep: futures::future::AbortHandle,
     closed: bool,
 }
 
@@ -310,6 +311,20 @@ impl DefraClient {
                 let _ = futures::future::Abortable::new(drain, registration).await;
             }
         });
+        // The vector index sweep runs on the same page worker as everything
+        // else, in bounded slices that yield, so a rebuild never monopolises
+        // the page.
+        let (vector_sweep, sweep_registration) = futures::future::AbortHandle::new_pair();
+        wasm_bindgen_futures::spawn_local({
+            let sweep = DB::run_vector_rebuild_sweep(Arc::downgrade(&db), |after| {
+                gloo_timers::future::TimeoutFuture::new(
+                    u32::try_from(after.as_millis()).unwrap_or(u32::MAX),
+                )
+            });
+            async move {
+                let _ = futures::future::Abortable::new(sweep, sweep_registration).await;
+            }
+        });
         let document_acp: Arc<dyn acp::DocumentACP> =
             Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
                 acp::PersistentZanzibarStore::from_store(Arc::clone(db.store())),
@@ -330,6 +345,7 @@ impl DefraClient {
             event_bus,
             identity,
             deferred_drain,
+            vector_sweep,
             closed: false,
         })
     }
@@ -542,6 +558,9 @@ impl DefraClient {
         // Drop runner first — it holds Arc<DB> refs via fetcher, mutator, and provider
         self.runner = None;
         self.deferred_drain.abort();
+        // A sweep that outlived its database would rebuild against a closed
+        // store.
+        self.vector_sweep.abort();
 
         if let Some(db) = self.db.take() {
             match Arc::try_unwrap(db) {

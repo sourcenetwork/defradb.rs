@@ -912,6 +912,37 @@ impl VectorIndexDescription {
         }
         errs
     }
+
+    /// Why a browser cannot declare an index named `index_name` with this
+    /// description, empty when it can.
+    ///
+    /// Kept apart from [`Self::creation_errors`] because this answer depends on
+    /// whether the index is being declared or merely carried along: a stored
+    /// description a browser could not build today must still load, or a store
+    /// an earlier build wrote becomes unopenable. The callers pass only the
+    /// indexes a definition is adding, the way the full-text language check
+    /// refuses a new Spanish index while still opening a stored one.
+    ///
+    /// The sweep in `rebuild_due_vector_indexes` is the only pass that yields in
+    /// bounded slices, and it maintains HNSW (rebuild) and DISKANN (merge)
+    /// alone. IVF-PQ, IVF-Flat and SSG are instead trained by `build` inside the
+    /// writing task, which `should_build_inline` answers true for them: over a
+    /// whole sample and with no yield, which on a page's one worker is the page.
+    /// FLAT builds nothing, and HNSW builds nothing inline, so both are fine.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+    pub fn browser_creation_errors(&self, index_name: &str) -> Vec<String> {
+        #[cfg(target_arch = "wasm32")]
+        if matches!(
+            self.algorithm,
+            VectorAlgorithm::IvfPq | VectorAlgorithm::IvfFlat | VectorAlgorithm::Ssg
+        ) {
+            return vec![format!(
+                "index '{index_name}': {} cannot run in the browser, which trains it inside a write on the page's one worker; use 'hnsw' or 'flat' instead",
+                self.algorithm.as_str()
+            )];
+        }
+        Vec::new()
+    }
 }
 
 /// Configuration of an ordered index: one that stores field values in key
