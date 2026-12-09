@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-64c15aff.js";
+            window.path_to_searchindex_js = "searchindex-6f329a28.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-88eb4745.js"></script>
@@ -3385,6 +3385,12 @@ request).</li>
 between its members, so two nodes behind NATs reach each other by peer id alone,
 without knowing each other’s address, until a direct path works. It relays over UDP
 only: a node whose UDP is blocked is not reached.</li>
+<li><strong>Hub members</strong>: a hub admits only the nodes it lists with <code>--member &lt;peer-id&gt;</code>
+(repeatable); with none listed it admits no one and warns at start. <code>--open</code> admits
+every node, as every hub did before members existed. A node the hub does not list
+gets no session with it: none of the hub’s topics and none of its relaying.
+<code>defradb hub --diagnostics</code> (off by default; <code>127.0.0.1:9173</code> with no address) serves
+how often the hub refused each peer at <code>GET /api/v1/hub/stats</code>, as JSON.</li>
 <li><strong>Peer exchange</strong>: a node hands each new peer the peers it is connected to, so peers of
 a peer connect (<a href="https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/exchange.rs"><code>crates/database/pinc/src/exchange.rs</code></a>).</li>
 </ul>
@@ -3404,6 +3410,14 @@ peer may connect. An embedder (<code>defra-node</code>, the FFI) that names no b
 IPv6 link-local. The addresses in <code>net.pinc_public_addrs</code> (<code>--pinc-public-addrs</code>; for a
 hub, <code>--public-addr</code>), such as a public address in front of a NAT, are listed first.
 A hub on a wildcard bind with no address to list fails to start.</p>
+<p>A node holds at most <code>net.pinc_max_connections</code> (<code>--pinc-max-connections</code>; the FFI’s
+<code>pinc_max_connections</code>; 64 by default) established sessions with peers. pinc’s session
+table, which the hubs share, holds the power of two at or above it, about 360 KiB reserved
+per slot at start. A peer past either is refused, and no open session is closed to make
+room. pinc checks the limit when a dial starts and when an incoming handshake ends, not
+when a dial completes, so racing dials can go past it, up to the table
+(<a href="https://github.com/sourcenetwork/pinc/issues/786">pinc#786</a>). With P2P off the setting
+is not checked, like the other pinc settings.</p>
 <p>A block sync (a CAR fetch) waits <code>block_sync_timeout</code> (30 s by default; the FFI’s
 <code>p2p_block_sync_timeout_ms</code>) for a provider’s blocks.</p>
 <p>An embedder stream protocol’s stream is reset with code 7 at its deadline, even when the
