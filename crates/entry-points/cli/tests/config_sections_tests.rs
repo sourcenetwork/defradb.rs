@@ -37,6 +37,24 @@ fn test_api_config_defaults() {
         query::DEFAULT_MAX_FRAGMENT_NESTING
     );
     assert_eq!(config.query_max_join_rows, query::DEFAULT_MAX_JOIN_ROWS);
+    assert!(config.compiled_queries);
+    assert!(config.compiled_query_sharing);
+    assert_eq!(
+        config.compiled_query_cache_bytes,
+        db::compiled_queries::DEFAULT_CACHE_BYTES
+    );
+}
+
+#[test]
+fn test_api_config_reads_compiled_queries_from_yaml() {
+    let config: ApiConfig =
+        serde_yaml::from_str(
+            "compiled_queries: false\ncompiled_query_sharing: false\ncompiled_query_cache_bytes: 33554432\n",
+        )
+            .expect("api config loads");
+    assert!(!config.compiled_queries);
+    assert!(!config.compiled_query_sharing);
+    assert_eq!(config.compiled_query_cache_bytes, 33_554_432);
 }
 
 #[test]

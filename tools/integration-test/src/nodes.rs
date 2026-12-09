@@ -125,6 +125,12 @@ pub struct NodeSpec {
     pub commit_timeout: Option<Duration>,
     /// The node's bound on each step of a request; `None` keeps the default.
     pub query_timeout: Option<Duration>,
+    /// Compiled queries on or off; `None` keeps the node default.
+    pub compiled_queries: Option<bool>,
+    /// Sharing compiled queries with peers on or off; `None` keeps the node default.
+    pub compiled_query_sharing: Option<bool>,
+    /// The on-disk limit of the compiled queries; `None` keeps the default.
+    pub compiled_query_cache_bytes: Option<u64>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -697,6 +703,15 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(timeout) = spec.query_timeout {
         builder = builder.with_query_timeout(timeout);
+    }
+    if let Some(enabled) = spec.compiled_queries {
+        builder = builder.with_compiled_queries(enabled);
+    }
+    if let Some(enabled) = spec.compiled_query_sharing {
+        builder = builder.with_compiled_query_sharing(enabled);
+    }
+    if let Some(bytes) = spec.compiled_query_cache_bytes {
+        builder = builder.with_compiled_query_cache_bytes(bytes);
     }
     if let Some(rows) = spec.max_join_rows {
         builder = builder.with_query_limits(query::QueryLimits {
