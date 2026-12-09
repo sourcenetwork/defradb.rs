@@ -33,12 +33,16 @@ impl Op for GetNodeIdentity {
     fn run(&self, state: &State) -> crate::Result<Value> {
         self.common.client_identity(Self::name())?;
         let node = state.node_on(self.common.node())?;
-        let did = node
-            .node_identity_did()
-            .ok_or_else(|| Failure::operation("the node has no identity".to_string()))?;
-        let public_key = defra_core::signing::get_identity(did)
-            .map(|identity| identity.public_key_hex.clone())
-            .ok_or_else(|| Failure::operation("the node identity is not registered".to_string()))?;
+        let Some(did) = node.node_identity_did() else {
+            return identity(Value::Null);
+        };
+        let registered_public_key =
+            defra_core::signing::get_identity(did).map(|identity| identity.public_key_hex.clone());
+        let public_key = crypto::parse_did_key(did)
+            .ok()
+            .and_then(|(key_type, bytes)| crypto::public_key_from_bytes(key_type, &bytes).ok())
+            .map(|public_key| hex::encode(public_key.raw()))
+            .or(registered_public_key);
         identity(json!({ "PublicKey": public_key, "DID": did }))
     }
 }

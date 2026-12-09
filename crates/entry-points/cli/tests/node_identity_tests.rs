@@ -355,10 +355,7 @@ async fn explicit_identity_overrides_the_generation_default() {
 async fn production_without_keyring_or_explicit_identity_stays_anonymous() {
     let root = tempfile::tempdir().unwrap();
     let node = RunningNode::start(root.path(), "ed25519", &["--no-keyring"]).await;
-    assert_eq!(
-        node.identity().await,
-        serde_json::json!({ "PublicKey": null, "DID": null })
-    );
+    assert_eq!(node.identity().await, serde_json::Value::Null);
 }
 
 /// Node ACP enabled on a store stays enforced when the node restarts without

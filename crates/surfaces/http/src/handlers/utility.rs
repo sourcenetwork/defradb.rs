@@ -23,7 +23,7 @@ pub struct NodeIdentityResponse {
     /// The node identity's public key, hex encoded.
     #[serde(rename = "PublicKey")]
     pub public_key: Option<String>,
-    /// DID used by the node to sign database mutations, when configured.
+    /// The node identity's DID, when configured.
     #[serde(rename = "DID")]
     pub did: Option<String>,
 }
@@ -43,25 +43,31 @@ pub async fn get_node_options(
 
 /// GET /api/v0/node/identity
 ///
-/// Returns the node's DID and public key.
+/// Returns the node's DID and public key, or `null` when it has no identity.
 ///
 /// As Go's `GetNodeIdentity`, it checks no node permission.
 pub async fn get_node_identity(
     State(state): State<AppState>,
-) -> crate::Result<Json<NodeIdentityResponse>> {
-    let did = state.node_identity_did.clone();
-    let public_key = did
-        .as_deref()
-        .map(|did| {
-            let (key_type, bytes) = crypto::parse_did_key(did)
-                .map_err(|error| HttpError::Internal(error.to_string()))?;
-            let public_key = crypto::public_key_from_bytes(key_type, &bytes)
-                .map_err(|error| HttpError::Internal(error.to_string()))?;
-            Ok::<String, HttpError>(hex::encode(public_key.raw()))
-        })
-        .transpose()?;
+) -> crate::Result<Json<Option<NodeIdentityResponse>>> {
+    let Some(did) = state.node_identity_did.clone() else {
+        return Ok(Json(None));
+    };
+    let registered_public_key =
+        defra_core::signing::get_identity(&did).map(|identity| identity.public_key_hex.clone());
+    let public_key = public_key_for_did(&did, registered_public_key.as_deref());
 
-    Ok(Json(NodeIdentityResponse { public_key, did }))
+    Ok(Json(Some(NodeIdentityResponse {
+        public_key,
+        did: Some(did),
+    })))
+}
+
+fn public_key_for_did(did: &str, registered_public_key: Option<&str>) -> Option<String> {
+    crypto::parse_did_key(did)
+        .ok()
+        .and_then(|(key_type, bytes)| crypto::public_key_from_bytes(key_type, &bytes).ok())
+        .map(|public_key| hex::encode(public_key.raw()))
+        .or_else(|| registered_public_key.map(str::to_owned))
 }
 
 /// GET /api/v0/debug/dump
@@ -155,12 +161,17 @@ mod tests {
 
     #[test]
     fn test_node_identity_response_empty() {
-        let response = NodeIdentityResponse {
-            public_key: None,
-            did: None,
-        };
-        let json = serde_json::to_value(&response).unwrap();
-        assert_eq!(json, json!({ "PublicKey": null, "DID": null }));
+        let response: Option<NodeIdentityResponse> = None;
+        let json = serde_json::to_value(response).unwrap();
+        assert_eq!(json, Value::Null);
+    }
+
+    #[test]
+    fn an_unparseable_did_falls_back_to_its_registered_public_key() {
+        assert_eq!(
+            public_key_for_did("did:key:zRegisteredRemote", Some("020304")),
+            Some("020304".to_string())
+        );
     }
 
     #[nuclei::test]
@@ -186,6 +197,29 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
         assert_eq!(body, json!({ "PublicKey": expected, "DID": did }));
+    }
+
+    #[nuclei::test]
+    async fn node_identity_answers_an_unparseable_unregistered_did_without_a_key() {
+        let did = "did:key:zRegisteredRemote";
+        let response = Server::new(MockQueryExecutor::new(), edge::testing::edge())
+            .with_node_identity_did(did.into())
+            .router()
+            .unwrap()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v0/node/identity")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body, json!({ "PublicKey": null, "DID": did }));
     }
 
     #[nuclei::test]

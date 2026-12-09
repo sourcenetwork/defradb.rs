@@ -377,7 +377,7 @@ impl Server {
     /// Set the node identity DID and use it for anonymous request signing.
     pub fn with_node_identity_did(mut self, did: String) -> Self {
         self.node_identity_did = Some(did.clone());
-        self.signing_fallback_did = Some(did);
+        self.signing_fallback_did.get_or_insert(did);
         self
     }
 

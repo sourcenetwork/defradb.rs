@@ -90,6 +90,7 @@ impl std::fmt::Debug for AppStateFields {
             )
             .field("node_identity_did", &self.node_identity_did)
             .field("signing_fallback_did", &self.signing_fallback_did)
+            .field("signing_enabled", &self.signing_enabled)
             .field("query_limits", &self.query_limits)
             .finish()
     }
@@ -336,7 +337,7 @@ impl AppStateBuilder {
     /// Set the node identity DID and use it for anonymous request signing.
     pub fn with_node_identity_did(mut self, did: String) -> Self {
         self.node_identity_did = Some(did.clone());
-        self.signing_fallback_did = Some(did);
+        self.signing_fallback_did.get_or_insert(did);
         self
     }
 

@@ -294,6 +294,23 @@ fn signing_stays_off_without_a_node_identity() {
     assert!(!server.app_state().signing_enabled);
 }
 
+#[test]
+fn an_explicit_signing_fallback_is_not_replaced_by_the_node_identity() {
+    let server = Server::with_config(
+        MockQueryExecutor::new(),
+        ServerConfig::default(),
+        edge::testing::edge(),
+    )
+    .with_signing_fallback_did("did:key:zSigner".into())
+    .with_node_identity_did("did:key:zNode".into());
+    let state = server.app_state();
+    assert_eq!(state.node_identity_did.as_deref(), Some("did:key:zNode"));
+    assert_eq!(
+        state.signing_fallback_did.as_deref(),
+        Some("did:key:zSigner")
+    );
+}
+
 #[nuclei::test]
 async fn router_construction_includes_extra_routes_without_a_transform() {
     let router = server(ServerConfig::default())
