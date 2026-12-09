@@ -35,6 +35,10 @@
             { path: "crates/foundation/crypto/", source: "content", pattern: "*.rs" },
             { path: "crates/database/kms/", source: "content", pattern: "*.rs" },
             { path: "crates/database/p2p/", source: "content", pattern: "*.rs" },
+            // The paged diff against a peer's prolly tree: no client reaches
+            // it until filtered sync's p2p service (#4044) calls it, so its
+            // tests drive the walk in the `prolly` crate.
+            { path: "crates/foundation/prolly/", source: "content", pattern: "*.rs" },
         ],
     }],
 }
