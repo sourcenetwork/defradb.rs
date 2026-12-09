@@ -125,6 +125,24 @@ reads a client's own updates back. Go has no such header and ignores it.
 |---|---|---|
 | Which events are skipped | Exactly the events whose tag equals the subscription's; a subscription or event without a tag skips nothing. | `reqs/defra/change-delivery.md` `defra.events.origin.skip-own`; `tools/integration-test/tests/testo/subscription/with_origin.rs`; `SseDelivery` `origin_skips_only_own`; `SubscriptionOrigin.tla` `INV_NoQueryForOwn`, `INV_OthersDelivered` |
 
+### Skipping another collection's updates
+
+A GraphQL subscription whose root field is a plain collection selection reads one collection. When the stream
+opens it resolves that collection's stable ID, once, and from then on skips, before building the query, an
+update another collection published, so a node serving many idle streams pays no query for collections they do
+not read. A relation or `_join` selection still reads its root collection alone, and `_commits`, root aggregates
+and the journal's own fields name no collection, so they keep every update exactly as before. A view keeps every
+update too: its rows come from its source query, whose writes carry the source's collection ID. The update's
+collection is read through `Update::observation_collection_id`; comparing `collection_id` would drop a chunk
+rebuild or a merge of the subscribed collection, whose `collection_id` is a version ID. Filtering needs the
+collection to resolve when the stream opens: a stream whose lookup fails then (traced as a warning) stays
+unfiltered for its whole life, and keeps every update rather than going silent. Go filters the same way for a
+plain `Select`, views included (`#4909`), and fails the subscription when the lookup fails.
+
+| Question | Answer | Evidence |
+|---|---|---|
+| Which events are skipped | Exactly another collection's, once the stream resolved its collection at open, each counted and traced when it reaches the collection filter (the origin filter runs first); an update of the subscribed collection is never skipped for its collection, and a selection naming no collection, a view, or a stream whose collection did not resolve skips nothing. | `reqs/defra/change-delivery.md` `defra.events.collection.skip-other`, `.own`, `.root`, `.unfiltered`; `tools/integration-test/tests/testo/subscription/with_collection.rs`; `crates/database/db/tests/stream/delivery.rs`; `SubscriptionCollection.tla` `INV_NoQueryForOther`, `INV_SameSkipped`; `SseDelivery` `collection_skip_only_other`, `same_collection_queried`, `version_id_would_be_skipped` |
+
 ### Document change notifications (`subscribe_document_changes`, `subscribe_collection_changes`)
 
 | Question | Answer | Evidence |
