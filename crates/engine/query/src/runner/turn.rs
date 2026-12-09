@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use acp::nac::NodePermission;
 use identity::Did;
 
 use crate::error::{QueryError, TransactionError};
@@ -19,9 +20,10 @@ use crate::executor::{GqlWarning, QueryRequest, QueryResponse, QueryResponseErro
 use crate::mutator::DocMutator;
 use crate::prepared::{PreparedInputMemo, PreparedInputRequest};
 use crate::query_parse::{validate_operation, ParsedOperation};
+use crate::sagax_bridge::remembered::RememberedQuery;
 use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
 
-use super::executor::{check_nac, convert_variables, permission_for_operation};
+use super::executor::{check_nac_permission, convert_variables, permission_for_operation};
 use super::remote_authority::remote_write_authority;
 use super::{DocFetcher, QueryRunner};
 
@@ -33,6 +35,27 @@ pub(super) enum Turned {
     /// and run the request again. The transaction's mutator comes along to
     /// fetch it with when the runner has none of its own.
     NeedsInput(PreparedInputRequest, Option<Arc<dyn DocMutator>>),
+}
+
+/// How a run of a request begins.
+pub(super) enum Start {
+    /// From the request's text.
+    Text,
+    /// From the request already parsed.
+    Parsed(ParsedOperation),
+    /// From a query remembered for the request's text.
+    Remembered(Arc<RememberedQuery>),
+}
+
+/// The caller a request acts as: the one it names, or the one its context
+/// names when it names none.
+pub(super) fn request_actor(request: &QueryRequest) -> Option<Did> {
+    request.identity.clone().or_else(|| {
+        request
+            .context
+            .identity()
+            .and_then(|value| Did::new(value).ok())
+    })
 }
 
 /// Delegated observations must never fall back to a detached node check.
@@ -116,7 +139,7 @@ where
     pub(super) async fn drive<Submit, Fut>(
         &self,
         request: &QueryRequest,
-        mut parsed: Option<ParsedOperation>,
+        mut start: Start,
         submit: Submit,
     ) -> crate::Result<QueryResponse>
     where
@@ -137,9 +160,9 @@ where
             let runner = self.scoped_runner(self.acp.clone());
             let attempt = request.clone();
             let memo = inputs.clone();
-            let parsed = parsed.take();
+            let start = std::mem::replace(&mut start, Start::Text);
             let job = txn_job(move |turn| {
-                Box::pin(async move { runner.run_turn(turn, attempt, memo, parsed).await })
+                Box::pin(async move { runner.run_turn(turn, attempt, memo, start).await })
             });
             let (input, txn_mutator) = match submit(job).await? {
                 Turned::Done(response) => return Ok(response),
@@ -168,7 +191,7 @@ where
         }
     }
 
-    /// One run of `request` on `turn`: parse (unless `parsed` already holds
+    /// One run of `request` on `turn`: parse (unless `start` already holds
     /// the parse), open the statement when it writes, run with the
     /// transaction lent, close the statement.
     pub(super) async fn run_turn(
@@ -176,9 +199,9 @@ where
         turn: &mut dyn TxnTurn,
         request: QueryRequest,
         inputs: PreparedInputMemo,
-        parsed: Option<ParsedOperation>,
+        start: Start,
     ) -> Turned {
-        self.run_turn_with_delegation(turn, request, inputs, parsed, None)
+        self.run_turn_with_delegation(turn, request, inputs, start, None)
             .await
     }
 
@@ -187,9 +210,23 @@ where
         turn: &mut dyn TxnTurn,
         request: QueryRequest,
         inputs: PreparedInputMemo,
-        parsed: Option<ParsedOperation>,
+        start: Start,
         delegation: Option<DelegatedAuthority>,
     ) -> Turned {
+        let parsed = match start {
+            Start::Remembered(remembered) => {
+                if delegation.is_none() {
+                    if let Some(response) =
+                        self.answer_remembered(turn, &request, &remembered).await
+                    {
+                        return Turned::Done(response);
+                    }
+                }
+                None
+            }
+            Start::Parsed(parsed) => Some(parsed),
+            Start::Text => None,
+        };
         let variables = convert_variables(&request.variables);
         let parsed = if parsed.is_none() && request.parsed.is_none() && request.query.contains('$')
         {
@@ -287,6 +324,54 @@ where
         Ok(true)
     }
 
+    /// The refusal node access control gives `actor` for `permission`, or
+    /// `None` when it lets the request through.
+    pub(super) async fn refused_by_node_access(
+        &self,
+        fetcher: &dyn DocFetcher,
+        actor: &Option<Did>,
+        permission: Option<NodePermission>,
+        require_authority: bool,
+        require_bound_nac: bool,
+    ) -> Option<QueryResponse> {
+        let nac_identity = actor.clone().unwrap_or_else(Did::wildcard);
+        // Checked in Go's order, so a refused write names the first permission
+        // it lacks, as the same write outside a transaction does.
+        let mut nac_check = Ok(Some(true));
+        let mut denied = None;
+        for needed in permission.into_iter().flat_map(NodePermission::go_order) {
+            nac_check = lent_node_permission(
+                fetcher,
+                &nac_identity,
+                needed,
+                require_authority,
+                require_bound_nac,
+            )
+            .await;
+            if !matches!(nac_check, Ok(Some(true))) {
+                denied = Some(needed);
+                break;
+            }
+        }
+        match nac_check {
+            // A refusal, read or write, is Go's error naming the first
+            // missing permission, as in autocommit.
+            Ok(Some(false)) => Some(denied.map_or_else(
+                || QueryResponse::error("not authorized to perform operation"),
+                super::executor::not_authorized,
+            )),
+            Ok(Some(true)) => None,
+            Ok(None) if require_bound_nac || require_authority => Some(QueryResponse::error(
+                "transaction-bound node authorization is unavailable",
+            )),
+            Ok(None) => match permission {
+                Some(permission) => check_nac_permission(self, actor, permission).await,
+                None => None,
+            },
+            Err(error) => Some(QueryResponse::error(error.to_string())),
+        }
+    }
+
     /// The part of a run that holds the transaction: every handle it makes
     /// is dropped when it returns.
     async fn lent(
@@ -330,62 +415,20 @@ where
         let require_bound_nac = delegation.is_some();
         let (nac_actor, bound_acp) = match delegation {
             Some(delegation) => (Some(delegation.identity), Some(delegation.acp)),
-            // A request that names no caller acts as the one its context names.
-            None => (
-                request.identity.clone().or_else(|| {
-                    request
-                        .context
-                        .identity()
-                        .and_then(|value| Did::new(value).ok())
-                }),
-                None,
-            ),
+            None => (request_actor(&request), None),
         };
-        let nac_identity = nac_actor.clone().unwrap_or_else(Did::wildcard);
         let fetcher = txn_ctx.doc_fetcher();
-        let permission = permission_for_operation(&parsed);
-        // Checked in Go's order, so a refused write names the first permission
-        // it lacks, as the same write outside a transaction does.
-        let mut nac_check = Ok(Some(true));
-        let mut denied = None;
-        for needed in permission
-            .into_iter()
-            .flat_map(acp::nac::NodePermission::go_order)
-        {
-            nac_check = lent_node_permission(
+        if let Some(refusal) = self
+            .refused_by_node_access(
                 fetcher.as_ref(),
-                &nac_identity,
-                needed,
+                &nac_actor,
+                permission_for_operation(&parsed),
                 require_authority,
                 require_bound_nac,
             )
-            .await;
-            if !matches!(nac_check, Ok(Some(true))) {
-                denied = Some(needed);
-                break;
-            }
-        }
-        match nac_check {
-            Ok(Some(false)) => {
-                // A refusal, read or write, is Go's error naming the first
-                // missing permission, as in autocommit.
-                return Ok(Turned::Done(denied.map_or_else(
-                    || QueryResponse::error("not authorized to perform operation"),
-                    super::executor::not_authorized,
-                )));
-            }
-            Ok(Some(true)) => {}
-            Ok(None) if require_bound_nac || require_authority => {
-                return Ok(Turned::Done(QueryResponse::error(
-                    "transaction-bound node authorization is unavailable",
-                )));
-            }
-            Ok(None) => {
-                if let Some(denial) = check_nac(self, &nac_actor, &parsed).await {
-                    return Ok(Turned::Done(denial));
-                }
-            }
-            Err(error) => return Ok(Turned::Done(QueryResponse::error(error.to_string()))),
+            .await
+        {
+            return Ok(Turned::Done(refusal));
         }
 
         let bound_acp = if require_authority {
@@ -503,6 +546,17 @@ where
                             )
                             .await
                     } else {
+                        if !require_bound_nac && !require_authority {
+                            scoped_runner
+                                .remember(
+                                    &request,
+                                    &selects,
+                                    exhaustive,
+                                    txn_provider.as_ref(),
+                                    fetcher.as_ref(),
+                                )
+                                .await;
+                        }
                         scoped_runner
                             .execute_selects_internal(
                                 selects,

@@ -102,6 +102,18 @@ pub struct NewNode {
     /// on each attempt at running it, is this many seconds; 0 means no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_timeout_secs: Option<u64>,
+    /// A Rust node with compiled queries turned on or off, in place of the
+    /// default (on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_queries: Option<bool>,
+    /// A Rust node with the sharing of compiled queries with its peers turned
+    /// on or off, in place of the default (on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_query_sharing: Option<bool>,
+    /// A Rust node whose compiled queries may fill this many bytes on disk,
+    /// in place of the default limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiled_query_cache_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_dir: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -309,6 +321,9 @@ impl Op for NewNode {
         probe.deferred_index_sweep_ms = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
+        probe.compiled_queries = None;
+        probe.compiled_query_sharing = None;
+        probe.compiled_query_cache_bytes = None;
         probe.query_max_join_rows = None;
         probe.own_process = false;
         probe.cli_process = false;
@@ -366,6 +381,16 @@ impl Op for NewNode {
         if self.query_timeout_secs.is_some() && state.client_type() == ClientType::GoHttp {
             return Err(Failure::unsupported(format!(
                 "{} argument queryTimeoutSecs under GoHttp",
+                Self::name()
+            )));
+        }
+        if (self.compiled_queries.is_some()
+            || self.compiled_query_sharing.is_some()
+            || self.compiled_query_cache_bytes.is_some())
+            && state.client_type() == ClientType::GoHttp
+        {
+            return Err(Failure::unsupported(format!(
+                "{} arguments compiledQueries, compiledQuerySharing and compiledQueryCacheBytes under GoHttp",
                 Self::name()
             )));
         }
@@ -465,6 +490,9 @@ impl Op for NewNode {
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_memory_budget,
             query_timeout: self.query_timeout_secs.map(Duration::from_secs),
+            compiled_queries: self.compiled_queries,
+            compiled_query_sharing: self.compiled_query_sharing,
+            compiled_query_cache_bytes: self.compiled_query_cache_bytes,
             max_join_rows: self.query_max_join_rows,
             vera: Self::shared_vera(state)?,
             own_process: self.own_process,

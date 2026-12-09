@@ -37,6 +37,9 @@ pub(crate) struct Extras {
     pub cutters: chunk_split::split::Cutters,
     #[cfg(all(test, feature = "p2p"))]
     pub kms_transport_wrapper: Option<TestKmsTransportWrapper>,
+    /// How to start compiled queries; `None` runs without them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub compiled_queries: Option<db::compiled_queries::CompiledQueryOptions>,
     #[cfg(not(target_arch = "wasm32"))]
     pub purge_handler: Option<Arc<dyn crate::PurgeHandler>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -118,6 +121,9 @@ where
         query_timeout,
         relationship_lookup_timeout,
         introspection_cache,
+        compiled_queries: _,
+        compiled_query_cache_bytes: _,
+        compiled_query_sharing: _,
         replication_filter,
         index_build_gate,
         action_start_gate,
@@ -321,6 +327,19 @@ where
         )
         .await?;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let compiled_queries = match extras.compiled_queries {
+        Some(options) => Some(
+            close_on_error(
+                &database,
+                db::compiled_queries::CompiledQueries::start(&database, options)
+                    .await
+                    .map_err(Error::from),
+            )
+            .await?,
+        ),
+        None => None,
+    };
     #[cfg(feature = "vera")]
     let remote_acp = acp_setup.vera_acp.is_some();
     #[cfg(not(feature = "vera"))]
@@ -526,6 +545,11 @@ where
             .with_query_limits(query_limits)
             .with_introspection_cache(introspection_cache)
             .with_deadline_pool(pool.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    let query_runner = match &compiled_queries {
+        Some(handle) => query_runner.with_sagax(handle.runtime().clone()),
+        None => query_runner,
+    };
     let query_runner = if let Some(timeout) = query_timeout {
         query_runner.with_query_timeout(timeout_secs(timeout))
     } else {
@@ -662,6 +686,25 @@ where
     #[cfg(all(feature = "managed-p2p", not(feature = "p2p")))]
     let p2p: Option<Arc<crate::ManagedP2PSystem>> = None;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    let compiled_queries = compiled_queries.map(|queries| {
+        #[cfg(feature = "p2p")]
+        if let (Some(topics), Some(network)) = (&application_topics, &network) {
+            if let Some(ends) = queries.share() {
+                background_tasks.push(defra_p2p_adapter::spawn_compiled_query_sharing(
+                    topics.clone(),
+                    ends,
+                    network.edge(),
+                ));
+            }
+        }
+        let (runtime, task) = queries.into_task();
+        if let Some(task) = task {
+            background_tasks.push(task);
+        }
+        runtime
+    });
+
     Ok(Node {
         database,
         txn_registry: registry,
@@ -696,6 +739,8 @@ where
         transaction_stats,
         #[cfg(not(target_arch = "wasm32"))]
         background_tasks,
+        #[cfg(not(target_arch = "wasm32"))]
+        compiled_queries,
         #[cfg(all(test, not(target_arch = "wasm32")))]
         prolly_reclaim,
         #[cfg(feature = "managed-p2p")]

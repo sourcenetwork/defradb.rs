@@ -4,6 +4,17 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error(
+        "compiled query cache size must be at least {} bytes; turn compiled queries off instead",
+        crate::compiled_queries::MIN_CACHE_BYTES
+    )]
+    CompiledQueryCacheTooSmall,
+    #[error("compiled query cache directory could not be created: {0}")]
+    CompiledQueryCacheDir(#[source] std::io::Error),
+    #[error("compiled query cache keys could not be derived from the store key")]
+    CompiledQueryKey(#[source] crypto::Error),
+    #[error("compiled queries could not be read back from disk")]
+    CompiledQueryRecovery(#[source] workers::Error),
     #[error("{0}")]
     ChunkMerge(#[from] crate::chunk::guard::ChunkMergeError),
     #[error("{0}")]

@@ -113,6 +113,7 @@ impl Node {
             manage_query_correlator: Some(peer.manage.query_correlator.clone()),
             manage_requester: Some(Arc::clone(&peer.manage.requester)),
             connect_bootstrap: Some(connect_bootstrap),
+            application_topics: Some(peer.application_topics.clone()),
         })
     }
 }

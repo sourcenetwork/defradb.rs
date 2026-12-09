@@ -11,7 +11,7 @@ path = "src/bin/coding-session-bench.rs"
 test = false
 
 [features]
-default = ["native", "vera", "wasmtime-runtime"]
+default = ["native", "vera", "wasmtime-runtime", "machine-code"]
 http = ["dep:defra-http", "dep:axum"]
 # The managed P2P system (transport kind, push options, KMS) without a transport:
 # what FFI needs on a node with no network. Every transport feature implies it.
@@ -34,6 +34,8 @@ vera = ["dep:vera"]
 # Run a single-validator Vera node in this process for document ACP. Native
 # only. The Vera node builds a runtime of its own; see AGENTS.md.
 embedded-vera = ["vera", "native", "dep:vera-embedded"]
+# Compile hot queries to machine code. Default-on; without it they run vectorized.
+machine-code = ["db/machine-code"]
 # Lens WASM execution. Default-on; without it set_migration fails explicitly.
 wasmtime-runtime = [
     "db/wasmtime-runtime",

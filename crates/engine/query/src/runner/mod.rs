@@ -55,6 +55,7 @@ mod prepare_fetcher;
 #[cfg(test)]
 mod prepare_parse_tests;
 mod query;
+mod remembered;
 mod remote_authority;
 mod se_transport;
 #[cfg(test)]
@@ -212,6 +213,8 @@ where
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
     /// The `@chunk` cutters this node cuts with.
     pub(crate) cutters: chunk_split::split::Cutters,
+    /// Optional embedded `sagax` vectorized/JIT query runtime.
+    pub(crate) sagax: Option<Arc<crate::sagax_bridge::SagaxRuntime>>,
     #[cfg(feature = "testing")]
     plan_ready: Option<Arc<PlanReady>>,
     /// The context of the request this runner serves; `None` for a runner
@@ -248,6 +251,7 @@ where
             introspection_cache: self.introspection_cache.clone(),
             chunk_cuts: self.chunk_cuts.clone(),
             cutters: self.cutters.clone(),
+            sagax: self.sagax.clone(),
             context: self.context.clone(),
             #[cfg(feature = "testing")]
             plan_ready: self.plan_ready.clone(),
@@ -285,6 +289,7 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             cutters: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -315,6 +320,7 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             cutters: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -351,6 +357,7 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             cutters: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -386,6 +393,7 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             cutters: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -420,6 +428,7 @@ where
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
             cutters: Default::default(),
+            sagax: None,
             context: None,
         }
     }
@@ -657,6 +666,24 @@ where
     pub fn with_query_limits(mut self, limits: QueryLimits) -> Self {
         self.query_limits = limits;
         self
+    }
+
+    /// Attach a shared embedded `sagax` vectorized/JIT query runtime.
+    pub fn with_sagax(mut self, runtime: Arc<crate::sagax_bridge::SagaxRuntime>) -> Self {
+        self.sagax = Some(runtime);
+        self
+    }
+
+    /// Enable the embedded `sagax` query engine with default configuration.
+    pub fn with_default_sagax(self) -> Result<Self> {
+        let runtime =
+            crate::sagax_bridge::SagaxRuntime::new(crate::sagax_bridge::SagaxConfig::default())?;
+        Ok(self.with_sagax(Arc::new(runtime)))
+    }
+
+    /// Return the attached `sagax` runtime, if configured.
+    pub fn sagax_runtime(&self) -> Option<&Arc<crate::sagax_bridge::SagaxRuntime>> {
+        self.sagax.as_ref()
     }
 
     /// Enable or disable the introspection schema cache.
