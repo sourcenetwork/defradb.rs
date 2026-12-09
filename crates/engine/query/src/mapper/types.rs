@@ -267,6 +267,89 @@ impl Similarity {
     }
 }
 
+/// The name a chunk read's `context` selection is stored and rendered under.
+pub const CHUNK_CONTEXT_FIELD: &str = "context";
+
+/// The name a chunk read's `page` selection is stored and rendered under.
+pub const CHUNK_PAGE_FIELD: &str = "page";
+
+/// How many chunks of a parent's text to show around each place a chunk
+/// appears: `before` chunks before it and `after` chunks after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkContext {
+    /// Chunks shown before the row's own chunk; 1 unless the query says otherwise.
+    pub before: usize,
+    /// Chunks shown after the row's own chunk; 1 unless the query says otherwise.
+    pub after: usize,
+}
+
+impl Default for ChunkContext {
+    fn default() -> Self {
+        Self {
+            before: 1,
+            after: 1,
+        }
+    }
+}
+
+/// Which way a page reads from the chunk it starts at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChunkPageDirection {
+    /// Start with the chunk `from` and read the ones after it, in text order.
+    Forward,
+    /// Start with the chunk before `from` and read back towards the start.
+    Backward,
+}
+
+impl ChunkPageDirection {
+    /// The direction a `direction` argument names, if any.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "FORWARD" => Some(Self::Forward),
+            "BACKWARD" => Some(Self::Backward),
+            _ => None,
+        }
+    }
+
+    /// The name this direction is written with in a query.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Forward => "FORWARD",
+            Self::Backward => "BACKWARD",
+        }
+    }
+}
+
+/// A page of a parent's text read in order, one chunk at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkPage {
+    /// The chunk the page starts at, when the query names one.
+    pub from: Option<String>,
+    /// The token the page before returned, when the query continues from one.
+    pub token: Option<String>,
+    /// Which way the page reads; `FORWARD` unless the query says otherwise.
+    pub direction: ChunkPageDirection,
+    /// The most chunks the page holds; 100 unless the query says otherwise.
+    pub limit: usize,
+}
+
+impl ChunkPage {
+    /// The most chunks a page may hold, whatever its `limit` says.
+    pub const MAX_LIMIT: usize = 1000;
+    /// The chunks a page holds when the query gives no `limit`.
+    pub const DEFAULT_LIMIT: usize = 100;
+
+    /// A page read from `from`, moving forward, up to `DEFAULT_LIMIT` chunks.
+    pub fn new(from: Option<String>, token: Option<String>) -> Self {
+        Self {
+            from,
+            token,
+            direction: ChunkPageDirection::Forward,
+            limit: Self::DEFAULT_LIMIT,
+        }
+    }
+}
+
 /// A full-text search scoring request
 #[derive(Debug, Clone, PartialEq)]
 pub struct FullTextSearch {
@@ -310,6 +393,10 @@ pub enum Requestable {
     Similarity(Similarity),
     /// Full-text search scoring (BM25)
     FullTextSearch(FullTextSearch),
+    /// The chunks around each place the row's chunk appears in its parent's text
+    ChunkContext(ChunkContext),
+    /// A page of the row's parent's text, read in order
+    ChunkPage(ChunkPage),
 }
 
 /// Aggregate function type

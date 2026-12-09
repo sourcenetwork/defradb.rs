@@ -201,6 +201,9 @@ where
                 Requestable::FullTextSearch(_) => {
                     // Full-text search is not applicable in commit context
                 }
+                Requestable::ChunkContext(_) | Requestable::ChunkPage(_) => {
+                    // A commit holds no chunks to read in order
+                }
             }
         }
 

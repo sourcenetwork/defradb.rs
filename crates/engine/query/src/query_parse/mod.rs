@@ -10,6 +10,7 @@
 //! - `mutations`: Mutation operation parsing
 
 mod aggregates;
+mod chunk_order;
 mod cursor;
 mod explain;
 mod filter_shape;

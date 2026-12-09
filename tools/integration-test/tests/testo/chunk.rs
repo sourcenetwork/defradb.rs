@@ -37,6 +37,7 @@ mod embed_support;
 mod embed_transaction;
 mod embed_writes;
 mod journal_visibility;
+mod order;
 mod parked_replay;
 mod passage_access;
 mod passage_copies;

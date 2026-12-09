@@ -70,6 +70,9 @@ pub const SUBSCRIPTION_NEEDS_SSE_ERROR_CODE: &str = "SUBSCRIPTION_NEEDS_SSE";
 /// write changed nothing, and writing the value again fails the same way
 /// until it is free.
 pub const UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE: &str = "UNIQUE_CONSTRAINT_VIOLATION";
+/// A page token names a parent text that changed since the token was issued:
+/// continuing from it fails rather than returning the wrong page.
+pub const CHUNK_PAGE_TOKEN_STALE_ERROR_CODE: &str = "chunk_page_token_stale";
 
 /// Stable conflict message recognized by the remote DefraDB client.
 pub const TXN_CONFLICT_MESSAGE: &str = "transaction conflict. Please retry";
