@@ -116,13 +116,13 @@ jobs:
           ref: ${{ steps.vera.outputs.revision }}
           path: .native/vera
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: wasm32-unknown-unknown
       - run: .github/scripts/install-linux-ci-deps.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: native-consumer-1.99.1-${{ env.PROFILE }}
+          shared-key: native-consumer-1.100.0-${{ env.PROFILE }}
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
           cache-on-failure: true
           cache-targets: true
@@ -133,7 +133,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .native/consumer-cache/vera-runtime
-          key: native-consumer-vera-ubuntu24-rust1.99.1-${{ steps.vera.outputs.revision }}-${{ hashFiles('.github/scripts/native-consumer.py') }}
+          key: native-consumer-vera-ubuntu24-rust1.100.0-${{ steps.vera.outputs.revision }}-${{ hashFiles('.github/scripts/native-consumer.py') }}
       - name: Qualify native provider and replicated authorization
         run: python3 .github/scripts/native-consumer.py --vera .native/vera --runtime-ref "$VERA_RUNTIME_REVISION" --cache-dir "$GITHUB_WORKSPACE/.native/consumer-cache" --profile "$PROFILE"
       - name: Save successfully built Vera runtime

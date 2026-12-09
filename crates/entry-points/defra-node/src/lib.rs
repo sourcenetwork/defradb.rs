@@ -146,6 +146,7 @@ pub use defra_p2p_adapter::{
 #[cfg(feature = "managed-p2p")]
 pub use defra_p2p_adapter::{
     ReplicationFilter, ReplicationFilters, ReplicatorPushOptions, ReplicatorPushOptionsState,
+    TransportPeerId,
 };
 /// The pinc transport crate whose types `PincConfig` and the stream
 /// protocol API name (`PincAllowlistConfig`, `StreamProtocol`,
@@ -177,6 +178,7 @@ pub use peer_keyring::PeerKeyring;
 #[cfg(not(target_arch = "wasm32"))]
 pub use purge::PurgeHandler;
 pub use query::owners::{DocumentAccessDecision, DocumentAccessMode};
+pub use query::sagax_bridge::CompiledQueryStats;
 pub use query::QueryLimits;
 pub use query::{QueryExecutor, QueryRequest, QueryResponse, TransactionHandle};
 pub use schema::CollectionVersion;
@@ -251,6 +253,9 @@ pub struct Node {
     /// Dropping the set aborts the tasks and releases their storage handles.
     #[cfg(not(target_arch = "wasm32"))]
     background_tasks: Arc<BackgroundTasks>,
+    /// The compiled queries' runtime; its job task and sharing task are in `background_tasks`.
+    #[cfg(not(target_arch = "wasm32"))]
+    compiled_queries: Option<Arc<query::sagax_bridge::SagaxRuntime>>,
     #[cfg(all(test, not(target_arch = "wasm32")))]
     prolly_reclaim: Arc<background_tasks::ReclaimLifecycle>,
     #[cfg(feature = "managed-p2p")]
@@ -682,6 +687,15 @@ impl Node {
     /// Access the resolved node-level embedding runtime config.
     pub fn embedding_config(&self) -> &db::EmbeddingClientConfig {
         &self.embedding_config
+    }
+
+    /// What the node's compiled queries have done since it started, or `None`
+    /// when the node runs without them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn compiled_query_stats(&self) -> Option<CompiledQueryStats> {
+        self.compiled_queries
+            .as_ref()
+            .map(|runtime| runtime.stats())
     }
 
     /// Capture backend-neutral transaction conflict and commit-gate diagnostics.
@@ -1474,6 +1488,9 @@ mod transactional_relationship_tests;
 #[cfg(test)]
 #[path = "../tests/unit/dac_bypass_denied.rs"]
 mod dac_bypass_denied_tests;
+#[cfg(test)]
+#[path = "../tests/unit/nac_policy_upgrade.rs"]
+mod nac_policy_upgrade_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/administrative_relationship.rs"]

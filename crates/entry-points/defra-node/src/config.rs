@@ -237,7 +237,9 @@ pub struct PincConfig {
     pub secret_key_path: Option<std::path::PathBuf>,
     /// Where the secret key lives.
     pub peer_key: PeerKeySource,
-    /// The most sessions at once.
+    /// The most established sessions with peers, 1 to 65,536 (default 64); see
+    /// [`defra_pinc::PincEndpointConfig::max_connections`] for how the hubs
+    /// share the table and what a refused peer sees.
     pub max_connections: usize,
     /// How long a block sync waits for a provider's blocks, Go's
     /// `P2PBlockSyncTimeout`. Defaults to 30 s.
@@ -445,6 +447,12 @@ pub struct NodeConfig {
     pub relationship_lookup_timeout: Option<Duration>,
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,
+    /// Compiled queries; `None` keeps them on.
+    pub compiled_queries: Option<bool>,
+    /// On-disk limit of the compiled queries in bytes; `None` keeps the default.
+    pub compiled_query_cache_bytes: Option<u64>,
+    /// Telling peers the query shapes compiled and preparing theirs; `None` keeps it on.
+    pub compiled_query_sharing: Option<bool>,
     /// The embedder's check on replicated documents; `None` keeps them all.
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.

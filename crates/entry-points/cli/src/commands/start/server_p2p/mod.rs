@@ -55,6 +55,8 @@ pub(super) struct P2PSetup {
     /// Dials `net.peers` in the background. Called once node access control
     /// is wired, so no peer connects before it.
     pub(super) connect_bootstrap: Option<ConnectBootstrap>,
+    /// Application-owned raw topics on the pinc peer; `None` without P2P.
+    pub(super) application_topics: Option<defra_p2p_adapter::ApplicationTopics>,
 }
 
 impl Node {
@@ -103,6 +105,7 @@ impl Node {
             manage_query_correlator: None,
             manage_requester: None,
             connect_bootstrap: None,
+            application_topics: None,
         }
     }
 

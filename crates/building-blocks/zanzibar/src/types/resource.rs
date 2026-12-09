@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::subject::SubjectRestriction;
 use crate::expression::RelationExpression;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resource {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -44,7 +44,7 @@ impl Resource {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Relation {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]

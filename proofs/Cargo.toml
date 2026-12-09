@@ -31,7 +31,7 @@ p2p = { path = "../crates/database/p2p" }
 query = { path = "../crates/engine/query" }
 storage = { path = "../crates/engine/storage" }
 defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "d70cd07361992136520608fd29f8cef07380185f" }
-edge = { path = "../crates/foundation/edge" }
+edge = { path = "../crates/foundation/edge", features = ["compat"] }
 nuclei.workspace = true
 
 [lints]

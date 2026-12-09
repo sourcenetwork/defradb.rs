@@ -27,7 +27,8 @@ pub(crate) fn runtime(
 ) -> std::io::Result<tokio::runtime::Runtime> {
     let cores = std::sync::Arc::clone(cores);
     let hook = config.on_thread_start.clone();
-    tokio::runtime::Builder::new_multi_thread()
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder
         .worker_threads(cores.threads())
         .thread_name(format!("{}-tokio", config.thread_name))
         .enable_all()
@@ -36,8 +37,11 @@ pub(crate) fn runtime(
             if let Some(hook) = &hook {
                 hook();
             }
-        })
-        .build()
+        });
+    if let Some(bytes) = config.thread_stack_size {
+        builder.thread_stack_size(bytes);
+    }
+    builder.build()
 }
 
 /// Makes `runtime` the tokio context of the calling thread for good, so a

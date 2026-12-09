@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "db, acp, http, cli, ffi, defra-node";
+pub(super) const CRATES: &str = "db, acp, zanzibar, http, cli, ffi, defra-node";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -62,10 +62,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "INV_NoEffectWithoutPermission / INV_RefusalNamesGoFirst / INV_EdgeSeesReturnedRevoke",
         axis: Tla,
-        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/write/autocommit/batch.rs check_attempt_node_access; crates/database/db/src/txn/registry/indexes.rs check_access_in, add_encrypted_index_in_txn_for, delete_encrypted_index_in_txn_for, encrypted_indexes_in_txn_for, all_encrypted_indexes_in_txn_for; crates/database/db/src/collection/encrypted_index.rs DB::add_encrypted_index_as, DB::delete_encrypted_index_as, DB::encrypted_indexes_as, DB::all_encrypted_indexes_as; crates/engine/query/src/runner/turn.rs lent, lent_node_permission; crates/entry-points/defra-node/src/ops/request.rs admitted_caller, txn_owner; crates/engine/query/src/runner/executor.rs check_nac; crates/database/db/src/nac/mod.rs NacManager::check_permission; crates/database/db/src/nac/edge.rs refresh_edge, refresh_edge_on_commit, refresh_guard, RefreshGuard, reload_after_commit, EdgeGrants::publish, EdgeSnapshot::check, check_all, decide; crates/engine/acp/src/nac/node_acp/snapshot.rs copy_into; crates/database/db/src/nac/write.rs in_write; crates/database/db/src/nac/mod.rs initialize, enable, purge; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::build",
+        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/engine/acp/src/nac/node_acp/operations.rs NodeACP::check_in_order; crates/building-blocks/zanzibar/src/engine/mod.rs PermissionEngine::check_in_order; crates/database/db/src/nac/trait_impl.rs decide_in_txn, decide_bound_in_txn; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn, check_node_permissions_in_txn; crates/database/db/src/write/autocommit/batch.rs check_attempt_node_access; crates/database/db/src/txn/registry/indexes.rs check_access_in, add_encrypted_index_in_txn_for, delete_encrypted_index_in_txn_for, encrypted_indexes_in_txn_for, all_encrypted_indexes_in_txn_for; crates/database/db/src/collection/encrypted_index.rs DB::add_encrypted_index_as, DB::delete_encrypted_index_as, DB::encrypted_indexes_as, DB::all_encrypted_indexes_as; crates/engine/query/src/runner/turn.rs refused_by_node_access, lent_node_permission; crates/entry-points/defra-node/src/ops/request.rs admitted_caller, txn_owner; crates/engine/query/src/runner/executor.rs check_nac; crates/database/db/src/nac/mod.rs NacManager::check_permission; crates/database/db/src/nac/edge.rs refresh_edge, refresh_edge_on_commit, refresh_guard, RefreshGuard, reload_after_commit, EdgeGrants::publish, EdgeSnapshot::check, check_all, decide; crates/engine/acp/src/nac/node_acp/snapshot.rs copy_into; crates/database/db/src/nac/write.rs in_write; crates/database/db/src/nac/mod.rs initialize, enable, purge; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::build",
         model_ref: "MC_NacOrder_{Green,Red_SkipGet,Red_OwnFirst,Red_AnonAsNode,Red_OutsideTxn,Red_EdgeOwnOnly,Red_StaleEdge,Red_NoWithdraw}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/cli/src/nac_adapter_tests.rs a_returned_revocation_refuses_the_next_edge_check, the_snapshot_decides_every_permission_as_the_engine_does; crates/database/db/tests/nac/dropped_write.rs a_revoke_dropped_after_its_commit_still_checks_the_edge",
+        bound_by: "crates/entry-points/cli/src/nac_adapter_tests.rs a_returned_revocation_refuses_the_next_edge_check, the_snapshot_decides_every_permission_as_the_engine_does; crates/database/db/tests/nac/dropped_write.rs a_revoke_dropped_after_its_commit_still_checks_the_edge; crates/database/db/tests/nac/transaction_scope.rs one_decision_names_the_first_permission_missing",
     },
     Property {
         // #3716, #2611, defra.acp.nac_core_decision: the database core makes
@@ -79,7 +79,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "INV_NoEffectWithoutPermission / INV_OneDecision / INV_RefusedStreamEnds: every surface gets the core's one node-access decision",
         axis: Tla,
-        anchor: "crates/database/db/src/access/nac.rs DB::check_node_access_as, DB::check_node_access_in_txn, DB::holds_node_permission_in_txn; crates/database/db/src/txn/registry/mod.rs DbTransactionRegistry::check_node_access_in_txn_as; crates/database/db/src/txn/registry/lifecycle.rs check_node_access_as; crates/engine/query/src/runner/executor.rs check_nac, permission_for_operation; crates/engine/query/src/runner/turn.rs turn_node_permission, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs LensedDocFetcher::check_node_permission, LensedDocFetcher::dac_bypass; crates/engine/query/src/rest/operations.rs RestOperationsImpl::check_read_access; crates/database/db/src/block/verify.rs authorized_signed_block_bytes_as, check_signature_access; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/query_context.rs check_node_access; crates/engine/query/src/subscription.rs OpenFailure",
+        anchor: "crates/database/db/src/access/nac.rs DB::check_node_access_as, DB::check_node_access_in_txn, DB::decide_node_permissions_in_txn; crates/database/db/src/txn/registry/mod.rs DbTransactionRegistry::check_node_access_in_txn_as; crates/database/db/src/txn/registry/lifecycle.rs check_node_access_as; crates/engine/query/src/runner/executor.rs check_nac, permission_for_operation; crates/engine/query/src/runner/turn.rs turn_node_permission, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs LensedDocFetcher::check_node_permissions, LensedDocFetcher::dac_bypass; crates/engine/query/src/rest/operations.rs RestOperationsImpl::check_read_access; crates/database/db/src/block/verify.rs authorized_signed_block_bytes_as, check_signature_access; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/query_context.rs check_node_access; crates/engine/query/src/subscription.rs OpenFailure",
         model_ref: "MC_NodeAccessCore_{Green,Red_SurfaceOnlyCheck,Red_TxnSkipsCheck,Red_TxnReadsOutside,Red_RunnerOwnCheck,Red_TxnNoNodeBypass,Red_SubscriptionKeepsOpen}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -94,7 +94,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "NodeAccessCore.same_answer_on_every_surface / txn_answers_as_autocommit / node_always_allowed / refusal_is_first_missing / landed_write_holds_at_commit / rest_read_refused_get_collection_first / signed_block_needs_verify_signature / refused_stream_is_only_its_refusal",
         axis: Lean,
-        anchor: "crates/database/db/src/access/nac.rs DB::check_node_access_as, DB::check_node_access_in_txn, DB::holds_node_permission_in_txn; crates/engine/query/src/runner/executor.rs check_nac; crates/engine/query/src/rest/operations.rs RestOperationsImpl::check_read_access; crates/database/db/src/block/verify.rs check_signature_access; crates/engine/query/src/subscription.rs OpenFailure",
+        anchor: "crates/database/db/src/access/nac.rs DB::check_node_access_as, DB::check_node_access_in_txn, DB::decide_node_permissions_in_txn; crates/engine/query/src/runner/executor.rs check_nac; crates/engine/query/src/rest/operations.rs RestOperationsImpl::check_read_access; crates/database/db/src/block/verify.rs check_signature_access; crates/engine/query/src/subscription.rs OpenFailure",
         model_ref: "NodeAccessCore (lake build)",
         tiers: &[Boundary],
         bound_by: "",
@@ -116,8 +116,79 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "goOrder_collection_write / goOrder_alone / firstMissing_none_iff / firstMissing_some / allowed_needs_both / refused_get_collection_first / no_bypass_when_off / no_bypass_anonymous / no_bypass_when_denied / bypass_iff_held",
         axis: Lean,
-        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/engine/query/src/runner/turn.rs lent, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied; crates/surfaces/p2p-adapter/src/pinc.rs PincP2PAdapter::check_nac",
+        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/engine/acp/src/nac/node_acp/operations.rs NodeACP::check_in_order; crates/building-blocks/zanzibar/src/engine/mod.rs PermissionEngine::check_in_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn, check_node_permissions_in_txn; crates/engine/query/src/runner/turn.rs refused_by_node_access, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied; crates/surfaces/p2p-adapter/src/pinc.rs PincP2PAdapter::check_nac",
         model_ref: "NacOrder (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A collection is its own NAC object, keyed by its stable collection
+        // ID, whose parent is implicitly the node: one decision is the node
+        // arm first and then the collection's own relations, `owner` and
+        // `reader`. The owner holds every collection permission and a
+        // reader the reads alone. The creator's owner tuple is written in
+        // the collection's transaction and the collection's relations are
+        // removed in the delete's; the node's identity and an anonymous
+        // caller get none, and an add needs the node's `create-collection`
+        // or `patch-collection`. A committed yes obeyed the relations that
+        // allow it, a caller they allow is never refused, a reader neither
+        // deletes the collection nor grants a relation (the owner and a node
+        // admin grant `reader`), a committed decision read the tuples in its
+        // own transaction, so a revoke that lands first aborts it, and
+        // revoking a DID's node `admin` relation clears the ownership it
+        // holds on its collection in the same step. It is also checked in
+        // every state, not only at a commit: a reader never writes or
+        // patches but reads, an identity with no relation has no collection
+        // arm, the owner holds every permission, no relation is stored for
+        // `*`, and no `owner` is stored by the call. The call may name
+        // `owner` and `*`, so their refusals are modeled. A node permission
+        // stored for `*` authorizes every DID, as the store's direct check
+        // accepts the wildcard subject for any subject. `add-view` needs
+        // `read-document` on each source collection, which is a second check
+        // on the source's own object. Two grants or revokes may run at once:
+        // each reads its granter's authority inside the write that stores the
+        // relation, so one whose authority a concurrent revoke took loses its
+        // commit and is decided again. `writer` and `manager` are dropped for
+        // now.
+        family: "Node access control operations",
+        name: "INV_OwnerMatchesCreator / INV_NoStaleYes / INV_CommittedIsBounded / INV_NoWrongRefusal / INV_Isolation / INV_DeleteIsOwnersOnly / INV_AddAuthorized / INV_DeleteClearsRelations / INV_GrantsByAuthority / INV_NoWildcardRelation / INV_OwnerNeverGranted / INV_AdminRevokeClearsOwner / INV_NoStaleGrant",
+        axis: Tla,
+        anchor: "crates/engine/acp/src/nac/policy.rs create_node_policy; crates/engine/acp/src/nac/permission.rs NodePermission; crates/database/db/src/collection/ops/add/mod.rs add_collection; crates/database/db/src/collection/ops/create.rs create_collections_atomic; crates/database/db/src/collection/ops/delete.rs delete_collection_as, delete_collections_as; crates/surfaces/http/src/handlers/collections.rs delete_collections_by_names; crates/entry-points/cli/src/commands/client/collection/document.rs CollectionDeleteArgs::execute; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/definition/patch/mod.rs patch_collection_with_txn; crates/database/db/src/nac/write.rs NacManager::change_relationship_as, NacManager::in_write, NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs add_nac_actor_relationship_as, delete_nac_actor_relationship_as; crates/engine/query/src/runner/turn.rs lent; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner",
+        model_ref: "MC_CollectionOwnership_{Green,Red_OwnerOutsideTxn,Red_SkipNodeArm,Red_SkipOwnerArm,Red_NoRevalidate,Red_KeepOwnerOnDelete,Red_KeepRelationsOnDelete,Red_ReaderWrites,Red_ReaderPatches,Red_ReaderDeletes,Red_ReaderGrants,Red_WildcardGrant,Red_OwnerGrantable,Red_AddUnchecked,Red_KeepOwnerOnAdminRevoke,Red_RelAuthorityOutsideTxn,Red_NodeOwnsItsCollection}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "Node access control operations",
+        name: "node_grant_works / nothing_without_grant_or_relation / owner_holds_every / reader_holds_only_reads / reader_alone_reaches_only_reads / reader_cannot_update_a_document / reader_cannot_delete_a_document / reader_cannot_patch_the_collection / reader_cannot_list_an_index / reader_cannot_add_an_index / reader_cannot_add_an_encrypted_index / reader_cannot_set_a_migration / reader_cannot_truncate_the_collection / reader_cannot_delete_the_collection / owner_deletes_the_collection / may_grant_iff / nobody_grants_the_owner / nobody_targets_the_wildcard / readers_and_strangers_grant_nothing / owner_and_admin_grant_a_reader / delete_asks_the_nodes_patch_permission / order_only_affects_cost / one_parent_tuple_arrow / no_parent_tuple_grants_only_relations",
+        axis: Lean,
+        anchor: "crates/engine/acp/src/nac/policy.rs create_node_policy, create_collection_resource; crates/engine/acp/src/nac/permission.rs NodePermission; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/nac/write.rs NacManager::decide_relationship; crates/database/db/src/access/nac_ops/mod.rs add_nac_actor_relationship_as, delete_nac_actor_relationship_as; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner; crates/building-blocks/zanzibar/src/expression/mod.rs RelationExpression::FixedTargetUserset, RelationExpression::fixed_target_userset",
+        model_ref: "NacCollectionScope (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A node that ran an older build has a NAC policy body without the
+        // `collection` resource. At start it publishes the current body for
+        // decisions and rewrites the stored body in one write of the body key,
+        // leaving every relationship tuple, the status and the owner alone; a
+        // body already current is not written again, and a node whose NAC was
+        // never configured stores no policy, and a stored body that does not
+        // parse as a policy is refused, never overwritten. The nine configs
+        // run the real rewrite (GREEN) and eight buggy ones: dropping the
+        // tuples, clearing the body before writing it, stamping the
+        // status/owner again, clearing the status/owner, rewriting an
+        // already-current body, committing a write without checking the body
+        // read (a start that lost to a rival writes again), writing a body
+        // over an absent key, and writing over a body that does not parse.
+        // The invariants read how the store began, not its status now.
+        // Tested in process (an old body can be seeded there; testo cannot
+        // write one) and across a restart in testo.
+        family: "Node access control operations",
+        name: "INV_GrantsSurvive / INV_BodyAlwaysPresent / INV_StatusAndOwnerKept / INV_Idempotent / INV_NeverConfiguredStoresNothing / INV_UnparsedBodyKept: the startup policy rewrite keeps every grant, never leaves the body absent, changes neither status nor owner, writes a current body once, writes no body on a never-configured store, and never overwrites a stored body that does not parse",
+        axis: Tla,
+        anchor: "crates/engine/acp/src/nac/node_acp/mod.rs NodeACP::load, NodeACP::upgrade_policy; crates/engine/acp/src/zanzibar/store/transaction.rs TransactionZanzibarStore::replace_policy; crates/engine/acp/src/zanzibar/store/persistent.rs PersistentZanzibarStore::replace_policy; crates/database/db/src/nac/mod.rs NacManager::initialize; crates/database/db/src/nac/write.rs NacManager::in_write",
+        model_ref: "MC_NacPolicyUpgrade_{Green,Red_DropGrants,Red_TornWrite,Red_ResetStatus,Red_ClearStatus,Red_RewriteAgain,Red_BlindCommit,Red_WriteAbsent,Red_OverwriteUnparsed}.cfg",
         tiers: &[Boundary],
         bound_by: "",
     },

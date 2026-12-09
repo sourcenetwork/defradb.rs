@@ -8,11 +8,50 @@ use bytes::Bytes;
 use document::{CommitRow, Document, NormalValue};
 use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
-use storage::corekv::MaybeSendSync;
+use storage::corekv::{MaybeSend, MaybeSendSync};
 
 use crate::doc_stream::DocStream;
 use crate::error::Result;
 use crate::planner::index_selection::IndexScanParams;
+
+/// Maximum documents returned per bounded raw page in [`RawDocStream::next_page`].
+pub const RAW_PAGE_MAX_DOCS: usize = 256;
+
+/// Maximum encoded payload bytes returned per bounded raw page in [`RawDocStream::next_page`].
+pub const RAW_PAGE_MAX_BYTES: usize = 512 * 1024;
+
+/// Raw storage entry returned by zero-copy `DFV\x01` collection/short-ID scans.
+#[derive(Debug, Clone)]
+pub struct RawDocEntry {
+    /// Node-local document short ID.
+    pub short_id: u64,
+    /// Shared raw value slice (`DFV\x01` or legacy CBOR) directly from storage.
+    pub raw_bytes: Bytes,
+    /// Explicit deletion state loaded from collection metadata (never inferred from `doc_id`).
+    pub deleted: bool,
+    /// Public `_docID`, resolved only when requested by the query.
+    pub doc_id: Option<String>,
+}
+
+/// Pull-based bounded page stream of raw `DFV\x01` storage entries.
+///
+/// Keeps a single read transaction snapshot alive for the duration of the scan
+/// (including late `_docID` resolution) and releases it on [`RawDocStream::close`]
+/// or drop.
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+pub trait RawDocStream: MaybeSend {
+    /// Fetch the next bounded page of raw documents, returning at most
+    /// `max_docs` entries or `max_bytes` of raw document payload (`Vec::new()` when exhausted).
+    async fn next_page(&mut self, max_docs: usize, max_bytes: usize) -> Result<Vec<RawDocEntry>>;
+
+    /// Batch-resolve node-local `u64` short IDs into public `_docID` strings on the
+    /// same snapshot held by this stream.
+    async fn resolve_doc_ids(&mut self, short_ids: &[u64]) -> Result<Vec<Option<String>>>;
+
+    /// Close the stream and release any held read transaction immediately.
+    async fn close(&mut self) -> Result<()>;
+}
 
 /// The document version whose application bounds a historical relation read.
 #[derive(Clone, Copy)]
@@ -205,31 +244,35 @@ pub trait DocFetcher: MaybeSendSync {
         Err(acp::Error::UnsupportedAdministrativeRelationship.into())
     }
 
-    /// An active NAC must make its decision in this fetcher's transaction.
-    /// None means that an enforcing provider cannot bind to that transaction.
-    async fn check_verified_node_permission(
+    /// An active NAC must decide `permissions`, in order and in one
+    /// evaluation, in this fetcher's transaction. None means that an
+    /// enforcing provider cannot bind to that transaction.
+    async fn check_verified_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
-    ) -> Result<Option<bool>> {
+        _permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
         Ok(None)
     }
 
-    async fn check_node_permission(
+    /// Decide `permissions` in order, in one evaluation, in this fetcher's
+    /// transaction.
+    async fn check_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
-    ) -> Result<Option<bool>> {
+        _permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
         Ok(None)
     }
 
-    /// Evaluate node authorization only when bound to this transaction.
-    async fn check_bound_node_permission(
+    /// Decide `permissions` in order, in one evaluation, only when bound to
+    /// this transaction.
+    async fn check_bound_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
+        _permissions: &[acp::nac::NodePermission],
         _require_active: bool,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Option<acp::nac::NodeDecision>> {
         Ok(None)
     }
 
@@ -784,6 +827,42 @@ pub trait DocFetcher: MaybeSendSync {
     ) -> Result<RapidHashMap<String, f64>> {
         let _ = (collection_name, field_name, query);
         Ok(RapidHashMap::new())
+    }
+
+    /// Open a pull-based bounded raw collection stream without hydrating `Document` objects.
+    ///
+    /// Returns `Ok(None)` when the fetcher does not expose raw storage bytes.
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Box<dyn RawDocStream>>> {
+        let _ = (collection_name, show_deleted, need_doc_id, limit_hint);
+        Ok(None)
+    }
+
+    /// Open a pull-based bounded raw index stream (matching index entries joined with raw
+    /// storage blobs and late `_docID` resolution inside one snapshot).
+    ///
+    /// Returns `Ok(None)` when the fetcher does not expose raw index streaming.
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> Result<Option<Box<dyn RawDocStream>>> {
+        let _ = (
+            collection_name,
+            params,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        );
+        Ok(None)
     }
 }
 

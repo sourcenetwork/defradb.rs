@@ -220,7 +220,7 @@ LIVE_CASES = (
     ("policy-administration", "policy_lifecycle::rust_vera_policy_lifecycle"),
     ("compartments", "compartments::rust_vera_compartments"),
 )
-CARGO = ["cargo", "+1.99.1"]
+CARGO = ["cargo", "+1.100.0"]
 BUILD = ["--release", "--frozen"]
 PROFILES = ("release", "release-fast")
 PUBLIC_FIELDS = ("phase", "exit_code", "seconds", "passed", "panic_site", "error")
@@ -472,7 +472,7 @@ class Runner:
         self.save()
 
     def runtime_identity(self):
-        return {"version": 1, "source": self.sources["vera"], "rust": "1.99.1",
+        return {"version": 1, "source": self.sources["vera"], "rust": "1.100.0",
                 "profile": "release", "driver_sha256": digest(Path(__file__))}
 
     def restore_runtime(self):

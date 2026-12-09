@@ -202,16 +202,16 @@ impl DocumentMutationContext<'_> {
         let granted = self
             .nac
             .ok_or_else(unavailable)?
-            .check_bound_permission_in_txn(
+            .decide_bound_in_txn(
                 self.view.sibling(Namespace::Acpstore),
                 &actor,
-                permission,
+                &[permission],
                 true,
             )
             .await
             .map_err(|error| storage::corekv::Error::Other(error.to_string()))?
             .ok_or_else(unavailable)?;
-        if !granted {
+        if !granted.is_granted() {
             return Err(storage::corekv::Error::ProjectionPermissionDenied.into());
         }
         let collection_name = collection;

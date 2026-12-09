@@ -429,8 +429,8 @@ where
                     )
                 })?
             };
+            // The operation, whose Go order the check decides in one call.
             let permission = match permission.as_str() {
-                "get-collection" => acp::nac::NodePermission::CollectionGet,
                 "update-document" => acp::nac::NodePermission::DocumentUpdate,
                 "delete-document" => acp::nac::NodePermission::DocumentDelete,
                 "truncate-collection" => acp::nac::NodePermission::CollectionTruncate,
@@ -447,7 +447,8 @@ where
             db.check_node_access_as(&attempt, permission)
                 .await
                 .map_err(|error| query::error::QueryError::permission_denied(error.to_string()))?;
-            Ok(std::sync::Arc::from(b"true".as_slice()))
+            // Nothing refused.
+            Ok(std::sync::Arc::from(b"null".as_slice()))
         }
         kind => Err(query::error::QueryError::execution(format!(
             "prepared {kind:?} input resolution is not available"

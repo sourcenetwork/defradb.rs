@@ -205,6 +205,10 @@ pub enum QueryError {
     Deadline(String),
     #[error(transparent)]
     VectorRouting(#[from] crate::planner::vector_routing::NotRouted),
+    /// A compiled index scan met more distinct documents than it tracks; the
+    /// caller answers the query another way.
+    #[error("the compiled query tracks fewer documents than this index scan returns")]
+    IndexScanOutgrown,
 
     #[error(transparent)]
     Documents(#[from] crate::documents::Error),
@@ -473,6 +477,7 @@ impl QueryError {
             | Self::Acp(_)
             | Self::Deadline(_)
             | Self::VectorRouting(_)
+            | Self::IndexScanOutgrown
             | Self::Documents(_)
             | Self::FragmentNesting(_)
             | Self::Transaction(_)

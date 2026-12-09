@@ -215,4 +215,61 @@ theorem others_unchanged (subscriber event : Option String) (result : Result)
     onUpdate false subscriber event result = decide false result := by
   simp [onUpdate, h]
 
+/-! ## Skipping another collection's update
+
+A subscription whose root field is a plain collection selection resolves that
+collection's stable ID when the stream opens. An update whose collection is
+another one is skipped before its query runs. The update's collection is read
+through `observation_collection_id`, the stable ID, so a chunk rebuild or a
+merge of the subscribed collection — which carry a version ID in
+`collection_id` — are still queried. This models
+`subscription_accepts_collection` in
+`crates/engine/query/src/subscription.rs`, called from `graphql` in
+`crates/database/db/src/stream/delivery/graphql.rs` (which `graphql_sse`
+runs) and the FFI `subscribe`. A view, a shape naming no collection and a
+stream whose collection did not resolve at open have no filter (`none`). Go
+filters the same way for a plain `Select` (`internal/db/subscriptions.go`,
+#4909). -/
+
+-- What a stream does with an update: run its query, or skip it.
+inductive CollectionAction where
+  | query | skip
+  deriving DecidableEq
+
+-- A subscription's collection filter: no filter (`none`) skips nothing, a
+-- filter (`some id`) keeps only the updates whose stable collection is `id`.
+def acceptsCollection : Option String → String → Bool
+  | none, _ => true
+  | some subscribed, event => subscribed == event
+
+-- The decision the loop makes for one update.
+def onCollection (subscribed : Option String) (event : String) : CollectionAction :=
+  if acceptsCollection subscribed event then .query else .skip
+
+-- A stream with no filter runs the query for every update, as before.
+theorem no_name_skips_nothing (event : String) :
+    onCollection none event = .query := by
+  rfl
+
+-- An update of the subscribed collection always runs its query, whether its
+-- collection is a stable ID or a version ID: the filter compares whatever the
+-- event field holds, and it holds the subscribed ID in that case.
+theorem same_collection_queried (id : String) :
+    onCollection (some id) id = .query := by
+  simp [onCollection, acceptsCollection]
+
+-- A version ID never matches the subscription's stable ID. So a loop that
+-- compared `collection_id` would skip a chunk rebuild or a merge of the
+-- subscribed collection, whose `collection_id` holds a version ID; the
+-- comparison has to read `observation_collection_id`.
+theorem version_id_would_be_skipped (stable version : String) (h : version ≠ stable) :
+    onCollection (some stable) version = .skip := by
+  simp [onCollection, acceptsCollection, Ne.symm h]
+
+-- Exactly the other collection's update is skipped.
+theorem collection_skip_only_other (subscribed event : String)
+    (h : event ≠ subscribed) :
+    onCollection (some subscribed) event = .skip := by
+  simp [onCollection, acceptsCollection, Ne.symm h]
+
 end SseDelivery

@@ -1,6 +1,6 @@
 use crate::database::DB;
 use crate::error::{Error, Result};
-use acp::nac::NodePermission;
+use acp::nac::{NodeDecision, NodePermission};
 use defra_core::RequestContext;
 use identity::Did;
 use storage::corekv::Store;
@@ -26,43 +26,50 @@ where
     S: Store,
 {
     /// [`Self::check_node_access_as`] read in the transaction `view` belongs
-    /// to, each of [`NodePermission::go_order`] in turn.
+    /// to: [`NodePermission::go_order`] decided in one call.
     pub(crate) async fn check_node_access_in_txn(
         &self,
         context: &RequestContext,
         view: datastore::NamespaceView,
         permission: NodePermission,
     ) -> Result<()> {
-        let identity = acting_did(context);
-        for permission in permission.go_order() {
-            if self
-                .holds_node_permission_in_txn(view.clone(), identity.as_ref(), permission)
-                .await?
-                == Some(false)
-            {
-                return Err(Error::NotAuthorized {
-                    permission: permission.as_str().to_string(),
-                });
-            }
-        }
-        Ok(())
+        self.check_node_permissions_in_txn(context, view, &permission.go_order())
+            .await
     }
 
-    /// Whether `identity` (the wildcard when `None`) holds `permission`
-    /// alone, read in the transaction `view` belongs to; `None` when the
-    /// database has no node access control. The node's own identity holds
-    /// every permission (Go's `checkNodeAccess`).
-    pub(crate) async fn holds_node_permission_in_txn(
+    /// `permissions` read in the transaction `view` belongs to, decided in
+    /// order in one call: refused names the first one missing.
+    pub(crate) async fn check_node_permissions_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        permissions: &[NodePermission],
+    ) -> Result<()> {
+        let identity = acting_did(context);
+        match self
+            .decide_node_permissions_in_txn(view, identity.as_ref(), permissions)
+            .await?
+        {
+            Some(decided) => authorized(decided),
+            None => Ok(()),
+        }
+    }
+
+    /// What `identity` (the wildcard when `None`) holds of `permissions`,
+    /// decided in order in one call, read in the transaction `view` belongs
+    /// to; `None` when the database has no node access control. The node's
+    /// own identity holds every permission (Go's `checkNodeAccess`).
+    pub(crate) async fn decide_node_permissions_in_txn(
         &self,
         view: datastore::NamespaceView,
         identity: Option<&Did>,
-        permission: NodePermission,
-    ) -> Result<Option<bool>> {
+        permissions: &[NodePermission],
+    ) -> Result<Option<NodeDecision>> {
         let Some(nac) = self.nac_manager() else {
             return Ok(None);
         };
         if identity.is_some_and(|identity| self.node_did().as_ref() == Some(identity)) {
-            return Ok(Some(true));
+            return Ok(Some(NodeDecision::Granted));
         }
         let wildcard;
         let identity = match identity {
@@ -72,7 +79,7 @@ where
                 &wildcard
             }
         };
-        nac.check_permission_in_txn(view, identity, permission)
+        nac.decide_in_txn(view, identity, permissions)
             .await
             .map(Some)
             .map_err(|error| Error::Acp(error.to_string()))
@@ -117,17 +124,20 @@ where
             }
         }
         let did = resolved.unwrap_or_else(Did::wildcard);
-        for permission in permission.go_order() {
-            if !nac
-                .check_permission(&did, permission)
-                .await
-                .map_err(|e| Error::Acp(e.to_string()))?
-            {
-                return Err(Error::NotAuthorized {
-                    permission: permission.as_str().to_string(),
-                });
-            }
-        }
-        Ok(())
+        let decided = nac
+            .decide(&did, &permission.go_order())
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        authorized(decided)
+    }
+}
+
+/// `decided` as the access it allows: refused names the permission missing.
+fn authorized(decided: NodeDecision) -> Result<()> {
+    match decided {
+        NodeDecision::Granted => Ok(()),
+        NodeDecision::Refused(permission) => Err(Error::NotAuthorized {
+            permission: permission.as_str().to_string(),
+        }),
     }
 }
