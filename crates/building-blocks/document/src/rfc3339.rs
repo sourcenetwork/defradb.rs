@@ -28,3 +28,17 @@ pub fn parse_rfc3339(value: &str) -> Option<DateTime<FixedOffset>> {
 pub fn is_valid_rfc3339(value: &str) -> bool {
     parse_rfc3339(value).is_some()
 }
+
+/// An instant as UTC seconds and nanoseconds. Two spellings of one instant
+/// answer the same pair, and a pair reads back as one instant, including the
+/// instants a signed year formats (before year 1) that no RFC3339 text holds.
+pub fn instant_seconds(value: &DateTime<FixedOffset>) -> (i64, u32) {
+    (value.timestamp(), value.timestamp_subsec_nanos())
+}
+
+/// The instant `seconds` and `nanoseconds` name in UTC, or `None` when they
+/// lie outside the representable range.
+pub fn from_instant_seconds(seconds: i64, nanoseconds: u32) -> Option<DateTime<FixedOffset>> {
+    let offset = FixedOffset::east_opt(0)?;
+    DateTime::from_timestamp(seconds, nanoseconds).map(|instant| instant.with_timezone(&offset))
+}

@@ -116,6 +116,27 @@ pub struct JsonDeltaPayload {
     pub data: Vec<u8>,
 }
 
+/// Set delta payload for block embedding: one add or remove operation on a
+/// set field. Shaped as an LWW delta, so field encryption treats it alike;
+/// `data` is the CBOR operation. A Rust-only delta: Go peers cannot decode it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetDeltaPayload {
+    /// Field name
+    #[serde(rename = "fieldName")]
+    pub field_name: String,
+
+    /// Priority
+    pub priority: u64,
+
+    /// Collection version identifier
+    #[serde(rename = "collectionVersionID")]
+    pub collection_version_id: String,
+
+    /// The encoded add/remove operation
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
+}
+
 /// Custom delta payload for block embedding: a field block written by a CRDT
 /// type registered on the node by name.
 ///

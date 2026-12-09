@@ -1,7 +1,7 @@
 //! JSON-to-NormalValue conversion utilities for document mutations.
 
 use chrono::{DateTime, FixedOffset, Utc};
-use schema::{FieldKind, ScalarArrayKind, ScalarKind};
+use schema::{CType, FieldDescription, FieldKind, ScalarArrayKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
@@ -121,6 +121,28 @@ pub fn json_to_normal_value_with_kind(
     field_kind: Option<&FieldKind>,
 ) -> Result<document::NormalValue> {
     json_to_normal_value_with_kind_and_time(value, field_kind, None)
+}
+
+/// Convert a JSON value for `field`. A set field falls back to the value's
+/// schema-free shape when the generic array conversion refuses it, so the set
+/// CRDT reports the refusal in its own terms.
+pub fn json_to_normal_value_for_field(
+    value: &JsonValue,
+    field: Option<&FieldDescription>,
+    request_time: Option<DateTime<FixedOffset>>,
+) -> Result<document::NormalValue> {
+    match json_to_normal_value_with_kind_and_time(
+        value,
+        field.map(|field| &field.kind),
+        request_time,
+    ) {
+        Ok(value) => Ok(value),
+        Err(_) if field.is_some_and(|field| field.crdt_type == CType::Set) => {
+            document::encoding::json_to_normal_value(value.clone())
+                .map_err(|error| QueryError::execution(error.to_string()))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Convert a JSON value to a document NormalValue with schema-aware type coercion

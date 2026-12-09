@@ -16,6 +16,7 @@ defra-core = { path = "../../foundation/defra-core" }
 document = { path = "../../building-blocks/document" }
 rapidhash.workspace = true
 schema = { path = "../../foundation/schema" }
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

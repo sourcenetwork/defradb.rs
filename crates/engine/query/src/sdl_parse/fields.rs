@@ -493,6 +493,7 @@ impl<'a> SdlParser<'a> {
             "pcounter" | "p_counter" => Ok(CType::PCounter),
             "text" => Ok(CType::Text),
             "json" => Ok(CType::Json),
+            "set" => Ok(CType::Set),
             other => Err(QueryError::parse(format!(
                 "Argument \"type\" has invalid value \"{}\"",
                 other
