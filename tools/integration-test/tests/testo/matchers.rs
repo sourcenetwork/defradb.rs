@@ -272,6 +272,23 @@ fn length_counts_array_object_and_string_bytes() {
 }
 
 #[test]
+fn json_reference_matches_only_the_exact_reference_object() {
+    let expected = m::json_reference("#/components/responses/rust_error");
+    assert!(matches(
+        expected.clone(),
+        json!({"$ref": "#/components/responses/rust_error"})
+    ));
+    assert!(!matches(
+        expected.clone(),
+        json!({"$ref": "#/components/responses/error"})
+    ));
+    assert!(!matches(
+        expected,
+        json!({"$ref": "#/components/responses/rust_error", "description": "extra"})
+    ));
+}
+
+#[test]
 fn first_where_checks_only_the_first_matching_row() {
     let expected = m::first_where("name", "a", json!({"name": "a", "n": 1}));
     assert!(matches(
