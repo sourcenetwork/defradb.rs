@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::node_acp::{DocumentAcpSetup, verified_acp_setup};
+use crate::node_acp::{verified_acp_setup, DocumentAcpSetup};
 use crate::{EmbeddedVeraConfig, EmbeddedVeraTransport, Error, Result};
 
 /// Starts the Vera node, then builds document ACP on its in-process
@@ -63,7 +63,7 @@ pub(crate) async fn start(
 }
 
 /// Open the embedded Vera host without opening DefraDB or serving document ACP.
-pub async fn open_embedded_vera_host(
+async fn open_embedded_vera_host(
     config: &EmbeddedVeraConfig,
     edge: &edge::Edge,
 ) -> Result<vera_embedded::HostedNode> {
@@ -97,6 +97,44 @@ pub async fn open_embedded_vera_host(
         stop_deadline: config.stop_deadline,
     };
     Ok(vera_embedded::HostedNode::start_serving(host, config.rpc_listen, edge).await?)
+}
+
+/// An embedded backup opened for term recovery before the database is started.
+pub struct EmbeddedVeraRecovery {
+    host: vera_embedded::HostedNode,
+    runtime: edge::EdgeRuntime,
+}
+
+impl EmbeddedVeraRecovery {
+    /// Open the backup using its local keys. The recovery host exposes no HTTP RPC.
+    pub async fn open(config: &EmbeddedVeraConfig) -> Result<Self> {
+        if !matches!(&config.device, crate::EmbeddedVeraDevice::Backup { .. }) {
+            return Err(Error::EmbeddedVeraRecoveryRequiresBackup);
+        }
+        let mut config = config.clone();
+        config.rpc_listen = None;
+        if let EmbeddedVeraTransport::KeyringValidator { create, .. } = &mut config.transport {
+            *create = false;
+        }
+        let runtime = edge::EdgeRuntime::start(edge::EdgeConfig::default())?;
+        let host = open_embedded_vera_host(&config, runtime.edge()).await?;
+        Ok(Self { host, runtime })
+    }
+
+    /// The backup that provides and applies a certified recovery cut.
+    pub fn host(&self) -> &vera_embedded::HostedNode {
+        &self.host
+    }
+
+    /// Close the host and its runtime before releasing the caller's store lock.
+    pub async fn close(self) -> Result<()> {
+        let stopped = self.host.stop().await;
+        drop(self.host);
+        let drained = self.runtime.shutdown_async().await;
+        stopped?;
+        drained?;
+        Ok(())
+    }
 }
 
 fn embedded_signer(
