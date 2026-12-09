@@ -3,6 +3,7 @@
 
 use integration_test::actions::{ActivePeers, ConnectPeers, NewNode, PeerInfo};
 use integration_test::m;
+use integration_test::nodes::ProcessBinary;
 use integration_test::scenario::{captures, Common, Eventually};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -25,8 +26,14 @@ fn a_node_with_a_full_table_refuses_the_next_peer() {
     TestCase {
         actions: vec![
             NewNode {
-                start_args: vec!["--pinc-max-connections".into(), "2".into()],
-                cli_process: true,
+                start_args: vec![
+                    "--pinc-max-connections".into(),
+                    "2".into(),
+                    // A process node asks for no P2P by default, and this one
+                    // must be reachable by its peers.
+                    "--no-p2p=false".into(),
+                ],
+                process: Some(ProcessBinary::Rust),
                 common: on("db0"),
                 ..Default::default()
             }

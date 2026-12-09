@@ -7,6 +7,7 @@ use integration_test::actions::{
     WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
+use integration_test::nodes::ProcessBinary;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -168,7 +169,7 @@ fn start_is_refused(id: &'static str, args: Vec<String>, error: &str) {
         id,
         actions: vec![NewNode {
             start_args: args.into_iter().map(Text::from).collect(),
-            cli_process: true,
+            process: Some(ProcessBinary::Rust),
             expected_error: Some(error.into()),
             ..Default::default()
         }
@@ -220,13 +221,17 @@ fn a_cli_node_reports_its_pinc_settings_in_its_options() {
         PEER_ID,
         "--log-level",
         "error",
+        // P2P on, as the pinc settings this test reads are only there for:
+        // a process node takes the scenario's own network when nothing names
+        // P2P, and asks for none by default.
+        "--no-p2p=false",
     ];
     TestCase {
         id: integration_test::scenario_id!(),
         actions: vec![
             NewNode {
                 start_args: start_args.into_iter().map(Text::from).collect(),
-                cli_process: true,
+                process: Some(ProcessBinary::Rust),
                 ..Default::default()
             }
             .into(),
@@ -265,7 +270,7 @@ fn a_flag_replaces_an_allowlist_its_file_would_refuse() {
     let node = |name: &str, args: &[&str]| NewNode {
         go_config: Some(file.into()),
         start_args: args.iter().map(|arg| Text::from(*arg)).collect(),
-        cli_process: true,
+        process: Some(ProcessBinary::Rust),
         common: on(name),
         ..Default::default()
     };
