@@ -133,7 +133,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "ACP soundness + revocation + dual-path commits",
         name: "INV_RevocationConsistent + both User and _commits paths gated",
         axis: Tla,
-        anchor: "crates/engine/acp; crates/building-blocks/zanzibar; crates/engine/query dag-scan",
+        anchor: "crates/engine/acp; crates/building-blocks/zanzibar/src/expression/mod.rs RelationExpression::FixedTargetUserset, RelationExpression::fixed_target_userset; crates/building-blocks/zanzibar/src/engine/evaluate.rs PermissionEngine::evaluate_expr_inner; crates/engine/query dag-scan",
         model_ref: "MC_Acp_{Green,StaleStore_Red}.cfg / MC_Commits_{Green,Red_ReplicationUngated,Red_UserOnly}.cfg",
         tiers: &[Behavioral, Contract],
         bound_by: "proofs/tests/behavioral/acp.rs acp_dual_path_gating_and_revocation; proofs/tests/lean_conformance.rs lean_relation_expression_vocab_matches_rust",

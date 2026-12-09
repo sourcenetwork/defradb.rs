@@ -295,35 +295,50 @@ where
     /// owner is set only the first time: a store whose NAC was set up before
     /// keeps its owner, and a start naming another one logs a warning.
     pub async fn initialize(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
-        if let Some(scope) = self
-            .nac
-            .begin_scope(false)
-            .await
-            .map_err(|error| Error::Acp(error.to_string()))?
-        {
-            let scoped = self.scoped(scope.store());
-            scoped
-                .nac
-                .load()
-                .await
-                .map_err(|error| Error::Acp(error.to_string()))?;
-            let scoped: Box<dyn NacManagerApi> = Box::new(scoped);
-            scoped.initialize(owner_identity).await?;
-            drop(scoped);
-            let guard = self.refresh_guard();
-            scope
-                .commit()
-                .await
-                .map_err(|error| Error::Acp(error.to_string()))?;
-            self.reload_after_commit(guard).await?;
+        // Every write goes through the retrying write path: a commit conflict
+        // on the policy body runs the whole start again instead of failing it.
+        // The attempt loads the state it decides on, in the same transaction
+        // that rewrites the body, so it never reads a body it does not write
+        // with.
+        let owner = owner_identity.cloned();
+        let configured = self
+            .in_write(move |manager| {
+                let owner = owner.clone();
+                async move {
+                    manager.upgrade_stored_policy().await?;
+                    manager.initialize_loaded(owner.as_ref()).await?;
+                    Ok(())
+                }
+            })
+            .await?;
+        if configured.is_some() {
             return Ok(());
         }
 
+        // A store with no scopes of its own: the same steps through it.
         self.nac
             .load()
             .await
             .map_err(|e| Error::Other(format!("failed to load NAC state: {}", e)))?;
+        self.upgrade_stored_policy().await?;
+        self.initialize_loaded(owner_identity).await
+    }
 
+    /// Rewrite a stored NAC policy from an older build in place, its
+    /// relationships untouched. Nothing to do when the store holds no policy
+    /// (NAC was never configured) or an already-current one.
+    async fn upgrade_stored_policy(&self) -> crate::Result<()> {
+        self.nac
+            .upgrade_policy()
+            .await
+            .map_err(|e| Error::Other(format!("failed to upgrade NAC state: {}", e)))?;
+        Ok(())
+    }
+
+    /// [`Self::initialize`] once the state is loaded and any old policy body
+    /// is rewritten: enable NAC the first time it is asked for, and warn when
+    /// a start names another owner.
+    async fn initialize_loaded(&self, owner_identity: Option<&Did>) -> crate::Result<()> {
         if self.config.enabled {
             let current_status = self.nac.status().await;
 

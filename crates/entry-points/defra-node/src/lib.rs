@@ -1484,6 +1484,9 @@ mod transactional_relationship_tests;
 #[cfg(test)]
 #[path = "../tests/unit/dac_bypass_denied.rs"]
 mod dac_bypass_denied_tests;
+#[cfg(test)]
+#[path = "../tests/unit/nac_policy_upgrade.rs"]
+mod nac_policy_upgrade_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/administrative_relationship.rs"]
