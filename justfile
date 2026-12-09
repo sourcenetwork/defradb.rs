@@ -63,7 +63,7 @@ export PATH := tooling_bin + ":" + go_root + "/bin" + ":" + go_defradb_dir + ":"
 
 # Integration areas: the top-level modules of the testo and legacy test binaries
 # in tools/integration-test. An area in both runs in both.
-integration_suites := "acp backup collection collection_version encryption explain export index issues matchers mutation net node query searchable_encryption signature subscription txn view basic cursor fts identity nac vector vera"
+integration_suites := "acp backup collection collection_version encryption explain export index issues matchers mutation net node pg_compat query searchable_encryption signature subscription txn view basic cursor fts identity nac vector vera"
 
 # Cargo profile for the build and test recipes. `dev` is the stock debug
 # profile and the default; `just profile=super-dev test` opts into the lean
