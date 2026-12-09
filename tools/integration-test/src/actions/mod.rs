@@ -37,7 +37,7 @@ pub use embedding::*;
 pub use encrypted_index::*;
 pub use graphql_get::GraphqlGet;
 pub use http_auth::HttpAuth;
-pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub};
+pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubRefusal};
 pub use index::*;
 pub use lens::*;
 pub use link::{LinkInRange, LinkOutOfRange, PeerPath};
@@ -197,6 +197,7 @@ client_actions! {
         LensFile,
         StartCliHub,
         StopCliHub,
+        WaitForCliHubRefusal,
         LinkInRange,
         LinkOutOfRange,
         PeerPath,
