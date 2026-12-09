@@ -31,6 +31,13 @@ pub(crate) async fn create_document_acp(
         #[cfg(feature = "vera")]
         crate::DocumentAcpConfig::Vera(remote)
         | crate::DocumentAcpConfig::VeraTransition(remote, _) => {
+            if remote.home.is_some() && matches!(config, crate::DocumentAcpConfig::VeraTransition(..))
+            {
+                return Err(Error::VeraProvider(vera::ProviderError::Config(
+                    "Vera home trust and an explicit ML-DSA transition pin are mutually exclusive"
+                        .into(),
+                )));
+            }
             let edge = remote_edge(network)?;
             let worker = {
                 let (directory, keyring, deployment) = (
