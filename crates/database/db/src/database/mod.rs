@@ -82,7 +82,7 @@ pub struct DbOptions {
     /// those registered on the node builder. Every path that cuts or checks a
     /// field's chunks asks this set, so a node never cuts a field with another
     /// cutter than the one its definition names.
-    cutters: chunk_split::split::Cutters,
+    pub cutters: chunk_split::split::Cutters,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup export or import, or a lens read from
     /// a file on the node's disk, whatever the caller. A store purge is the
