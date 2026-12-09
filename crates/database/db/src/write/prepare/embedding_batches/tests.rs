@@ -84,13 +84,13 @@ fn every_window_of_a_wave_gets_its_own_deadline() {
 /// opened: every key gets a vector unless it is the one `refuses`, whatever
 /// order the service asks them in and however it batches them.
 struct Scripted {
-    refuses: Option<usize>,
+    refuses: Option<crate::remote_inputs::Embedding>,
     asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Scripted {
     fn new(
-        refuses: Option<usize>,
+        refuses: Option<crate::remote_inputs::Embedding>,
     ) -> (
         inputs::Service<Self>,
         std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -132,12 +132,12 @@ impl inputs::Source for Scripted {
     ) -> defra_core::thread_bounds::MaybeBoxFuture<'a, inputs::Answers<Self::Value, Self::Error>>
     {
         Box::pin(async move {
-            let start = self
-                .asked
+            self.asked
                 .fetch_add(keys.len(), std::sync::atomic::Ordering::SeqCst);
-            Ok((0..keys.len())
-                .map(|offset| {
-                    if self.refuses == Some(start + offset) {
+            Ok(keys
+                .iter()
+                .map(|key| {
+                    if self.refuses.as_ref() == Some(key) {
                         Err(inputs::embeddings::EmbeddingCallError::final_error(
                             "the model said no",
                         ))
@@ -156,6 +156,13 @@ impl inputs::Source for Scripted {
     fn cache_bytes(&self, _key: &Self::Key, _value: &Self::Value) -> Option<usize> {
         None
     }
+}
+
+/// The key the source is asked for `request` under.
+fn key_of(request: &PreparedInputRequest) -> crate::remote_inputs::Embedding {
+    crate::remote_inputs::Embedding::new(
+        crate::search::embedding::EmbeddingInput::decode(request.exact_request()).unwrap(),
+    )
 }
 
 fn embedding_requests(count: usize, model: &str) -> Vec<PreparedInputRequest> {
@@ -212,9 +219,9 @@ fn a_wave_whose_memo_holds_every_text_asks_the_model_nothing() {
 
 #[test]
 fn a_text_the_model_refuses_leaves_the_answers_that_arrived_before_it() {
-    let (service, _) = Scripted::new(Some(3));
     let requests = embedding_requests(5, "refused");
     let request_refs: Vec<_> = requests.iter().collect();
+    let (service, _) = Scripted::new(Some(key_of(&requests[3])));
     let memo = PreparedInputMemo::default();
     let error = workers::block_on(resolve_with(&service, Some(&memo), &request_refs))
         .unwrap()
@@ -228,15 +235,20 @@ fn a_text_the_model_refuses_leaves_the_answers_that_arrived_before_it() {
 
 #[test]
 fn the_wave_after_a_failure_asks_only_for_the_texts_still_missing() {
-    let (service, asked) = Scripted::new(None);
     let requests = embedding_requests(5, "retried");
     let request_refs: Vec<_> = requests.iter().collect();
     let memo = PreparedInputMemo::default();
-    memo.insert(requests[0].clone(), Arc::<[u8]>::from(&b"[0.5]"[..]));
-    memo.insert(requests[2].clone(), Arc::<[u8]>::from(&b"[0.5]"[..]));
-    let answers = workers::block_on(resolve_with(&service, Some(&memo), &request_refs))
+    let (refusing, _) = Scripted::new(Some(key_of(&requests[3])));
+    let failed = workers::block_on(resolve_with(&refusing, Some(&memo), &request_refs))
+        .unwrap()
+        .unwrap_err();
+    assert!(failed.to_string().contains("embedding error"), "{failed}");
+
+    let (answering, asked) = Scripted::new(None);
+    let answers = workers::block_on(resolve_with(&answering, Some(&memo), &request_refs))
         .unwrap()
         .unwrap();
-    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(answers.len(), 5);
+    assert_eq!(memo.len(), 5);
 }
