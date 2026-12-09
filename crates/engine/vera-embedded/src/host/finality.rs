@@ -77,11 +77,14 @@ impl HostedNode {
         answer: &ReceiptResponse,
         submission: B256,
     ) -> Result<ExecutionReceipt, HostError> {
-        for _ in 0..MAX_COMMITTEES {
+        for admitted in 0..=MAX_COMMITTEES {
             match self.finality.verify(answer, submission) {
                 Err(ReceiptResponseError::Finality(LightBlockError::UntrustedFinalityEpoch(
                     epoch,
                 ))) if self.finality.latest_epoch() < epoch => {
+                    if admitted == MAX_COMMITTEES {
+                        break;
+                    }
                     let next = self.finality.latest_epoch() + 1;
                     let evidence: Option<serde_json::Value> = self
                         .ask(
@@ -100,7 +103,7 @@ impl HostedNode {
                     self.finality.admit(next, &bytes)?;
                 }
                 verified => {
-                    return verified.map_err(|error| HostError::Administration(error.to_string()))
+                    return verified.map_err(|error| HostError::Administration(error.to_string()));
                 }
             }
         }
