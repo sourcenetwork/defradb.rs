@@ -569,3 +569,37 @@ With the option, two adds of the same missing collection at once both succeed: o
 - **Scope:** "the uncompleted and failed refresh tests run only with materialized views"
 
 `ListActions` shows a materialized view refresh with status 1 and its collection ID after its action record is written and before the refresh completes, records a failed refresh with its error (`collection not found`) and no longer lists completed refreshes.
+# `defra.collection_version.transaction_branch_ids`: Branch IDs are stable inside a transaction
+
+- **Parents:** ["go.collection_version.version_branches"]
+- **Scenarios:** ["collection_version::updates::transaction_branch_ids::two_patches_from_the_same_version_keep_their_ids", "collection_version::updates::transaction_branch_ids::deleting_an_inactive_branch_restores_patch_inputs", "collection_version::updates::transaction_branch_ids::autocommit_deleting_an_inactive_branch_restores_patch_inputs"]
+
+Patching a version and then branching again from that same version in one explicit transaction produces the same two version IDs as issuing those patches in separate commits. A patch sees the heads and priorities left by earlier successful statements in its transaction. Rolling back a failed or cancelled statement restores those heads and priorities to their values before the statement. For example, if a patch also tries to deactivate a collection that contains documents, it fails with `invalid patch: cannot delete a collection that has documents, first delete the documents and then delete the version`. A later patch in that transaction still produces the version ID it would have produced without the failed statement.
+
+Removing versions refreshes the patch head from the surviving concrete versions, retaining the current staged or published head if it survives, otherwise preferring the active survivor and then the greatest CID. The surviving concrete version count becomes the height. Creating an inactive branch, removing it, and patching its active parent produces the same ID in one transaction as in separate commits. The autocommit variant deliberately diverges from Go, which gives the sequence a different version ID.
+
+# `defra.collection_version.transaction_rename_lookup`: Rename patches use the registered lookup name
+
+- **Scenarios:** ["collection_version::updates::transaction_branch_ids::rename_patch_keeps_the_registered_lookup_name"]
+
+A rename patch that defines a placeholder updates the definition's name. Collection lookup continues to use the registered name both before and after commit. Listing indexes under the new definition name fails with `collection '<name>' not found` in the transaction and `collection '<name>' does not exist` in autocommit.
+
+Go resolves the renamed collection by its new name instead.
+
+# `defra.collection_version.transaction_recreate`: A recreated collection is visible after commit
+
+- **Parents:** ["go.collection_version"]
+- **Scenarios:** ["collection_version::updates::transaction_branch_ids::a_collection_recreated_in_the_same_transaction_stays_visible"]
+
+If a patch removes the last version of an empty collection and that same transaction recreates the collection from identical SDL, a transaction begun after commit can list the recreated collection by its original version ID. This deliberately diverges from Go, where that lookup returns `failed to get collection by version ID: collection not found. VersionID: <version ID>`. Rust publishes the recreation after the deletion so the newly committed collection is visible.
+
+# `defra.downsample.refresh.background`: A node refreshes `@downsample` views itself
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::simple::downsample_background::a_downsample_view_added_after_an_idle_period_refreshes_on_its_own"]
+
+A node with no background job configured refreshes every `@downsample` view on
+its own: once a window closes, the view's rows appear without `RefreshViews`.
+The job idles when no cached collection declares a downsample interval, and a
+collection that starts declaring one — added after a period with none — is
+picked up by the running job, not only by a node that started with it.

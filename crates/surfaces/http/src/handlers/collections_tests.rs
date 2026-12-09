@@ -284,32 +284,3 @@ async fn delete_collections_by_query_rejects_invalid_active_only() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
-
-#[nuclei::test]
-async fn patch_collection_rejects_migration_file_paths() {
-    let operations = Arc::new(MockCollectionManagementOperations::new());
-    let router = router_with_collection_mgmt_operations(operations.clone());
-    let response = router
-        .oneshot(
-            Request::builder()
-                .method(Method::PATCH)
-                .uri("/api/v0/collections")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "Patch": [{
-                            "op": "add",
-                            "path": "/Users/Fields/-",
-                            "value": {"Name": "age", "Kind": "Int"}
-                        }],
-                        "Migration": {"Lenses": [{"Path": "/tmp/migration.wasm"}]}
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}

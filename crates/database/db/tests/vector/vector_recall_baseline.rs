@@ -136,11 +136,11 @@ where
         self.inner.put_meta(meta).await
     }
 
-    async fn iterate_nodes<F>(&self, visit: F) -> Result<()>
+    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> Result<bool>
     where
         F: db::index::vector::store::IterateNodesCallback + MaybeSend,
     {
-        self.inner.iterate_nodes(visit).await
+        self.inner.scan_nodes(limit, visit).await
     }
 
     async fn clear(&mut self) -> Result<()> {

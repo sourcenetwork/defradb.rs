@@ -60,9 +60,12 @@ impl ClientWaves {
         &self.composite_signature
     }
 
-    pub(super) fn respond(&mut self, wave: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    pub(super) fn respond<B>(&mut self, wave: &[B]) -> Option<Vec<Vec<u8>>>
+    where
+        B: AsRef<[u8]>,
+    {
         if self.phase == Phase::Composite {
-            if wave.len() != 1 || wave[0] != self.composite {
+            if wave.len() != 1 || wave[0].as_ref() != self.composite.as_slice() {
                 return None;
             }
             self.phase = Phase::Complete;
@@ -78,7 +81,9 @@ impl ClientWaves {
                 .children
                 .iter()
                 .enumerate()
-                .find(|(index, expected)| !used[*index] && *expected == requested)
+                .find(|(index, expected)| {
+                    !used[*index] && expected.as_slice() == requested.as_ref()
+                })
                 .map(|(index, _)| index)?;
             used[index] = true;
             result.push(self.child_signatures[index].clone());

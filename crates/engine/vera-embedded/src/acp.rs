@@ -3,6 +3,7 @@
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use serde_json::Value;
+use vera::vera_rs::header_catchup::{finalized, prepend_head};
 use vera::vera_rs::{AcpTransport, HeaderStream, TransportError};
 use vera_domain::GossipHeader;
 
@@ -59,26 +60,10 @@ impl AcpTransport for EmbeddedTransport {
             });
             // Read once the subscription stands, so no block finalizes
             // unseen between the head and the first streamed header.
-            let Some(head) = head::finalized(self).await else {
-                return Ok(streamed.boxed());
-            };
-            let headers = prepend_head(head, streamed.boxed());
-            Ok(headers)
+            Ok(prepend_head(finalized(self).await, streamed.boxed()))
         }
         .boxed()
     }
-}
-
-mod head;
-
-/// Offer the fetched head first, then every queued notification. The fetched
-/// head is not authenticated yet: a transient verification failure must not
-/// discard the queued headers that could still bring the client up to date.
-/// The light client skips older headers after it has authenticated a head.
-fn prepend_head(head: GossipHeader, queued: HeaderStream) -> HeaderStream {
-    futures::stream::once(async move { Ok(head) })
-        .chain(queued)
-        .boxed()
 }
 
 fn header_error(failure: Failure) -> TransportError {

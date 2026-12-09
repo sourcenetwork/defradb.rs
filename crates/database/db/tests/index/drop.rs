@@ -432,6 +432,7 @@ fn drop_index_removes_everything_the_index_wrote() {
             ssg: None,
             diskann: None,
             maintenance: Default::default(),
+            deferred: None,
         };
         for (field, name, vector) in [
             ("title", "by_title", None),

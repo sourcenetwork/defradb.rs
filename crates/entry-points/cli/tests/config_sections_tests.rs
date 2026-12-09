@@ -67,10 +67,11 @@ fn test_net_config_defaults() {
     assert_eq!(config.pinc_bind_addr, None);
     assert_eq!(config.pinc_bind_port, None);
     assert!(config.pinc_public_addrs.is_empty());
-    // Unset, the endpoint binds loopback, as Go's default does.
+    // Unset, the endpoint binds loopback, as Go's default does, on Go's
+    // default port.
     assert_eq!(
         config.pinc_bind(),
-        std::net::SocketAddr::from(([127, 0, 0, 1], 0))
+        std::net::SocketAddr::from(([127, 0, 0, 1], 9171))
     );
     assert!(config.pinc_allowed_peers.is_empty());
     assert!(config.pinc_hubs.is_empty());
@@ -179,6 +180,39 @@ fn test_net_config_validate_invalid_pinc_address() {
         },
     ] {
         assert!(matches!(config.validate(), Err(Error::InvalidConfig(_))));
+    }
+}
+
+/// The allowlist and the hub cap are checked with the config, in the words
+/// the pinc endpoint would fail its start with.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.config_check")]
+fn test_net_config_validate_refuses_what_the_endpoint_would() {
+    let config = NetConfig {
+        pinc_allowed_peers: vec![PEER_ID.to_string(), "not-a-peer".to_string()],
+        ..Default::default()
+    };
+    match config.validate() {
+        Err(Error::InvalidConfig(message)) => assert!(
+            message.starts_with("invalid pinc allowlist entry not-a-peer: "),
+            "{message}"
+        ),
+        other => panic!("a malformed allowlist entry passed: {other:?}"),
+    }
+
+    let hubs = |count: u16| NetConfig {
+        pinc_hubs: (0..count)
+            .map(|i| format!("{PEER_ID}@127.0.0.1:{}", 4000 + i))
+            .collect(),
+        pinc_allowed_peers: vec![PEER_ID.to_string()],
+        ..Default::default()
+    };
+    assert!(hubs(4).validate().is_ok());
+    match hubs(5).validate() {
+        Err(Error::InvalidConfig(message)) => {
+            assert_eq!(message, "a pinc node names at most 4 hubs, not 5")
+        }
+        other => panic!("a fifth hub passed: {other:?}"),
     }
 }
 

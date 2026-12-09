@@ -1,4 +1,4 @@
-//! TLS over nuclei streams, with rustls on the ring provider.
+//! TLS over nuclei streams, with rustls and hybrid key exchange.
 //!
 //! The provider is chosen explicitly everywhere: another part of the binary
 //! may enable a different one in the same process.
@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use regolith::sync::Lazy;
 use rustls::crypto::CryptoProvider;
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, RootCertStore, SupportedProtocolVersion};
 
@@ -19,6 +20,8 @@ pub use rustls::ServerConfig;
 pub enum TlsError {
     #[error("invalid certificate: {0}")]
     Certificate(String),
+    #[error("invalid PEM certificate: {0}")]
+    Pem(#[source] Arc<rustls::pki_types::pem::Error>),
     #[error("no TLS version satisfies the minimum and maximum asked for")]
     NoVersion,
     #[error("invalid TLS configuration: {0}")]
@@ -41,11 +44,32 @@ impl Certificate {
     pub fn from_der(der: &[u8]) -> crate::Result<Self> {
         Ok(Self(CertificateDer::from(der.to_vec())))
     }
+
+    /// Parses every PEM-encoded certificate in `pem` using
+    /// `rustls_pki_types::pem::PemObject::pem_slice_iter`.
+    ///
+    /// Non-PEM text and valid non-certificate PEM sections are skipped; an
+    /// empty vector is returned when `pem` contains no certificate blocks.
+    /// PEM parsing errors reported by `pem_slice_iter` return [`TlsError::Pem`].
+    pub fn from_pem_bundle(pem: &[u8]) -> crate::Result<Vec<Self>> {
+        let mut certificates = Vec::new();
+        for item in CertificateDer::pem_slice_iter(pem) {
+            let der = item.map_err(|error| TlsError::Pem(Arc::new(error)))?;
+            certificates.push(Self(der));
+        }
+        Ok(certificates)
+    }
 }
 
 /// The provider every configuration here uses.
+/// HTTPS servers and their clients enable hybrid TLS through `hybrid-tls`.
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    #[cfg(feature = "hybrid-tls")]
+    use rustls::crypto::aws_lc_rs::default_provider;
+    #[cfg(not(feature = "hybrid-tls"))]
+    use rustls::crypto::ring::default_provider;
+
+    Arc::new(default_provider())
 }
 
 /// What a client's TLS configuration is built from.

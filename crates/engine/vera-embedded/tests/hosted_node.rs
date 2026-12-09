@@ -11,6 +11,11 @@ use vera_embedded::{
     SignedAdministrativeRequest,
 };
 
+#[path = "hosted_node/backup_owed.rs"]
+mod backup_owed;
+#[path = "hosted_node/backup_owed_rpc.rs"]
+mod backup_owed_rpc;
+
 const DEPLOYMENT: u64 = 9404;
 const ACCOUNT_KEY: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 const POLICY: &str = "\

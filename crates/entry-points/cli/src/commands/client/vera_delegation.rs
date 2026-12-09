@@ -10,9 +10,8 @@
 use vera_delegation::{DelegationSigner, Ed25519Signer, Secp256k1Signer};
 
 use super::http_client::HttpClient;
-use super::{
-    generate_auth_token_from_key_bytes, key_type_from_identity_bytes, AUTH_TOKEN_LIFETIME,
-};
+use super::{generate_auth_token_from_key_bytes, AUTH_TOKEN_LIFETIME};
+use crate::commands::stored_identity;
 use crate::error::{Error, Result};
 
 /// The delegation `key_bytes` signs for the node at `url`, or `None` when
@@ -49,14 +48,14 @@ fn signer(name: &str, key_bytes: &[u8]) -> Result<Box<dyn DelegationSigner>> {
     let invalid = |e: vera_delegation::Error| {
         Error::InvalidIdentity(format!("invalid key for '{name}': {e}"))
     };
-    match key_type_from_identity_bytes(name, key_bytes)? {
-        crypto::KeyType::Secp256k1 => Ok(Box::new(
-            Secp256k1Signer::from_slice(key_bytes).map_err(invalid)?,
-        )),
-        crypto::KeyType::Ed25519 => Ok(Box::new(
-            Ed25519Signer::from_slice(key_bytes).map_err(invalid)?,
-        )),
-        key_type => Err(Error::InvalidIdentity(format!(
+    match stored_identity::decode(name, key_bytes)? {
+        (identity::IdentityKeyType::Secp256k1, key) => {
+            Ok(Box::new(Secp256k1Signer::from_slice(key).map_err(invalid)?))
+        }
+        (identity::IdentityKeyType::Ed25519, key) => {
+            Ok(Box::new(Ed25519Signer::from_slice(key).map_err(invalid)?))
+        }
+        (key_type, _) => Err(Error::InvalidIdentity(format!(
             "unsupported delegation key type '{key_type}' for '{name}'"
         ))),
     }

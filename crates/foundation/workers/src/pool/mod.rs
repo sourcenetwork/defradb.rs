@@ -25,6 +25,8 @@ mod hook_tests;
 mod monitor;
 mod placer;
 mod report;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod rest_tests;
 mod routing;
 #[cfg(not(target_family = "wasm"))]
 mod start;
@@ -52,6 +54,8 @@ pub use routing::Target;
 #[cfg(not(target_family = "wasm"))]
 use blocking::Blocking;
 use placer::Placer;
+
+use crate::poll_watch::PollWatch;
 
 use crate::clock::Clock;
 use crate::completion::Completion;
@@ -96,6 +100,8 @@ pub(crate) struct PoolShared {
     placer: Arc<Placer>,
     closing: AtomicBool,
     stopped: Latch,
+    /// Which workers are polling now, for the stuck-poll monitor.
+    polling: Arc<PollWatch>,
     blocking_spawned: AtomicU64,
     #[cfg(not(target_family = "wasm"))]
     blocking: Option<Arc<Blocking>>,
@@ -112,6 +118,7 @@ impl PoolShared {
         parkers: Vec<Parker>,
     ) -> PoolShared {
         let seats = &placer.plan.seats;
+        let polling = PollWatch::new(seats.len());
         let workers: Box<[Arc<WorkerShared>]> = seats
             .iter()
             .zip(parkers)
@@ -127,6 +134,7 @@ impl PoolShared {
                     signal,
                     config.inbox_items,
                     config.inbox_bytes,
+                    Arc::clone(&polling),
                 ))
             })
             .collect();
@@ -157,6 +165,7 @@ impl PoolShared {
             clock,
             placer,
             closing: AtomicBool::new(false),
+            polling,
             blocking_spawned: AtomicU64::new(0),
             #[cfg(not(target_family = "wasm"))]
             blocking: None,
@@ -195,6 +204,7 @@ impl PoolShared {
         if self.closing.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.polling.close();
         self.workers.iter().for_each(|worker| worker.shutdown());
         #[cfg(not(target_family = "wasm"))]
         if let Some(blocking) = &self.blocking {
