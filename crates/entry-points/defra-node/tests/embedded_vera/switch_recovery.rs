@@ -18,7 +18,7 @@ use super::switching::{
 };
 
 /// The phone, a backup of the laptop, once the laptop stopped, with the
-/// certificate of the phone's take-over and the deployment's key material.
+/// certificate of the phone's takeover and the public genesis record.
 struct Stranded {
     directory: tempfile::TempDir,
     phone: Node,

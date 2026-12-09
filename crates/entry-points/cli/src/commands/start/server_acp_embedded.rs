@@ -16,8 +16,8 @@ const STOP_DEADLINE: Duration = Duration::from_secs(30);
 /// Starts a single-validator Vera node under `<rootdir>/vera` and builds
 /// document ACP on its in-process transport. The node identity is the actor
 /// that owns this node's policies and, unless operators are configured, the
-/// deployment's only operator. Every read is verified against the consensus
-/// key of the deployment this process created or reopened.
+/// deployment's only operator. Reads are verified against the finality committees
+/// anchored in the home this process created or reopened.
 pub(super) async fn setup(
     config: &Config,
     identity_key_bytes: Option<&[u8]>,
