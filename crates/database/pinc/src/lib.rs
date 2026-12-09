@@ -4,9 +4,9 @@
 //! carries what DefraDB needs: identity from the shared Ed25519 seed, dial by
 //! address or by a peer id seen before, every request service with its reply
 //! on the request's own stream, CAR sync, urgency by service class, admission
-//! and revocation, the service-record pointer, path info, `network_change`,
-//! peer exchange (peers of a peer connect), and topic pubsub (gossip head
-//! hints and the raw topics KMS uses) through the hubs the node names.
+//! and revocation, path info, `network_change`, peer exchange (peers of a peer
+//! connect), and topic pubsub (gossip head hints and the raw topics KMS uses)
+//! through the hubs the node names.
 //!
 //! # Shape
 //!
@@ -77,7 +77,7 @@ pub use local_link::{
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
 pub use seed::{generate_seed, load_or_generate_seed};
 pub use serve::{RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED, RESET_UNKNOWN_SERVICE};
-pub use services::{Priority, ALPN_MUX, SERVICE_POINTER_LEN};
+pub use services::{Priority, ALPN_MUX};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
     MAX_STREAM_DEADLINE, RESERVED_TAG_PREFIX,

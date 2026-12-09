@@ -38,7 +38,7 @@ use super::local_link::bridge::LinkBridge;
 use super::local_link::io::RoutedIo;
 use super::local_link::LinkAddr;
 use super::reply_table::ReplyTable;
-use super::services::{self, ALPN_MUX};
+use super::services::ALPN_MUX;
 use super::stream_protocols::StreamProtocols;
 use super::token::PincResponseToken;
 use super::topics::PublishCounters;
@@ -747,6 +747,14 @@ where
                 let peers = self.peers.borrow().keys().map(node_to_peer_id).collect();
                 let _ = reply.send(Ok(peers));
             }
+            #[cfg(test)]
+            Command::Record { peer_id, reply } => {
+                let record = match node_id(&peer_id) {
+                    Ok(peer) => Ok(self.directory.get(&peer)),
+                    Err(error) => Err(error),
+                };
+                let _ = reply.send(record);
+            }
             Command::WaitConnected { peer_id, reply } => match node_id(&peer_id) {
                 Ok(peer) if self.link(&peer).is_some() => {
                     let _ = reply.send(Ok(()));
@@ -805,25 +813,6 @@ where
             Command::NetworkChange { reply } => {
                 self.ep.network_change().await;
                 let _ = reply.send(Ok(()));
-            }
-            Command::SetServicePointer { pointer, reply } => {
-                let _ = reply.send(self.set_service_pointer(&pointer).await);
-            }
-            Command::ServicePointer { peer_id, reply } => {
-                let result = match node_id(&peer_id) {
-                    Ok(peer) => self
-                        .ep
-                        .lookup(&peer)
-                        .await
-                        .map(|record| {
-                            record
-                                .map(|record| record.hints)
-                                .filter(|hints| hints.len() == services::SERVICE_POINTER_LEN)
-                        })
-                        .map_err(|error| pinc_error("record lookup", error)),
-                    Err(error) => Err(error),
-                };
-                let _ = reply.send(result);
             }
             Command::Request {
                 peer_id,
@@ -1029,25 +1018,6 @@ where
             dialed_by_us: stats.map(|stats| stats.dialed_by_us),
             connected_for_secs: Some(since.elapsed().as_secs()),
         })
-    }
-
-    async fn set_service_pointer(&self, pointer: &[u8]) -> Result<()> {
-        self.ep
-            .set_hints(pointer)
-            .map_err(|error| pinc_error("record hints", error))?;
-        super::serve::once_settled(|| self.ep.publish_record())
-            .await
-            .map_err(|error| pinc_error("record publish", error))?;
-        let connections: Vec<Connection<H>> = self
-            .peers
-            .borrow()
-            .values()
-            .filter_map(|links| links.first().map(|link| link.connection.clone()))
-            .collect();
-        for connection in connections {
-            self.send_record(&connection).await;
-        }
-        Ok(())
     }
 }
 
