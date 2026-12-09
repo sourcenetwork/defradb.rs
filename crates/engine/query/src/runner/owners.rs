@@ -4,7 +4,7 @@ use defra_core::RequestContext;
 use identity::Did;
 use rapidhash::RapidHashSet;
 
-use super::turn::Turned;
+use super::turn::{Start, Turned};
 use super::{DocFetcher, QueryRunner};
 use crate::error::{QueryError, Result};
 use crate::executor::QueryRequest;
@@ -373,7 +373,7 @@ where
                 _ => None,
             };
             let response = match runner
-                .run_turn_with_delegation(turn, request, inputs.clone(), None, delegation)
+                .run_turn_with_delegation(turn, request, inputs.clone(), Start::Text, delegation)
                 .await
             {
                 Turned::Done(response) => response,

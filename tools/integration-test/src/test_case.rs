@@ -44,6 +44,9 @@ pub struct State {
     /// `NewNode { isDocumentAcpTest }` started it.
     pub vera: Option<Arc<crate::shared_vera::SharedVera>>,
     pub vera_name: Option<String>,
+    /// The radio the test's nodes with local links are devices on, once a
+    /// `NewNode { localLinks }` made it.
+    pub radio: Option<Arc<defra_node::defra_pinc::MemoryRadio>>,
 }
 
 /// The transactions a test has begun. Shared by every clone of the state, and
@@ -216,9 +219,9 @@ impl State {
         if self.client_type() != ClientType::GoHttp || !spec.network {
             return Ok(());
         }
-        let rust = spec.needs_rust_node();
+        let rust = spec.runs_rust_under_go_http();
         let mixed = self.nodes.0.iter().any(|(other, slot)| {
-            other != name && slot.spec.network && slot.spec.needs_rust_node() != rust
+            other != name && slot.spec.network && slot.spec.runs_rust_under_go_http() != rust
         });
         match mixed {
             true => Err(Failure::unsupported(format!(

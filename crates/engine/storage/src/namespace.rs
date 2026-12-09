@@ -536,6 +536,21 @@ impl Iterator for NamespacedIterator {
         }
     }
 
+    async fn next_page(
+        &mut self,
+        max_entries: usize,
+        max_bytes: usize,
+        out: &mut Vec<KvPair>,
+    ) -> Result<bool> {
+        let from = out.len();
+        let more = self.iter.next_page(max_entries, max_bytes, out).await?;
+        for pair in &mut out[from..] {
+            self.namespace.unprefix_key(&pair.key)?;
+            pair.key.drain(..1);
+        }
+        Ok(more)
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.iter.close().await
     }

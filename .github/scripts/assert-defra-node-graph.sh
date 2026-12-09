@@ -48,6 +48,7 @@ unique_crate_names() {
 
 assert_present defra-node vera
 assert_present defra-node wasmtime
+assert_present defra-node cranelift-codegen
 # The CLI always runs P2P, over pinc.
 assert_present cli pinc
 
@@ -65,6 +66,8 @@ assert_absent defra-node cosmrs --no-default-features --features native
 assert_absent defra-node wasmtime --no-default-features --features native
 assert_absent defra-node cranelift-codegen --no-default-features --features native
 assert_absent defra-node pinc --no-default-features --features native
+assert_absent defra-node async-compat --no-default-features --features native
+assert_absent defra-node futures-timer --no-default-features --features native
 
 # Lean P2P: pinc present. `p2p` implies native, so listing native is redundant
 # but matches the advertised combo.

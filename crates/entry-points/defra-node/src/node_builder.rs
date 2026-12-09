@@ -64,6 +64,8 @@ pub struct NodeBuilder {
     access_hooks: Option<AccessHooks>,
     #[cfg(feature = "p2p")]
     stream_protocols: Vec<defra_pinc::StreamRegistration>,
+    #[cfg(feature = "p2p")]
+    local_links: Option<defra_pinc::LinkConfig>,
     #[cfg(feature = "otel")]
     telemetry_handle: Option<TelemetryHandle>,
     crdts: Vec<crdt::Registration>,
@@ -161,6 +163,9 @@ impl NodeBuilder {
         };
         #[allow(unused_mut)]
         let mut owned_dirs = Vec::new();
+        if let Some(path) = self.data_path.as_ref() {
+            owned_dirs.push(db::compiled_queries::cache_dir_in(path));
+        }
         #[cfg(feature = "embedded-vera")]
         if let crate::DocumentAcpConfig::EmbeddedVera(vera) = &self.config.document_acp {
             owned_dirs.extend([vera.data_dir.clone(), vera.worker_dir.clone()]);
@@ -423,6 +428,29 @@ impl NodeBuilder {
         self
     }
 
+    /// Turn compiled queries on or off. They are on by default; a node that
+    /// has them off answers every query the same way, without compiling it.
+    pub fn with_compiled_queries(mut self, enabled: bool) -> Self {
+        self.config.compiled_queries = Some(enabled);
+        self
+    }
+
+    /// Limit the compiled queries kept on disk to `bytes`. The default is
+    /// 512 MiB; a limit under 16 MiB fails the build of a node whose store is
+    /// on disk.
+    pub fn with_compiled_query_cache_bytes(mut self, bytes: u64) -> Self {
+        self.config.compiled_query_cache_bytes = Some(bytes);
+        self
+    }
+
+    /// Turn the sharing of compiled queries with peers on or off. It is on by default and takes
+    /// effect only on a node with P2P and compiled queries on: the node tells its peers each query
+    /// shape it compiled after running it, and prepares the shapes they tell it.
+    pub fn with_compiled_query_sharing(mut self, enabled: bool) -> Self {
+        self.config.compiled_query_sharing = Some(enabled);
+        self
+    }
+
     /// Ask `filter` whether to keep each replicated document before its
     /// commit stores anything.
     pub fn with_replication_filter(
@@ -656,6 +684,18 @@ impl NodeBuilder {
         self
     }
 
+    /// Carry the node's P2P connections over the embedder's local links too,
+    /// such as a phone's Bluetooth LE channels: a nearby peer is reached with
+    /// no network between the two. The embedder drives its radio through the
+    /// [`defra_pinc::LocalLinks`] handle that came with `links`' port. `build`
+    /// fails without a P2P transport, and for a `max_links` outside 1 to
+    /// [`defra_pinc::LinkConfig::MAX_LINKS`].
+    #[cfg(feature = "p2p")]
+    pub fn with_local_links(mut self, links: defra_pinc::LinkConfig) -> Self {
+        self.local_links = Some(links);
+        self
+    }
+
     /// Which requests may reach a transaction this node began. Unset, only
     /// requests acting as the identity that began it;
     /// [`db::TxnOwnership::Embedder`] suits a node whose embedding process is
@@ -687,6 +727,13 @@ impl NodeBuilder {
             && matches!(self.config.transport, TransportConfig::None)
         {
             return Err(Error::StreamProtocolsNeedP2P);
+        }
+        #[cfg(feature = "p2p")]
+        if let Some(links) = &self.local_links {
+            if matches!(self.config.transport, TransportConfig::None) {
+                return Err(Error::LocalLinksNeedP2P);
+            }
+            links.validate()?;
         }
 
         #[cfg(feature = "http")]
@@ -720,7 +767,25 @@ impl NodeBuilder {
 
         #[cfg(not(target_arch = "wasm32"))]
         let wipe_target = self.wipe_target()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let compiled_queries = self
+            .config
+            .compiled_queries
+            .unwrap_or(true)
+            .then(|| {
+                let options = db::compiled_queries::CompiledQueryOptions::for_store(
+                    self.data_path.as_deref(),
+                    self.config.compiled_query_cache_bytes,
+                    self.at_rest_encryption_key,
+                    self.storage_profile == StoreProfile::Embedded,
+                )
+                .with_sharing(self.config.compiled_query_sharing.unwrap_or(true));
+                options.validate().map(|()| options)
+            })
+            .transpose()?;
         let extras = Extras {
+            #[cfg(not(target_arch = "wasm32"))]
+            compiled_queries,
             embedding_url: self.embedding_url.take(),
             embedding_model: self.embedding_model.take(),
             embedding_api_key: self.embedding_api_key.take(),
@@ -743,6 +808,8 @@ impl NodeBuilder {
             access_hooks: self.access_hooks.take(),
             #[cfg(feature = "p2p")]
             stream_protocols: std::mem::take(&mut self.stream_protocols),
+            #[cfg(feature = "p2p")]
+            local_links: self.local_links.take(),
             #[cfg(feature = "otel")]
             telemetry: self.telemetry_handle.take(),
         };

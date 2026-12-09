@@ -18,6 +18,10 @@ pub(super) struct ServerSetup {
     /// Closed last: it stops the worker pool, then closes the store.
     pub database: Arc<db::DB<storage::DynStore>>,
     pub p2p_tasks: Option<P2PTasks>,
+    /// Stopped once in-flight requests have drained.
+    pub compiled_queries: Option<db::compiled_queries::CompiledQueries>,
+    /// Shares compiled query shapes with peers; stopped with the compiled queries.
+    pub compiled_query_sharing: Option<edge::Service>,
     pub downsample_task: Option<db::Background>,
     pub vector_rebuild_task: Option<db::Background>,
     pub deferred_index_task: Option<db::Background>,
@@ -45,6 +49,8 @@ pub struct Node {
     /// The database, whose close stops the worker pool and then the store.
     pub(super) database: Arc<db::DB<storage::DynStore>>,
     pub(super) p2p_tasks: Option<P2PTasks>,
+    pub(super) compiled_queries: Option<db::compiled_queries::CompiledQueries>,
+    pub(super) compiled_query_sharing: Option<edge::Service>,
     pub(super) downsample_task: Option<db::Background>,
     pub(super) vector_rebuild_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<db::Background>,
@@ -103,7 +109,7 @@ impl Node {
     /// persist a 32-byte key on first use; diagnostics require an existing key.
     ///
     /// Errors if the keyring is disabled or the stored key is not 32 bytes.
-    fn load_encryption_key(config: &Config, create: bool) -> Result<[u8; 32]> {
+    pub(super) fn load_encryption_key(config: &Config, create: bool) -> Result<[u8; 32]> {
         use crate::error::Error;
         use keyring::ENCRYPTION_KEY;
 
@@ -372,6 +378,8 @@ impl Node {
             config,
             database: servers.database,
             p2p_tasks: servers.p2p_tasks,
+            compiled_queries: servers.compiled_queries,
+            compiled_query_sharing: servers.compiled_query_sharing,
             downsample_task: servers.downsample_task,
             vector_rebuild_task: servers.vector_rebuild_task,
             deferred_index_task: servers.deferred_index_task,

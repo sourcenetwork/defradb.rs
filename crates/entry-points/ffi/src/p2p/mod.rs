@@ -6,6 +6,7 @@
 
 mod collection;
 mod document;
+pub mod link;
 mod mobile;
 mod peer;
 mod replicator;
@@ -155,5 +156,7 @@ where
 {
 }
 
+#[cfg(test)]
+mod link_tests;
 #[cfg(test)]
 mod tests;
