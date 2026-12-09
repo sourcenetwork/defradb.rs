@@ -256,3 +256,7 @@ testo mutation::add::simple::a_create_mutation_answers_under_its_own_name
 testo index::update_filter_candidates::two_indexed_filter_updates_of_different_documents_both_commit
 testo index::update_filter_candidates::indexed_filter_updates_of_different_documents_all_commit
 testo index::update_filter_candidates::a_document_that_starts_matching_is_left_out_of_an_indexed_filter_update
+# Rust's indexed filter delete and upsert decide on the document they match, and an upsert that adds on the fields its filter compares; Go reports a transaction conflict for a concurrent write of a document the index names.
+testo index::update_filter_candidates::an_indexed_filter_delete_commits_beside_a_write_of_a_rejected_candidate
+testo index::update_filter_candidates::an_indexed_filter_upsert_commits_beside_a_write_of_a_rejected_candidate
+testo index::update_filter_candidates::an_indexed_filter_upsert_that_adds_commits_beside_a_write_of_another_field

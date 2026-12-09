@@ -14,6 +14,15 @@ use crate::txn::TransactionRegistry;
 
 use super::{DocFetcher, QueryRunner};
 
+/// The documents an index names for a mutation's filter.
+pub(super) struct IndexCandidates {
+    /// The live candidates, in collection order.
+    pub docs: Vec<Document>,
+    /// Whether reading them decided nothing, so the mutation still owes a
+    /// decision read of what its outcome rests on.
+    pub undecided: bool,
+}
+
 impl<F, R> QueryRunner<F, R>
 where
     F: DocFetcher + 'static,
@@ -23,20 +32,25 @@ where
     /// collection order, or `None` when no index answers it in that order.
     ///
     /// The index narrows the candidates; the caller still matches `filter`
-    /// against each document. The scan is a query read and decides nothing,
-    /// and neither does reading a candidate: the index may name documents
-    /// the rest of the filter rejects, and a concurrent write of one of
-    /// those is no conflict. The mutation decides on the documents it keeps
-    /// when it reads them again to write them. A fetcher with no candidate
-    /// read validates each document, over `decided_on` alone when it can
-    /// narrow the check.
+    /// against each document. The scan is a query read and decides nothing.
+    /// A fetcher with a candidate read reads the documents as the collection
+    /// scan this replaces reads them: a candidate's fields are not
+    /// validated, so a concurrent write of the fields of a document the
+    /// rest of the filter rejects is no conflict. Its deletion marker and
+    /// stored version still are, so a concurrent delete of any candidate
+    /// fails the commit, and in a writable transaction a candidate stored at
+    /// an older version is migrated and stored back. The caller owes the
+    /// decision: an update or delete reads each document it keeps again
+    /// before writing it, and [`Self::decide_no_match`] covers an upsert
+    /// that keeps none. A fetcher with no candidate read validates each
+    /// document, over `decided_on` alone when it can narrow the check.
     pub(super) async fn index_filter_candidates(
         &self,
         collection: &CollectionVersion,
         filter: &Filter,
         decided_on: Option<&RapidHashSet<String>>,
         fetcher: &dyn crate::fetcher::DocFetcher,
-    ) -> Result<Option<Vec<Document>>> {
+    ) -> Result<Option<IndexCandidates>> {
         if !fetcher.supports_index_queries() {
             return Ok(None);
         }
@@ -48,10 +62,16 @@ where
         };
         let name = &collection.name;
         if ids.is_empty() {
-            return Ok(Some(Vec::new()));
+            return Ok(Some(IndexCandidates {
+                docs: Vec::new(),
+                undecided: false,
+            }));
         }
-        if let Some(candidates) = fetcher.get_candidates_by_ids(name, &ids).await? {
-            return Ok(Some(candidates));
+        if let Some(docs) = fetcher.get_candidates_by_ids(name, &ids).await? {
+            return Ok(Some(IndexCandidates {
+                docs,
+                undecided: true,
+            }));
         }
         let projected = match decided_on {
             Some(fields) => fetcher.get_by_ids_projected(name, &ids, fields).await?,
@@ -61,7 +81,42 @@ where
             Some(found) => found,
             None => fetcher.get_by_ids(name, &ids).await?,
         };
-        Ok(Some(found.into_docs()))
+        Ok(Some(IndexCandidates {
+            docs: found.into_docs(),
+            undecided: false,
+        }))
+    }
+
+    /// Decide that `filter` matches none of `candidates`, for an upsert that
+    /// then adds a document and reads nothing again: each candidate is read
+    /// validated over the fields the filter compares, or whole when the
+    /// fetcher cannot narrow the check, so a concurrent change that makes
+    /// one match fails the commit.
+    pub(super) async fn decide_no_match(
+        &self,
+        collection: &CollectionVersion,
+        filter: &Filter,
+        candidates: &[Document],
+        fetcher: &dyn crate::fetcher::DocFetcher,
+    ) -> Result<()> {
+        let ids: Vec<String> = candidates
+            .iter()
+            .filter_map(|doc| doc.id().map(ToString::to_string))
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let name = &collection.name;
+        let compared = crate::update_parts::compared(collection, filter)
+            .map(|fields| fields.into_iter().collect::<RapidHashSet<String>>());
+        let projected = match &compared {
+            Some(fields) => fetcher.get_by_ids_projected(name, &ids, fields).await?,
+            None => None,
+        };
+        if projected.is_none() {
+            fetcher.get_by_ids(name, &ids).await?;
+        }
+        Ok(())
     }
 }
 

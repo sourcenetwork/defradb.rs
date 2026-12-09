@@ -12,10 +12,13 @@ where
     S: Store + 'static,
 {
     /// The live documents under `doc_ids`, in that order, read as an
-    /// unvalidated collection scan reads them: only each one's deletion
-    /// marker and stored version are validated, never its fields. A write
-    /// to a candidate the caller then drops conflicts with nothing here;
-    /// the caller reads the ones it keeps again to decide on them.
+    /// unvalidated collection scan reads them: each one's deletion marker
+    /// and stored version are validated, never its fields. A concurrent
+    /// write of a candidate's fields conflicts with nothing here, while a
+    /// concurrent delete of one fails the commit. In a writable transaction
+    /// a candidate stored at an older version is migrated and stored back,
+    /// as on every other read. The caller decides on what its outcome rests
+    /// on by reading it again.
     pub(super) async fn get_candidates_by_ids_impl(
         &self,
         collection_name: &str,

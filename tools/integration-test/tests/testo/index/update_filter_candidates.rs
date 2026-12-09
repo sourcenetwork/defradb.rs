@@ -1,8 +1,11 @@
-//! A filter-based update that finds its candidates through an
-//! index decides only on the documents its whole filter matches. The index
-//! may name documents the rest of the filter rejects: a concurrent write of
-//! one of those commits beside the update, while a concurrent change that
-//! takes a matched document out of the filter still fails its commit.
+//! A filter-based update, delete or upsert that finds its candidates through
+//! an index decides only on what its outcome rests on. The index may name
+//! documents the rest of the filter rejects: a concurrent write of the
+//! fields of one of those commits beside the mutation. A concurrent change
+//! that takes a matched document out of the filter still fails its commit,
+//! and so does one that makes a candidate match an upsert that found none
+//! and adds. A concurrent delete of any candidate fails the commit, as it
+//! does when no index answers the filter.
 
 use integration_test::actions::{Actions, AddCollection, Request, TxnBegin, TxnCommit};
 use integration_test::m;
@@ -222,4 +225,142 @@ fn a_document_that_starts_matching_is_left_out_of_an_indexed_filter_update() {
         ]);
         TestCase::from_actions(actions).execute();
     }
+}
+
+fn note_r01() -> Actions {
+    request(
+        r#"mutation { update_Run(filter: {runId: {_eq: "r01"}}, input: {note: "n"}) { runId } }"#,
+        json!({ "update_Run": [{ "runId": "r01" }] }),
+    )
+}
+
+/// A delete decides on the run it deletes: a concurrent write of a run its
+/// filter rejects commits beside it.
+#[test]
+#[mantra_macros::req_test("defra.index.update.filter-through-index")]
+fn an_indexed_filter_delete_commits_beside_a_write_of_a_rejected_candidate() {
+    TestCase::from_actions(vec![
+        collection(),
+        runs(2, "running"),
+        TxnBegin::default().into(),
+        in_txn(
+            0,
+            &format!(
+                "mutation {{ delete_Run(filter: {}) {{ runId }} }}",
+                own_running(0)
+            ),
+        ),
+        note_r01(),
+        commit(0, None),
+        stored(json!([{ "runId": "r01", "state": "running", "note": "n" }])),
+    ])
+    .execute();
+}
+
+/// An upsert that matches one run decides on that run: a concurrent write
+/// of a run its filter rejects commits beside it.
+#[test]
+#[mantra_macros::req_test("defra.index.update.filter-through-index")]
+fn an_indexed_filter_upsert_commits_beside_a_write_of_a_rejected_candidate() {
+    TestCase::from_actions(vec![
+        collection(),
+        runs(2, "running"),
+        TxnBegin::default().into(),
+        in_txn(
+            0,
+            &format!(
+                r#"mutation {{ upsert_Run(filter: {}, add: {{owner: "o", runId: "r00", state: "running"}}, update: {{note: "seen"}}) {{ runId }} }}"#,
+                own_running(0)
+            ),
+        ),
+        note_r01(),
+        commit(0, None),
+        stored(json!([
+            { "runId": "r00", "state": "running", "note": "seen" },
+            { "runId": "r01", "state": "running", "note": "n" },
+        ])),
+    ])
+    .execute();
+}
+
+/// An upsert that matches nothing adds a run, and that rests on every
+/// candidate being rejected: a concurrent change that makes one match fails
+/// its commit, so no second matching run is stored.
+#[test]
+#[mantra_macros::req_test("defra.index.update.filter-through-index")]
+fn an_indexed_filter_upsert_that_adds_fails_when_a_candidate_starts_matching() {
+    TestCase::from_actions(vec![
+        collection(),
+        runs(2, "queued"),
+        TxnBegin::default().into(),
+        in_txn(
+            0,
+            &format!(
+                r#"mutation {{ upsert_Run(filter: {}, add: {{owner: "o", runId: "r01", state: "running"}}, update: {{note: "seen"}}) {{ runId }} }}"#,
+                own_running(1)
+            ),
+        ),
+        request(
+            r#"mutation { update_Run(filter: {runId: {_eq: "r01"}}, input: {state: "running"}) { runId } }"#,
+            json!({ "update_Run": [{ "runId": "r01" }] }),
+        ),
+        commit(0, Some(CONFLICT)),
+        stored(json!([
+            { "runId": "r00", "state": "queued", "note": null },
+            { "runId": "r01", "state": "running", "note": null },
+        ])),
+    ])
+    .execute();
+}
+
+/// An upsert that matches nothing decides on the fields its filter
+/// compares: a concurrent write of another field of a candidate commits
+/// beside the add.
+#[test]
+#[mantra_macros::req_test("defra.index.update.filter-through-index")]
+fn an_indexed_filter_upsert_that_adds_commits_beside_a_write_of_another_field() {
+    TestCase::from_actions(vec![
+        collection(),
+        runs(2, "queued"),
+        TxnBegin::default().into(),
+        in_txn(
+            0,
+            r#"mutation { upsert_Run(filter: {owner: {_eq: "o"}, runId: {_eq: "r02"}}, add: {owner: "o", runId: "r02", state: "running"}, update: {note: "seen"}) { runId } }"#,
+        ),
+        note_r01(),
+        commit(0, None),
+        stored(json!([
+            { "runId": "r00", "state": "queued", "note": null },
+            { "runId": "r01", "state": "queued", "note": "n" },
+            { "runId": "r02", "state": "running", "note": null },
+        ])),
+    ])
+    .execute();
+}
+
+/// The candidate read checks that each candidate is live, as the collection
+/// scan does: a concurrent delete of a run the filter rejects fails the
+/// update's commit.
+#[test]
+#[mantra_macros::req_test("defra.index.update.filter-through-index")]
+fn a_rejected_candidate_deleted_concurrently_fails_an_indexed_filter_update() {
+    TestCase::from_actions(vec![
+        collection(),
+        runs(2, "running"),
+        TxnBegin::default().into(),
+        in_txn(
+            0,
+            &format!(
+                r#"mutation {{ update_Run(filter: {}, input: {{note: "seen"}}) {{ runId }} }}"#,
+                own_running(0)
+            ),
+        ),
+        request(
+            r#"mutation { delete_Run(filter: {runId: {_eq: "r01"}}) { runId } }"#,
+            json!({ "delete_Run": [{ "runId": "r01" }] }),
+        ),
+        commit(0, Some(CONFLICT)),
+        stored(json!([{ "runId": "r00", "state": "running", "note": null }])),
+    ])
+    .execute();
 }
