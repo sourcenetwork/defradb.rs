@@ -521,6 +521,16 @@ struct CliStart {
     log_level: &'static str,
 }
 
+/// Whether the harness's own build of the CLI cannot parse `start_args`: a
+/// flag or value only a feature build of `defradb` has
+/// (`--vera-deployment-id`, `--document-acp-type vera-embedded`), or flags
+/// `defradb start` refuses itself.
+fn harness_cannot_parse(start_args: &[&str]) -> bool {
+    use clap::Parser;
+    let args = ["defradb", "start"].iter().chain(start_args).copied();
+    cli::cli::Cli::try_parse_from(args).is_err()
+}
+
 /// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
 /// (when given) through the CLI's loader, as `defradb --rootdir <dir> start
 /// <flags>` does, and answers whether the node runs P2P, where `defradb
@@ -788,6 +798,9 @@ impl NewNode {
     /// where it binds and what its `defradb start` is refused with.
     fn process_loaded(&self, args: &[&str]) -> Result<CliStart, Failure> {
         match self.go_config.is_some() || !args.is_empty() {
+            // Flags the harness's own CLI cannot parse say nothing it could
+            // add to: the binary reads them, and its own check answers.
+            true if self.process.is_some() && harness_cannot_parse(args) => Ok(self.plain_start()),
             true => cli_config_start(self.go_config.as_deref(), args, self.cli_default_port),
             false => Ok(self.plain_start()),
         }

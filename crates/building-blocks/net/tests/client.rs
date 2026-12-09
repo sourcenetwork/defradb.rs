@@ -640,3 +640,22 @@ fn a_custom_dns_resolver_controls_hostnames_without_intercepting_literal_ips() {
         })
         .unwrap();
 }
+
+#[test]
+fn tcp_keepalive_options_build_and_complete_requests() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+            let client = Client::builder(edge::testing::edge())
+                .no_proxy()
+                .tcp_keepalive(Some(Duration::from_secs(15)))
+                .tcp_keepalive_interval(Some(Duration::from_secs(5)))
+                .tcp_keepalive_retries(Some(3))
+                .build()
+                .unwrap();
+            let response = client.get(url(address, "/method")).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.text().await.unwrap(), "GET");
+        })
+        .unwrap();
+}
