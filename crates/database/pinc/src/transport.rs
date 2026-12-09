@@ -189,6 +189,25 @@ impl PincTransport {
             .map_err(PincError::P2p)
     }
 
+    /// Replace the peer's capabilities with `capabilities`, as the add
+    /// committed at `generation` wrote them, filtered by any newer removal.
+    /// Returns false when a newer add already replaced them.
+    pub fn replace_explicit_replay_capabilities_at(
+        &self,
+        peer_id: &PeerId,
+        capabilities: &[(String, String)],
+        generation: u64,
+    ) -> PincResult<bool> {
+        self.explicit_replay_capabilities
+            .replace_at(
+                self.local_peer_id.as_str(),
+                peer_id.as_str(),
+                capabilities,
+                generation,
+            )
+            .map_err(PincError::P2p)
+    }
+
     pub fn clear_explicit_replay_capabilities(&self, peer_id: &PeerId, collections: &[String]) {
         self.explicit_replay_capabilities
             .clear(peer_id.as_str(), collections);
@@ -758,6 +777,34 @@ impl P2PTransport for PincTransport {
     ) -> Result<()> {
         info.id = peer_id.to_string();
         self.replicators.set_replicator_info(info);
+        Ok(())
+    }
+
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        is_removal: bool,
+    ) -> Result<()> {
+        if is_removal {
+            let remaining = info
+                .as_ref()
+                .map_or(&[][..], |info| info.collections.as_slice());
+            self.explicit_replay_capabilities
+                .retain_at(peer_id.as_str(), remaining, generation);
+        }
+        match info {
+            Some(mut info) => {
+                info.id = peer_id.to_string();
+                let _ = self.replicators.set_replicator_info_at(info, generation);
+            }
+            None => {
+                let _ = self
+                    .replicators
+                    .remove_peer_at(peer_id.as_str(), generation);
+            }
+        }
         Ok(())
     }
 

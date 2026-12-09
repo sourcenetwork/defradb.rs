@@ -261,6 +261,31 @@ pub struct PincConfig {
     pub load_persisted_collections: bool,
     /// Sync limits and the replicator retry ladder.
     pub sync: SyncTuning,
+    /// Where each replicator add and removal waits between its durable write
+    /// and its live apply; a test holds one change there.
+    pub replicator_change_gate: Option<ReplicatorChangeGateHandle>,
+}
+
+/// An embedder's [`defra_p2p_adapter::ReplicatorChangeGate`], compared by
+/// identity.
+#[cfg(feature = "p2p")]
+#[derive(Clone)]
+pub struct ReplicatorChangeGateHandle(pub Arc<dyn defra_p2p_adapter::ReplicatorChangeGate>);
+
+#[cfg(feature = "p2p")]
+impl std::fmt::Debug for ReplicatorChangeGateHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReplicatorChangeGateHandle")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "p2p")]
+impl PartialEq for ReplicatorChangeGateHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 #[cfg(feature = "p2p")]
@@ -281,6 +306,7 @@ impl Default for PincConfig {
             max_merge_depth: db::merge::DEFAULT_MAX_MERGE_DEPTH,
             load_persisted_collections: true,
             sync: SyncTuning::default(),
+            replicator_change_gate: None,
         }
     }
 }

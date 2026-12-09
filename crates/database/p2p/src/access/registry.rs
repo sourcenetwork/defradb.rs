@@ -3,12 +3,115 @@
 //! Uses string-based peer IDs, so the registry does not depend on the transport's peer ID type.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use kovan::Atom;
 
 use crate::replicator::ReplicatorInfo;
 
-type Replicators = BTreeMap<String, ReplicatorInfo>;
+/// The most removal tombstones the registry keeps.
+///
+/// A tombstone is the watermark a removal leaves behind, and peer IDs reach it
+/// from outside: removing a peer that never replicated still records one. The
+/// bound keeps that history from growing with every peer an operator removes;
+/// past it the oldest watermark is dropped, exactly as if that removal had
+/// happened before the process started. The peers map itself stays, so a peer
+/// this process replicates to keeps its watermark however many others are
+/// removed.
+const MAX_REMOVAL_TOMBSTONES: usize = 4096;
+
+#[derive(Clone, Debug)]
+struct VersionedReplicator {
+    generation: u64,
+    info: ReplicatorInfo,
+}
+
+/// A peer a removal took out, and the order that removal was recorded in.
+#[derive(Clone, Copy, Debug)]
+struct Tombstone {
+    /// Insertion order, so the oldest one is the one evicted.
+    sequence: u64,
+    generation: u64,
+}
+
+/// The live replicators and, for each peer a durable removal took out, the
+/// incarnation of that removal: the watermark an older snapshot must not pass.
+#[derive(Clone, Debug, Default)]
+struct Replicators {
+    peers: BTreeMap<String, VersionedReplicator>,
+    /// One entry per peer fully removed at a known incarnation, dropped when a
+    /// newer snapshot restores the peer and evicted oldest-first past
+    /// `MAX_REMOVAL_TOMBSTONES`.
+    removed_at: BTreeMap<String, Tombstone>,
+    /// The next tombstone's insertion order.
+    next_tombstone: u64,
+}
+
+impl Replicators {
+    /// The newest incarnation applied for `peer_id`, live or removed.
+    fn watermark(&self, peer_id: &str) -> Option<u64> {
+        let live = self.peers.get(peer_id).map(|stored| stored.generation);
+        let removed = self
+            .removed_at
+            .get(peer_id)
+            .map(|removed| removed.generation);
+        live.max(removed)
+    }
+
+    /// Whether a snapshot from `generation` is older than one already applied.
+    fn is_stale(&self, peer_id: &str, generation: u64) -> bool {
+        self.watermark(peer_id)
+            .is_some_and(|applied| applied > generation)
+    }
+
+    /// Remember `generation` as the watermark of `peer_id`, evicting the
+    /// oldest tombstone when the bound is reached. Returns whether one went.
+    fn record_removal(&mut self, peer_id: &str, generation: u64) -> bool {
+        self.next_tombstone = self.next_tombstone.wrapping_add(1);
+        self.removed_at.insert(
+            peer_id.to_owned(),
+            Tombstone {
+                sequence: self.next_tombstone,
+                generation,
+            },
+        );
+        if self.removed_at.len() <= MAX_REMOVAL_TOMBSTONES {
+            return false;
+        }
+        let oldest = self
+            .removed_at
+            .iter()
+            .min_by_key(|(_, tombstone)| tombstone.sequence)
+            .map(|(peer_id, _)| peer_id.clone());
+        oldest.is_some_and(|peer_id| self.removed_at.remove(&peer_id).is_some())
+    }
+}
+
+/// The registry's answer to a fenced snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FencedUpdate {
+    /// A snapshot older than one already applied: nothing changed.
+    Superseded,
+    /// The snapshot applied. The record it displaced, when the peer had one,
+    /// is taken from the same update that replaced it, so a caller cleaning up
+    /// after that update never reads a newer entry.
+    Applied(Option<ReplicatorInfo>),
+}
+
+impl FencedUpdate {
+    /// Whether the snapshot applied.
+    pub fn is_applied(&self) -> bool {
+        matches!(self, Self::Applied(_))
+    }
+
+    /// The record the applied snapshot displaced, if the peer had one.
+    pub fn displaced(&self) -> Option<&ReplicatorInfo> {
+        match self {
+            Self::Applied(displaced) => displaced.as_ref(),
+            Self::Superseded => None,
+        }
+    }
+}
 
 /// Tracks which peers are authorized replicators for which collections.
 ///
@@ -17,13 +120,23 @@ type Replicators = BTreeMap<String, ReplicatorInfo>;
 ///
 /// Peer IDs are stored as strings, without coupling to the transport.
 ///
-/// Reads take a snapshot; writes rebuild the map under RCU, which keeps every
+/// Reads take a snapshot; writes rebuild the maps under RCU, which keeps every
 /// per-peer read-modify-write atomic. Writes are admin operations, so the copy
-/// per write is not on any hot path.
+/// per write is not on any hot path; the removal tombstones they also copy are
+/// bounded by `MAX_REMOVAL_TOMBSTONES`.
 #[derive(Debug, Default)]
 pub struct ReplicatorRegistry {
     /// Map of peer ID string -> persisted replicator metadata.
     replicators: Atom<Replicators>,
+    /// Removal tombstones dropped to stay under `MAX_REMOVAL_TOMBSTONES`.
+    removal_tombstones_evicted: AtomicU64,
+}
+
+impl ReplicatorRegistry {
+    /// Removal tombstones dropped so far to keep the watermark history bounded.
+    pub fn removal_tombstones_evicted(&self) -> u64 {
+        self.removal_tombstones_evicted.load(Ordering::Relaxed)
+    }
 }
 
 /// Store a peer's record, keeping it when its collection list is empty.
@@ -34,7 +147,15 @@ pub struct ReplicatorRegistry {
 /// Only removing a peer's last collection deletes its entry, as in Go's
 /// `deleteReplicator` (internal/db/p2p/replicator.go).
 fn store_info(replicators: &mut Replicators, info: ReplicatorInfo) {
-    replicators.insert(info.peer_id_str().to_string(), info);
+    let peer_id = info.peer_id_str().to_string();
+    let generation = replicators
+        .peers
+        .get(&peer_id)
+        .map(|stored| stored.generation)
+        .unwrap_or(0);
+    replicators
+        .peers
+        .insert(peer_id, VersionedReplicator { generation, info });
 }
 
 impl ReplicatorRegistry {
@@ -47,9 +168,14 @@ impl ReplicatorRegistry {
     pub fn add_replicator(&self, collection_id: &str, peer_id: &str) {
         self.replicators.rcu(|current| {
             let mut replicators = current.clone();
-            let info = replicators.entry(peer_id.to_string()).or_insert_with(|| {
-                ReplicatorInfo::from_raw(peer_id.to_string(), Vec::new(), Vec::new())
-            });
+            let stored = replicators
+                .peers
+                .entry(peer_id.to_string())
+                .or_insert_with(|| VersionedReplicator {
+                    generation: 0,
+                    info: ReplicatorInfo::from_raw(peer_id.to_string(), Vec::new(), Vec::new()),
+                });
+            let info = &mut stored.info;
             if !info.collections.iter().any(|id| id == collection_id) {
                 info.collections.push(collection_id.to_string());
             }
@@ -66,10 +192,10 @@ impl ReplicatorRegistry {
         self.replicators.rcu(|current| {
             let mut info =
                 ReplicatorInfo::from_raw(peer_id.to_string(), collections.to_vec(), Vec::new());
-            if let Some(existing) = current.get(peer_id) {
-                info.addresses = existing.addresses.clone();
-                info.status = existing.status;
-                info.last_status_change = existing.last_status_change;
+            if let Some(existing) = current.peers.get(peer_id) {
+                info.addresses = existing.info.addresses.clone();
+                info.status = existing.info.status;
+                info.last_status_change = existing.info.last_status_change;
             }
             let mut replicators = current.clone();
             store_info(&mut replicators, info);
@@ -85,14 +211,72 @@ impl ReplicatorRegistry {
         }
         self.replicators.rcu(|current| {
             let mut info = info.clone();
-            if let Some(existing) = current.get(info.peer_id_str()) {
-                info.status = existing.status;
-                info.last_status_change = existing.last_status_change;
+            if let Some(existing) = current.peers.get(info.peer_id_str()) {
+                info.status = existing.info.status;
+                info.last_status_change = existing.info.last_status_change;
             }
             let mut replicators = current.clone();
             store_info(&mut replicators, info);
             replicators
         });
+    }
+
+    /// Replace a peer's record with a durable snapshot from `generation`.
+    ///
+    /// Peerstore mutations allocate a new incarnation before they commit. The
+    /// registry keeps the newest applied incarnation, also for a peer a removal
+    /// took out, so an older add or remove finishing later cannot overwrite the
+    /// state the newer transaction wrote.
+    pub fn set_replicator_info_at(&self, info: ReplicatorInfo, generation: u64) -> FencedUpdate {
+        if info.peer_id_str().is_empty() {
+            return FencedUpdate::Superseded;
+        }
+        let peer_id = info.peer_id_str().to_string();
+        let mut outcome = FencedUpdate::Superseded;
+        self.replicators.rcu(|current| {
+            if current.is_stale(&peer_id, generation) {
+                outcome = FencedUpdate::Superseded;
+                return current.clone();
+            }
+            let mut info = info.clone();
+            let displaced = current.peers.get(&peer_id).map(|existing| {
+                info.status = existing.info.status;
+                info.last_status_change = existing.info.last_status_change;
+                existing.info.clone()
+            });
+            let mut replicators = current.clone();
+            replicators.removed_at.remove(&peer_id);
+            replicators
+                .peers
+                .insert(peer_id.clone(), VersionedReplicator { generation, info });
+            outcome = FencedUpdate::Applied(displaced);
+            replicators
+        });
+        outcome
+    }
+
+    /// Remove a peer only if no newer durable mutation has already applied,
+    /// and remember `generation` so an older snapshot cannot restore it.
+    pub fn remove_peer_at(&self, peer_id: &str, generation: u64) -> FencedUpdate {
+        let mut outcome = FencedUpdate::Superseded;
+        let mut evicted = 0;
+        self.replicators.rcu(|current| {
+            if current.is_stale(peer_id, generation) {
+                outcome = FencedUpdate::Superseded;
+                return current.clone();
+            }
+            let mut replicators = current.clone();
+            let displaced = replicators.peers.remove(peer_id).map(|stored| stored.info);
+            // Assigned, not added: a lost CAS runs this closure again.
+            evicted = usize::from(replicators.record_removal(peer_id, generation));
+            outcome = FencedUpdate::Applied(displaced);
+            replicators
+        });
+        if evicted > 0 {
+            self.removal_tombstones_evicted
+                .fetch_add(evicted as u64, Ordering::Relaxed);
+        }
+        outcome
     }
 
     /// Remove a peer as a replicator for a collection.
@@ -104,7 +288,7 @@ impl ReplicatorRegistry {
     pub fn remove_peer(&self, peer_id: &str) {
         self.replicators.rcu(|current| {
             let mut replicators = current.clone();
-            replicators.remove(peer_id);
+            replicators.peers.remove(peer_id);
             replicators
         });
     }
@@ -115,9 +299,10 @@ impl ReplicatorRegistry {
         let mut fully_removed = true;
         self.replicators.rcu(|current| {
             let mut replicators = current.clone();
-            fully_removed = match replicators.get_mut(peer_id) {
+            fully_removed = match replicators.peers.get_mut(peer_id) {
                 None => true,
-                Some(info) => {
+                Some(stored) => {
+                    let info = &mut stored.info;
                     for collection_id in collections {
                         info.remove_collection(collection_id);
                     }
@@ -125,19 +310,35 @@ impl ReplicatorRegistry {
                 }
             };
             if fully_removed {
-                replicators.remove(peer_id);
+                replicators.peers.remove(peer_id);
             }
             replicators
         });
         fully_removed
     }
 
+    /// Whether the live record for `peer_id` is at least `generation` and still
+    /// names `collection_id`.
+    ///
+    /// A subscription an add made is only its own while the registry still
+    /// holds that add's record: a newer removal that applied means the record
+    /// is newer and may no longer name the collection.
+    pub fn names_collection_at(&self, collection_id: &str, peer_id: &str, generation: u64) -> bool {
+        let replicators = self.replicators.load();
+        let Some(stored) = replicators.peers.get(peer_id) else {
+            return false;
+        };
+        stored.generation >= generation
+            && stored.info.collections.iter().any(|id| id == collection_id)
+    }
+
     /// Check if a peer is a replicator for a collection.
     pub fn is_replicator(&self, collection_id: &str, peer_id: &str) -> bool {
         self.replicators
             .load()
+            .peers
             .get(peer_id)
-            .map(|info| info.collections.iter().any(|id| id == collection_id))
+            .map(|stored| stored.info.collections.iter().any(|id| id == collection_id))
             .unwrap_or(false)
     }
 
@@ -145,8 +346,9 @@ impl ReplicatorRegistry {
     pub fn is_filtered_replicator(&self, collection_id: &str, peer_id: &str) -> bool {
         self.replicators
             .load()
+            .peers
             .get(peer_id)
-            .map(|info| info.is_filtered_for_collection(collection_id))
+            .map(|stored| stored.info.is_filtered_for_collection(collection_id))
             .unwrap_or(false)
     }
 
@@ -155,16 +357,18 @@ impl ReplicatorRegistry {
     pub fn is_any_replicator(&self, peer_id: &str) -> bool {
         self.replicators
             .load()
+            .peers
             .get(peer_id)
-            .is_some_and(|info| !info.collections.is_empty())
+            .is_some_and(|stored| !stored.info.collections.is_empty())
     }
 
     /// Get all replicator peer ID strings for a collection.
     pub fn get_replicators(&self, collection_id: &str) -> Vec<String> {
         self.replicators
             .load()
+            .peers
             .iter()
-            .filter(|(_, info)| info.collections.iter().any(|id| id == collection_id))
+            .filter(|(_, stored)| stored.info.collections.iter().any(|id| id == collection_id))
             .map(|(peer_id, _)| peer_id.clone())
             .collect()
     }
@@ -173,14 +377,20 @@ impl ReplicatorRegistry {
     pub fn get_collections(&self, peer_id: &str) -> Vec<String> {
         self.replicators
             .load()
+            .peers
             .get(peer_id)
-            .map(|info| info.collections.clone())
+            .map(|stored| stored.info.collections.clone())
             .unwrap_or_default()
     }
 
     /// Get all registered replicators as ReplicatorInfo.
     pub fn list_replicator_info(&self) -> Vec<ReplicatorInfo> {
-        self.replicators.load().values().cloned().collect()
+        self.replicators
+            .load()
+            .peers
+            .values()
+            .map(|stored| stored.info.clone())
+            .collect()
     }
 
     /// Load replicators from ReplicatorInfo records.
@@ -189,7 +399,7 @@ impl ReplicatorRegistry {
     /// since we store as strings. A record with no
     /// collections is loaded and listed, as Go restores it.
     pub fn load_from_infos(&self, infos: &[ReplicatorInfo]) -> (usize, usize) {
-        let mut replicators = Replicators::new();
+        let mut replicators = Replicators::default();
         let mut loaded = 0;
         let mut skipped = 0;
 
@@ -204,7 +414,13 @@ impl ReplicatorRegistry {
                 continue;
             }
 
-            replicators.insert(peer_id_str.to_string(), info.clone());
+            replicators.peers.insert(
+                peer_id_str.to_string(),
+                VersionedReplicator {
+                    generation: 0,
+                    info: info.clone(),
+                },
+            );
             loaded += 1;
         }
 
@@ -214,12 +430,16 @@ impl ReplicatorRegistry {
 
     /// Get replicator info for a specific peer.
     pub fn get_replicator_info(&self, peer_id: &str) -> Option<ReplicatorInfo> {
-        self.replicators.load().get(peer_id).cloned()
+        self.replicators
+            .load()
+            .peers
+            .get(peer_id)
+            .map(|stored| stored.info.clone())
     }
 
     /// Get all unique peer ID strings that are replicators.
     pub fn get_all_peer_ids(&self) -> Vec<String> {
-        self.replicators.load().keys().cloned().collect()
+        self.replicators.load().peers.keys().cloned().collect()
     }
 }
 
@@ -247,6 +467,27 @@ mod tests {
         let mut update = ReplicatorInfo::from_raw(peer.clone(), vec!["posts".into()], vec![]);
         update.last_status_change = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
         registry.set_replicator_info(update);
+
+        let stored = registry.get_replicator_info(&peer).unwrap();
+        assert_eq!(stored.collections, ["posts"]);
+        assert_eq!(stored.last_status_change, first.last_status_change);
+        assert_eq!(stored.status, first.status);
+    }
+
+    #[test]
+    fn replacing_a_fenced_snapshot_keeps_status_timestamp() {
+        let registry = ReplicatorRegistry::new();
+        let peer = random_peer_id();
+        let mut first = ReplicatorInfo::from_raw(peer.clone(), vec!["users".into()], vec![]);
+        first.status = crate::replicator::ReplicatorStatus::Inactive;
+        first.last_status_change = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        assert!(registry
+            .set_replicator_info_at(first.clone(), 1)
+            .is_applied());
+
+        let mut update = ReplicatorInfo::from_raw(peer.clone(), vec!["posts".into()], vec![]);
+        update.last_status_change = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        assert!(registry.set_replicator_info_at(update, 2).is_applied());
 
         let stored = registry.get_replicator_info(&peer).unwrap();
         assert_eq!(stored.collections, ["posts"]);
@@ -663,6 +904,119 @@ mod tests {
         registry.set_peer_collections(&peer, &[]);
         assert!(registry.remove_peer_collections(&peer, &[]));
         assert!(registry.get_replicator_info(&peer).is_none());
+    }
+
+    #[test]
+    fn a_stale_replicator_snapshot_cannot_overwrite_a_newer_one() {
+        let registry = ReplicatorRegistry::new();
+        let peer = random_peer_id();
+        let users = ReplicatorInfo::from_raw(peer.clone(), vec!["users".into()], vec![]);
+        let users_and_posts =
+            ReplicatorInfo::from_raw(peer.clone(), vec!["users".into(), "posts".into()], vec![]);
+
+        assert!(registry
+            .set_replicator_info_at(users_and_posts.clone(), 8)
+            .is_applied());
+        assert!(!registry.set_replicator_info_at(users, 7).is_applied());
+        assert_eq!(registry.get_replicator_info(&peer), Some(users_and_posts));
+
+        assert!(!registry.remove_peer_at(&peer, 7).is_applied());
+        assert!(registry.get_replicator_info(&peer).is_some());
+        assert!(registry.remove_peer_at(&peer, 9).is_applied());
+        assert!(registry.get_replicator_info(&peer).is_none());
+    }
+
+    #[test]
+    fn an_add_older_than_a_full_removal_does_not_restore_the_peer() {
+        let registry = ReplicatorRegistry::new();
+        let peer = random_peer_id();
+        let users = ReplicatorInfo::from_raw(peer.clone(), vec!["users".into()], vec![]);
+
+        assert!(registry
+            .set_replicator_info_at(users.clone(), 7)
+            .is_applied());
+        assert!(registry.remove_peer_at(&peer, 9).is_applied());
+        assert!(
+            !registry
+                .set_replicator_info_at(users.clone(), 8)
+                .is_applied(),
+            "the add from generation 8 restored a replicator the removal at 9 deleted"
+        );
+        assert!(registry.get_replicator_info(&peer).is_none());
+        assert!(!registry.remove_peer_at(&peer, 8).is_applied());
+
+        assert!(registry
+            .set_replicator_info_at(users.clone(), 10)
+            .is_applied());
+        assert_eq!(registry.get_replicator_info(&peer), Some(users));
+    }
+
+    /// A removal history that grows with the peers an operator removes, not
+    /// with the peers this process replicates to, is bounded: past the cap the
+    /// oldest watermark goes, which only a snapshot older than the oldest
+    /// removal could have needed.
+    #[test]
+    fn removal_tombstones_are_bounded_and_drop_the_oldest() {
+        let registry = ReplicatorRegistry::new();
+        let first = random_peer_id();
+
+        assert!(registry.remove_peer_at(&first, 5).is_applied());
+        assert_eq!(registry.removal_tombstones_evicted(), 0);
+        assert!(!registry
+            .set_replicator_info_at(
+                ReplicatorInfo::from_raw(first.clone(), vec!["users".into()], vec![]),
+                4,
+            )
+            .is_applied());
+
+        for index in 0..MAX_REMOVAL_TOMBSTONES {
+            let peer = format!("absent-peer-{index}");
+            assert!(registry
+                .remove_peer_at(&peer, index as u64 + 10)
+                .is_applied());
+        }
+
+        let evicted = registry.removal_tombstones_evicted();
+        assert!(evicted >= 1, "the oldest tombstone is evicted at the bound");
+        // The oldest watermark went, so only its own staleness is forgotten;
+        // every newer removal still refuses an older snapshot.
+        let newest = format!("absent-peer-{}", MAX_REMOVAL_TOMBSTONES - 1);
+        assert!(!registry
+            .set_replicator_info_at(
+                ReplicatorInfo::from_raw(newest, vec!["users".into()], vec![]),
+                1,
+            )
+            .is_applied());
+        let live = random_peer_id();
+        assert!(registry
+            .set_replicator_info_at(
+                ReplicatorInfo::from_raw(live.clone(), vec!["users".into()], vec![]),
+                2,
+            )
+            .is_applied());
+        assert!(registry.is_replicator("users", &live));
+    }
+
+    #[test]
+    fn a_fenced_update_reports_the_record_it_displaced() {
+        let registry = ReplicatorRegistry::new();
+        let peer = random_peer_id();
+        let users = ReplicatorInfo::from_raw(peer.clone(), vec!["users".into()], vec![]);
+        let posts = ReplicatorInfo::from_raw(peer.clone(), vec!["posts".into()], vec![]);
+
+        let applied = registry.set_replicator_info_at(users.clone(), 1);
+        assert_eq!(applied, FencedUpdate::Applied(None));
+        let displaced = registry.set_replicator_info_at(posts.clone(), 2);
+        assert_eq!(
+            displaced.displaced().map(|info| info.collections.clone()),
+            Some(vec!["users".to_string()])
+        );
+        let removed = registry.remove_peer_at(&peer, 3);
+        assert_eq!(
+            removed.displaced().map(|info| info.collections.clone()),
+            Some(vec!["posts".to_string()])
+        );
+        assert_eq!(registry.remove_peer_at(&peer, 4).displaced(), None);
     }
 
     #[test]

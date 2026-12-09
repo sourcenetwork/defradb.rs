@@ -3,6 +3,12 @@
 //! Verifies that DocSync and BranchableSync handlers enforce access checks
 //! in Controlled mode before processing requests.
 
+/// The test transport and a coordinator over it, for other modules' tests.
+pub(crate) mod testing {
+    pub(crate) use super::coordinator;
+    pub(crate) use super::NoopTransport;
+}
+
 #[path = "../../../tests/unit/arrival_refusal.rs"]
 mod arrival_refusal;
 
@@ -37,7 +43,7 @@ use crate::message::{
     DocSyncRequest, PushLogBroadcast, PushLogReply, PushLogRequest,
 };
 use crate::sync::broadcaster::Broadcaster;
-use crate::sync::collection_store::MemoryCollectionStorage;
+use crate::sync::collection_store::{MemoryCollectionStorage, P2PCollectionStore};
 use crate::sync::head_provider::{DocumentHeadProvider, NoOpHeadProvider};
 use crate::sync::manager::{SyncConfig, SyncEvent, SyncManager};
 use crate::sync::peer_state::PeerStateTracker;
@@ -687,8 +693,42 @@ impl Blockstore for ConflictOnceBlockstore {
     }
 }
 
+/// Holds one transport call until a test releases it, so another replicator
+/// change can run while it waits.
+#[derive(Clone, Default)]
+pub(crate) struct CallHook {
+    arrived: Arc<AtomicBool>,
+    released: Arc<AtomicBool>,
+}
+
+impl CallHook {
+    /// Announce the call and wait for the release, in bounded steps so a test
+    /// that forgets to release fails its own timeout rather than hanging.
+    pub(crate) async fn arrive_and_wait(&self) {
+        self.arrived.store(true, Ordering::SeqCst);
+        while !self.released.load(Ordering::SeqCst) {
+            crate::rt::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// Wait, bounded, until a call reached the hook.
+    pub(crate) async fn wait_until_arrived(&self) -> bool {
+        for _ in 0..5_000 {
+            if self.arrived.load(Ordering::SeqCst) {
+                return true;
+            }
+            crate::rt::time::sleep(Duration::from_millis(1)).await;
+        }
+        false
+    }
+
+    pub(crate) fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct NoopTransport {
+pub(crate) struct NoopTransport {
     peer_id: PeerId,
     pubkey: Vec<u8>,
     replicators: Arc<Atom<rapidhash::RapidHashMap<String, Vec<String>>>>,
@@ -712,6 +752,15 @@ pub(super) struct NoopTransport {
     /// Whether `publish_raw` never completes, like a host whose command queue
     /// does not drain.
     pub(super) raw_publish_stalls: Arc<AtomicBool>,
+    /// The live topics, so a test can see a subscribe or unsubscribe land.
+    subscribed: Arc<Atom<Vec<DefraTopic>>>,
+    /// Holds `subscribe` calls, so a replicator change can run while one waits.
+    subscribe_hook: Option<Arc<CallHook>>,
+    /// Holds `unsubscribe` calls before their topic is dropped.
+    unsubscribe_hook: Option<Arc<CallHook>>,
+    /// The newest generation each peer's live record was applied at, so a
+    /// fenced snapshot can be refused as stale.
+    replicator_generations: Arc<Atom<rapidhash::RapidHashMap<String, u64>>>,
     /// Whether a publish finds a subscriber; open unless a test closes it.
     publish_open: Arc<AtomicBool>,
     /// The topics every publish that found a subscriber went to.
@@ -730,8 +779,30 @@ where
     });
 }
 
+/// A coordinator over an in-memory store, for the ordering tests of other
+/// modules.
+#[cfg(test)]
+pub(crate) async fn coordinator(
+    transport: NoopTransport,
+) -> SyncCoordinator<DefraBlockstore<RegolithStore>, NoopTransport> {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store.clone(), true));
+    let collection_store = Arc::new(P2PCollectionStore::new(store));
+    let (coordinator, _events) = SyncCoordinator::with_collection_store(
+        transport,
+        blockstore,
+        crate::network::test_network(),
+        SyncConfig::default(),
+        AccessMode::Controlled,
+        collection_store,
+    )
+    .await
+    .unwrap();
+    coordinator
+}
+
 impl NoopTransport {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             peer_id: PeerId::new("local-peer".to_string()),
             pubkey: vec![1, 2, 3],
@@ -749,6 +820,10 @@ impl NoopTransport {
             raw_published: Arc::new(Atom::new(Vec::new())),
             raw_publish_attempted: Arc::new(regolith::sync::Notify::new()),
             raw_publish_stalls: Arc::new(AtomicBool::new(false)),
+            subscribed: Arc::new(Atom::new(Vec::new())),
+            subscribe_hook: None,
+            unsubscribe_hook: None,
+            replicator_generations: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
             publish_open: Arc::new(AtomicBool::new(true)),
             published: Arc::new(Atom::new(Vec::new())),
         }
@@ -782,6 +857,41 @@ impl NoopTransport {
     /// The topics publishes reached, in order.
     pub(super) fn published(&self) -> Vec<DefraTopic> {
         self.published.load_clone()
+    }
+
+    /// Hold every `subscribe` after its topic is recorded, until the hook is
+    /// released.
+    pub(crate) fn hold_subscribes(self) -> (Self, Arc<CallHook>) {
+        let hook = Arc::new(CallHook::default());
+        (
+            Self {
+                subscribe_hook: Some(Arc::clone(&hook)),
+                ..self
+            },
+            hook,
+        )
+    }
+
+    /// Hold `unsubscribe` before it drops its topic, until the hook is
+    /// released.
+    pub(crate) fn hold_unsubscribes(self) -> (Self, Arc<CallHook>) {
+        let hook = Arc::new(CallHook::default());
+        (
+            Self {
+                unsubscribe_hook: Some(Arc::clone(&hook)),
+                ..self
+            },
+            hook,
+        )
+    }
+
+    /// The topics currently subscribed.
+    pub(crate) fn subscribed_topic_strings(&self) -> Vec<String> {
+        self.subscribed
+            .load_clone()
+            .iter()
+            .map(DefraTopic::topic_string)
+            .collect()
     }
 
     fn set_connected_peers(&self, peers: Vec<PeerId>) {
@@ -867,11 +977,29 @@ impl P2PTransport for NoopTransport {
         Ok(Vec::new())
     }
 
-    async fn subscribe(&self, _topic: DefraTopic) -> crate::Result<bool> {
+    async fn subscribe(&self, topic: DefraTopic) -> crate::Result<bool> {
+        self.subscribed.rcu(|topics| {
+            let mut next = topics.clone();
+            if !next.contains(&topic) {
+                next.push(topic.clone());
+            }
+            next
+        });
+        if let Some(hook) = &self.subscribe_hook {
+            hook.arrive_and_wait().await;
+        }
         Ok(true)
     }
 
-    async fn unsubscribe(&self, _topic: DefraTopic) -> crate::Result<bool> {
+    async fn unsubscribe(&self, topic: DefraTopic) -> crate::Result<bool> {
+        if let Some(hook) = &self.unsubscribe_hook {
+            hook.arrive_and_wait().await;
+        }
+        self.subscribed.rcu(|topics| {
+            let mut next = topics.clone();
+            next.retain(|live| live != &topic);
+            next
+        });
         Ok(true)
     }
 
@@ -1010,6 +1138,51 @@ impl P2PTransport for NoopTransport {
             next.insert(peer_id.to_string(), collections.clone());
             next
         });
+        Ok(())
+    }
+
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        _is_removal: bool,
+    ) -> crate::Result<()> {
+        // A snapshot older than the newest applied is refused, as a live
+        // registry does.
+        if self
+            .replicator_generations
+            .peek(|generations| generations.get(peer_id.as_str()).copied())
+            .is_some_and(|applied| applied > generation)
+        {
+            return Ok(());
+        }
+        self.replicator_generations.rcu(|generations| {
+            let mut next = generations.clone();
+            next.insert(peer_id.to_string(), generation);
+            next
+        });
+        match info {
+            Some(info) => {
+                self.replicators.rcu(|replicators| {
+                    let mut next = replicators.clone();
+                    next.insert(peer_id.to_string(), info.collections.clone());
+                    next
+                });
+                self.replicator_filters.rcu(|filters| {
+                    let mut next = filters.clone();
+                    next.insert(peer_id.to_string(), info.filters.clone());
+                    next
+                });
+            }
+            None => {
+                self.replicators.rcu(|replicators| {
+                    let mut next = replicators.clone();
+                    next.remove(peer_id.as_str());
+                    next
+                });
+            }
+        }
         Ok(())
     }
 

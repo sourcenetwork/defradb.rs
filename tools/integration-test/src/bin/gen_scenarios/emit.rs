@@ -21,6 +21,8 @@ fn is_empty_object(value: &Value) -> bool {
 #[derive(Default)]
 pub struct Used {
     ops: BTreeSet<String>,
+    /// The shared actions the generated file names through `actions`.
+    held_change: bool,
     shared: BTreeSet<&'static str>,
     text: bool,
     common: bool,
@@ -131,7 +133,37 @@ fn enum_variant(key: &str, v: &Value) -> String {
     format!("{ty}::{variant}")
 }
 
-/// A struct literal for a shared type, and for the types nested in it.
+/// `replicator.holdChange`'s `change` as the `HeldChange` variant it names.
+/// The corpus spells the variant lower-case; the enum's variants are
+/// capitalised and `HeldChange` itself is re-exported from `actions`.
+fn held_change(v: &Value) -> String {
+    match v.as_str().unwrap_or_default() {
+        "remove" => "HeldChange::Remove".to_owned(),
+        _ => "HeldChange::Add".to_owned(),
+    }
+}
+
+/// A `replicator.whileChangeHeld` step's `actions`, which the corpus writes as
+/// child steps, emitted as the typed `Actions` they are so the generated test
+/// compiles: the wrapper holds `Vec<Actions>`, not JSON values.
+fn nested_actions(steps: &Value, used: &mut Used, indent: usize) -> String {
+    let children: Vec<WireStep> = steps
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|step| serde_json::from_value(step.clone()).ok())
+        .collect();
+    if children.is_empty() {
+        return "vec![]".to_owned();
+    }
+    let pad = " ".repeat(indent + 4);
+    let entries: Vec<String> = children
+        .iter()
+        .map(|step| format!("{pad}{},\n", step_text(step, used, 0)))
+        .collect();
+    format!("vec![\n{}{}]", entries.concat(), " ".repeat(indent))
+}
+
 fn shared_literal(ty: &str, v: &Value, used: &mut Used, indent: usize) -> String {
     let Some(map) = v.as_object() else {
         return literal::json(v, false, indent);
@@ -339,7 +371,14 @@ fn arg_field(
     used: &mut Used,
     indent: usize,
 ) -> String {
-    let text = field(key, v, plain, used, indent);
+    let text = match (ty, key) {
+        ("HoldReplicatorChange", "change") => {
+            used.held_change = true;
+            held_change(v)
+        }
+        ("WhileReplicatorChangeHeld", "actions") => nested_actions(v, used, indent),
+        _ => field(key, v, plain, used, indent),
+    };
     let name = snake(key);
     let renamed = rust_field(ty, key);
     match name == renamed {
@@ -576,6 +615,9 @@ pub fn file_header(
     if used.parallel {
         ops.push("Parallel");
     }
+    if used.held_change {
+        ops.push("HeldChange");
+    }
     if used.chunked {
         ops.push("Actions");
     }
@@ -641,7 +683,38 @@ pub fn function_name(loaded: &Loaded) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{shared_literal, Used};
+    use super::{held_change, nested_actions, shared_literal, Used};
+
+    /// The held-change wrapper's `change` is an enum, not a string: emitted as
+    /// the corpus spelling it would not compile.
+    #[test]
+    fn a_held_change_emits_the_enum_variant_it_names() {
+        assert_eq!(held_change(&json!("remove")), "HeldChange::Remove");
+        assert_eq!(held_change(&json!("add")), "HeldChange::Add");
+    }
+
+    /// `whileChangeHeld` holds `Vec<Actions>`, so its children are emitted as
+    /// the typed actions they are, options and captures included.
+    #[test]
+    fn held_change_children_are_emitted_as_typed_actions() {
+        let mut used = Used::default();
+        let actions = json!([
+            {
+                "op": "replicator.remove",
+                "args": { "target": "db1", "node": "db0" },
+                "capture": { "held": "/peerID" }
+            }
+        ]);
+
+        let emitted = nested_actions(&actions, &mut used, 0);
+
+        assert!(emitted.starts_with("vec![\n"), "{emitted}");
+        assert!(emitted.contains("DeleteReplicator {"), "{emitted}");
+        assert!(emitted.contains("captures(["), "{emitted}");
+        assert!(emitted.contains(".into()"), "{emitted}");
+        assert!(used.ops.contains("DeleteReplicator"), "{:?}", used.ops);
+        assert!(used.captures);
+    }
 
     #[test]
     fn fulltext_configuration_emits_optional_json() {

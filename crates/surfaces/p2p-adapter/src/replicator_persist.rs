@@ -1,20 +1,11 @@
 //! A replicator's stored record narrowed in the transaction that reads it.
 
-use storage::corekv::{
-    self, Key, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryOptions, RetryTxn, Store,
-};
-use storage::keys::peerstore::{ReplicatorIncarnationKey, ReplicatorKey};
-use storage::stores::peerstore::{decode_retry_marker_generation, encode_retry_marker_generation};
-
-use crate::{P2PError, P2PErrorExt as _, P2PResult};
+use storage::corekv;
+use storage::stores::peerstore::{ReplicatorRemoveRewrite, ReplicatorRemoveRewriteOutcome};
 
 #[cfg(test)]
 #[path = "../tests/unit/replicator_persist.rs"]
 mod tests;
-
-fn storage_error(error: impl std::fmt::Display) -> corekv::Error {
-    corekv::Error::Other(error.to_string())
-}
 
 /// `stored` without `removed`, their filters and chunk pairs. It only drops:
 /// a collection an add put there since the removal began stays.
@@ -25,94 +16,24 @@ pub(crate) fn narrowed(mut stored: p2p::ReplicatorInfo, removed: &[String]) -> p
     stored
 }
 
-enum Outcome {
-    Done,
-    Reallocate,
-}
-
-struct Narrow {
-    peer: String,
-    removed: Vec<String>,
-    incarnation: u64,
-}
-
-impl RetryAttemptFn for Narrow {
-    fn run<'a>(&'a mut self, txn: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
-        Box::pin(async move {
-            let incarnation_key = ReplicatorIncarnationKey::new(&self.peer).bytes();
-            let current = txn
-                .get(&incarnation_key)
-                .await?
-                .map(|bytes| {
-                    decode_retry_marker_generation(&bytes)
-                        .ok_or_else(|| storage_error("invalid peer incarnation"))
-                })
-                .transpose()?
-                .unwrap_or(0);
-            if current > self.incarnation {
-                return Ok(Box::new(Outcome::Reallocate) as RetryAttemptValue);
-            }
-            let row_key = ReplicatorKey::new(&self.peer).bytes();
-            let Some(bytes) = txn.get(&row_key).await? else {
-                return Ok(Box::new(Outcome::Done) as RetryAttemptValue);
-            };
-            // An unreadable record's filters are unknown; rewriting it would drop them.
-            let stored = p2p::ReplicatorInfo::from_bytes(&bytes).map_err(storage_error)?;
-            let info = narrowed(stored.clone(), &self.removed);
-            // A new incarnation would fail an install still replaying for nothing.
-            if info == stored {
-                return Ok(Box::new(Outcome::Done) as RetryAttemptValue);
-            }
-            txn.set(&row_key, &info.to_bytes().map_err(storage_error)?)
-                .await?;
-            txn.set(
-                &incarnation_key,
-                &encode_retry_marker_generation(self.incarnation),
-            )
-            .await?;
-            Ok(Box::new(Outcome::Done) as RetryAttemptValue)
-        })
-    }
-}
-
-/// Drops `removed` from `peer`'s stored record, as [`narrowed`] does. A peer
-/// with no stored record is left without one.
-pub(crate) async fn narrow<S>(
-    store: &S,
-    retry: RetryOptions,
-    peer: &str,
-    removed: &[String],
-) -> P2PResult<()>
-where
-    S: Store,
-{
-    loop {
-        let incarnation = store
-            .allocate(b"/rep/incarnation/sequence", 1)
-            .await
-            .map_err(|error| {
-                P2PError::persistence(format!("failed to persist replicator: {error}"))
-            })?
-            .end;
-        let outcome: Outcome = corekv::transact(
-            store,
-            retry,
-            None,
-            Box::new(Narrow {
-                peer: peer.to_owned(),
-                removed: removed.to_vec(),
-                incarnation,
-            }),
-        )
-        .await
-        .map_err(|error| {
-            P2PError::persistence(format!(
-                "failed to persist replicator: {}",
-                error.into_storage()
-            ))
-        })?;
-        if let Outcome::Done = outcome {
-            return Ok(());
+/// The rewrite [`storage::stores::Peerstore::remove_replicator_collections`]
+/// runs on the row it reads: the record [`narrowed`] by `removed`, deleted
+/// once its last collection is gone, left alone when nothing changes (a new
+/// incarnation would fail an install still replaying for nothing).
+pub(crate) fn removal_rewrite(removed: Vec<String>) -> ReplicatorRemoveRewrite {
+    Box::new(move |bytes| {
+        // An unreadable record's filters are unknown; rewriting it would drop them.
+        let stored = p2p::ReplicatorInfo::from_bytes(bytes)
+            .map_err(|error| corekv::Error::Serialization(error.to_string()))?;
+        let info = narrowed(stored.clone(), &removed);
+        if info == stored {
+            return Ok(ReplicatorRemoveRewriteOutcome::Unchanged);
         }
-    }
+        if info.collections.is_empty() {
+            return Ok(ReplicatorRemoveRewriteOutcome::Delete);
+        }
+        info.to_bytes()
+            .map(ReplicatorRemoveRewriteOutcome::Replace)
+            .map_err(|error| corekv::Error::Serialization(error.to_string()))
+    })
 }

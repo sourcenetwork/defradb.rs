@@ -136,6 +136,9 @@ pub struct NodeSpec {
     pub compiled_query_sharing: Option<bool>,
     /// The on-disk limit of the compiled queries; `None` keeps the default.
     pub compiled_query_cache_bytes: Option<u64>,
+    /// The gate the node's replicator adds and removals pass between their
+    /// durable write and their live apply; it lives across a restart.
+    pub replicator_gate: Option<Arc<crate::replicator_gate::TestReplicatorGate>>,
     /// An in-process node serving these stream protocols, in place of the
     /// one `network` starts.
     pub stream: Option<crate::actions::stream::StreamNodeSpec>,
@@ -268,13 +271,14 @@ impl Started {
 }
 
 impl NodeSpec {
-    /// Admission limits, replay pacing, a loaded Go config, a refused-reads
-    /// hook, a write validator, a replication filter, a Badger datastore, a
-    /// relaying hub, a pinc bind and bootstrap peers are a Rust node's
-    /// options: under go-http such a node is a Rust node reached over HTTP,
-    /// as rust-http does.
+    /// Admission limits, a replicator gate, replay pacing, a loaded Go
+    /// config, a refused-reads hook, a write validator, a replication
+    /// filter, a Badger datastore, a relaying hub, a pinc bind and
+    /// bootstrap peers are a Rust node's options: under go-http such a node
+    /// is a Rust node reached over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
+            || self.replicator_gate.is_some()
             || self.replay_pacing.is_some()
             || self.go_config
             || self.max_join_rows.is_some()
@@ -880,6 +884,9 @@ fn pinc_transport(
         if let Some(max) = limits.max_doc_sync_request_doc_ids {
             config.sync.max_doc_sync_request_doc_ids = max;
         }
+    }
+    if let Some(gate) = &spec.replicator_gate {
+        config.replicator_change_gate = Some(defra_node::ReplicatorChangeGateHandle(gate.clone()));
     }
     if let Some(pacing) = &spec.replay_pacing {
         config.sync.replay_rate_limit_burst = pacing.burst;

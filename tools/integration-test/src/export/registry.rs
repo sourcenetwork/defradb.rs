@@ -151,6 +151,8 @@ registry! {
     NodeVersion => [v("node.version")],
     ObserveDocumentAccess => [v("dac.observeDocumentAccess")],
     OpenApiDocument => [v("http.openapiAlias").all(&["alias"]).implied(&[("alias", "true")]), v("http.openapi")],
+    HoldReplicatorChange => [v("replicator.holdChange")],
+    WhileReplicatorChangeHeld => [v("replicator.whileChangeHeld")],
     Parallel => [v("scenario.expectPending").all(&["expectPending"]).implied(&[("expectPending", "true")]), v("action.parallel").when(all_safe), v("document.parallel")],
     PatchCollection => [v("schema.patchWhileCreating").all(&["collection", "document"]), v("schema.patchWithLensAsync").all(&["lens", "async"]).implied(&[("async", "true")]), v("schema.patchWithLens").all(&["lens"]), v("schema.patch")],
     PeerInfo => [v("peer.infoValidated").all(&["validated"]).implied(&[("validated", "true")]), v("peer.id").all(&["idOnly"]).implied(&[("idOnly", "true")]), v("peer.info")],

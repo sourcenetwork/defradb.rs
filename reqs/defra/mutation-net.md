@@ -432,6 +432,53 @@ A node whose only connected peer admits no request (its rate bucket is empty and
 Listing replicators returns each entry as `{ID, Addresses, CollectionIDs, Status, LastStatusChange}`, with `Addresses` as an array and `Status` as Go's numeric status.
 Adding a new replicator records the current time as `LastStatusChange`; updating its collections retains its existing status and timestamp.
 
+# `defra.net.replicator.remove_add_race`: Concurrent replicator changes agree with the stored record
+
+- **Parents:** ["defra.net"]
+
+For one peer, concurrent adds and removals settle on one state: the live replicator and the record restored after a restart name the same collections, whichever order their live updates ran in. A later change is never undone by an earlier one, and a delayed change cannot restore a peer it no longer replicates to. Each behaviour below is its own leaf, with the tests that check it.
+
+# `defra.net.replicator.remove_add_race.add_after_removal`: An add that commits after a removal stays
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::an_add_committed_after_a_removal_stays_live_and_stored"]
+
+An add that commits after a removal keeps its collections, live and stored, even when the removal's live update runs last.
+
+# `defra.net.replicator.remove_add_race.removal_after_add`: A removal that commits after an add wins
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::a_removal_committed_after_an_add_leaves_no_replicator", "net::simple::replicator::remove_race::a_partial_removal_preserves_the_other_collections_of_a_pending_add"]
+
+A removal that commits after an add removes its requested collections and their paired chunk collections while preserving the peer's other collections, even when the add's live update runs last. Removing the last collection removes the peer everywhere.
+
+# `defra.net.replicator.remove_add_race.deny`: A deny during a removal leaves no replicator
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::a_deny_during_a_partial_removal_leaves_no_replicator", "pinc_peer::deny_removes_a_replicator_after_an_unreadable_stored_row"]
+
+Denying a peer while a removal of another of its collections waits removes it from both the live and the restored state, and a delayed older change cannot restore it. A stored row that cannot be read no longer keeps the live entry alive through the deny.
+
+# `defra.net.replicator.remove_add_race.stale_cleanup`: A stale removal still cleans up its subscriptions
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race::a_stale_partial_removal_still_cleans_up_its_orphaned_subscription", "net::simple::replicator::remove_race::a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions"]
+
+A removal that commits before a newer one, and applies after it, still unsubscribes the collections its own durable transaction removed: for a partial removal the collections it requested, for a full removal every collection that transaction deleted. A collection a newer change has registered again keeps its subscription.
+
+# `defra.net.replicator.remove_add_race.chunk_pairing`: A removal leaves no unfiltered chunk collection
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["pinc_peer::remove_replicator_pairs_an_old_chunk_record_before_live_apply"]
+
+Removing a parent removes its paired `@chunk` collections, and a record written before chunk pairs existed is paired again before its removal is applied, so a chunk of a parent the peer no longer replicates cannot reach it. When the chunk collections of a parent cannot be resolved, the removal fails before it commits rather than leave them unfiltered.
+
+# `defra.net.replicator.remove_add_race.capabilities`: Replay capabilities follow the surviving collections
+
+- **Parents:** ["defra.net.replicator.remove_add_race"]
+
+A removal clears the replay capabilities of the collections it removed and keeps those of the collections it retained, whichever of the two live updates runs last. No client surface reports that cache, so this sentence is covered by the unit tests in `crates/database/p2p/src/explicit_replay.rs` and by `ReplicatorRemoveAdd.tla` (`INV_CapsFollowLive`), not by a testo scenario.
+
 # `defra.net.push.replay_overlap_ack`: A write overlapping initial replay is acknowledged promptly
 
 - **Parents:** ["defra.net"]
