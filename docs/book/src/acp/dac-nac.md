@@ -40,8 +40,12 @@ arrival entry: anything that reveals a document's data goes through the same che
 NAC is one policy over a single singleton object (the node), always local (no Vera
 option), with a lifecycle: not configured -> enabled -> (optionally) temporarily
 disabled -> purged. It gates administrative surface: collection and index management,
-backup, P2P configuration, lens, views, and every management HTTP route (the route
-permission map lives in [`crates/surfaces/http/src/route_permissions.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/surfaces/http/src/route_permissions.rs)). 51 node
+backup, P2P configuration, lens, views, and document reads and writes. The database
+core makes every decision, whichever surface (embedded, FFI, CLI, HTTP GraphQL or
+REST, subscriptions) the request came through, inside an explicit transaction as in
+autocommit; the HTTP server only authenticates the caller. A refused HTTP GraphQL
+request answers with a GraphQL error, a refused REST request answers 401, and a
+refused subscription sends one error and ends. 51 node
 permissions exist (`NodePermission::all`), each held by the owner and every admin and
 grantable on its own (`this + owner + admin`, `crates/engine/acp/src/nac/policy.rs`). The
 node's own identity passes every check.

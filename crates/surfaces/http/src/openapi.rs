@@ -225,40 +225,30 @@ fn description(path: &str) -> &'static str {
 /// `bearerToken` is the scheme Go's document already defines; an exempt route
 /// declares no security, which is how OpenAPI spells "nothing required".
 ///
-/// A `Dynamic` route decides for itself and runs unauthenticated when DAC and
-/// NAC are both off, so it declares the scheme as optional — the same
-/// `[{}, {bearerToken: []}]` Go's document puts at the root.
-///
-/// `Required` and `IdentityOnly` fit the same shape for a different reason: the
-/// permission is checked *against a caller*, and with NAC off there is no check
-/// to fail, so the request is served without a token. Only `IdentityOnly`
-/// routes that cannot act without an identity — and `Dynamic` handlers that
-/// reject an unidentified caller, which is what `caller_required` marks — need
-/// the token unconditionally.
+/// A `Dynamic` route's operation decides, and runs unauthenticated when DAC
+/// and NAC are both off, so it declares the scheme as optional — the same
+/// `[{}, {bearerToken: []}]` Go's document puts at the root. Only
+/// `IdentityOnly` routes that cannot act without an identity — and `Dynamic`
+/// handlers that reject an unidentified caller, which is what
+/// `caller_required` marks — need the token unconditionally.
 fn security(row: &Route) -> Value {
     if row.caller_required || row.permission == RoutePermission::IdentityOnly {
         return json!([{ "bearerToken": [] }]);
     }
     match row.permission {
         RoutePermission::Exempt => json!([]),
-        RoutePermission::Dynamic | RoutePermission::IdentityOnly | RoutePermission::Required(_) => {
+        RoutePermission::Dynamic | RoutePermission::IdentityOnly => {
             json!([{}, { "bearerToken": [] }])
         }
     }
 }
 
-/// What the edge enforces, as the permission table names it, so a reader can
-/// tell a route that decides in the handler from one that gates on a node
-/// permission.
-fn permission_name(permission: &RoutePermission) -> String {
+/// What the edge does with the caller, as the route table names it.
+fn permission_name(permission: &RoutePermission) -> &'static str {
     match permission {
-        RoutePermission::Exempt => "exempt".to_string(),
-        RoutePermission::IdentityOnly => "identity-only".to_string(),
-        RoutePermission::Dynamic => "dynamic".to_string(),
-        RoutePermission::Required(required) => serde_json::to_value(required)
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_string))
-            .unwrap_or_else(|| "required".to_string()),
+        RoutePermission::Exempt => "exempt",
+        RoutePermission::IdentityOnly => "identity-only",
+        RoutePermission::Dynamic => "dynamic",
     }
 }
 
@@ -585,16 +575,13 @@ mod tests {
         );
     }
 
-    /// The edge's permission travels with a generated operation, which is what a
-    /// reader needs to know before wiring a client. The paths here are the ones
-    /// Go does not document, because Go's operations are carried verbatim.
+    /// What the edge does with the caller travels with a generated operation,
+    /// which is what a reader needs to know before wiring a client. The paths
+    /// here are the ones Go does not document, because Go's operations are
+    /// carried verbatim.
     #[test]
     fn the_edge_permission_travels_with_the_operation() {
         let document = document();
-        assert_eq!(
-            document["paths"]["/p2p/manage"]["post"]["x-defra-permission"],
-            "P2pPeerConnect"
-        );
         assert_eq!(
             document["paths"]["/batch/start"]["post"]["x-defra-permission"],
             "dynamic"
@@ -604,17 +591,11 @@ mod tests {
             "exempt"
         );
         assert_eq!(document["paths"]["/version"]["get"]["security"], json!([]));
-        assert_eq!(
-            document["paths"]["/p2p/manage"]["post"]["security"],
-            json!([{}, { "bearerToken": [] }])
-        );
     }
 
-    /// A `Dynamic` route decides for itself and runs with no caller when DAC and
-    /// NAC are off, so it declares the scheme as optional. A node permission is
-    /// checked against a caller and there is no check to fail while NAC is off,
-    /// so it is optional for the same reason. Only a handler that rejects a
-    /// caller it cannot identify declares the scheme required.
+    /// A `Dynamic` route's operation decides and runs with no caller when DAC
+    /// and NAC are off, so it declares the scheme as optional. Only a handler
+    /// that rejects a caller it cannot identify declares the scheme required.
     #[test]
     #[mantra_macros::req_test("defra.http.openapi")]
     fn security_matches_what_the_edge_actually_requires() {

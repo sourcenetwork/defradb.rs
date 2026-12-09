@@ -20,6 +20,21 @@
             { path: "crates/database/pg-compat/", source: "content", pattern: "*.rs" },
             { path: "crates/database/pinc/", source: "content", pattern: "*.rs" },
             { path: "crates/surfaces/p2p-adapter/", source: "content", pattern: "*.rs" },
+            // A Vera device that switches the active role, a takeover and a
+            // backup's refusal are set up by an embedding host, which no
+            // testo client can configure: the provider, its embedded
+            // transport and the status the node reports test them.
+            { path: "crates/engine/vera/", source: "content", pattern: "*.rs" },
+            { path: "crates/engine/vera-embedded/", source: "content", pattern: "*.rs" },
+            { path: "crates/engine/acp/", source: "content", pattern: "*.rs" },
+            // The KMS envelope's version refusals and its need for both X-Wing
+            // secrets: testo cannot publish a version 1 request, hand a node a
+            // reply sealed under another encapsulation, or open a block with
+            // one component secret, so the envelope, the key holder and the
+            // transport's typed refusal are tested in their crates.
+            { path: "crates/foundation/crypto/", source: "content", pattern: "*.rs" },
+            { path: "crates/database/kms/", source: "content", pattern: "*.rs" },
+            { path: "crates/database/p2p/", source: "content", pattern: "*.rs" },
         ],
     }],
 }

@@ -555,6 +555,7 @@ where
             identity,
             context,
             self.prepared_inputs.as_ref(),
+            self.db.states_no_owner(collection.schema(), context),
         )?;
 
         let created = {

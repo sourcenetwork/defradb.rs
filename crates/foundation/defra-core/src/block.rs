@@ -73,6 +73,39 @@ pub struct Block {
     /// Optional link to signature block
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<Cid>,
+
+    /// The statement that the document this block creates has no owner: it
+    /// was added without an identity and is public. Written as
+    /// `"noOwner": true` and left out otherwise, so a block without the
+    /// statement keeps the bytes Go writes for it; `false` on the wire is
+    /// refused, so the statement has one encoding. The signature covers it
+    /// like every other field of the block. Rust-only: Go's block schema has
+    /// no such field.
+    #[serde(
+        default,
+        rename = "noOwner",
+        skip_serializing_if = "is_unstated",
+        deserialize_with = "deserialize_no_owner"
+    )]
+    pub no_owner: bool,
+}
+
+fn is_unstated(no_owner: &bool) -> bool {
+    !*no_owner
+}
+
+/// `noOwner` is either `true` or absent.
+fn deserialize_no_owner<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "noOwner is written only as true: a block that does not make the statement leaves it out",
+        ))
+    }
 }
 
 impl Block {
@@ -110,6 +143,7 @@ impl Block {
             links,
             encryption: None,
             signature: None,
+            no_owner: false,
         }
     }
 
@@ -189,6 +223,15 @@ impl Block {
     /// Check if this block is signed
     pub fn is_signed(&self) -> bool {
         self.signature.is_some()
+    }
+
+    /// Whether this block is a document's first block and states that the
+    /// document has no owner. The statement means nothing on any other
+    /// block; whoever relies on it verifies the block's signature first.
+    pub fn states_no_owner(&self) -> bool {
+        self.no_owner
+            && matches!(self.delta, CrdtDelta::Composite(_))
+            && self.heads.as_deref().is_none_or(<[Cid]>::is_empty)
     }
 }
 

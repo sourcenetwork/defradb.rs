@@ -58,7 +58,14 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "policy" => &["id", "resource", "relation"],
         "governed" => &["root"],
         "retention" => &["maxDepth"],
-        "embedding" => &["provider", "model", "url", "fields", "template"],
+        "embedding" => &[
+            "provider",
+            "model",
+            "url",
+            "fields",
+            "template",
+            "maxTokens",
+        ],
         "encryptedIndex" => &["type"],
         "fulltext" => &["language", "k1", "b"],
         "immutable" => &[],
@@ -169,6 +176,7 @@ pub struct EmbeddingConfig {
     pub url: String,
     pub fields: Vec<String>,
     pub template: String,
+    pub max_tokens: Option<u32>,
 }
 
 /// Parsed directive information from a field
@@ -261,6 +269,8 @@ pub struct VectorIndexConfig {
     pub hnsw: Option<HnswConfig>,
     /// From `maintenance:`; absent means `SYNC`.
     pub maintenance: Option<schema::VectorIndexMaintenance>,
+    /// From `deferred:`, only with `maintenance: DEFERRED`.
+    pub deferred: Option<schema::DeferredVectorIndexConfig>,
 }
 
 /// The `flat` block, which has only a metric.

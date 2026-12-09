@@ -23,7 +23,7 @@ What must never happen:
   hop whose origin is not the request's (`credentials_stay_with_their_origin`);
 * a proxy credential the client added is sent on any hop but its own (the same
   theorem);
-* more than eleven exchanges are made for one request
+* more than `limit + 1` exchanges (eleven by default) are made for one request
   (`at_most_limit_plus_one_exchanges`), or a chain of redirects that never ends
   does not fail (`endless_redirects_fail`);
 * a redirect within the origin loses a credential
@@ -36,8 +36,9 @@ alone, and with no redirect limit, a credential reaches another origin or the
 chain runs past the limit.
 
 Rust anchors (crates/building-blocks/net/src/http/client.rs): `Client::execute` (the defaults
-merged once), `Client::follow` (the loop of at most `REDIRECT_LIMIT + 1`
-exchanges), `Client::exchange` (the proxy credential added to the copy it
+merged once), `Client::follow` (the loop of at most `limit + 1` exchanges for
+configured `limit`, defaulting to `REDIRECT_LIMIT`, or one exchange under
+`no_redirect`), `Client::exchange` (the proxy credential added to the copy it
 sends), `redirect` (the method rules and the origin check, `url.origin() !=
 parts.url.origin()`). The url crate's `Url::origin` gives the special schemes
 (http, https, ws, wss, ftp) the tuple of scheme, host and port, the port
@@ -258,10 +259,21 @@ def follow (proxyAuth : Url → Option Nat) : Nat → Parts → List Answer → 
 def REDIRECT_LIMIT : Nat := 10
 
 -- `Client::execute` with any redirect limit: the defaults merged once, then
--- `limit + 1` exchanges at most (`for _ in 0..=REDIRECT_LIMIT`).
+-- `limit + 1` exchanges at most (`for hop in 0..=limit`, defaulting to
+-- `REDIRECT_LIMIT`).
 def executeWith (limit : Nat) (proxyAuth : Url → Option Nat) (defaults : Headers)
     (request : Parts) (answers : List Answer) : List (Url × Headers) × Outcome :=
   follow proxyAuth (limit + 1) { request with headers := withDefaults defaults request.headers } answers
+
+-- `Client::execute` with `no_redirect()`: one exchange, returning the
+-- first answer directly without inspecting `Location`.
+def executeNoRedirect (proxyAuth : Url → Option Nat) (defaults : Headers)
+    (request : Parts) (answers : List Answer) : List (Url × Headers) × Outcome :=
+  let start := { request with headers := withDefaults defaults request.headers }
+  match answers with
+  | .redirect _ _ :: _ | .badLocation :: _ | .final :: _ =>
+    ([(start.url, sent proxyAuth start)], .response start.url)
+  | _ => ([(start.url, sent proxyAuth start)], .error)
 
 -- `Client::execute` as shipped.
 def execute (proxyAuth : Url → Option Nat) (defaults : Headers) (request : Parts)
@@ -700,5 +712,23 @@ theorem shipped_stops_at_the_limit :
       (execute (fun _ => none) [] bare elevenRedirects).2 = .tooManyRedirects := by
   -- Count the hops: eleven, and then no exchange is left.
   decide
+
+-- Promise: `no_redirect()` makes one exchange and returns the first response
+-- directly, even when the server answers with a redirect.
+theorem no_redirect_returns_first_response (proxyAuth : Url → Option Nat)
+    (defaults : Headers) (request : Parts) (code : Code) (to : Url) (rest : List Answer) :
+    (executeNoRedirect proxyAuth defaults request (.redirect code to :: rest)).1.length = 1 ∧
+      (executeNoRedirect proxyAuth defaults request (.redirect code to :: rest)).2 =
+        .response request.url := by
+  simp [executeNoRedirect]
+
+-- Promise: `no_redirect()` also returns the first response directly when a
+-- redirect carries a malformed `Location` header, without parsing it.
+theorem no_redirect_returns_bad_location (proxyAuth : Url → Option Nat)
+    (defaults : Headers) (request : Parts) (rest : List Answer) :
+    (executeNoRedirect proxyAuth defaults request (.badLocation :: rest)).1.length = 1 ∧
+      (executeNoRedirect proxyAuth defaults request (.badLocation :: rest)).2 =
+        .response request.url := by
+  simp [executeNoRedirect]
 
 end HttpClient

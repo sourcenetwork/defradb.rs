@@ -71,7 +71,7 @@ where
                         crate::collection::ops::purge::AcpObjects::Keep,
                     )
                     .await?;
-                Ok(purged)
+                Ok::<_, crate::Error>(purged)
             })
         })
         .await

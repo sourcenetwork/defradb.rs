@@ -161,3 +161,39 @@ fn a_failed_write_leaves_what_the_journal_reports_as_it_was() {
     assert_eq!(journal.undelivered(), owed.as_slice(), "still owed");
     assert_eq!(journal.handled_term(), 1);
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
+fn a_marked_replay_keeps_its_entries_until_the_term_is_checked() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut journal = Journal::open(directory.path(), 0).unwrap();
+    for sequence in 0..3 {
+        journal.record(&confirmation(sequence)).unwrap();
+    }
+    journal.begin_replay(1, 1).unwrap();
+    let mut journal = journal.keeping(1);
+    // A replay records its entry again, at its new height, past the bound.
+    journal
+        .record(&Confirmation {
+            height: 1_000_000,
+            ..confirmation(1)
+        })
+        .unwrap();
+    assert_eq!(
+        journal.sequences().collect::<Vec<_>>(),
+        vec![1, 2],
+        "the entries the replay still sends stay; the one below the mark goes"
+    );
+    assert!(matches!(
+        journal.floor(),
+        Some(Floor::Pruned { sequence: 0, .. })
+    ));
+
+    journal.handled(1, Vec::new()).unwrap();
+    journal.record(&confirmation(2)).unwrap();
+    assert_eq!(
+        journal.sequences().collect::<Vec<_>>(),
+        vec![2],
+        "once the term is checked, the bound holds again"
+    );
+}

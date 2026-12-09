@@ -126,7 +126,11 @@ impl ClientDeleteSignatures {
     pub fn evidence(&self) -> super::ClientMutationEvidence {
         super::ClientMutationEvidence::from_waves(&self.public_key_hex, &self.doc_id, &self.waves)
     }
-    pub fn respond(&mut self, wave: &[Vec<u8>]) -> crate::Result<Vec<Vec<u8>>> {
+
+    pub fn respond<B>(&mut self, wave: &[B]) -> crate::Result<Vec<Vec<u8>>>
+    where
+        B: AsRef<[u8]>,
+    {
         self.respond_checked(wave).map_err(crate::Error::from)
     }
 }
@@ -146,10 +150,13 @@ impl ClientDeleteSignatures {
         Self::build(schema, doc_id, snapshot, signer)
     }
 
-    pub(crate) fn respond_checked(
+    pub(crate) fn respond_checked<B>(
         &mut self,
-        wave: &[Vec<u8>],
-    ) -> Result<Vec<Vec<u8>>, ClientDeleteError> {
+        wave: &[B],
+    ) -> Result<Vec<Vec<u8>>, ClientDeleteError>
+    where
+        B: AsRef<[u8]>,
+    {
         self.waves
             .respond(wave)
             .ok_or(ClientDeleteError::UnexpectedWave)

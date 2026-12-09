@@ -64,6 +64,8 @@ pub struct NodeBuilder {
     access_hooks: Option<AccessHooks>,
     #[cfg(feature = "p2p")]
     stream_protocols: Vec<defra_pinc::StreamRegistration>,
+    #[cfg(feature = "p2p")]
+    local_links: Option<defra_pinc::LinkConfig>,
     #[cfg(feature = "otel")]
     telemetry_handle: Option<TelemetryHandle>,
     crdts: Vec<crdt::Registration>,
@@ -71,10 +73,10 @@ pub struct NodeBuilder {
     txn_ownership: db::TxnOwnership,
     document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     replica_registration: Option<db::merge::ReplicaRegistration>,
-    /// The identity the query runner uses when a request names none.
-    default_identity: Option<identity::Did>,
     #[cfg(all(test, feature = "p2p"))]
     kms_transport_wrapper: Option<crate::assemble::TestKmsTransportWrapper>,
+    #[cfg(not(target_arch = "wasm32"))]
+    purge_handler: Option<Arc<dyn crate::PurgeHandler>>,
     /// How long an idle explicit transaction lives, and how often the sweep
     /// looks; when set, it takes precedence over an HTTP config's setting.
     #[cfg(not(target_arch = "wasm32"))]
@@ -111,15 +113,6 @@ fn with_at_rest_keys(
 }
 
 impl NodeBuilder {
-    /// Set the identity the query runner uses when a request carries none.
-    ///
-    /// An explicit request identity takes precedence. This is the embedded
-    /// equivalent of the CLI's `--identity` query identity.
-    pub fn with_default_identity(mut self, identity: identity::Did) -> Self {
-        self.default_identity = Some(identity);
-        self
-    }
-
     #[cfg(all(test, feature = "p2p"))]
     pub(crate) fn with_test_kms_transport_wrapper(
         mut self,
@@ -127,6 +120,59 @@ impl NodeBuilder {
     ) -> Self {
         self.kms_transport_wrapper = Some(wrap);
         self
+    }
+
+    /// Let the node accept a purge ([`Node::purge_as`](crate::Node::purge_as),
+    /// `POST /purge` under collection management and dev mode). The handler
+    /// is told once; the application then calls
+    /// [`Node::shutdown_and_wipe`](crate::Node::shutdown_and_wipe) and builds
+    /// the node again with the same settings, as Go's `PurgeAndRestart` does.
+    /// Without one, a purge is refused with a 501.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_purge_handler(mut self, handler: Arc<dyn crate::PurgeHandler>) -> Self {
+        self.purge_handler = Some(handler);
+        self
+    }
+
+    /// Whether the node runs in development mode, which a purge needs:
+    /// [`Self::with_development`] sets it, the same option the database and
+    /// its node access control read.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn development(&self) -> bool {
+        self.config.development
+    }
+
+    /// What [`Node::shutdown_and_wipe`](crate::Node::shutdown_and_wipe)
+    /// wipes: the store on disk, opened with its options off any pool, and
+    /// the embedded Vera node's directories.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wipe_target(&self) -> Result<storage::WipeTarget> {
+        let store = match self.data_path.as_ref() {
+            Some(path) => Some((
+                path.clone(),
+                with_at_rest_keys(
+                    resolve_regolith_options(
+                        self.regolith_options.clone(),
+                        self.storage_profile,
+                        self.storage_durability,
+                    ),
+                    self.at_rest_encryption_key,
+                    &self.previous_at_rest_encryption_keys,
+                )?,
+            )),
+            None => None,
+        };
+        #[allow(unused_mut)]
+        let mut owned_dirs = Vec::new();
+        #[cfg(feature = "embedded-vera")]
+        if let crate::DocumentAcpConfig::EmbeddedVera(vera) = &self.config.document_acp {
+            owned_dirs.extend([vera.data_dir.clone(), vera.worker_dir.clone()]);
+        }
+        Ok(storage::WipeTarget {
+            store,
+            owned_dirs,
+            kept: Vec::new(),
+        })
     }
 
     /// Install a trusted in-process document projector. It stages its changes
@@ -265,6 +311,11 @@ impl NodeBuilder {
 
     /// Configure the node to use document ACP backed by a vera.rs node.
     ///
+    /// A node in Vera mode signs every block it writes: with no signing
+    /// configured it generates its identity, and
+    /// [`with_identity_only`](Self::with_identity_only) is refused at
+    /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
+    ///
     /// Requires the `vera` feature (on by default).
     #[cfg(feature = "vera")]
     pub fn with_vera(mut self, config: crate::VeraConfig) -> Self {
@@ -277,6 +328,11 @@ impl NodeBuilder {
     /// [`with_vera`](Self::with_vera): verified access decisions without
     /// a cache, remote policies mirrored locally, owed registrations gated.
     ///
+    /// A node in Vera mode signs every block it writes: with no signing
+    /// configured it generates its identity, and
+    /// [`with_identity_only`](Self::with_identity_only) is refused at
+    /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
+    ///
     /// Requires the `vera` feature (on by default).
     #[cfg(feature = "vera")]
     pub fn with_document_acp_provider(mut self, provider: crate::DocumentAcpProvider) -> Self {
@@ -287,6 +343,11 @@ impl NodeBuilder {
     /// Run a single-validator Vera node in this process and use it for
     /// document ACP. The node starts before document ACP is set up and stops
     /// in [`Node::shutdown`](crate::Node::shutdown).
+    ///
+    /// A node in Vera mode signs every block it writes: with no signing
+    /// configured it generates its identity, and
+    /// [`with_identity_only`](Self::with_identity_only) is refused at
+    /// [`NodeBuilder::build`] with [`Error::SigningOffInVeraMode`].
     ///
     /// Requires the `embedded-vera` feature.
     #[cfg(feature = "embedded-vera")]
@@ -330,10 +391,16 @@ impl NodeBuilder {
 
     /// Run the node in development mode, as `defradb start --development`
     /// does: it serves what only a development node may (purge, dump, backup
-    /// import and export, lens modules named by a path on the node's disk).
-    /// Off by default.
+    /// import and export, lens modules named by a path on the node's disk,
+    /// node access control purge), to every caller alike. Off by default.
     pub fn with_development(mut self, development: bool) -> Self {
         self.config.development = development;
+        self
+    }
+
+    /// Set the deadline for looking up remote relationship authority.
+    pub fn with_relationship_lookup_timeout(mut self, timeout: Duration) -> Self {
+        self.config.relationship_lookup_timeout = Some(timeout);
         self
     }
 
@@ -565,9 +632,21 @@ impl NodeBuilder {
     /// in them. A trusted document projector still acts as the node's DID.
     ///
     /// [`NodeBuilder::build`] fails with [`Error::IdentityOnlyNeedsIdentity`]
-    /// when nothing gives the node an identity.
+    /// when nothing gives the node an identity, and with
+    /// [`Error::SigningOffInVeraMode`] when its document access control is
+    /// Vera: a node in Vera mode signs every block it writes.
     pub fn with_identity_only(mut self) -> Self {
         self.config.identity_only = true;
+        self
+    }
+
+    /// Sign with the node identity but run each request as its caller, never
+    /// as the node: a request that names nobody acts as no one, and a
+    /// document it adds has no owner. This is
+    /// [`with_identity_only`](Self::with_identity_only) without turning
+    /// signing off, for a node that must sign, as one in Vera mode does.
+    pub fn with_requests_as_callers(mut self) -> Self {
+        self.config.requests_as_callers = true;
         self
     }
 
@@ -605,6 +684,18 @@ impl NodeBuilder {
         self
     }
 
+    /// Carry the node's P2P connections over the embedder's local links too,
+    /// such as a phone's Bluetooth LE channels: a nearby peer is reached with
+    /// no network between the two. The embedder drives its radio through the
+    /// [`defra_pinc::LocalLinks`] handle that came with `links`' port. `build`
+    /// fails without a P2P transport, and for a `max_links` outside 1 to
+    /// [`defra_pinc::LinkConfig::MAX_LINKS`].
+    #[cfg(feature = "p2p")]
+    pub fn with_local_links(mut self, links: defra_pinc::LinkConfig) -> Self {
+        self.local_links = Some(links);
+        self
+    }
+
     /// Which requests may reach a transaction this node began. Unset, only
     /// requests acting as the identity that began it;
     /// [`db::TxnOwnership::Embedder`] suits a node whose embedding process is
@@ -638,6 +729,13 @@ impl NodeBuilder {
         {
             return Err(Error::StreamProtocolsNeedP2P);
         }
+        #[cfg(feature = "p2p")]
+        if let Some(links) = &self.local_links {
+            if matches!(self.config.transport, TransportConfig::None) {
+                return Err(Error::LocalLinksNeedP2P);
+            }
+            links.validate()?;
+        }
 
         #[cfg(feature = "http")]
         let (serves_http, http_idle) = match self.http_config.as_ref() {
@@ -668,15 +766,22 @@ impl NodeBuilder {
             return Err(crate::Error::HttpEmbedderTransactionOwnership);
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let wipe_target = self.wipe_target()?;
         let extras = Extras {
             embedding_url: self.embedding_url.take(),
             embedding_model: self.embedding_model.take(),
             embedding_api_key: self.embedding_api_key.take(),
             txn_ownership: self.txn_ownership,
             document_projector: self.document_projector.take(),
+            #[cfg(not(target_arch = "wasm32"))]
+            purge_handler: self.purge_handler.take(),
+            #[cfg(not(target_arch = "wasm32"))]
+            development: self.development(),
+            #[cfg(not(target_arch = "wasm32"))]
+            wipe_target,
             replica_registration: self.replica_registration.take(),
             cutters,
-            default_identity: self.default_identity.take(),
             #[cfg(all(test, feature = "p2p"))]
             kms_transport_wrapper: self.kms_transport_wrapper.take(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -687,6 +792,8 @@ impl NodeBuilder {
             access_hooks: self.access_hooks.take(),
             #[cfg(feature = "p2p")]
             stream_protocols: std::mem::take(&mut self.stream_protocols),
+            #[cfg(feature = "p2p")]
+            local_links: self.local_links.take(),
             #[cfg(feature = "otel")]
             telemetry: self.telemetry_handle.take(),
         };
@@ -699,7 +806,7 @@ impl NodeBuilder {
         let config = self.config.clone();
         let query_limits = config.query_limits;
         #[cfg(feature = "http")]
-        let (identity_only, development) = (config.identity_only, config.development);
+        let identity_only = config.identity_only;
         #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
         let node_acp_enabled = config.node_acp_enabled;
         query_limits.check_fragment_nesting()?;
@@ -727,7 +834,6 @@ impl NodeBuilder {
             .with_rest_arc(node.rest.clone())
             .with_storage_stats(Arc::clone(node.database()))
             .with_pool(node.pool.clone())
-            .with_dev_mode(development)
             .with_client_arc(Arc::new(db::DbClient::new(
                 Arc::clone(&node.txn_registry),
                 node.runner.clone(),
@@ -747,6 +853,10 @@ impl NodeBuilder {
                     );
                 // The event stream gates chunk events by collection even without the management routes.
                 let server = server.with_collection_lookup_arc(collections.clone());
+                // The gate is always wired: the route asks the node's own
+                // development option before collection management, which
+                // without the management routes answers 503.
+                let server = server.with_purge_arc(node.purge.clone());
                 match http_cfg.collection_management {
                     true => server.with_collection_mgmt_arc(collections),
                     false => server,

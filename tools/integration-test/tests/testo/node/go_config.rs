@@ -173,10 +173,14 @@ fn a_go_config_disables_p2p() {
 #[test]
 #[mantra_macros::req_test("defra.cli.config.unknown_net_key")]
 fn an_unknown_net_key_fails_the_load() {
-    for key in ["iroh_allowed_peers", "pinc_allowed_peer"] {
+    for (key, value) in [
+        ("iroh_allowed_peers", "[abc]"),
+        ("iroh_allowed_peers", "null"),
+        ("pinc_allowed_peer", "[]"),
+    ] {
         let config = go_config("/ip4/127.0.0.1/tcp/9171", false).replace(
             "    relay: false\n",
-            &format!("    relay: false\n    {key}:\n        - abc\n"),
+            &format!("    relay: false\n    {key}: {value}\n"),
         );
         TestCase {
             id: integration_test::scenario_id!(),

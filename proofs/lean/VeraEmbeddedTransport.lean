@@ -3,12 +3,12 @@ What an in-process call to an embedded Vera node tells its caller.
 
 The vera.rs provider can reach a Vera node hosted in its own process. It asks
 through the node's method table and gets the answer back without a socket.
-Each call ends in one of six ways: the node gives a result, the node refuses
+Each call ends in one of seven ways: the node gives a result, the node refuses
 with an error code, the result is longer than the caller allows, the result is
-not JSON, the node gives no answer before the caller's deadline, or the call
-never reached a node that takes it (the node has stopped, the request could
-not be handed over, or the node is a backup of the deployment's active device,
-which takes no submission until a switch makes it the active one).
+not JSON, the node gives no answer before the caller's deadline, the call never
+reached the node (it has stopped, or the request could not be handed over), or
+the node is a backup of the deployment's active device, which takes no
+submission until a switch makes it the active one.
 
 The provider already knows these endings from its network transports. It asks
 again after a busy answer or a timeout and gives up on anything else. The
@@ -29,12 +29,26 @@ Rust owner: `within` in `crates/engine/vera-embedded/src/call.rs`,
 `crates/engine/vera-embedded/src/deadline.rs`, `client_error` in
 `crates/engine/vera-embedded/src/submission.rs` and `transport_error` in
 `crates/engine/vera-embedded/src/acp.rs`. The retry rule they feed is
-`ClientError::retryable` in `crates/engine/vera/src/vera_rs/client.rs`.
+`ClientError::retryable` in `crates/engine/vera/src/vera_rs/client.rs`, and the
+HTTP endings it is compared with are `HttpTransport::post` and `node_error` in
+the same file.
 
 The model is over the outcome of a call. That the node's method table gives
 the answers its network server gives is vera.rs's own property, assumed here.
 -/
 namespace VeraEmbeddedTransport
+
+/-- A local refusal permits forwarding only when the node explicitly says it
+is a backup and the host installed a forwarder. -/
+def forwardAfterRefusal (backupRefusal forwarderInstalled : Bool) : Bool :=
+  backupRefusal && forwarderInstalled
+
+/-- A missing forwarder or any other local failure keeps the request local. -/
+theorem forwarding_requires_backup_and_forwarder (backupRefusal forwarderInstalled : Bool) :
+    forwardAfterRefusal backupRefusal forwarderInstalled = true ↔
+      backupRefusal = true ∧ forwarderInstalled = true := by
+  simp [forwardAfterRefusal]
+
 
 /-- Whether a result of `length` bytes is within the caller's limit of `limit`
 bytes. The in-process transport measures the JSON text of the result. -/
@@ -107,6 +121,9 @@ inductive Failure where
   /-- The call did not reach the node: it has stopped, or the request could
   not be handed over. -/
   | channel
+  /-- The node is a backup and refused the call because it takes no
+  submission (`Failure::Channel(EmbeddedError::Backup)`). -/
+  | backup
   deriving DecidableEq
 
 /-- An error the node's method table answered with: its JSON-RPC code, and
@@ -117,12 +134,12 @@ structure NodeError where
   /-- Whether a backup refused the call because it takes no submission. -/
   fromBackup : Bool
 
-/-- The ending a node's error is. A backup's refusal is a call that reached
-no node that takes it, like a stopped node's; every other error is the
-node's own answer with its code. -/
+/-- The ending a node's error is. A backup's refusal is its own ending, not
+the node's answer with its code; every other error is the node's own answer
+with its code. -/
 def ofNode (error : NodeError) : Failure :=
   -- A backup cannot take the call until a switch makes it the active device.
-  if error.fromBackup then .channel
+  if error.fromBackup then .backup
   -- Anything else is the node's answer.
   else .node error.code
 
@@ -142,6 +159,9 @@ inductive ClientError where
   | json
   /-- The transport failed, and says whether asking again may help. -/
   | transport (retryable : Bool)
+  /-- The node is a backup and takes no submission
+  (`ClientError::Standby { retryable: false }`). -/
+  | standby
   deriving DecidableEq
 
 /-- The submission client's error for each ending. -/
@@ -157,6 +177,8 @@ def clientError : Failure → ClientError
   | .elapsed => .transport true
   -- The node is gone or the request cannot be sent: asking again cannot help.
   | .channel => .transport false
+  -- The backup takes the call only once a switch makes it the active device.
+  | .backup => .standby
 
 /-- Whether the provider asks again after an error. A node that is busy
 (`-32002`) or momentarily unavailable (`-32000`) is asked again; a transport
@@ -189,7 +211,7 @@ theorem stopped_node_is_not_asked_again : retryable (clientError .channel) = fal
 
 /-- A backup's refusal is not asked again, whatever its code: asking the
 backup again cannot succeed, and the request stays owed for the node a switch
-makes the active device. Over HTTP the same `-32002` would be asked again. -/
+makes the active device. -/
 theorem backup_refusal_is_not_asked_again (code : Int) :
     retryable (clientError (ofNode { code := code, fromBackup := true })) = false :=
   rfl
@@ -205,12 +227,17 @@ theorem asked_again_iff (failure : Failure) :
   | malformed => simp [clientError, retryable]
   | elapsed => simp [clientError, retryable]
   | channel => simp [clientError, retryable]
+  | backup => simp [clientError, retryable]
 
 /-- How a call over the HTTP transport ends without a result, as the
 provider's retry rule sees it. -/
 inductive HttpFailure where
-  /-- The node answered with a JSON-RPC error carrying this code. -/
+  /-- The node answered with a JSON-RPC error carrying this code, and data
+  that does not name it a backup. -/
   | node (code : Int)
+  /-- The node answered `-32002` with data `{"retryable": true, "role":
+  "backup"}`: it is a backup and takes no submission (`node_error`). -/
+  | backup
   /-- The response is longer than the caller allows. -/
   | tooLarge
   /-- The response is not JSON. -/
@@ -226,8 +253,13 @@ def httpAskedAgain : HttpFailure → Bool
   | .node code => code == -32002 || code == -32000
   -- A timeout is always asked again.
   | .timeout => true
-  -- Nothing else is retried.
+  -- Nothing else is retried, a backup's refusal included.
   | _ => false
+
+/-- A backup reached over HTTP is not asked again within the call, though its
+code is the busy one: its data names it a backup. -/
+theorem backup_over_http_is_not_asked_again : httpAskedAgain .backup = false :=
+  rfl
 
 /-- The HTTP ending an in-process ending stands for. A node that has stopped
 has none: over HTTP the provider cannot tell a stopped node from an
@@ -243,6 +275,8 @@ def overHttp : Failure → Option HttpFailure
   | .elapsed => some .timeout
   -- A stopped in-process node has no HTTP counterpart.
   | .channel => none
+  -- A backup refuses the same way over either transport.
+  | .backup => some .backup
 
 /-- Wherever an in-process ending has an HTTP counterpart, the provider asks
 again in-process exactly when it does over HTTP. Moving the node into the
@@ -269,6 +303,8 @@ inductive Cause where
   /-- This transport's typed error for a node that has stopped, or a request
   that could not be handed over. -/
   | channel
+  /-- This transport's typed error for a backup's refusal. -/
+  | backup
   deriving DecidableEq
 
 /-- What the light client is told: the error it already gets from its HTTP
@@ -295,6 +331,8 @@ def transportError : Failure → TransportError
   | .elapsed => .other .elapsed
   -- This transport's typed error, which names a stopped node.
   | .channel => .other .channel
+  -- This transport's typed error, which names a backup.
+  | .backup => .other .backup
 
 /-- Different endings give the light client different errors too. -/
 theorem transport_errors_stay_distinct (a b : Failure)

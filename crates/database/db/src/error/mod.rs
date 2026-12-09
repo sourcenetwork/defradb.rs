@@ -60,6 +60,10 @@ pub enum Error {
     ClientUpdate(#[from] crate::block::builder::ClientUpdateError),
     #[error(transparent)]
     VerifiedMutation(#[from] crate::block::builder::VerifiedMutationError),
+    #[error(transparent)]
+    ClientSigning(#[from] crate::stream::signing::ClientSigningError),
+    #[error(transparent)]
+    StreamFrame(#[from] crate::stream::FrameError),
 
     #[error(
         "transaction owner context cannot be used for database projection; create the transaction through DB::new_txn"
@@ -198,6 +202,12 @@ pub enum Error {
 
     #[error("vector index entry point {entry_point} is not in the store")]
     VectorEntryPointNotFound { entry_point: u64 },
+
+    /// A write that would add a pending document to a deferred vector index
+    /// whose `pendingLimit` the pending set it sees has reached. It succeeds
+    /// once the drain has applied enough of the set.
+    #[error("deferred vector index pending limit reached. Index: {index}, Limit: {limit}")]
+    DeferredVectorPendingLimit { index: String, limit: u64 },
 
     #[error("invalid document: {0}")]
     VectorDimensionMismatch(#[from] crate::index::error::VectorDimensionMismatch),
@@ -367,6 +377,10 @@ pub enum Error {
 
     #[error("lens error: {0}")]
     Lens(String),
+
+    /// The operation is served only in development mode.
+    #[error("{}", .0.refusal())]
+    DevelopmentModeRequired(crate::database::DevelopmentOperation),
 }
 
 impl From<crate::DacPolicyError> for Error {
@@ -618,6 +632,11 @@ where
 {
     match error {
         Error::QueryBoundary(source) => source,
+        Error::Storage(storage::Error::VectorPendingLimit(message))
+        | Error::SeArtifactStorage(storage::Error::VectorPendingLimit(message))
+        | Error::Datastore(datastore::Error::Storage(storage::Error::VectorPendingLimit(
+            message,
+        ))) => query::error::QueryError::VectorPendingLimit(message),
         Error::Storage(storage::Error::ProjectionAcpInput(request))
         | Error::SeArtifactStorage(storage::Error::ProjectionAcpInput(request))
         | Error::Datastore(datastore::Error::Storage(storage::Error::ProjectionAcpInput(

@@ -56,12 +56,23 @@ impl TryFrom<&Ipld> for Block {
             None
         };
 
+        let no_owner = match map.get("noOwner") {
+            None => false,
+            Some(Ipld::Bool(true)) => true,
+            Some(_) => {
+                return Err(Error::IpldError(
+                    "Field 'noOwner' in Block is written only as true".to_string(),
+                ))
+            }
+        };
+
         Ok(Block {
             delta,
             heads,
             links,
             encryption,
             signature,
+            no_owner,
         })
     }
 }
@@ -577,6 +588,7 @@ impl TryFrom<&Ipld> for SignatureHeader {
                 "ES256" => SignatureType::ES256,
                 "EdDSA" => SignatureType::EdDSA,
                 "BLS_AUG_V1" => SignatureType::BLSAugV1,
+                "ML-DSA-65" => SignatureType::MlDsa65,
                 other => {
                     return Err(Error::IpldError(format!(
                         "Unknown signature type: {}",

@@ -33,6 +33,7 @@ mod encrypted_select_tests;
 mod executor;
 mod explain;
 mod fetcher;
+mod filter_index;
 #[cfg(test)]
 mod general_join_limits_tests;
 pub(crate) mod introspection;
@@ -69,7 +70,6 @@ mod version;
 pub use executor::within_deadline;
 pub use se_transport::SeQueryTransport;
 
-use acp::nac::NodePermission;
 use acp::{DocumentACP, Identity as AcpIdentity};
 use async_trait::async_trait;
 use defra_core::RequestContext;
@@ -90,23 +90,6 @@ use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, Transaction
 
 // Re-export for backwards compatibility
 pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
-
-/// Minimal NAC checker for query-level enforcement.
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-pub trait NacChecker: Send + Sync {
-    async fn check_permission(&self, identity: &Did, permission: NodePermission) -> bool;
-}
-
-struct NoOpNacChecker;
-
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
-impl NacChecker for NoOpNacChecker {
-    async fn check_permission(&self, _identity: &Did, _permission: NodePermission) -> bool {
-        true
-    }
-}
 
 struct NoOpDocumentAcp;
 
@@ -203,17 +186,8 @@ where
     pub(crate) acp: Arc<dyn DocumentACP>,
     /// Explicit transaction/request projection for external ACP registrations.
     pub(crate) acp_registration_projection: Option<Arc<AcpRegistrationProjection>>,
-    /// Default identity for ACP permission checks.
-    ///
-    /// Used when a request doesn't include an explicit identity (e.g., no bearer token).
-    /// Typically set from the `--identity` CLI flag.
-    pub(crate) default_identity: Option<Did>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
-    /// NAC checker for query-level enforcement.
-    ///
-    /// Defaults to a no-op checker that allows every request.
-    pub(crate) nac: Arc<dyn NacChecker>,
     /// Query execution timeout in seconds (0 = no timeout). Default: 30.
     pub(crate) query_timeout: u64,
     /// Pool that owns this runner's off-worker deadline timers.
@@ -263,9 +237,7 @@ where
             collection_truncator: self.collection_truncator.clone(),
             acp: self.acp.clone(),
             acp_registration_projection: self.acp_registration_projection.clone(),
-            default_identity: self.default_identity.clone(),
             lens_store: self.lens_store.clone(),
-            nac: self.nac.clone(),
             query_timeout: self.query_timeout,
             deadline_pool: self.deadline_pool.clone(),
             query_limits: self.query_limits,
@@ -300,9 +272,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -332,9 +302,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -370,9 +338,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -407,9 +373,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -443,9 +407,7 @@ where
             collection_truncator: None,
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
-            default_identity: None,
             lens_store: None,
-            nac: Arc::new(NoOpNacChecker),
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -672,28 +634,6 @@ where
         self
     }
 
-    /// Set the NAC checker for query-level permission enforcement.
-    ///
-    /// When set, queries will be checked against NAC permissions before execution.
-    /// Denied operations return a GraphQL error (HTTP 200) matching Go behavior.
-    pub fn with_nac(mut self, nac: Arc<dyn NacChecker>) -> Self {
-        self.nac = nac;
-        self
-    }
-
-    /// Set the default identity for ACP permission checks.
-    ///
-    /// This identity is used when a request doesn't include an explicit identity
-    /// (e.g., no `Authorization: Bearer <token>` header). Typically set from
-    /// the `--identity` CLI flag.
-    ///
-    /// When a request DOES include an identity, that identity takes precedence
-    /// over the default.
-    pub fn with_default_identity(mut self, identity: Did) -> Self {
-        self.default_identity = Some(identity);
-        self
-    }
-
     /// Set the limit on preparing a request, and on each attempt at running
     /// it, in seconds (0 = no limit).
     pub fn with_query_timeout(mut self, timeout_secs: u64) -> Self {
@@ -724,16 +664,6 @@ where
     #[cfg(test)]
     pub(crate) fn introspection_build_count(&self) -> u64 {
         self.introspection_cache.build_count()
-    }
-
-    /// Resolve the effective identity for a request.
-    ///
-    /// Priority:
-    /// 1. Request-provided identity (from bearer token)
-    /// 2. Default identity (from --identity CLI flag)
-    /// 3. Anonymous (None)
-    pub(crate) fn resolve_identity(&self, request_identity: Option<Did>) -> Option<Did> {
-        request_identity.or_else(|| self.default_identity.clone())
     }
 
     /// The provider this runner resolves collections through: a transaction's

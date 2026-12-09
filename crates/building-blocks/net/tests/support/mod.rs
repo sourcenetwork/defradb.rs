@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::AUTHORIZATION;
+use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -37,6 +37,11 @@ async fn answer(
         .get(AUTHORIZATION)
         .map(|value| Bytes::copy_from_slice(value.as_bytes()))
         .unwrap_or_default();
+    let content_type = request
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let body = request
         .into_body()
         .collect()
@@ -44,9 +49,13 @@ async fn answer(
         .map(|body| body.to_bytes())
         .unwrap_or_default();
     let response = match path.as_str() {
-        "/echo" => Response::builder()
-            .header("x-method", method)
-            .body(Full::new(body)),
+        "/echo" => {
+            let mut builder = Response::builder().header("x-method", method);
+            if let Some(content_type) = content_type {
+                builder = builder.header("x-content-type", content_type);
+            }
+            builder.body(Full::new(body))
+        }
         "/query" => Response::builder().body(Full::new(Bytes::from(query))),
         "/slow" => {
             slow_started.fetch_add(1, Ordering::SeqCst);

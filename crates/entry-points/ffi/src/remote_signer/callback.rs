@@ -2,10 +2,15 @@
 
 use std::ffi::{c_char, c_int};
 
-use defra_core::signing::SignFailure;
+use defra_core::signing::{SignFailure, SigningKeyType};
 
 /// The longest signature a host may report, in bytes.
-pub(crate) const MAX_REMOTE_SIGNATURE_LEN: usize = 512;
+pub(super) fn max_remote_signature_len(key_type: SigningKeyType) -> usize {
+    match key_type {
+        SigningKeyType::MlDsa65 => 3309,
+        _ => 512,
+    }
+}
 
 /// The status an asynchronous signature completes with when the request did
 /// not reach the signer or its answer did not come back. Signing the same
@@ -38,6 +43,7 @@ pub const DEFRA_SIGN_RETRYABLE: c_int = 2;
 /// Signature format:
 /// - For ECDSA keys (`secp256r1`, `secp256k1`), Defra expects an ASN.1 DER /
 ///   X9.62 ECDSA signature, not raw `r || s`.
+/// - For ML-DSA-65 (`mldsa65`), use the 3309-byte FIPS 204 signature.
 /// - For Secure Enclave P-256 keys on Apple platforms, use
 ///   `SecKeyCreateSignature(..., .ecdsaSignatureMessageX962SHA256, ...)`.
 pub type DefraRemoteSignCallback = unsafe extern "C" fn(
@@ -94,7 +100,7 @@ pub(super) fn failed(status: c_int, asynchronous: bool) -> SignFailure {
 
 /// The `len` signature bytes a host reported, which `read` copies out once
 /// they passed the checks every answer gets.
-pub(super) fn signature<R>(len: usize, read: R) -> Result<Vec<u8>, SignFailure>
+pub(super) fn signature<R>(len: usize, max_len: usize, read: R) -> Result<Vec<u8>, SignFailure>
 where
     R: SignatureCallback,
 {
@@ -103,10 +109,10 @@ where
             "remote signer callback returned an empty signature",
         ));
     }
-    if len > MAX_REMOTE_SIGNATURE_LEN {
+    if len > max_len {
         return Err(SignFailure::refused(format!(
             "remote signer callback reported {} bytes, exceeding the {} byte limit",
-            len, MAX_REMOTE_SIGNATURE_LEN
+            len, max_len
         )));
     }
     Ok(read())

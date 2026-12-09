@@ -45,6 +45,10 @@ impl TryFrom<&Block> for Ipld {
             map.insert("signature".to_string(), Ipld::Link(*sig));
         }
 
+        if block.no_owner {
+            map.insert("noOwner".to_string(), Ipld::Bool(true));
+        }
+
         Ok(Ipld::Map(map))
     }
 }
@@ -417,6 +421,7 @@ impl From<&SignatureHeader> for Ipld {
             SignatureType::ES256 => "ES256",
             SignatureType::EdDSA => "EdDSA",
             SignatureType::BLSAugV1 => "BLS_AUG_V1",
+            SignatureType::MlDsa65 => "ML-DSA-65",
         };
         map.insert("type".to_string(), Ipld::String(type_str.to_string()));
         map.insert("identity".to_string(), Ipld::Bytes(header.identity.clone()));

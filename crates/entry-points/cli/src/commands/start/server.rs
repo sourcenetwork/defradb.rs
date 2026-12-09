@@ -64,6 +64,9 @@ impl Node {
                         identity::IdentityKeyType::Secp256r1 => {
                             defra_core::signing::SigningKeyType::Secp256r1
                         }
+                        identity::IdentityKeyType::MlDsa65 => {
+                            defra_core::signing::SigningKeyType::MlDsa65
+                        }
                         other => {
                             return Err(Error::InvalidIdentity(format!(
                                 "unsupported identity key type for node signing: {}",
@@ -88,7 +91,8 @@ impl Node {
         let mut db_options = db::DbOptions::new()
             .with_max_txn_retries(config.datastore.max_txn_retries)
             .with_vector_memory_budget(config.datastore.vector_memory_budget)
-            .with_pool(pool.clone());
+            .with_pool(pool.clone())
+            .with_development(config.development);
         if let Some(identity) = node_identity.as_ref() {
             db_options = db_options.with_node_identity_arc(identity.clone());
             info!("Database configured with node identity");
@@ -194,17 +198,15 @@ impl Node {
 
         // Populate the manage-channel serve deps now that the controller exists;
         // until this fires the event loop drops inbound manage requests rather
-        // than serving them. The NAC manager gates authorization.
+        // than serving them. The controller's core checks each op's node access.
         if let (Some(hooks), Some(controller), Some(correlator), Some(query_correlator)) = (
             p2p_setup.manage_hooks.as_ref(),
             p2p_setup.manage_controller.as_ref(),
             p2p_setup.manage_correlator.as_ref(),
             p2p_setup.manage_query_correlator.as_ref(),
         ) {
-            let nac = Arc::clone(&nac.manager);
             let _ = hooks.set(defra_p2p_adapter::manage::hooks::ManageHooks {
                 ops: controller.clone(),
-                nac,
                 correlator: correlator.clone(),
                 query_correlator: query_correlator.clone(),
             });
@@ -295,9 +297,7 @@ impl Node {
         let query_setup = Self::setup_query_runner(
             database.clone(),
             config,
-            user_did.as_ref(),
             acp_setup.document_acp.clone(),
-            nac.configured.then(|| Arc::clone(&nac.adapter)),
             p2p_setup.mutator.clone(),
             p2p_setup.txn_broadcaster.clone(),
             p2p_setup.se_transport.take(),

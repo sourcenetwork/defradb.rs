@@ -69,6 +69,7 @@ pub mod receive_gate;
 pub(crate) mod remote_inputs;
 pub mod replication_filter;
 pub mod search;
+pub mod stream;
 pub mod txn;
 pub(crate) mod view;
 pub mod write;
@@ -110,7 +111,9 @@ pub use collection::EncryptedIndexError;
 pub use collection::{collection_short_id, Collection, DbCollectionTruncator};
 pub use collection::{Cached, CollectionMap};
 pub use database::action::{ActionStartGate, ActionStartWait};
-pub use database::{Background, DbOptions, EmbeddingClientConfig, DB, DEFAULT_MAX_TXN_RETRIES};
+pub use database::{
+    Background, DbOptions, DevelopmentOperation, EmbeddingClientConfig, DB, DEFAULT_MAX_TXN_RETRIES,
+};
 pub use definition::loader::{
     get_collection_by_version_id, get_collection_version_ids, get_collections_by_collection_id,
     load_active_collections,

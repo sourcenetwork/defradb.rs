@@ -93,10 +93,86 @@ fn chunk_refuses_a_cutter_this_node_lacks() {
 }
 
 #[test]
+fn an_embedded_chunk_defaults_to_the_models_input_limit() {
+    let collections = parse_sdl(
+        r#"type Note {
+            body: String @chunk
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", maxTokens: 100)
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(collections[0].chunked_field("body").unwrap().max_chars, 100);
+    assert_eq!(collections[1].vector_embeddings[0].max_tokens, Some(100));
+}
+
+#[test]
+fn an_explicit_chunk_width_is_capped_by_the_model_limit() {
+    let collections = parse_sdl(
+        r#"type Note {
+            body: String @chunk(maxChars: 200)
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", maxTokens: 100)
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(collections[0].chunked_field("body").unwrap().max_chars, 100);
+}
+
+#[test]
+fn only_an_explicit_max_tokens_narrows_an_embedded_chunk() {
+    let bare = parse_sdl(r#"type Note { body: String @chunk }"#).unwrap();
+    for model in ["m", "text-embedding-3-small"] {
+        let collections = parse_sdl(&format!(
+            r#"type Note {{
+                body: String @chunk
+                body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "{model}")
+            }}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            collections[0].chunked_field("body").unwrap().max_chars,
+            bare[0].chunked_field("body").unwrap().max_chars,
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn an_embedded_chunk_below_the_chunk_minimum_is_refused() {
+    let err = parse_sdl(
+        r#"type Note {
+            body: String @chunk
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", maxTokens: 10)
+        }"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("@chunk maxChars must be at least 64, got 10. Field: Note.body"),
+        "{err}"
+    );
+}
+
+#[test]
 fn chunk_refuses_a_cutter_that_is_not_a_string() {
     assert_eq!(
         refusal("type Note { body: String @chunk(cutter: 5) }"),
         "parse error: @chunk cutter must be a string. Field: Note.body"
+    );
+}
+
+#[test]
+fn embedding_max_tokens_must_be_positive() {
+    let err = parse_sdl(
+        r#"type Note {
+            body: String
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", maxTokens: 0)
+        }"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("@embedding maxTokens must be at least 1. Field: Note.body_v"),
+        "{err}"
     );
 }
 

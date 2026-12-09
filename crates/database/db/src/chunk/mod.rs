@@ -14,6 +14,7 @@ pub mod access;
 mod config;
 pub(crate) mod follow;
 pub mod guard;
+pub mod id;
 mod owner;
 pub(crate) mod peer_create;
 pub(crate) mod peer_delete;
