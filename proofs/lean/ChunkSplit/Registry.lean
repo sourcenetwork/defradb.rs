@@ -13,7 +13,9 @@ The story, in plain words.
   did not name — cutting with `text` because `words` is missing — since two
   nodes would then hold "the same" collection and cut the same text into
   different chunks. Nor a refusal that leaves out the cutters the node does
-  have, which leaves the reader nothing to do about it.
+  have, which leaves the reader nothing to do about it. Nor a node built with
+  one name held by two cutters, since only one of them could ever be the
+  cutter a definition naming it cuts with.
 
 This is what makes the interface extensible: a cutter has a name and a version,
 a node is its text cutter followed by the cutters it was registered with, and
@@ -30,7 +32,11 @@ Rust anchors:
   `Unknown`.
 * `crates/building-blocks/chunk-split/src/split/registry.rs` `Registration::new`,
   `Cutters::new`, `Cutters::cutter`, `Cutters::provided`. Modeled by `build`,
-  `resolve` and `refusal`.
+  `resolve` and `refusal`. `Cutters::new` refuses a name registered twice
+  (`RegistryError::Duplicate`) and a cutter reporting a name it did not register
+  under (`RegistryError::NameMismatch`). Modeled by `Registrable` and the three
+  theorems under it: a build of registrations that hold one name once, and never
+  the text one, holds every name once.
 * `crates/entry-points/defra-node/src/node_builder.rs` `NodeBuilder::with_cutter`:
   a provider's registration, and no node change. Modeled by `build` too.
 
@@ -104,6 +110,51 @@ theorem registration_is_the_cutter (c : Cutter) (regs : Cutters)
     exact Ne.symm hname
   -- so the registration is the cutter kept under its name.
   simp [build, resolve, h]
+
+/-- The registrations a build accepts: one cutter per name, and none of them
+under the text cutter's own name, which the node adds itself. -/
+def Registrable (regs : Cutters) : Prop :=
+  -- The names are one per cutter,
+  (regs.map Cutter.name).Nodup ∧
+  -- and none is the text cutter's, which every node has already.
+  ∀ c ∈ regs, c.name ≠ textName
+
+/-- A build of registrations a node accepts holds every name once, so no name
+is held by two cutters and `resolve` answers with the one the definition means. -/
+theorem build_names_are_nodup (regs : Cutters) (h : Registrable regs) :
+    ((build regs).map Cutter.name).Nodup := by
+  -- The registered names are one per cutter, and none is the text one,
+  obtain ⟨hnodup, htext⟩ := h
+  -- so the text cutter's name is not among them,
+  simp only [build, List.map_cons, textCutter]
+  refine List.nodup_cons.mpr ⟨?_, hnodup⟩
+  intro hmem
+  obtain ⟨c, hc, hname⟩ := List.mem_map.mp hmem
+  -- which the registration of `c` says it is not.
+  exact htext c hc hname
+
+/-- Two registrations under one name are refused: a node built with them would
+hold a name twice, and only one of the two could be the cutter a definition
+naming it cuts with. -/
+theorem a_repeated_name_fails_the_build (c d : Cutter) (regs : Cutters)
+    (h : c.name = d.name) : ¬ Registrable (c :: d :: regs) := by
+  -- A name held twice is not one per cutter.
+  rintro ⟨hnodup, _⟩
+  rw [List.map_cons, List.map_cons, List.nodup_cons] at hnodup
+  -- The second registration's name
+  have hmem : c.name ∈ (d :: regs).map Cutter.name := by
+    rw [h]
+    exact List.mem_cons_self ..
+  -- is the first one's, so the first is not alone under it.
+  exact hnodup.1 hmem
+
+/-- A registration under the text cutter's own name is refused: the node adds
+that cutter itself, so the name would be held by two cutters. -/
+theorem a_text_name_registration_fails_the_build (c : Cutter) (regs : Cutters)
+    (h : c.name = textName) : ¬ Registrable (c :: regs) := by
+  -- The text cutter is added by the node, so nothing may claim its name.
+  rintro ⟨_, htext⟩
+  exact htext c (List.mem_cons_self ..) h
 
 /-- A definition cuts with the cutter it names, never with another one. -/
 theorem cuts_with_the_named_cutter (cs : Cutters) (n : Nat) (c : Cutter)

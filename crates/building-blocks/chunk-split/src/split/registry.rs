@@ -25,6 +25,14 @@ pub enum RegistryError {
         registered: &'static str,
         reported: &'static str,
     },
+    #[error(
+        "the @chunk cutter '{name}' cuts by version {reported}, not the version {recorded} its definition records"
+    )]
+    VersionMismatch {
+        name: String,
+        recorded: u32,
+        reported: u32,
+    },
 }
 
 /// A way of cutting, ready to register on a node.
@@ -137,7 +145,11 @@ impl Cutters {
             provided: Arc::from(provided(&names)),
         };
         for name in names {
-            let reported = cutters.cutter(name, probe())?.name();
+            let build = cutters
+                .cutters
+                .get(name)
+                .expect("every name is a key of the map");
+            let reported = build(probe()).name();
             if reported != name {
                 return Err(RegistryError::NameMismatch {
                     registered: name,
@@ -161,18 +173,33 @@ impl Cutters {
         &self.provided
     }
 
-    /// The cutter `name` cuts with, if this node provides it.
+    /// Whether `other` is this same set, which cuts alike.
+    pub fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cutters, &other.cutters)
+    }
+
+    /// The cutter `name` cuts with, if this node provides it at `config`'s
+    /// version.
     ///
-    /// A name this node lacks is refused rather than cut with another cutter,
-    /// so a node never cuts a field differently from the peer that declared it.
+    /// A name this node lacks, or a cutter whose rules are another version
+    /// than the definition records, is refused rather than cut with another
+    /// cutter or another version, so a node never cuts a field differently
+    /// from the peer that declared it.
     pub fn cutter(&self, name: &str, config: ChunkConfig) -> crate::Result<Cut> {
         let build = self.cutters.get(name).ok_or_else(|| UnknownCutter {
             name: name.to_string(),
             provided: self.provided.to_string(),
         })?;
-        Ok(Cut {
-            cutter: build(config),
-        })
+        let cutter = build(config);
+        if cutter.version() != config.version.number() {
+            return Err(RegistryError::VersionMismatch {
+                name: name.to_string(),
+                recorded: config.version.number(),
+                reported: cutter.version(),
+            }
+            .into());
+        }
+        Ok(Cut { cutter })
     }
 }
 

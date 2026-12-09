@@ -506,8 +506,13 @@ where
         self
     }
 
-    /// Cuts chunks with the `@chunk` cutters of this node, `cutters`.
+    /// Cuts chunks with the `@chunk` cutters of this node, `cutters`. A runner
+    /// given other cutters starts with a fresh cut cache, so a cut cached under
+    /// the cutters it no longer has is never read back.
     pub fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        if !self.cutters.same_as(&cutters) {
+            self.chunk_cuts = Default::default();
+        }
         self.cutters = cutters;
         self
     }

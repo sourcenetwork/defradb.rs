@@ -242,6 +242,29 @@ fn a_cutter_registered_under_another_name_is_refused() {
 }
 
 #[test]
+fn a_cutter_of_another_version_than_the_definition_records_is_refused() {
+    let cutters = Cutters::new([Registration::new("words", |_: ChunkConfig| WordCutter {
+        version: 2,
+    })])
+    .unwrap();
+    let error = cutters.cutter("words", config(64, 0)).unwrap_err();
+    assert_eq!(
+        error,
+        chunk_split::Error::Cutters(RegistryError::VersionMismatch {
+            name: "words".into(),
+            recorded: SplitterVersion::CURRENT.number(),
+            reported: 2,
+        })
+    );
+    let message = error.to_string();
+    assert!(message.contains("'words'"), "{message}");
+    assert!(
+        message.contains("version 2, not the version 1"),
+        "{message}"
+    );
+}
+
+#[test]
 fn a_registered_cutter_is_one_object_shared_by_every_thread() {
     let cutters = Arc::new(
         Cutters::new([Registration::new("words", |_: ChunkConfig| WordCutter {

@@ -81,7 +81,7 @@ pub struct Planner {
     pub(super) fetcher: Option<Arc<dyn DocFetcher>>,
     /// Cut hashes shared by the query runners of this node.
     pub(super) chunk_cuts: Option<Arc<crate::plan::ChunkCutCache>>,
-    /// The `@chunk` cutters of this node; `None` cuts with the text cutter alone.
+    /// The `@chunk` cutters of this node. The default holds the text cutter alone.
     pub(super) cutters: chunk_split::split::Cutters,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
