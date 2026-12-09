@@ -24,38 +24,7 @@ pub(crate) async fn start(
     store: Arc<storage::RegolithStore>,
 ) -> Result<DocumentAcpSetup> {
     let transport = match &config.transport {
-        EmbeddedVeraTransport::Provided(transport)
-        | EmbeddedVeraTransport::PairedBackup { transport, .. } => transport.clone(),
-        EmbeddedVeraTransport::PairedActive { transport, .. } => {
-            if !matches!(
-                &config.device,
-                crate::EmbeddedVeraDevice::Active {
-                    switching: Some(_),
-                    ..
-                }
-            ) || config.rpc_listen.is_none()
-                || transport.device.is_none()
-                || transport.device_anchor.is_none()
-            {
-                return Err(Error::VeraProvider(vera::ProviderError::Config(
-                    "a paired active Vera node requires switching, device credentials, and an RPC listener".into(),
-                )));
-            }
-            let validator = match &transport.validator {
-                Some(seed) => seed.clone(),
-                None => {
-                    let keyring = Arc::clone(&config.keyring);
-                    edge.spawn_blocking(move || validator_transport_seed(keyring.as_ref(), false))
-                        .await
-                        .map_err(Error::EdgeRuntime)??
-                }
-            };
-            vera_embedded::HostTransport {
-                validator: Some(validator),
-                allow_backups: true,
-                ..transport.clone()
-            }
-        }
+        EmbeddedVeraTransport::Provided(transport) => transport.clone(),
         EmbeddedVeraTransport::KeyringValidator {
             create,
             allow_backups,
@@ -73,32 +42,6 @@ pub(crate) async fn start(
             }
         }
     };
-    let (pins, use_remote_archive) = match &config.transport {
-        EmbeddedVeraTransport::PairedBackup { finality, .. } => (finality.as_ref(), true),
-        EmbeddedVeraTransport::PairedActive { finality, .. } => (Some(finality), false),
-        _ => (None, false),
-    };
-    let mut route = match &config.transport {
-        EmbeddedVeraTransport::PairedBackup { .. } => {
-            Some(transport.proof_rpc.clone().ok_or_else(|| {
-                Error::VeraProvider(vera::ProviderError::Config(
-                    "a paired backup requires an RPC route to the active device".into(),
-                ))
-            })?)
-        }
-        _ => None,
-    };
-    let finality_pin = pins.map(|pins| vera_embedded::Mldsa65ActivationPin {
-        epoch: pins.activation_epoch.get(),
-        scheme: pins.scheme,
-        commitment: pins.activation_commitment.into(),
-        archive: route.as_ref().filter(|_| use_remote_archive).map(|url| {
-            vera_embedded::Mldsa65EvidenceArchive {
-                url: url.clone(),
-                through_epoch: pins.required_through.get(),
-            }
-        }),
-    });
     let host = vera_embedded::HostConfig {
         transport,
         data_dir: config.data_dir.clone(),
@@ -109,35 +52,7 @@ pub(crate) async fn start(
         start_deadline: config.start_deadline,
         stop_deadline: config.stop_deadline,
     };
-    let paired_active = matches!(
-        &config.transport,
-        EmbeddedVeraTransport::PairedActive { .. }
-    );
-    let node = vera_embedded::HostedNode::start_serving_with_finality(
-        host,
-        config.rpc_listen,
-        finality_pin,
-        edge,
-    )
-    .await?;
-    if paired_active && route.is_none() {
-        let address = node.rpc_addr().ok_or_else(|| {
-            Error::VeraProvider(vera::ProviderError::Config(
-                "the paired active Vera node has no bound RPC listener".into(),
-            ))
-        })?;
-        route = Some(local_rpc_url(address));
-    }
-    let finality = route.clone().zip(pins);
-    let node = if let Some((url, _)) = &finality {
-        let endpoint = vera::vera_rs::HybridRpcEndpoint::new(url, node.genesis_id().into())
-            .map_err(|error| vera::ProviderError::Config(error.to_string()))
-            .map_err(Error::VeraProvider)?;
-        node.restore_hybrid_rpc(endpoint.clone()).await?;
-        node.with_hybrid_rpc(endpoint)
-    } else {
-        node
-    };
+    let node = vera_embedded::HostedNode::start_serving(host, config.rpc_listen, edge).await?;
     let threads = node.threads();
     tracing::info!(
         chain_id = node.chain_id(),
@@ -159,93 +74,21 @@ pub(crate) async fn start(
         .map_err(Error::VeraProvider)?
     };
     let transport = Arc::new(node.transport(config.tuning.request_timeout));
-    let rpc: Arc<dyn vera::vera_rs::RpcTransport> = match (route, node.hybrid_rpc()) {
-        (_, Some(endpoint)) => Arc::new(
-            transport.with_submission_relay(
-                vera::vera_rs::VeraRsClient::hybrid_http_transport(
-                    endpoint.clone(),
-                    config.tuning.request_timeout,
-                    edge,
-                )
-                .map_err(Error::VeraProvider)?,
-            ),
-        ),
-        (Some(url), None) => Arc::new(
-            transport.with_submission_relay(
-                vera::vera_rs::VeraRsClient::http_transport(
-                    url,
-                    config.tuning.request_timeout,
-                    edge,
-                )
-                .map_err(Error::VeraProvider)?,
-            ),
-        ),
-        (None, None) => transport.clone(),
-    };
-    let tuning = &config.tuning;
-    let provider = match finality {
-        Some((url, pins)) => {
-            let historical_key = node.home_trust_root()?.historical_key;
-            let signer = embedded_signer(&config.actor)?;
-            let endpoint = node
-                .hybrid_rpc()
-                .expect("pinned paired node has a shared endpoint");
-            let archive = Arc::new(
-                vera_embedded::VeraClient::new(url)
-                    .with_hybrid_endpoint(endpoint.clone())
-                    .map_err(|error| vera::ProviderError::Config(error.to_string()))
-                    .map_err(Error::VeraProvider)?,
-            );
-            vera::VeraRsProvider::with_live_transition_archive(
-                rpc,
-                transport,
-                archive,
-                &hex::encode(historical_key),
-                node.genesis_id(),
-                pins,
-                signer,
-                worker,
-                tuning,
-                event_bus,
-                edge,
-            )
-            .await
-        }
-        // The node runs in this process: its finality is rooted in its own
-        // genesis record, and later committees come from its committee
-        // evidence through the same transport.
-        None => {
-            vera::VeraRsProvider::with_transition(
-                rpc,
-                transport,
-                node.home_trust()?,
-                embedded_signer(&config.actor)?,
-                worker,
-                tuning,
-                event_bus,
-                edge,
-            )
-            .await
-        }
-    };
+    let provider = vera::VeraRsProvider::with_transition(
+        transport.clone(),
+        transport,
+        node.home_trust()?,
+        embedded_signer(&config.actor)?,
+        worker,
+        &config.tuning,
+        event_bus,
+        edge,
+    )
+    .await;
     let provider = Arc::new(provider.map_err(Error::VeraProvider)?);
     let mut setup = verified_acp_setup(provider, edge, config.tuning.request_timeout, store);
     setup.embedded_vera = Some(node);
     Ok(setup)
-}
-
-fn local_rpc_url(mut address: std::net::SocketAddr) -> String {
-    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-    match address {
-        SocketAddr::V4(ref mut address) if address.ip().is_unspecified() => {
-            address.set_ip(Ipv4Addr::LOCALHOST);
-        }
-        SocketAddr::V6(ref mut address) if address.ip().is_unspecified() => {
-            address.set_ip(Ipv6Addr::LOCALHOST);
-        }
-        _ => {}
-    }
-    format!("http://{address}")
 }
 
 fn embedded_signer(
@@ -294,21 +137,4 @@ fn validator_transport_seed(
     Ok(vera_embedded::TransportSeed::new(zeroize::Zeroizing::new(
         bytes,
     )))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::local_rpc_url;
-
-    #[test]
-    fn the_incumbent_uses_a_local_url_for_a_wildcard_listener() {
-        assert_eq!(
-            local_rpc_url("0.0.0.0:8050".parse().unwrap()),
-            "http://127.0.0.1:8050"
-        );
-        assert_eq!(
-            local_rpc_url("[::]:8050".parse().unwrap()),
-            "http://[::1]:8050"
-        );
-    }
 }

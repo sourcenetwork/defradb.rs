@@ -18,21 +18,6 @@ pub use crate::vera_config::VeraActor as EmbeddedVeraActor;
 pub enum EmbeddedVeraTransport {
     /// Use the supplied seeds and proof endpoint.
     Provided(vera_embedded::HostTransport),
-    /// Follow locally and relay signed writes to the active device's RPC endpoint.
-    PairedBackup {
-        /// Device credentials and the RPC route used to refresh proof evidence.
-        transport: vera_embedded::HostTransport,
-        /// Finality pins provisioned with the verified deployment anchor.
-        finality: Option<crate::Mldsa65FinalityConfig>,
-    },
-    /// Serve as a switchable active device and retain its authenticated follow route.
-    PairedActive {
-        /// Admitted device credentials. A supplied validator seed is used;
-        /// otherwise the keyring's slot is.
-        transport: vera_embedded::HostTransport,
-        /// Pinned finality of this deployment.
-        finality: crate::Mldsa65FinalityConfig,
-    },
     /// Use a validator seed in the configured keyring.
     KeyringValidator {
         /// Create the seed if it is absent when initializing a deployment.
