@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use super::addr::LinkAddr;
-use super::host::{DeviceToken, LinkId, LinkRequest};
+use super::host::{DeviceToken, LinkId, LinkRequest, Opening};
 
 /// Who opened a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,23 +211,27 @@ impl LinkTable {
 
     /// The model's `HostOpened` and `Inbound`: the host's channel is up. The
     /// link's address, or `None` when the table refuses it: an inbound link
-    /// past the limit, or a request it does not know.
-    pub fn opened(
-        &mut self,
-        request: Option<LinkRequest>,
-        device: DeviceToken,
-        link: LinkId,
-    ) -> Option<LinkAddr> {
-        let (dir, hint) = match request {
-            Some(request) => {
-                let (_, hint) = self.requests.remove(&request)?;
-                (Dir::Out, Some(hint))
+    /// past the limit, a request it does not know, or a link it holds
+    /// already. The last is a host reusing a handle it reported closed
+    /// before the endpoint took that close: the request it answered is
+    /// released all the same, so it holds no place.
+    pub fn opened(&mut self, opening: Opening, link: LinkId) -> Option<LinkAddr> {
+        if self.links.contains_key(&link) {
+            if let Opening::Asked(request) = opening {
+                self.open_failed(request);
             }
-            None => {
+            return None;
+        }
+        let (device, dir, hint) = match opening {
+            Opening::Asked(request) => {
+                let (device, hint) = self.requests.remove(&request)?;
+                (device, Dir::Out, Some(hint))
+            }
+            Opening::Accepted(device) => {
                 if !self.room() {
                     return None;
                 }
-                (Dir::In, None)
+                (device, Dir::In, None)
             }
         };
         let addr = self.take_slot();
@@ -460,7 +464,7 @@ mod tests {
         table.discovered(DeviceToken(2), node(3));
         let (request, device) = table.pump(admit_all)[0];
         assert_eq!(device, DeviceToken(1));
-        table.opened(Some(request), device, LinkId(1)).unwrap();
+        table.opened(Opening::Asked(request), LinkId(1)).unwrap();
         assert!(table.pump(admit_all).is_empty());
         table.lost(DeviceToken(1));
         table.closed(LinkId(1));
@@ -480,16 +484,42 @@ mod tests {
     #[test]
     fn an_inbound_link_past_the_limit_is_refused() {
         let mut table = LinkTable::new(node(2), 1);
-        assert!(table.opened(None, DeviceToken(1), LinkId(1)).is_some());
-        assert!(table.opened(None, DeviceToken(2), LinkId(2)).is_none());
+        assert!(table
+            .opened(Opening::Accepted(DeviceToken(1)), LinkId(1))
+            .is_some());
+        assert!(table
+            .opened(Opening::Accepted(DeviceToken(2)), LinkId(2))
+            .is_none());
+    }
+
+    #[test]
+    fn a_request_answered_with_a_handle_the_table_holds_is_released() {
+        let mut table = LinkTable::new(node(2), 2);
+        table.discovered(DeviceToken(1), node(1));
+        table.discovered(DeviceToken(2), node(3));
+        let asked = table.pump(admit_all);
+        let (first, second) = (asked[0].0, asked[1].0);
+        table.opened(Opening::Asked(first), LinkId(1)).unwrap();
+        assert!(table.opened(Opening::Asked(second), LinkId(1)).is_none());
+        assert_eq!(
+            table.entry(LinkId(1)).map(|entry| entry.device),
+            Some(DeviceToken(1)),
+            "the link the table holds goes on"
+        );
+        let asked = table.pump(admit_all);
+        assert_eq!(
+            asked.iter().map(|(_, device)| *device).collect::<Vec<_>>(),
+            vec![DeviceToken(2)],
+            "the released request's device is asked for again"
+        );
     }
 
     #[test]
     fn a_link_that_proves_this_node_is_never_ready_and_its_device_is_shut() {
         let mut table = LinkTable::new(node(2), 2);
         table.discovered(DeviceToken(1), node(1));
-        let (request, device) = table.pump(admit_all)[0];
-        table.opened(Some(request), device, LinkId(1)).unwrap();
+        let (request, _) = table.pump(admit_all)[0];
+        table.opened(Opening::Asked(request), LinkId(1)).unwrap();
         assert_eq!(table.proved(LinkId(1), node(2), admit_all), Proved::Liar);
         assert!(table.ready_addr(&node(2)).is_none());
         table.closed(LinkId(1));
@@ -503,14 +533,16 @@ mod tests {
     fn a_hello_naming_this_node_or_another_than_asked_for_shuts_the_device() {
         let mut table = LinkTable::new(node(2), 4);
         table.discovered(DeviceToken(1), node(1));
-        let (request, device) = table.pump(admit_all)[0];
-        table.opened(Some(request), device, LinkId(1)).unwrap();
+        let (request, _) = table.pump(admit_all)[0];
+        table.opened(Opening::Asked(request), LinkId(1)).unwrap();
         assert!(table.claimed(LinkId(1), &node(1)), "the node asked for");
         assert!(!table.blocked(DeviceToken(1)));
         assert!(!table.claimed(LinkId(1), &node(3)), "another node");
         assert!(table.blocked(DeviceToken(1)));
 
-        table.opened(None, DeviceToken(5), LinkId(2)).unwrap();
+        table
+            .opened(Opening::Accepted(DeviceToken(5)), LinkId(2))
+            .unwrap();
         table.discovered(DeviceToken(5), node(4));
         assert!(
             table.claimed(LinkId(2), &node(3)),
@@ -524,8 +556,8 @@ mod tests {
     fn a_shut_device_stays_shut_whatever_it_advertises_until_lost() {
         let mut table = LinkTable::new(node(2), 2);
         table.discovered(DeviceToken(1), node(1));
-        let (request, device) = table.pump(admit_all)[0];
-        table.opened(Some(request), device, LinkId(1)).unwrap();
+        let (request, _) = table.pump(admit_all)[0];
+        table.opened(Opening::Asked(request), LinkId(1)).unwrap();
         assert!(!table.claimed(LinkId(1), &node(3)));
         table.closed(LinkId(1));
         for hint in [node(3), node(4), node(1)] {
@@ -545,8 +577,8 @@ mod tests {
     fn a_lie_told_after_the_device_is_lost_still_closes_the_link() {
         let mut table = LinkTable::new(node(2), 2);
         table.discovered(DeviceToken(1), node(1));
-        let (request, device) = table.pump(admit_all)[0];
-        table.opened(Some(request), device, LinkId(1)).unwrap();
+        let (request, _) = table.pump(admit_all)[0];
+        table.opened(Opening::Asked(request), LinkId(1)).unwrap();
         table.lost(DeviceToken(1));
         assert!(!table.claimed(LinkId(1), &node(3)));
         assert_eq!(table.proved(LinkId(1), node(3), admit_all), Proved::Liar);
@@ -563,8 +595,8 @@ mod tests {
     fn a_link_asked_for_counts_for_its_node_after_the_device_is_lost() {
         let mut table = LinkTable::new(node(2), 4);
         table.discovered(DeviceToken(1), node(1));
-        let (request, device) = table.pump(admit_all)[0];
-        table.opened(Some(request), device, LinkId(1)).unwrap();
+        let (request, _) = table.pump(admit_all)[0];
+        table.opened(Opening::Asked(request), LinkId(1)).unwrap();
         table.lost(DeviceToken(1));
         table.discovered(DeviceToken(2), node(1));
         assert!(
@@ -577,8 +609,8 @@ mod tests {
     fn a_device_that_proves_another_node_is_shut_until_lost() {
         let mut table = LinkTable::new(node(2), 2);
         table.discovered(DeviceToken(1), node(1));
-        let (request, device) = table.pump(admit_all)[0];
-        table.opened(Some(request), device, LinkId(1)).unwrap();
+        let (request, _) = table.pump(admit_all)[0];
+        table.opened(Opening::Asked(request), LinkId(1)).unwrap();
         assert_eq!(table.proved(LinkId(1), node(3), admit_all), Proved::Liar);
         table.closed(LinkId(1));
         assert!(
@@ -599,9 +631,11 @@ mod tests {
         for (me, peer, own_kept) in [(2, 3, true), (2, 1, false)] {
             let mut table = LinkTable::new(node(me), 4);
             table.discovered(DeviceToken(1), node(peer));
-            let (request, device) = table.pump(admit_all)[0];
-            table.opened(Some(request), device, LinkId(1)).unwrap();
-            table.opened(None, DeviceToken(9), LinkId(2)).unwrap();
+            let (request, _) = table.pump(admit_all)[0];
+            table.opened(Opening::Asked(request), LinkId(1)).unwrap();
+            table
+                .opened(Opening::Accepted(DeviceToken(9)), LinkId(2))
+                .unwrap();
             assert_eq!(
                 table.proved(LinkId(1), node(peer), admit_all),
                 Proved::Ready
@@ -620,9 +654,11 @@ mod tests {
     fn a_kept_link_takes_over_the_address_of_the_link_it_replaces() {
         let mut table = LinkTable::new(node(2), 4);
         table.discovered(DeviceToken(1), node(1));
-        let (request, device) = table.pump(admit_all)[0];
-        let first = table.opened(Some(request), device, LinkId(1)).unwrap();
-        let second = table.opened(None, DeviceToken(9), LinkId(2)).unwrap();
+        let (request, _) = table.pump(admit_all)[0];
+        let first = table.opened(Opening::Asked(request), LinkId(1)).unwrap();
+        let second = table
+            .opened(Opening::Accepted(DeviceToken(9)), LinkId(2))
+            .unwrap();
         assert_eq!(table.proved(LinkId(1), node(1), admit_all), Proved::Ready);
         assert_eq!(table.route(&first), Some(LinkId(1)));
         assert_eq!(
@@ -645,14 +681,18 @@ mod tests {
     fn a_peers_next_link_comes_back_at_its_home_address() {
         let mut table = LinkTable::new(node(2), 4);
         table.discovered(DeviceToken(1), node(3));
-        let (request, device) = table.pump(admit_all)[0];
-        let home = table.opened(Some(request), device, LinkId(1)).unwrap();
+        let (request, _) = table.pump(admit_all)[0];
+        let home = table.opened(Opening::Asked(request), LinkId(1)).unwrap();
         assert_eq!(table.proved(LinkId(1), node(3), admit_all), Proved::Ready);
         table.closed(LinkId(1)).unwrap();
         assert_eq!(table.route(&home), None, "no link carries it while away");
-        let other = table.opened(None, DeviceToken(5), LinkId(2)).unwrap();
+        let other = table
+            .opened(Opening::Accepted(DeviceToken(5)), LinkId(2))
+            .unwrap();
         assert_ne!(other.slot, home.slot, "a home's slot goes to no one else");
-        table.opened(None, DeviceToken(1), LinkId(3)).unwrap();
+        table
+            .opened(Opening::Accepted(DeviceToken(1)), LinkId(3))
+            .unwrap();
         assert_eq!(table.proved(LinkId(3), node(3), admit_all), Proved::Ready);
         assert_eq!(table.route(&home), Some(LinkId(3)));
         assert_eq!(table.ready_addr(&node(3)), Some(home));
@@ -661,9 +701,13 @@ mod tests {
     #[test]
     fn a_slot_no_home_holds_gets_a_new_generation_and_old_packets_find_no_link() {
         let mut table = LinkTable::new(node(2), 1);
-        let first = table.opened(None, DeviceToken(1), LinkId(1)).unwrap();
+        let first = table
+            .opened(Opening::Accepted(DeviceToken(1)), LinkId(1))
+            .unwrap();
         table.closed(LinkId(1));
-        let second = table.opened(None, DeviceToken(2), LinkId(2)).unwrap();
+        let second = table
+            .opened(Opening::Accepted(DeviceToken(2)), LinkId(2))
+            .unwrap();
         assert_eq!(first.slot, second.slot);
         assert_ne!(first.generation, second.generation);
         assert_eq!(table.proved(LinkId(2), node(3), admit_all), Proved::Ready);
@@ -674,7 +718,9 @@ mod tests {
     #[test]
     fn a_link_routes_only_once_proved() {
         let mut table = LinkTable::new(node(2), 1);
-        let addr = table.opened(None, DeviceToken(1), LinkId(1)).unwrap();
+        let addr = table
+            .opened(Opening::Accepted(DeviceToken(1)), LinkId(1))
+            .unwrap();
         assert_eq!(table.route(&addr), None);
         assert_eq!(table.proved(LinkId(1), node(1), |_| false), Proved::Refused);
         assert_eq!(table.route(&addr), None);
