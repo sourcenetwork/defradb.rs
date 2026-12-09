@@ -37,6 +37,7 @@ mod error;
 mod exchange;
 mod fetch_stats;
 mod hub;
+mod hub_members;
 mod inbound_budget;
 mod local_link;
 mod protocol_stream;
@@ -64,6 +65,7 @@ pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use endpoint::spawn_endpoint;
 pub use error::{Error, Result};
 pub use hub::{check_hub_count, spawn_hub, HubConfig};
+pub use hub_members::{hub_member_count, HubRefusals, MAX_COUNTED_PEERS};
 pub use inbound_budget::peer_share_bytes;
 /// An in-memory radio for tests of local links.
 #[cfg(any(test, feature = "testing"))]

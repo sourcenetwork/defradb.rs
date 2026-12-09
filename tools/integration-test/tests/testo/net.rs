@@ -3,6 +3,7 @@ mod car_serve_admission;
 mod cli_hub;
 mod disjoint_groups;
 mod gossip_admission;
+mod hub_members;
 mod large_update;
 mod multipart_car;
 mod nac_bootstrap;

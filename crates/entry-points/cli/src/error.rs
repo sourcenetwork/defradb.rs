@@ -159,8 +159,16 @@ pub enum Error {
     #[error("signal handling error: {0}")]
     Signal(String),
 
+    #[error("failed to serve the hub diagnostics on {address}: {source}")]
+    HubDiagnosticsBind {
+        address: std::net::SocketAddr,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("purge stopped the node without wiping it: {0}")]
     PurgeTeardown(String),
+
     #[error("JSON serialization error: {0}")]
     JsonSerialization(#[from] serde_json::Error),
 
