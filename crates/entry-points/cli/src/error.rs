@@ -147,6 +147,9 @@ pub enum Error {
     #[error("crypto error: {0}")]
     Crypto(#[from] crypto::Error),
 
+    #[error("{0}")]
+    CompiledQueries(#[from] db::Error),
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 

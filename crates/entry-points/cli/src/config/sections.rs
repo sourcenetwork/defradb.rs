@@ -106,6 +106,16 @@ pub struct ApiConfig {
     /// set, instead of rebuilding it per query. Default: true.
     #[serde(default = "default_introspection_cache")]
     pub introspection_cache: bool,
+    /// Compile the queries the node runs and keep the compiled form. Default: true.
+    #[serde(default = "default_compiled_queries")]
+    pub compiled_queries: bool,
+    /// Tell peers the query shapes this node compiled and prepare the ones they tell. It takes
+    /// effect with P2P and compiled queries on. Default: true.
+    #[serde(default = "default_compiled_query_sharing")]
+    pub compiled_query_sharing: bool,
+    /// On-disk limit of the compiled queries in bytes. Default: 536870912 (512 MiB).
+    #[serde(default = "default_compiled_query_cache_bytes")]
+    pub compiled_query_cache_bytes: u64,
     /// Postgres wire protocol address (empty = disabled). Default: "" (disabled).
     #[cfg(feature = "postgres")]
     #[serde(default)]
@@ -160,6 +170,18 @@ fn default_introspection_cache() -> bool {
     true
 }
 
+fn default_compiled_queries() -> bool {
+    true
+}
+
+fn default_compiled_query_sharing() -> bool {
+    true
+}
+
+fn default_compiled_query_cache_bytes() -> u64 {
+    db::compiled_queries::DEFAULT_CACHE_BYTES
+}
+
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
@@ -182,6 +204,9 @@ impl Default for ApiConfig {
             query_max_fragment_nesting: default_query_max_fragment_nesting(),
             query_max_join_rows: default_query_max_join_rows(),
             introspection_cache: default_introspection_cache(),
+            compiled_queries: default_compiled_queries(),
+            compiled_query_sharing: default_compiled_query_sharing(),
+            compiled_query_cache_bytes: default_compiled_query_cache_bytes(),
             #[cfg(feature = "postgres")]
             pg_address: String::new(),
         }

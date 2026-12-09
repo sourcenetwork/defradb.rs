@@ -66,6 +66,9 @@ fn default_start_args() -> StartArgs {
         p2p_max_active_pushes_per_peer: None,
         max_merge_depth: None,
         query_timeout: None,
+        no_compiled_queries: None,
+        no_compiled_query_sharing: None,
+        compiled_query_cache_bytes: None,
         transaction_idle_timeout: None,
         transaction_cleanup_interval: None,
         query_max_depth: None,
@@ -221,6 +224,9 @@ fn test_apply_to_config_all_flags() {
         p2p_max_active_pushes_per_peer: Some(3),
         max_merge_depth: Some(2048),
         query_timeout: Some(45),
+        no_compiled_queries: Some(true),
+        no_compiled_query_sharing: Some(true),
+        compiled_query_cache_bytes: Some(32 * 1024 * 1024),
         transaction_idle_timeout: Some(900),
         transaction_cleanup_interval: Some(30),
         query_max_depth: Some(12),
@@ -286,6 +292,9 @@ fn test_apply_to_config_all_flags() {
     assert!(config.datastore.at_rest_encryption);
     assert_eq!(config.replicator_retry_intervals, vec![10, 20, 30]);
     assert_eq!(config.api.query_timeout, 45);
+    assert!(!config.api.compiled_queries);
+    assert!(!config.api.compiled_query_sharing);
+    assert_eq!(config.api.compiled_query_cache_bytes, 32 * 1024 * 1024);
     assert_eq!(config.api.transaction_idle_timeout, 900);
     assert_eq!(config.api.transaction_cleanup_interval, 30);
     assert_eq!(config.api.query_max_depth, 12);
@@ -445,6 +454,9 @@ const QUERY_START_FLAGS: &[&str] = &[
     "query-max-filter-depth",
     "query-max-fragment-nesting",
     "query-max-join-rows",
+    "no-compiled-queries",
+    "no-compiled-query-sharing",
+    "compiled-query-cache-bytes",
 ];
 
 // Consumed by start/server_acp.rs provider construction.

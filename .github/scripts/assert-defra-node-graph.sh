@@ -48,6 +48,7 @@ unique_crate_names() {
 
 assert_present defra-node vera
 assert_present defra-node wasmtime
+assert_present defra-node cranelift-codegen
 # The CLI always runs P2P, over pinc.
 assert_present cli pinc
 

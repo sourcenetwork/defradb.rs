@@ -440,6 +440,12 @@ pub struct NodeConfig {
     pub relationship_lookup_timeout: Option<Duration>,
     /// The introspection cache; `None` keeps it on.
     pub introspection_cache: Option<bool>,
+    /// Compiled queries; `None` keeps them on.
+    pub compiled_queries: Option<bool>,
+    /// On-disk limit of the compiled queries in bytes; `None` keeps the default.
+    pub compiled_query_cache_bytes: Option<u64>,
+    /// Telling peers the query shapes compiled and preparing theirs; `None` keeps it on.
+    pub compiled_query_sharing: Option<bool>,
     /// The embedder's check on replicated documents; `None` keeps them all.
     pub replication_filter: Option<ReplicationFilterHandle>,
     /// The gate index backfills pass before each batch; `None` holds none.

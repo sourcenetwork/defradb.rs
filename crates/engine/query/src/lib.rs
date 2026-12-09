@@ -40,6 +40,7 @@ pub mod select_convert;
 pub mod executor;
 pub mod rest;
 pub mod runner;
+pub mod sagax_bridge;
 pub mod subscription;
 #[cfg(test)]
 pub mod test_utils;

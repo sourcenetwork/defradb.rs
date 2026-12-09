@@ -1,6 +1,7 @@
 mod backup;
 mod block;
 mod collection;
+mod compiled_queries;
 mod dac;
 mod document;
 mod embedding;
@@ -31,6 +32,7 @@ mod wait;
 pub use backup::*;
 pub use block::*;
 pub use collection::*;
+pub use compiled_queries::{CompiledQueryFiles, CompiledQueryReport};
 pub use dac::*;
 pub use document::*;
 pub use embedding::*;
@@ -202,6 +204,8 @@ client_actions! {
         PeerPath,
         ArmCommitFault,
         StorageStats,
+        CompiledQueryFiles,
+        CompiledQueryReport,
         Connect,
         Parallel,
         AllowStreamPeer,

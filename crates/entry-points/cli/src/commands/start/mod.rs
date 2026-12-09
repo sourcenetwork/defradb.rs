@@ -219,6 +219,18 @@ pub struct StartArgs {
     #[arg(long)]
     pub query_timeout: Option<u64>,
 
+    /// Run queries without compiling them
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
+    pub no_compiled_queries: Option<bool>,
+
+    /// Do not tell peers the query shapes compiled, and do not prepare theirs
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
+    pub no_compiled_query_sharing: Option<bool>,
+
+    /// On-disk limit of the compiled queries in bytes (at least 16777216, default: 536870912)
+    #[arg(long)]
+    pub compiled_query_cache_bytes: Option<u64>,
+
     /// Max idle age for explicit HTTP transactions in seconds (0 = disabled, default: 600)
     #[arg(long)]
     pub transaction_idle_timeout: Option<u64>,
@@ -695,6 +707,15 @@ impl StartArgs {
         }
         if let Some(timeout) = self.query_timeout {
             config.api.query_timeout = timeout;
+        }
+        if let Some(off) = self.no_compiled_queries {
+            config.api.compiled_queries = !off;
+        }
+        if let Some(off) = self.no_compiled_query_sharing {
+            config.api.compiled_query_sharing = !off;
+        }
+        if let Some(bytes) = self.compiled_query_cache_bytes {
+            config.api.compiled_query_cache_bytes = bytes;
         }
         if let Some(timeout) = self.transaction_idle_timeout {
             config.api.transaction_idle_timeout = timeout;
