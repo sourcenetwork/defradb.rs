@@ -157,28 +157,26 @@ where
                 }
             }
             // The core's autocommit decision for the identity the attempts
-            // act as (the wildcard when none), recorded for the batch.
+            // act as (the wildcard when none), recorded for the batch: one
+            // request per operation, its Go order decided in one call and
+            // answered with the permission refused, if any.
             let context = self.context().into_owned().with_txn(None).with_identity(
                 (!effective_identity.is_wildcard()).then(|| effective_identity.to_string()),
             );
-            for permission in permissions
-                .into_iter()
-                .flat_map(acp::nac::NodePermission::go_order)
-            {
-                let allowed = match self
+            for permission in permissions {
+                let refused = match self
                     .registry
                     .check_node_access_as(&context, permission)
                     .await
                 {
-                    Ok(()) => true,
-                    Err(refusal)
-                        if refusal
-                            .to_string()
-                            .starts_with("not authorized to perform operation") =>
+                    Ok(()) => None,
+                    Err(refusal) => match refusal
+                        .to_string()
+                        .strip_prefix("not authorized to perform operation. Permission: ")
                     {
-                        false
-                    }
-                    Err(error) => return Err(QueryError::execution(error.to_string())),
+                        Some(refused) => Some(refused.to_string()),
+                        None => return Err(QueryError::execution(refusal.to_string())),
+                    },
                 };
                 let exact_request =
                     serde_json::to_vec(&(effective_identity.to_string(), permission.as_str()))
@@ -187,7 +185,7 @@ where
                     crate::prepared::PreparedInputKind::NodePermission,
                     exact_request,
                 );
-                let response = serde_json::to_vec(&allowed)
+                let response = serde_json::to_vec(&refused)
                     .map_err(|error| QueryError::execution(error.to_string()))?;
                 prepared.inputs.insert(request, Arc::<[u8]>::from(response));
             }

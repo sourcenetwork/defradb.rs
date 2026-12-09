@@ -167,11 +167,12 @@ async fn check_encrypted_index_access_in<S>(
 where
     S: Store,
 {
-    for needed in [NodePermission::CollectionGet, permission] {
-        db.check_node_access_in_txn(context, txn.acpstore()?, needed)
-            .await?;
-    }
-    Ok(())
+    db.check_node_permissions_in_txn(
+        context,
+        txn.acpstore()?,
+        &[NodePermission::CollectionGet, permission],
+    )
+    .await
 }
 
 impl<S> DB<S>

@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "db, acp, http, cli, ffi, defra-node";
+pub(super) const CRATES: &str = "db, acp, zanzibar, http, cli, ffi, defra-node";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -62,10 +62,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "INV_NoEffectWithoutPermission / INV_RefusalNamesGoFirst / INV_EdgeSeesReturnedRevoke",
         axis: Tla,
-        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/database/db/src/write/autocommit/batch.rs check_attempt_node_access; crates/database/db/src/txn/registry/indexes.rs check_access_in, add_encrypted_index_in_txn_for, delete_encrypted_index_in_txn_for, encrypted_indexes_in_txn_for, all_encrypted_indexes_in_txn_for; crates/database/db/src/collection/encrypted_index.rs DB::add_encrypted_index_as, DB::delete_encrypted_index_as, DB::encrypted_indexes_as, DB::all_encrypted_indexes_as; crates/engine/query/src/runner/turn.rs lent, lent_node_permission; crates/entry-points/defra-node/src/ops/request.rs admitted_caller, txn_owner; crates/engine/query/src/runner/executor.rs check_nac; crates/database/db/src/nac/mod.rs NacManager::check_permission; crates/database/db/src/nac/edge.rs refresh_edge, refresh_edge_on_commit, refresh_guard, RefreshGuard, reload_after_commit, EdgeGrants::publish, EdgeSnapshot::check, check_all, decide; crates/engine/acp/src/nac/node_acp/snapshot.rs copy_into; crates/database/db/src/nac/write.rs in_write; crates/database/db/src/nac/mod.rs initialize, enable, purge; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::build",
+        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/engine/acp/src/nac/node_acp/operations.rs NodeACP::check_in_order; crates/building-blocks/zanzibar/src/engine/mod.rs PermissionEngine::check_in_order; crates/database/db/src/nac/trait_impl.rs decide_in_txn, decide_bound_in_txn; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn, check_node_permissions_in_txn; crates/database/db/src/write/autocommit/batch.rs check_attempt_node_access; crates/database/db/src/txn/registry/indexes.rs check_access_in, add_encrypted_index_in_txn_for, delete_encrypted_index_in_txn_for, encrypted_indexes_in_txn_for, all_encrypted_indexes_in_txn_for; crates/database/db/src/collection/encrypted_index.rs DB::add_encrypted_index_as, DB::delete_encrypted_index_as, DB::encrypted_indexes_as, DB::all_encrypted_indexes_as; crates/engine/query/src/runner/turn.rs refused_by_node_access, lent_node_permission; crates/entry-points/defra-node/src/ops/request.rs admitted_caller, txn_owner; crates/engine/query/src/runner/executor.rs check_nac; crates/database/db/src/nac/mod.rs NacManager::check_permission; crates/database/db/src/nac/edge.rs refresh_edge, refresh_edge_on_commit, refresh_guard, RefreshGuard, reload_after_commit, EdgeGrants::publish, EdgeSnapshot::check, check_all, decide; crates/engine/acp/src/nac/node_acp/snapshot.rs copy_into; crates/database/db/src/nac/write.rs in_write; crates/database/db/src/nac/mod.rs initialize, enable, purge; crates/entry-points/defra-node/src/node_builder.rs NodeBuilder::build",
         model_ref: "MC_NacOrder_{Green,Red_SkipGet,Red_OwnFirst,Red_AnonAsNode,Red_OutsideTxn,Red_EdgeOwnOnly,Red_StaleEdge,Red_NoWithdraw}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/cli/src/nac_adapter_tests.rs a_returned_revocation_refuses_the_next_edge_check, the_snapshot_decides_every_permission_as_the_engine_does; crates/database/db/tests/nac/dropped_write.rs a_revoke_dropped_after_its_commit_still_checks_the_edge",
+        bound_by: "crates/entry-points/cli/src/nac_adapter_tests.rs a_returned_revocation_refuses_the_next_edge_check, the_snapshot_decides_every_permission_as_the_engine_does; crates/database/db/tests/nac/dropped_write.rs a_revoke_dropped_after_its_commit_still_checks_the_edge; crates/database/db/tests/nac/transaction_scope.rs one_decision_names_the_first_permission_missing",
     },
     Property {
         // #3716, #2611, defra.acp.nac_core_decision: the database core makes
@@ -79,7 +79,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "INV_NoEffectWithoutPermission / INV_OneDecision / INV_RefusedStreamEnds: every surface gets the core's one node-access decision",
         axis: Tla,
-        anchor: "crates/database/db/src/access/nac.rs DB::check_node_access_as, DB::check_node_access_in_txn, DB::holds_node_permission_in_txn; crates/database/db/src/txn/registry/mod.rs DbTransactionRegistry::check_node_access_in_txn_as; crates/database/db/src/txn/registry/lifecycle.rs check_node_access_as; crates/engine/query/src/runner/executor.rs check_nac, permission_for_operation; crates/engine/query/src/runner/turn.rs turn_node_permission, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs LensedDocFetcher::check_node_permission, LensedDocFetcher::dac_bypass; crates/engine/query/src/rest/operations.rs RestOperationsImpl::check_read_access; crates/database/db/src/block/verify.rs authorized_signed_block_bytes_as, check_signature_access; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/query_context.rs check_node_access; crates/engine/query/src/subscription.rs OpenFailure",
+        anchor: "crates/database/db/src/access/nac.rs DB::check_node_access_as, DB::check_node_access_in_txn, DB::decide_node_permissions_in_txn; crates/database/db/src/txn/registry/mod.rs DbTransactionRegistry::check_node_access_in_txn_as; crates/database/db/src/txn/registry/lifecycle.rs check_node_access_as; crates/engine/query/src/runner/executor.rs check_nac, permission_for_operation; crates/engine/query/src/runner/turn.rs turn_node_permission, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs LensedDocFetcher::check_node_permissions, LensedDocFetcher::dac_bypass; crates/engine/query/src/rest/operations.rs RestOperationsImpl::check_read_access; crates/database/db/src/block/verify.rs authorized_signed_block_bytes_as, check_signature_access; crates/surfaces/http/src/auth_middleware.rs auth_middleware; crates/surfaces/http/src/query_context.rs check_node_access; crates/engine/query/src/subscription.rs OpenFailure",
         model_ref: "MC_NodeAccessCore_{Green,Red_SurfaceOnlyCheck,Red_TxnSkipsCheck,Red_TxnReadsOutside,Red_RunnerOwnCheck,Red_TxnNoNodeBypass,Red_SubscriptionKeepsOpen}.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -94,7 +94,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "NodeAccessCore.same_answer_on_every_surface / txn_answers_as_autocommit / node_always_allowed / refusal_is_first_missing / landed_write_holds_at_commit / rest_read_refused_get_collection_first / signed_block_needs_verify_signature / refused_stream_is_only_its_refusal",
         axis: Lean,
-        anchor: "crates/database/db/src/access/nac.rs DB::check_node_access_as, DB::check_node_access_in_txn, DB::holds_node_permission_in_txn; crates/engine/query/src/runner/executor.rs check_nac; crates/engine/query/src/rest/operations.rs RestOperationsImpl::check_read_access; crates/database/db/src/block/verify.rs check_signature_access; crates/engine/query/src/subscription.rs OpenFailure",
+        anchor: "crates/database/db/src/access/nac.rs DB::check_node_access_as, DB::check_node_access_in_txn, DB::decide_node_permissions_in_txn; crates/engine/query/src/runner/executor.rs check_nac; crates/engine/query/src/rest/operations.rs RestOperationsImpl::check_read_access; crates/database/db/src/block/verify.rs check_signature_access; crates/engine/query/src/subscription.rs OpenFailure",
         model_ref: "NodeAccessCore (lake build)",
         tiers: &[Boundary],
         bound_by: "",
@@ -116,7 +116,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Node access control operations",
         name: "goOrder_collection_write / goOrder_alone / firstMissing_none_iff / firstMissing_some / allowed_needs_both / refused_get_collection_first / no_bypass_when_off / no_bypass_anonymous / no_bypass_when_denied / bypass_iff_held",
         axis: Lean,
-        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn; crates/engine/query/src/runner/turn.rs lent, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied; crates/surfaces/p2p-adapter/src/pinc.rs PincP2PAdapter::check_nac",
+        anchor: "crates/engine/acp/src/nac/permission.rs NodePermission::go_order; crates/engine/acp/src/nac/node_acp/operations.rs NodeACP::check_in_order; crates/building-blocks/zanzibar/src/engine/mod.rs PermissionEngine::check_in_order; crates/database/db/src/access/nac.rs check_node_access_as, check_node_access_in_txn, check_node_permissions_in_txn; crates/engine/query/src/runner/turn.rs refused_by_node_access, lent_node_permission; crates/database/db/src/read/lensed/fetcher/mod.rs dac_bypass; crates/foundation/defra-core/src/request_context.rs RequestContext::with_dac_bypass_denied; crates/surfaces/p2p-adapter/src/pinc.rs PincP2PAdapter::check_nac",
         model_ref: "NacOrder (lake build)",
         tiers: &[Boundary],
         bound_by: "",

@@ -28,15 +28,19 @@
 //! or any admin can perform any operation.
 
 mod dac_bypass;
+mod decision;
 mod delegation;
+mod go_order;
 mod node_acp;
 mod permission;
 mod policy;
 
 pub use dac_bypass::should_bypass_dac;
+pub use decision::NodeDecision;
 pub use delegation::{
     DelegationFacts, NacRelation, PermissionProvenance, PermissionVia, ADMIN_CLASS,
 };
+pub use go_order::GoOrder;
 pub use node_acp::{NacStatus, NodeACP, NodeAcpOperations, ScopeTry, NODE_OBJECT_ID};
 pub use permission::NodePermission;
 pub use policy::{
