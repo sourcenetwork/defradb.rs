@@ -23,6 +23,7 @@ URL = 'https://github.com/sourcenetwork/vera.rs'
 PIN, OTHER = 'a' * 40, 'b' * 40
 DEPENDENCIES = '[dependencies]\n'
 SDK = DEPENDENCIES + 'vera-client = "0.1.2"\nvera-domain = "0.1.2"\nvera-modules = "0.1.2"\n'
+LIGHT_CLIENT = 'acp-light-client = { package = "vera-light-client", version = "0.1.2" }\n'
 HARNESS = 'vera-harness = { git = "' + URL + '", rev = "' + PIN + '" }\n'
 # A node manifest with one Vera dependency at the harness pin, and one with two.
 PINNED = DEPENDENCIES + 'vera-jsonrpc = { git = "' + URL + '", rev = "' + PIN + '" }\n'
@@ -36,10 +37,10 @@ class Tests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
 
     def sdk_fixture(self):
-        for file, harness in zip(driver.SDK_MANIFESTS, (False, True)):
+        for file, extra in zip(driver.SDK_MANIFESTS, (LIGHT_CLIENT, HARNESS)):
             path = self.root / file
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(SDK + (HARNESS if harness else ''))
+            path.write_text(SDK + extra)
         for file in driver.NODE_MANIFESTS:
             path = self.root / file
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,12 +154,48 @@ class Tests(unittest.TestCase):
         self.sdk_fixture()
         sdk = self.root / driver.SDK_MANIFESTS[0]
         original = sdk.read_text()
-        light_client = 'acp-light-client = { package = "vera-light-client", git = "%s", rev = "%s" }\n'
-        sdk.write_text(original + light_client % (URL, PIN))
+        node = 'vera-node = { git = "%s", rev = "%s" }\n'
+        sdk.write_text(original + node % (URL, PIN))
         self.assertEqual(driver.revision(self.root), PIN)
-        sdk.write_text(original + light_client % (URL, OTHER))
+        sdk.write_text(original + node % (URL, OTHER))
         with self.assertRaisesRegex(ValueError, 'revision is missing or ambiguous'):
             driver.revision(self.root)
+
+    def test_the_light_client_is_held_to_the_sdk_version_in_every_form(self):
+        self.sdk_fixture()
+        sdk = self.root / driver.SDK_MANIFESTS[0]
+        node = self.root / driver.NODE_MANIFESTS[0]
+        for accepted in (
+            LIGHT_CLIENT,
+            'vera-light-client = "0.1.2"\n',
+            'acp-light-client = { version = "0.1.2", package = "vera-light-client" }\n',
+            '[dev-dependencies.acp-light-client]\npackage = "vera-light-client"\nversion = "0.1.2"\n',
+        ):
+            sdk.write_text(SDK + accepted)
+            with self.subTest(accepted=accepted):
+                self.assertEqual(driver.revision(self.root), PIN)
+        for refused in (
+            '',
+            'acp-light-client = { package = "vera-light-client", version = "*" }\n',
+            'acp-light-client = { package = "vera-light-client", version = "0.1.3" }\n',
+            'acp-light-client = { package = "vera-light-client", version = "^0.1.2" }\n',
+            'acp-light-client = { package = "vera-light-client", git = "' + URL + '", rev = "' + PIN + '" }\n',
+            'acp-light-client = { package = "vera-light-client", version = "0.1.2", path = "../light" }\n',
+            'acp-light-client = { package = "vera-light-client", workspace = true }\n',
+            'vera-light-client = { version = "0.1.2", registry = "mirror" }\n',
+            'vera-light-client = "0.1.3"\n',
+            LIGHT_CLIENT + '[dev-dependencies]\nvera-light-client = "0.1.2"\n',
+        ):
+            sdk.write_text(SDK + refused)
+            with self.subTest(refused=refused), self.assertRaises(ValueError):
+                driver.revision(self.root)
+        sdk.write_text(SDK + LIGHT_CLIENT)
+        node.write_text(NODE + '[dev-dependencies]\n' + LIGHT_CLIENT)
+        self.assertEqual(driver.revision(self.root), PIN)
+        for refused in (LIGHT_CLIENT.replace('0.1.2', '0.1.3'), LIGHT_CLIENT.replace('0.1.2', '*')):
+            node.write_text(NODE + '[dev-dependencies]\n' + refused)
+            with self.subTest(node=refused), self.assertRaises(ValueError):
+                driver.revision(self.root)
 
     def test_node_crates_must_pin_the_harness_revision_on_every_vera_dependency(self):
         self.sdk_fixture()
@@ -282,7 +319,7 @@ class Tests(unittest.TestCase):
             with self.subTest(second=second), self.assertRaises(ValueError):
                 driver.revision(self.root)
         harness.write_text(SDK + HARNESS)
-        sdk.write_text(SDK.replace('vera-domain = "0.1.2"', 'vera-domain="0.1.2"  # published'))
+        sdk.write_text(SDK.replace('vera-domain = "0.1.2"', 'vera-domain="0.1.2"  # published') + LIGHT_CLIENT)
         self.assertEqual(driver.revision(self.root), PIN)
         for extra in (
             '[dev-dependencies]\nvera-client="0.1.1"\n',
@@ -297,7 +334,7 @@ class Tests(unittest.TestCase):
             '[dev-dependencies]\nsdk.package = "vera-modules"\nsdk.version = "9.9.9"\n',
             '[dev-dependencies.sdk]\npackage = "vera-client"\nversion = "9.9.9"\n',
         ):
-            sdk.write_text(SDK + extra)
+            sdk.write_text(SDK + LIGHT_CLIENT + extra)
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 driver.revision(self.root)
         for unrelated in (
@@ -309,7 +346,7 @@ class Tests(unittest.TestCase):
             '[package.metadata.dependencies]\nvera-client = { version = "9.9.9" }\n',
             '[dependencies.other]\nversion = "1.0.0"\nfeatures = [\n    "vera-domain",\n]\n',
         ):
-            sdk.write_text(SDK + unrelated)
+            sdk.write_text(SDK + LIGHT_CLIENT + unrelated)
             with self.subTest(unrelated=unrelated):
                 self.assertEqual(driver.revision(self.root), PIN)
 
@@ -464,7 +501,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(runs['compile-native'][3]['VERAD_BINARY'], '/staged/verad')
         tests = [c for c in runner.calls if c[0] == 'test']
         self.assertEqual(len(tests), 1 + len(driver.LIVE_CASES))
-        self.assertEqual(len(tests[0][4]), 124)
+        self.assertEqual(len(tests[0][4]), len(driver.UNIT_TESTS))
         self.assertEqual({c[1] for c in tests[1:]}, {phase for phase, _ in driver.LIVE_CASES})
         for _, _, _, selectors, expected in tests[1:]:
             self.assertEqual(selectors, [expected[0], '--exact'])

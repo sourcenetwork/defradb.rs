@@ -9,6 +9,19 @@ pub struct ProviderPolicyInfo {
     pub raw_policy: Option<String>,
 }
 
+/// The provider's registration state for one object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectRegistration {
+    /// The object is live and owned by this actor.
+    Live(String),
+    /// The object was registered and has since been archived.
+    Archived,
+    /// The object was never registered under a policy that is still live.
+    Absent,
+    /// The object is absent because its policy is no longer live.
+    RetiredPolicy,
+}
+
 #[derive(Clone, Copy)]
 pub struct ActorRelationshipQuery<'a> {
     pub requester: &'a str,
@@ -61,6 +74,11 @@ pub struct AcpLightClientStatus {
     pub cache_entries: usize,
     pub last_invalidation_height: u64,
     pub connected: bool,
+    /// Signed requests a switch of the deployment's active device voided
+    /// that wait, owed, while this device's Vera node is a backup; they are
+    /// sent again once it is active. At most the confirmation journal's
+    /// bound.
+    pub owed_replays: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -121,6 +139,12 @@ pub enum ProviderError {
     /// that time is taken.
     #[error("delegation refused: {0}")]
     DelegationOutsideWindow(acp::DelegationWindow),
+}
+
+impl AsRef<dyn std::error::Error + Send + Sync + 'static> for ProviderError {
+    fn as_ref(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        self
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -536,6 +560,25 @@ pub trait VeraProvider: MaybeSendSync {
         object_id: &str,
     ) -> crate::Result<(bool, String)>;
 
+    /// Read whether `object_id` is live, archived, absent under a live policy,
+    /// or absent because its policy retired. Providers that cannot tell the
+    /// absent cases apart report no registration for either.
+    async fn query_object_registration(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        object_id: &str,
+    ) -> crate::Result<ObjectRegistration> {
+        let (registered, owner) = self
+            .query_object_owner(policy_id, resource, object_id)
+            .await?;
+        Ok(if registered {
+            ObjectRegistration::Live(owner)
+        } else {
+            ObjectRegistration::Absent
+        })
+    }
+
     /// Read complete assignment evidence. Callers must authorize its disclosure.
     async fn read_certified_assignments(
         &self,
@@ -639,10 +682,7 @@ pub trait VeraProvider: MaybeSendSync {
     /// provider may act under now: signed by its issuer, current, and naming
     /// this provider's worker and deployment. `None` when `token` is not a
     /// delegation at all, so the caller is authenticated some other way.
-    fn caller_of_delegation(
-        &self,
-        _token: &str,
-    ) -> Option<crate::Result<acp::AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, _token: &str) -> Option<crate::Result<identity::auth::Caller>> {
         None
     }
 

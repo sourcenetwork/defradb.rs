@@ -117,7 +117,7 @@ jobs:
     name: Quick benchmark
     needs: [scope, approval]
     if: needs.scope.outputs.run == 'true' && needs.approval.outputs.approved == 'true'
-    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('runs-on={0}-{1}/spot=false/family=c7i.4xlarge/env=v3/extras=s3-cache', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('runs-on={0}-{1}/spot=false/family=c7i.4xlarge/env=v3/extras=s3-cache+real-fsync', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 60
     permissions:
       contents: read

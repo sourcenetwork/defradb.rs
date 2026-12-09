@@ -21,6 +21,7 @@ use p2p::transport::TransportEvent;
 
 use super::addr::node_to_peer_id;
 use super::endpoint::Node;
+use super::local_link::LinkAddr;
 use super::services::{self, MAX_SHARED_PEERS};
 use super::wire;
 
@@ -56,7 +57,8 @@ where
                 .await
                 .ok()
                 .and_then(|stats| stats.route)
-                .map(|(_, remote)| remote);
+                .map(|(_, remote)| remote)
+                .filter(|remote| !LinkAddr::is_link(remote));
             let record = self.directory.get(&peer);
             if addr.is_some() || record.is_some() {
                 shared.push(SharedPeer {

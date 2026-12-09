@@ -43,6 +43,7 @@ fn description(algorithm: VectorAlgorithm, hnsw: Option<HnswParams>) -> IndexDes
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     })
 }
 
@@ -144,10 +145,10 @@ fn flat_returns_the_exact_ranking() {
 /// The two algorithms answer the same question, so on a corpus small enough for
 /// the graph to be exact they must return the same documents.
 #[test]
-fn flat_and_hnsw_agree_on_a_small_corpus() {
+fn flat_and_hnsw_agree_above_the_search_breadth() {
     workers::block_on(async {
         let mut corpus = crate::support::Corpus::new(0xA6B3);
-        let vectors = corpus.vectors(60, DIMENSIONS as usize);
+        let vectors = corpus.vectors(65, DIMENSIONS as usize);
         let query: Vec<f64> = vectors[3].iter().map(|x| *x as f64).collect();
 
         let flat = ranked(VectorAlgorithm::Flat, &vectors, &query, 5).await;
@@ -240,12 +241,13 @@ fn the_ivfpq_algorithm_is_selectable() {
             ssg: None,
             diskann: None,
             maintenance: Default::default(),
+            deferred: None,
         });
         let index = VectorIndex::try_new(COLLECTION, desc).expect("a valid IVF-PQ description");
 
         let store = RegolithStore::in_memory().unwrap();
         let mut corpus = crate::support::Corpus::new(0x1F);
-        let vectors = corpus.vectors(60, DIMENSIONS as usize);
+        let vectors = corpus.vectors(65, DIMENSIONS as usize);
 
         let mut write = txn(&store).await;
         for (i, vector) in vectors.iter().enumerate() {
@@ -291,6 +293,7 @@ fn an_ivfpq_index_with_an_unrankable_metric_is_refused() {
             ssg: None,
             diskann: None,
             maintenance: Default::default(),
+            deferred: None,
         });
     let err = VectorIndex::try_new(COLLECTION, desc).unwrap_err();
     assert!(
@@ -314,6 +317,7 @@ fn the_ssg_algorithm_is_selectable() {
                 ssg: Some(schema::SsgParams::default()),
                 diskann: None,
                 maintenance: Default::default(),
+                deferred: None,
             });
         let index = VectorIndex::try_new(COLLECTION, desc).expect("a valid SSG description");
 
@@ -356,6 +360,7 @@ fn out_of_range_ssg_parameters_are_refused() {
         }),
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     });
     let err = VectorIndex::try_new(COLLECTION, desc).unwrap_err();
     assert!(err.to_string().contains("angle"), "got: {err}");
@@ -372,6 +377,7 @@ fn diskann_description(params: schema::DiskAnnParams) -> schema::IndexDescriptio
         ssg: None,
         diskann: Some(params),
         maintenance: Default::default(),
+        deferred: None,
     })
 }
 

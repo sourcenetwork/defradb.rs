@@ -11,7 +11,7 @@ signed once the session has refused.
 
 Blocks are numbers here; a signature "over" a list of blocks stands for the
 signatures that verify over exactly those blocks. The ledger is the Rust
-`SigningWaves` in crates/surfaces/http/src/client_signing_waves.rs:
+`SigningWaves` in crates/database/db/src/stream/signing/waves.rs:
 `openWave` is `SigningWaves::open`, `answer` is `SigningWaves::answer`.
 -/
 
@@ -183,5 +183,12 @@ theorem green_checked_refuses_retry :
     (openWave (answer (openWave empty [0]) 1 [0]) [0]).refused = true := by
   -- Evaluate the run.
   decide
+
+-- Beginning the next operation carries no signatures or wave number forward.
+theorem next_operation_starts_empty (previous : Ledger) (finished : previous.refused = false) :
+    (if previous.refused then previous else empty).signed = [] ∧
+    (if previous.refused then previous else empty).issued = 0 := by
+  -- A successful operation can be followed by a fresh ledger.
+  simp [finished, empty]
 
 end ClientSigningWaves

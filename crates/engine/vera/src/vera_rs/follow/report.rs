@@ -23,6 +23,24 @@ pub(crate) enum Unrestorable {
         creator: String,
         reason: String,
     },
+    /// A grant refused when sent again because its delegation or operation
+    /// identity ran out at `deadline` (Unix seconds) first. It is not owed
+    /// again under another identity.
+    Expired { change: Lost, deadline: u64 },
+}
+
+impl Unrestorable {
+    /// Why the effect cannot be put back.
+    pub(crate) fn reason(&self) -> String {
+        match self {
+            Self::PolicyCreation { reason, .. } => reason.clone(),
+            Self::Expired { deadline, .. } => format!(
+                "the Vera deployment switched its active device and voided the grant; its \
+                 delegation or operation identity expired at {deadline} before it was sent \
+                 again, so it was refused and is not owed again"
+            ),
+        }
+    }
 }
 
 /// Every replayed submission, in the place it holds: the deployment holds it

@@ -26,7 +26,7 @@ use crate::error::Result;
 use crate::router::{
     create_router_with_state_and_body_limits, AppState, AppStateBuilder, BodyLimits,
     CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
-    NodeAcpOperations, P2POperations,
+    NodeAcpOperations, P2POperations, PurgeOperations,
 };
 
 /// Default cap on an inline backup import body (100 MiB).
@@ -112,30 +112,6 @@ fn is_commit_request(request: &axum::extract::Request) -> bool {
     })
 }
 
-/// Whether a request may commit, so that a node stopping while it runs
-/// cannot say what it did: any unsafe method, and a GraphQL GET whose
-/// operation is a mutation, which `graphql_get` runs as a POST would. Only
-/// a GET whose query names `mutation` is parsed.
-fn may_commit(request: &axum::extract::Request, limits: QueryLimits) -> bool {
-    if !request.method().is_safe() {
-        return true;
-    }
-    let graphql = crate::go_paths::API_PREFIXES
-        .iter()
-        .any(|prefix| request.uri().path().strip_prefix(prefix) == Some("/graphql"));
-    graphql
-        && request.method() == Method::GET
-        && axum::extract::Query::<crate::handlers::GraphqlQueryParams>::try_from_uri(request.uri())
-            .is_ok_and(|axum::extract::Query(params)| {
-                params.query.contains("mutation")
-                    && crate::handlers::graphql::graphql_is_write(
-                        &params.query,
-                        params.operation_name.as_deref(),
-                        limits,
-                    )
-            })
-}
-
 /// HTTP server for DefraDB.
 pub struct Server {
     config: ServerConfig,
@@ -156,11 +132,11 @@ pub struct Server {
     nac: Option<Arc<dyn NodeAcpOperations>>,
     collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
+    purge: Option<Arc<dyn PurgeOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
     signing_fallback_did: Option<String>,
-    dev_mode: bool,
     extra_routes: Option<Router>,
     authenticated_routes: Option<Router>,
     router_transform: Option<RouterTransform>,
@@ -220,11 +196,11 @@ impl Server {
             nac: None,
             collection_mgmt: None,
             collection_lookup: None,
+            purge: None,
             event_bus: None,
             node_options: None,
             node_identity_did: None,
             signing_fallback_did: None,
-            dev_mode: false,
             extra_routes: None,
             authenticated_routes: None,
             router_transform: None,
@@ -360,6 +336,13 @@ impl Server {
         self
     }
 
+    /// Set what `/purge` asks to wipe and restart the node. Without it the
+    /// route answers 501.
+    pub fn with_purge_arc(mut self, purge: Arc<dyn PurgeOperations>) -> Self {
+        self.purge = Some(purge);
+        self
+    }
+
     /// Set event bus for GraphQL subscriptions.
     ///
     /// When an event bus is configured, the server enables WebSocket
@@ -405,12 +388,6 @@ impl Server {
         self
     }
 
-    /// Enable development mode (allows purge and other dev-only operations).
-    pub fn with_dev_mode(mut self, dev_mode: bool) -> Self {
-        self.dev_mode = dev_mode;
-        self
-    }
-
     /// Set GraphQL parsing and filter evaluation limits.
     pub fn with_query_limits(mut self, limits: QueryLimits) -> Self {
         self.config.query_limits = limits;
@@ -453,6 +430,9 @@ impl Server {
         if let Some(ref collection_lookup) = self.collection_lookup {
             builder = builder.with_collection_lookup(Arc::clone(collection_lookup));
         }
+        if let Some(ref purge) = self.purge {
+            builder = builder.with_purge(Arc::clone(purge));
+        }
         if let Some(ref event_bus) = self.event_bus {
             builder = builder.with_event_bus(Arc::clone(event_bus));
         }
@@ -466,8 +446,8 @@ impl Server {
             builder = builder.with_signing_fallback_did(did.clone());
             builder = builder.with_signing_enabled(self.signing_enabled());
         }
-        builder = builder.with_dev_mode(self.dev_mode);
         builder = builder.with_query_limits(self.config.query_limits);
+        builder = builder.with_allowed_origins(&self.config.allowed_origins);
         builder.build()
     }
 
@@ -526,12 +506,12 @@ impl Server {
         // wait, while the handler, and the pool work it started, run to their
         // end inside the drain. Accepted connections outlive the accept loop.
         let edge = self.edge.clone();
-        let limits = self.config.query_limits;
         let admitted = axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
-                // A read commits nothing, so a node that stops while it runs
-                // has no commit to describe.
-                let commits = may_commit(&request, limits);
+                // A safe method commits nothing, so a node that stops while it
+                // runs has no commit to describe. A GraphQL GET runs no
+                // mutation (`defra.http.graphql_get_read_only`).
+                let commits = !request.method().is_safe();
                 let handled = edge.spawn(next.run(request)).within(Duration::MAX);
                 async move {
                     match handled.await {

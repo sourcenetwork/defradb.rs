@@ -25,6 +25,11 @@ pub struct MockQueryExecutor {
     truncated: Arc<Atom<Vec<TruncateCall>>>,
     /// The NAC relationships added, oldest first.
     nac_relationships: Arc<Atom<Vec<NacRelationship>>>,
+    /// The identity each executed request acted as, oldest first.
+    callers: Arc<Atom<Vec<Option<identity::Did>>>>,
+    /// The node access control the core decides with, if any: none refuses
+    /// nothing, as a node without NAC.
+    node_access: Option<crate::mock::MockNodeAcpOperations>,
 }
 
 /// Mock executor for testing error paths. Schema errors are optional.
@@ -124,7 +129,16 @@ impl MockQueryExecutor {
             schema_sdl: schema.into(),
             truncated: Arc::default(),
             nac_relationships: Arc::default(),
+            callers: Arc::default(),
+            node_access: None,
         }
+    }
+
+    /// The core decides node access with `nac`, as a node's does: Go's
+    /// refusal naming the first permission, in Go's order, the caller lacks.
+    pub fn with_node_access(mut self, nac: crate::mock::MockNodeAcpOperations) -> Self {
+        self.node_access = Some(nac);
+        self
     }
 
     /// The truncates asked for, oldest first.
@@ -135,6 +149,11 @@ impl MockQueryExecutor {
     /// The NAC relationships added, oldest first.
     pub fn nac_relationships(&self) -> Vec<NacRelationship> {
         self.nac_relationships.load_clone()
+    }
+
+    /// The identity each executed request acted as, oldest first.
+    pub fn callers(&self) -> Vec<Option<identity::Did>> {
+        self.callers.load_clone()
     }
 }
 
@@ -156,6 +175,36 @@ fn mock_collection_version(name: &str) -> schema::CollectionVersion {
 #[async_trait]
 impl QueryExecutor for MockQueryExecutor {
     fn abandon_txn(&self, _handle: &TransactionHandle) {}
+
+    async fn check_node_access_as(
+        &self,
+        context: &defra_core::RequestContext,
+        permission: acp::nac::NodePermission,
+    ) -> query::Result<()> {
+        use crate::router::NodeAcpOperations;
+
+        let Some(nac) = &self.node_access else {
+            return Ok(());
+        };
+        let did = context
+            .identity()
+            .and_then(|did| identity::Did::new(did).ok())
+            .unwrap_or_else(identity::Did::wildcard);
+        for permission in permission.go_order() {
+            if !nac
+                .check_permission(&did, permission)
+                .await
+                .map_err(|error| TransactionError::operation(error.to_string()))?
+            {
+                return Err(TransactionError::operation(format!(
+                    "not authorized to perform operation. Permission: {}",
+                    permission.as_str()
+                ))
+                .into());
+            }
+        }
+        Ok(())
+    }
 
     async fn truncate_collection_as(
         &self,
@@ -220,6 +269,9 @@ impl QueryExecutor for MockQueryExecutor {
     }
 
     async fn execute(&self, request: QueryRequest) -> QueryResponse {
+        crate::mock::update_vec(&self.callers, |callers| {
+            callers.push(request.identity.clone())
+        });
         let query = request.query.to_lowercase();
 
         if query.contains("users") {

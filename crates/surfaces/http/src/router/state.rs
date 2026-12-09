@@ -12,7 +12,7 @@ use crate::handlers::storage_stats::StorageStatsScans;
 
 use super::{
     CollectionLookup, CollectionManagementOperations, IndexOperations, ManageRequester,
-    NodeAcpOperations, P2POperations,
+    NodeAcpOperations, P2POperations, PurgeOperations,
 };
 
 /// Application state shared across handlers.
@@ -39,13 +39,16 @@ pub struct AppStateFields {
     pub collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
     /// What the event stream resolves an event's collection with.
     pub collection_lookup: Option<Arc<dyn CollectionLookup>>,
+    pub purge: Option<Arc<dyn PurgeOperations>>,
     pub event_bus: Option<Arc<dyn events::Bus>>,
     pub node_options: Option<Arc<Map<String, serde_json::Value>>>,
     pub node_identity_did: Option<String>,
     pub signing_fallback_did: Option<String>,
     pub signing_enabled: bool,
-    pub dev_mode: bool,
     pub query_limits: QueryLimits,
+    /// The hosts of the node's allowed origins, which a bearer token may
+    /// name as its audience besides the request's `Host`.
+    pub origin_audiences: Vec<String>,
 }
 
 impl std::ops::Deref for AppState {
@@ -79,6 +82,7 @@ impl std::fmt::Debug for AppStateFields {
                     .as_ref()
                     .map(|_| "<CollectionManagementOperations>"),
             )
+            .field("purge", &self.purge.as_ref().map(|_| "<PurgeOperations>"))
             .field("event_bus", &self.event_bus.as_ref().map(|_| "<EventBus>"))
             .field(
                 "node_options",
@@ -86,7 +90,6 @@ impl std::fmt::Debug for AppStateFields {
             )
             .field("node_identity_did", &self.node_identity_did)
             .field("signing_fallback_did", &self.signing_fallback_did)
-            .field("dev_mode", &self.dev_mode)
             .field("query_limits", &self.query_limits)
             .finish()
     }
@@ -212,13 +215,14 @@ pub struct AppStateBuilder {
     nac: Option<Arc<dyn NodeAcpOperations>>,
     collection_mgmt: Option<Arc<dyn CollectionManagementOperations>>,
     collection_lookup: Option<Arc<dyn CollectionLookup>>,
+    purge: Option<Arc<dyn PurgeOperations>>,
     event_bus: Option<Arc<dyn events::Bus>>,
     node_options: Option<Arc<Map<String, serde_json::Value>>>,
     node_identity_did: Option<String>,
     signing_fallback_did: Option<String>,
     signing_enabled: bool,
-    dev_mode: bool,
     query_limits: QueryLimits,
+    origin_audiences: Vec<String>,
 }
 
 impl AppStateBuilder {
@@ -238,13 +242,14 @@ impl AppStateBuilder {
             nac: None,
             collection_mgmt: None,
             collection_lookup: None,
+            purge: None,
             event_bus: None,
             node_options: None,
             node_identity_did: None,
             signing_fallback_did: None,
             signing_enabled: false,
-            dev_mode: false,
             query_limits: QueryLimits::default(),
+            origin_audiences: Vec::new(),
         }
     }
 
@@ -310,6 +315,12 @@ impl AppStateBuilder {
         self
     }
 
+    /// Set what `/purge` asks to wipe and restart the node.
+    pub fn with_purge(mut self, purge: Arc<dyn PurgeOperations>) -> Self {
+        self.purge = Some(purge);
+        self
+    }
+
     /// Set event bus for subscriptions.
     pub fn with_event_bus(mut self, bus: Arc<dyn events::Bus>) -> Self {
         self.event_bus = Some(bus);
@@ -342,15 +353,19 @@ impl AppStateBuilder {
         self
     }
 
-    /// Enable development mode (allows purge and other dev-only operations).
-    pub fn with_dev_mode(mut self, dev_mode: bool) -> Self {
-        self.dev_mode = dev_mode;
-        self
-    }
-
     /// Set GraphQL parsing and filter evaluation limits.
     pub fn with_query_limits(mut self, limits: QueryLimits) -> Self {
         self.query_limits = limits;
+        self
+    }
+
+    /// Accept bearer tokens minted for the hosts of `origins`, the node's
+    /// allowed origins, as Go does for a node behind a proxy.
+    pub fn with_allowed_origins(mut self, origins: &[String]) -> Self {
+        self.origin_audiences = origins
+            .iter()
+            .filter_map(|origin| crate::identity_extractor::audience_for_url(origin))
+            .collect();
         self
     }
 
@@ -374,13 +389,14 @@ impl AppStateBuilder {
                     .map(|collection_mgmt| collection_mgmt as Arc<dyn CollectionLookup>)
             }),
             collection_mgmt: self.collection_mgmt,
+            purge: self.purge,
             event_bus: self.event_bus,
             node_options: self.node_options,
             node_identity_did: self.node_identity_did,
             signing_fallback_did: self.signing_fallback_did,
             signing_enabled: self.signing_enabled,
-            dev_mode: self.dev_mode,
             query_limits: self.query_limits,
+            origin_audiences: self.origin_audiences,
         }))
     }
 }

@@ -18,6 +18,7 @@ rapidhash.workspace = true
 regolith.workspace = true
 bytes.workspace = true
 criterion.workspace = true
+futures.workspace = true
 nuclei.workspace = true
 
 async-trait.workspace = true
@@ -112,6 +113,10 @@ harness = false
 
 [[bench]]
 name = "read_baseline"
+harness = false
+
+[[bench]]
+name = "response_memory"
 harness = false
 
 [[bench]]
@@ -264,6 +269,10 @@ harness = false
 
 [[bench]]
 name = "historical_relation"
+harness = false
+
+[[bench]]
+name = "update_filter"
 harness = false
 
 [lints]

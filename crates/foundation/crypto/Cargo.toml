@@ -22,10 +22,14 @@ ed25519-dalek.workspace = true
 k256.workspace = true
 sha2.workspace = true
 aes-gcm.workspace = true
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "zeroize"] }
 p256 = "0.14"              # secp256r1 (P-256) support
 
 # Additional crypto primitives
 x25519-dalek = { version = "3.0", features = ["static_secrets"] }     # X25519 ECDH for ECIES
+# X-Wing (X25519 + ML-KEM-768) for the peer key envelope: the crate and
+# version Vera uses for its hybrid encapsulation.
+hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "chacha", "mlkem", "x25519"] }
 hkdf = "0.12"             # HKDF key derivation for ECIES
 hmac = "0.12"             # HMAC authentication for ECIES
 rand.workspace = true     # Random number generation for keys and nonces
@@ -55,11 +59,16 @@ blst.workspace = true
 sha2 = { workspace = true, features = ["asm"] }
 
 [dev-dependencies]
+mantra-macros = "0.9"
 rapidhash.workspace = true
 serde_json.workspace = true
 serial_test = "4.0"
 multihash-codetable.workspace = true
 serde_ipld_dagcbor.workspace = true  # DAG-CBOR for Go interop serialization tests
+# X-Wing's components, to show one component secret alone opens no envelope.
+ml-kem = { version = "=0.3.4", default-features = false }
+sha3 = { version = "0.12", default-features = false }
+shake = { version = "0.1", default-features = false }
 
 [lints]
 workspace = true

@@ -11,8 +11,25 @@ use edge::Edge;
 use query::executor::{QueryExecutor, QueryRequest, QueryResponse};
 use query::txn::TransactionHandle;
 
+use crate::error::{http_error_from_backend_message, HttpError};
 use crate::identity_extractor::ExtractIdentity;
-use crate::router::AppState;
+use crate::router::{AppState, NodePermission};
+
+/// The core's node access decision for `identity` and `permission`, for a
+/// stream the server opens before any core operation runs in it (events, a
+/// client-signing session, `/schema`). The refusal is Go's
+/// `not authorized to perform operation. Permission: <perm>`, a `401`.
+pub(crate) async fn check_node_access(
+    state: &AppState,
+    identity: &ExtractIdentity,
+    permission: NodePermission,
+) -> Result<(), HttpError> {
+    state
+        .executor
+        .check_node_access_as(&identity.context(), permission)
+        .await
+        .map_err(|error| http_error_from_backend_message(error.to_string()))
+}
 
 /// Execute a GraphQL query with signing config and DAC bypass context.
 pub async fn execute_with_context(

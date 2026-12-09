@@ -28,6 +28,13 @@
 (* document ACP bound to the view's ACP store. Each RED moves one read off *)
 (* the view, as the code did before #2724's fix for NAC and document ACP.  *)
 (*                                                                         *)
+(* Document ACP needs the block's collection first: a block whose          *)
+(* collection the node cannot find is served with no document ACP check.   *)
+(* The caller's transaction may have created the protected collection     *)
+(* itself, so only its view knows it. The code finds the collection at    *)
+(* the view first; a RED looks only at the latest commit, finds nothing,  *)
+(* and skips document ACP (#3982).                                        *)
+(*                                                                         *)
 (* Rust code modelled:                                                     *)
 (*   crates/entry-points/defra-node/src/ops/block.rs NodeOps::verify_block_signature    *)
 (*     (the in-transaction or the pool path)                               *)
@@ -36,7 +43,8 @@
 (*   crates/database/db/src/block/verify.rs verify_block_signature_as,              *)
 (*     verify_block_signature_in_txn_as,                                   *)
 (*     verify_block_signature_with_txn (NAC at the view),                  *)
-(*     load_authorized_block_signature (block read, bound document ACP)    *)
+(*     load_authorized_block_signature (block read, collection lookup at   *)
+(*     the view, bound document ACP)                                       *)
 (*   crates/database/db/src/access/nac.rs DB::check_node_access_in_txn              *)
 (* Go reference: internal/db/verify.go.                                    *)
 (***************************************************************************)
@@ -52,7 +60,8 @@ CONSTANTS
   \* TRUE when the node checks the block is there at all.
   CheckBlock,
   \* Where each check reads: "view" (the transaction view) or "latest".
-  NacAt, AcpAt, BlockAt,
+  \* CollAt is where the block's collection is looked up.
+  NacAt, AcpAt, BlockAt, CollAt,
   \* How many concurrent commits other transactions may make.
   MaxEnv
 
@@ -63,11 +72,13 @@ Places == {"view", "latest"}
 ASSUME /\ InTxn \in BOOLEAN /\ CheckNac \in BOOLEAN
        /\ CheckAcp \in BOOLEAN /\ CheckBlock \in BOOLEAN
        /\ NacAt \in Places /\ AcpAt \in Places /\ BlockAt \in Places
+       /\ CollAt \in Places
        /\ MaxEnv \in Nat
 
 VARIABLES
   \* What the database has committed last: NAC permission, document
-  \* access and block presence, each TRUE or FALSE.
+  \* access, block presence and whether the block's protected collection
+  \* exists, each TRUE or FALSE.
   committed,
   \* The caller's own pending writes in its explicit transaction.
   pending,
@@ -82,19 +93,21 @@ VARIABLES
 
 vars == <<committed, pending, view, pc, verdict, env>>
 
-\* A database state: the three facts the answer depends on.
-States == [nac : BOOLEAN, acp : BOOLEAN, block : BOOLEAN]
+\* A database state: the four facts the answer depends on.
+States == [nac : BOOLEAN, acp : BOOLEAN, block : BOOLEAN, coll : BOOLEAN]
 
-\* A pending write can grant or revoke document access, or write the block.
-\* NAC relationships are not changed inside a user transaction, so a
-\* pending write never touches NAC.
-Pendings == [acp : {"none", "grant", "revoke"}, block : {"none", "put"}]
+\* A pending write can grant or revoke document access, write the block,
+\* or create the block's protected collection. NAC relationships are not
+\* changed inside a user transaction, so a pending write never touches NAC.
+Pendings == [acp : {"none", "grant", "revoke"}, block : {"none", "put"},
+             coll : {"none", "create"}]
 
 \* No pending writes at all: the shape of a request with no transaction.
-NoPending == [acp |-> "none", block |-> "none"]
+NoPending == [acp |-> "none", block |-> "none", coll |-> "none"]
 
 \* Marks a view that has not opened yet.
-NoView == [nac |-> FALSE, acp |-> FALSE, block |-> FALSE, open |-> FALSE]
+NoView == [nac |-> FALSE, acp |-> FALSE, block |-> FALSE, coll |-> FALSE,
+           open |-> FALSE]
 
 \* The view a transaction sees: the snapshot `s` with its own writes `p`
 \* laid over it.
@@ -106,6 +119,8 @@ Apply(s, p) ==
                [] OTHER -> s.acp,
    \* a block the transaction wrote is there for it
    block |-> s.block \/ p.block = "put",
+   \* a collection the transaction created is known to it
+   coll  |-> s.coll \/ p.coll = "create",
    open  |-> TRUE]
 
 \* The view, opening it on the latest commit if it is not open yet.
@@ -162,18 +177,25 @@ BlockStep ==
   /\ UNCHANGED <<committed, pending, env>>
 
 \* Step 3, document ACP as the caller, then the signature itself (assumed
-\* valid: the cryptography is not what this model is about).
+\* valid: the cryptography is not what this model is about). Document ACP
+\* runs only when the block's collection is found; one the lookup cannot
+\* find has no policy to check.
 AcpStep ==
   /\ pc = "acp"
-  \* a caller who may not read the block hears "no"; otherwise "verified"
-  /\ IF CheckAcp /\ ~Read(AcpAt, view, "acp")
+  \* a caller who may not read the block of a found collection hears "no";
+  \* otherwise "verified"
+  /\ IF CheckAcp /\ Read(CollAt, view, "coll") /\ ~Read(AcpAt, view, "acp")
        THEN verdict' = "rejected"
        ELSE verdict' = "verified"
   /\ pc' = "done"
   /\ UNCHANGED <<committed, pending, view, env>>
 
-\* Another transaction commits: it flips one of the three facts. Only the
-\* latest commit changes; an open view keeps its snapshot.
+\* Another transaction commits: it flips NAC, document access or the block.
+\* Only the latest commit changes; an open view keeps its snapshot. Another
+\* transaction's new collection is left out: a block of it cannot be in a
+\* view that did not see the collection. That is also why the code's
+\* fallback to the node's cache, when the view does not know the
+\* collection, finds nothing the view lacks.
 Env ==
   /\ env < MaxEnv
   /\ pc # "done"
@@ -189,8 +211,9 @@ Next == NacStep \/ BlockStep \/ AcpStep \/ Env
 \* The whole behaviour: start in Init, take steps from Next.
 Spec == Init /\ [][Next]_vars
 
-\* All three facts hold at the transaction view.
-AllHold == view.nac /\ view.acp /\ view.block
+\* All the facts hold at the transaction view: the permission, the block,
+\* and read access whenever the block's protected collection is there.
+AllHold == view.nac /\ view.block /\ (view.coll => view.acp)
 
 \* "Verified" is only ever said when, at the transaction view, the caller
 \* had the permission, could read the block, and the block was there.

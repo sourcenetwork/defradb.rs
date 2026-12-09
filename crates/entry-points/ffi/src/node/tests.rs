@@ -90,17 +90,24 @@ fn a_negative_block_sync_timeout_fails_the_node() {
     assert!(error.contains("p2p_block_sync_timeout_ms"), "{error}");
 }
 
-/// The report shows the block sync timeout and relay switch the caller
-/// set, not a fixed value.
+/// The report shows the block sync timeout the caller set, not a fixed
+/// value, and its `P2P` section names pinc's settings with the keys
+/// `defradb start`'s `/node/options` uses, each address redacted. Go's
+/// libp2p keys (`ListenAddresses`, `EnablePubSub`, `EnableRelay`) are gone.
 #[cfg(feature = "p2p")]
 #[test]
-fn options_report_the_block_sync_timeout_and_relay_switch_the_caller_set() {
+#[mantra_macros::req_test("defra.cli.pinc.node_options")]
+fn options_report_pinc_settings_in_the_shape_the_cli_reports() {
     let listen = cstr("127.0.0.1:0");
+    let public = cstr("203.0.113.7:9171");
+    let allowed = cstr(PEER_ID);
     let node = node_with(NodeInitOptions {
         disable_p2p: 0,
         listening_addresses: listen.as_ptr(),
+        pinc_public_addrs: public.as_ptr(),
+        pinc_allowed_peers: allowed.as_ptr(),
         p2p_block_sync_timeout_ms: 5_000,
-        enable_relay: 0,
+        enable_relay: 1,
         ..local_options()
     });
     let options = ok_json(defra_node_options(node));
@@ -108,9 +115,23 @@ fn options_report_the_block_sync_timeout_and_relay_switch_the_caller_set() {
         options["DB"]["P2PBlockSyncTimeout"], 5_000_000_000u64,
         "{options}"
     );
-    assert_eq!(options["P2P"]["EnableRelay"], false, "{options}");
+    assert_eq!(
+        options["P2P"],
+        serde_json::json!({
+            "BindAddress": "<redacted>",
+            "PublicAddresses": ["<redacted>"],
+            "BootstrapPeers": [],
+            "Hubs": [],
+            "AllowedPeers": ["<redacted>"],
+            "EnableClearBackoffOnRetry": false,
+            "PrivateKey": null,
+        }),
+    );
     close(node);
 }
+
+#[cfg(feature = "p2p")]
+const PEER_ID: &str = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
 
 #[test]
 fn invalid_options_fail_the_node() {

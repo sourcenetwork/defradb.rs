@@ -210,3 +210,21 @@ fn a_repeated_chunk_read_reuses_the_parent_cut() {
     })
     .unwrap();
 }
+
+#[test]
+fn request_runners_share_the_parent_cut() {
+    workers::block_on(async {
+        let (runner, _db) = runner().await;
+        create(&runner, &paragraphs(4, "rivers")).await;
+
+        chunk_hashes(&runner).await;
+        let first = runner.chunk_cut_stats();
+        let request_runner = runner.for_request(defra_core::RequestContext::ambient());
+        chunk_hashes(&request_runner).await;
+        let second = request_runner.chunk_cut_stats();
+
+        assert_eq!(second.misses, first.misses, "{first:?} then {second:?}");
+        assert!(second.hits > first.hits, "{first:?} then {second:?}");
+    })
+    .unwrap();
+}

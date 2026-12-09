@@ -704,7 +704,7 @@
       "tools/integration-test/tests/testo/encryption/peer.rs::doc_encryption_peer_upon_sync_should_sync_encrypted_dag"
     ],
     "evidence": "Every testo test tagged with this requirement ports the leaf's Go tests, runs on pinc nodes and passes in-process (#3755); CI runs them under every client and no known-failure list names them.",
-    "note": ""
+    "note": "Rust peer key requests use a separate versioned topic and hybrid envelopes, which Go peers do not implement. A legacy request receives a refusal with no wrapped key."
   },
   {
     "id": "go.encryption.peer.merge",

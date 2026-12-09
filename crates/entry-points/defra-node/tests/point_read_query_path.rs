@@ -35,7 +35,7 @@ fn exact_id_reads_seek_and_keep_filters_and_deleted_visibility() {
     for n in 0..64 {
         let row = data(
             &node,
-            &format!(r#"mutation {{ create_Note(input: {{title: "note-{n}", owner: "shared"}}) {{ _docID }} }}"#),
+            &format!(r#"mutation {{ add_Note(input: {{title: "note-{n}", owner: "shared"}}) {{ _docID }} }}"#),
         )
         .await;
         id = row["add_Note"][0]["_docID"]
@@ -106,7 +106,7 @@ fn deleted_rows_remain_visible_with_indexed_filters_and_ordering() {
         .unwrap();
         let created = data(
             &node,
-            r#"mutation { create_RetainedNote(input: [
+            r#"mutation { add_RetainedNote(input: [
         {owner: "shared", rank: 1, body: "retained"},
         {owner: "shared", rank: 2, body: "live"},
         {owner: "other", rank: 3, body: "foreign"}

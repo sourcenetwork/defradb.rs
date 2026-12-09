@@ -376,3 +376,30 @@ fn robust_prune_keeps_the_edges_one_at_a_time_checking_keeps() {
         }
     }
 }
+
+#[test]
+fn repeated_vectors_leave_a_slot_for_a_distinct_bridge() {
+    let base = [0.0, 1.0];
+    let mut candidates: Vec<_> = (1..=40).map(|id| candidate(id, &base, &base)).collect();
+    candidates.push(candidate(41, &[1.0, 0.0], &base));
+
+    let kept = Heuristic.select(Metric::Cosine, &base, &candidates, 32);
+    assert_eq!(kept.len(), 32);
+    assert_eq!(kept[0].id, NodeId(1));
+    assert!(kept.iter().any(|edge| edge.id == NodeId(41)));
+}
+
+#[test]
+fn repeated_vectors_fill_spare_slots_with_a_different_base() {
+    let base = [1.0, 0.0];
+    let candidates: Vec<_> = (1..=40)
+        .rev()
+        .map(|id| candidate(id, &[0.0, 1.0], &base))
+        .collect();
+
+    let kept = Heuristic.select(Metric::Cosine, &base, &candidates, 32);
+    assert_eq!(
+        kept.iter().map(|edge| edge.id).collect::<Vec<_>>(),
+        (1..=32).map(NodeId).collect::<Vec<_>>()
+    );
+}

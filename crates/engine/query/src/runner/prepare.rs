@@ -111,7 +111,7 @@ where
         {
             return Ok(None);
         }
-        let identity = self.resolve_identity(request.identity.clone());
+        let identity = request.identity.clone();
         let request_time = match again {
             Some((stale, _)) => stale.request_time,
             None => Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap()),
@@ -156,14 +156,30 @@ where
                     }
                 }
             }
+            // The core's autocommit decision for the identity the attempts
+            // act as (the wildcard when none), recorded for the batch.
+            let context = self.context().into_owned().with_txn(None).with_identity(
+                (!effective_identity.is_wildcard()).then(|| effective_identity.to_string()),
+            );
             for permission in permissions
                 .into_iter()
                 .flat_map(acp::nac::NodePermission::go_order)
             {
-                let allowed = self
-                    .nac
-                    .check_permission(&effective_identity, permission)
-                    .await;
+                let allowed = match self
+                    .registry
+                    .check_node_access_as(&context, permission)
+                    .await
+                {
+                    Ok(()) => true,
+                    Err(refusal)
+                        if refusal
+                            .to_string()
+                            .starts_with("not authorized to perform operation") =>
+                    {
+                        false
+                    }
+                    Err(error) => return Err(QueryError::execution(error.to_string())),
+                };
                 let exact_request =
                     serde_json::to_vec(&(effective_identity.to_string(), permission.as_str()))
                         .map_err(|error| QueryError::execution(error.to_string()))?;
@@ -259,10 +275,13 @@ where
                 prepared.mutations.insert(mutation.output_name(), entry);
                 continue;
             }
+            // What the request writes is created by its caller, here as when
+            // it runs: a block prepared now is the one the run commits.
             let context = self
                 .context()
                 .into_owned()
-                .or_encryption(mutation.encryption());
+                .or_encryption(mutation.encryption())
+                .with_creator(identity.as_ref().map(ToString::to_string));
             if mutation.mutation_type == MutationType::Add {
                 let docs = self
                     .build_create_inputs(mutation, collection)?
