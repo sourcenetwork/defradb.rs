@@ -1,7 +1,7 @@
 //! Patches a chunk embedding switch refuses (`defra.chunk.embed.switch.refused`).
 
 use integration_test::actions::shared::{Lens, LensModule};
-use integration_test::actions::{Actions, PatchCollection, TxnBegin};
+use integration_test::actions::{Actions, PatchCollection, Request, TxnBegin};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
@@ -9,7 +9,7 @@ use super::embed_support::{
     add_embedded_collection, chunks_have_vectors, chunks_of, model_embedded,
 };
 use super::embed_switch::switch;
-use super::support::{add_article_on, body, CHUNKS};
+use super::support::{add_article_on, body, on, CHUNKS};
 
 fn initial() -> Vec<Actions> {
     vec![
@@ -33,6 +33,21 @@ fn run(extra: Vec<Actions>) {
     actions.extend(extra);
     actions.push(chunks_have_vectors(&chunks_of(1, "rivers"), None));
     TestCase::from_actions(actions).execute();
+}
+
+fn switched_chunk_keeps_its_replacement_vector() -> Actions {
+    let mut common = on(None);
+    common.unordered = vec![format!("/data/{CHUNKS}")];
+    Request {
+        request: format!("query {{ {CHUNKS} {{ text body_v }} }}").into(),
+        expected_data: json!({ CHUNKS: [{
+            "text": chunks_of(1, "rivers")[0],
+            "body_v": [1.0, 0.0],
+        }] }),
+        common,
+        ..Default::default()
+    }
+    .into()
 }
 
 #[test]
@@ -71,8 +86,31 @@ fn a_switched_generation_cannot_be_deactivated_by_hand() {
             &format!(r#"[{{"op":"replace","path":"/{CHUNKS}/IsActive","value":false}}]"#),
             "the active chunk embedding generation can only change through a chunk embedding switch",
         ),
+        switched_chunk_keeps_its_replacement_vector(),
     ]);
     TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.switch.refused")]
+fn a_switch_cannot_change_the_embedding_url() {
+    run(vec![refused(
+        &format!(
+            r#"[{{"op":"replace","path":"/{CHUNKS}/VectorEmbeddings/0/URL","value":"http://127.0.0.1:1"}}]"#
+        ),
+        "a generated chunk collection's embeddings cannot be mutated. Collection: Article__body_chunk",
+    )]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.switch.refused")]
+fn a_switch_cannot_change_the_embedding_max_tokens() {
+    run(vec![refused(
+        &format!(
+            r#"[{{"op":"add","path":"/{CHUNKS}/VectorEmbeddings/0/MaxTokens","value":1}}]"#
+        ),
+        "a generated chunk collection's embeddings cannot be mutated. Collection: Article__body_chunk",
+    )]);
 }
 
 #[test]

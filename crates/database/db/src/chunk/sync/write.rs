@@ -259,9 +259,13 @@ where
         // first block names its writer, so their IDs stay their first block's,
         // as the merge reads them.
         if !encrypt && signing.is_none() {
-            block.doc_id = crate::chunk::id::of_document(collection.collection_id(), &doc)
-                .map_err(|e| QueryError::execution(e.to_string()))?
-                .to_string();
+            block.doc_id = crate::chunk::id::of_document(
+                collection.collection_id(),
+                collection.schema().embedding_generation.as_deref(),
+                &doc,
+            )
+            .map_err(|e| QueryError::execution(e.to_string()))?
+            .to_string();
         }
         let doc_id = register_created_doc(
             None,

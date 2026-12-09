@@ -131,6 +131,8 @@ pub fn chunk_embedding_switch(old: &CollectionVersion, new: &CollectionVersion) 
             before.field_name == after.field_name
                 && before.fields == after.fields
                 && before.template == after.template
+                && before.url == after.url
+                && before.max_tokens == after.max_tokens
         })
         && old.indexes.iter().zip(&new.indexes).all(|(before, after)| {
             if before == after {

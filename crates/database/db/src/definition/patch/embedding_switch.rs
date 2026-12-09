@@ -11,7 +11,7 @@ use query::{
     prepared::{FirstMiss, PreparedInputMemo},
 };
 use rapidhash::RapidHashMap;
-use storage::corekv::Store;
+use storage::corekv::{OnCommit, Store};
 
 use crate::chunk::sync::{chunk_document, ChunkCollection, ChunkWrites};
 use crate::collection::Collection;
@@ -149,6 +149,12 @@ where
             entry.2 |= encrypted;
         }
         deletes.finish(())?;
+        let retired_indexes: Vec<_> = old_schema
+            .indexes
+            .iter()
+            .filter(|index| index.is_vector())
+            .map(|index| index.id)
+            .collect();
         for index in old_schema.indexes.iter().filter(|index| index.is_vector()) {
             old.index_manager
                 .delete_index(&old.datastore, &index.name)
@@ -161,6 +167,17 @@ where
             )
             .await?;
         }
+        let collection_short_id = old.collection.resolved_root_id();
+        let vector_codes = std::sync::Arc::clone(txn.vector_codes());
+        let owed_requests = txn.owed_requests().cloned();
+        txn.on_commit(OnCommit::Sync(Box::new(move || {
+            for index_id in retired_indexes {
+                vector_codes.evict(collection_short_id, index_id);
+                if let Some(requests) = &owed_requests {
+                    requests.backlogs().forget(collection_short_id, index_id);
+                }
+            }
+        })))?;
         let stored = self
             .store_new_version(
                 txn,
@@ -238,13 +255,24 @@ where
             return Ok(false);
         }
         let actor = crate::access::nac::acting_did(context);
-        if actor.is_some() && actor == self.node_did() {
-            return Ok(parent.schema().policy.is_some());
-        }
-        if actor.is_some() && context.dac_bypass() {
-            self.check_node_access_in_txn(context, acpstore, NodePermission::DacBypass)
-                .await?;
-            return Ok(parent.schema().policy.is_some());
+        if let Some(actor) = actor.as_ref() {
+            if self.node_did().as_ref() == Some(actor) {
+                return Ok(parent.schema().policy.is_some());
+            }
+            if let Some(nac) = self.nac_manager() {
+                if nac.is_enabled().await
+                    && self
+                        .holds_node_permission_in_txn(
+                            acpstore.clone(),
+                            Some(actor),
+                            NodePermission::DacBypass,
+                        )
+                        .await?
+                        == Some(true)
+                {
+                    return Ok(parent.schema().policy.is_some());
+                }
+            }
         }
         Err(Error::NotAuthorized {
             permission: NodePermission::DacBypass.as_str().to_owned(),

@@ -69,6 +69,7 @@ where
             &parts[0],
             &parts[1],
             &parts[2],
+            collection.schema().embedding_generation.as_deref(),
         )
         .map_err(MergeError::Database)?;
         Ok(Some(doc_id.to_string()))

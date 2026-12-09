@@ -727,7 +727,7 @@ An `upsert_Article` that finds no article creates one, asks the model for each o
 # `defra.chunk.embed.switch`: Replace the embeddings of a generated chunk collection
 
 - **Parents:** ["defra.chunk.embed"]
-- **Scenarios:** ["chunk::embed_switch::switch_replaces_searchable_chunks", "chunk::embed_switch::wrong_dimensions_keep_the_old_generation", "chunk::embed_switch::provider_failure_keeps_the_old_generation", "chunk::embed_switch::a_protected_source_requires_bulk_read_authority", "merge::merge_handler::stale_version::generation_tests::a_chunk_generation_must_match_the_active_generation"]
+- **Scenarios:** ["chunk::embed_switch::switch_replaces_searchable_chunks", "chunk::embed_switch::wrong_dimensions_keep_the_old_generation", "chunk::embed_switch::provider_failure_keeps_the_old_generation", "chunk::embed_switch::a_protected_source_requires_bulk_read_authority", "chunk::embed_switch::the_node_identity_can_switch_a_protected_source", "chunk::embed_switch::a_nac_bypass_holder_can_switch_a_protected_source", "chunk::embed_switch::a_peer_rejects_replacement_chunks_from_a_switched_generation"]
 
 A collection patch may change the provider and embedding selection of an existing
 chunk embedding, together with the dimensions of its vector index. The patch
@@ -741,9 +741,13 @@ two-dimensional response to a switch that declares four dimensions fails with
 
 The caller needs node permission to patch collections and read documents. If the
 source collection has a document policy, the caller must be the node identity
-or have DAC bypass. A caller without bulk read authority gets
+or hold NAC `bypass-dac`. A caller without bulk read authority gets
 `not authorized to perform operation. Permission: bypass-dac` before the
 provider receives any protected text.
+
+The embedding URL, `MaxTokens`, field name, fields and template do not change
+in a switch. Only `Provider`, `Model` and the vector index dimensions may
+change.
 
 The switch reads every chunk of the collection, asks the provider for all of
 their vectors in one wave outside the transaction, and rewrites them in one
@@ -753,18 +757,20 @@ transaction grow with the number of chunks; no limit is enforced.
 The switch is local to the node that runs the patch. A peer that receives the
 switched definition and replacement chunks keeps its prior active generation
 and quarantines a replacement chunk with `the chunk's embedding generation is
-inactive`; it rejects that chunk instead of retrying it.
+inactive`; it rejects that chunk instead of retrying it, so it keeps serving
+its old chunks.
 
 # `defra.chunk.embed.switch.refused`: Patches a chunk embedding switch refuses
 
 - **Parents:** ["defra.chunk.embed.switch"]
-- **Scenarios:** ["chunk::embed_switch_refused::a_lens_is_refused_with_a_switch", "chunk::embed_switch_refused::a_patch_cannot_set_the_embedding_generation", "chunk::embed_switch_refused::a_switched_generation_cannot_be_deactivated_by_hand", "chunk::embed_switch_refused::a_switch_is_refused_in_an_explicit_transaction"]
+- **Scenarios:** ["chunk::embed_switch_refused::a_lens_is_refused_with_a_switch", "chunk::embed_switch_refused::a_patch_cannot_set_the_embedding_generation", "chunk::embed_switch_refused::a_switched_generation_cannot_be_deactivated_by_hand", "chunk::embed_switch_refused::a_switch_is_refused_in_an_explicit_transaction", "chunk::embed_switch_refused::a_switch_cannot_change_the_embedding_url", "chunk::embed_switch_refused::a_switch_cannot_change_the_embedding_max_tokens"]
 
 Each of these patches fails, and the chunks keep their vectors:
 - a switch with a lens fails with `a lens cannot be supplied with a chunk embedding switch`;
 - a patch that writes `EmbeddingGeneration` fails with `embedding generation is assigned by a chunk embedding switch`;
 - after a switch, a patch of `IsActive` on the chunk collection fails with `the active chunk embedding generation can only change through a chunk embedding switch`;
-- a switch inside an explicit transaction fails with `a chunk embedding switch cannot run in an explicit transaction`, since its vectors are fetched outside any transaction.
+- a switch inside an explicit transaction fails with `a chunk embedding switch cannot run in an explicit transaction`, since its vectors are fetched outside any transaction;
+- a switch that changes the embedding URL or `MaxTokens` fails with `a generated chunk collection's embeddings cannot be mutated`.
 
 # `defra.chunk.embed.batches`: Large writes resolve chunk embeddings in bounded batches
 

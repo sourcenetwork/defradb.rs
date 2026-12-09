@@ -38,6 +38,18 @@ pub fn embedding_of(text: &str) -> Vec<f64> {
         .collect()
 }
 
+/// What Ollama's `prompt` form answers: two dimensions that distinguish the
+/// rivers and music chunks, with a non-zero fallback for every other text.
+fn prompt_embedding_of(text: &str) -> Vec<f64> {
+    let embedding = embedding_of(text);
+    let (rivers, music) = (embedding[0], embedding[2]);
+    if rivers == 0.0 && music == 0.0 {
+        vec![0.0, 1.0]
+    } else {
+        vec![rivers, music]
+    }
+}
+
 /// An OpenAI-compatible model on a local port that records every text it
 /// embeds under the model name it was asked with.
 struct Model {
@@ -267,8 +279,8 @@ fn answer(mut stream: TcpStream) {
         std::thread::sleep(std::time::Duration::from_millis(*ms));
     }
     let body = match prompt {
-        // Ollama's answer is normalized, so it may not be all zeros.
-        Some(text) => json!({ "embedding": [1.0, text.len() as f64] }),
+        // Ollama's answer is one two-dimensional vector, not all zeros.
+        Some(text) => json!({ "embedding": prompt_embedding_of(text) }),
         None => json!({ "data": data }),
     }
     .to_string();

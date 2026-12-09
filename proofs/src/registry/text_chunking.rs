@@ -246,10 +246,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Text chunking",
         name: "Prepared / SingleGeneration / AuthorizedPreparation",
         axis: Tla,
-        anchor: "crates/database/db/src/definition/patch/mod.rs DB::patch_collection; crates/database/db/src/definition/patch/embedding_switch.rs DB::switch_chunk_embeddings, DB::authorize_embedding_switch; crates/database/db/src/merge/merge_handler/stale_version.rs crosses_chunk_embedding_generation; crates/database/db/src/merge/merge_handler/composite_persist.rs inactive_chunk_generation",
+        anchor: "crates/database/db/src/definition/patch/mod.rs DB::patch_collection; crates/database/db/src/definition/patch/embedding_switch.rs DB::switch_chunk_embeddings, DB::authorize_embedding_switch; crates/database/db/src/chunk/id.rs chunk_doc_id; crates/database/db/src/merge/merge_handler/stale_version.rs crosses_chunk_embedding_generation; crates/database/db/src/merge/merge_handler/composite_persist.rs inactive_chunk_generation",
         model_ref: "MC_ChunkEmbeddingSwitch_Green.cfg / MC_ChunkEmbeddingSwitch_Green_Denied.cfg / MC_ChunkEmbeddingSwitch_Red_NoAccessCheck.cfg / MC_ChunkEmbeddingSwitch_Red_NoVectors.cfg / MC_ChunkEmbeddingSwitch_Red_KeepOld.cfg / MC_ChunkEmbeddingSwitch_Red_Replay.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/chunk/embed_switch.rs switch_replaces_searchable_chunks, wrong_dimensions_keep_the_old_generation, provider_failure_keeps_the_old_generation, a_protected_source_requires_bulk_read_authority; crates/database/db/src/merge/merge_handler/stale_version.rs a_chunk_generation_must_match_the_active_generation",
+        bound_by: "tools/integration-test/tests/testo/chunk/embed_switch.rs switch_replaces_searchable_chunks, wrong_dimensions_keep_the_old_generation, provider_failure_keeps_the_old_generation, the_node_identity_can_switch_a_protected_source, a_nac_bypass_holder_can_switch_a_protected_source, a_peer_rejects_replacement_chunks_from_a_switched_generation, a_protected_source_requires_bulk_read_authority; tools/integration-test/tests/testo/chunk/embed_switch_refused.rs a_switch_cannot_change_the_embedding_url, a_switch_cannot_change_the_embedding_max_tokens; crates/database/db/tests/chunk/id.rs a_switched_embedding_generation_changes_the_id",
     },
     Property {
         family: "Text chunking",

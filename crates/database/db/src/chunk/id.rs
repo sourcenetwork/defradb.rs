@@ -14,12 +14,28 @@ const SHA2_256_CODE: u64 = 0x12;
 
 /// The DocID of the chunk of `parent` whose text hashes to `hash`, first cut
 /// from the parent's commit `source`, in the chunk collection `collection_id`.
-pub fn chunk_doc_id(collection_id: &str, parent: &str, source: &str, hash: &str) -> Result<DocID> {
+/// A switched embedding generation is part of the ID, so a replacement never
+/// reuses the DocID of the chunk it replaces.
+pub fn chunk_doc_id(
+    collection_id: &str,
+    parent: &str,
+    source: &str,
+    hash: &str,
+    embedding_generation: Option<&str>,
+) -> Result<DocID> {
     let mut bytes = DOMAIN.to_vec();
     // Each part carries its length, so no two lists of parts give the same bytes.
     for part in [collection_id, parent, source, hash] {
         bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
         bytes.extend_from_slice(part.as_bytes());
+    }
+    // The original generation keeps the original IDs. A switched generation
+    // adds its tagged value, so it cannot collide with an older chunk.
+    if let Some(generation) = embedding_generation {
+        for part in ["embedding-generation", generation] {
+            bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(part.as_bytes());
+        }
     }
     let digest = Sha256::digest(&bytes);
     let multihash = Multihash::<64>::wrap(SHA2_256_CODE, &digest)
@@ -28,7 +44,11 @@ pub fn chunk_doc_id(collection_id: &str, parent: &str, source: &str, hash: &str)
 }
 
 /// The DocID of `chunk`, a document of the chunk collection `collection_id`.
-pub(crate) fn of_document(collection_id: &str, chunk: &Document) -> Result<DocID> {
+pub(crate) fn of_document(
+    collection_id: &str,
+    embedding_generation: Option<&str>,
+    chunk: &Document,
+) -> Result<DocID> {
     let field = |name: &str| match chunk.get(name) {
         Some(NormalValue::String(value)) => Ok(value.as_str()),
         _ => Err(Error::Other(format!("a chunk has no {name}"))),
@@ -38,5 +58,6 @@ pub(crate) fn of_document(collection_id: &str, chunk: &Document) -> Result<DocID
         field(CHUNK_SOURCE_ID_FIELD)?,
         field(CHUNK_SOURCE_CID_FIELD)?,
         field(CHUNK_HASH_FIELD)?,
+        embedding_generation,
     )
 }

@@ -208,9 +208,15 @@ pub(super) async fn write_first_block(
         .and_then(NormalValue::as_str)
         .unwrap()
         .to_string();
-    let chunk_id = db::chunk::id::chunk_doc_id(chunks.collection_id(), parent, source, &hash)
-        .unwrap()
-        .to_string();
+    let chunk_id = db::chunk::id::chunk_doc_id(
+        chunks.collection_id(),
+        parent,
+        source,
+        &hash,
+        chunks.schema().embedding_generation.as_deref(),
+    )
+    .unwrap()
+    .to_string();
     let txn = author.db.new_txn(false).await.unwrap();
     let systemstore = txn.systemstore().unwrap();
     let short_id = author.db.next_doc_short_id().await.unwrap();

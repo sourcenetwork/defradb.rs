@@ -1,8 +1,8 @@
 use integration_test::actions::{
-    Actions, AddCollection, AddDACPolicy, AddDoc, GetCollections, PatchCollection, Request,
-    MODEL_CAPTURE,
+    Actions, AddCollection, AddDACPolicy, AddDoc, AddNACActorRelationship, Close, GetCollections,
+    PatchCollection, Request, Start, MODEL_CAPTURE,
 };
-use integration_test::scenario::{captures, m, Common, Text};
+use integration_test::scenario::{captures, identity::NODE_IDENTITY_BASE, m, Common, Text};
 use integration_test::test_case::TestCase;
 use integration_test::USER_ACP_POLICY;
 use serde_json::{json, Value};
@@ -13,7 +13,9 @@ use super::embed_support::{
     add_embedded_collection, chunks_have_vectors, chunks_of, embedded_schema, embedding_input,
     model_embedded,
 };
-use super::support::{add_article_on, body, CHUNKS};
+use super::support::{
+    add_article_on, body, eventually, replicated_pair_with, without_default_node, CHUNKS,
+};
 
 fn initial() -> Vec<Actions> {
     vec![
@@ -43,6 +45,73 @@ pub(super) fn switch(
         expected_error: expected_error.map(str::to_owned),
         ..Default::default()
     }
+}
+
+fn switched_chunk_has_replacement_vector(
+    node: Option<&str>,
+    identity_seed: Option<u64>,
+) -> Actions {
+    let mut common = Common {
+        node: node.map(str::to_owned),
+        identity_seed,
+        ..Default::default()
+    };
+    common.unordered = vec![format!("/data/{CHUNKS}")];
+    Request {
+        request: format!("query {{ {CHUNKS} {{ text body_v }} }}").into(),
+        expected_data: json!({ CHUNKS: [{
+            "text": chunks_of(1, "rivers")[0],
+            "body_v": [1.0, 0.0],
+        }] }),
+        common,
+        ..Default::default()
+    }
+    .into()
+}
+
+fn protected_generation() -> Vec<Actions> {
+    let owner = Common {
+        identity_seed: Some(1),
+        ..Default::default()
+    };
+    vec![
+        model_embedded(&[]),
+        Close {
+            keep_data: true,
+            ..Default::default()
+        }
+        .into(),
+        Start {
+            enable_nac: true,
+            node_identity_seed: Some(0),
+            common: owner.clone(),
+            ..Default::default()
+        }
+        .into(),
+        AddDACPolicy {
+            policy: USER_ACP_POLICY.into(),
+            common: Common {
+                capture: captures([("policy", "/policyID")]),
+                ..owner.clone()
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: embedded_schema(Some("policy")),
+            common: owner.clone(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Article".into(),
+            doc_map: Some(json!({ "title": "secret", "body": body(1, "rivers") })),
+            common: owner,
+            ..Default::default()
+        }
+        .into(),
+        model_embedded(&[embedding_input(&chunks_of(1, "rivers")[0])]),
+    ]
 }
 
 #[test]
@@ -213,4 +282,70 @@ fn a_protected_source_requires_bulk_read_authority() {
         model_embedded(&[]),
     ])
     .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.switch")]
+fn a_peer_rejects_replacement_chunks_from_a_switched_generation() {
+    let old = chunks_of(1, "rivers");
+    let mut actions = vec![model_embedded(&[])];
+    actions.extend(replicated_pair_with(
+        embedded_schema(None),
+        &["Article", CHUNKS],
+    ));
+    let mut switched = switch(2, "-replacement", None);
+    switched.common.node = Some("db0".into());
+    actions.extend([
+        add_article_on(&body(1, "rivers"), "article", Some("db0")),
+        model_embedded(&[embedding_input(&old[0])]),
+        eventually(chunks_have_vectors(&old, Some("db1"))),
+        switched.into(),
+        switched_chunk_has_replacement_vector(Some("db0"), None),
+        eventually(chunks_have_vectors(&old, Some("db1"))),
+        model_embedded(&[]),
+    ]);
+    without_default_node(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.switch")]
+fn the_node_identity_can_switch_a_protected_source() {
+    let mut actions = protected_generation();
+    let mut patch = switch(2, "", None);
+    patch.common.identity_seed = Some(NODE_IDENTITY_BASE);
+    actions.extend([
+        patch.into(),
+        model_embedded(&[embedding_input(&chunks_of(1, "rivers")[0])]),
+        switched_chunk_has_replacement_vector(None, Some(1)),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.switch")]
+fn a_nac_bypass_holder_can_switch_a_protected_source() {
+    let mut actions = protected_generation();
+    for relation in ["admin", "bypass-dac"] {
+        actions.push(
+            AddNACActorRelationship {
+                target_identity_seed: Some(2),
+                relation: relation.into(),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    identity_seed: Some(1),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    let mut patch = switch(2, "", None);
+    patch.common.identity_seed = Some(2);
+    actions.extend([
+        patch.into(),
+        model_embedded(&[embedding_input(&chunks_of(1, "rivers")[0])]),
+        switched_chunk_has_replacement_vector(None, Some(1)),
+    ]);
+    TestCase::from_actions(actions).execute();
 }
