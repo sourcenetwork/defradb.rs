@@ -19,6 +19,12 @@ use crate::txn::{
     ViewAcpRegistrationInput,
 };
 
+#[derive(Clone, Default)]
+struct PreparedViewRegistrations {
+    inputs: Vec<ViewAcpRegistrationInput>,
+    owned: RapidHashSet<RegisteredAcpObject>,
+}
+
 struct ViewAcpCleanupClaimGuard<S>
 where
     S: Store + 'static,
@@ -74,8 +80,7 @@ where
             .iter()
             .any(|col| col.downsample_interval.is_some())
             .then(BootstrapInputs::new);
-        let mut registered = Vec::new();
-        let mut registered_objects = RapidHashSet::default();
+        let mut registered = PreparedViewRegistrations::default();
         let mut actions = None;
         let result = loop {
             let result = self
@@ -85,7 +90,6 @@ where
                     creator.clone(),
                     bootstrap.clone(),
                     registered.clone(),
-                    registered_objects.iter().cloned().collect(),
                     actions.clone(),
                 )
                 .await;
@@ -113,20 +117,20 @@ where
                     .run_keeping_prefix()
                     .await
                     {
-                        Ok(objects) => registered_objects.extend(objects),
+                        Ok(objects) => registered.owned.extend(objects),
                         Err(partial) => {
-                            registered_objects.extend(partial.registered);
+                            registered.owned.extend(partial.registered);
                             break Err(partial.error);
                         }
                     }
-                    registered.push(input);
+                    registered.inputs.push(input);
                 }
                 Err(error @ Error::ViewCollectionAcpCleanup(_)) if context.txn().is_some() => {
                     break Err(error);
                 }
                 Err(Error::ViewCollectionAcpCleanup(ids)) => {
                     self.db.wait_for_view_acp_cleanup(&ids).await;
-                    registered.clear();
+                    registered.inputs.clear();
                 }
                 Err(Error::ViewBootstrap(error))
                     if matches!(error.as_ref(), Error::Query(QueryError::NeedsInput(_))) =>
@@ -175,7 +179,7 @@ where
                     .abandon_view_acp_registrations(
                         context,
                         creator,
-                        registered_objects.into_iter().collect(),
+                        registered.owned.into_iter().collect(),
                     )
                     .await;
             }
@@ -275,8 +279,7 @@ where
         collections: Vec<CollectionVersion>,
         creator: Option<identity::Did>,
         bootstrap: Option<BootstrapInputs>,
-        registered: Vec<ViewAcpRegistrationInput>,
-        registered_objects: Vec<RegisteredAcpObject>,
+        registered: PreparedViewRegistrations,
         actions: Option<Arc<Vec<ActionExecutionLease>>>,
     ) -> Result<Vec<CollectionVersion>> {
         let db = self.db.clone();
@@ -293,7 +296,7 @@ where
                                 .stage_view(owned.alone()?, &request, collections, creator.clone())
                                 .await?;
                             let txn = owned.lend()?;
-                            txn.prepare_view_collection_registrations(&registered)
+                            txn.prepare_view_collection_registrations(&registered.inputs)
                                 .await?;
                             db.materialize_view(
                                 &txn,
@@ -304,8 +307,7 @@ where
                                 None,
                             )
                             .await?;
-                            if let Some(creator) =
-                                creator.filter(|_| !registered_objects.is_empty())
+                            if let Some(creator) = creator.filter(|_| !registered.owned.is_empty())
                             {
                                 let db = db.clone();
                                 let request = request.clone();
@@ -314,7 +316,7 @@ where
                                         db.abandon_view_acp_registrations(
                                             &request,
                                             &creator,
-                                            registered_objects,
+                                            registered.owned.into_iter().collect(),
                                         )
                                         .await;
                                     })
@@ -332,7 +334,7 @@ where
                 .await;
         }
 
-        let registered = Arc::new(registered);
+        let registered = Arc::new(registered.inputs);
         self.db
             .transact_db_with_txn(move |txn| {
                 let db = db.clone();
