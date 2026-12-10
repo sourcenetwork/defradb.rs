@@ -115,7 +115,7 @@ pub(crate) struct RawCollectionStream {
     need_doc_id: bool,
     remaining: Option<usize>,
     exhausted: bool,
-    deleted: DeletedCursor,
+    deleted: Option<DeletedCursor>,
     buffer: Vec<KvPair>,
     buffer_pos: usize,
     source_done: bool,
@@ -130,6 +130,7 @@ impl RawCollectionStream {
         show_deleted: bool,
         need_doc_id: bool,
         limit_hint: Option<usize>,
+        read_only: bool,
     ) -> Result<Self> {
         let prefix = collection.collection_key_prefix();
         let prefix_len = prefix.len();
@@ -147,7 +148,10 @@ impl RawCollectionStream {
             need_doc_id,
             remaining: limit_hint,
             exhausted: false,
-            deleted: DeletedCursor::new(),
+            // A writable transaction must point-read each visited document's deletion marker so a
+            // concurrent delete conflicts at commit; only read-only snapshots may use the
+            // keys-only `DeletedCursor` iterator.
+            deleted: read_only.then(DeletedCursor::new),
             buffer: Vec::new(),
             buffer_pos: 0,
             source_done: false,
@@ -158,7 +162,9 @@ impl RawCollectionStream {
     async fn close_iters(&mut self) -> Result<()> {
         self.buffer.clear();
         self.buffer_pos = 0;
-        self.deleted.close().await?;
+        if let Some(cursor) = self.deleted.as_mut() {
+            cursor.close().await?;
+        }
         if let Some(mut iter) = self.iter.take() {
             iter.close()
                 .await
@@ -227,10 +233,18 @@ impl RawDocStream for RawCollectionStream {
             let Ok(short_id) = decode_doc_short_id(&pair.key[self.prefix_len..]) else {
                 continue;
             };
-            let deleted = self
-                .deleted
-                .is_deleted(&self.collection, &self.datastore, short_id)
-                .await?;
+            let deleted = match self.deleted.as_mut() {
+                Some(cursor) => {
+                    cursor
+                        .is_deleted(&self.collection, &self.datastore, short_id)
+                        .await?
+                }
+                None => self
+                    .collection
+                    .is_deleted(&self.datastore, short_id)
+                    .await
+                    .map_err(|e| QueryError::execution(format!("storage error: {e}")))?,
+            };
             if deleted && !self.show_deleted {
                 continue;
             }
@@ -354,6 +368,7 @@ impl RawIndexStream {
         systemstore: NamespaceView,
         params: &IndexScanParams,
         opts: RawIndexStreamOpts<'_>,
+        read_only: bool,
     ) -> Result<Option<Self>> {
         let RawIndexStreamOpts {
             show_deleted,
@@ -496,7 +511,10 @@ impl RawIndexStream {
             remaining,
             exhausted: false,
             deleted: DeletedCursor::new(),
-            no_markers: None,
+            // A writable transaction must point-read each matched document's deletion marker so a
+            // concurrent delete conflicts at commit; only read-only snapshots may elide it via a
+            // prefix probe.
+            no_markers: (!read_only).then_some(false),
             dedup_limit,
             held: None,
         }))
@@ -814,6 +832,7 @@ where
             show_deleted,
             need_doc_id,
             limit_hint,
+            true,
         )
         .await
         {
@@ -852,7 +871,8 @@ where
                 }
             }
             let maybe_stream =
-                RawIndexStream::open(collection, datastore, systemstore, params, opts).await?;
+                RawIndexStream::open(collection, datastore, systemstore, params, opts, true)
+                    .await?;
             Ok(maybe_stream.map(|s| Box::new(s) as Box<dyn RawDocStream>))
         }
         .await;
@@ -913,6 +933,7 @@ where
 {
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load_query(&**txn, collection_name).await?;
+    let read_only = txn.is_readonly().unwrap_or(false);
     let stream = RawCollectionStream::open(
         collection,
         datastore,
@@ -920,6 +941,7 @@ where
         show_deleted,
         need_doc_id,
         limit_hint,
+        read_only,
     )
     .await?;
     Ok(Some(Box::new(stream)))
@@ -947,7 +969,8 @@ where
             return Ok(None);
         }
     }
+    let read_only = txn.is_readonly().unwrap_or(false);
     let maybe_stream =
-        RawIndexStream::open(collection, datastore, systemstore, params, opts).await?;
+        RawIndexStream::open(collection, datastore, systemstore, params, opts, read_only).await?;
     Ok(maybe_stream.map(|s| Box::new(s) as Box<dyn RawDocStream>))
 }

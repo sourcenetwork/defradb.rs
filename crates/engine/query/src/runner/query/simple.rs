@@ -221,6 +221,25 @@ mod tests {
         ) -> Result<Option<u64>> {
             panic!("exact ID estimated indexes")
         }
+        async fn open_raw_collection_stream(
+            &self,
+            _: &str,
+            _: bool,
+            _: bool,
+            _: Option<usize>,
+        ) -> Result<Option<Box<dyn crate::fetcher::RawDocStream>>> {
+            panic!("exact ID opened a raw collection stream")
+        }
+        async fn open_raw_index_stream(
+            &self,
+            _: &str,
+            _: &IndexScanParams,
+            _: bool,
+            _: bool,
+            _: Option<usize>,
+        ) -> Result<Option<Box<dyn crate::fetcher::RawDocStream>>> {
+            panic!("exact ID opened a raw index stream")
+        }
     }
 
     const NOTE_ID: &str = "bae-47bd7c29-69cc-5b8a-856f-caaa93d9ace0";
@@ -232,7 +251,7 @@ mod tests {
         inner.add_doc(
             "Note",
             crate::test_utils::doc_from_json(&format!(
-                r#"{{"_docID":"{NOTE_ID}","owner":"shared","status":"open"}}"#
+                r#"{{"_docID":"{NOTE_ID}","owner":"shared","status":"open","meta":{{"k":"v"}}}}"#
             )),
         );
         let reads = Arc::new(AtomicUsize::new(0));
@@ -263,6 +282,7 @@ mod tests {
                     FieldKind::string(),
                     schema::CType::LwwRegister,
                 ),
+                FieldDescription::new("4", "meta", FieldKind::json(), schema::CType::Json),
             ],
         );
         for (id, field) in (1..).zip(indexed) {
@@ -315,5 +335,63 @@ mod tests {
         assert_eq!(reads.load(Ordering::Relaxed), 2);
     })
     .unwrap()
+    }
+
+    #[test]
+    fn compiled_queries_leave_exact_id_filters_on_the_point_read_path() {
+        workers::block_on(async {
+            let id = NOTE_ID;
+            let (runner, reads) = point_only_runner(&["owner"]);
+            let runner = runner.with_default_sagax().unwrap();
+            let data = runner
+                .execute_query(&format!(
+                    r#"{{
+                        eq_plain: Note(filter: {{_docID: {{_eq: "{id}"}}}}) {{ _docID owner }}
+                        eq_limit: Note(filter: {{_docID: {{_eq: "{id}"}}}}, limit: 1) {{ _docID owner }}
+                        eq_scoped: Note(filter: {{_docID: {{_eq: "{id}"}}, owner: {{_eq: "shared"}}}}) {{ _docID owner }}
+                        eq_and: Note(filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{owner: {{_eq: "shared"}}}}]}}, limit: 1) {{ _docID owner }}
+                        eq_count: COUNT(Note: {{filter: {{_docID: {{_eq: "{id}"}}}}}})
+                    }}"#
+                ))
+                .await
+                .unwrap();
+            assert_eq!(data["eq_plain"][0]["_docID"], id);
+            assert_eq!(data["eq_limit"][0]["_docID"], id);
+            assert_eq!(data["eq_scoped"][0]["_docID"], id);
+            assert_eq!(data["eq_and"][0]["_docID"], id);
+            assert_eq!(data["eq_count"], 1);
+            assert_eq!(reads.load(Ordering::Relaxed), 5);
+            assert_eq!(runner.sagax_runtime().unwrap().stats().answered, 0);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn planner_and_filters_with_nested_json_conjuncts_keep_point_read() {
+        workers::block_on(async {
+            let id = NOTE_ID;
+            let (runner, reads) = point_only_runner(&["owner"]);
+            let runner = runner.with_default_sagax().unwrap();
+            let data = runner
+                .execute_query(&format!(
+                    r#"{{
+                        matching: Note(filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{meta: {{k: {{_eq: "v"}}}}}}]}}) {{ _docID owner }}
+                        rejected: Note(filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{meta: {{k: {{_eq: "other"}}}}}}]}}) {{ _docID }}
+                        nested_and: Note(filter: {{_and: [{{_and: [{{_docID: {{_eq: "{id}"}}}}]}}, {{meta: {{k: {{_eq: "v"}}}}}}]}}) {{ _docID }}
+                        count_match: COUNT(Note: {{filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{meta: {{k: {{_eq: "v"}}}}}}]}}}})
+                        count_miss: COUNT(Note: {{filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{meta: {{k: {{_eq: "other"}}}}}}]}}}})
+                    }}"#
+                ))
+                .await
+                .unwrap();
+            assert_eq!(data["matching"][0]["_docID"], id);
+            assert_eq!(data["rejected"], serde_json::json!([]));
+            assert_eq!(data["nested_and"][0]["_docID"], id);
+            assert_eq!(data["count_match"], 1);
+            assert_eq!(data["count_miss"], 0);
+            assert_eq!(reads.load(Ordering::Relaxed), 5);
+            assert_eq!(runner.sagax_runtime().unwrap().stats().answered, 0);
+        })
+        .unwrap()
     }
 }

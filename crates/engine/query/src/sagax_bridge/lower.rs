@@ -582,6 +582,8 @@ pub(crate) fn lower_select(
         || select.cursor_params.is_some()
         || select.cid.is_some()
         || select.doc_ids.is_some()
+        || (!select.show_deleted
+            && crate::plan::ScanNode::point_id_for(None, select.filter.as_ref()).is_some())
         || select.depth.is_some()
         || select.arrival_collection.is_some()
         || select.json_field.is_some()
@@ -640,7 +642,14 @@ pub(crate) fn lower_select(
     }
 
     if let Some(ref group_by) = select.group_by {
-        return lower_group_by(select, group_by, collection, runtime, binding);
+        return lower_group_by(
+            select,
+            group_by,
+            collection,
+            runtime,
+            binding,
+            supports_index_queries,
+        );
     }
 
     lower_flat_select(select, collection, runtime, binding, supports_index_queries)
@@ -670,6 +679,14 @@ fn lower_top_level_aggregate(
         .filter
         .as_ref()
         .is_some_and(Filter::has_relation_filters)
+    {
+        return Ok(None);
+    }
+    if !select.show_deleted
+        && target
+            .filter
+            .as_ref()
+            .is_some_and(|f| crate::plan::ScanNode::point_id_for(None, Some(f)).is_some())
     {
         return Ok(None);
     }
@@ -728,18 +745,22 @@ fn lower_top_level_aggregate(
 
     let mut index_plan = None;
     if supports_index_queries && !select.show_deleted && !collection.indexes.is_empty() {
-        let params = target.filter.as_ref().and_then(|tf| {
-            let best_index = select_best_index(tf, &collection.indexes)?;
-            filter_to_index_scan(tf, best_index, None, &collection.fields, None, 0)
-        });
-        if let Some(params) = params {
-            if looks_up_each_listed_value(&params) {
+        if let Some(ref tf) = target.filter {
+            let params = select_best_index(tf, &collection.indexes).and_then(|best_index| {
+                filter_to_index_scan(tf, best_index, None, &collection.fields, None, 0)
+            });
+            if let Some(params) = params {
+                if looks_up_each_listed_value(&params) {
+                    return Ok(None);
+                }
+                index_plan = Some(IndexPlan {
+                    params,
+                    limit_hint: None,
+                });
+            } else if or_filter_to_index_scan(tf, &collection.indexes, &collection.fields).is_some()
+            {
                 return Ok(None);
             }
-            index_plan = Some(IndexPlan {
-                params,
-                limit_hint: None,
-            });
         }
     }
 
@@ -794,6 +815,7 @@ fn lower_group_by(
     collection: &CollectionVersion,
     runtime: &SagaxRuntime,
     binding: &CollectionBinding,
+    supports_index_queries: bool,
 ) -> Result<Option<LoweredQuery>> {
     if group_by.fields.is_empty() || select.show_deleted {
         return Ok(None);
@@ -961,6 +983,11 @@ fn lower_group_by(
         }
     }
 
+    let Some((index_plan, _)) = select_index_plan(select, collection, supports_index_queries)
+    else {
+        return Ok(None);
+    };
+
     let mut root = PlanNode::Scan {
         collection: binding.id,
         projection: cols.field_ids.clone(),
@@ -1016,7 +1043,7 @@ fn lower_group_by(
             fields: output_fields,
             aggregated,
         },
-        None,
+        index_plan,
         None,
         PlanSpec {
             param_types: params.types,
@@ -1430,7 +1457,9 @@ fn select_index_plan(
         if or_filter_to_index_scan(filter, &collection.indexes, &collection.fields).is_some() {
             return None;
         }
-    } else if let Some(ref order_by) = select.order_by {
+    }
+
+    if let Some(ref order_by) = select.order_by {
         for index in &collection.indexes {
             let (can_order, needs_reverse) = can_be_ordered_by_index(order_by, index);
             if can_order {
