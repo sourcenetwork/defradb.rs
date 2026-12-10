@@ -162,7 +162,10 @@ impl Node {
             nac_config = nac_config.with_enabled();
         }
         let owner = config.acp.node_owner_did()?.or_else(|| user_did.cloned());
-        let manager: Arc<dyn db::NacManagerApi> = Arc::new(db::NacManager::new(
+        // Bound to the database's store: the collection `owner` tuples this
+        // manager writes run in the transaction that creates the collection,
+        // and a deciding scan runs in the transaction that clears it.
+        let manager: Arc<dyn db::NacManagerApi> = Arc::new(db::NacManager::new_bound(
             Arc::new(acp::PersistentZanzibarStore::from_store(store)),
             nac_config,
         ));

@@ -2,6 +2,7 @@
 mod tests {
     use db::DB;
     use defra_core::RequestContext;
+    use std::sync::Arc;
     use storage::RegolithStore;
     use wasm_bindgen_test::*;
 
@@ -9,7 +10,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn bad_sdl_leaves_no_collection() {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
 
         let result = db
             .add_collection(
