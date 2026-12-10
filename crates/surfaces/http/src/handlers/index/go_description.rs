@@ -22,6 +22,37 @@ struct Vector<'description> {
 
 struct FieldNames<'description>(&'description [GoIndexedFieldDescription]);
 
+#[derive(Serialize)]
+struct Listed<'description> {
+    #[serde(rename = "Name")]
+    name: &'description str,
+    #[serde(rename = "ID")]
+    id: u32,
+    #[serde(rename = "Fields")]
+    fields: &'description [GoIndexedFieldDescription],
+    #[serde(flatten)]
+    kind: &'description IndexKind,
+    #[serde(rename = "Unique")]
+    unique: bool,
+}
+
+pub(super) fn serialize_listed_description<S>(
+    description: &GoIndexDescription,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    Listed {
+        name: &description.name,
+        id: description.id,
+        fields: &description.fields,
+        kind: &description.kind,
+        unique: description.unique,
+    }
+    .serialize(serializer)
+}
+
 impl Serialize for FieldNames<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where

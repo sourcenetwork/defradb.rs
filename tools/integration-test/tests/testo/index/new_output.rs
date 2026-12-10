@@ -1,7 +1,8 @@
 //! `client index new` prints the public JSON shape shared with Go's CLI.
 
 use integration_test::actions::shared::{IndexField, IndexSpec};
-use integration_test::actions::{AddCollection, NewIndex};
+use integration_test::actions::{AddCollection, ListIndexes, NewIndex};
+use integration_test::m;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -61,6 +62,14 @@ fn client_index_new_preserves_descending_fields() {
                 },
                 expected_data: json!({"Name": "by_title_year", "ID": 1,
                     "Fields": fields, "Kind": 0, "KindDescription": {"Unique": false, "Fields": fields}, "Unique": false}),
+                ..Default::default()
+            }.into(),
+            ListIndexes {
+                collection: "Book".into(),
+                expected_data: json!({"indexes": [m::object(json!({
+                    "CollectionName": "Book",
+                    "Description": m::object(json!({"Name": "by_title_year", "Fields": fields})),
+                }))]}),
                 ..Default::default()
             }.into(),
         ],

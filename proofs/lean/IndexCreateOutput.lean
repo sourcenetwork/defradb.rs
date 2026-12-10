@@ -4,6 +4,8 @@ kind configuration. Ordered fields retain direction; vectors retain names.
 The CLI forwards the wire response without projecting away ID or kind.
 This models the HTTP go_description serializer, the CLI's index_fields
 parser and IndexNewArgs::execute in crates/entry-points/cli.
+The HTTP go_create_index handler and IndexAdapter preserve stored fields;
+serialize_listed_description keeps the existing listing configuration shape.
 -/
 namespace IndexCreateOutput
 -- An indexed field's name and sort direction.
@@ -36,6 +38,19 @@ theorem vector_fields (fields : List Field) :
 def printResponse {Wire : Type} (wire : Wire) : Wire := wire
 -- Printing preserves every component, whatever the wire representation.
 theorem print_unchanged {Wire : Type} (wire : Wire) : printResponse wire = wire := by
+  rfl
+-- The HTTP adapter forwards full field descriptions rather than just names.
+def persistFields (fields : List Field) : List Field := fields
+-- Forwarding to storage preserves every requested field and direction.
+theorem persisted_fields (fields : List Field) : persistFields fields = fields := by
+  -- No projection or rebuilding may change a direction.
+  rfl
+-- A listing retains top-level fields but has no create-only kind fields.
+def listFields (stored : List Field) : List Field × Option KindFields := (stored, none)
+-- Reading the listing returns the requested directions without changing its kind shape.
+theorem listing_fields (fields : List Field) :
+    listFields (persistFields fields) = (fields, none) := by
+  -- Storage and listing each forward the complete field descriptions.
   rfl
 -- The recognized direction spellings, after splitting at the colon.
 inductive DirectionToken where

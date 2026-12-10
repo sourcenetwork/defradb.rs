@@ -57,27 +57,20 @@ where
     async fn create_index(
         &self,
         collection: &str,
-        fields: Vec<String>,
+        fields: Vec<IndexedFieldDescription>,
         name: Option<&str>,
         unique: bool,
         vector: Option<schema::VectorIndexDescription>,
         fulltext: Option<schema::FullTextIndexDescription>,
         build_in_background: bool,
     ) -> crate::Result<IndexInfo> {
-        let indexed_fields = fields
-            .into_iter()
-            .map(|name| IndexedFieldDescription {
-                name,
-                descending: false,
-            })
-            .collect();
         let index_desc = self
             .database
             .create_index_as(
                 &self.context(),
                 collection,
                 name,
-                indexed_fields,
+                fields,
                 unique,
                 vector,
                 fulltext,
