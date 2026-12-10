@@ -252,7 +252,6 @@ testo chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit
 # Go has no `create_` mutation, only `add_`; Rust still takes `create_` and answers under the name it was asked by.
 testo mutation::add::simple::a_create_mutation_answers_under_its_own_name
 # Rust records who added a DAC policy and refuses `@policy` to any identity but its author or a node `add-dac-policy`
-# holder; Go checks only that the policy exists, so it creates the collection, binds the policy and adds the view here.
+# holder; Go checks only that the policy exists, so it creates the collection and adds the view here.
 testo acp::nac::policy_author::an_identity_that_did_not_add_the_policy_cannot_attach_it
-testo acp::nac::policy_author::a_patch_binding_a_policy_the_caller_did_not_add_is_refused
 testo acp::nac::policy_author::a_view_binding_a_policy_the_caller_did_not_add_is_refused

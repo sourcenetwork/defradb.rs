@@ -351,10 +351,15 @@ Register(r) ==
 \* since it read.
 Lost(r) == Validated /\ Creates(r) /\ epoch # seenAt[r]
 
-\* Whether the @policy's author refuses r: the check runs unless r only keeps
-\* the collection, and passes for an author or an add-dac-policy holder.
+\* Whether the @policy's author refuses r: the check runs unless the request
+\* keeps collections (mode # "Refuse") of a name the store has, which it
+\* decides before it chooses to keep or refuse the stored one, and passes for an author or an
+\* add-dac-policy holder. A kept name whose definition differs is refused by
+\* the definition compare (`DefinitionDiffers`) rather than by this check;
+\* both leave nothing bound, which is all the invariants below ask.
 AuthorRefuses(r) ==
-  ChecksAuthor /\ r \notin Author /\ ~(SkipsKept /\ Decision(r) = "kept")
+  ChecksAuthor /\ r \notin Author
+    /\ ~(SkipsKept /\ mode[r] # "Refuse" /\ seen[r] # None)
 
 \* Request r's attempt ends. A policy its caller may not attach refuses it
 \* before anything is written. A lost KeepSame commit decides again in a fresh

@@ -305,7 +305,13 @@ fn a_patch_binding_a_policy_the_caller_did_not_add_is_refused() {
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    // Binding a policy to an existing collection is Rust-only, so the refusal
+    // this test meets is the author check and not a missing Go feature.
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }
 
 /// A view with `@policy` attaches the policy as an add does.
@@ -335,4 +341,37 @@ fn a_view_binding_a_policy_the_caller_did_not_add_is_refused() {
         .into(),
     ]);
     TestCase::from_actions(actions).execute();
+}
+
+/// Add-if-missing decides a name whose definition changed on the definition,
+/// `@policy` included: identity 4 is refused the collection it would rebind,
+/// and never reaches the author check.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn an_identity_cannot_rebind_a_kept_collections_policy() {
+    let mut actions = nac_node();
+    actions.extend([
+        add_policy(1).into(),
+        AddCollection {
+            sdl: r#"type Users { name: String }"#.into(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: users_policy(),
+            if_missing: true,
+            expected_error: Some(
+                "collection already exists with a different definition. Name: Users".into(),
+            ),
+            common: seed(4),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
 }

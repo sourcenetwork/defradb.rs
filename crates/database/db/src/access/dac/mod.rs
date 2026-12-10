@@ -138,7 +138,7 @@ where
                 .record_author(&mut built, creator)
                 .await
                 .map_err(|error| failed(error.to_string()))?;
-            policies.keep(&built).await.map_err(failed)?;
+            policies.keep(&mut built).await.map_err(failed)?;
             return Ok(built.id);
         };
         let remote_failed = |source: acp::Error| DacPolicyError::AddFailed {
@@ -163,7 +163,7 @@ where
             .record_author(&mut built, creator)
             .await
             .map_err(|error| failed(error.to_string()))?;
-        policies.keep(&built).await.map_err(failed)?;
+        policies.keep(&mut built).await.map_err(failed)?;
         Ok(policy_id)
     }
 

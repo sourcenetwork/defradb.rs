@@ -49,21 +49,51 @@ impl DacPolicies {
         self.remote.as_ref()
     }
 
-    /// Store `policy` locally, checked as a document policy must be.
-    pub(super) async fn keep(&self, policy: &Policy) -> Result<(), String> {
+    /// Take the author of the body the node holds for `policy`'s ID, if it
+    /// holds one: what a write that lost a race to another caller needs, so
+    /// the bytes it writes are the ones already stored.
+    async fn adopt_held_author(&self, policy: &mut Policy) -> crate::Result<()> {
+        if let Some(held) = self.get_local(&policy.id).await? {
+            policy.author = held.author;
+        }
+        Ok(())
+    }
+
+    /// Store `policy` locally, checked as a document policy must be. A policy
+    /// another caller stored first, between [`Self::record_author`]'s read
+    /// and this write, is read again so the body kept is the one the store
+    /// holds, and stored once more.
+    pub(super) async fn keep(&self, policy: &mut Policy) -> Result<(), String> {
         let options = StorePolicyOptions::new()
             .with_validation()
             .with_dpi_enforcement();
-        self.store
+        let stored = self
+            .store
             .store_policy_with_options(policy, &options)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(acp::Error::from);
+        match stored {
+            Err(acp::Error::PolicyAlreadyExists(_)) => {
+                self.adopt_held_author(policy)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                self.store
+                    .store_policy_with_options(policy, &options)
+                    .await
+                    .map_err(|e| acp::Error::from(e).to_string())
+            }
+            other => other.map_err(|e| e.to_string()),
+        }
     }
 
     /// Set `policy`'s author to `creator` when the node does not hold it yet,
     /// and leave it alone when it does: the store refuses a body that differs
     /// from the one it keeps, so re-adding a policy must write the same bytes
     /// it kept, whether it recorded an author then or not.
+    ///
+    /// The read and the store are not one step, so `keep` runs this again
+    /// when it loses that race: the winner's body is stored by then, and the
+    /// same bytes are written the second time.
     pub(super) async fn record_author(
         &self,
         policy: &mut Policy,
@@ -114,7 +144,8 @@ impl DacPolicies {
         else {
             return Ok(None);
         };
-        self.keep(&policy)
+        let mut policy = policy;
+        self.keep(&mut policy)
             .await
             .map_err(|message| lookup(message.into()))?;
         Ok(Some(policy))
@@ -137,5 +168,55 @@ impl acp::PolicyLookup for DacPolicies {
         self.get(policy_id)
             .await
             .map_err(|error| acp::Error::PolicyLookup(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use acp::policy_yaml::{build_policy, parse_policy_yaml};
+    use acp::{PersistentZanzibarStore, ZanzibarStore};
+    use storage::RegolithStore;
+
+    use super::DacPolicies;
+
+    const POLICY: &str = r#"
+name: Sensitive Rows
+resources:
+  - name: users
+    permissions:
+      - name: read
+"#;
+    const AUTHOR: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    const LOSER: &str = "did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR";
+
+    /// A write that finds the body another caller stored first, after its own
+    /// author read saw none, stores the body already held and answers with
+    /// the author of that body.
+    #[test]
+    fn a_write_that_lost_the_race_stores_the_held_body() {
+        let store = std::sync::Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let zanzibar = std::sync::Arc::new(PersistentZanzibarStore::from_store(store));
+        let policies = DacPolicies::local(zanzibar.clone());
+        workers::block_on(async {
+            let parsed = parse_policy_yaml(POLICY).unwrap();
+            let mut held = build_policy(&parsed, 1).unwrap();
+            held.author = Some(AUTHOR.to_owned());
+            policies.keep(&mut held).await.unwrap();
+
+            // The loser's read missed the body, so it writes its own author.
+            let mut losing = build_policy(&parsed, 1).unwrap();
+            losing.author = Some(LOSER.to_owned());
+            policies
+                .keep(&mut losing)
+                .await
+                .expect("the retry adopts the held body");
+            assert_eq!(losing.author.as_deref(), Some(AUTHOR));
+            let stored = zanzibar
+                .get_policy(&losing.id)
+                .await
+                .unwrap()
+                .expect("stored");
+            assert_eq!(stored.author.as_deref(), Some(AUTHOR));
+        });
     }
 }

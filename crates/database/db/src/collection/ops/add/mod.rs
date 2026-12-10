@@ -86,7 +86,7 @@ where
     }
 
     /// Check every `@policy` the SDL names: its author, unless the SDL keeps
-    /// the collection it is already bound to, and its resource interface.
+    /// a collection of that name, and its resource interface.
     async fn check_policies(
         &self,
         context: &RequestContext,
@@ -100,12 +100,10 @@ where
             let Some(policy) = version.policy.as_ref() else {
                 continue;
             };
-            // A kept collection is answered with, not attached: the SDL's ID
-            // matches the stored one, so its `@policy` is the one it already
-            // has and the caller attaches nothing.
-            let same =
-                kept.id(&version.name).map(String::as_str) == Some(version.collection_id.as_str());
-            if !same {
+            // A kept name attaches nothing here: `Sorted::new` refuses the
+            // add when the stored definition, `@policy` included, differs, so
+            // a policy this SDL would bind is the one already bound.
+            if kept.id(&version.name).is_none() {
                 self.validate_policy_attachment(context, &policy.id)
                     .await
                     .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
