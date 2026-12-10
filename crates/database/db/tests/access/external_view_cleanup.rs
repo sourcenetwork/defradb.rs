@@ -54,7 +54,7 @@ pub(super) fn as_alice() -> RequestContext {
     RequestContext::default().with_identity(Some(alice().to_string()))
 }
 
-async fn add_view(
+pub(super) async fn add_view(
     registry: &DbTransactionRegistry<impl Store + 'static>,
     sdl: &str,
 ) -> Result<Vec<schema::CollectionVersion>, db::Error> {
@@ -148,10 +148,24 @@ fn a_losing_add_view_keeps_the_object_its_committed_twin_uses() {
 
 /// A store whose next retried transaction, once armed, commits and then
 /// answers that its commit may not have landed.
-struct LostCommitAnswer {
+pub(super) struct LostCommitAnswer {
     inner: RegolithStore,
     armed: AtomicBool,
     lands: bool,
+}
+
+impl LostCommitAnswer {
+    pub(super) fn new(lands: bool) -> Self {
+        Self {
+            inner: RegolithStore::in_memory().unwrap(),
+            armed: AtomicBool::new(false),
+            lands,
+        }
+    }
+
+    pub(super) fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Sealed for LostCommitAnswer {}

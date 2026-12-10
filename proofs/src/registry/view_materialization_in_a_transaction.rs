@@ -5,7 +5,25 @@ pub(super) const CRATES: &str = "db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "View materialization in a transaction",
-        name: "INV_ExplicitDoesNotRetry / INV_ExplicitNeverSucceeds: waiting for cleanup cannot refresh a caller-owned snapshot",
+        name: "INV_OwnRegistrationIsUndone: invalidating a provider answer retains ownership of objects this request registered",
+        axis: Tla,
+        anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections, DbTransactionRegistry::abandon_view_acp_registrations",
+        model_ref: "MC_ViewAcpPreparation_{Green_Removed,Green_Stale,Red_StaleAnswer,Red_ForgottenOwned}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/access/external_view_retry.rs an_owned_registration_survives_a_cleanup_wait_until_failure",
+    },
+    Property {
+        family: "View materialization in a transaction",
+        name: "ownership_survives_a_skipped_registration / ownership_survives_recheck: a later skipped registration never erases prior ownership",
+        axis: Lean,
+        anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections",
+        model_ref: "ViewAcpPreparation.ownership_survives_a_skipped_registration / ViewAcpPreparation.ownership_survives_recheck",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/access/external_view_retry.rs an_owned_registration_survives_a_cleanup_wait_until_failure",
+    },
+    Property {
+        family: "View materialization in a transaction",
+        name: "INV_ExplicitDoesNotRetry / INV_ExplicitNeverSucceeds / LIVE_ExplicitLoopEnds: waiting for cleanup cannot refresh a caller-owned snapshot, and the explicit retry loop ends without waiting",
         axis: Tla,
         anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections",
         model_ref: "MC_ViewAcpCleanupWait_{Green_Explicit,Green_Autocommit,Red_RetryExplicit}.cfg",

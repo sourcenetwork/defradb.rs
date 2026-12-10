@@ -21,6 +21,7 @@ mod external_registration;
 mod external_settlement;
 mod external_staging;
 mod external_view_cleanup;
+mod external_view_retry;
 mod external_view_snapshot;
 mod nac_toggle_race;
 mod registration_batch;
