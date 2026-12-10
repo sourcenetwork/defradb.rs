@@ -42,6 +42,23 @@ pub(crate) fn execute(
     collections: &[Arc<CollectionVersion>],
     limits: QueryLimits,
 ) -> Result<JsonValue> {
+    execute_inner(query, variables, operation_name, collections, limits)
+        .map(|execution| execution.data)
+}
+
+struct Execution {
+    data: JsonValue,
+    #[cfg(test)]
+    expansions: usize,
+}
+
+fn execute_inner(
+    query: &str,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    operation_name: Option<&str>,
+    collections: &[Arc<CollectionVersion>],
+    limits: QueryLimits,
+) -> Result<Execution> {
     let document = crate::query_parse::parse_document(query)?;
     let validated = document::validate(&document, collections, limits)?;
     let operations = &validated.operations;
@@ -82,6 +99,8 @@ pub(crate) fn execute(
     validate_conditions(selections, fragments, variables, &defaults)?;
     let mut data = serde_json::Map::new();
     let mut expanded = RapidHashSet::new();
+    #[cfg(test)]
+    let mut expansions = 0;
     let mut pending = vec![selections];
     while let Some(selections) = pending.pop() {
         for selection in &selections.items {
@@ -109,6 +128,10 @@ pub(crate) fn execute(
                     let fragment = fragments.get(&spread.fragment_name).ok_or_else(|| {
                         QueryError::parse(format!("Unknown fragment: {}", spread.fragment_name))
                     })?;
+                    #[cfg(test)]
+                    {
+                        expansions += 1;
+                    }
                     pending.push(&fragment.selection_set);
                 }
                 Selection::InlineFragment(fragment) => {
@@ -121,7 +144,11 @@ pub(crate) fn execute(
         }
     }
 
-    Ok(JsonValue::Object(data))
+    Ok(Execution {
+        data: JsonValue::Object(data),
+        #[cfg(test)]
+        expansions,
+    })
 }
 
 fn validate_conditions<'source>(
@@ -215,3 +242,7 @@ fn included(
     }
     Ok(included)
 }
+
+#[cfg(test)]
+#[path = "introspection_disabled/execution_tests.rs"]
+mod tests;
