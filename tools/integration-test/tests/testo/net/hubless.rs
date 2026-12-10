@@ -1,6 +1,6 @@
 use integration_test::actions::{
-    AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, NewNode, Request,
-    Wait, WaitForPeersEvents, WaitForSync,
+    AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, NewNode, Request, Wait,
+    WaitForPeersEvents, WaitForSync,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
