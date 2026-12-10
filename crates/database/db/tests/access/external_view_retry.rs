@@ -76,9 +76,10 @@ fn a_provider_answer_from_before_cleanup_is_checked_again_before_commit() {
             Some(alice()),
             "the committed view used a stale provider answer"
         );
-        assert!(
-            remote.owner_lookups.load(Ordering::SeqCst) >= 2,
-            "the finished cleanup marker was never rechecked"
+        assert_eq!(
+            remote.registrations.load(Ordering::SeqCst),
+            2,
+            "the removed object was not registered again"
         );
     })
     .unwrap();
