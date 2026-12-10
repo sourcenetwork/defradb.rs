@@ -81,7 +81,7 @@ fn denied_connect(id: &'static str, deny_first: bool) {
     ]);
     TestCase {
         id,
-        actions,
+        actions: actions.into_iter().map(Into::into).collect(),
         without_db: true,
         client_types: Some(&[ClientType::InProcess]),
         ..Default::default()

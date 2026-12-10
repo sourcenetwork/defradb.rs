@@ -20,6 +20,8 @@ and use its node-id bytes; if it carries a key, that key must bind to the ID.
   represented by the model.
 - `crates/database/pinc/src/topics.rs` authenticates and verifies origins,
   including the legacy Ed25519 form and the hybrid form.
+- `crates/database/pinc/src/local_link/proof.rs` binds local-link proofs to
+  the complete peer identity and preserves the legacy message encodings.
 
 ## Model
 
@@ -33,6 +35,12 @@ a valid legacy origin needs no ML-DSA signature and may omit its public key.
 the exact domain separator. It deliberately treats the SHA-256 digest as an
 input: the proof covers identity derivation structure and origin acceptance,
 not the cryptographic hash primitive.
+
+`PincLocalLinkIdentity.lean` proves the local-link kind/payload round trip,
+that the tag alone determines the decoded kind, and that a legacy-sized
+signature cannot be accepted as a hybrid proof. Exact-length payloads are
+an input to the round trip; cryptographic acceptance is the separate law
+above. The actual radio-link tests exercise both laws together.
 
 ## Boundary
 
