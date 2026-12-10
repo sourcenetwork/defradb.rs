@@ -46,7 +46,8 @@ fn an_explicit_add_view_returns_when_its_snapshot_holds_a_cleanup_claim() {
         .expect("AddView kept retrying the same explicit snapshot");
         let error = result.unwrap_err();
         assert!(
-            matches!(error, db::Error::ViewCollectionAcpCleanup(_)),
+            matches!(&error, db::Error::View(source)
+                if matches!(source.as_ref(), db::ViewError::Create(db::Error::ViewCollectionAcpCleanup(_)))),
             "{error}"
         );
         assert!(
