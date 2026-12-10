@@ -40,6 +40,8 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["http"
 defra-pinc = { path = "../../crates/database/pinc", features = ["testing"] }
 # PushCommit's pinc peer sends PushLog requests over the production transport.
 p2p = { path = "../../crates/database/p2p" }
+# The signed replay inputs accepted by the public replicator HTTP endpoint.
+defra-p2p-adapter = { path = "../../crates/surfaces/p2p-adapter" }
 async-trait = { workspace = true }
 events = { path = "../../crates/foundation/events" }
 async-channel = "2"

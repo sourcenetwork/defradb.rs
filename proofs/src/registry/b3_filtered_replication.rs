@@ -71,4 +71,52 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        // A removal and an add for one peer are ordered by the peerstore
+        // incarnation they commit, whichever applies live last. An add
+        // committed while a removal is still applying stays on disk; an older
+        // live snapshot, an add older than a removal that deleted the peer,
+        // and an older removal of an add's capabilities change nothing.
+        family: "B3 filtered replication",
+        name: "INV_AddStaysOnDisk / INV_MemoryMatchesDisk / INV_CapsFollowLive: the replicator change committed last decides the live entry, the stored record and the replay capabilities",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/pinc.rs remove_replicator, add_replicator; crates/engine/storage/src/stores/peerstore.rs remove_replicator_collections; crates/database/p2p/src/access/registry.rs ReplicatorRegistry::set_replicator_info_at, remove_peer_at; crates/database/p2p/src/explicit_replay.rs ExplicitReplayCapabilityCache::replace_at, retain_at; crates/database/pinc/src/transport.rs set_replicator_info_at",
+        model_ref: "MC_ReplicatorRemoveAdd_{Green,Red_MemoryFirst,Red_Unfenced,Red_NoWatermark,Red_CapsUnfenced,Red_LateAdd}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/remove_race.rs an_add_committed_after_a_removal_stays_live_and_stored, a_removal_committed_after_an_add_leaves_no_replicator, a_partial_removal_preserves_the_other_collections_of_a_pending_add; tools/integration-test/tests/testo/net/simple/replicator/remove_race_capability.rs an_encrypted_push_keeps_its_capability_after_a_partial_removal; crates/database/p2p/src/explicit_replay.rs a_removal_older_than_an_add_leaves_the_capabilities_it_cached",
+    },
+    Property {
+        family: "B3 filtered replication",
+        name: "INV_CapsMatchSnapshot / INV_OrphansCleaned: reordered removals prune capabilities and clean up every orphaned subscription their durable transactions removed",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/explicit_replay.rs ExplicitReplayCapabilityCache::retain_at; crates/database/p2p/src/sync/coordinator/replicators.rs replace_replicator_info_at, unsubscribe_orphaned_collections",
+        model_ref: "MC_ReplicatorRemovalSnapshots_{Green,Red_Delta,Red_StaleCleanup}.cfg; MC_ReplicatorRemovalCleanup_{Green,Red_LiveCleanup}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/remove_race.rs a_stale_partial_removal_still_cleans_up_its_orphaned_subscription, a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions; crates/database/p2p/src/explicit_replay.rs removal_snapshots_prune_capabilities_in_either_apply_order",
+    },
+    Property {
+        // An add subscribes its collections one at a time and an orphan
+        // cleanup reads before it unsubscribes, so a newer change can apply in
+        // between: the add keeps a topic only while its record is still live,
+        // and the cleanup restores a topic a newer add registered for.
+        family: "B3 filtered replication",
+        name: "INV_SubscriptionsMatchLive: a collection topic exists exactly while a live replicator record names the collection, whichever change applies last",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/coordinator/replicators.rs create_replicator_info_at, unsubscribe_orphaned_collections, collection_is_replicated; crates/database/p2p/src/access/registry.rs ReplicatorRegistry::names_collection_at",
+        model_ref: "MC_ReplicatorSubscriptionFence_{Green,Red_NoAddFence,Red_NoOrphanRecheck}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/src/sync/coordinator/replicators_tests.rs an_add_does_not_subscribe_a_collection_a_newer_removal_took_away, an_orphan_cleanup_restores_a_topic_a_newer_add_registered_for",
+    },
+    Property {
+        // The registry applies the newest durable generation, remembers a
+        // full removal's, and narrowing a replicator removes only the
+        // collections named by the removal.
+        family: "B3 filtered replication",
+        name: "newer_snapshot_wins / stale_snapshot_is_ignored / older_add_after_full_removal_stays_removed / add_after_remove_survives_stale_apply / removed_collection_is_gone / unrequested_collection_survives / retained_capability_survives / absent_capability_is_cleared",
+        axis: Lean,
+        anchor: "crates/database/p2p/src/access/registry.rs ReplicatorRegistry::set_replicator_info_at, remove_peer_at; crates/surfaces/p2p-adapter/src/replicator_persist.rs narrowed, removal_rewrite; crates/database/p2p/src/explicit_replay.rs ExplicitReplayCapabilityCache::replace_at, retain_at",
+        model_ref: "ReplicatorRemoveAdd (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/p2p/src/access/registry.rs a_stale_replicator_snapshot_cannot_overwrite_a_newer_one, an_add_older_than_a_full_removal_does_not_restore_the_peer; crates/engine/storage/src/stores/peerstore_tests.rs replicator_removal_returns_the_record_its_transaction_wrote; crates/database/p2p/src/explicit_replay.rs removal_snapshots_prune_capabilities_in_either_apply_order",
+    },
 ];

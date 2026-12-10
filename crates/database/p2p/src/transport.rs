@@ -679,6 +679,30 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
         self.create_replicator(peer_id, info.collections).await
     }
 
+    /// Apply an exact replicator snapshot committed at `generation`.
+    ///
+    /// A transport that keeps a live registry overrides this to ignore a
+    /// snapshot older than the one it already has for the peer, so disk and
+    /// memory follow one commit order. The default is unsupported: applying the
+    /// snapshot through [`create_replicator_info`](Self::create_replicator_info)
+    /// and [`delete_replicator`](Self::delete_replicator) is unfenced, so a
+    /// generation 8 add arriving after a generation 9 removal would restore the
+    /// peer (and `create_replicator_info` would drop every field but the
+    /// collections), yet report success.
+    async fn set_replicator_info_at(
+        &self,
+        _peer_id: &PeerId,
+        _info: Option<ReplicatorInfo>,
+        _generation: u64,
+        _is_removal: bool,
+    ) -> Result<()> {
+        Err(crate::error::Error::Transport(
+            "this transport has no fenced replicator registry; \
+             set_replicator_info_at must be overridden"
+                .to_string(),
+        ))
+    }
+
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()>;
 
     async fn list_replicators(&self) -> Result<Vec<ReplicatorInfo>>;

@@ -128,6 +128,161 @@ where
         Ok(result)
     }
 
+    /// Set a replicator from the exact record a peerstore transaction wrote at
+    /// `generation`, so an older mutation finishing later cannot undo it.
+    pub async fn create_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        mut info: ReplicatorInfo,
+        auto_subscribe: bool,
+        generation: u64,
+    ) -> Result<CreateReplicatorResult> {
+        info.id = peer_id.to_string();
+        if let Some(existing) = self.runtime.transport.get_replicator(peer_id).await? {
+            info.status = existing.status;
+            info.last_status_change = existing.last_status_change;
+        }
+        let collections = info.collections.clone();
+        self.runtime
+            .transport
+            .set_replicator_info_at(peer_id, Some(info.clone()), generation, false)
+            .await?;
+
+        let filtered_collections: Vec<String> = info.filters.keys().cloned().collect();
+        if !self
+            .access
+            .replicators
+            .set_replicator_info_at(info, generation)
+            .is_applied()
+        {
+            return Ok(CreateReplicatorResult {
+                subscribed: Vec::new(),
+                failed_subscriptions: Vec::new(),
+            });
+        }
+
+        if !filtered_collections.is_empty() {
+            if let Ok(subscribed) = self.get_subscribed_collections().await {
+                let bypassed: Vec<&String> = filtered_collections
+                    .iter()
+                    .filter(|collection_id| subscribed.contains(collection_id))
+                    .collect();
+                if !bypassed.is_empty() {
+                    tracing::warn!(
+                        peer_id = %peer_id,
+                        collections = ?bypassed,
+                        "filtered replicator added for collection(s) this node also gossip-subscribes; \
+                         filtered replication is push-path selectivity, not an access boundary \
+                         (subscribed peers receive all documents) — use ACP/encryption for confidentiality"
+                    );
+                }
+            }
+        }
+
+        let mut result = CreateReplicatorResult {
+            subscribed: Vec::new(),
+            failed_subscriptions: Vec::new(),
+        };
+        if auto_subscribe {
+            for collection_id in &collections {
+                if self
+                    .access
+                    .replicators
+                    .is_filtered_replicator(collection_id, peer_id.as_str())
+                {
+                    continue;
+                }
+                match self.subscribe_collection(collection_id).await {
+                    Ok(_) => {
+                        // A newer removal can commit and apply while this add
+                        // was subscribing: the topic then belongs to a
+                        // collection the accepted record no longer names, and
+                        // keeping it would report a subscription this peer's
+                        // replicator no longer justifies.
+                        if !self.access.replicators.names_collection_at(
+                            collection_id,
+                            peer_id.as_str(),
+                            generation,
+                        ) {
+                            self.undo_superseded_subscription(collection_id).await;
+                            continue;
+                        }
+                        result.subscribed.push(collection_id.clone());
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            collection_id = %collection_id,
+                            error = %error,
+                            "Failed to auto-subscribe to collection for replicator"
+                        );
+                        result
+                            .failed_subscriptions
+                            .push((collection_id.clone(), error.to_string()));
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Drop a topic whose subscription a newer replicator change superseded.
+    async fn undo_superseded_subscription(&self, collection_id: &str) {
+        tracing::debug!(
+            collection_id = %collection_id,
+            "Undoing an auto-subscription a newer replicator change superseded"
+        );
+        if let Err(error) = self.unsubscribe_collection(collection_id).await {
+            tracing::warn!(
+                collection_id = %collection_id,
+                error = %error,
+                "Failed to undo a superseded auto-subscription"
+            );
+        }
+    }
+
+    /// Apply the exact disk record left by a removal committed at `generation`.
+    /// `removed_collections` is the complete set that transaction removed, or
+    /// an empty list when the caller is removing every collection and has no
+    /// prior record to name.
+    pub async fn replace_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removed_collections: &[String],
+    ) -> Result<()> {
+        self.runtime
+            .transport
+            .set_replicator_info_at(peer_id, info.clone(), generation, true)
+            .await?;
+        let update = match info {
+            Some(info) => self
+                .access
+                .replicators
+                .set_replicator_info_at(info, generation),
+            None => self
+                .access
+                .replicators
+                .remove_peer_at(peer_id.as_str(), generation),
+        };
+
+        // The transaction's deleted row names what it owned; when that row
+        // could not be decoded, the live entry this same fenced update
+        // displaced is the only record of it, taken from the update rather
+        // than read again so a newer entry cannot supply it.
+        let mut old_collections = removed_collections.to_vec();
+        if old_collections.is_empty() {
+            old_collections = update
+                .displaced()
+                .map(|displaced| displaced.collections.clone())
+                .unwrap_or_default();
+        }
+
+        self.unsubscribe_orphaned_collections(&old_collections)
+            .await;
+        Ok(())
+    }
+
     /// Delete a replicator.
     pub async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()> {
         let removed_collections = match self.runtime.transport.get_replicator(peer_id).await? {
@@ -221,7 +376,44 @@ where
                         error = %e,
                         "Failed to unsubscribe from orphaned collection"
                     );
+                    continue;
                 }
+                // An add for this collection can apply between the check above
+                // and the unsubscribe committing. The add registers its peer
+                // before it returns, so reading the registry again after the
+                // commit sees it: put the topic back rather than leave a
+                // collection a live replicator names without a subscription.
+                if self.collection_is_replicated(collection_id).await {
+                    tracing::debug!(
+                        collection_id = %collection_id,
+                        "A replicator registered while the orphan was unsubscribed; restoring the subscription"
+                    );
+                    if let Err(e) = self.subscribe_collection(collection_id).await {
+                        tracing::warn!(
+                            collection_id = %collection_id,
+                            error = %e,
+                            "Failed to restore a subscription an add registered for"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether any live replicator still names `collection_id`. A registry that
+    /// cannot be read answers yes, which keeps a subscription.
+    async fn collection_is_replicated(&self, collection_id: &str) -> bool {
+        match self.runtime.transport.list_replicators().await {
+            Ok(replicators) => replicators
+                .iter()
+                .any(|replicator| replicator.collections.iter().any(|id| id == collection_id)),
+            Err(error) => {
+                tracing::warn!(
+                    collection_id = %collection_id,
+                    error = %error,
+                    "Failed to re-check replicators after unsubscribing, restoring the subscription"
+                );
+                true
             }
         }
     }

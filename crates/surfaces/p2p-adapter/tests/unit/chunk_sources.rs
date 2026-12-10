@@ -109,7 +109,8 @@ async fn a_record_is_paired_with_the_chunk_collections_of_its_filtered_parents()
 async fn removing_a_parent_by_id_removes_its_chunk_collection_too() {
     let node = node().await;
 
-    let removed = crate::collections_to_remove(Some(&node.pusher), vec![node.article.clone()]);
+    let removed =
+        crate::collections_to_remove(Some(&node.pusher), vec![node.article.clone()]).unwrap();
 
     assert_eq!(removed, vec![node.article.clone(), node.chunks.clone()]);
 }
@@ -122,7 +123,7 @@ async fn a_stored_record_drops_the_filter_and_chunk_pairs_of_removed_collections
     node.pusher.persist_replicator_info(&info).await.unwrap();
 
     node.pusher
-        .remove_persisted_collections(PEER, std::slice::from_ref(&node.article))
+        .remove_persisted_replicator_collections(PEER, std::slice::from_ref(&node.article))
         .await
         .unwrap();
 
@@ -179,4 +180,29 @@ async fn a_restored_record_from_before_chunk_pairs_decides_its_chunks_by_the_par
         live.chunk_sources,
         [(node.chunks.clone(), node.article.clone())].into()
     );
+}
+
+#[nuclei::test]
+async fn a_narrowed_record_from_before_chunk_pairs_is_applied_paired() {
+    let node = node().await;
+    store_record_without_pairs(&node).await;
+
+    let removal = node
+        .pusher
+        .remove_persisted_replicator_collections(PEER, std::slice::from_ref(&node.note))
+        .await
+        .unwrap();
+    assert!(removal.info.as_ref().unwrap().chunk_sources.is_empty());
+
+    let applied = crate::paired_removal_snapshot(Some(&node.pusher), removal.info)
+        .expect("the narrowed record is applied");
+    assert_eq!(
+        applied.collections,
+        vec![node.article.clone(), node.chunks.clone()]
+    );
+    assert_eq!(
+        applied.chunk_sources,
+        [(node.chunks.clone(), node.article.clone())].into()
+    );
+    assert!(applied.is_filtered_for_collection(&node.chunks));
 }

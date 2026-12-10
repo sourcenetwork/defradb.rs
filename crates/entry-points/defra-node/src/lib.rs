@@ -125,6 +125,8 @@ pub use config::PeerKeySource;
 #[cfg(feature = "p2p")]
 pub use config::PincConfig;
 #[cfg(feature = "p2p")]
+pub use config::ReplicatorChangeGateHandle;
+#[cfg(feature = "p2p")]
 pub use config::SyncTuning;
 pub use config::{
     ActionStartGateHandle, CommitGateHandle, DocumentAcpConfig, IndexBuildGateHandle, NodeConfig,
@@ -146,6 +148,8 @@ pub use defra_p2p_adapter::{
     ReplicationFilter, ReplicationFilters, ReplicatorPushOptions, ReplicatorPushOptionsState,
     TransportPeerId,
 };
+#[cfg(feature = "p2p")]
+pub use defra_p2p_adapter::{ReplicatorChange, ReplicatorChangeGate, ReplicatorChangeWait};
 /// The pinc transport crate whose types `PincConfig` and the stream
 /// protocol API name (`PincAllowlistConfig`, `StreamProtocol`,
 /// `StreamHandler`, `parse_public_peer_addr`, ...), so an embedder needs no

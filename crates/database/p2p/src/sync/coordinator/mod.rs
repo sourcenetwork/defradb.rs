@@ -1838,7 +1838,11 @@ where
 }
 
 #[cfg(test)]
-mod access_tests;
+pub(crate) mod access_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "replicators_tests.rs"]
+mod replicators_tests;
 
 #[cfg(test)]
 mod broadcast_pool_tests;

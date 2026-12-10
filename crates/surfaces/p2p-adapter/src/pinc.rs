@@ -128,6 +128,7 @@ where
     tracked_documents: Arc<HopscotchMap<String, (), RandomState>>,
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
+    replicator_change_gate: Option<Arc<dyn crate::ReplicatorChangeGate>>,
 }
 
 impl<B> PincP2PAdapter<B>
@@ -268,6 +269,23 @@ where
             tracked_documents,
             nac_checker: Some(nac_checker),
             network,
+            replicator_change_gate: None,
+        }
+    }
+
+    /// Hold each replicator add and removal at `gate` between its durable
+    /// write and its live apply.
+    pub fn with_replicator_change_gate(
+        mut self,
+        gate: Arc<dyn crate::ReplicatorChangeGate>,
+    ) -> Self {
+        self.replicator_change_gate = Some(gate);
+        self
+    }
+
+    async fn pass_replicator_change_gate(&self, change: crate::ReplicatorChange) {
+        if let Some(gate) = &self.replicator_change_gate {
+            gate.between_disk_and_live(change).await;
         }
     }
 
@@ -352,8 +370,30 @@ where
     }
 
     /// Resolve collection names to CIDs for removal, mirroring `add_replicator`.
-    fn resolve_collections_for_remove(&self, collections: Vec<String>) -> Vec<String> {
+    fn resolve_collections_for_remove(&self, collections: Vec<String>) -> P2PResult<Vec<String>> {
         crate::collections_to_remove(self.doc_pusher.as_ref(), collections)
+    }
+
+    async fn apply_persisted_replicator_removal(
+        &self,
+        peer_id: &p2p::transport::PeerId,
+        info: Option<p2p::ReplicatorInfo>,
+        incarnation: u64,
+        removed_collections: Vec<String>,
+    ) -> P2PResult<()> {
+        self.pass_replicator_change_gate(crate::ReplicatorChange::Remove)
+            .await;
+        if let Some(ref coordinator) = self.sync_coordinator {
+            coordinator
+                .replace_replicator_info_at(peer_id, info, incarnation, &removed_collections)
+                .await
+                .map_err(|error| P2PError::transport(error.to_string()))
+        } else {
+            self.transport
+                .set_replicator_info_at(peer_id, info, incarnation, true)
+                .await
+                .map_err(|error| P2PError::transport(error.to_string()))
+        }
     }
 
     /// Drop every trace of a revoked peer's replication, so nothing dials it
@@ -368,23 +408,37 @@ where
         &self,
         peer_id: &p2p::transport::PeerId,
     ) -> P2PResult<()> {
+        if let Some(ref pusher) = self.doc_pusher {
+            let removal = pusher
+                .remove_persisted_replicator_collections(&peer_id.to_string(), &[])
+                .await?;
+            let removed_collections = removal
+                .removed
+                .as_ref()
+                .map(|info| info.collections.clone())
+                .unwrap_or_default();
+            let info = crate::paired_removal_snapshot(Some(pusher), removal.info);
+            return self
+                .apply_persisted_replicator_removal(
+                    peer_id,
+                    info,
+                    removal.incarnation,
+                    removed_collections,
+                )
+                .await;
+        }
+
         if let Some(ref coordinator) = self.sync_coordinator {
             coordinator
                 .delete_replicator(peer_id)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
+                .map_err(|error| P2PError::transport(error.to_string()))
         } else {
             self.transport
                 .delete_replicator(peer_id)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
-        }
-
-        if let Some(ref pusher) = self.doc_pusher {
-            pusher
-                .delete_persisted_replicator(&peer_id.to_string())
-                .await?;
-        }
+                .map_err(|error| P2PError::transport(error.to_string()))
+        }?;
 
         Ok(())
     }
@@ -410,6 +464,7 @@ where
                 .as_ref()
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
+            replicator_change_gate: self.replicator_change_gate.clone(),
         }))
     }
 
@@ -793,24 +848,66 @@ where
         } else {
             None
         };
-        self.transport
-            .clear_explicit_replay_capabilities(&peer_id, &collection_cids);
-        for (collection_id, capability) in validated_capabilities {
-            self.transport
-                .set_explicit_replay_capability(&peer_id, &collection_id, &capability)
-                .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+        let install_generation = replay
+            .as_ref()
+            .and_then(|replay| replay.plan.as_ref().map(|plan| plan.id));
+        self.pass_replicator_change_gate(crate::ReplicatorChange::Add)
+            .await;
+        match install_generation {
+            // Fenced by the install's incarnation, as its registry snapshot is.
+            Some(generation) => {
+                let applied = self
+                    .transport
+                    .replace_explicit_replay_capabilities_at(
+                        &peer_id,
+                        &validated_capabilities,
+                        generation,
+                    )
+                    .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+                if !applied {
+                    tracing::debug!(%peer_id, generation, "Replay capabilities superseded by a newer replicator add");
+                }
+            }
+            None => {
+                self.transport
+                    .clear_explicit_replay_capabilities(&peer_id, &collection_cids);
+                for (collection_id, capability) in &validated_capabilities {
+                    self.transport
+                        .set_explicit_replay_capability(&peer_id, collection_id, capability)
+                        .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+                }
+            }
         }
 
         if let Some(ref coordinator) = self.sync_coordinator {
-            coordinator
-                .create_replicator_info(&peer_id, replicator_info.clone(), false)
-                .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
+            match install_generation {
+                Some(generation) => coordinator
+                    .create_replicator_info_at(&peer_id, replicator_info.clone(), false, generation)
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+                None => coordinator
+                    .create_replicator_info(&peer_id, replicator_info.clone(), false)
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            };
         } else {
-            self.transport
-                .create_replicator_info(&peer_id, replicator_info.clone())
-                .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
+            match install_generation {
+                Some(generation) => self
+                    .transport
+                    .set_replicator_info_at(
+                        &peer_id,
+                        Some(replicator_info.clone()),
+                        generation,
+                        false,
+                    )
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+                None => self
+                    .transport
+                    .create_replicator_info(&peer_id, replicator_info.clone())
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            };
         }
 
         // Re-check the bar now the records exist, and undo them if the peer was
@@ -930,45 +1027,40 @@ where
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
 
         // Push registry is CID-keyed; resolve names symmetric with add_replicator.
-        let collections = self.resolve_collections_for_remove(collections);
-        let removed = collections.clone();
+        let collections = self.resolve_collections_for_remove(collections)?;
 
-        let fully_deleted = if let Some(ref coordinator) = self.sync_coordinator {
+        if let Some(ref pusher) = self.doc_pusher {
+            let removal = pusher
+                .remove_persisted_replicator_collections(&peer_id.to_string(), &collections)
+                .await?;
+            let removed_collections = removal
+                .removed
+                .as_ref()
+                .map(|info| info.collections.clone())
+                .unwrap_or_else(|| collections.clone());
+            let info = crate::paired_removal_snapshot(Some(pusher), removal.info);
+            self.apply_persisted_replicator_removal(
+                &peer_id,
+                info,
+                removal.incarnation,
+                removed_collections,
+            )
+            .await?;
+        } else if let Some(ref coordinator) = self.sync_coordinator {
             coordinator
                 .remove_replicator_collections(&peer_id, collections)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?
+                .map_err(|error| P2PError::transport(error.to_string()))?;
         } else if collections.is_empty() {
             self.transport
                 .delete_replicator(&peer_id)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
-            true
         } else {
             self.transport
                 .remove_replicator_collections(&peer_id, collections)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?
-        };
-
-        if let Some(ref pusher) = self.doc_pusher {
-            if fully_deleted {
-                pusher
-                    .delete_persisted_replicator(&peer_id.to_string())
-                    .await?;
-            } else {
-                // Only what this removal dropped: an add since then keeps its collections.
-                if let Err(error) = pusher
-                    .remove_persisted_collections(&peer_id.to_string(), &removed)
-                    .await
-                {
-                    tracing::warn!(
-                        peer_id = %peer_id,
-                        error = %error,
-                        "Failed to update persisted replicator"
-                    );
-                }
-            }
+                .map_err(|error| P2PError::transport(error.to_string()))?;
         }
 
         if let Some(ref bus) = self.event_bus {

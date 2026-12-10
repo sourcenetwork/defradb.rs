@@ -38,6 +38,7 @@ mod pinc_peer;
 mod pooled_doc_pusher;
 mod read_gate;
 mod replication_events;
+mod replicator_change_gate;
 mod replicator_install_store;
 mod replicator_installs;
 mod replicator_persist;
@@ -72,6 +73,7 @@ pub use pinc_peer::{
 pub use pooled_doc_pusher::pooled;
 pub use read_gate::{DbBlockClassifier, DbBlockReadGate};
 pub use replication_events::publish_replication_result;
+pub use replicator_change_gate::{ReplicatorChange, ReplicatorChangeGate, ReplicatorChangeWait};
 pub use replicator_install_store::{ReplicatorInstall, ReplicatorInstallRequest};
 pub use replicator_status::{
     load_persisted_replicators, set_persisted_replicator_status,
@@ -84,7 +86,9 @@ pub use restore::restore_p2p_state;
 pub use retry::{
     activate_retry_peer, run_retry_pass, spawn_failure_recorder, spawn_retry_loop, FailureRecorder,
 };
-pub use transport_doc_pusher::{DbTransportDocPusher, TransportDocPusher};
+pub use transport_doc_pusher::{
+    DbTransportDocPusher, PersistedReplicatorRemoval, TransportDocPusher,
+};
 pub use transport_version_syncer::{DbTransportVersionSyncer, TransportVersionSyncer};
 
 pub use operations::{
@@ -141,9 +145,9 @@ pub fn with_chunk_collections(
 pub fn collections_to_remove(
     pusher: Option<&Arc<dyn TransportDocPusher>>,
     collections: Vec<String>,
-) -> Vec<String> {
+) -> P2PResult<Vec<String>> {
     let Some(pusher) = pusher else {
-        return collections;
+        return Ok(collections);
     };
     let mut removed =
         resolve_remove_collections(collections.clone(), |name| pusher.get_collection_id(name));
@@ -153,14 +157,14 @@ pub fn collections_to_remove(
             Ok(Some(name)) => name,
             _ => collection,
         };
-        let chunks = match pusher.chunk_collections(&name) {
-            Ok(chunks) => chunks,
-            Err(error) => {
-                // The registry still drops a filtered parent's paired chunk collections.
-                tracing::warn!(collection = %name, error = %error, "could not look up the chunk collections to remove");
-                continue;
-            }
-        };
+        // A parent whose chunk collections cannot be listed must not be removed:
+        // its record would keep them with no filter, and the peer would then
+        // receive every chunk of a parent it no longer replicates.
+        let chunks = pusher.chunk_collections(&name).map_err(|error| {
+            P2PError::persistence(format!(
+                "failed to resolve the chunk collections of {name}: {error}"
+            ))
+        })?;
         for id in chunks
             .iter()
             .filter_map(|chunks| pusher.get_collection_id(chunks))
@@ -170,7 +174,7 @@ pub fn collections_to_remove(
             }
         }
     }
-    removed
+    Ok(removed)
 }
 
 /// Pairs each `@chunk` collection of a filtered parent in `info` with that parent.
@@ -225,6 +229,23 @@ pub fn restored_replicator(
         return None;
     }
     Some(replicator)
+}
+
+/// The record a removal left on disk, paired again with its chunk collections
+/// as a restart pairs it, or `None` when it can't be paired, as a restart
+/// skips it. A record from before chunk pairs has none on disk, and applied as
+/// stored it would let every chunk of its filtered parents through.
+#[cfg(feature = "pinc")]
+pub(crate) fn paired_removal_snapshot(
+    pusher: Option<&Arc<dyn TransportDocPusher>>,
+    info: Option<p2p::ReplicatorInfo>,
+) -> Option<p2p::ReplicatorInfo> {
+    let mut info = info?;
+    if let Err(error) = set_chunk_sources(pusher, &mut info) {
+        tracing::error!(peer_id = %info.peer_id_str(), error = %error, "narrowed P2P replicator not applied");
+        return None;
+    }
+    Some(info)
 }
 
 #[cfg(feature = "pinc")]
