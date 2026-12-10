@@ -193,19 +193,46 @@ impl HostedNode {
         let change = &certificate.change;
         let rpc = self.rpc().await?;
         self.refresh_finality(&rpc).await?;
-        let evidence: vera_client::HybridTermEvidence = self
+        let genesis = alloy_primitives::B256::from(self.genesis_id());
+        let mut evidence: vera_client::HybridTermEvidence = self
             .ask(
                 &rpc,
                 "vera_getHybridTermEvidence",
                 vec![json!(change.cut), json!([change.holder])],
             )
             .await?;
-        let genesis = alloy_primitives::B256::from(self.genesis_id());
-        self.finality
+        let predecessor = self
+            .finality
             .with_schedule(|trust| {
-                evidence.verify_account_holder_transport(change, &genesis, trust)
+                evidence.verify_account_holder_transport(change, &genesis, trust)?;
+                let (_, signer) = trust
+                    .finalized_block_signed(&evidence.revision)
+                    .map_err(vera_permission::PermissionError::from)?;
+                Ok::<_, vera_permission::HybridTermProofError>(
+                    signer.map(|signer| alloy_primitives::B256::from_slice(signer.device.as_ref())),
+                )
             })
             .map_err(|error| HostError::Trust(error.to_string()))?;
+        if let Some(predecessor) = predecessor.filter(|device| *device != change.holder) {
+            let mut devices = [change.holder, predecessor];
+            devices.sort_unstable();
+            evidence = self
+                .ask(
+                    &rpc,
+                    "vera_getHybridTermEvidence",
+                    vec![json!(change.cut), json!(devices)],
+                )
+                .await?;
+            // A device without an enrolled key has no transport proof to carry.
+            evidence.credentials.retain(|proof| proof.value.is_some());
+            self.finality
+                .with_schedule(|trust| {
+                    evidence.verify_account_holder_transport(change, &genesis, trust)?;
+                    evidence.account_device_transport(change, &genesis, &predecessor, trust)?;
+                    Ok::<_, vera_permission::HybridTermProofError>(())
+                })
+                .map_err(|error| HostError::Trust(error.to_string()))?;
+        }
         Ok(vera_node::AccountTermAuthorization {
             certificate,
             evidence,
