@@ -23,6 +23,7 @@ use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
 
+pub(crate) use node::regolith_options;
 pub use node::Node;
 pub use pool_args::{StartCommand, WorkerArgs};
 
@@ -93,9 +94,25 @@ pub struct StartArgs {
     #[arg(long)]
     pub store: Option<String>,
 
+    /// Store sizing profile for an on-disk store: server, embedded or wasm (sizing only; key and value limits stay the server's)
+    #[arg(long, env = "DEFRA_STORE_PROFILE")]
+    pub store_profile: Option<String>,
+
     /// Specify the datastore value log file size (in bytes)
     #[arg(long)]
     pub valuelogfilesize: Option<u64>,
+
+    /// Total store memory budget in bytes, split between the block cache and the memtables
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_MEMORY_BUDGET")]
+    pub store_memory_budget: Option<u64>,
+
+    /// Store block-cache size in bytes; zero disables the cache
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_BLOCK_CACHE_SIZE")]
+    pub store_block_cache_size: Option<u64>,
+
+    /// Store write-buffer size in bytes
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_WRITE_BUFFER_SIZE")]
+    pub store_write_buffer_size: Option<u64>,
 
     /// Bytes vector indexes may keep in memory between searches, across every
     /// index on the node (default: 268435456, 256 MiB)
@@ -630,8 +647,20 @@ impl StartArgs {
         if let Some(ref store) = self.store {
             config.datastore.store = store.parse()?;
         }
+        if let Some(ref profile) = self.store_profile {
+            config.datastore.store_profile = profile.parse()?;
+        }
         if let Some(size) = self.valuelogfilesize {
             config.datastore.valuelogfilesize = Some(size);
+        }
+        if let Some(bytes) = self.store_memory_budget {
+            config.datastore.memory_budget = Some(bytes);
+        }
+        if let Some(bytes) = self.store_block_cache_size {
+            config.datastore.block_cache_size = Some(bytes);
+        }
+        if let Some(bytes) = self.store_write_buffer_size {
+            config.datastore.write_buffer_size = Some(bytes);
         }
         if let Some(bytes) = self.vector_memory_budget {
             config.datastore.vector_memory_budget = bytes;
@@ -787,6 +816,8 @@ impl StartArgs {
         config.validate()?;
         // The datastore is validated here, past the flags, so an override can fix it.
         config.datastore.validate()?;
+        config.datastore.store_options()?;
+        config.retry_schedule()?;
         config.signs_blocks()?;
         Ok(())
     }

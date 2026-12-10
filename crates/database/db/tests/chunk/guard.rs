@@ -182,3 +182,18 @@ fn another_nodes_first_block_may_carry_its_own_vector() {
         Err(db::Error::ChunkMerge(ChunkMergeError::Changed(field))) if field == "_sourceID"
     ));
 }
+
+#[test]
+fn a_chunk_with_non_float_vector_is_refused() {
+    for bogus in [
+        NormalValue::String("not a vector".into()),
+        NormalValue::Int(42),
+        NormalValue::IntArray(vec![1, 2, 3]),
+    ] {
+        let doc = embedded_chunk(Some(bogus));
+        assert!(matches!(
+            check_chunk_merge(None, &doc, false, true),
+            Err(db::Error::ChunkMerge(ChunkMergeError::InvalidVector(field))) if field == "body_v"
+        ));
+    }
+}

@@ -111,9 +111,11 @@ fn non_nillable_field_rejects_null_and_missing_values() {
 #[test]
 fn atomic_creation_rejects_an_unknown_relation_target() {
     workers::block_on(async {
-        let database = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .unwrap();
+        let database = std::sync::Arc::new(
+            db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
+                .await
+                .unwrap(),
+        );
         let error = database
             .add_collection(
                 &defra_core::RequestContext::ambient(),
@@ -132,9 +134,11 @@ fn atomic_creation_rejects_an_unknown_relation_target() {
 #[test]
 fn creation_accepts_supported_scalar_defaults() {
     workers::block_on(async {
-        let database = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-            .await
-            .unwrap();
+        let database = std::sync::Arc::new(
+            db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
+                .await
+                .unwrap(),
+        );
         database
             .add_collection(
                 &defra_core::RequestContext::ambient(),

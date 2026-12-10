@@ -167,7 +167,7 @@ where
                 let owners =
                     crate::docid::map::get_doc_ids_for_block(store, &cid.to_string()).await?;
                 progress.doc = if heads.is_empty() {
-                    Some(self.genesis_doc_id(&cid, &block).await?)
+                    Some(self.genesis_doc_id(Some(store), &cid, &block).await?)
                 } else if owners.len() == 1 {
                     owners.into_iter().next()
                 } else {

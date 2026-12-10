@@ -65,7 +65,7 @@
 \*                     crates/engine/vera-embedded/src/call.rs call, which refuses a
 \*                     call whose link is closed or whose node has stopped.
 \*                     Regressions:
-\*                     a_remembered_decision_is_not_given_past_the_freshness_limit
+\*                     a_remembered_decision_is_not_given_past_the_configured_freshness_limit
 \*                     in crates/engine/vera-embedded/tests/stopped_node_decisions.rs
 \*                     and once_the_node_stops_the_provider_verifies_no_new_decision in
 \*                     crates/engine/vera-embedded/tests/hosted_node.rs;

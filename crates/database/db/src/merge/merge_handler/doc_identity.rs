@@ -34,7 +34,7 @@ where
 
         // Avoid opening a read transaction for freshly created documents.
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
-            return self.genesis_doc_id(cid, block).await;
+            return self.genesis_doc_id(None, cid, block).await;
         }
 
         let txn = self.db.new_txn(true).await?;
@@ -61,7 +61,7 @@ where
         // This is the hot path for freshly created documents arriving over
         // replication.
         if block.heads.as_deref().is_none_or(<[Cid]>::is_empty) {
-            return self.genesis_doc_id(cid, block).await;
+            return self.genesis_doc_id(Some(systemstore), cid, block).await;
         }
 
         let mut visited = RapidHashSet::new();
@@ -160,7 +160,9 @@ where
             // no ownership lookup is needed (see `resolve_composite_doc_id`).
             let heads = node_block.heads.as_deref().unwrap_or(&[]);
             if heads.is_empty() {
-                return self.genesis_doc_id(&node_cid, &node_block).await;
+                return self
+                    .genesis_doc_id(Some(systemstore), &node_cid, &node_block)
+                    .await;
             }
 
             // Field blocks can be co-owned, so the owner index is only
