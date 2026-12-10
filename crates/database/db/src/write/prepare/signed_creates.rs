@@ -76,7 +76,9 @@ where
                 Ok(()) => break,
                 Err(query::error::QueryError::NeedsInput(request)) => {
                     inputs
-                        .answer_wave(&request, |wave| resolve_inputs(&self.db, context, wave))
+                        .answer_wave(&request, |wave| {
+                            resolve_inputs(&self.db, context, Some(&inputs), wave)
+                        })
                         .await?;
                 }
                 Err(error) => return Err(error),
