@@ -202,6 +202,7 @@ where
                 .process_composite_fast(cid, block, payload, metadata, from_collection, depth)
                 .await;
         }
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
         let context = defra_core::RequestContext::default();
         loop {

@@ -432,6 +432,7 @@ where
             .collect();
         self.prefill_batch_keys(blocks, &kms_contexts, &retry_deks)
             .await;
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
 
         let result = loop {
