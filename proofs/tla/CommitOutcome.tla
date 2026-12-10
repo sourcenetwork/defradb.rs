@@ -1,10 +1,11 @@
 ---------------------------- MODULE CommitOutcome ----------------------------
 \* The story. A client asks the node to commit a transaction. The storage
 \* engine either refuses the commit before it applies anything (a conflict, a
-\* stall, a closed handle) or starts to apply it. Once it has started, it may
-\* finish, or it may fail part way: an I/O error while the log record is
-\* synced. After such a failure the record may or may not be on disk, and
-\* nobody can tell until the node reads it back after a restart.
+\* stall, a closed handle, or a store already latched by an earlier failed log
+\* sync) or starts to apply it. Once it has started, it may finish, or it may
+\* fail part way: an I/O error while the log record is synced. After such a
+\* failure the record may or may not be on disk, and nobody can tell until the
+\* node reads it back after a restart.
 \*
 \* The node answers the commit with what it knows: committed, aborted, or
 \* indeterminate. It also remembers that answer for a while (the registry's
@@ -26,7 +27,8 @@
 \* so a caller can safely run a refused transaction again.
 \*
 \* Models crates/engine/storage/src/backends/regolith/transaction.rs
-\* (commit_failure, refused_before_apply),
+\* (commit_failure, refused_before_apply, including regolith's typed
+\* WalLatched refusal),
 \* crates/engine/storage/src/corekv/errors.rs (Error::at_commit,
 \* Error::commit_outcome), crates/engine/query/src/txn/registry.rs
 \* (WriteOutcome::of_commit, the one conversion to the wire),
@@ -106,9 +108,11 @@ Init == /\ phase = "open"
         /\ resends = 0
         /\ applied = 0
 
-\* The engine refuses the commit before applying anything: nothing lands.
-\* The answer and the retained outcome both say aborted (or, in the RED
-\* configuration that drops ReportRefusal, indeterminate).
+\* The engine refuses the commit before applying anything: nothing lands. A
+\* store already latched by an earlier failed log sync refuses here too, with
+\* regolith's typed `WalLatched` error. The answer and the retained outcome
+\* both say aborted (or, in the RED configuration that drops ReportRefusal,
+\* indeterminate).
 Refuse == /\ phase = "open"
           /\ phase' = "refused"
           /\ sent' = TRUE
