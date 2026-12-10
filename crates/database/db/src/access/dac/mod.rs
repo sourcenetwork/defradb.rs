@@ -261,7 +261,12 @@ where
     /// it, and a node without NAC enforces no grant). A policy this node
     /// holds no author for, such as one only a remote ACP has, needs the
     /// grant.
-    pub async fn validate_policy_attachment(
+    ///
+    /// A missing policy answers `Ok`: this check is always paired with
+    /// [`Self::validate_resource_interface`], which names the missing policy,
+    /// so there is no author to hold the caller to and no second refusal to
+    /// write.
+    pub(crate) async fn validate_policy_attachment(
         &self,
         context: &RequestContext,
         policy_id: &str,

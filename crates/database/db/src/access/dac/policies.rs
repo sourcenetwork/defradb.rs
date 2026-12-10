@@ -60,20 +60,19 @@ impl DacPolicies {
             .map_err(|e| e.to_string())
     }
 
-    /// Set `policy`'s author to `creator`, keeping the one it was first added
-    /// under when the node already holds it: a policy added again under the
-    /// same ID and definition stays its first author's, and re-adding it is
-    /// still idempotent.
+    /// Set `policy`'s author to `creator` when the node does not hold it yet,
+    /// and leave it alone when it does: the store refuses a body that differs
+    /// from the one it keeps, so re-adding a policy must write the same bytes
+    /// it kept, whether it recorded an author then or not.
     pub(super) async fn record_author(
         &self,
         policy: &mut Policy,
         creator: &str,
     ) -> crate::Result<()> {
-        let held = self.get_local(&policy.id).await?;
-        let author = held
-            .and_then(|held| held.author)
-            .unwrap_or_else(|| creator.to_owned());
-        policy.author = Some(author);
+        policy.author = match self.get_local(&policy.id).await? {
+            Some(held) => held.author,
+            None => Some(creator.to_owned()),
+        };
         Ok(())
     }
 

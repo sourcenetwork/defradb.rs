@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
+use acp::policy_yaml::{build_policy, parse_policy_yaml};
 use acp::{
-    LightClientStatus, MemoryZanzibarStore, Policy, PolicyNonce, RemotePolicies, ZanzibarStore,
+    LightClientStatus, MemoryZanzibarStore, PersistentZanzibarStore, Policy, PolicyNonce,
+    RemotePolicies, ZanzibarStore,
 };
 use db::{DacPolicies, DacPolicyError, NacConfig, NacManager, DB};
 use defra_core::RequestContext;
@@ -381,6 +383,97 @@ fn a_remote_policy_failure_keeps_its_cause_and_go_context() {
         assert_eq!(policy_id, "unavailable-policy");
         assert!(
             matches!(*source, acp::Error::PolicyLookup(message) if message == "provider offline")
+        );
+    })
+    .unwrap();
+}
+
+/// A node stores the policy it adds with its author, and a body it stored
+/// before that field existed keeps the bytes it has: re-adding it with the
+/// same counter succeeds, as it must for a host that registers its schema
+/// again on every start.
+#[test]
+fn re_adding_a_policy_keeps_the_body_the_node_already_holds() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = DB::from_arc(store.clone()).unwrap();
+        let zanzibar = Arc::new(PersistentZanzibarStore::from_store(store));
+        db.set_dac_policies(Arc::new(DacPolicies::local(zanzibar.clone())));
+        let context = acting(OWNER_DID);
+
+        let first = db
+            .add_dac_policy_with_counter_as(&context, POLICY, 1)
+            .await
+            .unwrap();
+        let stored = zanzibar.get_policy(&first).await.unwrap().expect("stored");
+        assert_eq!(stored.author.as_deref(), Some(OWNER_DID));
+        let again = db
+            .add_dac_policy_with_counter_as(&context, POLICY, 1)
+            .await
+            .unwrap();
+        assert_eq!(again, first);
+    })
+    .unwrap();
+}
+
+/// A body stored with no author, as every node upgraded to this field's
+/// node holds, re-adds under the same counter and keeps its author: the
+/// node never rewrites a body it holds.
+#[test]
+fn a_policy_stored_without_an_author_re_adds_unchanged() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let zanzibar = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        let parsed = parse_policy_yaml(POLICY).unwrap();
+        let legacy = build_policy(&parsed, 1).unwrap();
+        assert_eq!(legacy.author, None);
+        zanzibar.store_policy(&legacy).await.unwrap();
+
+        let db = DB::from_arc(store).unwrap();
+        db.set_dac_policies(Arc::new(DacPolicies::local(zanzibar.clone())));
+        let context = acting(OWNER_DID);
+        let added = db
+            .add_dac_policy_with_counter_as(&context, POLICY, 1)
+            .await
+            .unwrap();
+        assert_eq!(added, legacy.id);
+        assert_eq!(
+            zanzibar.get_policy(&added).await.unwrap().unwrap().author,
+            None,
+            "the held body keeps its bytes"
+        );
+    })
+    .unwrap();
+}
+
+/// A policy the node fetched from a remote ACP is kept with no author, and
+/// adding it again under the same nonce writes the body it holds unchanged.
+#[test]
+fn a_fetched_policy_re_adds_under_its_nonce_unchanged() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let remote = Arc::new(Remote::default());
+        let mirror = Arc::new(PersistentZanzibarStore::from_store(store.clone()));
+        // What `DacPolicies::get` keeps after asking the remote ACP.
+        let parsed = parse_policy_yaml(POLICY).unwrap();
+        let mut fetched = build_policy(&parsed, 1).unwrap();
+        fetched.id = "remote-policy".to_owned();
+        assert_eq!(fetched.author, None);
+        mirror.store_policy(&fetched).await.unwrap();
+
+        let db = DB::from_arc(store).unwrap();
+        db.set_dac_policies(Arc::new(DacPolicies::remote(remote, mirror.clone())));
+        let context = acting(OWNER_DID);
+        let nonce = PolicyNonce([3; 32]);
+        let added = db
+            .add_dac_policy_with_nonce_as(&context, POLICY, nonce)
+            .await
+            .unwrap();
+        assert_eq!(added, "remote-policy");
+        assert_eq!(
+            mirror.get_policy(&added).await.unwrap().unwrap().author,
+            None,
+            "the held body keeps its bytes"
         );
     })
     .unwrap();

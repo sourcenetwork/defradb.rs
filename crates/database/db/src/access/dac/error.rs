@@ -67,7 +67,7 @@ pub enum DacPolicyError {
     /// The caller did not add policy `policy_id` and holds no node
     /// `add-dac-policy` grant, so it may not attach it with `@policy`.
     #[error(
-        "not authorized to attach policy {policy_id}: it was added by another identity, and this caller holds no add-dac-policy grant"
+        "not authorized to attach policy {policy_id}: this caller did not add it, and holds no add-dac-policy grant"
     )]
     NotPolicyAuthor { policy_id: String },
     /// The node's ACP has no light client.
