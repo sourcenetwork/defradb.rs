@@ -1,10 +1,11 @@
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    Arc, Mutex,
+    Arc,
 };
 
 use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
+use regolith::sync::OnceCell;
 use serde_json::Value;
 use vera::vera_rs::{
     NativeWorker, RpcTransport, SealedBulletinCommand, SealedBulletinError, VeraRsProvider,
@@ -21,7 +22,7 @@ use super::{approved, config, now, DEPLOYMENT};
 struct LostReply {
     armed: AtomicBool,
     submissions: AtomicUsize,
-    accepted: Mutex<Option<B256>>,
+    accepted: OnceCell<B256>,
     holder_height: AtomicU64,
     ancestry_unavailable: AtomicBool,
 }
@@ -58,7 +59,10 @@ impl RpcTransport for LoseSubmissionReply {
             }
             if method == "vera_sendNativeTx" && self.fault.armed.swap(false, Ordering::Relaxed) {
                 let accepted = serde_json::from_value(response).expect("submission identifier");
-                *self.fault.accepted.lock().unwrap() = Some(accepted);
+                self.fault
+                    .accepted
+                    .set(accepted)
+                    .expect("record one accepted submission");
                 return Err(vera::ProviderError::Unavailable(
                     "submission reply lost".into(),
                 ));
@@ -201,11 +205,7 @@ async fn sealed_bulletin_uses_certified_reader_grants_and_posts() {
         Err(SealedBulletinError::Provider(vera::ProviderError::Unavailable(message)))
             if message.contains("submission reply lost")
     ));
-    let accepted = lost_reply
-        .accepted
-        .lock()
-        .unwrap()
-        .expect("accepted submission");
+    let accepted = *lost_reply.accepted.get().expect("accepted submission");
     let receipt = provider
         .submit_sealed_bulletin(SealedBulletinCommand::Publish(&post))
         .await
