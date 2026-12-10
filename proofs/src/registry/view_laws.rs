@@ -1,0 +1,51 @@
+use super::{Axis::*, Property, Tier::*};
+
+pub(super) const CRATES: &str = "schema, query, storage, db (#3647)";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "View laws (#3647 stage 1)",
+        name: "net_any_all / net_first_fn / net_other_fn / rows_cover / combine_collection_iff / coarsen_union",
+        axis: Lean,
+        anchor: "crates/engine/query/src/plan/lens_node.rs LensNode; crates/engine/query/src/plan/groupby/node.rs generate_key",
+        model_ref: "ViewInputScope (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View laws (#3647 stage 1)",
+        name: "beats_trans / beats_total / choose_same_members / string_order_differs",
+        axis: Lean,
+        anchor: "crates/building-blocks/crdt/src/field/lww.rs LwwField; crates/engine/storage/src/backends/regolith/merge/head_set.rs fold",
+        model_ref: "ViewHeadChoice (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View laws (#3647 stage 1)",
+        name: "partial_exact / fold_perm / zero_identity / run_exact / split_delta",
+        axis: Lean,
+        anchor: "crates/engine/storage/src/backends/regolith/merge/mod.rs counter_i64, add_legacy, DefraMergeOperator::partial_merge, DefraMergeOperator::full_merge",
+        model_ref: "ViewCounters (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View laws (#3647 stage 1)",
+        name: "full_lt_trans / full_total / full_keeps / sorted_unique",
+        axis: Lean,
+        anchor: "crates/engine/query/src/plan/orderby.rs OrderByNode::compare_docs_static; crates/engine/query/src/plan/type_join/type_join_many/children.rs order_children",
+        model_ref: "ViewOutputOrder (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View laws (#3647 stage 1)",
+        name: "parse_print_storage / check_refuses / toIs_ofIs / no_query_refused_same / carry_ignores_parent / arrive_copies / patch_survives_activation",
+        axis: Lean,
+        anchor: "crates/foundation/schema/src/collection.rs CollectionVersion, is_materialized, is_active; crates/foundation/schema/src/definition_validation/global_validators.rs validate_collection_materialized, validate_materialized_has_no_policy",
+        model_ref: "ViewSettings (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+];

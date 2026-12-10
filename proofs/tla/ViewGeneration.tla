@@ -1,0 +1,823 @@
+---- MODULE ViewGeneration ----
+\* The story. A node keeps a materialized view's output in "generations". A
+\* generation is one full build of the view: its group head keys, member
+\* lists, position keys, entry count and split count all sit under one
+\* generation short ID. One local record per view, the key h/vg/[view], says
+\* which generation is served to queries, which one is being built (if any),
+\* and whether the view was truncated.
+\*
+\* Who acts:
+\*   - a user, who activates a view definition, refreshes the view, truncates
+\*     it, or changes its storage (OnDemand, MaterializedPerPull, Materialized);
+\*     a refresh's caller may also stop waiting when its deadline passes;
+\*   - source writes, each leaving an owed note for the view;
+\*   - the drain, which turns owed notes into view writes, after the source
+\*     write has committed;
+\*   - one build job per generation being built, writing a page at a time and
+\*     finally switching the view to serve its generation;
+\*   - the sweep, which removes the local keys of generations nobody serves or
+\*     builds any more.
+\* Each of them commits its own transactions, and they interleave freely. A
+\* build page, a switch and a drain read h/vg/ with a validated get when their
+\* transaction starts; if anyone changes h/vg/ before they commit, regolith
+\* aborts them and they run again on the new value.
+\*
+\* What can happen: the latest activation wins (a node serving A and building
+\* B told to activate C abandons B and builds C in a new generation, or builds
+\* nothing when C is A); a refresh joins a running build of the active
+\* definition, except on an All-scope view, which has no incremental
+\* maintenance and so queues exactly one follow-up build instead; a build that
+\* completes becomes the served generation in one write; a build that fails
+\* leaves the served generation as it was; truncating the view switches it to a
+\* new, empty, served generation with the truncated mark; changing the storage
+\* starts a build or drops the persisted tree; the REFRESH_DATASTORE action
+\* record of a build lives exactly as long as the build runs, and stays
+\* ERRORED when the build fails.
+\*
+\* What must never happen: a query sees a generation that is half built, or
+\* one that was abandoned; the sweep removes the served or the building
+\* generation; anyone writes into a generation after the sweep removed it; two
+\* builds of one view run at once, or more than one follow-up waits; a
+\* truncated view serves anything but an empty generation; a change the drain
+\* took is missing from the served generation; an All-scope refresh returns
+\* output older than the sources were when it was called; an action record
+\* says IN_PROGRESS for a build that no longer runs. And, given fairness, after
+\* the last user request the node serves the last activated definition.
+\*
+\* Generation short IDs are never reused in the code (Db::allocate is
+\* monotonic). The model keeps a small pool of generation slots instead, and
+\* hands a slot out again only once the sweep removed it and nothing (no job,
+\* no waiting refresh, no open transaction, no action record) still names it.
+\* Nothing can then tell a reused slot from a fresh ID, and the pool keeps the
+\* state space finite even when refreshes never stop.
+\*
+\* Source truncate is not an action here: it appends no notes and leaves
+\* h/vg/ and every generation as they were, so for this model it is a step
+\* that changes nothing.
+\*
+\* Code it models (planned code is marked so; the rest exists today and changes):
+\*   crates/database/db/src/view/ops.rs              DB::refresh_views (refresh: join, follow-up,
+\*                                                  start a build), DB::build_view_cache (a build)
+\*   crates/database/db/src/view/cache_replace.rs    ReplaceViewCache (the page writes; planned to
+\*                                                  write position keys under a generation)
+\*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (activation)
+\*   crates/database/db/src/collection/ops/truncate/mod.rs truncate (view truncate)
+\*   crates/database/db/src/definition/patch/mod.rs  patch_collection (a change of ViewStorage)
+\*   crates/database/db/src/database/action.rs       register_action_with_subject, complete_action,
+\*                                                  fail_action (the REFRESH_DATASTORE record)
+\*   planned: db::view::generation::record  ViewGenerationRecord (h/vg/)
+\*   planned: db::view::generation::build   build_page, switch_to_built
+\*   planned: db::view::generation::sweep   sweep_generation
+\*   planned: db::view::maintenance::drain  drain_view_notes
+EXTENDS Naturals, Integers, FiniteSets
+
+CONSTANTS
+  Defs,          \* the view definitions a user can activate
+  Def0,          \* the definition active when the view is created
+  G,             \* how many generation slots the model has
+  P,             \* how many pages a full build writes
+  MaxWrites,     \* how many source writes can happen in a run
+  Callers,       \* the users who may call refresh
+  Scope,         \* "Incremental": the view is maintained after every write | "All": only refresh changes it
+  Refreshes,     \* how many refresh calls may happen, when they do not go on without end
+  Endless,       \* "On": callers refresh again and again without end | "Off": Refreshes bounds them
+  Activations,   \* how many activations may happen
+  Truncates,     \* how many view truncates may happen
+  StoreChanges,  \* how many changes of view storage may happen
+  Fails,         \* how many builds may fail
+  PageCheck,     \* "On": a build page validates its read of h/vg/ | "Off": it writes on a stale read
+  SwitchCheck,   \* "On": the switch validates its read of h/vg/ | "Off": it switches on a stale read
+  DrainCheck,    \* "On": the drain validates its read of h/vg/ | "Off": it writes on a stale read
+  DrainTargets,  \* "Both": the drain writes the served and the building generation | "ServingOnly": only the served one
+  SweepGuard,    \* "ServingAndBuilding": the sweep spares both | "ServingOnly": it spares only the served one
+  SweepCounters, \* "On": the sweep removes the entry and split counts too | "Off": it leaves them behind
+  OnRefresh,     \* "Join": a refresh joins a running build | "SecondBuild": it starts another beside it | "Restart": it abandons it and starts over
+  AllRefresh,    \* "Queue": an All-scope refresh during a build queues one follow-up | "Join": it joins like any other
+  Mark,          \* "Complete": the truncated mark clears when the next build completes | "Start": when it starts | "Never": it stays
+  TruncDrain,    \* "BuildingOnly": while truncated the drain still writes the building generation | "Discard": it drops every note
+  DropRecord,    \* "On": an abandoned build's action record is deleted | "Off": it is left behind
+  SwitchWhen     \* "AllPages": a build switches once every page is written | "AnyPage": once any page is
+
+\* A slot number for "no generation".
+None == 0
+\* The generation slots.
+Gens == 1..G
+\* The three storage settings a node can choose for the view.
+Storages == {"OnDemand", "PerPull", "Materialized"}
+\* A transaction that has not read h/vg/ yet holds this instead of a read.
+NoSnap == [s |-> -1, b |-> -1, t |-> FALSE]
+\* A waiting refresh names this instead of a generation while it waits for the queued follow-up.
+FollowUp == -1
+
+\* Every constant takes one of its allowed values.
+ASSUME Def0 \in Defs
+ASSUME G \in Nat /\ G >= 2
+ASSUME P \in Nat /\ P >= 1
+ASSUME MaxWrites \in Nat
+ASSUME Scope \in {"Incremental", "All"}
+ASSUME Refreshes \in Nat /\ Endless \in {"On", "Off"}
+ASSUME {Activations, Truncates, StoreChanges, Fails} \subseteq Nat
+ASSUME PageCheck \in {"On", "Off"} /\ SwitchCheck \in {"On", "Off"} /\ DrainCheck \in {"On", "Off"}
+ASSUME DrainTargets \in {"Both", "ServingOnly"}
+ASSUME SweepGuard \in {"ServingAndBuilding", "ServingOnly"}
+ASSUME SweepCounters \in {"On", "Off"}
+ASSUME OnRefresh \in {"Join", "SecondBuild", "Restart"}
+ASSUME AllRefresh \in {"Queue", "Join"}
+ASSUME Mark \in {"Complete", "Start", "Never"}
+ASSUME TruncDrain \in {"BuildingOnly", "Discard"}
+ASSUME DropRecord \in {"On", "Off"}
+ASSUME SwitchWhen \in {"AllPages", "AnyPage"}
+
+VARIABLES
+  vg,          \* h/vg/: s the served generation, b the building one (None when neither), t the truncated mark
+  active,      \* the view definition the user activated last
+  storage,     \* this node's view storage setting
+  status,      \* per slot: "free" (unused), "live" (its keys may exist), "swept" (its keys were removed)
+  gdef,        \* per slot: the definition the generation holds output of
+  pages,       \* per slot: how many build pages have committed
+  pos,         \* per slot: how many position keys the generation has
+  cnt,         \* per slot: the entry count (h/vn/), and with it the split count (h/vs/); -1 when the keys are absent
+  level,       \* per slot: how many source writes the generation's output reflects
+  record,      \* per slot: the build's REFRESH_DATASTORE action record: "none", "IN_PROGRESS" or "ERRORED"
+  job,         \* per slot: "run" while a build job for it runs, "none" otherwise
+  jsnap,       \* per slot: the h/vg/ value the job's open transaction read, or NoSnap
+  jkind,       \* per slot: what the job's open transaction will do: "page" or "switch"
+  dsnap,       \* the h/vg/ value the drain's open transaction read, or NoSnap
+  dsrc,        \* how many source writes the drain's open transaction took notes for
+  src,         \* how many source writes have committed
+  drained,     \* how many source writes the drain has taken (their notes are gone)
+  queued,      \* whether an All-scope follow-up build waits for the running one
+  cstate,      \* per caller: "idle" or "wait" (its refresh has not returned)
+  cgen,        \* per caller: the slot its refresh waits for, or FollowUp
+  callAt,      \* per caller: how many source writes had committed when it called refresh
+  treeLive,    \* the slots whose persisted view-level tree root is live
+  abandoned,   \* ghost: slots whose build was abandoned (by activation, truncate, storage change or restart)
+  truncGen,    \* ghost: slots made empty by a view truncate
+  lastFailed,  \* ghost: the last build that ended, failed, and nothing started since
+  staleReturn, \* ghost: some All-scope refresh returned output older than its call
+  actLeft,     \* activations left to make
+  truncLeft,   \* truncates left to make
+  storeLeft,   \* storage changes left to make
+  failLeft,    \* build failures left to happen
+  refLeft      \* refresh calls left to make (ignored when Endless is On)
+
+\* Every variable, for stuttering and fairness.
+vars == <<vg, active, storage, status, gdef, pages, pos, cnt, level, record, job, jsnap, jkind,
+          dsnap, dsrc, src, drained, queued, cstate, cgen, callAt, treeLive, abandoned, truncGen,
+          lastFailed, staleReturn, actLeft, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* What each variable may hold.
+TypeOK ==
+  \* h/vg/ names slots or None, and a truthful mark.
+  /\ vg \in [s : 0..G, b : 0..G, t : BOOLEAN]
+  \* The active definition is one of the definitions.
+  /\ active \in Defs
+  \* The storage is one of the three settings.
+  /\ storage \in Storages
+  \* Each slot has a status.
+  /\ status \in [Gens -> {"free", "live", "swept"}]
+  \* Each slot holds output of a definition, or of none.
+  /\ gdef \in [Gens -> Defs \cup {"none"}]
+  \* Pages, positions and levels are small counts.
+  /\ pages \in [Gens -> 0..P] /\ pos \in [Gens -> Nat] /\ level \in [Gens -> 0..MaxWrites]
+  \* A counter is a count, or -1 when its key is absent.
+  /\ cnt \in [Gens -> Int]
+  \* Action records have one of three states.
+  /\ record \in [Gens -> {"none", "IN_PROGRESS", "ERRORED"}]
+  \* A job runs or does not.
+  /\ job \in [Gens -> {"run", "none"}]
+  \* Callers wait or not.
+  /\ cstate \in [Callers -> {"idle", "wait"}]
+
+\* The slots nothing uses, ready to be handed out.
+FreeGens == {g \in Gens : status[g] = "free"}
+\* The free slot the next allocation hands out: the lowest, so runs are reproducible.
+Alloc == CHOOSE g \in FreeGens : \A h \in FreeGens : g <= h
+\* Whether a refresh call is still allowed.
+CanRefresh == Endless = "On" \/ refLeft > 0
+\* Use one refresh call from the budget, unless the budget is endless.
+UseRefresh == refLeft' = IF Endless = "On" THEN refLeft ELSE refLeft - 1
+\* Whether this view gets owed notes at all: only a stored, incrementally maintained view does.
+Noted == Scope = "Incremental" /\ storage # "OnDemand"
+\* The slots that are generations of h/vg/ value v, None left out.
+Named(v) == {v.s, v.b} \ {None}
+
+\* The view is created: its first build starts at once, in slot 1, under Def0.
+Init ==
+  \* Nothing served yet; slot 1 is building; not truncated.
+  /\ vg = [s |-> None, b |-> 1, t |-> FALSE]
+  \* The first definition is active.
+  /\ active = Def0
+  \* Views are Materialized by default.
+  /\ storage = "Materialized"
+  \* Slot 1 is in use; the rest are free.
+  /\ status = [g \in Gens |-> IF g = 1 THEN "live" ELSE "free"]
+  \* Slot 1 builds Def0.
+  /\ gdef = [g \in Gens |-> IF g = 1 THEN Def0 ELSE "none"]
+  \* No pages yet anywhere.
+  /\ pages = [g \in Gens |-> 0]
+  \* No position keys yet anywhere.
+  /\ pos = [g \in Gens |-> 0]
+  \* Slot 1's counters start at zero; free slots have none.
+  /\ cnt = [g \in Gens |-> IF g = 1 THEN 0 ELSE -1]
+  \* Nothing written yet, so every level is zero.
+  /\ level = [g \in Gens |-> 0]
+  \* The first build writes its action record.
+  /\ record = [g \in Gens |-> IF g = 1 THEN "IN_PROGRESS" ELSE "none"]
+  \* The first build's job runs.
+  /\ job = [g \in Gens |-> IF g = 1 THEN "run" ELSE "none"]
+  \* No job has a transaction open.
+  /\ jsnap = [g \in Gens |-> NoSnap]
+  \* The kind of an unopened transaction does not matter; say page.
+  /\ jkind = [g \in Gens |-> "page"]
+  \* The drain has no transaction open.
+  /\ dsnap = NoSnap
+  \* And has taken no notes.
+  /\ dsrc = 0
+  \* No source writes yet.
+  /\ src = 0
+  \* Nothing drained yet.
+  /\ drained = 0
+  \* No follow-up waits.
+  /\ queued = FALSE
+  \* Every caller is idle.
+  /\ cstate = [c \in Callers |-> "idle"]
+  \* And waits for nothing.
+  /\ cgen = [c \in Callers |-> None]
+  \* And has not called.
+  /\ callAt = [c \in Callers |-> 0]
+  \* The building slot's tree is live, as the storage is Materialized.
+  /\ treeLive = {1}
+  \* Nothing abandoned yet.
+  /\ abandoned = {}
+  \* Nothing truncated yet.
+  /\ truncGen = {}
+  \* No build has failed.
+  /\ lastFailed = FALSE
+  \* No refresh has returned stale output.
+  /\ staleReturn = FALSE
+  \* The user's budgets.
+  /\ actLeft = Activations /\ truncLeft = Truncates /\ storeLeft = StoreChanges
+  \* How many builds may fail, and how many refreshes may be called.
+  /\ failLeft = Fails /\ refLeft = IF Endless = "On" THEN 0 ELSE Refreshes
+
+\* ---------------------------------------------------------------------------
+\* Helpers that compute a slot table after one slot starts or stops.
+
+\* Slot n (if any) becomes a live generation.
+StatusBorn(n) == [h \in Gens |-> IF h = n THEN "live" ELSE status[h]]
+\* Slot n (if any) holds definition d.
+GdefBorn(n, d) == [h \in Gens |-> IF h = n THEN d ELSE gdef[h]]
+\* Slot n's (if any) counter keys are written at zero.
+CntBorn(n) == [h \in Gens |-> IF h = n THEN 0 ELSE cnt[h]]
+\* Slot n's (if any) build reads the sources as they are now.
+LevelBorn(n) == [h \in Gens |-> IF h = n THEN src ELSE level[h]]
+\* Slot n's (if any) job starts, and slot stop's (if any) job ends.
+JobWith(stop, n) == [h \in Gens |-> IF h = n THEN "run" ELSE IF h = stop THEN "none" ELSE job[h]]
+\* What happens to an abandoned build's record: deleted, or (the bug) left behind.
+DropOf(g) == IF DropRecord = "On" THEN "none" ELSE record[g]
+\* Records after build n (if any) starts and build old (if any) is abandoned.
+RecordWith(old, n) == [h \in Gens |-> IF h = n THEN "IN_PROGRESS" ELSE IF h = old THEN DropOf(h) ELSE record[h]]
+\* Callers after the build b (if any) is abandoned: its waiters and the follow-up's return an error.
+CallersDropped(b) == [c \in Callers |-> IF b # None /\ cstate[c] = "wait" /\ (cgen[c] = b \/ cgen[c] = FollowUp)
+                                          THEN "idle" ELSE cstate[c]]
+\* The abandoned set after build b (if any) is abandoned.
+AbandonedWith(b) == IF b # None THEN abandoned \cup {b} ELSE abandoned
+\* The live tree roots when the served and building slots are s and b.
+TreesFor(s, b) == IF storage = "Materialized" THEN {s, b} \ {None} ELSE {}
+
+\* ---------------------------------------------------------------------------
+\* Source writes.
+
+\* A source write commits. It reads no view state; for a stored incremental
+\* view it appends a note (the gap between src and drained). Otherwise nothing is owed.
+SourceWrite ==
+  \* Writes are bounded.
+  /\ src < MaxWrites
+  \* One more write.
+  /\ src' = src + 1
+  \* Without notes, nothing waits to be drained.
+  /\ drained' = IF Noted THEN drained ELSE src + 1
+  \* No view state changes.
+  /\ UNCHANGED <<vg, active, storage, status, gdef, pages, pos, cnt, level, record, job, jsnap, jkind,
+                 dsnap, dsrc, queued, cstate, cgen, callAt, treeLive, abandoned, truncGen,
+                 lastFailed, staleReturn, actLeft, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* ---------------------------------------------------------------------------
+\* The drain: one transaction reads h/vg/ (validated) and the notes, then commits.
+
+\* The drain opens a transaction: it reads h/vg/ and takes every note so far.
+DrainRead ==
+  \* Only a noted view has notes, and some are owed.
+  /\ Noted /\ drained < src
+  \* No transaction is open yet.
+  /\ dsnap = NoSnap
+  \* It reads h/vg/.
+  /\ dsnap' = vg
+  \* It takes the notes up to now.
+  /\ dsrc' = src
+  \* Nothing else changes yet.
+  /\ UNCHANGED <<vg, active, storage, status, gdef, pages, pos, cnt, level, record, job, jsnap, jkind,
+                 src, drained, queued, cstate, cgen, callAt, treeLive, abandoned, truncGen,
+                 lastFailed, staleReturn, actLeft, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* Where the drain's group versions go, by the h/vg/ value it read.
+DrainInto(v) ==
+  \* A truncated view: the served generation is the empty one and gets nothing;
+  \* a building one (a refresh's) still gets the change, or, in the bug, nothing does.
+  IF v.t THEN (IF TruncDrain = "BuildingOnly" THEN {v.b} \ {None} ELSE {})
+  \* Otherwise both generations get it, or, in the bug, only the served one.
+  ELSE IF DrainTargets = "Both" THEN Named(v) ELSE {v.s} \ {None}
+
+\* The drain commits. If h/vg/ changed since its read, regolith aborts it.
+DrainCommit ==
+  \* A transaction is open.
+  /\ dsnap # NoSnap
+  /\ IF DrainCheck = "On" /\ vg # dsnap
+       \* Aborted: the drain will read again.
+       THEN /\ dsnap' = NoSnap
+            /\ UNCHANGED <<pos, cnt, level, drained>>
+       \* Committed: each target generation gets the group version.
+       ELSE LET T == DrainInto(dsnap) IN
+            \* The group's position key exists (at least one) in each target.
+            /\ pos' = [h \in Gens |-> IF h \in T THEN (IF pos[h] = 0 THEN 1 ELSE pos[h]) ELSE pos[h]]
+            \* The entry count follows the position keys in the same transaction.
+            /\ cnt' = [h \in Gens |-> IF h \in T THEN pos'[h] ELSE cnt[h]]
+            \* Each target now reflects the writes the notes named.
+            /\ level' = [h \in Gens |-> IF h \in T /\ level[h] < dsrc THEN dsrc ELSE level[h]]
+            \* The notes are gone.
+            /\ drained' = IF drained < dsrc THEN dsrc ELSE drained
+            \* The transaction is over.
+            /\ dsnap' = NoSnap
+  \* Nothing else changes.
+  /\ UNCHANGED <<vg, active, storage, status, gdef, pages, record, job, jsnap, jkind, dsrc, src,
+                 queued, cstate, cgen, callAt, treeLive, abandoned, truncGen, lastFailed,
+                 staleReturn, actLeft, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* ---------------------------------------------------------------------------
+\* A build job: each step is a transaction that reads h/vg/ and later commits.
+
+\* Whether build g may switch now.
+Built(g) == IF SwitchWhen = "AllPages" THEN pages[g] = P ELSE pages[g] >= 1
+
+\* The job opens a transaction. If h/vg/ no longer names g as building, the job ends.
+JobRead(g) ==
+  \* The job runs and has no transaction open.
+  /\ job[g] = "run" /\ jsnap[g] = NoSnap
+  /\ IF vg.b # g
+       \* Its generation is no longer building: the paged job ends.
+       THEN /\ job' = [job EXCEPT ![g] = "none"]
+            /\ UNCHANGED <<jsnap, jkind>>
+       \* Otherwise it reads h/vg/ and decides to write a page or to switch.
+       ELSE /\ \E k \in {"page", "switch"} :
+                 \* A page only while pages are left; a switch only once built.
+                 /\ (k = "page" /\ pages[g] < P) \/ (k = "switch" /\ Built(g))
+                 /\ jkind' = [jkind EXCEPT ![g] = k]
+            /\ jsnap' = [jsnap EXCEPT ![g] = vg]
+            /\ UNCHANGED job
+  \* Nothing else changes.
+  /\ UNCHANGED <<vg, active, storage, status, gdef, pages, pos, cnt, level, record, dsnap, dsrc,
+                 src, drained, queued, cstate, cgen, callAt, treeLive, abandoned, truncGen,
+                 lastFailed, staleReturn, actLeft, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* A page commits: one more group of g's output, with its position key and entry count.
+PageCommit(g) ==
+  \* A page transaction is open.
+  /\ jsnap[g] # NoSnap /\ jkind[g] = "page"
+  /\ IF PageCheck = "On" /\ vg # jsnap[g]
+       \* Aborted by a change of h/vg/: the job reads again.
+       THEN UNCHANGED <<pages, pos, cnt>>
+       \* Committed: one more page and position key, and the count to match.
+       ELSE /\ pages' = [pages EXCEPT ![g] = pages[g] + 1]
+            /\ pos' = [pos EXCEPT ![g] = IF pos[g] < pages[g] + 1 THEN pages[g] + 1 ELSE pos[g]]
+            /\ cnt' = [cnt EXCEPT ![g] = pos'[g]]
+  \* The transaction is over either way.
+  /\ jsnap' = [jsnap EXCEPT ![g] = NoSnap]
+  \* Nothing else changes.
+  /\ UNCHANGED <<vg, active, storage, status, gdef, level, record, job, jkind, dsnap, dsrc, src,
+                 drained, queued, cstate, cgen, callAt, treeLive, abandoned, truncGen, lastFailed,
+                 staleReturn, actLeft, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* The switch commits: in one write, g becomes served; a queued follow-up starts
+\* in the same transaction; the action record goes; waiting refreshes return.
+SwitchCommit(g) ==
+  \* A switch transaction is open.
+  /\ jsnap[g] # NoSnap /\ jkind[g] = "switch"
+  /\ IF SwitchCheck = "On" /\ vg # jsnap[g]
+       \* Aborted by a change of h/vg/: the job reads again.
+       THEN /\ jsnap' = [jsnap EXCEPT ![g] = NoSnap]
+            /\ UNCHANGED <<vg, status, gdef, cnt, level, record, job, queued, cstate, cgen,
+                           treeLive, lastFailed, staleReturn>>
+       \* Committed, on what it read (in the bug, a stale read).
+       ELSE LET v == jsnap[g]
+                \* A follow-up needs a free slot; the switch waits for the sweep if none is free.
+                f == IF queued THEN Alloc ELSE None
+            IN
+            /\ queued => FreeGens # {}
+            \* g is served; the follow-up builds; the mark clears unless the bug keeps it.
+            /\ vg' = [s |-> g, b |-> f, t |-> IF Mark = "Never" THEN v.t ELSE FALSE]
+            \* The follow-up's slot comes to life under the active definition.
+            /\ status' = StatusBorn(f)
+            /\ gdef' = GdefBorn(f, active)
+            /\ cnt' = CntBorn(f)
+            /\ level' = LevelBorn(f)
+            \* g's record is deleted; the follow-up's is written.
+            /\ record' = [h \in Gens |-> IF h = g THEN "none" ELSE IF h = f THEN "IN_PROGRESS" ELSE record[h]]
+            \* g's job is done; the follow-up's starts.
+            /\ job' = JobWith(g, f)
+            \* The transaction is over.
+            /\ jsnap' = [jsnap EXCEPT ![g] = NoSnap]
+            \* No follow-up waits any more.
+            /\ queued' = FALSE
+            \* Refreshes waiting for g return; those waiting for the follow-up now wait for f.
+            /\ cstate' = [c \in Callers |-> IF cstate[c] = "wait" /\ cgen[c] = g THEN "idle" ELSE cstate[c]]
+            /\ cgen' = [c \in Callers |-> IF cstate[c] = "wait" /\ cgen[c] = FollowUp THEN f ELSE cgen[c]]
+            \* An All-scope refresh returning output older than its call is recorded.
+            /\ staleReturn' = (staleReturn \/
+                 (Scope = "All" /\ \E c \in Callers : cstate[c] = "wait" /\ cgen[c] = g /\ level[g] < callAt[c]))
+            \* Tree roots: the new served and building generations, if Materialized.
+            /\ treeLive' = TreesFor(g, f)
+            \* This build succeeded.
+            /\ lastFailed' = FALSE
+  \* Nothing else changes.
+  /\ UNCHANGED <<active, storage, pages, pos, jkind, dsnap, dsrc, src, drained, callAt, abandoned,
+                 truncGen, actLeft, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* A running build fails (say its source collection was removed). It is one
+\* validated transaction: the record turns ERRORED, the served generation stays,
+\* and a queued follow-up starts.
+BuildFail(g) ==
+  \* Failures are bounded, and only the building generation's job fails.
+  /\ failLeft > 0 /\ job[g] = "run" /\ vg.b = g
+  /\ LET f == IF queued THEN Alloc ELSE None IN
+     /\ queued => FreeGens # {}
+     \* The served generation and the mark are untouched; the follow-up builds.
+     /\ vg' = [vg EXCEPT !.b = f]
+     /\ status' = StatusBorn(f)
+     /\ gdef' = GdefBorn(f, active)
+     /\ cnt' = CntBorn(f)
+     /\ level' = LevelBorn(f)
+     \* g's record says ERRORED; the follow-up's is written.
+     /\ record' = [h \in Gens |-> IF h = g THEN "ERRORED" ELSE IF h = f THEN "IN_PROGRESS" ELSE record[h]]
+     \* g's job ends; the follow-up's starts.
+     /\ job' = JobWith(g, f)
+     \* Refreshes waiting for g return the error; those waiting for the follow-up wait for f.
+     /\ cstate' = [c \in Callers |-> IF cstate[c] = "wait" /\ cgen[c] = g THEN "idle" ELSE cstate[c]]
+     /\ cgen' = [c \in Callers |-> IF cstate[c] = "wait" /\ cgen[c] = FollowUp THEN f ELSE cgen[c]]
+     /\ treeLive' = TreesFor(vg.s, f)
+     \* Nothing waits for a follow-up any more.
+     /\ queued' = FALSE
+     \* The last build failed, unless a follow-up starts.
+     /\ lastFailed' = (f = None)
+  \* One failure used; g's open transaction, if any, is gone.
+  /\ failLeft' = failLeft - 1
+  /\ jsnap' = [jsnap EXCEPT ![g] = NoSnap]
+  \* Nothing else changes.
+  /\ UNCHANGED <<active, storage, pages, pos, jkind, dsnap, dsrc, src, drained, callAt, abandoned,
+                 truncGen, staleReturn, actLeft, truncLeft, storeLeft, refLeft>>
+
+\* ---------------------------------------------------------------------------
+\* The user's requests. Each is one transaction that reads and writes h/vg/ with
+\* a validated get, so regolith orders them with each other; they are atomic here.
+
+\* A user activates definition d. The latest activation wins.
+Activate(d) ==
+  \* Activations are bounded.
+  /\ actLeft > 0
+  /\ actLeft' = actLeft - 1
+  \* d becomes the active definition.
+  /\ active' = d
+  /\ IF storage = "OnDemand" THEN
+            \* Nothing is stored, so nothing is built; queries run live under d. The mark clears.
+            /\ vg' = [vg EXCEPT !.t = FALSE]
+            /\ UNCHANGED <<status, gdef, cnt, level, record, job, cstate, treeLive, abandoned, queued, lastFailed>>
+     ELSE IF vg.b # None /\ gdef[vg.b] = d THEN
+            \* d is already being built: nothing changes.
+            UNCHANGED <<vg, status, gdef, cnt, level, record, job, cstate, treeLive, abandoned, queued, lastFailed>>
+     ELSE IF vg.s # None /\ gdef[vg.s] = d /\ ~vg.t THEN
+            \* d is the one served: any other build is abandoned and nothing is built.
+            /\ vg' = [vg EXCEPT !.b = None]
+            /\ record' = RecordWith(vg.b, None)
+            /\ cstate' = CallersDropped(vg.b)
+            /\ abandoned' = AbandonedWith(vg.b)
+            /\ treeLive' = TreesFor(vg.s, None)
+            /\ queued' = FALSE
+            /\ lastFailed' = FALSE
+            /\ UNCHANGED <<status, gdef, cnt, level, job>>
+     ELSE
+            \* Any other build is abandoned and d is built in a new generation.
+            /\ FreeGens # {}
+            /\ LET n == Alloc IN
+               /\ vg' = [vg EXCEPT !.b = n]
+               /\ status' = StatusBorn(n)
+               /\ gdef' = GdefBorn(n, d)
+               /\ cnt' = CntBorn(n)
+               /\ level' = LevelBorn(n)
+               /\ record' = RecordWith(vg.b, n)
+               /\ job' = JobWith(None, n)
+               /\ cstate' = CallersDropped(vg.b)
+               /\ abandoned' = AbandonedWith(vg.b)
+               /\ treeLive' = TreesFor(vg.s, n)
+               /\ queued' = FALSE
+               /\ lastFailed' = FALSE
+  \* Nothing else changes.
+  /\ UNCHANGED <<storage, pages, pos, jsnap, jkind, dsnap, dsrc, src, drained, cgen, callAt,
+                 truncGen, staleReturn, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* Caller c refreshes the view.
+Refresh(c) ==
+  \* An idle caller with a refresh left.
+  /\ cstate[c] = "idle" /\ CanRefresh
+  /\ UseRefresh
+  \* It remembers how far the sources were when it called.
+  /\ callAt' = [callAt EXCEPT ![c] = src]
+  /\ IF storage = "OnDemand" THEN
+            \* Nothing stored: the refresh clears the mark and returns at once.
+            /\ vg' = [vg EXCEPT !.t = FALSE]
+            /\ UNCHANGED <<status, gdef, cnt, level, record, job, cstate, cgen, queued, treeLive,
+                           abandoned, lastFailed>>
+     ELSE IF vg.b = None THEN
+            \* No build runs: a new build of the active definition starts, and c waits for it.
+            /\ FreeGens # {}
+            /\ LET n == Alloc IN
+               /\ vg' = [vg EXCEPT !.b = n, !.t = IF Mark = "Start" THEN FALSE ELSE vg.t]
+               /\ status' = StatusBorn(n)
+               /\ gdef' = GdefBorn(n, active)
+               /\ cnt' = CntBorn(n)
+               /\ level' = LevelBorn(n)
+               /\ record' = RecordWith(None, n)
+               /\ job' = JobWith(None, n)
+               /\ cstate' = [cstate EXCEPT ![c] = "wait"]
+               /\ cgen' = [cgen EXCEPT ![c] = n]
+               /\ treeLive' = TreesFor(vg.s, n)
+               /\ lastFailed' = FALSE
+               /\ UNCHANGED <<queued, abandoned>>
+     ELSE IF Scope = "All" /\ AllRefresh = "Queue" THEN
+            \* An All-scope view during a build: c waits for the one queued follow-up.
+            /\ queued' = TRUE
+            /\ cstate' = [cstate EXCEPT ![c] = "wait"]
+            /\ cgen' = [cgen EXCEPT ![c] = FollowUp]
+            /\ UNCHANGED <<vg, status, gdef, cnt, level, record, job, treeLive, abandoned, lastFailed>>
+     ELSE IF OnRefresh = "SecondBuild" THEN
+            \* The bug: a second build starts beside the running one, and h/vg/ names only one.
+            /\ FreeGens # {}
+            /\ LET n == Alloc IN
+               /\ status' = StatusBorn(n)
+               /\ gdef' = GdefBorn(n, active)
+               /\ cnt' = CntBorn(n)
+               /\ level' = LevelBorn(n)
+               /\ record' = RecordWith(None, n)
+               /\ job' = JobWith(None, n)
+               /\ cstate' = [cstate EXCEPT ![c] = "wait"]
+               /\ cgen' = [cgen EXCEPT ![c] = n]
+               /\ UNCHANGED <<vg, queued, treeLive, abandoned, lastFailed>>
+     ELSE IF OnRefresh = "Restart" THEN
+            \* The bug: the running build is abandoned and a new one starts; its waiters move to it.
+            /\ FreeGens # {}
+            /\ LET n == Alloc IN
+               /\ vg' = [vg EXCEPT !.b = n]
+               /\ status' = StatusBorn(n)
+               /\ gdef' = GdefBorn(n, active)
+               /\ cnt' = CntBorn(n)
+               /\ level' = LevelBorn(n)
+               /\ record' = RecordWith(vg.b, n)
+               /\ job' = JobWith(None, n)
+               /\ cstate' = [cstate EXCEPT ![c] = "wait"]
+               /\ cgen' = [k \in Callers |-> IF k = c \/ (cstate[k] = "wait" /\ cgen[k] = vg.b) THEN n ELSE cgen[k]]
+               /\ abandoned' = AbandonedWith(vg.b)
+               /\ treeLive' = TreesFor(vg.s, n)
+               /\ UNCHANGED <<queued, lastFailed>>
+     ELSE
+            \* A build of the active definition runs: c joins it and waits for it.
+            /\ cstate' = [cstate EXCEPT ![c] = "wait"]
+            /\ cgen' = [cgen EXCEPT ![c] = vg.b]
+            /\ UNCHANGED <<vg, status, gdef, cnt, level, record, job, queued, treeLive, abandoned, lastFailed>>
+  \* Nothing else changes.
+  /\ UNCHANGED <<active, storage, pages, pos, jsnap, jkind, dsnap, dsrc, src, drained, truncGen,
+                 staleReturn, actLeft, truncLeft, storeLeft, failLeft>>
+
+\* A waiting caller's deadline passes: it stops waiting, and the build goes on.
+GiveUp(c) ==
+  \* Only a waiting caller gives up.
+  /\ cstate[c] = "wait"
+  \* It is idle again and may call refresh again.
+  /\ cstate' = [cstate EXCEPT ![c] = "idle"]
+  \* Nothing else changes: the build it waited for keeps running.
+  /\ UNCHANGED <<vg, active, storage, status, gdef, pages, pos, cnt, level, record, job, jsnap, jkind,
+                 dsnap, dsrc, src, drained, queued, cgen, callAt, treeLive, abandoned, truncGen,
+                 lastFailed, staleReturn, actLeft, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* A user truncates the view: one transaction switches it to a new, empty,
+\* served generation with the truncated mark, and abandons any build.
+TruncateView ==
+  \* Truncates are bounded.
+  /\ truncLeft > 0
+  /\ truncLeft' = truncLeft - 1
+  /\ IF storage = "OnDemand"
+       \* Nothing stored: only the mark is set, so queries return nothing.
+       THEN /\ vg' = [vg EXCEPT !.t = TRUE]
+            /\ UNCHANGED <<status, gdef, pages, cnt, level, record, job, cstate, treeLive, abandoned,
+                           truncGen, queued, lastFailed>>
+       ELSE /\ FreeGens # {}
+            /\ LET n == Alloc IN
+               \* The new generation is served, nothing builds, and the view is marked.
+               /\ vg' = [s |-> n, b |-> None, t |-> TRUE]
+               /\ status' = StatusBorn(n)
+               /\ gdef' = GdefBorn(n, active)
+               \* It is complete as it is: empty.
+               /\ pages' = [pages EXCEPT ![n] = P]
+               /\ cnt' = CntBorn(n)
+               /\ level' = LevelBorn(n)
+               \* Any build is abandoned with its record and its waiters.
+               /\ record' = RecordWith(vg.b, None)
+               /\ job' = job
+               /\ cstate' = CallersDropped(vg.b)
+               /\ abandoned' = AbandonedWith(vg.b)
+               /\ truncGen' = truncGen \cup {n}
+               /\ treeLive' = TreesFor(n, None)
+               /\ queued' = FALSE
+               /\ lastFailed' = FALSE
+  \* Nothing else changes.
+  /\ UNCHANGED <<active, storage, pos, jsnap, jkind, dsnap, dsrc, src, drained, cgen, callAt,
+                 staleReturn, actLeft, storeLeft, failLeft, refLeft>>
+
+\* A user changes the view's storage to st through patch_collection.
+SetStorage(st) ==
+  \* Changes are bounded, and st differs from the current setting.
+  /\ storeLeft > 0 /\ st # storage
+  /\ storeLeft' = storeLeft - 1
+  /\ storage' = st
+  /\ CASE storage = "OnDemand" ->
+            \* From OnDemand to a materialized variant: a full build starts.
+            /\ FreeGens # {}
+            /\ LET n == Alloc IN
+               /\ vg' = [vg EXCEPT !.b = n]
+               /\ status' = StatusBorn(n)
+               /\ gdef' = GdefBorn(n, active)
+               /\ cnt' = CntBorn(n)
+               /\ level' = LevelBorn(n)
+               /\ record' = RecordWith(None, n)
+               /\ job' = JobWith(None, n)
+               /\ treeLive' = IF st = "Materialized" THEN {n} ELSE {}
+               /\ lastFailed' = FALSE
+               /\ UNCHANGED <<cstate, abandoned>>
+       [] st = "OnDemand" ->
+            \* To OnDemand: every generation is unused (the sweep takes them) and any build is abandoned.
+            /\ vg' = [vg EXCEPT !.s = None, !.b = None]
+            /\ record' = RecordWith(vg.b, None)
+            /\ cstate' = CallersDropped(vg.b)
+            /\ abandoned' = AbandonedWith(vg.b)
+            /\ treeLive' = {}
+            /\ lastFailed' = FALSE
+            /\ UNCHANGED <<status, gdef, cnt, level, job>>
+       [] OTHER ->
+            \* Between the materialized variants only the tree is built or dropped.
+            /\ treeLive' = IF st = "Materialized" THEN Named(vg) ELSE {}
+            /\ UNCHANGED <<vg, status, gdef, cnt, level, record, job, cstate, abandoned, lastFailed>>
+  \* A queued follow-up is dropped when the build it follows is abandoned.
+  /\ queued' = IF st = "OnDemand" THEN FALSE ELSE queued
+  \* Nothing else changes.
+  /\ UNCHANGED <<active, pages, pos, jsnap, jkind, dsnap, dsrc, src, drained, cgen, callAt,
+                 truncGen, staleReturn, actLeft, truncLeft, failLeft, refLeft>>
+
+\* ---------------------------------------------------------------------------
+\* The sweep, and the model's slot reuse.
+
+\* The generations the sweep may take: neither served nor building (in the bug, only not served).
+Sweepable(g) == IF SweepGuard = "ServingAndBuilding" THEN g \notin Named(vg) ELSE g # vg.s
+
+\* The sweep range-deletes generation g's local keys, and its counters with them.
+Sweep(g) ==
+  \* A live generation nobody serves or builds.
+  /\ status[g] = "live" /\ Sweepable(g)
+  /\ status' = [status EXCEPT ![g] = "swept"]
+  \* Its position keys go.
+  /\ pos' = [pos EXCEPT ![g] = 0]
+  \* Its entry and split counts go too, unless the bug leaves them.
+  /\ cnt' = IF SweepCounters = "On" THEN [cnt EXCEPT ![g] = -1] ELSE cnt
+  \* Its tree root, if any, is no longer live.
+  /\ treeLive' = treeLive \ {g}
+  \* Nothing else changes.
+  /\ UNCHANGED <<vg, active, storage, gdef, pages, level, record, job, jsnap, jkind, dsnap, dsrc,
+                 src, drained, queued, cstate, cgen, callAt, abandoned, truncGen, lastFailed,
+                 staleReturn, actLeft, truncLeft, storeLeft, failLeft, refLeft>>
+
+\* Whether anything still names slot g.
+Referenced(g) ==
+  \/ job[g] = "run"
+  \/ record[g] = "IN_PROGRESS"
+  \/ \E c \in Callers : cstate[c] = "wait" /\ cgen[c] = g
+  \/ g \in {dsnap.s, dsnap.b}
+  \/ \E h \in Gens : g \in {jsnap[h].s, jsnap[h].b}
+  \/ g \in Named(vg)
+
+\* A swept slot nothing names is handed back to the pool (a fresh ID in the code).
+Free(g) ==
+  /\ status[g] = "swept" /\ ~Referenced(g)
+  /\ status' = [status EXCEPT ![g] = "free"]
+  \* Its tables reset, as a fresh ID would have them.
+  /\ gdef' = [gdef EXCEPT ![g] = "none"]
+  /\ pages' = [pages EXCEPT ![g] = 0]
+  /\ pos' = [pos EXCEPT ![g] = 0]
+  /\ cnt' = [cnt EXCEPT ![g] = -1]
+  /\ level' = [level EXCEPT ![g] = 0]
+  /\ record' = [record EXCEPT ![g] = "none"]
+  /\ abandoned' = abandoned \ {g}
+  /\ truncGen' = truncGen \ {g}
+  \* Nothing else changes.
+  /\ UNCHANGED <<vg, active, storage, job, jsnap, jkind, dsnap, dsrc, src, drained, queued, cstate,
+                 cgen, callAt, treeLive, lastFailed, staleReturn, actLeft, truncLeft, storeLeft,
+                 failLeft, refLeft>>
+
+\* ---------------------------------------------------------------------------
+
+\* One job step for slot g: open a transaction, or commit it.
+JobStep(g) == JobRead(g) \/ PageCommit(g) \/ SwitchCommit(g)
+\* One drain step.
+DrainStep == DrainRead \/ DrainCommit
+
+\* Everything that can happen next.
+Next ==
+  \/ SourceWrite
+  \/ DrainStep
+  \/ \E g \in Gens : JobStep(g) \/ BuildFail(g) \/ Sweep(g) \/ Free(g)
+  \/ \E d \in Defs : Activate(d)
+  \/ \E c \in Callers : Refresh(c) \/ GiveUp(c)
+  \/ TruncateView
+  \/ \E st \in Storages : SetStorage(st)
+
+\* The background tasks keep running: jobs, the drain, the sweep and slot reuse.
+Fairness ==
+  /\ WF_vars(DrainStep)
+  /\ \A g \in Gens : WF_vars(JobStep(g)) /\ WF_vars(Sweep(g)) /\ WF_vars(Free(g))
+
+\* The whole behaviour.
+Spec == Init /\ [][Next]_vars /\ Fairness
+
+\* ---------------------------------------------------------------------------
+\* What must always hold.
+
+\* Queries never see a half-built generation: the served one is complete, or the truncate's empty one.
+INV_ServingComplete == vg.s # None => (pages[vg.s] = P \/ vg.s \in truncGen)
+
+\* An abandoned build never becomes the served generation.
+INV_AbandonedNeverServes == vg.s \notin abandoned
+
+\* The sweep never removes the served or the building generation.
+INV_SweepSafe == \A g \in Named(vg) : status[g] = "live"
+
+\* Nobody writes into a generation after the sweep removed it.
+INV_DeadGenEmpty == \A g \in Gens : status[g] # "live" => pos[g] = 0
+
+\* The counters live and die with their generation, and the entry count equals the position keys.
+INV_CountsScoped == \A g \in Gens : IF status[g] = "live" THEN cnt[g] = pos[g] ELSE cnt[g] = -1
+
+\* At most one build runs (one record IN_PROGRESS), and a follow-up is queued only behind one.
+INV_OneBuild == /\ Cardinality({g \in Gens : record[g] = "IN_PROGRESS"}) <= 1
+                /\ queued => vg.b # None
+
+\* An action record says IN_PROGRESS exactly for the generation h/vg/ names as building.
+INV_RecordIffBuilding == \A g \in Gens : (record[g] = "IN_PROGRESS") <=> (g = vg.b)
+
+\* A build in progress is always of the active definition.
+INV_BuildingIsActive == vg.b # None => gdef[vg.b] = active
+
+\* A truncate's generation, while served, is empty.
+INV_TruncatedServesEmpty == vg.s \in truncGen => pos[vg.s] = 0
+
+\* The truncated mark means the view serves the truncate's empty generation (or nothing, under OnDemand).
+INV_MarkMeansEmpty == (vg.t /\ vg.s # None) => (vg.s \in truncGen /\ pos[vg.s] = 0)
+
+\* A change the drain took is in the served generation (an incremental view, not truncated).
+INV_NoLostChange == (Noted /\ vg.s # None /\ vg.s \notin truncGen) => level[vg.s] >= drained
+
+\* An All-scope refresh never returns output older than the sources at its call.
+INV_RefreshFresh == ~staleReturn
+
+\* Live tree roots are exactly those of served and building generations under Materialized.
+INV_TreesLive == treeLive = TreesFor(vg.s, vg.b)
+
+\* Once nothing builds and the last build did not fail, the served definition is the active one.
+INV_ServesActive == (storage # "OnDemand" /\ vg.b = None /\ ~lastFailed /\ vg.s # None) => gdef[vg.s] = active
+
+\* Every safety property at once.
+Safety == /\ INV_ServingComplete /\ INV_AbandonedNeverServes /\ INV_SweepSafe /\ INV_DeadGenEmpty
+          /\ INV_CountsScoped /\ INV_OneBuild /\ INV_RecordIffBuilding /\ INV_BuildingIsActive
+          /\ INV_TruncatedServesEmpty /\ INV_MarkMeansEmpty /\ INV_NoLostChange /\ INV_RefreshFresh
+          /\ INV_TreesLive /\ INV_ServesActive
+
+\* ---------------------------------------------------------------------------
+\* What must eventually hold.
+
+\* After the user's last request, every build ends and the node serves the
+\* last activated definition (unless the view is OnDemand, truncated, or its
+\* last build failed, each of which the user sees).
+PROP_ServesLastActivated ==
+  <>[](/\ vg.b = None
+       /\ (storage = "OnDemand" \/ lastFailed \/ vg.t \/ (vg.s # None /\ gdef[vg.s] = active)))
+
+\* Every refresh returns, however often refreshes come. (A caller that gives up
+\* returns too, but giving up is the caller's choice, not fair, so a behaviour
+\* where a patient caller waits forever is a counterexample.)
+PROP_RefreshReturns == \A c \in Callers : (cstate[c] = "wait") ~> (cstate[c] = "idle")
+====
