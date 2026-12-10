@@ -53,10 +53,10 @@ edge = { path = "../../foundation/edge" }
 # The embedded node's in-process method table. The revision is the one
 # `tools/integration-test` pins for `vera-harness`; the native consumer check
 # refuses a difference.
-vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+vera-jsonrpc = { git = "https://github.com/sourcenetwork/vera.rs", rev = "62e7b1cd4492f61b49b3cb28aa21e44586b58ba9" }
 
 # The node a host starts with the `node` feature, at the same revision.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083", optional = true }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "62e7b1cd4492f61b49b3cb28aa21e44586b58ba9", optional = true }
 # The encoding of the node's consensus key, and of the newest block a
 # header subscription starts with.
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
@@ -82,16 +82,16 @@ thiserror.workspace = true
 
 [dev-dependencies]
 # The light client's freshness limit, at the revision `crates/engine/vera` builds on.
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "62e7b1cd4492f61b49b3cb28aa21e44586b58ba9" }
 # The document ACP layer the stopped-node test asks through.
 acp = { path = "../../engine/acp" }
 identity = { path = "../../building-blocks/identity" }
 # The term certificate the takeover test approves as the deployment's operator.
 vera-client = "0.3.0"
 # The node the tests host in their own process.
-vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+vera-node = { git = "https://github.com/sourcenetwork/vera.rs", rev = "62e7b1cd4492f61b49b3cb28aa21e44586b58ba9" }
 # The genesis record of a home that lists several devices' voter keys.
-vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+vera-genesis = { git = "https://github.com/sourcenetwork/vera.rs", rev = "62e7b1cd4492f61b49b3cb28aa21e44586b58ba9" }
 commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
 edge = { path = "../../foundation/edge", features = ["testing"] }
 events = { path = "../../foundation/events" }
