@@ -1,6 +1,6 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use crypto::PrivateKey;
+use crypto::{Key, PrivateKey};
 use defra_core::signing::{IdentityHold, SigningConfig, SigningKeyType};
 use defra_http::mock::MockQueryExecutor;
 use defra_http::Server;
