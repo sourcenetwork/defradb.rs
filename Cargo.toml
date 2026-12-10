@@ -318,12 +318,12 @@ opt-level = "z"
 
 [patch.crates-io]
 # The Vera post-quantum integration branch (vera.rs `iverc/pq`), one revision for every Vera crate.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e9b4dddfafe79784ddb538e53f7e44fb4a0a8f28" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e9b4dddfafe79784ddb538e53f7e44fb4a0a8f28" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e9b4dddfafe79784ddb538e53f7e44fb4a0a8f28" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e9b4dddfafe79784ddb538e53f7e44fb4a0a8f28" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e9b4dddfafe79784ddb538e53f7e44fb4a0a8f28" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e9b4dddfafe79784ddb538e53f7e44fb4a0a8f28" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
 
 # regolith v0.2.6 carries the typed WAL-latch refusal; use crates.io once published.
 regolith = { git = "https://github.com/sourcenetwork/regolith", tag = "v0.2.6" }
