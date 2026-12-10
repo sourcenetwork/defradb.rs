@@ -26,7 +26,7 @@ where
 use db::stream::delivery::{self, DeliveryQuery, SubscriptionRequest};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::subscription::{
-    selected_operation_is_subscription, subscription_collection_filter,
+    selected_operation_is_subscription_with_limits, subscription_collection_filter,
     subscription_collection_name_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
@@ -337,7 +337,11 @@ pub async fn graphql_transactional(
     // so an invalid one reports its GraphQL errors; a valid one is refused
     // after it, below.
     let subscription = (request.operation_name.is_some() || might_be_subscription(&request.query))
-        && selected_operation_is_subscription(&request.query, request.operation_name.as_deref());
+        && selected_operation_is_subscription_with_limits(
+            &request.query,
+            request.operation_name.as_deref(),
+            state.query_limits,
+        );
     if subscription && wants_sse(&headers) {
         state
             .executor

@@ -8,6 +8,11 @@ The proof split is intentional:
 
 ## Lean Theorems
 
+Subscription root routing (`SubscriptionRootOpen`):
+
+- `similarity_refused`, `semantic_error_stays_streamed`: no axioms.
+- `invalid_root_count_stays_plain`: `[propext]`.
+
 Run:
 
 ```bash

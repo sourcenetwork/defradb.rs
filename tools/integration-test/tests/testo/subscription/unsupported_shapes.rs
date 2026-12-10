@@ -9,6 +9,17 @@ const CLIENTS: &[ClientType] = &[
     ClientType::GoHttp,
 ];
 
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
+fn similarity_subscription_is_refused_on_open() {
+    open_refusal(
+        integration_test::scenario_id!(),
+        "subscription { SIMILARITY { label } }",
+        "Cannot query field \"SIMILARITY\" on type \"Subscription\".",
+    )
+    .execute();
+}
+
 fn open_refusal(id: &'static str, request: &str, error: &str) -> TestCase {
     TestCase {
         id,

@@ -4,7 +4,7 @@ Collection names may start with an underscore. Aggregates, encrypted query
 roots and system selections do not have that subscription shape. This models
 `root_shape` in `crates/engine/query/src/subscription.rs`, schema lookup in
 `validate_select_collection` in `crates/engine/query/src/query_parse/validation.rs`,
-and `selected_operation_is_subscription` in
+and `selected_operation_is_subscription_with_limits` in
 `crates/engine/query/src/subscription/operation_kind.rs`. Authorization still
 decides whether an existing collection can be read.
 -/
@@ -25,11 +25,17 @@ inductive Root where
   | encrypted
   -- GraphQL introspection is not a subscription selection.
   | introspection
+  -- A vector similarity root belongs only to the query type.
+  | similarity
   deriving DecidableEq
 -- Collection and commit roots alone support subscription scoping.
 def accepted : Root → Bool
   | .collection | .underscoreCollection | .commits => true
-  | .aggregate | .system | .encrypted | .introspection => false
+  | .aggregate | .system | .encrypted | .introspection | .similarity => false
+-- A similarity query cannot open a live document subscription.
+theorem similarity_refused : accepted .similarity = false := by
+  -- Similarity has no per-document subscription scoping operation.
+  rfl
 -- Prefixing a legal collection name with an underscore does not change acceptance.
 theorem underscore_is_collection : accepted .underscoreCollection = accepted .collection := by
   rfl
@@ -66,14 +72,21 @@ theorem existing_underscore_opens : opens .underscoreCollection true = true := b
   rfl
 
 -- Whether the selected operation is a subscription, not whether its fields plan.
-def routesToStream (selectedSubscription _semanticSuccess : Bool) : Bool :=
-  -- Semantic errors are delivered by the stream after routing.
-  selectedSubscription
+def routesToStream (selectedSubscription : Bool) (rootCount : Nat)
+    (_semanticSuccess : Bool) : Bool :=
+  -- Arity is checked before routing; semantic errors stay inside the selected stream.
+  selectedSubscription && decide (rootCount = 1)
 
 -- A semantic error cannot change a subscription into a plain JSON request.
-theorem semantic_error_stays_streamed : routesToStream true false = true := by
-  -- Routing reads only the selected AST operation kind.
+theorem semantic_error_stays_streamed : routesToStream true 1 false = true := by
+  -- One expanded root selects SSE even when its field is unsupported.
   rfl
+
+-- Every invalid root count uses plain transport, regardless of semantic validation.
+theorem invalid_root_count_stays_plain (count : Nat) (notOne : count ≠ 1)
+    (selected semantic : Bool) : routesToStream selected count semantic = false := by
+  -- The root-count guard is false for every non-singleton expansion.
+  simp [routesToStream, notOne]
 
 -- After filtering by operation name, exactly one operation must remain.
 def selectedKind : List Bool → Option Bool

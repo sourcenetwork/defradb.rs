@@ -1,4 +1,5 @@
 mod delivery;
+mod root_transport;
 mod subscription;
 mod unsupported_shapes;
 mod with_collection;

@@ -18,7 +18,9 @@ use crate::query_parse::{parse_request_with_limits, ParsedOperation};
 use crate::{QueryLimits, QueryResponse};
 
 mod operation_kind;
-pub use operation_kind::selected_operation_is_subscription;
+pub use operation_kind::{
+    selected_operation_is_subscription, selected_operation_is_subscription_with_limits,
+};
 
 type FragmentMap<'a> = RapidHashMap<String, &'a FragmentDefinition<'static, String>>;
 
@@ -500,6 +502,7 @@ fn root_shape_name(name: &str) -> Result<SubscriptionRootShape> {
     if matches!(
         name,
         "_cursor"
+            | "SIMILARITY"
             | "_documentUpdates"
             | "_documentArrivals"
             | "_jsonConflicts"
