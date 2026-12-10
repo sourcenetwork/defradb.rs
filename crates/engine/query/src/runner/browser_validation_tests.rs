@@ -46,15 +46,22 @@ fn documents_are_validated_before_inclusion_or_selection() {
 }
 
 #[test]
-fn a_signature_fragment_in_an_unselected_operation_remains_valid() {
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn known_fragment_types_in_unselected_operations_remain_valid() {
     workers::block_on(async {
         let runner = runner();
+        for query in [
+            "query A { __typename } query B { _commits { signature { ...S } } } fragment S on Signature { identity }",
+            "query A { __typename } query B { User { ... on User { _docID } } }",
+            "query A { __typename } query B { _commits { signature { ... on Signature { identity } } } }",
+        ] {
         let result = runner.execute(
-            QueryRequest::new("query A { __typename } query B { _commits { signature { ...S } } } fragment S on Signature { identity }")
+            QueryRequest::new(query)
                 .with_operation_name("A"),
         ).await;
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert_eq!(result.data, Some(json!({"__typename": "Query"})));
+        }
     }).unwrap();
 }
 

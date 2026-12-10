@@ -790,7 +790,7 @@ where
     ) -> Result<JsonValue> {
         let provider = self.effective_provider();
         let mut collections = Vec::new();
-        if query.contains("fragment") {
+        if query.contains("fragment") || query.contains("...") {
             for name in provider.list_collections().await? {
                 if let Some(collection) = provider.get_collection(&name).await? {
                     collections.push(collection);

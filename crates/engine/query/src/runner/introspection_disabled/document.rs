@@ -56,6 +56,7 @@ pub(super) fn validate<'document, 'source>(
     let mut types = built_in_types();
     types.extend(collections.iter().map(|collection| collection.name.clone()));
     let positions = Positions::new(collections);
+    // Each body is checked in its declared type, even if execution never reaches it.
     for definition in &document.definitions {
         let (selections, parent) = match definition {
             Definition::Fragment(fragment) => {
