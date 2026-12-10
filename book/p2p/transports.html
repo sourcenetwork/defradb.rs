@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "ayu";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-46e1daae.js";
+            window.path_to_searchindex_js = "../searchindex-087cefb5.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-88eb4745.js"></script>
@@ -208,7 +208,9 @@ request).</li>
 <li><strong>Relay through a hub</strong>: <code>defradb hub --relay</code> (off by default) also relays sessions
 between its members, so two nodes behind NATs reach each other by peer id alone,
 without knowing each other’s address, until a direct path works. It relays over UDP
-only: a node whose UDP is blocked is not reached.</li>
+only unless the hub serves stream carriers: <code>--ws &lt;addr&gt;</code> takes WebSocket carriers and
+<code>--tcp &lt;addr&gt;</code> plain TCP ones (both imply <code>--relay</code>), and a node naming the hub’s
+<code>ws://</code>, <code>wss://</code> or <code>tcp://</code> ticket reaches it with no UDP path at all.</li>
 <li><strong>Hub members</strong>: a hub admits only the nodes it lists with <code>--member &lt;peer-id&gt;</code>
 (repeatable); with none listed it admits no one and warns at start. <code>--open</code> admits
 every node, as every hub did before members existed. A node the hub does not list
