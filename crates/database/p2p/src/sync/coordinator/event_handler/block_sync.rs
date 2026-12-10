@@ -653,11 +653,11 @@ mod tests {
         .await
         .expect("coordinator");
         let block = Block::new(
-            CrdtDelta::CollectionDefinition(
+            CrdtDelta::CollectionDefinition(Box::new(
                 CollectionDefinitionDeltaPayload::new(1)
                     .with_name("Secrets")
                     .with_local(true),
-            ),
+            )),
             vec![],
             vec![],
         );

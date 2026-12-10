@@ -10,11 +10,11 @@ async fn receive_car(extra_local: bool, linked: bool, include_root: bool) {
     );
     let ((_, original), (field_cid, field)) = gated_document();
     let local = Block::new(
-        CrdtDelta::CollectionDefinition(
+        CrdtDelta::CollectionDefinition(Box::new(
             CollectionDefinitionDeltaPayload::new(1)
                 .with_name("LocalOnly")
                 .with_local(true),
-        ),
+        )),
         vec![],
         vec![],
     );

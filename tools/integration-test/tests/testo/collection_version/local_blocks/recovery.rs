@@ -31,11 +31,11 @@ fn an_unlinked_local_car_member_does_not_stop_shared_recovery() {
             cursor += 1;
         }
         let local = Block::new(
-            defra_core::CrdtDelta::CollectionDefinition(
+            defra_core::CrdtDelta::CollectionDefinition(Box::new(
                 defra_core::CollectionDefinitionDeltaPayload::new(1)
                     .with_name("Unrelated")
                     .with_local(true),
-            ),
+            )),
             vec![],
             vec![],
         );

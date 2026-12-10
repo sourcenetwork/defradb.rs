@@ -365,11 +365,11 @@ mod tests {
 
     fn local_definition_block() -> (cid::Cid, Vec<u8>) {
         let block = defra_core::Block::new(
-            defra_core::CrdtDelta::CollectionDefinition(
+            defra_core::CrdtDelta::CollectionDefinition(Box::new(
                 defra_core::CollectionDefinitionDeltaPayload::new(1)
                     .with_name("LocalOnly")
                     .with_local(true),
-            ),
+            )),
             vec![],
             vec![],
         );
@@ -399,9 +399,9 @@ mod tests {
         .unwrap();
         let local = collection(&db, "LocalUser").await;
         let block = defra_core::Block::new(
-            defra_core::CrdtDelta::CollectionDefinition(
+            defra_core::CrdtDelta::CollectionDefinition(Box::new(
                 defra_core::CollectionDefinitionDeltaPayload::new(1),
-            ),
+            )),
             vec![cid::Cid::try_from(local.version_id.as_str()).unwrap()],
             vec![],
         );
