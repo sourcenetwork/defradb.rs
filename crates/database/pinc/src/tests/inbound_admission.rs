@@ -14,19 +14,33 @@ use crate::services::{self, ALPN_MUX};
 use crate::PincTransport;
 use p2p::transport::{P2PTransport, TransportEvent};
 
+#[derive(Clone, Copy)]
+enum StopSide {
+    Request,
+    Reply,
+}
+
 /// What the bare peer saw after writing `tag` and a length of `len`: the
 /// code the node stopped the stream with, or `None` when it did not.
 async fn stop_code(node: &PincTransport, tag: &'static [u8], len: u32) -> Option<u64> {
-    stop_code_after(node, tag, len.to_be_bytes().to_vec(), Duration::ZERO).await
+    stop_code_after(
+        node,
+        tag,
+        len.to_be_bytes().to_vec(),
+        Duration::ZERO,
+        StopSide::Request,
+    )
+    .await
 }
 
-/// The reply reset after writing `tag` and `head` and waiting `pause`, or
-/// `None` if the node did not reset its reply.
+/// The stop on the chosen stream half after writing `tag` and `head` and
+/// waiting `pause`, or `None` if it was not stopped.
 async fn stop_code_after(
     node: &PincTransport,
     tag: &'static [u8],
     head: Vec<u8>,
     pause: Duration,
+    side: StopSide,
 ) -> Option<u64> {
     let addrs = super::super::addr::socket_addrs(&node.listen_addresses().await.unwrap());
     let target = super::super::addr::node_id(node.local_peer_id()).unwrap();
@@ -60,15 +74,28 @@ async fn stop_code_after(
             let (mut send, mut recv) = connection.open_bi_tagged(tag).await.unwrap();
             send.write_all(&head).await.unwrap();
             p2p::rt::time::sleep(pause).await;
-            // Resetting the reply need not close an already-consumed request's sending half.
-            let code = p2p::rt::time::timeout(Duration::from_secs(3), recv.read(&mut [0u8; 1]))
-                .await
-                .ok()
-                .and_then(Result::err)
-                .and_then(|error| match error.kind() {
+            // A reply reset need not stop an already-consumed request's sending half.
+            let code = p2p::rt::time::timeout(Duration::from_secs(3), async {
+                let error = match side {
+                    StopSide::Reply => match recv.read(&mut [0u8; 1]).await {
+                        Err(error) => error,
+                        Ok(_) => return None,
+                    },
+                    StopSide::Request => loop {
+                        match send.write(&[0u8; 1024]).await {
+                            Err(error) => break error,
+                            Ok(_) => p2p::rt::time::sleep(Duration::from_millis(10)).await,
+                        }
+                    },
+                };
+                match error.kind() {
                     pinc::ErrorKind::Stopped(code) | pinc::ErrorKind::Reset(code) => Some(code),
                     _ => None,
-                });
+                }
+            })
+            .await
+            .ok()
+            .flatten();
             ep.close().await;
             code
         })
@@ -124,7 +151,8 @@ fn a_direct_topic_payload_over_the_topic_limit_is_stopped() {
                 &node.transport,
                 services::STREAM_GOSSIP,
                 framed,
-                Duration::ZERO
+                Duration::ZERO,
+                StopSide::Reply
             )
             .await,
             Some(RESET_MESSAGE_TOO_LARGE)
@@ -152,7 +180,8 @@ fn a_stream_that_stalls_inside_its_length_is_stopped() {
                 &node.transport,
                 services::STREAM_MANAGE,
                 vec![0],
-                idle + Duration::from_secs(1)
+                idle + Duration::from_secs(1),
+                StopSide::Request
             )
             .await,
             Some(RESET_STALLED)
