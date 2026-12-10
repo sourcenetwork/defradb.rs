@@ -90,12 +90,10 @@ pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> crate::Re
 
 /// Fast check for whether a query could be a subscription.
 ///
-/// Returns `false` if the query definitely starts with `mutation` or `query` or `{`,
-/// which means it cannot be a subscription. Returns `true` if the query might be a
-/// subscription (starts with `subscription` or is ambiguous), requiring a full parse.
+/// Without an operation name, leading mutation/query/anonymous forms take the
+/// plain request path. Named requests must inspect the whole document instead.
 fn might_be_subscription(query: &str) -> bool {
     let trimmed = query.trim_start();
-    // mutation/query/anonymous queries are definitely not subscriptions
     !(trimmed.starts_with("mutation") || trimmed.starts_with("query") || trimmed.starts_with('{'))
 }
 
@@ -334,9 +332,7 @@ pub async fn graphql_transactional(
         state.query_limits,
     );
 
-    // Check if this is a subscription query.
-    // Fast path: skip the full GraphQL parse for mutations/queries (the common case).
-    // Only do the full parse when the query might be a subscription.
+    // Named selection can choose a subscription after a query in the document.
     // A subscription sent without SSE runs as a plain request, as Go's does,
     // so an invalid one reports its GraphQL errors; a valid one is refused
     // after it, below.

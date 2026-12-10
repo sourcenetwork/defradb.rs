@@ -14,11 +14,11 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Subscription root open",
-        name: "SubscriptionRootOpen.underscore_is_collection / encrypted_refused / accepted_has_scope / unknown_collection_refused / semantic_error_stays_streamed",
+        name: "SubscriptionRootOpen.underscore_is_collection / encrypted_refused / accepted_has_scope / unknown_collection_refused / semantic_error_stays_streamed / selected_kind_exactly_one / ambiguous_operations_refused",
         axis: Lean,
         anchor: "crates/engine/query/src/subscription.rs root_shape, scope_root_field; crates/engine/query/src/query_parse/validation.rs validate_select_collection; crates/engine/query/src/subscription/operation_kind.rs selected_operation_is_subscription",
         model_ref: "SubscriptionRootOpen (lake build)",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/subscription/unsupported_shapes.rs underscore_collection_subscription_delivers_updates, encrypted_query_subscription_is_refused_on_open; crates/engine/query/src/subscription.rs system_roots_without_subscription_scoping_are_refused_at_open_time",
+        bound_by: "tools/integration-test/tests/testo/subscription/unsupported_shapes.rs underscore_collection_subscription_delivers_updates, encrypted_query_subscription_is_refused_on_open, underscore_collection_filters_are_validated_on_open; crates/engine/query/src/subscription.rs system_roots_without_subscription_scoping_are_refused_at_open_time; crates/engine/query/src/subscription/operation_kind_tests.rs routing_uses_the_selected_operation_not_the_first_keyword, semantic_errors_do_not_change_the_selected_operation_kind",
     },
 ];
