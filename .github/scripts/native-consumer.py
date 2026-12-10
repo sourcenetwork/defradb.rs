@@ -172,6 +172,7 @@ UNIT_NAMES = (
     "provider::tests::root_bound_cache_survives_empty_blocks_and_invalidates_on_root_or_height_regression",
     "provider::tests::trusted_consensus_key_is_required_before_connecting",
     "provider::transport_tests::a_node_that_serves_no_header_fails_as_an_unreachable_url_does",
+    "provider::transport_tests::a_trust_period_below_the_floor_is_refused_before_contacting_vera",
     "provider::transport_tests::an_invalid_trusted_key_is_refused_before_a_transport_is_used",
     "provider::verified::tests::a_decision_the_chain_overtook_is_asked_again",
     "provider::verified::tests::a_late_read_is_told_from_a_wrong_one",

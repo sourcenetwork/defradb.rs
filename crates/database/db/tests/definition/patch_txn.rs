@@ -18,6 +18,7 @@ async fn patch(db: &DB<RegolithStore>, txn: &mut DbTxn<RegolithStore>, ops: Valu
         &raw,
         None,
         db.lens_store().clone(),
+        None,
     )
     .await
     .unwrap();
@@ -37,7 +38,7 @@ async fn version_with_field(db: &DB<RegolithStore>, field: &str) -> String {
 fn patch_resolves_a_legacy_full_schema_name_mapping() {
     workers::block_on(async {
         let context = RequestContext::ambient();
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&context, SDL).await.unwrap();
         let schema = db
             .get_collection("Users")
@@ -83,7 +84,7 @@ fn deleting_the_inactive_tip_refreshes_staged_and_published_schema_heads() {
         let mut patched_head = None;
         for separate_commits in [false, true] {
             let context = RequestContext::ambient();
-            let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
             db.add_collection(&context, SDL).await.unwrap();
             db.patch_collection(
                 &context,
@@ -151,7 +152,7 @@ fn deleting_the_inactive_tip_refreshes_staged_and_published_schema_heads() {
 fn statement_rollback_restores_the_staged_schema_head() {
     workers::block_on(async {
         let context = RequestContext::ambient();
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&context, SDL).await.unwrap();
         db.patch_collection(
             &context,
@@ -200,7 +201,7 @@ fn statement_rollback_restores_the_staged_schema_head() {
 fn deleting_an_older_branch_keeps_the_latest_surviving_head() {
     workers::block_on(async {
         let context = RequestContext::ambient();
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&context, SDL).await.unwrap();
         db.patch_collection(
             &context,
@@ -257,7 +258,7 @@ fn deleting_an_older_branch_keeps_the_latest_surviving_head() {
 fn deleting_the_active_head_removes_its_name_when_an_inactive_version_survives() {
     workers::block_on(async {
         let context = RequestContext::ambient();
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&context, SDL).await.unwrap();
         db.patch_collection(
             &context,
@@ -299,7 +300,7 @@ fn deleting_the_active_head_removes_its_name_when_an_inactive_version_survives()
 #[test]
 fn rename_patch_stages_and_loads_only_the_registered_name() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&RequestContext::ambient(), SDL)
             .await
             .unwrap();
@@ -361,7 +362,7 @@ fn rename_patch_stages_and_loads_only_the_registered_name() {
 fn branching_from_an_inactive_renamed_version_keeps_the_registered_name() {
     workers::block_on(async {
         let context = RequestContext::ambient();
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&context, SDL).await.unwrap();
         let base_id = db
             .get_collection("Users")
@@ -422,7 +423,7 @@ fn transactional_collection_delete_refreshes_the_selected_schema_head() {
         let context = RequestContext::ambient();
         let sdl = "type Users { name: String }";
 
-        let separate = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let separate = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         separate.add_collection(&context, sdl).await.unwrap();
         let base_id = separate
             .get_collection("Users")

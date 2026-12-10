@@ -43,6 +43,7 @@ members = [
     "crates/building-blocks/inputs",
     "tools/lens-host",
     "tools/ffi-test",
+    "tools/defra-harness",
     "tools/integration-test",
     "proofs",
     "benches",
@@ -138,6 +139,7 @@ uuid = { version = "1.23.0", features = ["v4"] }
 k256 = { version = "0.14", features = ["ecdsa", "serde"] }
 # External SHA-2 assembly does not support MSVC.
 sha2 = "0.10"
+sha1 = "0.10"
 # Pinned to 0.8: rand 0.9 bumped rand_core to 0.9, but the stable
 # RustCrypto ecosystem (k256 0.13, p256 0.13, ed25519-dalek 2.1,
 # x25519-dalek 2.x, aes-gcm 0.10) still pins rand_core 0.6, so passing
@@ -322,3 +324,6 @@ vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82a
 vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
 vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
 vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+
+# regolith v0.2.6 carries the typed WAL-latch refusal; use crates.io once published.
+regolith = { git = "https://github.com/sourcenetwork/regolith", tag = "v0.2.6" }

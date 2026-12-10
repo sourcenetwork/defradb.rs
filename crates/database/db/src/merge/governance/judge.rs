@@ -143,6 +143,14 @@ where
         if self.deferred.awaits_documents() {
             keys.push(WaitKey::Document(document::DocID::new_v0(*cid).to_string()));
         }
+        if self.deferred.awaits_blocks() {
+            match self.linked_block_keys(cid, block).await {
+                Ok(blocks) => keys.extend(blocks),
+                Err(error) => {
+                    tracing::debug!(%cid, %error, "Merged composite's linked blocks unreadable for re-drive")
+                }
+            }
+        }
         if self.deferred.awaits_fields() {
             match self.immutable_field_keys(cid, block).await {
                 Ok(fields) => keys.extend(fields),
@@ -152,6 +160,43 @@ where
             }
         }
         self.deferred.release(keys);
+    }
+
+    async fn linked_block_keys(
+        &self,
+        cid: &Cid,
+        block: Option<&Block>,
+    ) -> Result<Vec<WaitKey>, MergeError> {
+        let loaded;
+        let block = match block {
+            Some(block) => block,
+            None => {
+                let Some(data) = self
+                    .blockstore
+                    .get(cid)
+                    .await
+                    .map_err(|error| MergeError::Storage(error.to_string()))?
+                else {
+                    return Ok(Vec::new());
+                };
+                loaded = Block::from_dag_cbor(&data)
+                    .map_err(|error| MergeError::BlockDecode(error.to_string()))?;
+                &loaded
+            }
+        };
+        Ok(block
+            .links
+            .iter()
+            .flatten()
+            .map(|link| WaitKey::Block(link.link))
+            .collect())
+    }
+
+    /// Release composites waiting on a collection version that was just
+    /// activated locally (e.g. a peer's future-generation chunks).
+    pub(crate) fn release_collection_version(&self, version_id: &str) {
+        self.deferred
+            .release(vec![WaitKey::CollectionVersion(version_id.to_owned())]);
     }
 
     async fn immutable_field_keys(

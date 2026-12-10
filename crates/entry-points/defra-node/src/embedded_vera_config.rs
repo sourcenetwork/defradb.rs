@@ -80,7 +80,7 @@ pub struct EmbeddedVeraConfig {
     pub worker_dir: PathBuf,
     /// Holds the worker's signing key.
     pub keyring: Arc<dyn keyring::Keyring>,
-    /// Timeouts for requests and receipts.
+    /// Request and receipt timeouts and the trust period for verified revisions.
     pub tuning: vera::AcpTuning,
 }
 

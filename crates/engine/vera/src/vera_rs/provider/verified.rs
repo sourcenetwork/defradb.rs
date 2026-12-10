@@ -46,8 +46,7 @@ use regolith::sync::Lazy;
 pub(super) const ATTEMPTS: usize = 8;
 
 /// How long, from its first ask, a read is asked again while the node
-/// answers it is busy: the light client's freshness limit, past which the
-/// state the read was asked at is no longer one it accepts.
+/// answers it is busy, or while waiting for a fresh revision.
 const BUSY_PATIENCE: Duration = Duration::from_secs(30);
 
 /// The longest wait before a read the node answered busy is asked again;

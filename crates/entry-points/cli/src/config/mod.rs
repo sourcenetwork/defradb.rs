@@ -26,7 +26,7 @@ use crate::error::{Error, Result};
 pub use sections::{
     AcpConfig, ApiConfig, DatastoreConfig, EmbeddingConfig, KeyringConfig, LogConfig, NetConfig,
 };
-pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput};
+pub use types::{AcpDocumentType, DatastoreType, LogFormat, LogLevel, LogOutput, StoreProfile};
 pub use workers::WorkersConfig;
 // KeyringBackend is available but not currently used externally
 #[allow(unused_imports)]
@@ -126,7 +126,9 @@ impl Config {
         Ok(config)
     }
 
-    /// Validate the complete configuration
+    /// Validate the complete configuration. Store sizing is checked where a
+    /// command opens the store, after `start` has applied its own flags, so a
+    /// valid flag can replace an invalid value in `config.yaml`.
     pub fn validate(&self) -> Result<()> {
         self.validate_all_but_net()?;
         self.net.validate()
@@ -269,6 +271,10 @@ impl Config {
             self.acp.vera_address = addr.clone();
         }
         #[cfg(feature = "vera")]
+        if let Some(seconds) = cli.vera_trust_period {
+            self.acp.vera_trust_period = seconds;
+        }
+        #[cfg(feature = "vera")]
         if let Some(ref key) = cli.vera_consensus_key {
             self.acp.vera_consensus_key = key.clone();
         }
@@ -308,6 +314,13 @@ impl Config {
         // Keyring path
         if !self.keyring.path.is_empty() && !Path::new(&self.keyring.path).is_absolute() {
             self.keyring.path = rootdir.join(&self.keyring.path).display().to_string();
+        }
+
+        // The hub CA a `wss://` carrier is trusted with
+        if let Some(ca) = &self.net.pinc_hub_ca {
+            if !ca.is_absolute() {
+                self.net.pinc_hub_ca = Some(rootdir.join(ca));
+            }
         }
 
         // API key paths

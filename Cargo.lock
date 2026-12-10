@@ -3050,7 +3050,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.9",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -3224,18 +3224,17 @@ dependencies = [
 [[package]]
 name = "defra-harness"
 version = "0.1.0"
-source = "git+https://github.com/sourcenetwork/backbone.git?rev=d70cd07361992136520608fd29f8cef07380185f#d70cd07361992136520608fd29f8cef07380185f"
 dependencies = [
- "eyre",
  "futures",
+ "http",
  "libc",
- "paste",
- "rand 0.8.8",
+ "rand 0.10.3",
+ "rapidhash",
  "regex",
+ "regolith",
  "reqwest 0.12.28",
- "serde",
  "serde_json",
- "test-infra",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
@@ -3276,7 +3275,6 @@ dependencies = [
  "query",
  "rapidhash",
  "regolith",
- "rustls",
  "schema",
  "serde",
  "serde_json",
@@ -3416,6 +3414,7 @@ name = "defra-pinc"
 version = "0.5.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "cid",
  "crypto",
@@ -3429,6 +3428,7 @@ dependencies = [
  "kovan",
  "mantra-macros",
  "multihash-codetable",
+ "net",
  "nuclei",
  "p2p",
  "pinc",
@@ -3438,6 +3438,7 @@ dependencies = [
  "rapidhash",
  "regolith",
  "serde",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "telemetry",
  "thiserror 2.0.21",
@@ -8271,9 +8272,8 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "regolith"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "947ca3ef85feb5b6b58f2c700136bc844f9d68009489f959de658f93124c06cf"
+version = "0.2.6"
+source = "git+https://github.com/sourcenetwork/regolith?tag=v0.2.6#6621f2e681e9e49b59c6ba9a5bbbbe9d13611205"
 dependencies = [
  "aes-gcm-siv",
  "getrandom 0.4.3",
@@ -9874,22 +9874,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
-]
-
-[[package]]
-name = "test-infra"
-version = "0.1.0"
-source = "git+https://github.com/sourcenetwork/backbone.git?rev=d70cd07361992136520608fd29f8cef07380185f#d70cd07361992136520608fd29f8cef07380185f"
-dependencies = [
- "eyre",
- "futures",
- "libc",
- "rand 0.8.8",
- "regex",
- "serde",
- "tokio",
- "toml 0.8.23",
- "tracing",
 ]
 
 [[package]]

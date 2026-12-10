@@ -38,7 +38,7 @@ fn a_patch_waits_for_the_full_predecessor_instead_of_rebuilding_it() {
 
         let payload = CollectionDefinitionDeltaPayload::new(2);
         let mut patch = Block::new(
-            CrdtDelta::CollectionDefinition(payload.clone()),
+            CrdtDelta::CollectionDefinition(Box::new(payload.clone())),
             vec![previous],
             vec![],
         );

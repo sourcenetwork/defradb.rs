@@ -81,8 +81,31 @@ impl HttpClient {
     }
 }
 
+/// Whether a GraphQL request can change data. A malformed mutation is still
+/// treated as a write: if it reached a server, a lost answer may follow a
+/// committed effect. The operation kind answers for an `@export` block too:
+/// a mutation's exports write, a query's only read.
 fn is_write(query: &str, operation_name: Option<&str>) -> bool {
     // An unclassifiable named request must not be retried as a read after a lost answer.
     selected_operation_is_mutation(query, operation_name)
         .unwrap_or_else(|| operation_name.is_some() || query.trim_start().starts_with("mutation"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_export_mutation_is_a_write() {
+        assert!(super::is_write(
+            r#"mutation { add_Book(input: {title: "A"}) { _docID } }"#,
+            None
+        ));
+        assert!(super::is_write(
+            r#"mutation { add_Book(input: {title: "A"}) { _docID @export(as: "id") } }"#,
+            None
+        ));
+        assert!(!super::is_write(
+            r#"query { Book { title @export(as: "t") } }"#,
+            None
+        ));
+    }
 }

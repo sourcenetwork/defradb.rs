@@ -127,6 +127,36 @@ async fn an_invalid_trusted_key_is_refused_before_a_transport_is_used() {
 }
 
 #[nuclei::test]
+async fn a_trust_period_below_the_floor_is_refused_before_contacting_vera() {
+    let edge = edge::testing::edge();
+    let tuning = AcpTuning {
+        trust_period: Duration::from_secs(14),
+        ..AcpTuning::default()
+    };
+    let rpc = Recorded::answering(Ok(Value::Null));
+    let acp = Arc::new(Silent::default());
+    let mut workers = Workers::new();
+    let error = config_error(
+        VeraRsProvider::with_transport(
+            rpc.clone(),
+            acp.clone(),
+            TRUSTED_KEY,
+            GenesisSource::Unnamed,
+            &[42; 32],
+            workers.next(),
+            &tuning,
+            None,
+            &edge,
+        )
+        .await,
+    );
+    assert_eq!(error, "Vera trust period must be at least 15 seconds");
+    assert!(rpc.calls.pop().is_none());
+    assert_eq!(acp.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(acp.subscriptions.load(Ordering::Relaxed), 0);
+}
+
+#[nuclei::test]
 async fn a_node_that_serves_no_header_fails_as_an_unreachable_url_does() {
     let edge = edge::testing::edge();
     let tuning = AcpTuning {

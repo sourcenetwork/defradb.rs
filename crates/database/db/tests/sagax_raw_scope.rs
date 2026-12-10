@@ -13,17 +13,18 @@ use storage::RegolithStore;
 
 async fn database(sdl: &str) -> (Arc<DB<RegolithStore>>, schema::CollectionVersion) {
     let options = db::DbOptions::new().with_development(true);
-    let mut db =
+    let mut raw =
         DB::open_from_arc_with_options(Arc::new(RegolithStore::in_memory().unwrap()), options)
             .await
             .unwrap();
-    db.set_lens_store(Arc::new(lens::MemoryTransformStore::new()));
+    raw.set_lens_store(Arc::new(lens::MemoryTransformStore::new()));
+    let db = Arc::new(raw);
     let version = db
         .add_collection(&RequestContext::ambient(), sdl)
         .await
         .unwrap()
         .remove(0);
-    (Arc::new(db), version)
+    (db, version)
 }
 
 #[test]

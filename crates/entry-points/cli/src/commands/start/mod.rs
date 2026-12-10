@@ -23,6 +23,7 @@ use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
 
+pub(crate) use node::regolith_options;
 pub use node::Node;
 pub use pool_args::{StartCommand, WorkerArgs};
 
@@ -63,9 +64,16 @@ pub struct StartArgs {
     #[arg(long, value_delimiter = ',')]
     pub pinc_public_addrs: Option<Vec<std::net::SocketAddr>>,
 
-    /// The pinc hubs topics run through, each `<peer id>@<udp address>`
+    /// The pinc hubs topics run through, each `<peer id>@<address>` with one
+    /// address: `<ip>:<port>` for UDP, `tcp://<ip>:<port>` for a plain TCP
+    /// carrier, `ws://<ip>:<port>` or `wss://<ip>:<port>` for a WebSocket one
     #[arg(long, value_delimiter = ',')]
     pub pinc_hubs: Option<Vec<String>>,
+
+    /// A PEM certificate the node trusts besides the system's roots when it
+    /// dials a `wss://` hub carrier (a self-signed hub's own)
+    #[arg(long)]
+    pub pinc_hub_ca: Option<std::path::PathBuf>,
 
     /// Peer ids allowed to open an inbound connection (default: any peer)
     #[arg(long, value_delimiter = ',')]
@@ -86,9 +94,25 @@ pub struct StartArgs {
     #[arg(long)]
     pub store: Option<String>,
 
+    /// Store sizing profile for an on-disk store: server, embedded or wasm (sizing only; key and value limits stay the server's)
+    #[arg(long, env = "DEFRA_STORE_PROFILE")]
+    pub store_profile: Option<String>,
+
     /// Specify the datastore value log file size (in bytes)
     #[arg(long)]
     pub valuelogfilesize: Option<u64>,
+
+    /// Total store memory budget in bytes, split between the block cache and the memtables
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_MEMORY_BUDGET")]
+    pub store_memory_budget: Option<u64>,
+
+    /// Store block-cache size in bytes; zero disables the cache
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_BLOCK_CACHE_SIZE")]
+    pub store_block_cache_size: Option<u64>,
+
+    /// Store write-buffer size in bytes
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_WRITE_BUFFER_SIZE")]
+    pub store_write_buffer_size: Option<u64>,
 
     /// Bytes vector indexes may keep in memory between searches, across every
     /// index on the node (default: 268435456, 256 MiB)
@@ -601,6 +625,16 @@ impl StartArgs {
         if let Some(ref hubs) = self.pinc_hubs {
             config.net.pinc_hubs = hubs.clone();
         }
+        if let Some(ref ca) = self.pinc_hub_ca {
+            // `Config::load` resolved the file's paths against `rootdir`
+            // already; a flag given here is relative to the same directory,
+            // and the endpoint reads it from whatever the process's working
+            // directory is, so resolve it now.
+            config.net.pinc_hub_ca = Some(match ca.is_absolute() {
+                true => ca.clone(),
+                false => config.rootdir.join(ca),
+            });
+        }
         if let Some(ref peers) = self.pinc_allowed_peers {
             config.net.pinc_allowed_peers = peers.clone();
         }
@@ -613,8 +647,20 @@ impl StartArgs {
         if let Some(ref store) = self.store {
             config.datastore.store = store.parse()?;
         }
+        if let Some(ref profile) = self.store_profile {
+            config.datastore.store_profile = profile.parse()?;
+        }
         if let Some(size) = self.valuelogfilesize {
             config.datastore.valuelogfilesize = Some(size);
+        }
+        if let Some(bytes) = self.store_memory_budget {
+            config.datastore.memory_budget = Some(bytes);
+        }
+        if let Some(bytes) = self.store_block_cache_size {
+            config.datastore.block_cache_size = Some(bytes);
+        }
+        if let Some(bytes) = self.store_write_buffer_size {
+            config.datastore.write_buffer_size = Some(bytes);
         }
         if let Some(bytes) = self.vector_memory_budget {
             config.datastore.vector_memory_budget = bytes;
@@ -770,6 +816,8 @@ impl StartArgs {
         config.validate()?;
         // The datastore is validated here, past the flags, so an override can fix it.
         config.datastore.validate()?;
+        config.datastore.store_options()?;
+        config.retry_schedule()?;
         config.signs_blocks()?;
         Ok(())
     }
@@ -778,6 +826,26 @@ impl StartArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--pinc-hub-ca` reaches the pinc endpoint the start path builds: a
+    /// node naming a self-signed `wss://` hub must dial with the CA trusted.
+    /// The embedder path copies it in `pinc_runtime`, and this is the CLI's.
+    #[test]
+    fn the_hub_ca_flag_reaches_the_pinc_endpoint() {
+        let mut config = Config::default();
+        config.net.pinc_hub_ca = Some(std::path::PathBuf::from("/srv/node/certs/hub.pem"));
+        let endpoint = Node::pinc_endpoint_config(
+            &config,
+            zeroize::Zeroizing::new([7u8; 32]),
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            None,
+        );
+        assert_eq!(
+            endpoint.hub_ca,
+            Some(std::path::PathBuf::from("/srv/node/certs/hub.pem")),
+            "a `wss://` hub's CA must reach the endpoint, or the handshake fails"
+        );
+    }
 
     const SECP256K1_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

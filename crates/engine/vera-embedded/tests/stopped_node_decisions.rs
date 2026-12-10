@@ -1,8 +1,5 @@
 //! What document ACP answers once the Vera node behind it is gone.
 
-// The layout of the node's start future is deeper than the default limit.
-#![recursion_limit = "256"]
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,7 +33,8 @@ resources:
 ";
 
 #[nuclei::test]
-async fn a_remembered_decision_is_not_given_past_the_freshness_limit() {
+#[mantra_macros::req_test("defra.acp.vera_trust_period")]
+async fn a_remembered_decision_is_not_given_past_the_configured_freshness_limit() {
     let directory = tempfile::tempdir().unwrap();
     let genesis = SoloGenesis {
         sealed_bulletin: false,
@@ -57,7 +55,10 @@ async fn a_remembered_decision_is_not_given_past_the_freshness_limit() {
     ))
     .await
     .expect("embedded node");
-    let tuning = AcpTuning::default();
+    let tuning = AcpTuning {
+        trust_period: Duration::from_secs(15),
+        ..AcpTuning::default()
+    };
     let edge = edge::testing::edge();
     let transport = Arc::new(EmbeddedTransport::new(
         node.rpc().clone(),
@@ -98,7 +99,7 @@ async fn a_remembered_decision_is_not_given_past_the_freshness_limit() {
             .expect("registration");
     }
 
-    let document_acp = VeraDocumentACP::new(provider);
+    let document_acp = VeraDocumentACP::new(provider.clone());
     let identity = Identity::authenticated(identity::Did::new(&owner).unwrap());
     let reads = |document: &'static str| {
         document_acp.check_doc_access(
@@ -111,27 +112,30 @@ async fn a_remembered_decision_is_not_given_past_the_freshness_limit() {
     };
     assert!(reads("asked").await.expect("decision while the node runs"));
 
-    let stopped = std::time::Instant::now();
     node.stop().await.expect("stop");
+    let stopped = std::time::Instant::now();
 
-    // A decision that was not asked before has nothing to be read from.
+    assert!(
+        provider.decision_state().is_some(),
+        "the last revision is fresh"
+    );
+    assert!(reads("asked")
+        .await
+        .expect("cached decision after shutdown"));
     assert!(reads("never-asked").await.is_err());
-
-    // The decision made at the last verified state is exact for that state,
-    // and no later than the freshness limit that state is no longer one to
-    // answer from: the owner admitted a moment ago is not admitted again.
-    // The limit is the light client's own default, which the provider uses.
-    let freshness = acp_light_client::FreshnessPolicy::default().max_age;
-    nuclei::time::sleep((freshness + Duration::from_secs(2)).saturating_sub(stopped.elapsed()))
+    let expiry_wait = tuning.trust_period + Duration::from_secs(2);
+    edge.sleep(expiry_wait.saturating_sub(stopped.elapsed()))
         .await;
-    // The read waits for a fresh revision that a stopped node never sends,
-    // until the light client's patience or the decision's own deadline ends.
+    assert!(
+        provider.decision_state().is_none(),
+        "the last revision expired"
+    );
     let late = reads("asked").await;
     assert!(
         matches!(&late, Err(error) if {
             let error = error.to_string();
             error.contains("stale") || error.contains("no answer within")
         }),
-        "a decision repeated past the freshness limit: {late:?}"
+        "a decision repeated past the configured freshness limit: {late:?}"
     );
 }

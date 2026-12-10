@@ -17,8 +17,8 @@ where
 {
     /// Record, in the genesis merge's transaction, what the node owes or
     /// waits for on a replicated document it was planned to register or
-    /// adopt ([`ReplicaStep`]). A remote provider only: a local one has just
-    /// registered the signer above.
+    /// adopt ([`ReplicaStep`]). Transaction-supporting providers do not
+    /// record replica steps here.
     async fn record_replica(
         &self,
         systemstore: &NamespaceView,
@@ -189,7 +189,49 @@ where
             let first_block = context.block.heads.as_deref().is_none_or(<[Cid]>::is_empty);
             crate::chunk::guard::check_chunk_merge(old_doc.as_ref(), &doc, encrypted, first_block)
                 .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
-            if old_doc.is_none() {
+            if !encrypted && first_block && context.block.signature.is_none() {
+                let has_id_parts = [
+                    schema::CHUNK_SOURCE_ID_FIELD,
+                    schema::CHUNK_SOURCE_CID_FIELD,
+                    schema::CHUNK_HASH_FIELD,
+                ]
+                .iter()
+                .all(|field| matches!(doc.get(field), Some(NormalValue::String(_))));
+                if !has_id_parts && !collection.schema().vector_embeddings.is_empty() {
+                    return Err(MergeError::ChunkRejected(
+                        "a chunk with embeddings must carry _sourceID, sourceCID, and hash".into(),
+                    ));
+                }
+                if has_id_parts {
+                    let exact_version =
+                        if context.payload.collection_version_id == collection.version_id() {
+                            collection.schema().clone()
+                        } else {
+                            self.exact_collection_version(
+                                &context.payload.collection_version_id,
+                                Some(systemstore),
+                            )
+                            .await?
+                            .filter(|version| !version.is_placeholder)
+                            .ok_or_else(|| {
+                                MergeError::MissingMetadata(format!(
+                                    "collection version {} for chunk genesis is not stored locally",
+                                    context.payload.collection_version_id
+                                ))
+                            })?
+                        };
+                    let expected = crate::chunk::id::of_document(&exact_version, &doc)
+                        .map_err(|error| MergeError::ChunkRejected(error.to_string()))?
+                        .to_string();
+                    if context.doc_id_str != expected {
+                        return Err(MergeError::ChunkRejected(format!(
+                            "chunk DocID '{}' does not match expected '{expected}'",
+                            context.doc_id_str
+                        )));
+                    }
+                }
+            }
+            if old_doc.is_none() || first_block {
                 self.check_chunk_signer(datastore, systemstore, context, collection, &doc)
                     .await?;
             }
@@ -269,19 +311,42 @@ where
                             )
                             .await
                             .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                    } else if let Some(scoped) = provider.bind_transaction(acpstore) {
-                        let signer = identity::Did::new(signer)
-                            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                        super::genesis_access::register_signed_genesis(
-                            &*scoped,
-                            &signer,
+                    } else {
+                        // Only a collection the host opted into genesis read
+                        // access registers a replicated genesis's signer here:
+                        // its addressed or public reader, and its deleted
+                        // history, rest on that owner. Elsewhere ownership
+                        // stays with the creating node, and the replica is
+                        // unregistered on this node, as in Go.
+                        let access = crate::document_projection::genesis_read_access(
+                            datastore,
+                            collection.name(),
                             &policy.id,
                             &policy.resource_name,
-                            context.doc_id_str,
-                            state.genesis_reader.as_ref(),
                         )
-                        .await
-                        .map_err(MergeError::SignedGenesisRegistration)?;
+                        .map_err(MergeError::Database)?;
+                        if access.is_some() {
+                            if let Some(scoped) = provider.bind_transaction(acpstore) {
+                                let signer = identity::Did::new(signer)
+                                    .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                                // A public opt-in names everyone whether or not
+                                // the genesis carries an Immutable block; an
+                                // addressed one names nobody without it.
+                                let reader = state.genesis_reader.take().or_else(|| {
+                                    super::genesis_access::genesis_reader(access, |_| None, None)
+                                });
+                                super::genesis_access::register_signed_genesis(
+                                    &*scoped,
+                                    &signer,
+                                    &policy.id,
+                                    &policy.resource_name,
+                                    context.doc_id_str,
+                                    reader.as_ref(),
+                                )
+                                .await
+                                .map_err(MergeError::SignedGenesisRegistration)?;
+                            }
+                        }
                     }
                 }
                 self.record_replica(systemstore, context, collection.schema())

@@ -21,15 +21,16 @@ use crate::common::refusing_lens_store::RefusingStore;
 async fn node() -> (Arc<DB<RegolithStore>>, Arc<RefusingStore>) {
     let store = RefusingStore::refusing();
     let options = db::DbOptions::new().with_development(true);
-    let mut db = DB::with_options(RegolithStore::in_memory().unwrap(), options).unwrap();
-    db.set_lens_store(store.clone());
+    let mut raw = DB::with_options(RegolithStore::in_memory().unwrap(), options).unwrap();
+    raw.set_lens_store(store.clone());
+    let db = Arc::new(raw);
     db.add_collection(
         &defra_core::RequestContext::ambient(),
         "type Users { name: String }",
     )
     .await
     .unwrap();
-    (Arc::new(db), store)
+    (db, store)
 }
 
 fn config(source: &str, destination: &str) -> LensConfig {
@@ -224,13 +225,13 @@ fn a_patched_version_finds_its_transform_before_registration_finishes() {
         let store = GatedStore::new();
         let mut raw = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
         raw.set_lens_store(store.clone());
-        raw.add_collection(
+        let db = Arc::new(raw);
+        db.add_collection(
             &defra_core::RequestContext::ambient(),
             "type Users { name: String }",
         )
         .await
         .unwrap();
-        let db = Arc::new(raw);
 
         let context = defra_core::RequestContext::ambient();
         let patch = db.patch_collection(
@@ -263,13 +264,13 @@ fn a_transaction_migration_finds_its_transform_before_registration_finishes() {
         let store = GatedStore::new();
         let mut raw = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
         raw.set_lens_store(store.clone());
-        raw.add_collection(
+        let db = Arc::new(raw);
+        db.add_collection(
             &defra_core::RequestContext::ambient(),
             "type Users { name: String }",
         )
         .await
         .unwrap();
-        let db = Arc::new(raw);
         let v1 = db
             .require_collection("Users")
             .unwrap()
