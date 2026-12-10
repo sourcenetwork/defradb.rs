@@ -79,7 +79,7 @@ List == /\ phase = "printed"
         /\ phase' = "listed"
         \* Reading the list changes neither the definition nor the create response.
         /\ UNCHANGED <<kind, requested, stored, response>>
-\* One create, one response and one print form the request's path.
+\* A create, its response, CLI printing and a subsequent listing form the path.
 Next == Create \/ Serve \/ Print \/ List
 \* Executions may also pause between steps.
 Spec == Init /\ [][Next]_vars
