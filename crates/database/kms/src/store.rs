@@ -15,7 +15,7 @@ use crate::types::{EncryptionCid, KeyScope};
 /// `defra_core::Encryption`).
 ///
 /// The KMS keeps the block bytes alongside the key because the wire
-/// protocol ECIES-wraps the *block bytes* (not just the key) for delivery
+/// protocol seals the *block bytes* (not just the key) for delivery
 /// to a peer. Bundling both here means `KeyStore::get` can serve a
 /// `serve_request` path without re-reading the blockstore.
 #[derive(Debug, Clone, ZeroizeOnDrop)]

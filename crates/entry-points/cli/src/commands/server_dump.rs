@@ -31,7 +31,10 @@ impl ServerDumpArgs {
                 let database = db::DB::open_from_arc(store)
                     .await
                     .map_err(Error::DatabaseServer)?;
-                database.print_dump().await.map_err(Error::DatabaseServer)?
+                database
+                    .print_dump_offline()
+                    .await
+                    .map_err(Error::DatabaseServer)?
             }
         };
 

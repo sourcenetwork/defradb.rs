@@ -8,7 +8,6 @@
 use axum::http::Method;
 
 use crate::route_permissions::RoutePermission;
-use crate::router::NodePermission;
 
 use RoutePermission::{Dynamic, Exempt, IdentityOnly};
 
@@ -23,23 +22,13 @@ pub struct Route {
     /// The method the handler is registered for, or `None` for the one route
     /// registered with `any()` (the GraphQL websocket), which takes all.
     pub method: Option<Method>,
-    /// What the edge enforces before the handler runs.
+    /// Whether the edge authenticates the caller before the handler runs.
     pub permission: RoutePermission,
-    /// Whether the route reads its collection before it runs, as Go's
-    /// `CollectionMiddleware` does for the collection handler's routes
-    /// (`http/handler.go`): such a route checks `get-collection` before its
-    /// own permission.
-    pub collection_first: bool,
     /// Whether the handler rejects a caller it cannot identify, whatever the
-    /// permission decides. `Dynamic` means the handler chooses, not that it
+    /// core decides. `Dynamic` means the operation decides, not that it
     /// accepts an anonymous call, so the security block is mandatory here even
     /// where the derived one is optional.
     pub caller_required: bool,
-    /// Whether, in the transaction a request names, the operation decides the
-    /// route's permission itself, read in that transaction. The edge then
-    /// leaves it: a check of its own would read committed NAC state, outside
-    /// the transaction it authorizes, and refuse what the transaction grants.
-    pub decided_in_txn: bool,
 }
 
 impl Route {
@@ -57,27 +46,14 @@ const PATCH: Option<Method> = Some(Method::PATCH);
 const DELETE: Option<Method> = Some(Method::DELETE);
 const ANY: Option<Method> = None;
 
-/// Shorthand for the permission of most routes.
-const fn required(permission: NodePermission) -> RoutePermission {
-    RoutePermission::Required(permission)
-}
-
 /// One row of [`ROUTES`]. `method` names the registered method, `permission`
-/// what the edge enforces, and `collection_first` whether `get-collection` is
-/// checked first.
-const fn row(
-    path: &'static str,
-    method: Option<Method>,
-    permission: RoutePermission,
-    collection_first: bool,
-) -> Route {
+/// whether the edge authenticates its caller.
+const fn row(path: &'static str, method: Option<Method>, permission: RoutePermission) -> Route {
     Route {
         path,
         method,
         permission,
-        collection_first,
         caller_required: false,
-        decided_in_txn: false,
     }
 }
 
@@ -86,27 +62,12 @@ const fn row_caller(
     path: &'static str,
     method: Option<Method>,
     permission: RoutePermission,
-    collection_first: bool,
 ) -> Route {
     Route {
         path,
         method,
         permission,
-        collection_first,
         caller_required: true,
-        decided_in_txn: false,
-    }
-}
-
-/// A row whose operation, in a transaction, decides `permission` in it.
-const fn row_txn(path: &'static str, method: Option<Method>, permission: NodePermission) -> Route {
-    Route {
-        path,
-        method,
-        permission: RoutePermission::Required(permission),
-        collection_first: false,
-        caller_required: false,
-        decided_in_txn: true,
     }
 }
 
@@ -119,141 +80,125 @@ const fn row_txn(path: &'static str, method: Option<Method>, permission: NodePer
 #[rustfmt::skip]
 pub const ROUTES: &[Route] = &[
     // Exempt routes (no auth needed)
-    row("/health-check", GET, Exempt, false),
-    row("/openapi.json", GET, Exempt, false),
-    row("/openapi.rs.json", GET, Exempt, false),
-    row("/api/v0/version", GET, Exempt, false),
-    row("/api/v0/graphql/ws", ANY, Exempt, false),
-    row("/api/v0/batch/verify", POST, Exempt, false),
+    row("/health-check", GET, Exempt),
+    row("/openapi.json", GET, Exempt),
+    row("/openapi.rs.json", GET, Exempt),
+    row("/api/v0/version", GET, Exempt),
+    row("/api/v0/graphql/ws", ANY, Exempt),
+    row("/api/v0/batch/verify", POST, Exempt),
     // GraphQL
-    row_caller("/api/v0/graphql/client-sign", GET, required(NodePermission::DocumentUpdate), false),
-    // GET is always a read operation; POST determines permission by parsing
-    // the query in the handler.
-    row("/api/v0/graphql", GET, required(NodePermission::DocumentRead), false),
-    row("/api/v0/graphql", POST, Dynamic, false),
-    row("/api/v0/ccip", POST, Dynamic, false),
-    row("/api/v0/ccip/{sender}/{data}", GET, Dynamic, false),
-    row("/api/v0/events", GET, Dynamic, false),
-    row("/api/v0/actions", GET, required(NodePermission::ActionList), false),
-    row("/api/v0/schema", GET, required(NodePermission::CollectionGet), false),
-    // Transactions (permissions enforced per-operation within tx)
-    row("/api/v0/tx", POST, IdentityOnly, false),
-    row("/api/v0/tx/{id}", GET, IdentityOnly, false),
-    row("/api/v0/tx/{id}", POST, IdentityOnly, false),
-    row("/api/v0/tx/{id}", DELETE, IdentityOnly, false),
+    row_caller("/api/v0/graphql/client-sign", GET, Dynamic),
+    row("/api/v0/graphql", GET, Dynamic),
+    row("/api/v0/graphql", POST, Dynamic),
+    row("/api/v0/ccip", POST, Dynamic),
+    row("/api/v0/ccip/{sender}/{data}", GET, Dynamic),
+    row("/api/v0/events", GET, Dynamic),
+    row("/api/v0/actions", GET, Dynamic),
+    row("/api/v0/schema", GET, Dynamic),
+    // Transactions
+    row("/api/v0/tx", POST, IdentityOnly),
+    row("/api/v0/tx/{id}", GET, IdentityOnly),
+    row("/api/v0/tx/{id}", POST, IdentityOnly),
+    row("/api/v0/tx/{id}", DELETE, IdentityOnly),
     // Collections
-    row("/api/v0/collections", GET, required(NodePermission::CollectionGet), false),
-    row_txn("/api/v0/collections", POST, NodePermission::CollectionPatch),
-    row_txn("/api/v0/collections", PATCH, NodePermission::CollectionPatch),
-    // Dropping collections by name. This fell to the read default while
-    // `delete_collections_by_names` enforced `CollectionPatch` itself, so the
-    // outer gate was weaker than the handler.
-    row("/api/v0/collections", DELETE, required(NodePermission::CollectionPatch), false),
-    row_txn("/api/v0/collections/default", POST, NodePermission::CollectionPatch),
-    row("/api/v0/collections/versions", DELETE, required(NodePermission::CollectionPatch), false),
-    row_txn("/api/v0/collections/migrations", POST, NodePermission::MigrationSet),
-    row("/api/v0/collections/indexes", GET, required(NodePermission::IndexList), false),
-    row("/api/v0/collections/{name}", GET, required(NodePermission::CollectionGet), false),
-    // POST and PATCH here are Go's filtered document operations, not
-    // collection ones, so they are document permissions. Dropping a collection
-    // is `DELETE /collections?name=...`, which keeps `CollectionPatch`.
-    row("/api/v0/collections/{name}", POST, required(NodePermission::DocumentUpdate), true),
-    row("/api/v0/collections/{name}", PATCH, required(NodePermission::DocumentUpdate), true),
-    row("/api/v0/collections/{name}", DELETE, required(NodePermission::DocumentDelete), true),
-    row("/api/v0/collections/{name}/exists", GET, required(NodePermission::CollectionGet), false),
-    row("/api/v0/collections/{name}/embeddings", GET, required(NodePermission::CollectionGet), false),
-    row("/api/v0/collections/{name}/truncate", DELETE, required(NodePermission::CollectionTruncate), true),
-    // A purge is checked against the node permission of a truncate.
-    row("/api/v0/collections/{name}/documents/purge", DELETE, required(NodePermission::CollectionTruncate), false),
-    // A history prune is checked against the node permission of a truncate.
-    row("/api/v0/collections/{name}/history/prune", POST, required(NodePermission::CollectionTruncate), false),
-    row("/api/v0/collections/{name}/document/{docID}", GET, required(NodePermission::DocumentRead), true),
-    row("/api/v0/collections/{name}/document/{docID}", PATCH, required(NodePermission::DocumentUpdate), true),
-    row("/api/v0/collections/{name}/document/{docID}", DELETE, required(NodePermission::DocumentDelete), true),
-    row("/api/v0/collections/{name}/indexes", GET, required(NodePermission::IndexList), true),
-    row("/api/v0/collections/{name}/indexes", POST, required(NodePermission::IndexCreate), true),
-    row("/api/v0/collections/{name}/indexes/{index}", DELETE, required(NodePermission::IndexDelete), true),
-    // The edge checks `get-collection` first and leaves the encrypted index
-    // permission to the operation, so it comes after the collection on every
-    // server, as in Go.
-    row("/api/v0/collections/{name}/encrypted-indexes", GET, IdentityOnly, true),
-    row("/api/v0/collections/{name}/encrypted-indexes", POST, IdentityOnly, true),
-    row("/api/v0/collections/{name}/encrypted-indexes/{field}", DELETE, IdentityOnly, true),
+    row("/api/v0/collections", GET, Dynamic),
+    row("/api/v0/collections", POST, Dynamic),
+    row("/api/v0/collections", PATCH, Dynamic),
+    row("/api/v0/collections", DELETE, Dynamic),
+    row("/api/v0/collections/default", POST, Dynamic),
+    row("/api/v0/collections/versions", DELETE, Dynamic),
+    row("/api/v0/collections/migrations", POST, Dynamic),
+    row("/api/v0/collections/indexes", GET, Dynamic),
+    row("/api/v0/collections/{name}", GET, Dynamic),
+    row("/api/v0/collections/{name}", POST, Dynamic),
+    row("/api/v0/collections/{name}", PATCH, Dynamic),
+    row("/api/v0/collections/{name}", DELETE, Dynamic),
+    row("/api/v0/collections/{name}/exists", GET, Dynamic),
+    row("/api/v0/collections/{name}/embeddings", GET, Dynamic),
+    row("/api/v0/collections/{name}/truncate", DELETE, Dynamic),
+    row("/api/v0/collections/{name}/documents/purge", DELETE, Dynamic),
+    row("/api/v0/collections/{name}/history/prune", POST, Dynamic),
+    row("/api/v0/collections/{name}/document/{docID}", GET, Dynamic),
+    row("/api/v0/collections/{name}/document/{docID}", PATCH, Dynamic),
+    row("/api/v0/collections/{name}/document/{docID}", DELETE, Dynamic),
+    row("/api/v0/collections/{name}/indexes", GET, Dynamic),
+    row("/api/v0/collections/{name}/indexes", POST, Dynamic),
+    row("/api/v0/collections/{name}/indexes/{index}", DELETE, Dynamic),
+    row("/api/v0/collections/{name}/encrypted-indexes", GET, IdentityOnly),
+    row("/api/v0/collections/{name}/encrypted-indexes", POST, IdentityOnly),
+    row("/api/v0/collections/{name}/encrypted-indexes/{field}", DELETE, IdentityOnly),
     // P2P
-    row("/api/v0/p2p/info", GET, required(NodePermission::P2pPeerInfo), false),
-    row("/api/v0/p2p/sync/status", GET, required(NodePermission::P2pPeerInfo), false),
-    row("/api/v0/p2p/shareable-address", GET, required(NodePermission::P2pPeerInfo), false),
-    row("/api/v0/p2p/active-peers", GET, required(NodePermission::P2pPeerActive), false),
-    row("/api/v0/p2p/connect", POST, required(NodePermission::P2pPeerConnect), false),
-    row("/api/v0/p2p/disconnect", POST, required(NodePermission::P2pPeerDisconnect), false),
-    row("/api/v0/p2p/peers/{peer_id}", GET, required(NodePermission::P2pPeerInfo), false),
-    row("/api/v0/p2p/replicators", GET, required(NodePermission::P2pReplicatorList), false),
-    row("/api/v0/p2p/replicators", POST, required(NodePermission::P2pReplicatorAdd), false),
-    row("/api/v0/p2p/replicators", DELETE, required(NodePermission::P2pReplicatorDelete), false),
-    row("/api/v0/p2p/collections", GET, required(NodePermission::P2pCollectionList), false),
-    row("/api/v0/p2p/collections", POST, required(NodePermission::P2pCollectionAdd), false),
-    row("/api/v0/p2p/collections", DELETE, required(NodePermission::P2pCollectionDelete), false),
-    row("/api/v0/p2p/collections/sync-branchable", POST, required(NodePermission::P2pSyncBranchableCollection), false),
-    row("/api/v0/p2p/collections/sync-versions", POST, required(NodePermission::P2pSyncCollectionVersions), false),
-    row("/api/v0/p2p/documents", GET, required(NodePermission::P2pDocumentList), false),
-    row("/api/v0/p2p/documents", POST, required(NodePermission::P2pDocumentAdd), false),
-    row("/api/v0/p2p/documents", DELETE, required(NodePermission::P2pDocumentDelete), false),
-    row("/api/v0/p2p/documents/sync", POST, required(NodePermission::P2pSyncDocuments), false),
-    // Management relay: this node connects to and commands the target peer, so
-    // it reuses the peer-connect permission to prevent an open relay.
-    row("/api/v0/p2p/manage", POST, required(NodePermission::P2pPeerConnect), false),
-    row("/api/v0/p2p/manage/query", POST, required(NodePermission::P2pPeerConnect), false),
+    row("/api/v0/p2p/info", GET, Dynamic),
+    row("/api/v0/p2p/sync/status", GET, Dynamic),
+    row("/api/v0/p2p/shareable-address", GET, Dynamic),
+    row("/api/v0/p2p/active-peers", GET, Dynamic),
+    row("/api/v0/p2p/connect", POST, Dynamic),
+    row("/api/v0/p2p/disconnect", POST, Dynamic),
+    row("/api/v0/p2p/peers/{peer_id}", GET, Dynamic),
+    row("/api/v0/p2p/replicators", GET, Dynamic),
+    row("/api/v0/p2p/replicators", POST, Dynamic),
+    row("/api/v0/p2p/replicators", DELETE, Dynamic),
+    row("/api/v0/p2p/collections", GET, Dynamic),
+    row("/api/v0/p2p/collections", POST, Dynamic),
+    row("/api/v0/p2p/collections", DELETE, Dynamic),
+    row("/api/v0/p2p/collections/sync-branchable", POST, Dynamic),
+    row("/api/v0/p2p/collections/sync-versions", POST, Dynamic),
+    row("/api/v0/p2p/documents", GET, Dynamic),
+    row("/api/v0/p2p/documents", POST, Dynamic),
+    row("/api/v0/p2p/documents", DELETE, Dynamic),
+    row("/api/v0/p2p/documents/sync", POST, Dynamic),
+    row("/api/v0/p2p/manage", POST, Dynamic),
+    row("/api/v0/p2p/manage/query", POST, Dynamic),
     // ACP (Document Access Control)
-    row("/api/v0/acp/status", GET, required(NodePermission::DacStatus), false),
-    row("/api/v0/acp/document/policy", POST, required(NodePermission::DacPolicyAdd), false),
-    row("/api/v0/acp/policy", GET, required(NodePermission::DacStatus), false),
-    row("/api/v0/acp/policy/{id}", GET, required(NodePermission::DacStatus), false),
-    row("/api/v0/acp/document/decide", POST, required(NodePermission::DacStatus), false),
+    row("/api/v0/acp/status", GET, Dynamic),
+    row("/api/v0/acp/document/policy", POST, Dynamic),
+    row("/api/v0/acp/policy", GET, Dynamic),
+    row("/api/v0/acp/policy/{id}", GET, Dynamic),
+    row("/api/v0/acp/document/decide", POST, Dynamic),
     // Reads the documents in the caller's transaction, as a query does.
-    row_caller("/api/v0/acp/document/is-owner", POST, required(NodePermission::DocumentRead), false),
+    row_caller("/api/v0/acp/document/is-owner", POST, Dynamic),
     // Decided in the core for the caller, so the handler needs one.
-    row_caller("/api/v0/acp/document/relationship", GET, Dynamic, false),
-    row("/api/v0/acp/document/relationship", POST, required(NodePermission::DacRelationAdd), false),
-    row("/api/v0/acp/document/relationship", DELETE, required(NodePermission::DacRelationDelete), false),
+    row_caller("/api/v0/acp/document/relationship", GET, Dynamic),
+    row("/api/v0/acp/document/relationship", POST, Dynamic),
+    row("/api/v0/acp/document/relationship", DELETE, Dynamic),
     // Listing is gated by the document's owner or managers in the core, so
     // the handler needs a caller.
-    row_caller("/api/v0/acp/document/relationships", GET, Dynamic, false),
-    row("/api/v0/acp/document/relationships", POST, required(NodePermission::DacRelationAdd), false),
+    row_caller("/api/v0/acp/document/relationships", GET, Dynamic),
+    row("/api/v0/acp/document/relationships", POST, Dynamic),
     // ACP Node (NAC via Go-compatible /acp/node/* routes)
-    row("/api/v0/acp/node/status", GET, required(NodePermission::NacStatus), false),
-    // The subject itself, an admin or a `NacStatus` holder: decided in the core.
-    row("/api/v0/acp/node/explain", GET, Dynamic, false),
-    row_caller("/api/v0/acp/node/enable", POST, Dynamic, false),
-    row("/api/v0/acp/node/relationship", POST, required(NodePermission::NacRelationAdd), false),
-    row("/api/v0/acp/node/relationship", DELETE, required(NodePermission::NacRelationDelete), false),
-    row("/api/v0/acp/node/relationships", POST, required(NodePermission::NacRelationAdd), false),
-    // The transaction's source-grant job checks the caller per edge.
-    row_caller("/api/v0/acp/node/source-permission", POST, Dynamic, false),
-    row("/api/v0/acp/node/disable", POST, Dynamic, false),
-    row("/api/v0/acp/node/re-enable", POST, Dynamic, false),
+    row("/api/v0/acp/node/status", GET, Dynamic),
+    row("/api/v0/acp/node/explain", GET, Dynamic),
+    row_caller("/api/v0/acp/node/enable", POST, Dynamic),
+    row("/api/v0/acp/node/relationship", POST, Dynamic),
+    row("/api/v0/acp/node/relationship", DELETE, Dynamic),
+    row("/api/v0/acp/node/relationships", POST, Dynamic),
+    row_caller("/api/v0/acp/node/source-permission", POST, Dynamic),
+    row("/api/v0/acp/node/disable", POST, Dynamic),
+    row("/api/v0/acp/node/re-enable", POST, Dynamic),
     // Backup
-    row("/api/v0/backup/export", POST, required(NodePermission::DocumentRead), false),
-    row("/api/v0/backup/import", POST, required(NodePermission::DocumentUpdate), false),
+    row("/api/v0/backup/export", POST, Dynamic),
+    row("/api/v0/backup/import", POST, Dynamic),
     // Block
-    row("/api/v0/block/verify-signature", GET, required(NodePermission::SignatureVerify), false),
-    row("/api/v0/block/signed", GET, required(NodePermission::SignatureVerify), false),
+    row("/api/v0/block/verify-signature", GET, Dynamic),
+    row("/api/v0/block/signed", GET, Dynamic),
     // Lens
-    row("/api/v0/lens", POST, required(NodePermission::LensCreate), false),
-    row("/api/v0/lens", GET, required(NodePermission::LensList), false),
+    row("/api/v0/lens", POST, Dynamic),
+    row("/api/v0/lens", GET, Dynamic),
     // Batch signing
-    row("/api/v0/batch/start", POST, Dynamic, false),
-    row("/api/v0/batch/sign", POST, Dynamic, false),
+    row("/api/v0/batch/start", POST, Dynamic),
+    row("/api/v0/batch/sign", POST, Dynamic),
     // Views
-    row("/api/v0/view", POST, required(NodePermission::ViewAdd), false),
-    row("/api/v0/view/refresh", POST, required(NodePermission::ViewRefresh), false),
+    row("/api/v0/view", POST, Dynamic),
+    row("/api/v0/view/refresh", POST, Dynamic),
     // Go has no view GC route.
-    row("/api/v0/views/gc", POST, required(NodePermission::ViewGc), false),
+    row("/api/v0/views/gc", POST, Dynamic),
     // Encrypted indexes (global list)
-    row("/api/v0/encrypted-indexes", GET, required(NodePermission::EncryptedIndexListAll), false),
+    row("/api/v0/encrypted-indexes", GET, Dynamic),
     // Utility
-    row("/api/v0/debug/dump", GET, required(NodePermission::DocumentRead), false),
-    row("/api/v0/purge", POST, required(NodePermission::DocumentUpdate), false),
-    row("/api/v0/storage/stats", GET, required(NodePermission::DocumentRead), false),
-    row("/api/v0/node/options", GET, required(NodePermission::P2pPeerInfo), false),
-    row("/api/v0/node/identity", GET, required(NodePermission::P2pPeerConnect), false),
+    row("/api/v0/debug/dump", GET, Dynamic),
+    row("/api/v0/purge", POST, Dynamic),
+    // A Rust-only route: the handler asks the core for `read-document`.
+    row("/api/v0/storage/stats", GET, Dynamic),
+    row("/api/v0/node/options", GET, Dynamic),
+    row("/api/v0/node/identity", GET, Dynamic),
 ];

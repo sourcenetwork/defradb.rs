@@ -115,11 +115,19 @@ where
         // collection an earlier operation added.
         let mut patched = versions.clone();
         let mut ops = Vec::with_capacity(raw.len());
+        let registered_names = {
+            let systemstore = txn.systemstore()?;
+            crate::collection::ops::registered_collection_names(&systemstore).await?
+        };
         for raw_op in raw {
             // Collections resolve by their stored names, which an earlier
             // operation may have moved away; fields by the current state.
-            let op =
-                substitute_slop::substitute(&with_leading_slashes(raw_op), &versions, &patched)?;
+            let op = substitute_slop::substitute(
+                &with_leading_slashes(raw_op),
+                &versions,
+                &patched,
+                &registered_names,
+            )?;
             let (raw_op, op) = (std::slice::from_ref(raw_op), std::slice::from_ref(&op));
             validate::check_operation(&raw_op[0], &op[0], &patched)?;
             patched = patch_slop::apply_patch(&Value::Array(op.to_vec()), &patched)
@@ -547,3 +555,7 @@ mod tests {
             .contains("full-text index on field 'missing' references a field"));
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/definition/patch_txn.rs"]
+mod patch_txn;

@@ -8,7 +8,8 @@ use crate::dump::defra_print_dump;
 use crate::identities::{defra_identity_free, defra_identity_new};
 use crate::node::defra_node_options;
 use crate::test_support::{
-    add_collection, close, cstr, err, local_options, node, node_with, ok, ok_json,
+    add_collection, close, cstr, development_node, development_options, err, local_options, node,
+    node_with, ok, ok_json,
 };
 use crate::types::NodeInitOptions;
 
@@ -19,14 +20,28 @@ fn new_identity() -> usize {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.development.dump")]
 fn print_dump_logs_the_stores_keys() {
-    let node = node();
+    let node = development_node();
     add_collection(node, "type DumpUser { name: String }");
     ok(defra_print_dump(node, 0));
     close(node);
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node_options.development.dump")]
+fn a_node_out_of_development_mode_refuses_the_dump() {
+    let node = node();
+    add_collection(node, "type DumpUser { name: String }");
+    assert_eq!(
+        err(defra_print_dump(node, 0)),
+        "dump is only available in development mode"
+    );
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.development.nac_purge")]
 fn purging_node_access_control_resets_it() {
     let result = unsafe { defra_identity_new(ptr::null()) };
     assert_eq!(result.status, 0);
@@ -34,7 +49,7 @@ fn purging_node_access_control_resets_it() {
     let node = node_with(NodeInitOptions {
         identity_ptr: owner,
         enable_node_acp: 1,
-        ..local_options()
+        ..development_options()
     });
     assert_eq!(
         ok_json(defra_acp_nac_status(node, owner))["status"],
@@ -48,6 +63,29 @@ fn purging_node_access_control_resets_it() {
     assert_eq!(
         ok_json(defra_acp_nac_status(node, owner))["status"],
         "not configured"
+    );
+    close(node);
+    defra_identity_free(owner);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.development.nac_purge")]
+fn a_node_out_of_development_mode_keeps_its_node_access_control() {
+    let owner = new_identity();
+    let node = node_with(NodeInitOptions {
+        identity_ptr: owner,
+        enable_node_acp: 1,
+        ..local_options()
+    });
+
+    let refused = err(defra_acp_nac_purge(node, owner));
+    assert!(
+        refused.contains("NAC purge is only allowed in dev mode"),
+        "{refused}"
+    );
+    assert_eq!(
+        ok_json(defra_acp_nac_status(node, owner))["status"],
+        "enabled"
     );
     close(node);
     defra_identity_free(owner);

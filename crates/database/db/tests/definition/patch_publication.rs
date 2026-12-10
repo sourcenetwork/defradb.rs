@@ -8,7 +8,9 @@ fn patch_commit_owes_prepared_migration_bytes() {
         let path = directory.path().join("copy.wasm");
         let original = b"original";
         std::fs::write(&path, original).unwrap();
-        let mut db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+        let options = crate::DbOptions::new().with_development(true);
+        let mut db =
+            crate::DB::with_options(storage::RegolithStore::in_memory().unwrap(), options).unwrap();
         db.set_lens_store(std::sync::Arc::new(lens::MemoryTransformStore::new()));
         let context = defra_core::RequestContext::ambient();
         let old = db
@@ -68,7 +70,10 @@ fn a_patch_whose_registered_lens_is_gone_is_refused() {
         let kind_to_string =
             r#"[ { "op": "replace", "path": "/Users/Fields/age/Kind", "value": "String" } ]"#;
         let node = || {
-            let mut db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let options = crate::DbOptions::new().with_development(true);
+            let mut db =
+                crate::DB::with_options(storage::RegolithStore::in_memory().unwrap(), options)
+                    .unwrap();
             db.set_lens_store(std::sync::Arc::new(lens::MemoryTransformStore::new()));
             db
         };
@@ -131,7 +136,9 @@ fn a_rename_carries_an_index_to_the_new_name() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("copy.wasm");
         std::fs::write(&path, b"module").unwrap();
-        let mut db = crate::DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+        let options = crate::DbOptions::new().with_development(true);
+        let mut db =
+            crate::DB::with_options(storage::RegolithStore::in_memory().unwrap(), options).unwrap();
         db.set_lens_store(std::sync::Arc::new(lens::MemoryTransformStore::new()));
         let context = defra_core::RequestContext::ambient();
         db.add_collection(&context, "type Users { name: String @index }")

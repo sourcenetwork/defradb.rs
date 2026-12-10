@@ -14,8 +14,7 @@ use serde::Deserialize;
 use crate::error::{internal_operation, HttpError};
 use crate::handlers::txn_header::call_context;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
-use crate::router::{AppState, EncryptedIndexInfo, NodePermission};
+use crate::router::{AppState, EncryptedIndexInfo};
 use crate::validation::validate_identifier;
 
 /// Go-compatible request to add an encrypted index.
@@ -105,8 +104,6 @@ pub async fn go_list_all_encrypted_indexes(
     identity: ExtractIdentity,
     headers: HeaderMap,
 ) -> crate::Result<Json<std::collections::BTreeMap<String, Vec<EncryptedIndexInfo>>>> {
-    require_permission(&state, &identity, NodePermission::EncryptedIndexListAll).await?;
-
     let client = state.require_encrypted_index()?;
     let context = call_context(&identity, &headers)?;
 

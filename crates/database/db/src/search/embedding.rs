@@ -1,7 +1,9 @@
 use crate::error::{Error, Result as DbResult};
 use crate::search::EmbeddingClientConfig;
 use document::{Document, NormalValue};
-use inputs::embeddings::{call_embedding, EmbeddingCallError, EMBEDDING_TIMEOUT};
+use inputs::embeddings::{
+    call_embedding_fitting, known_embedding_input_tokens, EmbeddingCallError, EMBEDDING_TIMEOUT,
+};
 use rapidhash::RapidHashSet;
 use schema::VectorEmbeddingDescription;
 use serde::{Deserialize, Serialize};
@@ -135,6 +137,7 @@ fn embedding_keys(
             url: resolved_config.url.to_string(),
             model: resolved_config.model.to_string(),
             api_key: embedding_config.api_key.clone(),
+            max_tokens: embedding.max_tokens,
             text: source_text(embedding, doc),
         };
         wanted.push((
@@ -239,6 +242,7 @@ pub(crate) fn embedding_input(
         url: resolved.url.to_string(),
         model: resolved.model.to_string(),
         api_key: config.api_key.clone(),
+        max_tokens: embedding.max_tokens,
         text: source_text(embedding, doc),
     })
 }
@@ -252,6 +256,8 @@ struct PreparedEmbeddingRequest {
     url: String,
     model: String,
     api_key: String,
+    #[serde(default)]
+    max_tokens: Option<u32>,
     text: String,
 }
 
@@ -270,6 +276,7 @@ pub(crate) fn prepared_embedding_request(
         url: resolved.url.to_string(),
         model: resolved.model.to_string(),
         api_key: config.api_key.clone(),
+        max_tokens: embedding.max_tokens,
         text: source_text(embedding, doc),
     };
     let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
@@ -286,14 +293,22 @@ pub(crate) fn prepared_embedding_request(
 pub(crate) async fn resolve_prepared_embedding_request(request: &[u8]) -> Result<Vec<u8>, String> {
     let request = EmbeddingInput::decode(request)?;
     let client = inputs::embeddings::client(&edge::testing::edge());
-    let embedding = call_embedding(
+    let text = match request.max_tokens {
+        Some(chars) => inputs::embeddings::cut_to_chars(&request.text, chars),
+        None => &request.text,
+    };
+    let limit = request
+        .max_tokens
+        .or_else(|| known_embedding_input_tokens(&request.provider, &request.model));
+    let embedding = call_embedding_fitting(
         &client,
         &request.provider,
         &request.url,
         &request.model,
         &request.api_key,
-        &request.text,
+        text,
         EMBEDDING_TIMEOUT,
+        &limit,
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -307,6 +322,7 @@ pub(crate) struct EmbeddingInput {
     pub url: String,
     pub model: String,
     pub api_key: String,
+    pub max_tokens: Option<u32>,
     pub text: String,
 }
 
@@ -320,6 +336,7 @@ impl EmbeddingInput {
             url: request.url,
             model: request.model,
             api_key: request.api_key,
+            max_tokens: request.max_tokens,
             text: request.text,
         })
     }
@@ -337,16 +354,20 @@ pub async fn embed_text(
     embed_text_with_provider(embedding_config, "openai", text, model).await
 }
 
-/// Embed query text using the same provider contract as document embeddings.
+/// Embed query text in `provider`'s request form, as document embeddings are
+/// sent. A refused text is cut to the model's published limit only: this
+/// helper does not ask the provider's model metadata, which the embedding
+/// service does for documents and for a search's query text.
 pub async fn embed_text_with_provider(
     embedding_config: &EmbeddingClientConfig,
     provider: &str,
     text: &str,
     model: Option<&str>,
 ) -> DbResult<Vec<f64>> {
-    let input = query_input(embedding_config, provider, text, model).map_err(Error::other)?;
+    let input = query_input(embedding_config, provider, text, model, None).map_err(Error::other)?;
     let client = inputs::embeddings::shared_client()?;
-    call_embedding(
+    let limit = known_embedding_input_tokens(&input.provider, &input.model);
+    call_embedding_fitting(
         &client,
         &input.provider,
         &input.url,
@@ -354,20 +375,23 @@ pub async fn embed_text_with_provider(
         &input.api_key,
         &input.text,
         embedding_config.timeout.unwrap_or(EMBEDDING_TIMEOUT),
+        &limit,
     )
     .await
     .map_err(Error::from)
 }
 
 /// A query text's embedding, through the process's embedding service on
-/// its network runtime: never cached, so each query asks its provider.
+/// its network runtime: never cached, so each query asks its provider. A
+/// field's `maxTokens` cuts the query text as it cuts the field's documents.
 pub(crate) async fn embed_query(
     embedding_config: &EmbeddingClientConfig,
     provider: &str,
     text: &str,
     model: Option<&str>,
+    max_tokens: Option<u32>,
 ) -> Result<Vec<f64>, EmbeddingCallError> {
-    let input = query_input(embedding_config, provider, text, model)
+    let input = query_input(embedding_config, provider, text, model, max_tokens)
         .map_err(EmbeddingCallError::final_error)?;
     crate::remote_inputs::shared_embeddings()
         .get(crate::remote_inputs::Embedding::query(input))
@@ -383,6 +407,7 @@ fn query_input(
     provider: &str,
     text: &str,
     model: Option<&str>,
+    max_tokens: Option<u32>,
 ) -> Result<EmbeddingInput, &'static str> {
     let url = embedding_config.url.trim();
     if url.is_empty() {
@@ -401,6 +426,7 @@ fn query_input(
         url: url.to_string(),
         model: model.to_string(),
         api_key: embedding_config.api_key.clone(),
+        max_tokens: max_tokens.filter(|tokens| *tokens > 0),
         text: text.to_string(),
     })
 }
@@ -509,6 +535,7 @@ mod prepared_input_tests {
                 provider: "openai".to_string(),
                 template: String::new(),
                 url: String::new(),
+                max_tokens: None,
             };
             let config = EmbeddingClientConfig::new()
                 .with_url(server.url())

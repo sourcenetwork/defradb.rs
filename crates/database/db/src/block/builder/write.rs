@@ -1039,6 +1039,10 @@ pub(crate) async fn write_delete_block_with_inputs(
         .await
         .map_err(|e| format!("Failed to write delete heads: {}", e))?;
 
+    crate::read::related_history::record(headstore, doc_short_id, &composite_cid)
+        .await
+        .map_err(|error| format!("Failed to record document history: {error}"))?;
+
     tracing::debug!(
         doc_id = %doc_id,
         cid = %composite_cid,

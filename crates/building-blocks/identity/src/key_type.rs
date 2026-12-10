@@ -29,6 +29,8 @@ pub enum IdentityKeyType {
     /// wasm32: `crypto::public_key_from_bytes` rejects this key type there,
     /// so a BLS12-381 token can never reach signature verification.
     Bls12381,
+    /// FIPS 204 ML-DSA-65.
+    MlDsa65,
 }
 
 impl IdentityKeyType {
@@ -39,6 +41,7 @@ impl IdentityKeyType {
             IdentityKeyType::Secp256k1 => KeyType::Secp256k1,
             IdentityKeyType::Secp256r1 => KeyType::Secp256r1,
             IdentityKeyType::Bls12381 => KeyType::Bls12381,
+            IdentityKeyType::MlDsa65 => KeyType::MlDsa65,
         }
     }
 }
@@ -52,6 +55,7 @@ impl TryFrom<KeyType> for IdentityKeyType {
             KeyType::Secp256k1 => Ok(IdentityKeyType::Secp256k1),
             KeyType::Secp256r1 => Ok(IdentityKeyType::Secp256r1),
             KeyType::Bls12381 => Ok(IdentityKeyType::Bls12381),
+            KeyType::MlDsa65 => Ok(IdentityKeyType::MlDsa65),
             _ => Err(Error::UnsupportedKeyType(key_type)),
         }
     }
@@ -70,6 +74,7 @@ impl fmt::Display for IdentityKeyType {
             IdentityKeyType::Secp256k1 => write!(f, "secp256k1"),
             IdentityKeyType::Secp256r1 => write!(f, "secp256r1"),
             IdentityKeyType::Bls12381 => write!(f, "bls12381"),
+            IdentityKeyType::MlDsa65 => f.write_str("mldsa65"),
         }
     }
 }
@@ -83,6 +88,7 @@ impl std::str::FromStr for IdentityKeyType {
             "secp256k1" => Ok(IdentityKeyType::Secp256k1),
             "secp256r1" => Ok(IdentityKeyType::Secp256r1),
             "bls12381" => Ok(IdentityKeyType::Bls12381),
+            "mldsa65" => Ok(IdentityKeyType::MlDsa65),
             other => Err(Error::UnknownKeyType(other.to_string())),
         }
     }

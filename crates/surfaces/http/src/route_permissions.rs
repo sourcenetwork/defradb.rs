@@ -1,31 +1,32 @@
-//! The routes the server serves, and the permission each one needs.
+//! The routes the server serves, and whether the edge authenticates their
+//! caller.
 //!
-//! [`ROUTES`] is the one list: the auth middleware reads a route's permission
-//! from it, `tests/route_permissions.rs` proves every row resolves in the
-//! router, and the OpenAPI document will be generated from it (#3263).
-//! Axum exposes no route enumeration, so a route registered without a row here
-//! is caught by the source scan in this module's tests instead.
+//! The edge decides no node permission: every node access check runs in the
+//! core operation the handler calls, the decision every other surface gets.
+//! [`ROUTES`] is the one list: the auth middleware reads from it whether a
+//! route authenticates its caller, `tests/route_permissions.rs` proves every
+//! row resolves in the router, and the OpenAPI document will be generated from
+//! it (#3263). Axum exposes no route enumeration, so a route registered without
+//! a row here is caught by the source scan in this module's tests instead.
 
 use std::borrow::Cow;
 
 use axum::http::Method;
 
-use crate::router::NodePermission;
-
 pub use crate::route_table::{Route, ROUTES};
 
-/// Permission requirement for a route.
+/// What the edge does with a route's caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RoutePermission {
-    /// Route requires this specific permission.
-    Required(NodePermission),
-    /// Route has custom auth logic in the handler (e.g., NAC enable/disable, batch start/sign).
+    /// The edge authenticates the caller, and the operation the handler runs
+    /// decides: the core checks its node permission, or the handler's own
+    /// rule decides (NAC enable, batch start and sign).
     Dynamic,
     /// Route is intentionally public (health, version, batch verify).
     Exempt,
-    /// Route needs identity extracted but no specific permission check
-    /// (e.g., tx handlers where permissions are per-operation).
+    /// The edge authenticates the caller, and the handler cannot act without
+    /// one (transactions: each operation inside is decided by the core).
     IdentityOnly,
 }
 
@@ -52,26 +53,14 @@ pub fn route(path: &str, method: &Method) -> Option<&'static Route> {
     None
 }
 
-/// Whether the route reads its collection before it runs, as Go's
-/// `CollectionMiddleware` does.
-pub fn reads_collection_first(path: &str, method: &Method) -> bool {
-    route(path, method).is_some_and(|found| found.collection_first)
-}
-
-/// Whether the route's operation, in a transaction, decides the route's
-/// permission in that transaction instead of the edge.
-pub fn decided_in_txn(path: &str, method: &Method) -> bool {
-    route(path, method).is_some_and(|found| found.decided_in_txn)
-}
-
-/// Look up the permission requirement for a route.
+/// Look up what the edge does with a route's caller.
 ///
 /// The `path` parameter is the Axum `MatchedPath` template string
 /// (e.g., `/api/v0/collections/{name}/document/{docID}`). The `method` is the
 /// HTTP method.
 ///
-/// Unknown routes return `Required(DocumentRead)` as a safe default: when NAC
-/// is enabled, this blocks unauthenticated access.
+/// An unknown route is `Dynamic`: its caller is authenticated, and whatever
+/// it runs is decided by the core.
 pub fn route_permission(path: &str, method: &Method) -> RoutePermission {
     match route(path, method) {
         Some(found) => found.permission.clone(),
@@ -79,9 +68,9 @@ pub fn route_permission(path: &str, method: &Method) -> RoutePermission {
             tracing::warn!(
                 path = path,
                 method = %method,
-                "Route not in permission table — applying safe default (DocumentRead)"
+                "Route not in the route table; authenticating its caller"
             );
-            RoutePermission::Required(NodePermission::DocumentRead)
+            RoutePermission::Dynamic
         }
     }
 }
@@ -91,15 +80,15 @@ pub fn route_permission(path: &str, method: &Method) -> RoutePermission {
 /// `go_paths::API_PREFIXES` is what `routes.rs` mounts the one route set at,
 /// so it is also what has to be folded here. Deriving from the same constant
 /// is the point: a prefix added there without a matching entry here would look
-/// up the whole route set unfolded, and every route under it would fall to the
-/// safe default and be enforced as `DocumentRead`.
+/// up the whole route set unfolded, and every exempt route under it would
+/// authenticate its caller.
 ///
 /// The longest match wins, so the list stays order-independent: `/api/v0/x`
 /// must fold on `/api/v0` and not on the bare `/api`.
 ///
 /// Note this rewrites rather than rejects: `/api/v2/collections` becomes
 /// `/api/v0/v2/collections`, which is safe only because no row's path begins
-/// with `/api/v0/v`, and which lands on the safe default as it should.
+/// with `/api/v0/v`, and which lands on the unknown-route default as it should.
 fn normalize_api_version(path: &str) -> Cow<'_, str> {
     let matched = crate::go_paths::API_PREFIXES
         .iter()

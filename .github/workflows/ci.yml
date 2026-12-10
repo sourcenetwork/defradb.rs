@@ -423,6 +423,8 @@ jobs:
             }
             core.setOutput('accept', labels.includes('c-api:break') ? 'true' : 'false');
       - name: Check the C API against the base
+        # A scheduled or manual run has no base to compare against.
+        if: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           C_API_ACCEPT_BREAK: ${{ steps.accept.outputs.accept }}
@@ -646,7 +648,7 @@ jobs:
         run: |
           cargo nextest run --cargo-profile super-dev -p telemetry --features otlp
           cargo nextest run --cargo-profile super-dev -p cli --features otel --test telemetry_dedup
-          cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config
+          cargo nextest run --cargo-profile super-dev -p cli --features embedded-vera --test embedded_vera --test embedded_vera_config --test vera_mode_signing
       - if: matrix.group == 'vera'
         run: |
           cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --test hosted_node --test node_placement
@@ -661,6 +663,15 @@ jobs:
         run: |
           cargo nextest run --cargo-profile super-dev -p vera-embedded --features node --lib --run-ignored only \
             -E 'test(=host::pruned_tests::a_device_request_names_the_genesis_after_block_one_is_pruned)'
+      - if: matrix.group == 'vera'
+        # A purge of `defradb start` resets the embedded Vera node too; the
+        # testo test skips under a defradb built without the feature.
+        run: |
+          cargo build --profile super-dev -p cli --features embedded-vera --bin defradb --target-dir target/embedded-vera
+          cargo nextest run --cargo-profile super-dev -p integration-test --test testo -E 'test(=node::purge::purge_removes_the_embedded_vera_state)'
+        env:
+          DEFRA_RUST_BINARY: ${{ github.workspace }}/target/embedded-vera/super-dev/defradb
+          DEFRA_CLIENT: rust-http
       - if: matrix.group == 'p2p'
         run: |
           cargo nextest run --cargo-profile super-dev -p defra-node --features p2p
@@ -777,7 +788,7 @@ jobs:
                 | test(=merge::gate_conformance_tests::the_acp_hook_matches_the_executed_gate_model)
                 | test(=merge::governance::deferred_conformance_tests::the_index_matches_the_executed_model))
               | binary_id(defra-http) & (
-                test(=client_signer_tests::admission_and_token_lifetime_match_the_model)
+                test(=client_signing::tests::admission_and_token_lifetime_match_the_model)
                 | test(=server::router_transform_tests::forwarding_filter_matches_executed_model))
               | binary_id(db::merge) & (
                 test(selected_document_transfers_match_executed_model)

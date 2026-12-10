@@ -12,8 +12,8 @@ and the exact requested bytes. The server resumes only the original operation.
 This model treats canonical encoding, key-to-DID derivation, signature
 verification, a trusted schema, and the client construction of each expected
 wave as external premises. It does not prove them. Defaults, generated fields,
-encryption, nested writes, updates, deletes, and filtered or multi-document
-mutations are outside this first client-verifiable create subset. DefraDB block
+encryption, nested writes, updates, deletes, and filtered
+mutations are outside the client-verifiable create subset. DefraDB block
 signatures sign block bytes only: a server that receives one can reuse it, and
 existing P2P peers do not enforce the HTTP session, expiry, or intent.
 
@@ -105,3 +105,33 @@ def main : IO Unit := do
   match Lean.Json.parse input >>= ClientSignedCreate.evaluate with
   | .ok output => IO.println output.compress
   | .error error => throw <| IO.userError error
+
+namespace ClientSignedCreate
+
+-- The client checks the response IDs as a list so order and multiplicity matter.
+def batchResponseAccepted (approved returned : List String) : Bool :=
+  -- The Boolean check succeeds exactly when the lists agree.
+  decide (returned = approved)
+
+-- A successful comparison returns the precomputed IDs in input order.
+theorem batch_response_in_input_order (approved returned : List String)
+    (accepted : batchResponseAccepted approved returned = true) : returned = approved :=
+  -- A true decision carries a proof of the proposition it checked.
+  of_decide_eq_true accepted
+
+-- A chunk is ready when every block's field dependencies were signed earlier.
+def chunkReady (signed : List Nat) (dependencies : Nat → List Nat) (chunk : List Nat) : Bool :=
+  -- Check each requested block against the same set that preceded the chunk.
+  chunk.all fun block => (dependencies block).all fun field => signed.contains field
+
+-- Accepting a chunk requires every field of each requested composite to be signed already.
+theorem chunk_dependencies_already_signed (signed chunk : List Nat) (dependencies : Nat → List Nat)
+    (ready : chunkReady signed dependencies chunk = true)
+    (block field : Nat) (requested : block ∈ chunk) (needed : field ∈ dependencies block) :
+    field ∈ signed := by
+  -- Pick the requested block from the outer check, then its field from the inner check.
+  have blockReady := (List.all_eq_true.mp ready) block requested
+  -- Membership in the signed list is exactly what the inner check tests.
+  simpa using (List.all_eq_true.mp blockReady) field needed
+
+end ClientSignedCreate
