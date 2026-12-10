@@ -519,7 +519,7 @@ fn batch_and_single_create_build_the_same_genesis() {
 #[test]
 fn a_field_named_like_the_immutable_link_is_rejected() {
     workers::block_on(async {
-        let db = DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap();
+        let db = Arc::new(DB::from_arc(Arc::new(RegolithStore::in_memory().unwrap())).unwrap());
         let created = db
             .add_collection(
                 &defra_core::RequestContext::ambient(),

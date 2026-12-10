@@ -461,10 +461,15 @@ where
         requested.push(version_id.to_string());
         let deleted =
             if super::chunk_versions::chunk_versions_to_add(&all_versions, &requested).is_empty() {
-                vec![
+                let deleted = vec![
                     self.delete_collection_version_with_txn(&mut txn, version_id, also_deleting)
                         .await?,
-                ]
+                ];
+                // The batch below clears its own; this single-version path
+                // clears the collection it may have emptied.
+                self.clear_removed_versions_relations(&mut txn, &deleted)
+                    .await?;
+                deleted
             } else {
                 self.delete_collection_versions_batch_with_txn(&mut txn, requested)
                     .await?
@@ -528,6 +533,16 @@ where
         crate::chunk::user_writes::ensure_removed_with_parent(&all_versions, |version| {
             deleting_versions.contains(version.version_id.as_str())
         })?;
+        // The collection loses its last version only when this call removes
+        // every version it has. `also_deleting` names the batch siblings the
+        // caller is removing too; a version it names but this call does not
+        // remove stays stored, so it must count as remaining. No stored
+        // version descends from a removed one (`ensure_removed_with_parent`
+        // above refuses that), so the named set is the whole removed set.
+        let is_deleting_last_local_version = all_versions
+            .iter()
+            .filter(|version| version.collection_id == collection_id)
+            .all(|version| deleting_versions.contains(version.version_id.as_str()));
         let current_head = txn
             .schema_head(&collection_id)
             .map(|(heads, _)| heads)
@@ -536,7 +551,7 @@ where
                     .get(&collection_id)
                     .map(|(heads, _)| heads.clone())
             });
-        let (is_deleting_last_local_version, remaining_head) = remaining_schema_head(
+        let (_, remaining_head) = remaining_schema_head(
             &all_versions,
             &collection_id,
             &deleting_versions,
@@ -590,6 +605,11 @@ where
             crate::document_projection::project_document(&txn.datastore()?, &name, "").await?;
         }
 
+        // Every relation on the collection goes once the caller has deleted
+        // its last version: `delete_collection_version_as` and the batch below
+        // clear them once per collection, after every version in the call is
+        // gone.
+
         // 4. Delete IPLD blocks from blockstore (collection CID + field CIDs)
         {
             let blockstore = txn.blockstore()?;
@@ -624,6 +644,8 @@ where
         let deleted = DeletedVersion {
             version_id: version_id.to_owned(),
             name: name.clone(),
+            collection_id: collection_id.clone(),
+            is_last_local_version: is_deleting_last_local_version,
         };
         let callback_name = name;
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
@@ -833,8 +855,33 @@ where
                     .await?,
             );
         }
+        self.clear_removed_versions_relations(txn, &deleted).await?;
 
         Ok(deleted)
+    }
+
+    /// Clear every relation on each collection among `deleted` that lost its
+    /// last version, once per collection however many of its versions the
+    /// call deleted, in `txn`.
+    async fn clear_removed_versions_relations(
+        &self,
+        txn: &mut DbTxn<S>,
+        deleted: &[DeletedVersion],
+    ) -> Result<()> {
+        let mut collection_ids: Vec<String> = Vec::new();
+        for version in deleted
+            .iter()
+            .filter(|version| version.is_last_local_version)
+        {
+            if !collection_ids.contains(&version.collection_id) {
+                collection_ids.push(version.collection_id.clone());
+            }
+        }
+        if !collection_ids.is_empty() {
+            self.clear_collection_relations_in_txn(txn.acpstore()?, &collection_ids)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Check if a collection has any documents in the datastore, read in `txn`.
@@ -916,8 +963,12 @@ pub(crate) fn remaining_schema_head(
 }
 
 /// A collection version a transaction deleted, for post-commit reporting
-/// ([`crate::database::DB::after_version_deleted`]).
+/// ([`crate::database::DB::after_version_deleted`]) and for clearing the
+/// relations of a collection that lost its last version.
 pub(crate) struct DeletedVersion {
     version_id: String,
     name: String,
+    collection_id: String,
+    /// No version of the collection is left.
+    is_last_local_version: bool,
 }
