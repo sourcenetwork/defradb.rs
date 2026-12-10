@@ -30,7 +30,7 @@ fn a_closed_hub_confirms_its_members_join_and_a_node_it_refuses_hears_why_its_jo
         let mut config = HubConfig::new(seed(), loopback());
         config.members =
             PincAllowlistConfig::Explicit([peer_id(&member_seed)].into_iter().collect());
-        let (hub, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();
+        let (hub, _, task) = spawn_hub(config, edge::testing::edge()).await.unwrap();
         let member = node_on(&hub, member_seed).await;
         let stranger = node_on(&hub, stranger_seed.clone()).await;
         let topic = DefraTopic::collection("c1");

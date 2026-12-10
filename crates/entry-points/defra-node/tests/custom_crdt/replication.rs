@@ -41,9 +41,10 @@ async fn hub() -> (String, edge::Task<()>) {
     let bind = std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
     let mut config = defra_node::PincHubConfig::new(seed, bind);
     config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
-    defra_node::spawn_pinc_hub(config, edge::testing::edge())
+    let (ticket, _, task) = defra_node::spawn_pinc_hub(config, edge::testing::edge())
         .await
-        .unwrap()
+        .unwrap();
+    (ticket, task)
 }
 
 /// A node on `hubs`.

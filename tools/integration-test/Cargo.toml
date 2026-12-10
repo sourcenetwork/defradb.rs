@@ -69,6 +69,8 @@ kovan.workspace = true
 kovan-channel.workspace = true
 regolith.workspace = true
 rapidhash.workspace = true
+# A self-signed certificate for a hub started with `--ws-tls-cert`.
+rcgen = "0.14"
 cid = { workspace = true }
 base64 = "0.23"
 hex = "0.4"
@@ -103,7 +105,6 @@ required-features = ["generator"]
 [dev-dependencies]
 defra-p2p-adapter = { path = "../../crates/surfaces/p2p-adapter" }
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
-rcgen = "0.14"
 rustls.workspace = true
 defra-node = { path = "../../crates/entry-points/defra-node", features = ["embedded-vera"] }
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }

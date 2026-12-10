@@ -6,7 +6,8 @@
 use cid::Cid;
 use defra_core::{
     Block, ChunkedFieldDelta, CollectionDefinitionDeltaPayload, CollectionSetDeltaPayload,
-    CrdtDelta, DAGLink, FieldDefinitionDeltaPayload, DAG_CBOR_CODEC, SHA2_256_CODE,
+    CrdtDelta, DAGLink, FieldDefinitionDeltaPayload, VectorEmbeddingDelta,
+    VectorIndexDimensionsDelta, DAG_CBOR_CODEC, SHA2_256_CODE,
 };
 use multihash::Multihash;
 use sha2::{Digest, Sha256};
@@ -58,6 +59,43 @@ pub struct Commitments<'a> {
     pub chunked_fields: &'a [crate::ChunkedField],
     /// The parent field of a generated chunk collection.
     pub chunk_of: Option<&'a crate::ChunkSource>,
+    /// Deterministic generation token for a switched chunk collection version.
+    pub embedding_generation: Option<&'a str>,
+    /// Replacement vector embeddings carried by a switched chunk collection version.
+    pub vector_embeddings: &'a [crate::VectorEmbeddingDescription],
+    /// Replacement indexes whose vector dimensions are carried by a switched chunk version.
+    pub indexes: &'a [crate::IndexDescription],
+}
+
+/// Deterministic generation identifier for a switched chunk collection version.
+///
+/// Two nodes making the same embedding switch from the same previous version
+/// compute the same generation token, the same definition block CID, and the
+/// same generation-scoped chunk DocIDs.
+pub fn embedding_generation_id(
+    previous_version_id: &str,
+    embeddings: &[crate::VectorEmbeddingDescription],
+    indexes: &[crate::IndexDescription],
+) -> crate::Result<String> {
+    let mut embedding_deltas: Vec<VectorEmbeddingDelta> =
+        embeddings.iter().map(VectorEmbeddingDelta::from).collect();
+    embedding_deltas.sort_by(|a, b| a.field_name.cmp(&b.field_name));
+
+    let mut index_deltas: Vec<VectorIndexDimensionsDelta> = indexes
+        .iter()
+        .filter_map(|index| {
+            index.vector().map(|vector| VectorIndexDimensionsDelta {
+                name: index.name.clone(),
+                dimensions: vector.dimensions,
+            })
+        })
+        .collect();
+    index_deltas.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let bytes =
+        serde_ipld_dagcbor::to_vec(&(previous_version_id, &embedding_deltas, &index_deltas))
+            .map_err(|error| crate::SchemaError::CidGeneration(error.to_string()))?;
+    Ok(generate_cid_from_bytes(&bytes)?.to_string())
 }
 
 /// The policy commitment for a collection's optional policy.
@@ -86,6 +124,7 @@ pub fn generate_policy_cid(policy: &crate::PolicyDescription) -> crate::Result<C
 impl<'a> Commitments<'a> {
     /// The commitments a collection version declares.
     pub fn of(version: &'a crate::CollectionVersion) -> Self {
+        let switched = version.is_generated() && version.embedding_generation.is_some();
         Self {
             governance_root: version.governance_root.as_deref(),
             is_branchable: version.is_branchable,
@@ -93,6 +132,15 @@ impl<'a> Commitments<'a> {
             policy_cid: policy_commitment(version.policy.as_ref()),
             chunked_fields: &version.chunked_fields,
             chunk_of: version.chunk_of.as_ref(),
+            embedding_generation: switched
+                .then_some(version.embedding_generation.as_deref())
+                .flatten(),
+            vector_embeddings: if switched {
+                &version.vector_embeddings
+            } else {
+                &[]
+            },
+            indexes: if switched { &version.indexes } else { &[] },
         }
     }
 
@@ -250,7 +298,7 @@ pub fn generate_collection_cid_full_with_query(
         .collect();
 
     let block = Block::new(
-        CrdtDelta::CollectionDefinition(delta),
+        CrdtDelta::CollectionDefinition(Box::new(delta)),
         heads.to_vec(),
         links,
     );
@@ -299,6 +347,29 @@ fn build_collection_delta(
     delta = delta.with_chunked_fields(chunked);
     if let Some(source) = commitments.chunk_of {
         delta = delta.with_chunk_of(source.into());
+    }
+    if let Some(generation) = commitments.embedding_generation {
+        delta = delta.with_embedding_generation(generation);
+        let mut embeddings: Vec<VectorEmbeddingDelta> = commitments
+            .vector_embeddings
+            .iter()
+            .map(VectorEmbeddingDelta::from)
+            .collect();
+        embeddings.sort_by(|a, b| a.field_name.cmp(&b.field_name));
+        delta = delta.with_vector_embeddings(embeddings);
+
+        let mut index_dims: Vec<VectorIndexDimensionsDelta> = commitments
+            .indexes
+            .iter()
+            .filter_map(|index| {
+                index.vector().map(|vector| VectorIndexDimensionsDelta {
+                    name: index.name.clone(),
+                    dimensions: vector.dimensions,
+                })
+            })
+            .collect();
+        index_dims.sort_by(|a, b| a.name.cmp(&b.name));
+        delta = delta.with_vector_index_dimensions(index_dims);
     }
     delta
 }
@@ -394,7 +465,7 @@ pub fn generate_collection_block_full_with_query(
         .collect();
 
     let block = Block::new(
-        CrdtDelta::CollectionDefinition(delta),
+        CrdtDelta::CollectionDefinition(Box::new(delta)),
         heads.to_vec(),
         links,
     );

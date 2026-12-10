@@ -181,6 +181,17 @@ impl ZanzibarStore for FailingReloadStore {
             .delete_object_relationships(policy_id, resource, object_id)
             .await
     }
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &Subject,
+    ) -> Result<Vec<String>> {
+        self.inner
+            .objects_with_relation_subject(policy_id, resource, relation, subject)
+            .await
+    }
 }
 
 fn did(value: &str) -> Did {
