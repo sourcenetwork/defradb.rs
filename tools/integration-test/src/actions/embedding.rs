@@ -47,6 +47,21 @@ pub fn embedding_of(text: &str) -> Vec<f64> {
         .collect()
 }
 
+/// What one call to the model does, by the place of that call in the
+/// model's `outcomes`: answer, fail, or answer late.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    /// Answers with a vector for each text it was asked for.
+    Ok,
+    /// Answers 500 and records nothing, as a provider whose call failed. The
+    /// client retries a 500 up to its attempts, so a call that must fail
+    /// takes that many `Fail` entries in a row.
+    Fail,
+    /// Answers only after this many milliseconds.
+    Delay(u64),
+}
+
 /// An OpenAI-compatible model on a local port that records every text it
 /// embeds under the model name it was asked with.
 struct Model {
@@ -72,6 +87,10 @@ struct Model {
     requests: Atom<Vec<(String, usize)>>,
     /// The model names that answer each request only after this many ms.
     delays: Atom<Vec<(String, u64)>>,
+    /// Each model name's calls, scripted by the place of the call in them.
+    outcomes: Atom<Vec<(String, Vec<Outcome>)>>,
+    /// How many calls each model name has taken.
+    calls: Atom<Vec<(String, usize)>>,
     runs: AtomicU64,
 }
 
@@ -105,6 +124,8 @@ fn model() -> &'static Model {
             short: Atom::new(Vec::new()),
             requests: Atom::new(Vec::new()),
             delays: Atom::new(Vec::new()),
+            outcomes: Atom::new(Vec::new()),
+            calls: Atom::new(Vec::new()),
             runs: AtomicU64::new(0),
         }
     })
@@ -133,6 +154,42 @@ fn hold(name: &str) {
         }
         held
     });
+}
+
+/// What the call `name` is taking now does: its scripted outcome at the
+/// place of that call, `Ok` once the script runs out.
+fn outcome(name: &str) -> Outcome {
+    let model = model();
+    let mut taken = 0;
+    model.calls.rcu(|calls| {
+        let mut calls = calls.clone();
+        match calls.iter_mut().find(|(called, _)| called == name) {
+            Some((_, count)) => {
+                *count += 1;
+                taken = *count;
+            }
+            None => {
+                calls.push((name.to_owned(), 1));
+                taken = 1;
+            }
+        }
+        calls
+    });
+    model
+        .outcomes
+        .load_clone()
+        .iter()
+        .find(|(scripted, _)| scripted == name)
+        .map_or(Outcome::Ok, |(_, script)| scripted_outcome(script, taken))
+}
+
+/// What the `taken`th call after the script was installed does, counting from
+/// one: its entry, and `Ok` for every call past the end.
+fn scripted_outcome(script: &[Outcome], taken: usize) -> Outcome {
+    script
+        .get(taken.saturating_sub(1))
+        .copied()
+        .unwrap_or(Outcome::Ok)
 }
 
 /// Answers `status` with a body that repeats what it was sent, as some
@@ -259,6 +316,11 @@ fn answer(mut stream: TcpStream) {
         std::thread::sleep(HOLD_TIMEOUT);
         return;
     }
+    let scripted = outcome(&name);
+    if scripted == Outcome::Fail {
+        refuse(&mut stream, "500 Internal Server Error", &texts, &key);
+        return;
+    }
     let rejects = model()
         .reject_text
         .load_clone()
@@ -342,13 +404,20 @@ fn answer(mut stream: TcpStream) {
             json!({ "index": index, "embedding": embedding })
         })
         .collect();
-    if let Some((_, ms)) = model()
-        .delays
-        .load_clone()
-        .iter()
-        .find(|(delayed, _)| *delayed == name)
-    {
-        std::thread::sleep(std::time::Duration::from_millis(*ms));
+    let scripted = match scripted {
+        Outcome::Delay(ms) => Some(ms),
+        _ => None,
+    };
+    let delayed = scripted.or_else(|| {
+        model()
+            .delays
+            .load_clone()
+            .iter()
+            .find(|(delayed, _)| *delayed == name)
+            .map(|(_, ms)| *ms)
+    });
+    if let Some(ms) = delayed {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
     let body = match prompt {
         // Ollama's answer is normalized, so it may not be all zeros.
@@ -386,10 +455,18 @@ fn decimal_with_commas(value: u32) -> String {
 /// asked for. `maxInputTokens` makes it refuse a text of more tokens, a token
 /// being a character, naming the limit, and report the limit in its metadata;
 /// `unreportedLimit` refuses the same way but reports no metadata limit;
-/// `refusalNamesLimit` makes that refusal name the limit.
+/// `refusalNamesLimit` makes that refusal name the limit. `outcomes` scripts
+/// the run's calls one by one: entry `n` decides what the `n`th call after the
+/// script was installed does (entry 0 is the first), and every call past the
+/// end of the script answers. A `fail` entry throws the call away and answers
+/// none of its texts, so a call after it is asked for them again; three of
+/// them in a row end the call the client's three attempts belong to; a `delay`
+/// entry answers its call that many milliseconds late.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbeddingModel {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<Outcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -509,6 +586,21 @@ impl Op for EmbeddingModel {
                 rules
             });
         }
+        if !self.outcomes.is_empty() {
+            model.outcomes.rcu(|scripts| {
+                let mut scripts = scripts.clone();
+                scripts.retain(|(scripted, _)| *scripted != name);
+                scripts.push((name.clone(), self.outcomes.clone()));
+                scripts
+            });
+            // The script counts from its own install, not from the run's start.
+            model.calls.rcu(|calls| {
+                let mut calls = calls.clone();
+                calls.retain(|(called, _)| *called != name);
+                calls.push((name.clone(), 0));
+                calls
+            });
+        }
         if let Some(needle) = &self.reject_text {
             model.reject_text.rcu(|rules| {
                 let mut rules = rules.clone();
@@ -602,5 +694,19 @@ impl Action for EmbeddingModel {
 
     fn execute(&self, state: &mut State) {
         crate::scenario::execute(self, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{scripted_outcome, Outcome};
+
+    #[test]
+    fn a_script_decides_its_calls_in_order_and_answers_the_ones_after_them() {
+        let script = [Outcome::Fail, Outcome::Delay(5)];
+        assert_eq!(scripted_outcome(&script, 1), Outcome::Fail);
+        assert_eq!(scripted_outcome(&script, 2), Outcome::Delay(5));
+        assert_eq!(scripted_outcome(&script, 3), Outcome::Ok);
+        assert_eq!(scripted_outcome(&[], 1), Outcome::Ok);
     }
 }
