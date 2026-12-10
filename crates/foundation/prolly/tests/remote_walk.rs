@@ -10,8 +10,8 @@ use std::{
 
 use common::run;
 use prolly::{
-    diff, tree::DEFAULT_TARGET, Difference, Error, Fault, Hash, Item, MemStore, Node, Progress,
-    RemoteWalk, Store, Tree, MAX_CHUNK_BYTES, MAX_LEVEL,
+    diff, tree::DEFAULT_TARGET, Difference, Error, Fault, Hash, Item, MemStore, Node, Occupancy,
+    Progress, RemoteWalk, Store, Tree, MAX_CHUNK_BYTES, MAX_LEVEL,
 };
 use proptest::prelude::*;
 
@@ -25,13 +25,21 @@ async fn build(store: &mut MemStore, target: NonZeroU32, map: &BTreeMap<u16, u8>
         .unwrap()
 }
 
-/// What one walk did: its differences, the peer nodes it read, the round
-/// trips it took and the most nodes it asked for in one.
+/// What one walk did: its differences, the peer nodes and bytes it read, the
+/// round trips it took, the most nodes it asked for in one, and the most peer
+/// nodes it held at once.
 struct Walked {
     differences: Vec<Difference>,
     nodes: usize,
+    bytes: usize,
     rounds: usize,
     widest: usize,
+    /// The most peer nodes held at once beyond the open path to the next
+    /// piece: what the frontier bounds.
+    most_spare: usize,
+    /// Whether a peer node open beside the next piece was held at once, not on
+    /// the open path to it.
+    sibling_open: bool,
 }
 
 /// A local store whose every read waits once before it answers, so a walk can
@@ -56,6 +64,22 @@ impl Store for Yielding<'_> {
     async fn put(&mut self, _node: Node) -> prolly::Result<Hash> {
         unreachable!("reading only")
     }
+}
+
+/// Records what a walk holds, failing when it spends more of its frontier than
+/// it has: every peer node in hand but the open path to the next piece counts.
+fn observe<S>(walk: &RemoteWalk<'_, S>, frontier: usize, walked: &mut Walked) -> Occupancy {
+    let held = walk.occupancy();
+    // Everything in hand but the open path to the next piece is what the
+    // frontier bounds, so an open sibling counts against it too.
+    let spare = held.held().saturating_sub(held.path);
+    assert!(
+        spare <= frontier,
+        "spends {spare} of {frontier} on {held:?}"
+    );
+    walked.most_spare = walked.most_spare.max(spare);
+    walked.sibling_open |= held.opened > held.path;
+    held
 }
 
 /// Runs a walk of `local` against `remote` to the end, answering every ask
@@ -99,8 +123,11 @@ async fn walk_in(
     let mut walked = Walked {
         differences: Vec::new(),
         nodes: 0,
+        bytes: 0,
         rounds: 0,
         widest: 0,
+        most_spare: 0,
+        sibling_open: false,
     };
     let mut backlog = Vec::new();
     loop {
@@ -143,7 +170,9 @@ async fn walk_in(
             let node = remote_store.get(&hash).await?.unwrap();
             walk.accept(&hash, &node.encode())?;
             walked.nodes += 1;
+            walked.bytes += node.encoded_len();
         }
+        observe(&walk, frontier.get(), &mut walked);
     }
 }
 
@@ -210,6 +239,28 @@ proptest! {
     }
 }
 
+/// Every byte of `tree`'s nodes, root first and each child once.
+async fn tree_bytes(store: &MemStore, tree: &Tree) -> usize {
+    let mut total = 0;
+    let mut next: Vec<Hash> = tree.root().into_iter().collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(hash) = next.pop() {
+        if !seen.insert(hash) {
+            continue;
+        }
+        let Some(node) = store.get(&hash).await.unwrap() else {
+            continue;
+        };
+        total += node.encoded_len();
+        if node.level > 0 {
+            for item in &node.items {
+                next.push(Hash::from_slice(&item.value).unwrap());
+            }
+        }
+    }
+    total
+}
+
 #[test]
 #[mantra_macros::req_test("defra.prolly.remote_diff.differences")]
 #[mantra_macros::req_test("defra.prolly.remote_diff.rounds")]
@@ -259,6 +310,15 @@ fn one_changed_entry_reads_one_path_and_asks_one_level_per_round() {
             + 1;
         assert_eq!(walked.rounds, depth);
         assert!(walked.nodes <= depth + 2, "read {} nodes", walked.nodes);
+        // Bytes as well as nodes and rounds: one changed entry reads one path,
+        // so it moves a small share of the whole tree's bytes.
+        let whole = tree_bytes(&right_store, &rhs).await;
+        assert!(
+            walked.bytes * 4 < whole,
+            "read {} of {} bytes",
+            walked.bytes,
+            whole
+        );
     });
 }
 
@@ -276,12 +336,67 @@ fn the_frontier_caps_what_is_asked_for_and_held() {
                 .await
                 .unwrap();
             assert_eq!(walked.differences.len(), 5_000);
+            // The whole frontier occupancy, in one execution: `observe` checked
+            // it after every answer, not only the size of one request.
+            assert!(
+                walked.most_spare <= frontier,
+                "held {} peer nodes beyond the open path under a frontier of {frontier}",
+                walked.most_spare
+            );
             assert!(
                 walked.widest <= frontier,
                 "asked for {} at once",
                 walked.widest
             );
         }
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.prolly.remote_diff.frontier")]
+fn an_open_sibling_never_takes_the_place_the_descent_needs() {
+    run(async {
+        // A wide peer tree against an empty local one: every internal node's
+        // children are siblings, so the walk opens some off the next piece's
+        // path. The frontier of 3 is CodeRabbit's example.
+        let right: BTreeMap<u16, u8> = (0..40_000).map(|k| (k, 1)).collect();
+        let mut left_store = MemStore::new();
+        let mut right_store = MemStore::new();
+        let lhs = build(&mut left_store, DEFAULT_TARGET, &BTreeMap::new()).await;
+        let rhs = build(&mut right_store, DEFAULT_TARGET, &right).await;
+        let walked = walk(&left_store, &lhs, &right_store, &rhs, 3, 1000)
+            .await
+            .unwrap();
+        assert_eq!(walked.differences.len(), 40_000);
+        assert!(
+            walked.sibling_open,
+            "the walk opened a sibling beside the open path"
+        );
+        assert!(
+            walked.most_spare <= 3,
+            "held {} peer nodes beyond the open path under a frontier of 3",
+            walked.most_spare
+        );
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.prolly.remote_diff.frontier")]
+fn a_frontier_of_one_still_walks() {
+    run(async {
+        let right: BTreeMap<u16, u8> = (0..20_000).map(|k| (k, 1)).collect();
+        let mut left_store = MemStore::new();
+        let mut right_store = MemStore::new();
+        let lhs = build(&mut left_store, DEFAULT_TARGET, &BTreeMap::new()).await;
+        let rhs = build(&mut right_store, DEFAULT_TARGET, &right).await;
+        let want = diff(&left_store, &lhs, &right_store, &rhs).await.unwrap();
+        let walked = walk(&left_store, &lhs, &right_store, &rhs, 1, 1000)
+            .await
+            .unwrap();
+        assert_eq!(walked.differences, want);
+        // Frontier 1 is the smallest: the walk still descends level by level,
+        // holding at most one node beyond the open path to the next piece.
+        assert_eq!(walked.most_spare, 1, "one node beyond the open path");
     });
 }
 
@@ -716,6 +831,57 @@ fn a_local_entry_before_a_held_subtree_is_reported() {
         "the held leaf is never asked for"
     );
     assert_eq!(asked, vec![peer.hash(), shortened.hash()]);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.prolly.remote_diff.pages")]
+fn a_batch_of_arrived_nodes_opens_within_one_call() {
+    run(async {
+        // A peer tree wide and deep enough that one frontier's worth of arrived
+        // nodes has thousands of children: the call that opens them must stop
+        // at the slice, not queue them all.
+        let right: BTreeMap<u16, u8> = (0..60_000).map(|k| (k, 1)).collect();
+        let left_store = MemStore::new();
+        let mut right_store = MemStore::new();
+        let lhs = Tree::empty(DEFAULT_TARGET);
+        let rhs = build(&mut right_store, DEFAULT_TARGET, &right).await;
+        let want = diff(&left_store, &lhs, &right_store, &rhs).await.unwrap();
+        let frontier = NonZeroUsize::new(64).unwrap();
+        let page = NonZeroUsize::new(usize::MAX).unwrap();
+        let mut walk = RemoteWalk::new(&left_store, &lhs, rhs.root(), frontier)
+            .await
+            .unwrap();
+        let mut differences = Vec::new();
+        let mut pages = 0;
+        let mut queued_before = 0;
+        loop {
+            let mut out = Vec::new();
+            let progress = walk.advance(&mut out, page).await.unwrap();
+            differences.extend(out);
+            match progress {
+                Progress::Done => break,
+                Progress::Nodes => {
+                    for hash in walk.wants() {
+                        let node = right_store.get(&hash).await.unwrap().unwrap();
+                        walk.accept(&hash, &node.encode()).unwrap();
+                    }
+                }
+                Progress::Page => {
+                    pages += 1;
+                    let queued = walk.occupancy().queued;
+                    // One call never queues a whole batch's worth of children:
+                    // the slice bounds what opening adds.
+                    assert!(
+                        queued <= queued_before + 4096,
+                        "one call queued {queued}, from {queued_before}"
+                    );
+                    queued_before = queued;
+                }
+            }
+        }
+        assert_eq!(differences, want);
+        assert!(pages > 0, "a page was returned");
+    });
 }
 
 #[test]

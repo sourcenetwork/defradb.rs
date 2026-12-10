@@ -28,10 +28,13 @@ What this model trusts. A peer subtree is named by its hash; the peer gives its
 children (`kids`) and its entries (`content`), and a well-formed store has a
 subtree's entries be its children's in order (`hk`). Each subtree the walk marks
 as held (`Local::first_key_of` found it reachable from the local root) is a
-nonempty run of the local entries (`hheld`). Pages and the frontier cap decide
-only when the walk stops and which nodes are in hand; they do not change a
-step, so they are not modelled. That the walk ends is not proved: each open
-goes one level down a finite tree, and the Rust tests run it to the end.
+nonempty run of the local entries (`hheld`). Pages, the slice, the frontier cap
+and a dropped call decide only when the walk stops and which nodes are in hand;
+they do not change a step, so they are not modelled here. That protocol is
+`proofs/tla/ProllyRemoteWalk.tla`. That the walk ends is not proved: each open
+goes one level down a finite tree, and the Rust tests run it to the end. This
+file proves the output of a completed run, not the paged Rust API's
+termination.
 -/
 
 namespace ProllyRemoteWalk
