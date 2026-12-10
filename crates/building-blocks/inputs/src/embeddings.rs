@@ -45,7 +45,6 @@ pub use limit::{
 };
 
 /// Ollama's `prompt` form embeds one text per request: this many at once.
-#[cfg(feature = "embedding-http")]
 const SINGLE_TEXT_CONCURRENCY: usize = 16;
 
 /// Why an embedding request failed, and whether sending it again may
@@ -444,5 +443,15 @@ mod tests {
             error.message.contains("not available in this build"),
             "{error}"
         );
+        let limit = workers::block_on(reported_embedding_input_limit(
+            &Client,
+            "openai",
+            "http://127.0.0.1:11434",
+            "model",
+            "",
+            EMBEDDING_LIMIT_PROBE_TIMEOUT,
+        ))
+        .expect("worker runtime");
+        assert_eq!(limit, ReportedLimit::Unreachable);
     }
 }
