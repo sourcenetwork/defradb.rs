@@ -416,3 +416,64 @@ pub unsafe extern "C" fn defra_p2p_replicator_delete_sized(
     let opts = options!(opts, opts_size);
     p2p::defra_p2p_replicator_delete(target, opts.collections, id, opts.identity)
 }
+
+/// Authorizes the pinc peer `peer_id` to open an inbound connection while the
+/// node is running, without a restart. Go's client has no such call.
+///
+/// Widens who may connect in: it does not dial, connect to, or disconnect
+/// from the peer. On a node whose `pinc_allowed_peers` admits every peer the
+/// allowlist is unchanged, but an earlier denial of that peer is lifted, so
+/// there too the caller needs node access control's `P2pPeerDisconnect`:
+/// without it the call is refused with the transport's message and the denial
+/// stands. On a node with an explicit allowlist it also adds the peer, and
+/// every peer the list does not name is still refused. Admitting needs
+/// `P2pPeerConnect`, as every P2P call's admission does. A peer id the node's
+/// `pinc_allowed_peers` would refuse a start with is refused here with the
+/// same message.
+///
+/// # Safety
+///
+/// `peer_id` must be null or a valid null-terminated string; `opts` must be
+/// null or point to `opts_size` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn defra_p2p_allow_peer_sized(
+    target: usize,
+    peer_id: *const c_char,
+    opts: *const DefraP2POptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    p2p::defra_p2p_allow_peer(target, peer_id, opts.identity)
+}
+
+/// Bars the pinc peer `peer_id` from the node in both directions while it is
+/// running, without a restart. Go's client has no such call.
+///
+/// Stronger than the inverse of [`defra_p2p_allow_peer_sized`]: it refuses
+/// the peer's next inbound connection, refuses this node's own outbound dials
+/// to it, and closes every connection it currently holds, so a denied peer
+/// can neither keep a session it opened nor be reached for again by this
+/// node's reconnect logic. It is destructive: admitting the peer again lifts
+/// the bar but does not restore its replicator registration, which this call
+/// drops, because otherwise this node would keep dialling a peer it has
+/// barred.
+///
+/// The denial lives only as long as the node: a restart forgets the bar, and
+/// the node's `pinc_allowed_peers` decides again, though the replicator
+/// registration a denial dropped stays dropped. The caller's identity is
+/// checked as every P2P call's is, needing node access control's
+/// `P2pPeerDisconnect`.
+///
+/// # Safety
+///
+/// As [`defra_p2p_allow_peer_sized`].
+#[no_mangle]
+pub unsafe extern "C" fn defra_p2p_deny_peer_sized(
+    target: usize,
+    peer_id: *const c_char,
+    opts: *const DefraP2POptions,
+    opts_size: u32,
+) -> DefraResult {
+    let opts = options!(opts, opts_size);
+    p2p::defra_p2p_deny_peer(target, peer_id, opts.identity)
+}

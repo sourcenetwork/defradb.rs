@@ -10,6 +10,22 @@ fn a_node_without_p2p_has_no_addresses_but_refuses_peer_calls() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.node.p2p_peer_admission")]
+fn peer_admission_needs_p2p() {
+    let node = node_with(local_options());
+    let peer = cstr("ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6");
+    assert_eq!(
+        err(unsafe { defra_p2p_allow_peer(node, peer.as_ptr(), 0) }),
+        ERR_NO_P2P
+    );
+    assert_eq!(
+        err(unsafe { defra_p2p_deny_peer(node, peer.as_ptr(), 0) }),
+        ERR_NO_P2P
+    );
+    close(node);
+}
+
+#[test]
 fn a_filtered_replicator_refuses_filters_that_are_not_json() {
     let node = node_with(local_options());
     let collections = cstr("User");
@@ -101,6 +117,7 @@ fn a_bad_timeout_fails_before_syncing() {
 /// feature does not have.
 #[cfg(feature = "p2p")]
 mod pinc {
+    use std::ffi::CString;
     use std::time::Duration;
 
     use serde_json::{json, Value};
@@ -121,6 +138,10 @@ mod pinc {
         })
     }
 
+    /// A valid pinc peer id no node in these tests runs with: a node started
+    /// with it alone admits nobody that dials.
+    const UNRELATED_PEER: &str = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
+
     /// The loopback address other peers reach `node` at.
     fn address(node: usize) -> String {
         wait_for(Duration::from_secs(10), || {
@@ -133,6 +154,26 @@ mod pinc {
                 .map(str::to_string)
                 .ok_or_else(|| format!("the node never listened: {info}"))
         })
+    }
+
+    /// The peer id `address` names.
+    fn peer_id(address: &str) -> &str {
+        address.split('@').next().unwrap_or_default()
+    }
+
+    /// Dials `address` from `node`, tolerating either outcome of a refused
+    /// dial: the call can fail, or answer before the peer's refusal lands and
+    /// the peer closes the session at once. The caller asserts what the node
+    /// being dialled admits.
+    fn dial(node: usize, address: &CString) {
+        let _ = crate::test_support::take(unsafe { defra_p2p_connect(node, address.as_ptr(), 0) });
+    }
+
+    /// How many peers `node` is connected to.
+    fn connected(node: usize) -> usize {
+        ok_json(defra_p2p_peer_list(node, 0))
+            .as_array()
+            .map_or(0, Vec::len)
     }
 
     /// `pinc_public_addrs` reach the node: its peer info lists them ahead
@@ -323,6 +364,115 @@ mod pinc {
         ok(unsafe { defra_p2p_disconnect(first, second_address.as_ptr(), 0) });
         close(first);
         close(second);
+    }
+
+    /// A peer the node's explicit allowlist refuses is let in when a host
+    /// admits it at runtime, without a restart, and no other peer is.
+    #[test]
+    #[mantra_macros::req_test("defra.node.p2p_peer_admission")]
+    fn a_peer_the_allowlist_refuses_connects_once_allowed_at_runtime() {
+        let node_a = p2p_node();
+        let node_c = p2p_node();
+        let listen = cstr("127.0.0.1:0");
+        let unrelated = cstr(UNRELATED_PEER);
+        let node_b = node_with(NodeInitOptions {
+            disable_p2p: 0,
+            listening_addresses: listen.as_ptr(),
+            pinc_allowed_peers: unrelated.as_ptr(),
+            ..local_options()
+        });
+        let address_a = address(node_a);
+        let peer_a = cstr(peer_id(&address_a));
+        let address_b = cstr(&address(node_b));
+
+        // The allowlist refuses node_a before admission. Whether the dial
+        // fails at once or comes up for a moment before the peer closes it,
+        // node_b never admits the peer.
+        dial(node_a, &address_b);
+        eventually(json!(0), || json!(connected(node_b)));
+        eventually(json!(0), || json!(connected(node_a)));
+
+        ok(unsafe { defra_p2p_allow_peer(node_b, peer_a.as_ptr(), 0) });
+        ok(unsafe { defra_p2p_connect(node_a, address_b.as_ptr(), 0) });
+        eventually(json!(1), || json!(connected(node_a)));
+        eventually(json!(1), || json!(connected(node_b)));
+
+        // Admission widened the allowlist by exactly one peer.
+        dial(node_c, &address_b);
+        eventually(json!(0), || json!(connected(node_c)));
+        assert_eq!(connected(node_b), 1);
+
+        close(node_a);
+        close(node_b);
+        close(node_c);
+    }
+
+    /// A denied peer's connection is cut, it cannot reconnect, and the node
+    /// refuses its own dial to the peer too, until it is admitted again.
+    #[test]
+    #[mantra_macros::req_test("defra.node.p2p_peer_admission")]
+    fn a_denied_peer_is_cut_off_and_neither_admitted_nor_dialled() {
+        let node_a = p2p_node();
+        let node_b = p2p_node();
+        let address_a = address(node_a);
+        let peer_a = cstr(peer_id(&address_a));
+        let address_a = cstr(&address_a);
+        let address_b = cstr(&address(node_b));
+
+        ok(unsafe { defra_p2p_connect(node_a, address_b.as_ptr(), 0) });
+        eventually(json!(1), || json!(connected(node_b)));
+
+        ok(unsafe { defra_p2p_deny_peer(node_b, peer_a.as_ptr(), 0) });
+        eventually(json!(0), || json!(connected(node_b)));
+        eventually(json!(0), || json!(connected(node_a)));
+
+        // The denied peer's redial reaches a node that refuses it. node_a's
+        // own connect can answer before that refusal lands, so what the denial
+        // guarantees is that the barring node never admits the peer.
+        dial(node_a, &address_b);
+        eventually(json!(0), || json!(connected(node_b)));
+        eventually(json!(0), || json!(connected(node_a)));
+
+        // The bar holds in the other direction: node_b refuses its own dial
+        // outright, so its reconnect logic cannot undo the denial.
+        let outbound = err(unsafe { defra_p2p_connect(node_b, address_a.as_ptr(), 0) });
+        assert!(!outbound.is_empty(), "a refused dial reports why");
+        assert_eq!(connected(node_b), 0);
+
+        // node_b's allowlist names no peer, so it admits everyone: what brings
+        // node_a back is the lift of the denial alone.
+        ok(unsafe { defra_p2p_allow_peer(node_b, peer_a.as_ptr(), 0) });
+        ok(unsafe { defra_p2p_connect(node_a, address_b.as_ptr(), 0) });
+        eventually(json!(1), || json!(connected(node_b)));
+
+        close(node_a);
+        close(node_b);
+    }
+
+    /// A malformed peer id is refused with the message the node's start would
+    /// refuse it with, not silently ignored.
+    #[test]
+    #[mantra_macros::req_test("defra.node.p2p_peer_admission")]
+    fn a_malformed_peer_id_is_refused_with_the_allowlists_message() {
+        let node = p2p_node();
+        let malformed = "not-a-peer";
+        let startup = defra_pinc::check_allowed_peer(malformed)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            startup.starts_with("invalid pinc allowlist entry"),
+            "{startup}"
+        );
+        let peer = cstr(malformed);
+        assert_eq!(
+            err(unsafe { defra_p2p_allow_peer(node, peer.as_ptr(), 0) }),
+            startup
+        );
+        assert_eq!(
+            err(unsafe { defra_p2p_deny_peer(node, peer.as_ptr(), 0) }),
+            startup
+        );
+        close(node);
     }
 
     #[test]

@@ -41,12 +41,14 @@ fn the_mobile_and_peer_calls_take_a_handle_and_their_options() {
         crate::api::p2p::defra_p2p_info_sized,
         crate::api::p2p::defra_p2p_peer_list_sized,
     ];
-    let address_calls: [AddressCall; 3] = [
+    let address_calls: [AddressCall; 5] = [
         crate::api::p2p::defra_p2p_connect_sized,
         crate::api::p2p::defra_p2p_disconnect_sized,
+        crate::api::p2p::defra_p2p_allow_peer_sized,
+        crate::api::p2p::defra_p2p_deny_peer_sized,
         crate::api::p2p::defra_mobile_peer_details_sized,
     ];
-    assert_eq!(node_calls.len() + address_calls.len(), 8);
+    assert_eq!(node_calls.len() + address_calls.len(), 10);
 }
 
 #[test]
