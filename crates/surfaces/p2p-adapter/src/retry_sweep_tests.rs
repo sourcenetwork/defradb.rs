@@ -162,9 +162,6 @@ impl TransportDocPusher for ScriptedPusher {
     ) -> P2PResult<crate::PersistedReplicatorRemoval> {
         unreachable!()
     }
-    async fn delete_persisted_replicator(&self, _p: &str) -> P2PResult<()> {
-        unreachable!()
-    }
     async fn persist_p2p_documents(&self, _d: &[String]) -> P2PResult<()> {
         unreachable!()
     }

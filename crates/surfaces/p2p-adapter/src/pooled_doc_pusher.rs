@@ -265,12 +265,6 @@ impl TransportDocPusher for PooledDocPusher {
             .await
     }
 
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()> {
-        let peer_id = peer_id.to_owned();
-        self.on_pool(move |inner| async move { inner.delete_persisted_replicator(&peer_id).await })
-            .await
-    }
-
     async fn remove_persisted_replicator_collections(
         &self,
         peer_id: &str,
@@ -394,9 +388,6 @@ mod tests {
                 info: None,
                 removed: None,
             })
-        }
-        async fn delete_persisted_replicator(&self, _: &str) -> P2PResult<()> {
-            self.note()
         }
         async fn persist_p2p_documents(&self, _: &[String]) -> P2PResult<()> {
             self.note()

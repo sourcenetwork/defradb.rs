@@ -156,8 +156,6 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
         Ok(())
     }
 
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()>;
-
     /// Remove `collections` from `peer_id`'s stored record (all of it when
     /// `collections` is empty) in the transaction that reads it, and return the
     /// record left, the row it deleted, and the incarnation that owns them, for
@@ -621,13 +619,6 @@ where
             .map_err(|error| {
                 P2PError::persistence(format!("failed to persist replicator: {error}"))
             })
-    }
-
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()> {
-        let peerstore = self.db.peerstore();
-        peerstore.delete_replicator(peer_id).await.map_err(|error| {
-            P2PError::persistence(format!("failed to delete persisted replicator: {error}"))
-        })
     }
 
     async fn remove_persisted_replicator_collections(
