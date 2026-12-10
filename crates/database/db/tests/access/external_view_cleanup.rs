@@ -32,7 +32,7 @@ const FIRST_VIEW: &str = r#"type FirstView @materialized(if: false) @branchable 
 const ONE_MATERIALIZED_VIEW: &str = r#"type UserView @materialized(if: true) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
 /// Not materialized, so it claims no refresh action a twin would wait on.
-const LIVE_VIEW: &str = r#"type UserView @materialized(if: false) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
+pub(super) const LIVE_VIEW: &str = r#"type UserView @materialized(if: false) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
 fn materialized_view() -> CollectionVersion {
     let mut view = query::parse_sdl(r#"type UserView { name: String }"#)
@@ -50,7 +50,7 @@ fn materialized_view() -> CollectionVersion {
     view
 }
 
-fn as_alice() -> RequestContext {
+pub(super) fn as_alice() -> RequestContext {
     RequestContext::default().with_identity(Some(alice().to_string()))
 }
 
@@ -64,7 +64,7 @@ async fn add_view(
 }
 
 /// The collection IDs `sdl`'s views get, read from a node of their own.
-async fn view_ids(sdl: &str) -> Vec<String> {
+pub(super) async fn view_ids(sdl: &str) -> Vec<String> {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let remote = RemoteAcp::new();
     let node = node(store.clone(), gate(&remote, store), true).await;

@@ -511,6 +511,14 @@ A build, refresh or bootstrap error leaves the previous definitions and caches i
 
 Refresh action records are visible outside the caller transaction. A refresh reports IN_PROGRESS while building a view, clears its record on success, and retains an error (including `collection not found`) when that view fails. Discarding the caller transaction rolls back cache changes and leaves the action outcome intact. If autocommit cannot register every selected action, no new action records are published. An autocommit AddView registers one refresh action per materialized view across all attempts and publishes COMPLETED once the view and its cache commit. A terminal failure after registration retains an ERRORED action without publishing COMPLETED.
 
+# `defra.view.add_checks.acp_cleanup.explicit_snapshot`: An explicit AddView does not wait on its own snapshot
+
+- **Parents:** ["defra.view.add_checks.acp_cleanup.twin"]
+- **Scenarios:** ["access::external_view_snapshot::an_explicit_add_view_returns_when_its_snapshot_holds_a_cleanup_claim"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_snapshot.rs: no testo client can seed an external ACP cleanup claim inside a caller-owned transaction snapshot"
+
+An AddView whose explicit transaction snapshot holds a cleanup claim returns the typed cleanup error `view ACP cleanup is in progress; retry the transaction after cleanup completes`. It does not wait and retry the unchanged snapshot. The failed statement leaves no view or registration and restores its savepoint, so the caller can still commit its earlier statements. Autocommit can wait and try a fresh transaction.
+
 # `defra.view.atomic_materialization.actions.indeterminate`: An uncertain AddView does not leave an unfinished refresh action
 
 - **Parents:** ["defra.view.atomic_materialization.actions"]

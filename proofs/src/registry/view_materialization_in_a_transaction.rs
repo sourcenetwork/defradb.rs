@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "View materialization in a transaction",
+        name: "INV_ExplicitDoesNotRetry / INV_ExplicitNeverSucceeds: waiting for cleanup cannot refresh a caller-owned snapshot",
+        axis: Tla,
+        anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections",
+        model_ref: "MC_ViewAcpCleanupWait_{Green_Explicit,Green_Autocommit,Red_RetryExplicit}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/access/external_view_snapshot.rs an_explicit_add_view_returns_when_its_snapshot_holds_a_cleanup_claim",
+    },
+    Property {
+        family: "View materialization in a transaction",
+        name: "explicit_returns / waiting_is_autocommit: an explicit cleanup observation returns to its caller instead of waiting",
+        axis: Lean,
+        anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections",
+        model_ref: "ViewAcpCleanupWait.explicit_returns / ViewAcpCleanupWait.waiting_is_autocommit",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/access/external_view_snapshot.rs an_explicit_add_view_returns_when_its_snapshot_holds_a_cleanup_claim",
+    },
+    Property {
+        family: "View materialization in a transaction",
         name: "INV_Isolated / INV_OwnWrites / INV_Savepoint / INV_WholeCommit",
         axis: Tla,
         anchor: "crates/database/db/src/view/ops.rs DB::refresh_views_with_txn; crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections, DbTransactionRegistry::refresh_views_in_txn; crates/database/db/src/downsample/execute.rs DB::bootstrap_downsamples_with_txn",

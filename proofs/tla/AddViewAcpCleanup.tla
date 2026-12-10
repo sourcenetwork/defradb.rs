@@ -9,7 +9,8 @@
 \* abandon_view_acp_registrations, DB::claim_view_acp_cleanup,
 \* DB::finish_view_acp_cleanup, DbTxn::stage_view_acp_registration and
 \* OwedAcpRegistration::run_keeping_prefix in crates/database/db/src.
-CONSTANTS TrackPrefix, CheckCatalog, PerObject, HonorActionRecord, Tombstone, TwinAfterRead, AtomicClaim, PartialTwin, TrackAction
+CONSTANTS TrackPrefix, CheckCatalog, PerObject, HonorActionRecord, Tombstone, TwinAfterRead, AtomicClaim, PartialTwin, TrackAction, SettleOnlyTracked
+\* SettleOnlyTracked is the Rust guard that settles only an existing action lease.
 \* TrackPrefix records whether a partial provider registration remembers its prefix.
 \* CheckCatalog keeps cleanup from taking an object a committed view already uses.
 \* PerObject decides one object at a time instead of abandoning the whole batch.
@@ -122,14 +123,14 @@ Undo == \* Cleanup unregisters one claimed object and fails the refresh action.
   /\ \E o \in claimed: undone' = undone \cup {o} \* The object is recorded as undone.
   /\ reg' = [o \in Objects |-> IF o \in claimed THEN FALSE ELSE reg[o]] \* The provider forgets the claimed object.
   /\ cleaned' = IF Tombstone THEN cleaned \cup claimed ELSE cleaned \* A tombstone makes the next AddView check the provider again.
-  /\ actionFailed' = actionTracked \* A terminal cleanup records an ERRORED action for materialized views.
+  /\ actionFailed' = IF SettleOnlyTracked THEN actionTracked ELSE TRUE \* Only a materialized view has an action to fail.
   /\ phase' = "read" /\ claimed' = {} \* Continue with any remaining eligible objects.
   /\ UNCHANGED <<outcome, actionTracked, actionRecord, mine, needed, seen, twinChecked>> \* Undo defines and forgets no view.
 
 FinishCleanup == \* Cleanup ends once no eligible object remains.
   /\ phase = "read" /\ Eligible = {} \* Nothing has to be claimed or unregistered.
   /\ phase' = "done" \* The request returns its failure or uncertainty.
-  /\ actionFailed' = (actionFailed \/ (actionTracked /\ (mine \ undone) /= {})) \* The action outcome is settled for this request.
+  /\ actionFailed' = (actionFailed \/ ((~SettleOnlyTracked \/ actionTracked) /\ (mine \ undone) /= {})) \* Settle only the action this request actually registered.
   /\ UNCHANGED <<outcome, actionTracked, actionRecord, reg, mine, needed, seen, claimed, cleaned, undone, twinChecked>> \* Finishing has no provider effect.
 
 Next == RegisterAll \/ RegisterPartial \/ TwinCheck \/ TwinReregister \/ TwinCommit \/ TwinCommitAfterCleanup \/ CommitOk \/ CommitFail \/ CommitUnknownLanded \/ CommitUnknownLost \/ Keep \/ ReadCatalog \/ ClaimCleanup \/ Undo \/ FinishCleanup \/ UNCHANGED vars \* Any listed step, or waiting.
