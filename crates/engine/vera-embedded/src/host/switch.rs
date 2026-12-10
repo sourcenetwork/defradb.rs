@@ -43,18 +43,29 @@ impl HostedNode {
     }
 
     /// Wait for a verified successor that prevents this host from serving as active.
-    pub async fn superseded_at_start(&self) -> HostError {
+    pub async fn superseded_at_start(&self) -> TermCertificate {
         if !self.is_active().await {
             return std::future::pending().await;
         }
-        let Some(certificate) = self.demoted().await else {
-            return std::future::pending().await;
-        };
-        let slot = self.held.read().await;
-        if let Some(node) = slot.node.as_ref() {
+        match self.demoted().await {
+            Some(certificate) => certificate,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Preserve the former holder's transport proof and report the certified successor.
+    pub async fn prepare_superseded_restart(&self, certificate: TermCertificate) -> HostError {
+        let cache = async {
+            let slot = self.held.read().await;
+            let Some(node) = slot.node.as_ref() else {
+                return;
+            };
             if let Err(error) = node.cache_follow_transport(&certificate.change).await {
                 tracing::warn!(%error, "could not cache the former holder's transport proof");
             }
+        };
+        if let Err(error) = self.edge.timeout(self.stop_deadline, cache).await {
+            tracing::warn!(%error, "could not finish caching the former holder's transport proof");
         }
         HostError::Start(EmbedError::Term(vera_node::TermRefusal::Superseded(
             Box::new(certificate),

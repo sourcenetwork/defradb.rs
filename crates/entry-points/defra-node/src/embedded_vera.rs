@@ -60,17 +60,28 @@ pub(crate) async fn start(
     // The former holder can learn the certified successor while ACP is still
     // waiting for a fresh header. Return the term refusal so the caller can
     // reopen the host as a backup.
-    let provider = match select(
-        std::pin::pin!(node.superseded_at_start()),
-        std::pin::pin!(provider),
-    )
-    .await
-    {
-        Either::Left((superseded, _)) => {
+    let startup = {
+        match select(
+            std::pin::pin!(node.superseded_at_start()),
+            std::pin::pin!(provider),
+        )
+        .await
+        {
+            Either::Left((superseded, _)) => Err(superseded),
+            Either::Right((provider, _)) => Ok(provider),
+        }
+    };
+    let provider = match startup {
+        Err(certificate) => {
+            tracing::debug!(
+                term = certificate.change.term,
+                "embedded Vera startup discovered a successor"
+            );
+            let superseded = node.prepare_superseded_restart(certificate).await;
             node.stop().await?;
             return Err(Error::EmbeddedVera(superseded.into()));
         }
-        Either::Right((provider, _)) => Arc::new(provider.map_err(Error::VeraProvider)?),
+        Ok(provider) => Arc::new(provider.map_err(Error::VeraProvider)?),
     };
     let mut setup = verified_acp_setup(provider, edge, config.tuning.request_timeout, store);
     setup.embedded_vera = Some(node);
