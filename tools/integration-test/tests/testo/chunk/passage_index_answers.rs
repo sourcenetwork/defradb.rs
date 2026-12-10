@@ -7,7 +7,7 @@ use integration_test::m;
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
 
-use super::embed_support::{model_embedded, paragraph};
+use super::embed_support::{model_embedded, paragraph, vectors_written};
 use super::passage_support::{add_exact_collection, explained_passages, passages, SIM};
 use super::rank_support::{add_article_about, score, CHUNK_FIELDS, CHUNK_VECTOR_INDEX};
 use super::support::CHUNKS;
@@ -50,6 +50,7 @@ fn two_chunks() -> Value {
 #[mantra_macros::req_test("defra.chunk.passage.index_answers")]
 fn a_page_reads_only_the_chunks_the_index_returned() {
     let mut actions = long_and_half();
+    actions.push(vectors_written(None));
     actions.extend([
         Request {
             request: format!(
@@ -74,6 +75,7 @@ fn a_page_reads_only_the_chunks_the_index_returned() {
 #[mantra_macros::req_test("defra.chunk.passage.source")]
 fn a_passage_shows_its_article() {
     let mut actions = long_and_half();
+    actions.push(vectors_written(None));
     actions.extend([
         passages(
             ", limit: 2",
@@ -93,6 +95,7 @@ fn a_passage_shows_its_article() {
 #[mantra_macros::req_test("defra.chunk.passage.offset")]
 fn an_offset_skips_the_nearest_passages() {
     let mut actions = long_and_half();
+    actions.push(vectors_written(None));
     actions.extend([
         passages(
             ", limit: 1, offset: 1",
@@ -116,6 +119,7 @@ fn equal_scores_keep_the_order_of_the_unlimited_query() {
         add_exact_collection(None, None),
         add_article_about("one", &["rivers"; 4], None),
         add_article_about("two", &["rivers"; 4], None),
+        vectors_written(None),
         Request {
             request: format!(
                 "query {{

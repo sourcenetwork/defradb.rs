@@ -6,7 +6,7 @@ use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
 
-use super::embed_support::model_embedded;
+use super::embed_support::{model_embedded, vectors_written};
 use super::passage_support::{add_exact_collection, index_unused, SIM};
 use super::rank_support::{add_article_about, body_about, score};
 use super::support::CHUNKS;
@@ -45,6 +45,7 @@ fn other_passage_queries_score_every_chunk_and_say_why() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         Request {
             request: format!(
                 r#"query {{ {CHUNKS}(filter: {{text: {{_like: "%engines%"}}}}) {{ _docID }} }}"#

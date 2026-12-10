@@ -57,6 +57,8 @@ pub(crate) struct Page {
     pub(crate) size: PageSize,
     /// Items to carry forward untried: they failed and wait for a retry.
     pub(crate) skip: RapidHashSet<u64>,
+    /// Items that failed before and are asked again, after the others.
+    pub(crate) retried: RapidHashSet<u64>,
 }
 
 /// What planning a page found.

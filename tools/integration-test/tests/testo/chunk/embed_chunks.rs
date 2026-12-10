@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::embed_support::{
     add_embedded_collection, chunks_have_vectors, embedding_input, model_embedded, paragraph,
+    vectors_written,
 };
 use super::support::add_article;
 
@@ -40,6 +41,7 @@ fn each_chunk_is_embedded_on_its_own_text() {
         model_embedded(&[]),
         add_embedded_collection(None),
         add_article(&body(None), "article"),
+        vectors_written(None),
         model_embedded(&inputs(&chunks(None))),
         chunks_have_vectors(&chunks(None), None),
     ])
@@ -54,6 +56,7 @@ fn editing_one_paragraph_embeds_only_its_new_chunk() {
         model_embedded(&[]),
         add_embedded_collection(None),
         add_article(&body(None), "article"),
+        vectors_written(None),
         model_embedded(&inputs(&chunks(None))),
         UpdateDoc {
             collection: "Article".into(),
@@ -62,6 +65,7 @@ fn editing_one_paragraph_embeds_only_its_new_chunk() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         model_embedded(&[embedding_input(&edited[1])]),
         chunks_have_vectors(&edited, None),
     ])

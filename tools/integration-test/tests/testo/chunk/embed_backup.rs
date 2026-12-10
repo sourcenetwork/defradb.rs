@@ -1,19 +1,21 @@
 //! A backup keeps the chunk vectors, so importing it needs no model
-//! (`defra.chunk.embed.backup`). A backup without them embeds the chunks again,
-//! and a failing model fails that import (`defra.chunk.embed.backup_reembeds`).
+//! (`defra.chunk.embed.backup`). Chunks it holds no vector for are owed theirs
+//! after the import (`defra.chunk.embed.backup_reembeds`).
 
 use integration_test::actions::{
-    Actions, AddCollection, ExportBackup, ImportBackup, NewNode, Request,
+    Actions, AddCollection, EmbeddingModel, ExportBackup, ImportBackup, NewNode, Request,
 };
+use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::embed_failure::{model_fails, MODEL_FAILED};
+use super::embed_failure::{model_answers, model_fails, MODEL_FAILED};
 use super::embed_support::{
-    chunks_have_vectors, chunks_of, embedded_schema, embedding_input, model_embedded,
+    chunks_have_no_vectors, chunks_have_vectors, chunks_of, embedded_schema, embedding_input,
+    embedding_status, embedding_status_becomes, model_embedded, vectors_written,
 };
-use super::support::{add_article_on, body, no_chunks, on, update_article_on, CHUNKS};
+use super::support::{add_article_on, body, on, update_article_on, CHUNKS};
 
 const PARAGRAPHS: usize = 3;
 
@@ -26,8 +28,53 @@ fn exported() -> Vec<Actions> {
 /// back before the export: the article keeps its create, so its `_docID`, but
 /// its chunks name the commit that changed it back.
 fn exported_after(edit: Option<&str>) -> Vec<Actions> {
+    let mut actions = with_article();
+    if let Some(topic) = edit {
+        let inputs: Vec<String> = chunks_of(PARAGRAPHS, topic)
+            .iter()
+            .map(|chunk| embedding_input(chunk))
+            .collect();
+        actions.extend([
+            update_article_on("article", &body(PARAGRAPHS, topic), Some("db0")),
+            vectors_written(Some("db0")),
+            model_embedded(&inputs),
+            // The node's embedding cache answers the texts it embedded before.
+            update_article_on("article", &body(PARAGRAPHS, "rivers"), Some("db0")),
+            vectors_written(Some("db0")),
+            model_embedded(&[]),
+        ]);
+    }
+    actions.push(export());
+    actions
+}
+
+/// [`two_nodes`] with an embedded article on `db0`.
+fn with_article() -> Vec<Actions> {
     let chunks = chunks_of(PARAGRAPHS, "rivers");
     let inputs: Vec<String> = chunks.iter().map(|chunk| embedding_input(chunk)).collect();
+    let mut actions = two_nodes();
+    actions.extend([
+        add_article_on(&body(PARAGRAPHS, "rivers"), "article", Some("db0")),
+        vectors_written(Some("db0")),
+        model_embedded(&inputs),
+    ]);
+    actions
+}
+
+fn export() -> Actions {
+    ExportBackup {
+        common: Common {
+            node: Some("db0".into()),
+            capture: captures([("backup", "/content")]),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+    .into()
+}
+
+/// The model, then two nodes that declare the embedded schema.
+fn two_nodes() -> Vec<Actions> {
     let mut actions = vec![model_embedded(&[])];
     for node in ["db0", "db1"] {
         actions.push(
@@ -48,39 +95,12 @@ fn exported_after(edit: Option<&str>) -> Vec<Actions> {
             .into(),
         );
     }
-    actions.extend([
-        add_article_on(&body(PARAGRAPHS, "rivers"), "article", Some("db0")),
-        model_embedded(&inputs),
-    ]);
-    if let Some(topic) = edit {
-        let inputs: Vec<String> = chunks_of(PARAGRAPHS, topic)
-            .iter()
-            .map(|chunk| embedding_input(chunk))
-            .collect();
-        actions.extend([
-            update_article_on("article", &body(PARAGRAPHS, topic), Some("db0")),
-            model_embedded(&inputs),
-            // The node's embedding cache answers the texts it embedded before.
-            update_article_on("article", &body(PARAGRAPHS, "rivers"), Some("db0")),
-            model_embedded(&[]),
-        ]);
-    }
-    actions.extend([ExportBackup {
-        common: Common {
-            node: Some("db0".into()),
-            capture: captures([("backup", "/content")]),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .into()]);
     actions
 }
 
-fn import(expected_error: Option<&str>) -> Actions {
+fn import() -> Actions {
     ImportBackup {
         import_content: Text::reference("backup"),
-        expected_error: expected_error.map(str::to_owned),
         common: on(Some("db1")),
         ..Default::default()
     }
@@ -135,7 +155,8 @@ fn importing_a_backup_keeps_the_chunk_vectors() {
     actions.extend([
         capture_chunk_ids("db0"),
         model_fails().into(),
-        import(None),
+        import(),
+        embedding_status(json!({ "pending": 0, "failing": 0 }), Some("db1")),
         model_embedded(&[]),
         chunks_have_vectors(&chunks, Some("db1")),
         same_chunk_ids("db1", &chunks),
@@ -153,7 +174,8 @@ fn importing_an_edited_articles_backup_keeps_its_chunk_ids() {
     actions.extend([
         capture_chunk_ids("db0"),
         model_fails().into(),
-        import(None),
+        import(),
+        embedding_status(json!({ "pending": 0, "failing": 0 }), Some("db1")),
         model_embedded(&[]),
         chunks_have_vectors(&chunks, Some("db1")),
         same_chunk_ids("db1", &chunks),
@@ -170,10 +192,9 @@ fn backup_without_vectors() -> Text {
     Text::from(file.to_string())
 }
 
-fn import_without_vectors(expected_error: Option<&str>) -> Actions {
+fn import_without_vectors() -> Actions {
     ImportBackup {
         import_content: backup_without_vectors(),
-        expected_error: expected_error.map(str::to_owned),
         common: on(Some("db1")),
         ..Default::default()
     }
@@ -187,7 +208,8 @@ fn importing_a_backup_without_vectors_embeds_the_chunks_again() {
     let inputs: Vec<String> = chunks.iter().map(|chunk| embedding_input(chunk)).collect();
     let mut actions = exported();
     actions.extend([
-        import_without_vectors(None),
+        import_without_vectors(),
+        vectors_written(Some("db1")),
         model_embedded(&inputs),
         chunks_have_vectors(&chunks, Some("db1")),
     ]);
@@ -198,19 +220,63 @@ fn importing_a_backup_without_vectors_embeds_the_chunks_again() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.backup_reembeds")]
-fn importing_a_backup_without_vectors_while_the_model_fails_reports_it() {
+fn importing_a_backup_without_vectors_while_the_model_fails_owes_them() {
+    let chunks = chunks_of(PARAGRAPHS, "rivers");
     let mut actions = exported();
     actions.extend([
         model_fails().into(),
-        import_without_vectors(Some(MODEL_FAILED)),
+        import_without_vectors(),
         Request {
-            request: "query { Article { _docID } }".into(),
-            expected_data: json!({ "Article": [] }),
+            request: "query { Article { title } }".into(),
+            expected_data: json!({ "Article": [{ "title": "t" }] }),
             common: on(Some("db1")),
             ..Default::default()
         }
         .into(),
-        no_chunks(Some("db1")),
+        chunks_have_no_vectors(&chunks, Some("db1")),
+        embedding_status_becomes(
+            json!({ "pending": PARAGRAPHS, "failing": PARAGRAPHS, "error": MODEL_FAILED }),
+            Some("db1"),
+        ),
+        model_answers().into(),
+        vectors_written(Some("db1")),
+        chunks_have_vectors(&chunks, Some("db1")),
+    ]);
+    let mut case = TestCase::from_actions(actions);
+    case.without_db = true;
+    case.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.embed.backup_reembeds")]
+fn importing_a_backup_taken_while_chunks_waited_embeds_them() {
+    let chunks = chunks_of(PARAGRAPHS, "rivers");
+    let waits = PARAGRAPHS - 1;
+    let refuses = |part: &str| -> Actions {
+        EmbeddingModel {
+            refuses: Some(part.into()),
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut actions = two_nodes();
+    actions.extend([
+        refuses(&format!("Paragraph {waits}")),
+        add_article_on(&body(PARAGRAPHS, "rivers"), "article", Some("db0")),
+        embedding_status_becomes(
+            json!({ "pending": 1, "failing": 1, "error": m::nonempty_string() }),
+            Some("db0"),
+        ),
+        capture_chunk_ids("db0"),
+        export(),
+        refuses(""),
+        vectors_written(Some("db0")),
+        model_embedded(&[embedding_input(&chunks[waits])]),
+        import(),
+        vectors_written(Some("db1")),
+        model_embedded(&[embedding_input(&chunks[waits])]),
+        chunks_have_vectors(&chunks, Some("db1")),
+        same_chunk_ids("db1", &chunks),
     ]);
     let mut case = TestCase::from_actions(actions);
     case.without_db = true;

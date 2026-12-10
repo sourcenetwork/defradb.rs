@@ -607,6 +607,9 @@ where
             }
         }
 
+        if target_schema.is_generated() {
+            crate::chunk::embed::gone::ask_on_commit(txn, &self.remote_owed.requests)?;
+        }
         let active = target_schema.is_active;
         if active {
             txn.uncache_collection(&name);

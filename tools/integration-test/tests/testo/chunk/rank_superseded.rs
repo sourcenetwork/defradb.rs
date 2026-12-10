@@ -6,7 +6,7 @@ use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::embed_support::{add_embedded_collection, model_embedded};
+use super::embed_support::{add_embedded_collection, model_embedded, vectors_written};
 use super::rank_support::{add_article_about, body_about, ranked, score};
 use super::support::chunk_texts_are;
 
@@ -26,6 +26,7 @@ fn a_replaced_chunk_does_not_rank_its_article() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         UpdateDoc {
             collection: "Article".into(),
             doc_id: Text::reference("edited"),
@@ -36,6 +37,7 @@ fn a_replaced_chunk_does_not_rank_its_article() {
         // The rivers chunk, nearest of all, is gone with the edit.
         chunk_texts_are(&[&body_about(&["music"])], None),
         add_article_about("half", &["rivers and engines"], None),
+        vectors_written(None),
         ranked(
             ", limit: 1",
             json!([{ "title": "half", "sim": score([1.0, 1.0, 0.0]) }]),

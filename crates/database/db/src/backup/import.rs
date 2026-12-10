@@ -464,8 +464,8 @@ fn create_error(collection: &str, message: String) -> String {
     }
 }
 
-/// The embedding answers the file's chunk vectors give: each chunk's text,
-/// asked of this node's model, answered with the vector the file holds.
+/// What the file's chunks hand the chunks made from the parents' text: the
+/// commit each names, and its vectors, so the model is not asked for them.
 fn known_vectors<S>(
     database: &Arc<DB<S>>,
     root: &Map<String, JsonValue>,
@@ -473,7 +473,6 @@ fn known_vectors<S>(
 where
     S: Store + 'static,
 {
-    let config = database.options().embedding_config();
     let mut known = RapidHashMap::default();
     for (collection_name, docs_value) in root {
         let Some(collection) = database
@@ -532,26 +531,17 @@ where
                 );
                 known.insert(request, Arc::from(source.as_bytes()));
             }
-            let mut chunk = Document::new(collection.schema_arc());
-            chunk
-                .set(
-                    schema::CHUNK_TEXT_FIELD,
-                    document::NormalValue::String(text.to_string()),
-                )
-                .map_err(|e| invalid(e.to_string()))?;
             for embedding in &schema.vector_embeddings {
                 let Some(vector) = doc_map.get(&embedding.field_name) else {
                     continue;
                 };
                 let vector: Vec<f64> = serde_json::from_value(vector.clone())
                     .map_err(|e| invalid(format!("{}: {e}", embedding.field_name)))?;
-                // A node without a model or URL for it asks for nothing, so
-                // there is nothing to answer.
-                let Ok(request) = crate::search::embedding::prepared_embedding_request(
-                    embedding, &chunk, &config,
-                ) else {
-                    continue;
-                };
+                let request = crate::chunk::source::imported_vector_request(
+                    collection.resolved_root_id(),
+                    &embedding.field_name,
+                    &chunk_split::hash::text_hash(text),
+                );
                 let answer = serde_json::to_vec(&vector).map_err(|e| invalid(e.to_string()))?;
                 known.insert(request, Arc::from(answer));
             }

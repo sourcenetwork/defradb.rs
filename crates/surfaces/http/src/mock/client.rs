@@ -178,6 +178,15 @@ impl db::Client for MockClient {
         Ok(())
     }
 
+    async fn embedding_status(
+        &self,
+        context: &RequestContext,
+        name: &str,
+    ) -> Result<db::chunk::embed::EmbeddingStatus> {
+        self.record("embedding_status", context, &[Some(name)]);
+        Ok(db::chunk::embed::EmbeddingStatus::default())
+    }
+
     async fn export_backup(
         &self,
         context: &RequestContext,

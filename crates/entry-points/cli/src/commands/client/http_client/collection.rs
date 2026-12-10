@@ -52,6 +52,19 @@ impl HttpClient {
         response.json().await
     }
 
+    /// How many chunks of collection `name` still wait for their vectors.
+    pub async fn collection_embeddings(
+        &self,
+        name: &str,
+    ) -> Result<db::chunk::embed::EmbeddingStatus> {
+        let url = format!(
+            "{}/api/v0/collections/{}/embeddings",
+            self.base_url,
+            encode(name)
+        );
+        self.request_json("GET", &url, None).await
+    }
+
     /// Delete one or more collections by name via Go-compatible
     /// `DELETE /collections?name=Users,Books&active-only=true`.
     pub async fn collection_delete(&self, names: &[String], active_only: bool) -> Result<()> {

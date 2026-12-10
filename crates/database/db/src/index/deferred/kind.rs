@@ -181,6 +181,7 @@ where
     let page = Page {
         size,
         skip: skip.clone(),
+        retried: RapidHashSet::default(),
     };
     crate::owed::run_page(
         db,

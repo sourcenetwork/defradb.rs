@@ -12,6 +12,7 @@ pub use user_writes::ensure_admin_changeable;
 
 pub mod access;
 mod config;
+pub mod embed;
 pub(crate) mod follow;
 pub mod guard;
 pub mod id;

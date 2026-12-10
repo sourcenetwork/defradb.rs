@@ -6,7 +6,7 @@ use integration_test::m;
 use integration_test::test_case::TestCase;
 use serde_json::{json, Value};
 
-use super::embed_support::{article_schema, model_embedded};
+use super::embed_support::{article_schema, model_embedded, vectors_written};
 use super::rank_support::{
     add_article, add_article_about, explained, ranked, score, ARTICLE_FIELDS, CHUNK_FIELDS,
     CHUNK_VECTOR_INDEX,
@@ -32,6 +32,7 @@ fn an_article_whose_only_chunk_has_no_index_entry_keeps_its_score() {
         add_article_about("rivers", &["rivers"], None),
         add_article_about("stones", &["stones"], None),
         add_article(json!({ "title": "empty" }), None, None),
+        vectors_written(None),
         ranked(
             ", limit: 5",
             json!([
@@ -69,6 +70,7 @@ fn a_chunk_with_no_index_entry_can_be_its_articles_best() {
         collection(),
         add_article_about("rivers", &["rivers"], None),
         add_article_about("both", &["rivers", "stones"], None),
+        vectors_written(None),
         Request {
             request: "query { Article(order: {_alias: {sim: DESC}}, limit: 5) {
                 title

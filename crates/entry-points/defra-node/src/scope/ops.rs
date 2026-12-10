@@ -341,6 +341,11 @@ macro_rules! standalone_ops {
             /// Every action the node runs or has run, such as index builds.
             fn list_actions() -> crate::Result<Vec<defra_core::ActionExecution>>;
 
+            /// How many chunks of `collection` still wait for their vectors.
+            fn embedding_status(
+                collection: &str,
+            ) -> crate::Result<db::chunk::embed::EmbeddingStatus>;
+
             /// The documents of `collections` (every collection when empty)
             /// as the JSON a backup file holds. Go's `BasicExport`.
             fn export_backup(collections: &[String], pretty: bool) -> crate::Result<String>;
