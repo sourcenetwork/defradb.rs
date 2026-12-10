@@ -492,10 +492,15 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         | DbError::EncryptedIndexMissing(_)
         | DbError::TransactionNotFound(_) => HttpError::NotFound(message),
         DbError::Storage(source) if source.is_not_found() => HttpError::NotFound(message),
-        DbError::Storage(source @ storage::Error::WalLatched(_)) if source.is_storage_full() => {
+        // A latched store refuses the commit before it applies anything. The
+        // database reaches it through either wrapper: `Storage` on one path
+        // and `Datastore(Storage(..))` on the autocommit path a delete takes,
+        // so the latch class comes from the accessor
+        // (`defra.txn.commit_outcome.not_committed`).
+        error if error.is_wal_latched() && error.is_storage_full() => {
             HttpError::StorageFull(message).with_commit_outcome(CommitOutcome::NotCommitted)
         }
-        DbError::Storage(storage::Error::WalLatched(_)) => {
+        error if error.is_wal_latched() => {
             HttpError::Internal(message).with_commit_outcome(CommitOutcome::NotCommitted)
         }
         error if error.is_storage_full() => HttpError::StorageFull(message),

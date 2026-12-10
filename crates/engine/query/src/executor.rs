@@ -425,6 +425,14 @@ impl QueryResponseError {
         self
     }
 
+    /// Whether the engine already decided what this error's write did, so
+    /// that a later pass over the response cannot replace it.
+    pub fn has_commit_outcome(&self) -> bool {
+        self.extensions
+            .as_ref()
+            .is_some_and(|extensions| extensions.outcome.is_some())
+    }
+
     /// Record whether a write was applied. Only `aborted` is safe for a
     /// client to resend unchanged.
     pub fn with_outcome(mut self, outcome: WriteOutcome) -> Self {
