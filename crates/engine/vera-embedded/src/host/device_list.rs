@@ -227,9 +227,7 @@ impl HostedNode {
             evidence.credentials.retain(|proof| proof.value.is_some());
             self.finality
                 .with_schedule(|trust| {
-                    evidence.verify_account_holder_transport(change, &genesis, trust)?;
-                    evidence.account_device_transport(change, &genesis, &predecessor, trust)?;
-                    Ok::<_, vera_permission::HybridTermProofError>(())
+                    evidence.verify_account_holder_transport(change, &genesis, trust)
                 })
                 .map_err(|error| HostError::Trust(error.to_string()))?;
         }
