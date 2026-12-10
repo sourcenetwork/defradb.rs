@@ -107,7 +107,10 @@ Collection cache (`CollectionCacheLayers`):
 
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
-Hybrid pinc identity (`PincHybridIdentity`): every theorem depends on no axioms.
+Hybrid pinc identity (`PincHybridIdentity`): `context_is_the_domain_separator`
+and `same_seed_same_identity` use no axioms; the seven acceptance/rejection
+theorems use `[propext]`, including `mismatched_legacy_public_key_is_refused`
+and `legacy_origin_without_key_still_verifies`.
 
 Local-link identity (`PincLocalLinkIdentity`): `roundtrip` and
 `accepted_kind_is_the_tag` use `[propext]`; `legacy_length_is_not_a_hybrid_proof`
