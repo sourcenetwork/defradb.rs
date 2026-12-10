@@ -105,6 +105,9 @@ pub struct NodeSpec {
     /// not the default.
     pub max_txn_retries: Option<u32>,
     pub deferred_index_sweep: Option<Duration>,
+    /// How often the node's vector rebuild and merge sweep looks for due work,
+    /// if not the default.
+    pub vector_rebuild_sweep: Option<Duration>,
     /// The bytes the node's vector indexes may keep in memory between
     /// searches, if not the default.
     pub vector_memory_budget: Option<u64>,
@@ -674,6 +677,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(every) = spec.deferred_index_sweep {
         builder = builder.with_deferred_index_sweep(every);
+    }
+    if let Some(every) = spec.vector_rebuild_sweep {
+        builder = builder.with_vector_rebuild_sweep(every);
     }
     if let Some(bytes) = spec.vector_memory_budget {
         builder = builder.with_vector_memory_budget(bytes);

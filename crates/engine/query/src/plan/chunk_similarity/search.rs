@@ -105,9 +105,12 @@ impl ChunkSearch<'_> {
             None => Searched::Ranked(found.ranked()),
             Some(gave_up) => {
                 // An index can miss a chunk or hold no entry for it, so only the collection knows the rest.
-                let mut rest = match gave_up {
-                    GaveUp::Budget => None,
-                    _ => rest_of(self.fetcher, self.target, &found.seen, &mut reads).await?,
+                // Only the collection fallback reads them, and a search that left out pending
+                // writes never builds one.
+                let mut rest = if gave_up == GaveUp::Budget || left_out_pending {
+                    None
+                } else {
+                    rest_of(self.fetcher, self.target, &found.seen, &mut reads).await?
                 };
                 let known = found.known();
                 if let Some(rest) = &mut rest {

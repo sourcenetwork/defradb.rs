@@ -13,16 +13,15 @@ use schema::VectorAlgorithm;
 /// How often the sweep looks for due rebuilds. A due check is one meta read
 /// per HNSW index, so a short interval would be cheap; this stays deliberate
 /// because a rebuild that fires is anything but.
-#[cfg(not(target_arch = "wasm32"))]
-const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+pub const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl<S> DB<S>
 where
     S: Store + 'static,
 {
     /// Starts the vector index rebuild job on the database's pool: a sweep
-    /// now, then one every `SWEEP_INTERVAL` on its worker's deadline queue,
-    /// until it is aborted or its worker stops.
+    /// now, then one every [`DbOptions::vector_rebuild_sweep`] on its worker's
+    /// deadline queue, until it is aborted or its worker stops.
     ///
     /// HNSW maintenance is lazy by design: updates keep the graph reachable
     /// but leave waste behind, and a whole-graph rebuild is far too heavy to
@@ -34,6 +33,7 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_vector_rebuild_task(self: Arc<Self>) -> crate::Background {
         let pool = self.pool().cloned();
+        let every = self.options().vector_rebuild_sweep();
         workers::spawn_background(pool.as_ref(), "db::vector_rebuild", move || async move {
             let sweep = || async {
                 if let Err(error) = self.rebuild_due_vector_indexes().await {
@@ -41,7 +41,7 @@ where
                 }
             };
             sweep().await;
-            let Err(error) = workers::every(SWEEP_INTERVAL, sweep).await;
+            let Err(error) = workers::every(every, sweep).await;
             tracing::error!(%error, "the vector rebuild job stopped: it runs only on a worker");
         })
         .into()

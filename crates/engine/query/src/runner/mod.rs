@@ -754,6 +754,65 @@ where
         Ok(indexes)
     }
 
+    /// Refuses a graph-only similarity anywhere in `select`, nested relations
+    /// included, on a path that never plans the selection.
+    ///
+    /// A subscription and a CID query render their nested selections as they
+    /// walk the relation, so the planner's own per-select refusal never runs
+    /// there and the opt-out would be dropped silently.
+    pub(crate) async fn refuse_graph_only_through_relations(
+        &self,
+        select: &crate::mapper::Select,
+        collection: &CollectionVersion,
+    ) -> Result<()> {
+        let mut collections: Option<RapidHashMap<String, Arc<CollectionVersion>>> = None;
+        let mut worklist: Vec<(&crate::mapper::Select, Arc<CollectionVersion>)> =
+            vec![(select, Arc::new(collection.clone()))];
+        while let Some((select, collection)) = worklist.pop() {
+            let indexes = self
+                .similarity_indexes_for_graph_only(select, &collection)
+                .await?;
+            crate::planner::vector_routing::refuse_unrouted_graph_only(select, &indexes, false)?;
+            for field in &select.fields {
+                let crate::mapper::Requestable::Select(nested) = field else {
+                    continue;
+                };
+                if let Some(target) = self
+                    .related_collection(&collection, &nested.field.name, &mut collections)
+                    .await?
+                {
+                    worklist.push((nested, target));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The collection `relation_field_name` on `parent` points at, resolved
+    /// through the relation metadata the way the planner does.
+    async fn related_collection(
+        &self,
+        parent: &CollectionVersion,
+        relation_field_name: &str,
+        collections: &mut Option<RapidHashMap<String, Arc<CollectionVersion>>>,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        let Some(relation_field) = parent.field_by_name(relation_field_name) else {
+            return Ok(None);
+        };
+        if !relation_field.kind.is_relation() {
+            return Ok(None);
+        }
+        if collections.is_none() {
+            *collections = Some(self.collections_map().await?);
+        }
+        let map = collections.as_ref().expect("filled above");
+        Ok(Self::resolve_relation_target_collection(
+            &Arc::new(parent.clone()),
+            relation_field,
+            map,
+        ))
+    }
+
     /// Get all collections as a RapidHashMap for operations that need multiple collections.
     ///
     /// This is used internally for plan building which requires access to multiple

@@ -272,7 +272,8 @@ pub fn refuse_unrouted_graph_only(
             return Err(QueryError::invalid_argument(format!(
                 "_similarity on {} with 'includePending: false' must be answered from its \
                  vector index: order by that similarity alone, descending, with a limit, no \
-                 filter and no showDeleted",
+                 filter and no showDeleted. A subscription, a docID query and a cid query are \
+                 never answered by the index, so they are always refused",
                 similarity.target_field
             )));
         }

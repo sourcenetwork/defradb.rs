@@ -56,8 +56,9 @@ fn graph_only(expected: Value, eventually: bool) -> Actions {
     .into()
 }
 
-fn run(actions: Vec<Actions>) {
+fn run(id: &'static str, actions: Vec<Actions>) {
     TestCase {
+        id,
         client_types: Some(CLIENTS),
         ..TestCase::from_actions(actions)
     }
@@ -76,17 +77,17 @@ fn found() -> Vec<Value> {
 /// is left out. The drain applies the chunks to the graph after each commit,
 /// so the query is asked until it has.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
 fn a_graph_only_chunk_page_keeps_the_parents_it_found() {
     let mut actions = articles(DEFERRED_HNSW);
     actions.push(graph_only(json!(found()), true));
-    run(actions);
+    run(integration_test::scenario_id!(), actions);
 }
 
 /// An untrained index leaves nothing out, so a graph-only page it cannot fill
 /// is topped up from the collection, as the default page is.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
 fn an_untrained_graph_only_chunk_page_reads_the_collection() {
     let mut all = found();
     all.push(json!({ "title": "empty", "sim": Value::Null }));
@@ -95,46 +96,49 @@ fn an_untrained_graph_only_chunk_page_reads_the_collection() {
         ranked(", limit: 3", json!(all.clone())).into(),
         graph_only(json!(all), false),
     ]);
-    run(actions);
+    run(integration_test::scenario_id!(), actions);
 }
 
 /// A docID query is not routed, so a graph-only one on a chunk index that
 /// keeps pending writes is refused rather than scored exactly.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
 fn a_graph_only_doc_id_query_on_a_chunk_index_is_refused() {
-    run(vec![
-        model_embedded(&[]),
-        AddCollection {
-            sdl: article_schema(None, UNTRAINED_DISKANN, "", ""),
-            ..Default::default()
-        }
-        .into(),
-        add_article(
-            json!({ "title": "late", "body": super::rank_support::body_about(&["rivers"]) }),
-            None,
-            Some("late"),
-        ),
-        Request {
-            request: Text::concat([
-                Text::from(r#"query { Article(docID: ""#),
-                Text::reference("late"),
-                Text::from(
-                    r#"", order: {_alias: {sim: DESC}}, limit: 1) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0], includePending: false}) } }"#,
-                ),
-            ]),
-            expected_error: Some(UNROUTED_ERROR.into()),
-            ..Default::default()
-        }
-        .into(),
-    ]);
+    run(
+        integration_test::scenario_id!(),
+        vec![
+            model_embedded(&[]),
+            AddCollection {
+                sdl: article_schema(None, UNTRAINED_DISKANN, "", ""),
+                ..Default::default()
+            }
+            .into(),
+            add_article(
+                json!({ "title": "late", "body": super::rank_support::body_about(&["rivers"]) }),
+                None,
+                Some("late"),
+            ),
+            Request {
+                request: Text::concat([
+                    Text::from(r#"query { Article(docID: ""#),
+                    Text::reference("late"),
+                    Text::from(
+                        r#"", order: {_alias: {sim: DESC}}, limit: 1) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0], includePending: false}) } }"#,
+                    ),
+                ]),
+                expected_error: Some(UNROUTED_ERROR.into()),
+                ..Default::default()
+            }
+            .into(),
+        ],
+    );
 }
 
 /// The same refusal covers a one-to-many child whose similarity field is a
 /// `@chunk` field: the child does not route through the chunk index, so a
 /// graph-only query would otherwise score every chunk exactly.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
 fn a_nested_graph_only_query_on_a_chunk_index_is_refused() {
     let mut actions = vec![
         model_embedded(&[]),
@@ -177,14 +181,14 @@ fn a_nested_graph_only_query_on_a_chunk_index_is_refused() {
         }
         .into(),
     );
-    run(actions);
+    run(integration_test::scenario_id!(), actions);
 }
 
 /// Chunks grouped by their source rank every chunk of the collection, which
 /// the index does not answer, so a graph-only grouped query on a chunk index
 /// that keeps pending writes is refused as well.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.chunk")]
 fn a_graph_only_grouped_chunk_query_is_refused() {
     let mut actions = articles(UNTRAINED_DISKANN);
     actions.push(
@@ -203,5 +207,5 @@ fn a_graph_only_grouped_chunk_query_is_refused() {
         }
         .into(),
     );
-    run(actions);
+    run(integration_test::scenario_id!(), actions);
 }

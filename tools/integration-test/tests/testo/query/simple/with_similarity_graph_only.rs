@@ -2,7 +2,9 @@
 //! writes a DISKANN index keeps pending, and is refused where the vector index
 //! does not answer it. Rust-only: Go has neither the option nor DISKANN.
 
-use integration_test::actions::{Actions, AddCollection, AddDoc, NewNode, Request};
+use integration_test::actions::{
+    Actions, AddCollection, AddDoc, NewNode, Request, SubscriptionRequest,
+};
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -17,10 +19,16 @@ const WIDE_PAGE: usize = 1_100;
 /// One wider than the 4096-candidate budget a routed search widens to.
 const WIDER_THAN_THE_BUDGET: usize = 4_097;
 
-/// Keep the post-training write pending for the assertions that skip it.
+/// Keep the post-training write pending for the assertions that skip it: both
+/// the drain that would apply it and the sweep that would merge it into the
+/// graph are pushed past any test's lifetime.
 const NO_SWEEP_MS: u64 = 24 * 60 * 60 * 1_000;
 
 const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
+
+/// The HTTP handler runs the open check; the in-process client opens a
+/// subscription without passing through it.
+const SUBSCRIPTION_CLIENTS: &[ClientType] = &[ClientType::RustHttp];
 
 const DISKANN_SDL: &str = r#"
     type User {
@@ -80,6 +88,7 @@ fn trained_with_a_pending_write() -> Vec<Actions> {
     vec![
         NewNode {
             deferred_index_sweep_ms: Some(NO_SWEEP_MS),
+            vector_rebuild_sweep_ms: Some(NO_SWEEP_MS),
             ..Default::default()
         }
         .into(),
@@ -151,8 +160,17 @@ fn run(id: &'static str, actions: Vec<Actions>) {
     .execute();
 }
 
+fn run_over(id: &'static str, clients: &'static [ClientType], actions: Vec<Actions>) {
+    TestCase {
+        id,
+        client_types: Some(clients),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.skips_pending")]
 fn graph_only_similarity_skips_pending_writes() {
     let mut actions = trained_with_a_pending_write();
     actions.extend([
@@ -166,7 +184,7 @@ fn graph_only_similarity_skips_pending_writes() {
 /// A page wider than the graph is not filled from the pending write: not by
 /// the engine's exact staging scan, and not by the collection scan.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.skips_pending")]
 fn a_graph_only_page_the_graph_cannot_fill_stays_short() {
     let mut actions = trained_with_a_pending_write();
     actions.extend([
@@ -183,7 +201,7 @@ fn a_graph_only_page_the_graph_cannot_fill_stays_short() {
 /// A page wider than the candidate budget still searches the graph, at the
 /// budget, rather than handing the page to the collection.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.skips_pending")]
 fn a_graph_only_page_wider_than_the_budget_searches_the_graph() {
     let mut actions = trained_with_a_pending_write();
     actions.push(nearest(
@@ -199,7 +217,7 @@ fn a_graph_only_page_wider_than_the_budget_searches_the_graph() {
 /// every vector, and the collection still tops the page up with a document
 /// that has none.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.skips_pending")]
 fn a_graph_only_query_on_an_untrained_index_misses_no_document() {
     let page = json!([
         graph_near(),
@@ -224,7 +242,7 @@ fn a_graph_only_query_on_an_untrained_index_misses_no_document() {
 /// reading the collection, which would include the backlog and documents with
 /// no vector.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.skips_pending")]
 fn a_graph_only_query_on_an_untrained_deferred_index_stays_short() {
     run(
         integration_test::scenario_id!(),
@@ -248,7 +266,7 @@ fn a_graph_only_query_on_an_untrained_deferred_index_stays_short() {
 /// A CID query executes historical documents without planning, so a graph-only
 /// one must be refused before exact scoring can read the pending write.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
 fn a_graph_only_cid_query_on_a_vector_index_is_refused() {
     let mut actions = trained_with_a_pending_write();
     actions.extend([
@@ -286,7 +304,7 @@ fn a_graph_only_cid_query_on_a_vector_index_is_refused() {
 /// Scoring documents exactly would read the pending writes, so a graph-only
 /// query the index does not answer is refused rather than run.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
 fn a_graph_only_query_the_index_does_not_answer_is_refused() {
     let refused = |request: &str| -> Actions {
         Request {
@@ -314,7 +332,7 @@ fn a_graph_only_query_the_index_does_not_answer_is_refused() {
 /// A direct `docID` query may route through the field's own vector index, but
 /// it does not answer the graph-only shape the requirement permits.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
 fn a_graph_only_doc_id_query_on_a_vector_index_is_refused() {
     let mut actions = trained_with_a_pending_write();
     actions.push(
@@ -337,7 +355,7 @@ fn a_graph_only_doc_id_query_on_a_vector_index_is_refused() {
 /// An index that keeps no pending writes has nothing to skip, so the option
 /// changes nothing, routed or not, the collection fallback included.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.skips_pending")]
 fn a_graph_only_query_on_an_index_without_pending_writes_is_unchanged() {
     let both = json!([
         graph_near(),
@@ -370,7 +388,7 @@ fn a_graph_only_query_on_an_index_without_pending_writes_is_unchanged() {
 /// graph-only query naming that metric runs in any shape; one naming the
 /// DISKANN index's metric, or none, is refused when the index does not answer.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.answered_by_the_index")]
 fn a_graph_only_refusal_follows_the_index_of_the_querys_metric() {
     let unrouted = |selector: &str| -> String {
         format!(
@@ -416,7 +434,7 @@ fn a_graph_only_refusal_follows_the_index_of_the_querys_metric() {
 /// `null` is the default, pending writes included: on a trained index it
 /// returns the pending write an explicit `false` leaves out.
 #[test]
-#[mantra_macros::req_test("defra.query.simple.similarity.graph_only")]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.include_pending")]
 fn include_pending_takes_a_boolean() {
     let query = "query Q($flag: Boolean) { User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: $flag}) } }";
     let mut actions = trained_with_a_pending_write();
@@ -450,4 +468,29 @@ fn include_pending_takes_a_boolean() {
             .into(),
     ]);
     run(integration_test::scenario_id!(), actions);
+}
+
+/// The open check refuses a graph-only subscription before the stream opens,
+/// rather than dropping the option from every event's query.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.subscription")]
+fn a_graph_only_subscription_on_a_vector_index_is_refused_before_opening() {
+    run_over(
+        integration_test::scenario_id!(),
+        SUBSCRIPTION_CLIENTS,
+        vec![
+            collection(DISKANN_SDL),
+            add("graph-near", json!([0.9, 0.1])),
+            SubscriptionRequest {
+                subscription: "stream".into(),
+                request: Some(
+                    "subscription { User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"
+                        .into(),
+                ),
+                expected_error: Some(UNROUTED_ERROR.into()),
+                ..Default::default()
+            }
+            .into(),
+        ],
+    );
 }

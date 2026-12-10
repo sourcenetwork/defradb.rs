@@ -80,6 +80,10 @@ pub struct NewNode {
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
+    /// The vector rebuild and merge sweep interval of a Rust node hosted by the
+    /// test harness: raised to keep a pending write out of the graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_rebuild_sweep_ms: Option<u64>,
     /// A Rust node whose vector indexes may keep this many bytes in memory
     /// between searches, in place of the default budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,6 +297,7 @@ impl Op for NewNode {
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
         probe.deferred_index_sweep_ms = None;
+        probe.vector_rebuild_sweep_ms = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
         probe.query_max_join_rows = None;
@@ -340,7 +345,7 @@ impl Op for NewNode {
         }
         let embedding_url = self.embedding_url(client)?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
-        if self.deferred_index_sweep_ms.is_some()
+        if (self.deferred_index_sweep_ms.is_some() || self.vector_rebuild_sweep_ms.is_some())
             && (self.own_process || state.client_type() == ClientType::GoHttp)
         {
             return Err(Failure::unsupported(
@@ -446,6 +451,7 @@ impl Op for NewNode {
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
+            vector_rebuild_sweep: self.vector_rebuild_sweep_ms.map(Duration::from_millis),
             vector_memory_budget,
             query_timeout: self.query_timeout_secs.map(Duration::from_secs),
             max_join_rows: self.query_max_join_rows,
