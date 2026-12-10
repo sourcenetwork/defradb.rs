@@ -109,6 +109,21 @@ fn every_operation_is_checked_even_when_another_would_be_selected() {
     );
 }
 
+#[test]
+fn views_do_not_invent_version_argument_positions() {
+    let mut view = CollectionVersion::new("User", "user", "user", vec![]);
+    view.query = Some(schema::QuerySource::new(serde_json::json!({})));
+    let collections = [Arc::new(view)];
+    for query in [
+        "query($id: ID) { User { _version { heads(cid: $id) { cid } } } }",
+        "query($n: String) { User { COUNT(_version: {limit: $n}) } }",
+    ] {
+        let document = graphql_parser::parse_query::<String>(query).expect("document");
+        // Field existence is checked elsewhere; neither schema defines these positions on a view.
+        check_document(&document, &collections).expect("no version argument position on a view");
+    }
+}
+
 #[cfg(feature = "introspection")]
 #[test]
 fn defaults_include_null_for_position_validation() {
