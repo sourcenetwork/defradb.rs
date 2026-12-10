@@ -133,8 +133,12 @@ where
                     .map_err(|e| failed(e.to_string()))?,
                 IdSeed::Nonce(_) => return Err(DacPolicyError::NonceNeedsRemoteAcp),
             };
-            let built = build(&parsed, counter).map_err(failed)?;
-            policies.keep(&built).await.map_err(failed)?;
+            let mut built = build(&parsed, counter).map_err(failed)?;
+            policies
+                .record_author(&mut built, creator)
+                .await
+                .map_err(|error| failed(error.to_string()))?;
+            policies.keep(&mut built).await.map_err(failed)?;
             return Ok(built.id);
         };
         let remote_failed = |source: acp::Error| DacPolicyError::AddFailed {
@@ -155,7 +159,11 @@ where
             .await
             .map_err(remote_failed)?;
         built.id = policy_id.clone();
-        policies.keep(&built).await.map_err(failed)?;
+        policies
+            .record_author(&mut built, creator)
+            .await
+            .map_err(|error| failed(error.to_string()))?;
+        policies.keep(&mut built).await.map_err(failed)?;
         Ok(policy_id)
     }
 
@@ -245,6 +253,47 @@ where
             acp::validate_resource_interface(policy_id, resource_name, stored.as_ref())
                 .map_err(DacPolicyError::ResourceInterface)?,
         )
+    }
+
+    /// Whether the identity acting in `context` may attach policy
+    /// `policy_id` with `@policy`: the policy's author, or an identity
+    /// holding the node `add-dac-policy` grant (the node's own identity holds
+    /// it, and a node without NAC enforces no grant). A policy this node
+    /// holds no author for, such as one only a remote ACP has, needs the
+    /// grant.
+    ///
+    /// A missing policy answers `Ok`: this check is always paired with
+    /// [`Self::validate_resource_interface`], which names the missing policy,
+    /// so there is no author to hold the caller to and no second refusal to
+    /// write.
+    pub(crate) async fn validate_policy_attachment(
+        &self,
+        context: &RequestContext,
+        policy_id: &str,
+    ) -> crate::Result<()> {
+        let Some(policies) = self.dac_policies() else {
+            return Ok(());
+        };
+        let Some(policy) = policies.get(policy_id).await? else {
+            // The resource-interface check that runs beside this one names a
+            // missing policy; there is no author to hold this caller to.
+            return Ok(());
+        };
+        let caller = context.identity().filter(|identity| !identity.is_empty());
+        if let Some(caller) = caller {
+            if policy.author.as_deref() == Some(caller) {
+                return Ok(());
+            }
+        }
+        self.check_node_access_as(context, NodePermission::DacPolicyAdd)
+            .await
+            .map_err(|error| match error {
+                crate::Error::NotAuthorized { .. } => DacPolicyError::NotPolicyAuthor {
+                    policy_id: policy_id.to_owned(),
+                }
+                .into(),
+                error => error,
+            })
     }
 }
 

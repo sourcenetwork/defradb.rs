@@ -199,7 +199,7 @@ where
             validate_index_fields(version)?;
         }
         for patched in &changed {
-            self.validate_changed(txn, patched).await?;
+            self.validate_changed(txn, context, patched).await?;
         }
         if migration.is_some() && changed.len() > 1 {
             return Err(Error::InvalidPatch(
@@ -258,7 +258,12 @@ where
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
-    async fn validate_changed(&self, txn: &DbTxn<S>, patched: &PendingPatch) -> Result<()> {
+    async fn validate_changed(
+        &self,
+        txn: &DbTxn<S>,
+        context: &defra_core::RequestContext,
+        patched: &PendingPatch,
+    ) -> Result<()> {
         let PendingPatch {
             old_schema,
             new_schema,
@@ -278,6 +283,14 @@ where
                 )));
             }
             if let (Some(_), Some(policy)) = (self.dac_policies(), new_schema.policy.as_ref()) {
+                self.validate_policy_attachment(context, &policy.id)
+                    .await
+                    .map_err(|error| {
+                        Error::InvalidPatch(format!(
+                            "invalid access control policy binding for collection '{}': {error}",
+                            new_schema.name
+                        ))
+                    })?;
                 self.validate_resource_interface(&policy.id, &policy.resource_name)
                     .await
                     .map_err(|error| {

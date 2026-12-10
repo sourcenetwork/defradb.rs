@@ -564,6 +564,21 @@ The node relationship call accepts `create-collection` as a relation, as it acce
 
 The `explain` call lists `create-collection` among the permissions a subject holds when it is granted: `GET /api/v0/acp/node/explain?subject=<did>` and `explain_nac_subject` in process report it with the paths that reach it (a direct grant, the `admin` relation, or the owner), as they report every other node permission. Adding a collection is still checked as `patch-collection` in this phase (`...create`): granting `create-collection` alone does not yet let its holder add a collection, and the refusal keeps the `patch-collection` text. Reading the new permission at the add is #3882.
 
+# `defra.acp.dac.policy_author`: Only a policy's author or a node admin attaches it
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::nac::policy_author::an_identity_attaches_the_policy_it_added", "acp::nac::policy_author::a_node_admin_attaches_another_identitys_policy", "acp::nac::policy_author::a_policy_is_attached_the_same_way_in_an_explicit_transaction", "acp::nac::policy_author::an_identity_that_did_not_add_the_policy_cannot_attach_it", "acp::nac::policy_author::an_identity_keeps_an_existing_policy_collection_it_did_not_add", "acp::nac::policy_author::an_identity_cannot_rebind_a_kept_collections_policy", "acp::nac::policy_author::a_patch_binding_a_policy_the_caller_did_not_add_is_refused", "acp::nac::policy_author::a_view_binding_a_policy_the_caller_did_not_add_is_refused"]
+
+A DAC policy records the DID that added it, in the node's own copy of the policy body. Attaching it with `@policy` — adding a collection, adding a view, or binding it to an existing collection with a patch — is refused unless the identity acting in the request is that policy's author or holds the node `add-dac-policy` permission. The node's own identity holds that permission, and a node without NAC enforces no grant. The refusal is `not authorized to attach policy <id>: this caller did not add it, and holds no add-dac-policy grant`, and nothing is created or bound.
+
+A policy the node holds without an author, such as one a remote ACP made, needs the grant. The author rule therefore only decides for a policy this node added: attaching a policy needs `add-dac-policy` anyway when NAC is on, so the author's own arm matters for a policy added while NAC was off, or for an author whose grant was later revoked. A node never rewrites a policy body it already holds, so re-adding a policy under the same ID and definition keeps its bytes and its first author, and an upgraded node's authorless policies stay authorless.
+
+Each `@policy` is checked as it is named: the author, then the resource interface, per directive. A name an add-if-missing request keeps attaches nothing here, so the author check is skipped for it; what it would bind is decided by the definition comparison, `@policy` included, which refuses a changed definition with `collection already exists with a different definition. Name: <name>` before any policy is bound. A same-definition collection is therefore answered with whether or not its policy's author is the caller, and one whose policy or definition changed is refused.
+
+A policy another caller stores first, while this add is choosing its author, is met by storing it again with the body the node holds, so the first author keeps the policy and the add succeeds.
+
+This is a Rust-only divergence: Go checks only that the policy exists and its resource is DRI-compliant (`go.acp.dac.link.accepted`), so an identity that did not add a policy may attach it there. The go-http runs of the scenarios where it does are listed in `.github/testo/divergences.txt`. Add-if-missing is Rust-only, so its scenario runs under the Rust clients alone.
+
 # `defra.acp.nac_collection_scope.policy_upgrade`: An existing node upgrades its stored policy at start
 
 - **Parents:** ["defra.acp.nac_collection_scope"]

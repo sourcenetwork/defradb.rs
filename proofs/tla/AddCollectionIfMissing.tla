@@ -46,7 +46,9 @@
 \* deciding again; a new collection hashed with an ID its stored relation does
 \* not name; a new collection committed before access control was told; a
 \* request refused for a registration it no longer owes; a kept collection made
-\* visible again after its deletion; a request that prepares its SDL forever.
+\* visible again after its deletion; a request that prepares its SDL forever;
+\* a collection created under a policy its caller lacks the author of; a
+\* request refused for a policy on a collection it only keeps.
 \*
 \* The engine runs a lost attempt again up to its retry budget (Losses). The
 \* promise about conflicts is for a budget that outlasts the commits that beat
@@ -62,6 +64,9 @@
 \*   crates/database/db/src/collection/ops/add/existing.rs  Sorted::new, the decision
 \*     (create, keep, or DefinitionDiffers)
 \*   crates/foundation/schema/src/same_definition.rs  same_definition, the compare
+\*   crates/database/db/src/collection/ops/add/mod.rs  DB::check_policies, which runs
+\*     DB::validate_policy_attachment for every @policy unless the SDL keeps that
+\*     collection, and DB::validate_resource_interface for all of them
 \*   crates/database/db/src/collection/ops/create.rs  DB::stage_beside stages the new
 \*     collections; DB::create_collections_atomic, the old way, commits once
 \*   crates/database/db/src/txn/mod.rs  DbTxn::join_collection_acp_registrations, which
@@ -89,7 +94,10 @@ CONSTANTS
   ChecksTargets, \* an attempt also checks the collections its SDL only relates to
   KnowsWhat,     \* a failed registration counts only while it is still owed
   LiftsKept,     \* a kept collection is made visible again (a bug when TRUE)
-  MayFail        \* access control may refuse to be told
+  MayFail,       \* access control may refuse to be told
+  ChecksAuthor,  \* the add checks each @policy's author (a bug when FALSE)
+  SkipsKept,     \* it skips that check for a collection the SDL keeps (a bug when FALSE)
+  Author         \* the requests whose caller added its policy or holds add-dac-policy
 
 \* "none" stands for no stored collection: no definition and no ID.
 None == [def |-> "none", id |-> "none"]
@@ -103,7 +111,7 @@ Modes == {"KeepSame", "KeepInTxn", "Refuse"}
 
 \* What a request can end with.
 Results == {"pending", "created", "kept", "differs", "exists", "conflict", "changing",
-            "added", "missing", "refused"}
+            "added", "missing", "refused", "unauthorized"}
 
 \* What access control can be told about: the collection, and the new one.
 Objects == {"first", "second"}
@@ -343,35 +351,50 @@ Register(r) ==
 \* since it read.
 Lost(r) == Validated /\ Creates(r) /\ epoch # seenAt[r]
 
-\* Request r's attempt ends. A lost KeepSame commit decides again in a fresh
+\* Whether the @policy's author refuses r: the check runs unless the request
+\* keeps collections (mode # "Refuse") of a name the store has, which it
+\* decides before it chooses to keep or refuse the stored one, and passes for an author or an
+\* add-dac-policy holder. A kept name whose definition differs is refused by
+\* the definition compare (`DefinitionDiffers`) rather than by this check;
+\* both leave nothing bound, which is all the invariants below ask.
+AuthorRefuses(r) ==
+  ChecksAuthor /\ r \notin Author
+    /\ ~(SkipsKept /\ mode[r] # "Refuse" /\ seen[r] # None)
+
+\* Request r's attempt ends. A policy its caller may not attach refuses it
+\* before anything is written. A lost KeepSame commit decides again in a fresh
 \* attempt while the engine's budget lasts; any other lost commit is a conflict.
 \* Otherwise what it creates is written and r gets its answer.
 Commit(r) ==
   /\ pc[r] = "commit"
   /\ ~MustTell(r)
-  /\ IF Lost(r)
-       THEN /\ IF Retries /\ mode[r] = "KeepSame" /\ lost[r] < Losses
-                 THEN /\ lost' = [lost EXCEPT ![r] = @ + 1]
-                      /\ pc' = [pc EXCEPT ![r] = "read"]
-                      /\ UNCHANGED result
-                 ELSE /\ result' = [result EXCEPT ![r] = "conflict"]
-                      /\ pc' = [pc EXCEPT ![r] = "done"]
-                      /\ UNCHANGED lost
-            /\ UNCHANGED <<stored, creations, epoch, got, hashed, lifted, there>>
-       ELSE /\ result' = [result EXCEPT ![r] = Decision(r)]
+  /\ IF AuthorRefuses(r)
+       THEN /\ result' = [result EXCEPT ![r] = "unauthorized"]
             /\ pc' = [pc EXCEPT ![r] = "done"]
-            /\ IF Writes(r)
-                 THEN /\ stored' = [def |-> want[r], id |-> "parsed"]
-                      /\ creations' = creations + 1
-                 ELSE UNCHANGED <<stored, creations>>
-            /\ epoch' = IF Creates(r) THEN epoch + 1 ELSE epoch
-            /\ got' = [got EXCEPT ![r] = IF Creates(r) THEN stored' ELSE seen[r]]
-            /\ hashed' = [hashed EXCEPT ![r] =
-                            IF AddsSecond(r) THEN PreparedId(r) ELSE "none"]
-            /\ there' = [there EXCEPT ![r] = @ \/ AddsSecond(r)]
-            /\ lifted' = [lifted EXCEPT ![r] = \/ Decision(r) = "created"
-                                               \/ LiftsKept /\ Decision(r) = "kept"]
-            /\ UNCHANGED lost
+            /\ UNCHANGED <<stored, creations, epoch, got, hashed, lifted, there, lost>>
+       ELSE /\ IF Lost(r)
+                 THEN /\ IF Retries /\ mode[r] = "KeepSame" /\ lost[r] < Losses
+                           THEN /\ lost' = [lost EXCEPT ![r] = @ + 1]
+                                /\ pc' = [pc EXCEPT ![r] = "read"]
+                                /\ UNCHANGED result
+                           ELSE /\ result' = [result EXCEPT ![r] = "conflict"]
+                                /\ pc' = [pc EXCEPT ![r] = "done"]
+                                /\ UNCHANGED lost
+                      /\ UNCHANGED <<stored, creations, epoch, got, hashed, lifted, there>>
+                 ELSE /\ result' = [result EXCEPT ![r] = Decision(r)]
+                      /\ pc' = [pc EXCEPT ![r] = "done"]
+                      /\ IF Writes(r)
+                           THEN /\ stored' = [def |-> want[r], id |-> "parsed"]
+                                /\ creations' = creations + 1
+                           ELSE UNCHANGED <<stored, creations>>
+                      /\ epoch' = IF Creates(r) THEN epoch + 1 ELSE epoch
+                      /\ got' = [got EXCEPT ![r] = IF Creates(r) THEN stored' ELSE seen[r]]
+                      /\ hashed' = [hashed EXCEPT ![r] =
+                                      IF AddsSecond(r) THEN PreparedId(r) ELSE "none"]
+                      /\ there' = [there EXCEPT ![r] = @ \/ AddsSecond(r)]
+                      /\ lifted' = [lifted EXCEPT ![r] = \/ Decision(r) = "created"
+                                                         \/ LiftsKept /\ Decision(r) = "kept"]
+                      /\ UNCHANGED lost
   /\ UNCHANGED <<flips, asked, failed, blamed, sees, prepared, rounds, told, seen, seenAt>>
 
 Next ==
@@ -424,6 +447,13 @@ INV_RefusedForOwed == \A r \in Reqs : result[r] = "refused" => blamed[r]
 
 \* Only a request that created the first collection made it visible again.
 INV_LiftsOnlyCreated == \A r \in Reqs : lifted[r] => result[r] = "created"
+
+\* A collection was created only under a policy its caller may attach.
+INV_NoUnauthoredAttach == \A r \in Reqs : result[r] = "created" => r \in Author
+
+\* A request that only keeps a collection is not refused for the policy's
+\* author: it attaches nothing.
+INV_KeptAnswered == \A r \in Reqs : Decision(r) = "kept" => result[r] # "unauthorized"
 
 \* A request never prepares its SDL again more often than its budget allows.
 INV_PreparesBounded == \A r \in Reqs : rounds[r] <= Budget

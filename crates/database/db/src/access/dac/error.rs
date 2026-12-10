@@ -64,6 +64,12 @@ pub enum DacPolicyError {
     /// resource interface.
     #[error("{0}")]
     ResourceInterface(#[source] acp::Error),
+    /// The caller did not add policy `policy_id` and holds no node
+    /// `add-dac-policy` grant, so it may not attach it with `@policy`.
+    #[error(
+        "not authorized to attach policy {policy_id}: this caller did not add it, and holds no add-dac-policy grant"
+    )]
+    NotPolicyAuthor { policy_id: String },
     /// The node's ACP has no light client.
     #[error("ACP light client status is not available for this ACP backend")]
     NoLightClient,

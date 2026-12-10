@@ -57,16 +57,19 @@ where
 
     /// Parse `sdl` against `known_collections`, validate it and check each
     /// `@policy` directive, producing the collections to create. Relations to
-    /// one of `kept` commit to the ID it has.
+    /// one of `kept` commit to the ID it has. `@policy` is checked against
+    /// the identity acting in `context`, which must be the policy's author or
+    /// hold the node `add-dac-policy` grant.
     pub(crate) async fn prepare_new_collections(
         &self,
+        context: &RequestContext,
         sdl: &str,
         known_collections: RapidHashMap<String, String>,
         kept: KeptCollections,
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
         let collections = query::sdl_parse::SdlParser::new(sdl)
             .with_known_collections(known_collections)
-            .with_kept_collections(kept)
+            .with_kept_collections(kept.clone())
             .parse()
             .map_err(|e| match e {
                 query::QueryError::Parse(message) => AddCollectionError::Parse(message),
@@ -77,19 +80,34 @@ where
             })?;
         schema::definition_validation::validate_new_collections(&collections)
             .map_err(AddCollectionError::Validation)?;
-        self.check_policies(&collections).await?;
+        self.check_policies(context, &collections, &kept).await?;
         self.check_policy_bindings(&collections).await?;
         Ok(collections)
     }
 
+    /// Check every `@policy` the SDL names: its author, unless the SDL keeps
+    /// a collection of that name, and its resource interface.
     async fn check_policies(
         &self,
+        context: &RequestContext,
         collections: &[CollectionVersion],
+        kept: &KeptCollections,
     ) -> std::result::Result<(), AddCollectionError> {
         if self.dac_policies().is_none() {
             return Ok(());
         }
-        for policy in collections.iter().filter_map(|c| c.policy.as_ref()) {
+        for version in collections {
+            let Some(policy) = version.policy.as_ref() else {
+                continue;
+            };
+            // A kept name attaches nothing here: `Sorted::new` refuses the
+            // add when the stored definition, `@policy` included, differs, so
+            // a policy this SDL would bind is the one already bound.
+            if kept.id(&version.name).is_none() {
+                self.validate_policy_attachment(context, &policy.id)
+                    .await
+                    .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
+            }
             self.validate_resource_interface(&policy.id, &policy.resource_name)
                 .await
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
@@ -141,7 +159,12 @@ where
         self.check_collection_patch(context).await?;
         let creator = Self::creator_of(context)?;
         let collections = self
-            .prepare_new_collections(sdl, self.known_collections(), KeptCollections::default())
+            .prepare_new_collections(
+                context,
+                sdl,
+                self.known_collections(),
+                KeptCollections::default(),
+            )
             .await?;
 
         self.create_collections_atomic(context, collections, self.document_acp().cloned(), creator)

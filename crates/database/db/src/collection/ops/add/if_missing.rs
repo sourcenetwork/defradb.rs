@@ -86,12 +86,13 @@ where
 
     async fn prepare_missing(
         &self,
+        context: &RequestContext,
         sdl: &str,
         known: RapidHashMap<String, String>,
         kept: KeptCollections,
     ) -> std::result::Result<Arc<Prepared>, AddCollectionError> {
         let collections = self
-            .prepare_new_collections(sdl, known.clone(), kept.clone())
+            .prepare_new_collections(context, sdl, known.clone(), kept.clone())
             .await?;
         let names: Vec<_> = collections.iter().map(|c| c.name.clone()).collect();
         Ok(Arc::new(Prepared {
@@ -112,7 +113,7 @@ where
     ) -> Added {
         self.ready_to_begin().await.map_err(refused)?;
         let mut prepared = self
-            .prepare_missing(sdl, self.known_collections(), self.cached_kept())
+            .prepare_missing(context, sdl, self.known_collections(), self.cached_kept())
             .await?;
         let mut preparations_left = self.options().retry_options().max_attempts;
         let mut registered = RapidHashSet::new();
@@ -136,6 +137,7 @@ where
                         .ok_or(AddCollectionError::KeptChanging)?;
                     prepared = self
                         .prepare_missing(
+                            context,
                             sdl,
                             self.known_beside(&stored),
                             KeptCollections::of(&stored),

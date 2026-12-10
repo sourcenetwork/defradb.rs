@@ -345,6 +345,7 @@ pub fn build_policy(parsed: &ParsedPolicy, counter: u64) -> crate::error::Result
         resources,
         attributes: parsed.meta.clone(),
         description: parsed.description.clone(),
+        author: None,
         actor: Some(Resource {
             name: "actor".into(),
             description: String::new(),

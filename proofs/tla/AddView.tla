@@ -13,7 +13,8 @@
 \*   5. chunk      no view field is a chunk;
 \*   6. downsample every downsample view's definition is valid;
 \*   7. policy     every @policy names a policy and resource the node holds,
-\*                 on a node with document ACP;
+\*                 and the caller added that policy or holds the node
+\*                 add-dac-policy grant, on a node with document ACP;
 \*   8. identity   the acting identity, when there is one, is a DID.
 \* Only when all pass does it create the view collections, in one
 \* transaction, so every view of the SDL exists afterwards or none does.
@@ -32,6 +33,8 @@
 \* Code it models:
 \*   crates/database/db/src/view/client/mod.rs DbTransactionRegistry::add_view
 \*     the whole sequence, and view_source (checks one, cid and trim)
+\*   the policy check calls DB::validate_policy_attachment (the policy's author
+\*     or a node add-dac-policy holder) and DB::validate_resource_interface
 \*   crates/database/db/src/collection/ops/create.rs DB::create_view_collections_as
 \*     the all-or-nothing create; crates/database/db/src/txn/registry/views.rs
 \*     DbTransactionRegistry::add_view_in_txn the same inside a transaction

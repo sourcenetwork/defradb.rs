@@ -2,7 +2,9 @@
 \* The story, in plain words.
 \*
 \* A governed collection has an active version with no policy and retained
-\* documents. An authenticated caller binds a policy. The binding is one
+\* documents. An authenticated caller binds a policy. Only a policy's author
+\* or an identity holding the node add-dac-policy grant may bind it; a caller
+\* that may not is refused and none of the steps below runs. The binding is one
 \* transaction: every retained document is registered and the new version is
 \* activated together, or neither happens.
 \*
