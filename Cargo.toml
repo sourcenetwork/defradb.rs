@@ -320,11 +320,11 @@ opt-level = "z"
 # Vera crates by path. This builds them on the crates.io releases instead, so
 # the lockfile holds one copy of each published crate the node crates use.
 [patch."https://github.com/sourcenetwork/vera.rs"]
-vera-crypto = "=0.2.0"
-vera-domain = "=0.2.0"
-vera-identity = "=0.2.0"
-vera-modules = "=0.2.0"
-vera-permission = "=0.2.0"
+vera-crypto = "=0.2.1"
+vera-domain = "=0.2.1"
+vera-identity = "=0.2.1"
+vera-modules = "=0.2.1"
+vera-permission = "=0.2.1"
 
 [patch.crates-io]
 # regolith v0.2.6 carries the typed WAL-latch refusal; use crates.io once published.
