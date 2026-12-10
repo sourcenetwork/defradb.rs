@@ -17,6 +17,9 @@ use crate::mapper::AggregateType;
 use crate::query_parse::{parse_request_with_limits, ParsedOperation};
 use crate::{QueryLimits, QueryResponse};
 
+mod operation_kind;
+pub use operation_kind::selected_operation_is_subscription;
+
 type FragmentMap<'a> = RapidHashMap<String, &'a FragmentDefinition<'static, String>>;
 
 /// The error a valid subscription gets when run as a plain request. The HTTP
@@ -167,18 +170,12 @@ pub fn subscription_collection_name_with_limits(
     else {
         return None;
     };
-    // `_commits`, `_documentUpdates` and `_jsonConflicts` are not collections.
-    if select.collection_name.starts_with('_') {
+    if root_shape_name(&select.field.name).ok()? != SubscriptionRootShape::Collection {
         return None;
     }
     // A `_cursor` wrapper is resolved to the collection it wraps, but its
     // scoping arguments are the cursor's, not a plain select's.
     if select.is_cursor || select.is_encrypted {
-        return None;
-    }
-    // A top-level aggregate names the collection it counts in its argument,
-    // and its selection is the aggregate, not a document.
-    if AggregateType::parse(&select.field.name).is_some() {
         return None;
     }
     Some(select.collection_name.clone())
@@ -493,22 +490,26 @@ enum SubscriptionRootShape {
 /// update. Both paths use this so a subscription cannot open for a shape that
 /// would fail every time an update runs it.
 fn root_shape(field: &Field<'static, String>) -> Result<SubscriptionRootShape> {
-    if field.name == "_commits" {
+    root_shape_name(&field.name)
+}
+
+fn root_shape_name(name: &str) -> Result<SubscriptionRootShape> {
+    if name == "_commits" {
         return Ok(SubscriptionRootShape::Commits);
     }
     if matches!(
-        field.name.as_str(),
+        name,
         "_cursor"
             | "_documentUpdates"
             | "_documentArrivals"
             | "_jsonConflicts"
             | "_join"
             | "_explainType"
-    ) || field.name.starts_with("__")
-        || field.name.starts_with("encrypted_")
-        || AggregateType::parse(&field.name).is_some()
+    ) || name.starts_with("__")
+        || name.starts_with("encrypted_")
+        || AggregateType::parse(name).is_some()
     {
-        return Err(QueryError::undefined_field(&field.name, "Subscription"));
+        return Err(QueryError::undefined_field(name, "Subscription"));
     }
     Ok(SubscriptionRootShape::Collection)
 }
@@ -730,6 +731,7 @@ mod tests {
     fn a_plain_root_select_names_its_collection_and_no_other_shape_does() {
         for (query, expected) in [
             ("subscription { User { name } }", Some("User")),
+            ("subscription { _Doc { label } }", Some("_Doc")),
             (
                 "subscription { User { name author { name } } }",
                 Some("User"),

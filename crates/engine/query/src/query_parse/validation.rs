@@ -119,7 +119,9 @@ async fn check_filter_shapes(
         }
         if select.collection_name == "_commits" {
             filter_shape::check(&mut found, root, None, provider).await?;
-        } else if !is_internal_collection(&select.collection_name) {
+        } else if matches!(op, ParsedOperation::Subscription { .. })
+            || !is_internal_collection(&select.collection_name)
+        {
             if let Some(collection) = provider.get_collection(&select.collection_name).await? {
                 filter_shape::check(&mut found, root, Some(&collection), provider).await?;
             }
@@ -139,7 +141,7 @@ async fn validate_select_collection(
 ) -> Result<()> {
     let name = &select.collection_name;
 
-    if is_internal_collection(name) {
+    if name == "_commits" || (root_type != "Subscription" && is_internal_collection(name)) {
         return Ok(());
     }
 

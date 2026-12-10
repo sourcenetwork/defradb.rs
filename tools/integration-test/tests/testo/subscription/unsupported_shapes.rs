@@ -77,6 +77,72 @@ fn encrypted_query_subscription_is_refused_on_open() {
 
 #[test]
 #[mantra_macros::req_test("defra.events.subscription.roots")]
+fn unknown_underscore_subscription_is_refused_on_open() {
+    open_refusal(
+        integration_test::scenario_id!(),
+        "subscription { _nope { label } }",
+        "Cannot query field \"_nope\" on type \"Subscription\".",
+    )
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
+fn join_root_subscription_is_refused_on_open() {
+    open_refusal(
+        integration_test::scenario_id!(),
+        "subscription { _join { label } }",
+        "Cannot query field \"_join\" on type \"Subscription\".",
+    )
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.collection.skip-other")]
+fn underscore_collection_skips_another_collections_update() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        actions: vec![
+            AddCollection {
+                sdl: "type _Doc { label: String } type Other { label: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            SubscriptionRequest {
+                subscription: "stream".into(),
+                request: Some("subscription { _Doc { label } }".into()),
+                expected_count: Some(1),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Other".into(),
+                doc_map: Some(json!({"label": "elsewhere"})),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "_Doc".into(),
+                doc_map: Some(json!({"label": "here"})),
+                ..Default::default()
+            }
+            .into(),
+            SubscriptionRequest {
+                subscription: "stream".into(),
+                expected_data: json!({"events": [{"data": {"_Doc": [{"label": "here"}]}}]}),
+                expected_skipped: Some(1),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
 fn underscore_collection_subscription_delivers_updates() {
     TestCase {
         id: integration_test::scenario_id!(),
