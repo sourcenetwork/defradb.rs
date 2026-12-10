@@ -63,6 +63,13 @@
 \* here a turn is still one unit of work, and a turn that leaves work asks
 \* again as before.
 \*
+\* Work that waits on the network, such as embedding chunks, runs in lanes of
+\* its own, one per target: each is a drain with its own requests, timers,
+\* memory and status, in the same background task, and lists its one target.
+\* The lanes share nothing but the slots their turns wait for, so each is this
+\* model, and a slow remote never delays another lane's target. How requests
+\* reach these lanes, and the slots, are in OwedLanes.tla.
+\*
 \* Code it models:
 \*   crates/database/db/src/owed/pass.rs      pass (turns per scope, failures kept,
 \*                                            failing targets left to their retry,
@@ -70,7 +77,8 @@
 \*   crates/database/db/src/owed/task.rs      Drain::next_wake (a due sweep first,
 \*                                            then a due retry), Drain::serve,
 \*                                            Drain::settle (the sweep at open), Drain::start
-\*   crates/database/db/src/owed/start.rs     DB::start_owed_work, DB::run_owed_work
+\*   crates/database/db/src/owed/start.rs     DB::start_owed_work, DB::run_owed_work,
+\*                                            DB::run_lanes, Lane::run
 \*                                            (the fixed sweep deadline)
 \*   crates/database/db/src/owed/health.rs    Health::backing_off, Health::arm (a pending
 \*                                            retry is never pushed back), Health::fired,

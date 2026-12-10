@@ -31,7 +31,6 @@ pub(super) struct Place<'a> {
     pub(super) collection_id: Option<&'a str>,
     pub(super) priority: u64,
     pub(super) encrypted: bool,
-    pub(super) first_block: bool,
 }
 
 /// A parked block read and decrypted outside the transaction that merges it.
@@ -55,8 +54,6 @@ struct Parked {
     priority: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     encrypted: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    first_block: bool,
     /// Why the block could not merge, on a failed record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -86,16 +83,17 @@ where
         cid: &Cid,
         place: Place<'_>,
     ) -> std::result::Result<(), MergeError> {
-        let mut record = Parked {
+        let record = Parked {
             cid: cid.to_string(),
             doc_id: place.doc_id.to_owned(),
             doc_short_id: place.doc_short_id,
             collection_id: place.collection_id.map(str::to_owned),
             priority: place.priority,
             encrypted: place.encrypted,
-            first_block: place.first_block,
             error: None,
         };
+        let value = serde_json::to_vec(&record)
+            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
         let key = ParkedCrdtBlockKey::new(
             crdt.as_str(),
             place.collection,
@@ -105,21 +103,10 @@ where
             record.cid.clone(),
         )
         .bytes();
-        let systemstore = datastore.sibling(Namespace::Systemstore);
-        // Two composites can park the same block; a first-block admission must not be lost.
-        if !record.first_block {
-            if let Some(stored) = systemstore
-                .get(&key)
-                .await
-                .map_err(|error| MergeError::Storage(error.to_string()))?
-            {
-                record.first_block = serde_json::from_slice::<Parked>(&stored)
-                    .is_ok_and(|stored| stored.first_block);
-            }
-        }
-        let value = serde_json::to_vec(&record)
-            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-        systemstore
+        // Two composites can park the same block under the one key; the later
+        // record says the same thing, so replay still merges the block once.
+        datastore
+            .sibling(Namespace::Systemstore)
             .set(&key, &value)
             .await
             .map_err(|error| MergeError::Storage(error.to_string()))?;
@@ -514,6 +501,10 @@ where
                 .document(&collection, &datastore, record.doc_short_id, &doc_id)
                 .await
                 .map_err(MergeError::Database)?;
+            if let (Some(value), true) = (&result.value, collection.schema().chunk_of.is_some()) {
+                crate::chunk::guard::check_vector_delta(collection.schema(), &field_name, value)
+                    .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
+            }
             if let Some(old) = old {
                 let mut doc = old.clone();
                 if let Some(value) = result.value {
@@ -528,9 +519,6 @@ where
                         before.as_ref().and_then(Option::as_ref),
                         &doc,
                         *encrypted,
-                        // Only a block the admitting composite merged as a first block
-                        // may name the vector, as the direct merge allows.
-                        record.first_block,
                     )
                     .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
                 }

@@ -132,6 +132,18 @@ impl Collection {
             .await
     }
 
+    /// The live document for a decision on `fields`, whose parts are validated.
+    pub(crate) async fn read_fields(
+        &self,
+        datastore: &NamespaceView,
+        doc_short_id: u64,
+        fields: &rapidhash::RapidHashSet<String>,
+    ) -> Result<Option<Document>> {
+        let version = self.load_version(datastore, doc_short_id).await?;
+        self.fields_at(datastore, doc_short_id, fields, version.as_deref())
+            .await
+    }
+
     async fn fields_at(
         &self,
         datastore: &NamespaceView,

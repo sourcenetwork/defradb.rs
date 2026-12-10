@@ -211,7 +211,7 @@ fn alice_sees(node: &str, text: &str) -> Actions {
 /// Bob, whom only `db1` lets update the article, rewrites it there, and the
 /// chunks of his text are named `bob0` to `bob<n-1>`.
 fn bob_writes_on_db1(text: &str) -> Vec<Actions> {
-    vec![
+    let mut actions = vec![
         grant("db1", "updater", true, None),
         update_article_on("article", text, Some("db1"), BOB),
         Request {
@@ -226,7 +226,27 @@ fn bob_writes_on_db1(text: &str) -> Vec<Actions> {
             ..Default::default()
         }
         .into(),
-    ]
+    ];
+    actions.extend((0..PARAGRAPHS).map(capture_bob_creation));
+    actions
+}
+
+/// Names `bob<i>cid` the commit that created Bob's chunk `bob<i>` on `db1`.
+fn capture_bob_creation(i: usize) -> Actions {
+    Request {
+        request: Text::concat([
+            Text::from(r#"query { _commits(docID: ""#),
+            Text::reference(&format!("bob{i}")),
+            Text::from(r#"", order: {height: ASC}, filter: {fieldName: {_eq: "_C"}}) { cid } }"#),
+        ]),
+        expected_data: json!({ "_commits": m::nonempty() }),
+        common: Common {
+            capture: captures([(format!("bob{i}cid").as_str(), "/data/_commits/0/cid")]),
+            ..on("db1", Some(BOB))
+        },
+        ..Default::default()
+    }
+    .into()
 }
 
 fn update_article_on(capture: &str, text: &str, node: Option<&str>, identity: u64) -> Actions {
@@ -238,12 +258,13 @@ fn update_article_on(capture: &str, text: &str, node: Option<&str>, identity: u6
     update
 }
 
-/// `db0` holds no history of Bob's chunk `bob<i>`, which its current text uses.
+/// `db0` holds no commit Bob made for his chunk `bob<i>`, though Alice's text
+/// gives her own chunk the same ID.
 fn db0_has_no_commits_of_bob(i: usize) -> Actions {
     Request {
         request: Text::concat([
-            Text::from(r#"query { _commits(docID: ""#),
-            Text::reference(&format!("bob{i}")),
+            Text::from(r#"query { _commits(cid: ""#),
+            Text::reference(&format!("bob{i}cid")),
             Text::from(r#"") { cid } }"#),
         ]),
         expected_data: json!({ "_commits": [] }),

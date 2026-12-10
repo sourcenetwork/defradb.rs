@@ -148,7 +148,6 @@ impl Node {
         let vector_rebuild_task = Some(database.clone().start_vector_rebuild_task());
         info!("Vector index rebuild worker enabled");
 
-        let deferred_index_task = Some(database.clone().start_owed_work());
         database.start_resumed_index_backfills();
 
         let acp_setup = Self::setup_document_acp(
@@ -345,7 +344,7 @@ impl Node {
             // The NAC routes, only on a node NAC was configured on.
             nac_adapter: nac.configured.then_some(nac.adapter),
             user_did: user_did.as_ref(),
-            node_identity_did: node_did.map(|did| did.to_string()),
+            node_identity_did: node_did.as_ref().map(ToString::to_string),
             edge: http_scope.edge().clone(),
         })?;
         #[cfg(feature = "postgres")]
@@ -355,6 +354,14 @@ impl Node {
             (pg_scope, pg_server)
         };
 
+        let signing_did = super::server_http::signing_did(user_did.as_ref(), node_did.as_ref());
+        if let Some(did) = signing_did.filter(|did| {
+            !config.datastore.no_signing && defra_core::signing::get_identity(did).is_some()
+        }) {
+            database.set_background_signer(did);
+        }
+        // Started last: what it writes needs the KMS, the signer and P2P.
+        let deferred_index_task = Some(database.clone().start_owed_work());
         #[cfg(feature = "vera")]
         let refused_create_cleanup = acp_setup
             .owed_gate

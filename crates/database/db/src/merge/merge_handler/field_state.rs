@@ -176,6 +176,13 @@ where
         let incoming = crdt
             .block_state(field, delta.priority, delta.data)
             .map_err(failed)?;
+        if let Some(collection) = collection.filter(|c| c.schema().chunk_of.is_some()) {
+            let value = crdt
+                .materialize(incoming.part())
+                .unwrap_or(NormalValue::Null);
+            crate::chunk::guard::check_vector_delta(collection.schema(), &field.name, &value)
+                .map_err(|reason| MergeError::ChunkRejected(reason.to_string()))?;
+        }
         let start = StoredField {
             name: incoming.name.clone(),
             kind: incoming.kind,

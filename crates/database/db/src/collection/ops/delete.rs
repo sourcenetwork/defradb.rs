@@ -85,6 +85,10 @@ where
             .await
             .map_err(Error::from)?;
 
+        if collection.schema().is_generated() {
+            crate::chunk::embed::gone::ask_on_commit(txn, &self.remote_owed.requests)?;
+        }
+
         // Remove from transaction's cache
         txn.uncache_collection(name);
 

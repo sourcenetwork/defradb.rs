@@ -22,14 +22,14 @@ fn chunk(parent: &str, text: &str, hash: &str) -> Document {
 #[test]
 fn a_chunk_whose_hash_is_its_text_is_accepted() {
     let text = "Some text.";
-    assert!(check_chunk_merge(None, &chunk("bae-p", text, &text_hash(text)), false, false).is_ok());
+    assert!(check_chunk_merge(None, &chunk("bae-p", text, &text_hash(text)), false).is_ok());
 }
 
 #[test]
 fn a_chunk_claiming_another_texts_hash_is_refused() {
     let planted = chunk("bae-p", "garbage", &text_hash("Some text."));
     assert!(matches!(
-        check_chunk_merge(None, &planted, false, false),
+        check_chunk_merge(None, &planted, false),
         Err(db::Error::ChunkMerge(ChunkMergeError::HashMismatch))
     ));
 }
@@ -46,11 +46,11 @@ fn a_chunk_cannot_change_after_its_create() {
     ];
     for changed in changes {
         assert!(matches!(
-            check_chunk_merge(Some(&old), &changed, false, false),
+            check_chunk_merge(Some(&old), &changed, false),
             Err(db::Error::ChunkMerge(ChunkMergeError::Changed(_)))
         ));
     }
-    assert!(check_chunk_merge(Some(&old), &old.clone(), false, false).is_ok());
+    assert!(check_chunk_merge(Some(&old), &old.clone(), false).is_ok());
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn a_merge_cannot_fill_in_a_fixed_field_the_stored_chunk_lacks() {
     old.set("hash", NormalValue::String(text_hash(text)))
         .unwrap();
     assert!(matches!(
-        check_chunk_merge(Some(&old), &chunk("bae-p", text, &text_hash(text)), false, false),
+        check_chunk_merge(Some(&old), &chunk("bae-p", text, &text_hash(text)), false),
         Err(db::Error::ChunkMerge(ChunkMergeError::Changed(field))) if field == "_sourceID"
     ));
 }
@@ -71,9 +71,9 @@ fn an_encrypted_chunk_this_node_cannot_read_is_not_hash_checked_here() {
     let mut doc = Document::new(chunks());
     doc.set("_sourceID", NormalValue::String("bae-p".into()))
         .unwrap();
-    assert!(check_chunk_merge(None, &doc, true, false).is_ok());
+    assert!(check_chunk_merge(None, &doc, true).is_ok());
     assert!(matches!(
-        check_chunk_merge(None, &doc, false, false),
+        check_chunk_merge(None, &doc, false),
         Err(db::Error::ChunkMerge(ChunkMergeError::NotText))
     ));
 }
@@ -109,7 +109,7 @@ fn a_chunk_whose_text_or_hash_is_not_a_string_is_refused() {
         }
         for encrypted in [false, true] {
             assert!(matches!(
-                check_chunk_merge(None, &doc, encrypted, false),
+                check_chunk_merge(None, &doc, encrypted),
                 Err(db::Error::ChunkMerge(ChunkMergeError::NotText))
             ));
         }
@@ -138,47 +138,54 @@ fn embedded_chunk(vector: Option<NormalValue>) -> Document {
 }
 
 #[test]
-fn a_readable_chunk_without_its_vector_is_refused() {
-    assert!(check_chunk_merge(
-        None,
-        &embedded_chunk(Some(NormalValue::Float64Array(vec![1.0]))),
-        false,
-        false,
-    )
-    .is_ok());
-    for missing in [None, Some(NormalValue::Null)] {
-        let doc = embedded_chunk(missing);
-        assert!(matches!(
-            check_chunk_merge(None, &doc, false, false),
-            Err(db::Error::ChunkMerge(ChunkMergeError::NoVector(field))) if field == "body_v"
-        ));
-        assert!(check_chunk_merge(None, &doc, true, false).is_ok());
+fn a_chunk_may_arrive_before_its_vector() {
+    for vector in [None, Some(NormalValue::Null)] {
+        assert!(check_chunk_merge(None, &embedded_chunk(vector), false).is_ok());
     }
 }
 
 #[test]
-fn a_merge_cannot_add_or_change_a_chunk_vector() {
+#[mantra_macros::req_test("defra.chunk.embed.deferred.peer_order")]
+fn a_merged_chunk_takes_a_vector_and_no_other_change() {
     let vector = |v: f64| Some(NormalValue::Float64Array(vec![v]));
-    let cases = [(None, vector(1.0)), (vector(1.0), vector(2.0))];
+    let cases = [
+        (None, vector(1.0)),
+        (Some(NormalValue::Null), vector(1.0)),
+        (vector(1.0), vector(2.0)),
+    ];
     for (old, merged) in cases {
+        let old = embedded_chunk(old);
+        assert!(check_chunk_merge(Some(&old), &embedded_chunk(merged.clone()), false).is_ok());
+        let mut moved = embedded_chunk(merged.clone());
+        moved
+            .set("_sourceID", NormalValue::String("bae-q".into()))
+            .unwrap();
         assert!(matches!(
-            check_chunk_merge(Some(&embedded_chunk(old)), &embedded_chunk(merged), false, false),
-            Err(db::Error::ChunkMerge(ChunkMergeError::Changed(field))) if field == "body_v"
+            check_chunk_merge(Some(&old), &moved, false),
+            Err(db::Error::ChunkMerge(ChunkMergeError::Changed(field))) if field == "_sourceID"
+        ));
+        let mut recut = embedded_chunk(merged);
+        recut
+            .set("sourceCID", NormalValue::String("bafy".into()))
+            .unwrap();
+        assert!(matches!(
+            check_chunk_merge(Some(&old), &recut, false),
+            Err(db::Error::ChunkMerge(ChunkMergeError::Changed(field))) if field == "sourceCID"
         ));
     }
 }
 
 #[test]
-fn another_nodes_first_block_may_carry_its_own_vector() {
+fn a_vector_delta_may_replace_the_chunks_whatever_its_writer() {
     let vector = |v: f64| Some(NormalValue::Float64Array(vec![v]));
     let old = embedded_chunk(vector(1.0));
-    assert!(check_chunk_merge(Some(&old), &embedded_chunk(vector(2.0)), false, true).is_ok());
+    assert!(check_chunk_merge(Some(&old), &embedded_chunk(vector(2.0)), false).is_ok());
     let mut moved = embedded_chunk(vector(2.0));
     moved
         .set("_sourceID", NormalValue::String("bae-q".into()))
         .unwrap();
     assert!(matches!(
-        check_chunk_merge(Some(&old), &moved, false, true),
+        check_chunk_merge(Some(&old), &moved, false),
         Err(db::Error::ChunkMerge(ChunkMergeError::Changed(field))) if field == "_sourceID"
     ));
 }

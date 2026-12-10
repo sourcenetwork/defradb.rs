@@ -4,7 +4,7 @@
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::embed_support::{add_embedded_collection, model_embedded};
+use super::embed_support::{add_embedded_collection, model_embedded, vectors_written};
 use super::rank_support::{
     add_article_about, explained, ranked, score, ARTICLE_FIELDS, CHUNK_FIELDS, CHUNK_VECTOR_INDEX,
 };
@@ -18,6 +18,7 @@ fn articles_rank_by_their_best_chunk_through_the_chunk_index() {
         add_article_about("late", &["music", "rivers"], None),
         add_article_about("half", &["rivers and engines"], None),
         add_article_about("music", &["music", "music"], None),
+        vectors_written(None),
         ranked(
             ", limit: 2",
             json!([
@@ -51,6 +52,7 @@ fn an_offset_skips_the_best_articles() {
         add_article_about("late", &["music", "rivers"], None),
         add_article_about("half", &["rivers and engines"], None),
         add_article_about("music", &["music", "music"], None),
+        vectors_written(None),
         ranked(
             ", limit: 1, offset: 1",
             json!([{ "title": "half", "sim": score([1.0, 1.0, 0.0]) }]),
@@ -70,6 +72,7 @@ fn default_hnsw_finds_the_match_among_repeated_chunks() {
         add_embedded_collection(None),
         add_article_about("music", &["music"], None),
         add_article_about("mixed", &topics, None),
+        vectors_written(None),
         ranked(
             ", limit: 1",
             json!([{ "title": "mixed", "sim": score([1.0, 0.0, 0.0]) }]),
