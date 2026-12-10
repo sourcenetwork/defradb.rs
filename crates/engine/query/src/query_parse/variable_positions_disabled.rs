@@ -155,6 +155,16 @@ impl<'a> Positions<'a> {
             "Query" => self.query_field(name),
             "Mutation" => self.mutation_field(name),
             "Subscription" => self.subscription_field(name),
+            "Commit" if matches!(name, "heads" | "links") => Some(FieldPosition {
+                return_type: Some("Commit".to_string()),
+                args: vec![
+                    ("cid".into(), "[ID!]".into()),
+                    ("docID".into(), "[ID!]".into()),
+                    ("filter".into(), "CommitsFilterArg".into()),
+                    ("groupBy".into(), "[commitFields!]".into()),
+                    ("order".into(), "[commitsOrderArg]".into()),
+                ],
+            }),
             _ => self
                 .collections
                 .get(parent)
@@ -315,6 +325,12 @@ impl<'a> Positions<'a> {
                             }),
                     })
                     .chain([("GROUP".to_string(), format!("{coll_name}__CountSelector"))])
+                    .chain(collection.query.is_none().then(|| {
+                        (
+                            "_version".to_string(),
+                            format!("{coll_name}___version__CountSelector"),
+                        )
+                    }))
                     .collect();
                 return Some(FieldPosition {
                     return_type: None,
@@ -361,7 +377,13 @@ impl<'a> Positions<'a> {
                     args,
                 });
             }
-            "_docID" | "_deleted" | "_version" => {
+            "_version" if collection.query.is_none() => {
+                return Some(FieldPosition {
+                    return_type: Some("Commit".to_string()),
+                    args: Vec::new(),
+                });
+            }
+            "_docID" | "_deleted" => {
                 return Some(FieldPosition {
                     return_type: None,
                     args: Vec::new(),

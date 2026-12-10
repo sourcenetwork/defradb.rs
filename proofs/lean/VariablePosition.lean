@@ -59,4 +59,38 @@ theorem default_fills_required (name : String) :
 theorem no_default_stays_nullable (name : String) :
     compatible (effective (.named name) false) (.required (.named name)) = false := by
   rfl
+-- Both routes to Commit links need ID lists; version-count bounds need Int.
+inductive NestedPosition where
+  -- A heads/links argument under the root _commits field.
+  | rootCommitLink
+  -- The same argument under a collection's _version field.
+  | versionCommitLink
+  -- A limit or offset under COUNT(_version: ...).
+  | versionCount
+
+-- These are the native schema's expected types for the browser's nested routes.
+def nestedExpected : NestedPosition → Ty
+  -- Count selectors take an optional integer, not a string.
+  | .versionCount => .named "Int"
+  -- Commit links take optional lists whose ID elements cannot be null.
+  | .rootCommitLink | .versionCommitLink => .list (.required (.named "ID"))
+
+-- A scalar ID declaration cannot fill a root commit link's list argument.
+theorem root_commit_link_refuses_scalar :
+    compatible (.named "ID") (nestedExpected .rootCommitLink) = false := by
+  -- List arguments cannot coerce a scalar variable declaration.
+  rfl
+
+-- A collection's _version route preserves the same ID-list requirement.
+theorem version_commit_link_refuses_scalar :
+    compatible (.named "ID") (nestedExpected .versionCommitLink) = false := by
+  -- Walking through _version must not discard its nested argument's type.
+  rfl
+
+-- A version-count limit or offset cannot use a String variable declaration.
+theorem version_count_refuses_string :
+    compatible (.named "String") (nestedExpected .versionCount) = false := by
+  -- The schema names Int at the position, so String is a mismatch.
+  decide
+
 end VariablePosition

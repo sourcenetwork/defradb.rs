@@ -1033,6 +1033,22 @@ mod browser_introspection_tests {
                 serde_json::json!({ "__typename": "Query" })
             );
 
+            for query in [
+                "query($ids: [ID!] = []) { User { _version { heads(cid: $ids) { cid } } } }",
+                "query($ids: [ID!] = []) { User { _version { links(docID: $ids) { cid } } } }",
+            ] {
+                assert_eq!(ok(query).await, serde_json::json!({"User": []}));
+            }
+
+            // Check the position separately: the shared planner still rejects COUNT(_version).
+            let count = graphql_parser::parse_query::<String>(
+                "query($n: Int = 1) { User { COUNT(_version: {limit: $n, offset: $n}) } }",
+            ).unwrap();
+            let user = runner.collection_provider.get_collection("User").await.unwrap().unwrap();
+            crate::query_parse::variable_positions_disabled::check(
+                &count, &[user], QueryLimits::default(),
+            ).unwrap();
+
             for (query, expected) in [
                 (
                     "query A { __typename } query B { __typename }",
@@ -1068,6 +1084,30 @@ mod browser_introspection_tests {
                 ),
                 (
                     "query($n: String) { User(limit: $n) { name } }",
+                    "Variable \"$n\" of type \"String\" used in position expecting type \"Int\".",
+                ),
+                (
+                    "query($id: ID) { User { _version { links(docID: $id) { cid } } } }",
+                    "Variable \"$id\" of type \"ID\" used in position expecting type \"[ID!]\".",
+                ),
+                (
+                    "query($id: ID) { User { _version { heads(cid: $id) { cid } } } }",
+                    "Variable \"$id\" of type \"ID\" used in position expecting type \"[ID!]\".",
+                ),
+                (
+                    "query($id: ID) { _commits { heads(docID: $id) { cid } } }",
+                    "Variable \"$id\" of type \"ID\" used in position expecting type \"[ID!]\".",
+                ),
+                (
+                    "query($n: String) { _commits { links(filter: {height: {_eq: $n}}) { cid } } }",
+                    "Variable \"$n\" of type \"String\" used in position expecting type \"Int\".",
+                ),
+                (
+                    "query($n: String) { User { COUNT(_version: {limit: $n}) } }",
+                    "Variable \"$n\" of type \"String\" used in position expecting type \"Int\".",
+                ),
+                (
+                    "query($n: String) { User { COUNT(_version: {offset: $n}) } }",
                     "Variable \"$n\" of type \"String\" used in position expecting type \"Int\".",
                 ),
                 (
