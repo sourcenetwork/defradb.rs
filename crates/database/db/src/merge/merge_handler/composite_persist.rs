@@ -17,8 +17,8 @@ where
 {
     /// Record, in the genesis merge's transaction, what the node owes or
     /// waits for on a replicated document it was planned to register or
-    /// adopt ([`ReplicaStep`]). A remote provider only: a local one has just
-    /// registered the signer above.
+    /// adopt ([`ReplicaStep`]). Transaction-supporting providers do not
+    /// record replica steps here.
     async fn record_replica(
         &self,
         systemstore: &NamespaceView,
@@ -269,19 +269,42 @@ where
                             )
                             .await
                             .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                    } else if let Some(scoped) = provider.bind_transaction(acpstore) {
-                        let signer = identity::Did::new(signer)
-                            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
-                        super::genesis_access::register_signed_genesis(
-                            &*scoped,
-                            &signer,
+                    } else {
+                        // Only a collection the host opted into genesis read
+                        // access registers a replicated genesis's signer here:
+                        // its addressed or public reader, and its deleted
+                        // history, rest on that owner. Elsewhere ownership
+                        // stays with the creating node, and the replica is
+                        // unregistered on this node, as in Go.
+                        let access = crate::document_projection::genesis_read_access(
+                            datastore,
+                            collection.name(),
                             &policy.id,
                             &policy.resource_name,
-                            context.doc_id_str,
-                            state.genesis_reader.as_ref(),
                         )
-                        .await
-                        .map_err(MergeError::SignedGenesisRegistration)?;
+                        .map_err(MergeError::Database)?;
+                        if access.is_some() {
+                            if let Some(scoped) = provider.bind_transaction(acpstore) {
+                                let signer = identity::Did::new(signer)
+                                    .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                                // A public opt-in names everyone whether or not
+                                // the genesis carries an Immutable block; an
+                                // addressed one names nobody without it.
+                                let reader = state.genesis_reader.take().or_else(|| {
+                                    super::genesis_access::genesis_reader(access, |_| None, None)
+                                });
+                                super::genesis_access::register_signed_genesis(
+                                    &*scoped,
+                                    &signer,
+                                    &policy.id,
+                                    &policy.resource_name,
+                                    context.doc_id_str,
+                                    reader.as_ref(),
+                                )
+                                .await
+                                .map_err(MergeError::SignedGenesisRegistration)?;
+                            }
+                        }
                     }
                 }
                 self.record_replica(systemstore, context, collection.schema())
