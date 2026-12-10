@@ -374,9 +374,11 @@ fn arg_field(
     let text = match (ty, key) {
         ("HoldReplicatorChange", "change") => {
             used.held_change = true;
-            held_change(v)
+            format!("change: {}", held_change(v))
         }
-        ("WhileReplicatorChangeHeld", "actions") => nested_actions(v, used, indent),
+        ("WhileReplicatorChangeHeld", "actions") => {
+            format!("actions: {}", nested_actions(v, used, indent))
+        }
         _ => field(key, v, plain, used, indent),
     };
     let name = snake(key);
@@ -683,14 +685,27 @@ pub fn function_name(loaded: &Loaded) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{held_change, nested_actions, shared_literal, Used};
+    use super::{shared_literal, step_text, Used};
 
     /// The held-change wrapper's `change` is an enum, not a string: emitted as
     /// the corpus spelling it would not compile.
     #[test]
     fn a_held_change_emits_the_enum_variant_it_names() {
-        assert_eq!(held_change(&json!("remove")), "HeldChange::Remove");
-        assert_eq!(held_change(&json!("add")), "HeldChange::Add");
+        for (change, variant) in [("remove", "Remove"), ("add", "Add")] {
+            let step = serde_json::from_value(json!({
+                "op": "replicator.holdChange",
+                "args": { "change": change, "node": "db0" }
+            }))
+            .unwrap();
+            let mut used = Used::default();
+            let emitted = step_text(&step, &mut used, 0);
+            assert!(emitted.contains("HoldReplicatorChange {"), "{emitted}");
+            assert!(
+                emitted.contains(&format!("change: HeldChange::{variant},")),
+                "{emitted}"
+            );
+            assert!(used.held_change);
+        }
     }
 
     /// `whileChangeHeld` holds `Vec<Actions>`, so its children are emitted as
@@ -706,10 +721,17 @@ mod tests {
             }
         ]);
 
-        let emitted = nested_actions(&actions, &mut used, 0);
+        let step = serde_json::from_value(json!({
+            "op": "replicator.whileChangeHeld",
+            "args": { "actions": actions, "node": "db0" }
+        }))
+        .unwrap();
+        let emitted = step_text(&step, &mut used, 0);
 
-        assert!(emitted.starts_with("vec![\n"), "{emitted}");
+        assert!(emitted.contains("WhileReplicatorChangeHeld {"), "{emitted}");
+        assert!(emitted.contains("actions: vec![\n"), "{emitted}");
         assert!(emitted.contains("DeleteReplicator {"), "{emitted}");
+        assert!(emitted.contains("target: \"db1\".into(),"), "{emitted}");
         assert!(emitted.contains("captures(["), "{emitted}");
         assert!(emitted.contains(".into()"), "{emitted}");
         assert!(used.ops.contains("DeleteReplicator"), "{:?}", used.ops);
