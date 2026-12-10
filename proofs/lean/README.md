@@ -58,6 +58,21 @@ The model proves:
 | `CollectionCacheLayers.add_view` / `remove_view` / `fold_view` / `populate_view` / `add_recent_bounded` / `add_recent_names_nodup` / `remove_recent_names_nodup` / `names_nodup` / `len_eq_names_length` | The transaction collection cache's folded and recent layers answer exactly like one map; every name is reported once, the reported length is the size of the view's domain, and the recent layer a load copies stays within its bound. | `crates/database/db/src/collection/cache.rs` |
 | `ExplainPrediction.rows_bounded` / `doc_fetches_match_rows` / `rows_covered_by_field_fetches` / `scan_uses_plan_rows` / `index_uses_index_rows` | Prediction reports capped scan costs and derives document and field fetches from that same row count. | `crates/engine/query/src/runner/explain/predict.rs` |
 
+Local-link identity (`PincLocalLinkIdentity`) proves that valid messages round
+trip with their kind and payload unchanged, the tag determines the accepted
+kind, and a legacy-sized proof cannot be accepted as hybrid. Rust anchors:
+`crates/database/pinc/src/local_link/proof.rs` `Message::parse`, `Message::body`.
+
+Disconnect isolation (`PincRevocationIsolation`) proves that disconnect,
+bounded-gate eviction and explicit reconnect preserve operator revocations,
+including both deny/disconnect orderings. Rust anchors:
+`crates/database/pinc/src/endpoint.rs` `Node::hang_up`, `Node::connection_checked`.
+
+Explicit admission (`PincExplicitAdmission`) proves that only a supported
+application response confirms remote service; elapsed time and an unsupported
+version do not. Rust anchor: `crates/database/pinc/src/admission_probe.rs`
+`confirm_serving`.
+
 `#print axioms` status checked with Lean 4.18:
 
 HTTP client redirects (`HttpClient.Redirect`):
@@ -93,6 +108,16 @@ Collection cache (`CollectionCacheLayers`):
 Transaction admission (`TxnAdmission.Key`): every theorem depends on no axioms.
 
 Hybrid pinc identity (`PincHybridIdentity`): every theorem depends on no axioms.
+
+Local-link identity (`PincLocalLinkIdentity`): `roundtrip` and
+`accepted_kind_is_the_tag` use `[propext]`; `legacy_length_is_not_a_hybrid_proof`
+uses no axioms.
+
+Disconnect isolation (`PincRevocationIsolation`): both `*_stays_barred`
+theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
+
+Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
+uses `[propext]`; the other two theorems use no axioms.
 
 Explain prediction (`ExplainPrediction`):
 
