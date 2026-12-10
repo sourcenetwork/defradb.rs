@@ -41,8 +41,10 @@ pub const WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE: &str = "WRITE_AUTHORITY_UNAVAI
 /// so the write may be made again with one.
 pub const DELEGATION_OUTSIDE_WINDOW_ERROR_CODE: &str = "DELEGATION_OUTSIDE_WINDOW";
 
-/// The storage operation failed with a typed disk-full cause. Commit outcome
-/// remains unknown; clients must not infer that replaying a mutation is safe.
+/// The storage operation failed with a typed disk-full cause. A write the WAL
+/// latch refused carries `outcome: aborted`, so replaying it is safe; any other
+/// disk-full failure leaves the commit outcome unknown, and replaying that one
+/// is not safe.
 pub const STORAGE_FULL_ERROR_CODE: &str = "STORAGE_FULL";
 
 /// A mutation input named the secondary side of a relation. The collection

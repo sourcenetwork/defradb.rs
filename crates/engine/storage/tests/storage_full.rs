@@ -21,8 +21,23 @@ fn full(error: Error) {
     assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
 }
 
+fn latched(error: Error) {
+    assert!(
+        !error.is_retriable(),
+        "a failed WAL is not a transaction conflict"
+    );
+    let Error::WalLatched(cause) = error else {
+        panic!("typed latch failure lost")
+    };
+    assert_eq!(cause.kind(), std::io::ErrorKind::StorageFull);
+    assert!(
+        cause.to_string().contains("injected full storage"),
+        "{cause}"
+    );
+}
+
 #[test]
-fn disk_full_remains_typed_until_reopen_and_keeps_committed_data() {
+fn disk_full_and_latch_remain_typed_until_reopen_and_keep_committed_data() {
     let dir = tempfile::tempdir().unwrap();
     let env = Arc::new(FaultEnv::default());
     let mut options = RegolithStoreOptions::default();
@@ -42,11 +57,20 @@ fn disk_full_remains_typed_until_reopen_and_keeps_committed_data() {
                 .unwrap_err(),
         );
         env.disarm();
-        full(
-            write(&store, b"later", b"must not bypass the latch")
-                .await
-                .unwrap_err(),
+        let latched_error = write(&store, b"later", b"must not bypass the latch")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            latched_error.commit_outcome(),
+            Some(defra_core::CommitOutcome::NotCommitted)
         );
+        latched(latched_error);
+        let reader = store.new_txn(true).await.unwrap();
+        assert_eq!(
+            reader.get(b"retained").await.unwrap().unwrap().as_ref(),
+            b"committed before the fault"
+        );
+        reader.commit().await.unwrap();
         drop(store);
         let reopened = RegolithStore::open_with_options(dir.path(), options).unwrap();
         let reader = reopened.new_txn(true).await.unwrap();
