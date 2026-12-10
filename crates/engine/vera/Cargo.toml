@@ -43,9 +43,9 @@ crypto = { path = "../../foundation/crypto" }
 # Delegation minting, the signers and the typed policy commands it digests.
 vera-delegation = { path = "../../engine/vera-delegation" }
 events = { path = "../../foundation/events" }
-vera-modules = "0.2.0"
+vera-modules = "0.3.0"
 # vera.rs's own token verifier: for a caller's delegation, and for the tokens built here in tests.
-vera-crypto = "0.2.0"
+vera-crypto = "0.3.0"
 
 # Lock-free shared state
 kovan.workspace = true
@@ -74,16 +74,16 @@ alloy-primitives.workspace = true
 # Verified RPC requires Vera's native consensus SDK.
 net = { path = "../../building-blocks/net" }
 # The verified ACP provider and durable worker use native Vera clients.
-acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a", features = ["post-quantum"] }
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "d4e6d922a1b11491bb2c04105077bb4271ac8b9d", features = ["post-quantum"] }
 borsh = "1"
 # The device key a sealed bulletin reader proves its key with.
 ed25519-dalek.workspace = true
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d3966e7189e9043e3a012eeed133c6c0f32538d4" }
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"
-vera-client = "0.2.0"
-vera-domain = "0.2.0"
-vera-permission = "0.2.0"
+vera-client = "0.3.0"
+vera-domain = "0.3.0"
+vera-permission = "0.3.0"
 nuclei.workspace = true
 rand.workspace = true
 zeroize = "1"

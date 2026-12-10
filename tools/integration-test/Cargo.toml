@@ -20,7 +20,7 @@ path = "tests/vera/main.rs"
 
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "d3966e7189e9043e3a012eeed133c6c0f32538d4" }
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
 defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "d70cd07361992136520608fd29f8cef07380185f" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
@@ -108,11 +108,11 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "59d48265abbad862c2b8095e5eadd49165d52c6a" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "d4e6d922a1b11491bb2c04105077bb4271ac8b9d" }
 mantra-macros = "0.9"
-vera-client = "0.2.0"
-vera-domain = "0.2.0"
-vera-modules = "0.2.0"
+vera-client = "0.3.0"
+vera-domain = "0.3.0"
+vera-modules = "0.3.0"
 alloy-sol-types.workspace = true
 libc = "0.2"
 serial_test = "4"
