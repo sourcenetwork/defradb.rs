@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Json};
 use axum::Router;
 use edge::Edge;
 use nuclei::net::TcpListener;
-use tower::limit::ConcurrencyLimitLayer;
+use nuclei::sync::Semaphore;
 use tower::Layer;
 use tower_http::cors::CorsLayer;
 use tower_http::normalize_path::NormalizePathLayer;
@@ -562,8 +562,21 @@ impl Server {
 
         // Apply concurrency limit (0 = unlimited)
         if self.config.max_concurrent_requests > 0 {
-            router = router.layer(ConcurrencyLimitLayer::new(
-                self.config.max_concurrent_requests,
+            let slots = Arc::new(Semaphore::new(
+                self.config
+                    .max_concurrent_requests
+                    .min(Semaphore::MAX_PERMITS),
+            ));
+            router = router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let slots = Arc::clone(&slots);
+                    async move {
+                        let Ok(_permit) = slots.acquire_owned().await else {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        };
+                        next.run(request).await
+                    }
+                },
             ));
         }
 
