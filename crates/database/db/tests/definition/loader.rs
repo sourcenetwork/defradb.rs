@@ -322,9 +322,10 @@ fn test_set_migration_placeholder_persists_short_id_mapping() {
 }
 
 #[test]
-fn load_collections_removes_orphaned_version_index_entries() {
+fn startup_removes_orphaned_version_index_entries() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let store = RegolithStore::in_memory().unwrap();
+        let db = DB::new(store.clone()).unwrap();
         let context = defra_core::RequestContext::ambient();
         let collection = db
             .add_collection(&context, "type Users { name: String }")
@@ -342,7 +343,8 @@ fn load_collections_removes_orphaned_version_index_entries() {
             .unwrap();
         txn.commit().await.unwrap();
 
-        db.load_collections().await.unwrap();
+        drop(db);
+        let db = DB::open(store).await.unwrap();
 
         let txn = db.new_txn(true).await.unwrap();
         let stored = txn

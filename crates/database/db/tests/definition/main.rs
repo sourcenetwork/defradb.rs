@@ -11,3 +11,4 @@ mod helpers;
 mod keyspace;
 mod lens_commit_window;
 mod loader;
+mod loader_repair;

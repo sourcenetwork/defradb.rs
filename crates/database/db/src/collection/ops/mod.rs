@@ -70,7 +70,6 @@ where
     /// - Auto-determining primary sides for one-to-many relations
     #[instrument(skip(self), name = "db.load_collections")]
     pub async fn load_collections(&self) -> Result<()> {
-        crate::definition::loader::repair_orphaned_collection_version_indexes(self).await?;
         let cache_epoch = self.collections.epoch();
         let txn = self.new_txn(true).await?;
         let prefix = CollectionNameKey::name_prefix();

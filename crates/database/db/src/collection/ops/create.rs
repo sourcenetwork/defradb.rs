@@ -149,6 +149,18 @@ where
 
         // 1. Store full schema at /collection/id/{version_id}
         let collection_key = CollectionKey::new(version_id.as_str());
+        if let Some(existing) =
+            crate::definition::loader::get_collection_by_version_id(&systemstore, version_id)
+                .await?
+                .filter(|existing| {
+                    existing.is_placeholder && existing.collection_id != *collection_id
+                })
+        {
+            systemstore
+                .delete(&CollectionVersionKey::new(&existing.collection_id, version_id).bytes())
+                .await
+                .map_err(Error::from)?;
+        }
         let data = serde_json::to_vec(&schema).map_err(|e| {
             Error::collection_schema_json(
                 format!("failed to serialize schema for collection '{}'", name),

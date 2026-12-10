@@ -138,7 +138,8 @@ where
 /// included as the initial version when its definition exists, even on stores
 /// written before the version index was complete.
 ///
-/// Matches Go's `description.GetCollectionVersionIDs`.
+/// Unlike Go's `description.GetCollectionVersionIDs`, a missing initial
+/// definition is not synthesized into the result.
 ///
 /// # Arguments
 ///
@@ -147,7 +148,7 @@ where
 ///
 /// # Returns
 ///
-/// A list of version IDs, starting with the collection ID itself.
+/// Indexed version IDs, with the collection ID first when indexed or stored.
 pub async fn get_collection_version_ids(
     systemstore: &NamespaceView,
     collection_id: &str,
@@ -192,10 +193,9 @@ pub async fn get_collection_version_ids(
             version_ids.insert(0, collection_id);
         }
     } else if systemstore
-        .get(&CollectionKey::new(collection_id).bytes())
+        .has(&CollectionKey::new(collection_id).bytes())
         .await
         .map_err(Error::from)?
-        .is_some()
     {
         version_ids.insert(0, collection_id.to_string());
     }
@@ -372,11 +372,12 @@ where
                 Some(bytes) => match serde_json::from_slice::<CollectionVersion>(&bytes) {
                     Ok(definition) => definition.collection_id != indexed_collection_id,
                     Err(error) => {
-                        iter.close().await.map_err(Error::Storage)?;
-                        return Err(Error::collection_schema_json(
-                            format!("failed to deserialize collection version '{version_id}'"),
-                            error,
-                        ));
+                        tracing::warn!(
+                            %version_id,
+                            %error,
+                            "Cannot determine collection version index ownership; entry retained"
+                        );
+                        false
                     }
                 },
             };
@@ -392,7 +393,8 @@ where
     }
 
     if orphaned.is_empty() {
-        let _ = txn.discard();
+        drop(systemstore);
+        txn.discard()?;
         return Ok(0);
     }
 

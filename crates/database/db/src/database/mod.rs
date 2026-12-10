@@ -601,6 +601,7 @@ where
         self.check_index_format().await?;
         self.initialize_migrations().await?;
         self.migrate_document_parts().await?;
+        crate::definition::loader::repair_orphaned_collection_version_indexes(self).await?;
         // Counters move into their document part, so they need the part IDs the step above gives
         // collections written before part IDs existed.
         self.maybe_migrate_counter_accumulators().await?;
