@@ -247,6 +247,8 @@ Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials th
 
 Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A failed `ConnectPeers` reports `failed to connect:` followed by its actual cause. A known remote `DENIED` close is an authorization error naming `dial: peer refused the connection`; a transport that reports only a handshake close keeps that cause rather than inventing a denial reason. A's active peers do not list B meanwhile. An explicit new dial is reported connected only after the remote application answers; elapsed time without a refusal is not admission.
 
+Once the remote application has answered with a valid admission response, a later close is a disconnect, not a failed `ConnectPeers`. Waiting for room to deliver the connected event does not change the admitted dial's result.
+
 # `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
@@ -267,7 +269,7 @@ Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other 
 - **Scenarios:** ["net::pinc_revocation::a_connect_after_disconnect_then_deny_keeps_the_denial", "net::pinc_revocation::a_connect_after_deny_then_disconnect_keeps_the_denial"]
 - **Scope:** "In-process: the allow and deny operations are embedder APIs"
 
-A disconnect does not revoke the peer. Disconnecting before or after an operator denial, explicitly reconnecting, and evicting an old disconnect do not lift that denial. An explicit connect to the locally denied peer fails with `the access check refused the peer`; an authorized allow lets it connect again. Disconnect entries do not consume space in the separate operator revocation table.
+A disconnect does not revoke the peer. Disconnecting before or after an operator denial, explicitly reconnecting, and evicting an old disconnect do not lift that denial. An explicit connect to the locally denied peer fails with `the peer is revoked`; an authorized allow lets it connect again. Disconnect entries do not consume space in the separate operator revocation table.
 
 # `defra.net.peers.pinc_hybrid_identity`: Pinc peer authentication is hybrid
 

@@ -1,7 +1,8 @@
 /-!
 An explicit dial needs an application reply, not just an answered transport.
 A reply with the expected protocol version confirms that the remote reached
-its service handler. A malformed reply, a closed session or a deadline does not.
+its service handler. A malformed reply, a close before the reply or a deadline does not.
+Closing after that response is a disconnect, not a failed admission.
 The TLA+ model checks when this result may become a connection event or success.
 Rust: crates/database/pinc/src/admission_probe.rs confirm_serving.
 -/

@@ -20,6 +20,7 @@ pub(super) struct AdmissionPeer {
     pub address: PeerAddr,
     pub observed: oneshot::Receiver<()>,
     pub release: oneshot::Sender<()>,
+    pub closed: oneshot::Receiver<()>,
     pub finish: oneshot::Sender<()>,
     pub task: edge::Task<()>,
 }
@@ -29,6 +30,7 @@ pub(super) async fn start(response: Response) -> AdmissionPeer {
     let (ready, started) = oneshot::channel();
     let (observed, received) = oneshot::channel();
     let (release, resume) = oneshot::channel();
+    let (closed, ended) = oneshot::channel();
     let (finish, finished) = oneshot::channel();
     let task = edge::testing::edge().spawn_pinned(move || async move {
         let socket = nuclei::Handle::<std::net::UdpSocket>::bind(loopback())
@@ -95,6 +97,7 @@ pub(super) async fn start(response: Response) -> AdmissionPeer {
                 connection.closed().await;
             }
         }
+        let _ = closed.send(());
         finished.await.unwrap();
         endpoint.close().await;
     });
@@ -104,6 +107,7 @@ pub(super) async fn start(response: Response) -> AdmissionPeer {
         address,
         observed: received,
         release,
+        closed: ended,
         finish,
         task,
     }

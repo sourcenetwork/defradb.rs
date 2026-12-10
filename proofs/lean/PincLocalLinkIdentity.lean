@@ -1,4 +1,5 @@
-/-!+# A radio link keeps legacy and hybrid messages distinct
+/-!
+# A radio link keeps legacy and hybrid messages distinct
 
 A link receives one framed body at a time. Its first byte says whether the
 body is an Ed25519 hello, Ed25519 proof, datagram, hybrid hello, or hybrid

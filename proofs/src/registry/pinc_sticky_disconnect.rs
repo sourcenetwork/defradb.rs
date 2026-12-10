@@ -6,12 +6,12 @@ pub(super) const CRATES: &str = "p2p";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "pinc sticky disconnect",
-        name: "INV_AnnouncedAfterAdmission / INV_SuccessAfterAdmission: an explicit new dial is announced and returned only after its application response",
+        name: "INV_AnnouncedAfterAdmission / INV_SuccessAfterAdmission / INV_AnnouncementIsNotFailed: an explicit new dial is announced and returned only after its application response, and a later close does not undo that admission",
         axis: Tla,
         anchor: "crates/database/pinc/src/endpoint.rs Node::connection_checked; crates/database/pinc/src/admission_probe.rs confirm_serving",
-        model_ref: "MC_PincExplicitAdmission_{Green,Red_EarlyAnnouncement,Red_GraceSucceeds}.cfg",
+        model_ref: "MC_PincExplicitAdmission_{Green,Red_EarlyAnnouncement,Red_GraceSucceeds,Red_LateClose}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/pinc/src/tests/explicit_admission.rs an_explicit_dial_waits_for_a_real_application_reply, a_refused_explicit_dial_announces_no_connection, a_closed_probe_is_not_reported_as_an_admission_denial, a_malformed_probe_does_not_announce_a_connection, an_unsupported_probe_version_does_not_announce_a_connection",
+        bound_by: "crates/database/pinc/src/tests/explicit_admission.rs an_explicit_dial_waits_for_a_real_application_reply, a_close_while_the_connected_event_waits_does_not_fail_the_admitted_dial, a_refused_explicit_dial_announces_no_connection, a_closed_probe_is_not_reported_as_an_admission_denial, a_malformed_probe_does_not_announce_a_connection, an_unsupported_probe_version_does_not_announce_a_connection",
     },
     Property {
         family: "pinc sticky disconnect",

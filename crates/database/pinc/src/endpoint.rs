@@ -106,10 +106,31 @@ pub async fn spawn_endpoint(
     Arc<ReplicatorRegistry>,
     edge::Task<()>,
 )> {
-    let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
-    let (running, stopped) = oneshot::channel::<()>();
     let (event_tx, event_rx) =
         p2p::sync::dispatch_queue::<TransportEvent<PincResponseToken>>(EVENT_LANE_CAPACITY);
+    spawn_endpoint_with_events(config, edge, event_tx, event_rx).await
+}
+
+#[cfg_attr(
+    all(dylint_lib = "defra_code_shape", not(test)),
+    expect(
+        crate_result,
+        reason = "the returned edge task retains its edge-owned join and cancellation contract"
+    )
+)]
+pub(super) async fn spawn_endpoint_with_events(
+    config: PincEndpointConfig,
+    edge: edge::Edge,
+    event_tx: EventSender,
+    event_rx: EventReceiver,
+) -> PincResult<(
+    PincTransport,
+    EventReceiver,
+    Arc<ReplicatorRegistry>,
+    edge::Task<()>,
+)> {
+    let (command_tx, command_rx) = mpsc::channel::<Command>(COMMAND_CAPACITY);
+    let (running, stopped) = oneshot::channel::<()>();
     let (ready_tx, ready_rx) = oneshot::channel::<PincResult<SocketAddr>>();
     let replicators = Arc::new(ReplicatorRegistry::new());
     let publishes = Arc::new(PublishCounters::default());
@@ -679,11 +700,6 @@ where
             }
         }
         self.connected(connection.clone()).await;
-        if matches!(check, AdmissionCheck::Serving) {
-            if let Some(reason) = connection.close_reason() {
-                return Err(super::admission_probe::dial_error(reason));
-            }
-        }
         Ok(connection)
     }
 
