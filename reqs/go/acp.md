@@ -476,7 +476,7 @@ With NAC enabled, adding a lens, listing lenses and setting a migration succeed 
 - **Parents:** ["go.acp.nac.gates"]
 - **Go-Tests:** ["acp/nac/add_view_test.go::TestNAC_GatesAddView_AuthorizedIdentity_AllowAccess", "acp/nac/add_view_test.go::TestNAC_GatesAddView_NoIdentity_NotAuthorizedError", "acp/nac/add_view_test.go::TestNAC_GatesAddView_WrongIdentity_NotAuthorizedError", "acp/nac/refresh_view_test.go::TestNAC_GatesRefreshView_AuthorizedIdentity_AllowAccess", "acp/nac/refresh_view_test.go::TestNAC_GatesRefreshView_NoIdentity_NotAuthorizedError", "acp/nac/refresh_view_test.go::TestNAC_GatesRefreshView_WrongIdentity_NotAuthorizedError"]
 
-With NAC enabled, adding a view and refreshing views succeed for the NAC owner and fail for others with permissions `add-view` and `refresh-view`.
+With NAC enabled, adding a view, refreshing views and listing views succeed for the NAC owner and fail for others with permissions `add-view`, `refresh-view` and `list-view` (`not authorized to perform operation. Permission: list-view`). The view listing (`defra.view.status.listing`) and its `list-view` permission are Rust's own: Go has neither, so the listing has no Go test and no `go-http` scenario.
 
 # `go.acp.nac.gates.p2p-peers`: P2P peer operations are gated
 

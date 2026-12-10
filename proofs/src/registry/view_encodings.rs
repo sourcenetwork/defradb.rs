@@ -1,0 +1,51 @@
+use super::{Axis::*, Property, Tier::*};
+
+pub(super) const CRATES: &str = "storage, defra-core, db (#3647)";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "View encodings (#3647 stage 1)",
+        name: "groupingId_eq_iff / input_eq_iff / input_eq_iff_rawInput / keyBytes_hashed_length / readInput_rawInput / readTyped_writeAll / red_raw_key_unbounded / red_kind_free_reader_impossible / red_exact_readback_impossible / green_zeros_share_group",
+        axis: Lean,
+        anchor: "crates/engine/storage/src/field_value.rs; crates/engine/storage/src/encoding/; crates/foundation/defra-core/src/block.rs generate_cid_from_bytes",
+        model_ref: "ViewGroupingId (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View encodings (#3647 stage 1)",
+        name: "read_write / write_norm / array_json_groupingId_eq_iff / sortEntries_perm_eq / writeBlob_eq_iff / red_uncounted_arrays_collide / red_text_key_joins_arrays / red_stored_blob_splits",
+        axis: Lean,
+        anchor: "crates/engine/storage/src/field_value.rs encode_field_value; crates/engine/query/src/plan/groupby/node.rs GroupByNode::generate_key; crates/building-blocks/document/src/encoding.rs decode_hex_blob",
+        model_ref: "ViewGroupValue (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View encodings (#3647 stage 1)",
+        name: "encodeHeader_parents_set / acceptHeader_canonical / acceptHeader_rejects_unsorted / acceptHeader_rejects_repeated / red_sort_only_takes_repeats / accepted_same_content_same_bytes",
+        axis: Lean,
+        anchor: "crates/foundation/defra-core/src/block_encode.rs encode; crates/foundation/defra-core/src/block.rs generate_cid_from_bytes",
+        model_ref: "ViewBlockEncoding (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View encodings (#3647 stage 1)",
+        name: "keyFits_real / keyFits_sound / keyFits_unknown_kind / admitHeader_iff / admitHeader_writer / red_bytes_check_alone / red_cut_kind_joins_groups",
+        axis: Lean,
+        anchor: "crates/foundation/defra-core/src/block_encode.rs encode",
+        model_ref: "ViewHeaderKey (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        family: "View encodings (#3647 stage 1)",
+        name: "readVh_vhKey / readVt_marker / vt_range_exact_item / family_vr / collection_prefix_never_meets_view_keys / entity_vh / entity_vs / entity_vt_marker",
+        axis: Lean,
+        anchor: "crates/engine/storage/src/backends/regolith/families.rs FAMILIES/family_of/entity_len/Part; crates/engine/storage/src/keys/utils/mod.rs encode_uvarint_ascending/read_uvarint/SEPARATOR; crates/engine/storage/src/keys/doc_id_index.rs doc_short_id_len; crates/engine/storage/src/keys/datastore/data_store_key.rs DataStoreKey",
+        model_ref: "ViewStateKeys (lake build)",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+];
