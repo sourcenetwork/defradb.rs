@@ -5,6 +5,15 @@ pub(super) const CRATES: &str = "defra-pinc, integration-test";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        family: "Pinc hybrid peer identity",
+        name: "roundtrip / accepted_kind_is_the_tag / legacy_length_is_not_a_hybrid_proof: exact-length local-link messages retain their payload and algorithm; a shortened hybrid proof cannot become a legacy proof",
+        axis: Lean,
+        anchor: "crates/database/pinc/src/local_link/proof.rs Message::parse, Message::body",
+        model_ref: "PincLocalLinkIdentity.roundtrip / PincLocalLinkIdentity.accepted_kind_is_the_tag / PincLocalLinkIdentity.legacy_length_is_not_a_hybrid_proof",
+        tiers: &[Contract],
+        bound_by: "crates/database/pinc/src/local_link/proof.rs hybrid_link_proofs_bind_the_key_and_both_signature_halves, legacy_link_messages_and_transcripts_keep_their_original_encoding",
+    },
+    Property {
         // A hybrid origin is accepted only when both signature halves verify,
         // its source key is present, and the key binds to the tagged node id.
         // A legacy Ed25519 origin with no key uses its untagged id; a carried
