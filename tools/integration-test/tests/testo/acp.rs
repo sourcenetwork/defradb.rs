@@ -190,6 +190,7 @@ mod nac {
     mod nac_start;
     mod new_encrypted_index;
     mod new_index;
+    mod policy_author;
     mod policy_upgrade;
     mod read_document;
     mod refresh_view;

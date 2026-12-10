@@ -564,6 +564,15 @@ The node relationship call accepts `create-collection` as a relation, as it acce
 
 The `explain` call lists `create-collection` among the permissions a subject holds when it is granted: `GET /api/v0/acp/node/explain?subject=<did>` and `explain_nac_subject` in process report it with the paths that reach it (a direct grant, the `admin` relation, or the owner), as they report every other node permission. Adding a collection is still checked as `patch-collection` in this phase (`...create`): granting `create-collection` alone does not yet let its holder add a collection, and the refusal keeps the `patch-collection` text. Reading the new permission at the add is #3882.
 
+# `defra.acp.dac.policy_author`: Only a policy's author or a node admin attaches it
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["acp::nac::policy_author::an_identity_attaches_the_policy_it_added", "acp::nac::policy_author::a_node_admin_attaches_another_identitys_policy", "acp::nac::policy_author::a_policy_is_attached_the_same_way_in_an_explicit_transaction", "acp::nac::policy_author::an_identity_that_did_not_add_the_policy_cannot_attach_it"]
+
+A DAC policy records the DID that added it, in the node's own copy of the policy body. Adding a collection, a view, or binding a policy to an existing collection with `@policy` is refused unless the identity acting in the request is that policy's author or holds the node `add-dac-policy` permission (the node's own identity always holds it, and a node without NAC enforces no grant). The refusal is `not authorized to attach policy <id>: it was added by another identity, and this caller holds no add-dac-policy grant`; nothing is created. A policy the node holds with no recorded author, such as one only a remote ACP has, needs the node `add-dac-policy` permission. Adding a policy again under the same ID and definition keeps its first author. The rule is decided at the add, so it holds the same in an explicit transaction as in autocommit.
+
+This is a Rust-only divergence: Go checks only that the policy exists and its resource is DRI-compliant (`go.acp.dac.link.accepted`), so an identity that did not add a policy may attach it there. The go-http run of a scenario where it does is listed in `.github/testo/divergences.txt`.
+
 # `defra.acp.nac_collection_scope.policy_upgrade`: An existing node upgrades its stored policy at start
 
 - **Parents:** ["defra.acp.nac_collection_scope"]

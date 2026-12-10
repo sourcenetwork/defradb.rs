@@ -245,6 +245,7 @@ fn an_added_policy_is_read_back_and_guards_a_collection() {
 
         let stored = db.get_dac_policy_as(&context, &id).await.unwrap().unwrap();
         assert_eq!(stored.name, "Sensitive Rows");
+        assert_eq!(stored.author.as_deref(), Some(OWNER_DID));
         let listed = db.list_dac_policies_as(&context).await.unwrap();
         assert!(listed.iter().any(|policy| policy.id == id));
         assert!(db
@@ -343,6 +344,7 @@ fn a_remote_policy_gets_the_caller_as_creator_and_a_local_copy() {
         );
         let kept = mirror.get_policy(&id).await.unwrap().expect("a local copy");
         assert_eq!(kept.name, "Sensitive Rows");
+        assert_eq!(kept.author.as_deref(), Some(OWNER_DID));
         db.validate_resource_interface(&id, "users").await.unwrap();
 
         let status = db.acp_light_client_status_as(&context).await.unwrap();

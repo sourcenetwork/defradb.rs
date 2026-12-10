@@ -157,7 +157,7 @@ where
                     schema::IfExists::KeepSame => schema::KeptCollections::of(&existing),
                 };
                 let collections = db
-                    .prepare_new_collections(&sdl, known_collections, kept)
+                    .prepare_new_collections(&request, &sdl, known_collections, kept)
                     .await
                     .map_err(to_error)?;
                 let mut sorted = crate::collection::ops::add::existing::Sorted::new(

@@ -3,13 +3,15 @@
 \* and asks the database to add them. The database does it once, in one place,
 \* for every way in (HTTP, CLI, FFI, embedded, WASM).
 \*
-\* It checks four things in order, and stops at the first that fails:
+\* It checks five things in order, and stops at the first that fails:
 \*   1. nac       the caller may change the node's collections;
 \*   2. parse     the SDL is well-formed;
 \*   3. validate  the collections it describes make a valid schema;
-\*   4. policy    every @policy names a real policy and resource (skipped on a
+\*   4. author    every @policy's author is the caller, or the caller holds the
+\*                node add-dac-policy grant (one of the @policy checks);
+\*   5. policy    every @policy names a real policy and resource (skipped on a
 \*                node with no policy lookup; the model has one installed).
-\* Only when all four pass does it create the collections, and it creates them
+\* Only when all five pass does it create the collections, and it creates them
 \* in one transaction: every collection of the SDL exists afterwards, or none.
 \*
 \* Who acts: the caller's request moving through the checks, then the create.
@@ -24,7 +26,8 @@
 \*   DB::add_collection              the whole sequence, through DB::add_collection_with;
 \*     what a collection that already exists does there is AddCollectionIfMissing.tla
 \*   check_collection_patch          nac
-\*   prepare_new_collections         parse, validate, policy (check_policies)
+\*   prepare_new_collections         parse, validate, author and policy (check_policies,
+\*     which calls validate_policy_attachment and validate_resource_interface)
 \*   create_collections_atomic       the all-or-nothing create: one transaction,
 \*     stage_new_collections in it, then one commit (collection/ops/create.rs)
 \*   crates/database/db/src/txn/registry/schemas.rs DbTransactionRegistry::add_collection  the same checks inside a transaction
@@ -38,29 +41,29 @@ CONSTANTS
   Enforced,     \* which checks the database really runs (a subset of Checks)
   CreateMode    \* "Atomic" (one transaction) | "OneByOne" (one create per collection)
 
-\* The four checks, in the order they run.
-Checks == <<"nac", "parse", "validate", "policy">>
+\* The five checks, in the order they run.
+Checks == <<"nac", "parse", "validate", "author", "policy">>
 
 \* Two collections are enough to show a half-created SDL.
 ASSUME Cardinality(Colls) >= 2
-ASSUME Enforced \subseteq {"nac", "parse", "validate", "policy"}
+ASSUME Enforced \subseteq {"nac", "parse", "validate", "author", "policy"}
 ASSUME CreateMode \in {"Atomic", "OneByOne"}
 
 VARIABLES
   ok,       \* ok[c] says whether check c would pass for this request, and ok["create"] whether the create itself would succeed
-  step,     \* how far the request got: 1..4 is the next check, 5 is the create, 6 is finished
+  step,     \* how far the request got: 1..5 is the next check, 6 is the create, 7 is finished
   created,  \* the collections that exist because of this request
   refused   \* the request ended with an error
 
 vars == <<ok, step, created, refused>>
 
 \* Every name an "ok" answer is kept under.
-Keys == {"nac", "parse", "validate", "policy", "create"}
+Keys == {"nac", "parse", "validate", "author", "policy", "create"}
 
 \* Every variable holds a value of the shape it should.
 TypeOK ==
   /\ ok \in [Keys -> BOOLEAN]
-  /\ step \in 1..6
+  /\ step \in 1..7
   /\ created \subseteq Colls
   /\ refused \in BOOLEAN
 
@@ -75,17 +78,17 @@ Init ==
 \* request with an error. Otherwise the request moves on, even if the check
 \* would have failed (that is the bug a RED configuration plants).
 RunCheck ==
-  /\ step \in 1..4
+  /\ step \in 1..5
   /\ LET c == Checks[step] IN
      IF c \in Enforced /\ ~ok[c]
-       THEN /\ refused' = TRUE /\ step' = 6
+       THEN /\ refused' = TRUE /\ step' = 7
        ELSE /\ refused' = refused /\ step' = step + 1
   /\ UNCHANGED <<ok, created>>
 
 \* Atomic create: one transaction makes every collection or none of them.
 CreateAtomic ==
-  /\ step = 5 /\ CreateMode = "Atomic"
-  /\ step' = 6
+  /\ step = 6 /\ CreateMode = "Atomic"
+  /\ step' = 7
   /\ IF ok["create"]
        THEN /\ created' = Colls /\ refused' = refused
        ELSE /\ created' = {} /\ refused' = TRUE
@@ -94,7 +97,7 @@ CreateAtomic ==
 \* One-by-one create: each collection is its own commit, so one that lands
 \* stays even if a later one fails.
 CreateOne ==
-  /\ step = 5 /\ CreateMode = "OneByOne"
+  /\ step = 6 /\ CreateMode = "OneByOne"
   /\ created # Colls
   /\ \E c \in Colls \ created : created' = created \cup {c}
   /\ UNCHANGED <<ok, step, refused>>
@@ -102,29 +105,29 @@ CreateOne ==
 \* One-by-one create, a later collection fails: the request ends with an error
 \* and the ones already created stay.
 CreateOneFails ==
-  /\ step = 5 /\ CreateMode = "OneByOne"
+  /\ step = 6 /\ CreateMode = "OneByOne"
   /\ ~ok["create"] /\ created # {} /\ created # Colls
-  /\ refused' = TRUE /\ step' = 6
+  /\ refused' = TRUE /\ step' = 7
   /\ UNCHANGED <<ok, created>>
 
 \* One-by-one create, every collection landed: the request is done.
 CreateOneDone ==
-  /\ step = 5 /\ CreateMode = "OneByOne"
+  /\ step = 6 /\ CreateMode = "OneByOne"
   /\ created = Colls
-  /\ step' = 6
+  /\ step' = 7
   /\ UNCHANGED <<ok, created, refused>>
 
 Next == RunCheck \/ CreateAtomic \/ CreateOne \/ CreateOneFails \/ CreateOneDone
 
 \* A finished request stays finished.
-Done == step = 6 /\ UNCHANGED vars
+Done == step = 7 /\ UNCHANGED vars
 
 Spec == Init /\ [][Next \/ Done]_vars
 
 \* No collection exists unless every check would have passed.
 INV_NoCollectionUnlessAllChecksPass ==
-  created # {} => (ok["nac"] /\ ok["parse"] /\ ok["validate"] /\ ok["policy"])
+  created # {} => (ok["nac"] /\ ok["parse"] /\ ok["validate"] /\ ok["author"] /\ ok["policy"])
 
 \* A finished request leaves all of its collections or none of them.
-INV_AllOrNone == step = 6 => (created = {} \/ created = Colls)
+INV_AllOrNone == step = 7 => (created = {} \/ created = Colls)
 ====

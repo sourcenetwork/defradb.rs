@@ -57,9 +57,12 @@ where
 
     /// Parse `sdl` against `known_collections`, validate it and check each
     /// `@policy` directive, producing the collections to create. Relations to
-    /// one of `kept` commit to the ID it has.
+    /// one of `kept` commit to the ID it has. `@policy` is checked against
+    /// the identity acting in `context`, which must be the policy's author or
+    /// hold the node `add-dac-policy` grant.
     pub(crate) async fn prepare_new_collections(
         &self,
+        context: &RequestContext,
         sdl: &str,
         known_collections: RapidHashMap<String, String>,
         kept: KeptCollections,
@@ -77,19 +80,23 @@ where
             })?;
         schema::definition_validation::validate_new_collections(&collections)
             .map_err(AddCollectionError::Validation)?;
-        self.check_policies(&collections).await?;
+        self.check_policies(context, &collections).await?;
         self.check_policy_bindings(&collections).await?;
         Ok(collections)
     }
 
     async fn check_policies(
         &self,
+        context: &RequestContext,
         collections: &[CollectionVersion],
     ) -> std::result::Result<(), AddCollectionError> {
         if self.dac_policies().is_none() {
             return Ok(());
         }
         for policy in collections.iter().filter_map(|c| c.policy.as_ref()) {
+            self.validate_policy_attachment(context, &policy.id)
+                .await
+                .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
             self.validate_resource_interface(&policy.id, &policy.resource_name)
                 .await
                 .map_err(|e| AddCollectionError::Policy(e.to_string()))?;
@@ -141,7 +148,12 @@ where
         self.check_collection_patch(context).await?;
         let creator = Self::creator_of(context)?;
         let collections = self
-            .prepare_new_collections(sdl, self.known_collections(), KeptCollections::default())
+            .prepare_new_collections(
+                context,
+                sdl,
+                self.known_collections(),
+                KeptCollections::default(),
+            )
             .await?;
 
         self.create_collections_atomic(context, collections, self.document_acp().cloned(), creator)
