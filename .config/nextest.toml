@@ -5,6 +5,9 @@ experimental = ["setup-scripts"]
 # take it in between. Such a test is rerun once and reported as flaky.
 [test-groups]
 nodes = { max-threads = "num-cpus" }
+# Each DiskANN node test builds a 1,024-document index on one core for 6-11 s;
+# run together they starve each other past the HTTP client's 30 s timeout.
+diskann-nodes = { max-threads = 1 }
 
 [scripts.setup.integration-binaries]
 command = { command-line = ".config/build-test-binaries.sh integration", relative-to = "workspace-root" }
@@ -17,6 +20,10 @@ command = { command-line = ".config/build-test-binaries.sh conformance", relativ
 
 [profile.default]
 slow-timeout = { period = "60s" }
+
+[[profile.default.overrides]]
+filter = "package(integration-test) & binary(testo) & (test(/^node::vector_memory_budget::/) | test(/^node::vector_cache_reclamation::/))"
+test-group = "diskann-nodes"
 
 [[profile.default.overrides]]
 filter = "package(integration-test) | (package(defra-harness) & (binary(restart) | test(ports::))) | (package(conformance) & !binary(lean_conformance))"
