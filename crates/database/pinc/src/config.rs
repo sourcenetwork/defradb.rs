@@ -64,11 +64,11 @@ pub struct PincEndpointConfig {
     pub request_write_timeout: Duration,
     /// The hubs topic broadcast runs through, at most four, each `<peer
     /// id>@<address>` with one address: `<ip>:<port>` for the hub's UDP
-    /// socket, `ws://<ip>:<port>` or `wss://<ip>:<port>` for a WebSocket
-    /// carrier. pinc topics travel through a hub: with none, a node's
-    /// subscriptions and publishes reach no one. A hub that runs the relay
-    /// role also carries this node's sessions to peers it cannot reach
-    /// directly.
+    /// socket, `tcp://<ip>:<port>` for a plain TCP carrier, `ws://<ip>:<port>`
+    /// or `wss://<ip>:<port>` for a WebSocket one. pinc topics travel through a
+    /// hub: with none, a node's subscriptions and publishes reach no one. A
+    /// hub that runs the relay role also carries this node's sessions to peers
+    /// it cannot reach directly.
     pub hubs: Vec<String>,
     /// The certificate the node trusts besides the system's roots when it
     /// dials an `wss://` hub carrier (a self-signed hub's own, as PEM). A

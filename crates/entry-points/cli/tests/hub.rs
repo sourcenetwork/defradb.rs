@@ -208,6 +208,115 @@ fn an_open_hub_takes_no_member() {
     );
 }
 
+#[test]
+#[mantra_macros::req_test("defra.cli.hub.tcp")]
+fn a_tcp_listener_prints_its_ticket_and_turns_on_the_relay() {
+    let root = TempDir::new().expect("temporary rootdir");
+    let member = "ab".repeat(32);
+    let (child, stdout, logs) = hub_carriers(&root, &member, 2, &["--tcp", "127.0.0.1:0"]);
+    let _child = child;
+    assert_eq!(stdout.len(), 2, "the hub printed {stdout:#?}");
+    let (_, udp) = stdout[0]
+        .split_once('@')
+        .expect("a hub address: {stdout:?}");
+    let (id, carrier) = stdout[1]
+        .split_once("@tcp://")
+        .unwrap_or_else(|| panic!("a `tcp://` carrier line: {:?}", stdout[1]));
+    assert_eq!(Some(id), stdout[0].split_once('@').map(|(id, _)| id));
+    let carrier: std::net::SocketAddr = carrier.parse().expect("a carrier address");
+    let udp: std::net::SocketAddr = udp.parse().expect("a hub address");
+    assert_ne!(carrier, udp, "the carrier names its own listener");
+    let plain: Vec<String> = logs.iter().map(|line| plain(line)).collect();
+    assert!(
+        plain.iter().any(|line| line.contains(
+            "--tcp names TCP carriers, which need pinc's relay role: running with --relay"
+        )),
+        "the hub logged no relay implication: {plain:#?}"
+    );
+    assert!(
+        plain
+            .iter()
+            .any(|line| line.contains("pinc hub running") && line.contains("relay=true")),
+        "the hub did not log the relay role: {plain:#?}"
+    );
+}
+
+/// Starts a closed hub listing `member` with `args`, and returns it with the
+/// `lines` lines it printed on standard output and the stderr lines it logged
+/// up to its `pinc hub running` line. A hub that printed fewer is answered
+/// with what it printed, so the caller's assertion names the missing line
+/// rather than blocking on a pipe that will never close.
+fn hub_carriers(
+    root: &TempDir,
+    member: &str,
+    lines: usize,
+    args: &[&str],
+) -> (Running, Vec<String>, Vec<String>) {
+    // Owned at once, so a readiness timeout below still kills and reaps it.
+    let mut hub = Running(
+        defradb()
+            .args([
+                "hub",
+                "--bind",
+                "127.0.0.1:0",
+                "--no-telemetry",
+                "--member",
+                member,
+            ])
+            .args(args)
+            .arg("--rootdir")
+            .arg(root.path())
+            .args(common::LOG_FLAGS)
+            // The INFO lines the test waits for survive an inherited
+            // `RUST_LOG` or `DEFRA_LOG_LEVEL`.
+            .env("DEFRA_LOG_LEVEL", "info")
+            .env_remove("RUST_LOG")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the hub"),
+    );
+    let stderr = hub.0.stderr.take().expect("hub stderr");
+    let (lines_tx, lines_rx) = std::sync::mpsc::channel();
+    // Drained to its end, so the hub never blocks on a full pipe.
+    std::thread::spawn(move || {
+        let mut lines = Some(Vec::new());
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let Some(logged) = lines.as_mut() else {
+                continue;
+            };
+            let running = line.contains("pinc hub running");
+            logged.push(line);
+            if running {
+                let _ = lines_tx.send(lines.take());
+            }
+        }
+    });
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+    let stdout = hub.0.stdout.take().expect("hub stdout");
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if stdout_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut printed = Vec::with_capacity(lines);
+    while printed.len() < lines {
+        match stdout_rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(line) => printed.push(line),
+            Err(_) => break,
+        }
+    }
+    let logged = lines_rx
+        .recv_timeout(Duration::from_secs(30))
+        .ok()
+        .flatten()
+        .expect("the hub logs `pinc hub running` within 30 s");
+    (hub, printed, logged)
+}
+
 /// What a hub logs, before `pinc hub running`, when it serves its counters.
 const DIAGNOSTICS_LINE: &str = "Providing hub diagnostics at ";
 
