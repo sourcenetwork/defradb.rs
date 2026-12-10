@@ -22,7 +22,7 @@ use tracing::debug;
 use p2p::transport::TransportEvent;
 
 use super::frame::{encode_frame, Deframer};
-use super::host::{HostEvent, HostQueues, HostSend, Inbound, LinkId, Shared};
+use super::host::{HostQueues, Inbound, LinkId, Opened, Opening, Shared, Sighting};
 use super::io::{LinkIo, DATAGRAM_QUEUE};
 use super::proof::{self, Handshake, Message};
 use super::table::{keeps_own_link, LinkTable, Proved};
@@ -97,8 +97,8 @@ impl LinkBridge {
     /// forever: the link closes instead, and the table, looking again after
     /// the close, opens a fresh one while the device is in range.
     fn send(&self, link: LinkId, message: &Message<'_>) {
-        let sent = encode_frame(&message.body())
-            .is_ok_and(|framed| self.io.host.send(link, &framed) == HostSend::Queued);
+        let sent =
+            encode_frame(&message.body()).is_ok_and(|framed| self.io.host.send(link, &framed));
         if !sent {
             debug!(
                 link = link.0,
@@ -183,8 +183,8 @@ where
                     Some(link) => self.link_closed(&bridge, link).await,
                     None => return,
                 },
-                event = queues.events.recv().fuse() => match event {
-                    Some(event) => self.link_event(&bridge, event),
+                opened = queues.opened.recv().fuse() => match opened {
+                    Some(opened) => self.link_opened(&bridge, opened),
                     None => return,
                 },
                 wake = queues.wakes.recv().fuse() => match wake {
@@ -203,8 +203,15 @@ where
             for link in bridge.shared.unpause() {
                 bridge.io.host.resume(link);
             }
-            for request in bridge.shared.refused() {
+            for request in bridge.shared.released() {
                 bridge.io.table.borrow_mut().open_failed(request);
+            }
+            for (device, sighting) in bridge.shared.sightings() {
+                let mut table = bridge.io.table.borrow_mut();
+                match sighting {
+                    Sighting::Near(hint) => table.discovered(device, hint),
+                    Sighting::Gone => table.lost(device),
+                }
             }
             self.pump_links(&bridge);
         }
@@ -221,43 +228,39 @@ where
         }
     }
 
-    fn link_event(&self, bridge: &LinkBridge, event: HostEvent) {
-        match event {
-            HostEvent::Discovered { device, hint } => {
-                bridge.io.table.borrow_mut().discovered(device, hint);
+    fn link_opened(&self, bridge: &LinkBridge, Opened { opening, link }: Opened) {
+        // The host reported the link closed before the endpoint took it: its
+        // close is queued or already handled and retires it, so the table
+        // never holds it. A handle is never reused, so it cannot be live
+        // again. The request it answered is released to be asked again.
+        if !bridge.shared.is_live(link) {
+            if let Opening::Asked(request) = opening {
+                bridge.io.table.borrow_mut().open_failed(request);
             }
-            HostEvent::Lost(device) => bridge.io.table.borrow_mut().lost(device),
-            HostEvent::OpenFailed(request) => bridge.io.table.borrow_mut().open_failed(request),
-            HostEvent::Opened {
-                request,
-                device,
-                link,
-            } => {
-                let opened = request.is_some();
-                let added = bridge.io.table.borrow_mut().opened(request, device, link);
-                let Some(nonce) = added.and(proof::nonce()) else {
-                    bridge.close(link);
-                    return;
-                };
-                bridge.states.borrow_mut().insert(
-                    link,
-                    LinkState {
-                        deframer: Deframer::default(),
-                        opened,
-                        nonce,
-                        hello: None,
-                        ready: false,
-                    },
-                );
-                bridge.send(
-                    link,
-                    &Message::Hello {
-                        nonce,
-                        node: bridge.me,
-                    },
-                );
-            }
+            return;
         }
+        let added = bridge.io.table.borrow_mut().opened(opening, link);
+        let Some(nonce) = added.and(proof::nonce()) else {
+            bridge.close(link);
+            return;
+        };
+        bridge.states.borrow_mut().insert(
+            link,
+            LinkState {
+                deframer: Deframer::default(),
+                opened: matches!(opening, Opening::Asked(_)),
+                nonce,
+                hello: None,
+                ready: false,
+            },
+        );
+        bridge.send(
+            link,
+            &Message::Hello {
+                nonce,
+                node: bridge.me,
+            },
+        );
     }
 
     async fn link_bytes(self: &Rc<Self>, bridge: &Rc<LinkBridge>, inbound: Inbound) {

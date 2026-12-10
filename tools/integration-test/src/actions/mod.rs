@@ -42,7 +42,10 @@ pub use http_auth::HttpAuth;
 pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub, WaitForCliHubRefusal};
 pub use index::*;
 pub use lens::*;
-pub use link::{LinkInRange, LinkOutOfRange, PeerPath};
+pub use link::{
+    LinkCutNextOpen, LinkFailNextOpen, LinkHandles, LinkInRange, LinkOutOfRange, LinkReportedAgain,
+    PeerPath,
+};
 pub use list_actions::ListActions;
 pub use nac::*;
 pub use node::*;
@@ -203,8 +206,12 @@ client_actions! {
         StartCliHub,
         StopCliHub,
         WaitForCliHubRefusal,
+        LinkCutNextOpen,
+        LinkFailNextOpen,
+        LinkHandles,
         LinkInRange,
         LinkOutOfRange,
+        LinkReportedAgain,
         PeerPath,
         ArmCommitFault,
         StorageStats,

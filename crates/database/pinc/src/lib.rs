@@ -73,8 +73,8 @@ pub use inbound_budget::peer_share_bytes;
 #[cfg(any(test, feature = "testing"))]
 pub use local_link::memory::{MemoryHost, MemoryRadio, RADIO_NODES};
 pub use local_link::{
-    DeviceToken, HostSend, LinkAddr, LinkConfig, LinkHost, LinkId, LinkPort, LinkRequest,
-    LocalLinks, Received,
+    DeviceToken, LinkAddr, LinkConfig, LinkHost, LinkId, LinkPort, LinkRequest, LocalLinks,
+    Received,
 };
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
 pub use seed::{generate_seed, load_or_generate_seed};
