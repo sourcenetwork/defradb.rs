@@ -1495,7 +1495,7 @@ fn dac_bypass_denied_rejects_protected_embedding_switch() {
 
         let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
         let zanzibar = Arc::new(acp::PersistentZanzibarStore::from_store(store.clone()));
-        let nac = Arc::new(db::NacManager::new(
+        let nac = Arc::new(db::NacManager::new_bound(
             zanzibar,
             db::NacConfig::new().with_enabled(),
         ));
