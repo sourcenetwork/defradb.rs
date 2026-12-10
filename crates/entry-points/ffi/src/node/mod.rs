@@ -71,6 +71,7 @@ pub(crate) async fn build_node_state(
         signing_enabled,
         searchable_encryption_key,
         peer_key,
+        links,
     } = setup;
 
     let db_path = match store {
@@ -109,6 +110,14 @@ pub(crate) async fn build_node_state(
     if let Some(key) = store_encryption_key {
         builder = builder.with_at_rest_encryption_key(*key);
     }
+    let links = match links {
+        Some(setup) => {
+            let (installed, links) = setup.install(builder);
+            builder = installed;
+            Some(links)
+        }
+        None => None,
+    };
     let node = builder.build().await.map_err(|error| error.to_string())?;
     let options_json = sanitized::with_node(options_json, &node);
 
@@ -133,6 +142,7 @@ pub(crate) async fn build_node_state(
         se_encryption_key: searchable_encryption_key
             .map_or_else(AtomOption::none, AtomOption::some),
         options_json,
+        links,
         node: Arc::new(node),
     };
     // The node holds the key now; the handle's state may go.

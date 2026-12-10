@@ -80,7 +80,8 @@ pub fn check_vector_delta(
 /// text and hash aren't a matching pair. Only an `encrypted` merge may leave
 /// them out, as fields this node can't read. A vector may come later than its
 /// chunk, and may change: every node that made the chunk embeds it, and the
-/// vector's register keeps one on every node.
+/// vector's register keeps one on every node, so the writer's own block need
+/// not be the first.
 pub fn check_chunk_merge(
     old: Option<&Document>,
     merged: &Document,

@@ -143,7 +143,7 @@ pub trait Client: MaybeSendSync {
     /// The DID that signed `token`, when `token` is a delegation the node's
     /// document ACP may act under now for that DID. `None` when it is not a
     /// delegation, or the node runs no document ACP.
-    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<acp::AuthenticatedCaller>>;
+    fn caller_of_delegation(&self, token: &str) -> Option<crate::Result<identity::auth::Caller>>;
 
     /// Whether a relationship change in a named transaction is made in it:
     /// applied there by a document ACP that joins transactions, or staged

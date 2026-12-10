@@ -9,7 +9,9 @@ use schema::{
 };
 use storage::corekv::Store;
 
+use super::listing::report_pending;
 use super::{index_listing, IndexManager};
+use crate::database::action::index_listing_executions;
 use crate::{Result, DB};
 
 /// A collection's visible indexes and their build states.
@@ -73,17 +75,26 @@ where
             collections
         };
 
+        // One snapshot for every collection's action records and pending
+        // counts, so a drain or build that commits meanwhile is either wholly
+        // in the listing or not at all.
+        let txn = self.new_txn(true).await?;
+        let datastore = txn.datastore()?;
+        let systemstore = txn.systemstore()?;
         let mut listings = Vec::new();
         for collection in collections {
-            let actions = self
-                .list_index_actions_as(context, collection.collection_id())
-                .await?;
+            let mut actions =
+                index_listing_executions(&systemstore, collection.collection_id()).await?;
+            report_pending(&datastore, collection.schema(), &mut actions).await?;
             listings.push(ClientIndexListing {
                 collection_name: collection.name().to_owned(),
                 collection_id: collection.collection_id().to_owned(),
                 indexes: index_listing(collection.schema(), &actions),
             });
         }
+        drop(datastore);
+        drop(systemstore);
+        txn.discard()?;
         Ok(listings)
     }
 

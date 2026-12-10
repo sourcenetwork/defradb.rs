@@ -8,6 +8,7 @@ use crate::{FullIdentity, Result};
 
 use super::der;
 
+pub(crate) const ML_DSA_65_ALG: &str = "ML-DSA-65";
 pub(crate) const EDDSA_ALG: &str = "EdDSA";
 pub(crate) const ES256K_ALG: &str = "ES256K";
 pub(crate) const ES256_ALG: &str = "ES256";
@@ -30,12 +31,12 @@ where
     Ok(format!("{}.{}", header_b64, claims_b64))
 }
 
-pub(crate) fn encode_ed25519<I, T>(claims: &T, identity: &I) -> Result<String>
+pub(crate) fn encode_raw<I, T>(alg: &str, claims: &T, identity: &I) -> Result<String>
 where
     I: FullIdentity,
     T: Serialize,
 {
-    let signing_input = build_signing_input(EDDSA_ALG, claims)?;
+    let signing_input = build_signing_input(alg, claims)?;
 
     let signature = identity
         .sign(signing_input.as_bytes())

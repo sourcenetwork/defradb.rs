@@ -129,7 +129,7 @@ impl AddDocClientSigned {
         let committed = response
             .data
             .as_ref()
-            .and_then(|data| data[format!("add_{}", self.collection)][0]["_docID"].as_str())
+            .and_then(|data| data[format!("create_{}", self.collection)][0]["_docID"].as_str())
             .map(str::to_owned)
             .ok_or_else(|| Failure::operation(format!("no _docID in {:?}", response.data)))?;
         Ok(json!({ "docID": committed, "precomputedDocID": precomputed }))
@@ -216,7 +216,7 @@ impl HttpRun for AddDocClientSigned {
             let request = action.request();
             let outcome = state
                 .block_on(network_edge().spawn(async move {
-                    defra_http::client_signed_create::execute(
+                    defra_http::client_signed::execute(
                         &socket,
                         &authorization,
                         request,

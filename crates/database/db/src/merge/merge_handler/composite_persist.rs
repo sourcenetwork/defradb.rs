@@ -265,9 +265,22 @@ where
                     self.verify_block_signature_merge(context.cid, context.block, &[])
                         .await?,
                 ) {
-                    if let Some(scoped) = provider.bind_transaction(
-                        systemstore.sibling(storage::namespace::Namespace::Acpstore),
-                    ) {
+                    let acpstore = systemstore.sibling(storage::namespace::Namespace::Acpstore);
+                    if context.block.states_no_owner() {
+                        // The genesis says, under the signature verified
+                        // above, that the document has no owner: nobody is
+                        // registered, and a provider in Vera mode records
+                        // the statement with the block.
+                        provider
+                            .record_unowned(
+                                &acpstore,
+                                &policy.id,
+                                &policy.resource_name,
+                                context.doc_id_str,
+                            )
+                            .await
+                            .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
+                    } else if let Some(scoped) = provider.bind_transaction(acpstore) {
                         let signer = identity::Did::new(signer)
                             .map_err(|error| MergeError::MergeFailed(error.to_string()))?;
                         super::genesis_access::register_signed_genesis(
@@ -319,8 +332,13 @@ where
 
         let short_id = collection.resolved_root_id();
         let index_manager =
-            IndexManager::from_collection(short_id, collection.schema(), collection.crdts())
-                .map(|manager| manager.with_drains(Some(&self.db.owed.requests)));
+            IndexManager::from_collection(short_id, collection.schema(), collection.crdts()).map(
+                |manager| {
+                    manager
+                        .with_drains(Some(&self.db.owed.requests))
+                        .for_replicated_writes()
+                },
+            );
         match index_manager {
             Ok(index_manager) if !doc_is_tombstoned => {
                 // Merge-path index maintenance resolves live unique conflicts
@@ -538,7 +556,11 @@ where
                 let short_id = collection.resolved_root_id();
                 if let Ok(index_manager) =
                     IndexManager::from_collection(short_id, collection.schema(), collection.crdts())
-                        .map(|manager| manager.with_drains(Some(&self.db.owed.requests)))
+                        .map(|manager| {
+                            manager
+                                .with_drains(Some(&self.db.owed.requests))
+                                .for_replicated_writes()
+                        })
                 {
                     if let Err(e) = index_manager
                         .on_document_delete(

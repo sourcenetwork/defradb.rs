@@ -22,16 +22,44 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
-        // A node dropped without shutdown aborts every task its shutdown set
-        // holds, the transaction sweep among them, without waiting for any,
-        // so its pool's threads and its store are released.
+        // P2P's shutdown aborts each sweep the pinc peer holds, the
+        // governance sweep and the orphan block sweep, and awaits it up to
+        // TASK_STOP_TIMEOUT, so no sweep is left in a merge past P2P, through
+        // the drain, to the workers' stop and the store's close. A sweep whose
+        // wait timed out stays aborted and the pool's stop ends it before the
+        // store closes; when the pool's stop deadline passes on it inside a
+        // storage call, regolith's close waits for that call's store slot or
+        // fails without closing, and the sweep starts no other call.
         family: "Node shutdown order",
-        name: "LIVE_DroppedNodeReleasesPool / INV_DropNeverWaits / INV_ShutdownStopsEveryTask: a dropped node releases its pool and store, its drop waits for no task, a shutdown stops every task",
+        name: "INV_NothingDetached / INV_AbandonedSweepEndsBeforeClose / INV_NoStorageAfterClose: no P2P sweep outlives P2P's shutdown unless aborted, one P2P stopped waiting for ends before regolith closes or is out of storage when it closes, and regolith never closes under a storage call the pool's stop gave up on",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/pinc_peer/shutdown.rs PincPeerShutdown::shutdown, PincPeerShutdown::hold_sweep; crates/surfaces/p2p-adapter/src/pinc_peer/peer.rs PincPeer::start; crates/entry-points/defra-node/src/pinc_runtime.rs setup_pinc; crates/foundation/workers/src/pool/background.rs Background; crates/engine/storage/src/backends/regolith/store.rs RegolithStore::close",
+        model_ref: "MC_NodeShutdown_{Green,Red_SweepDetached,Red_CloseUnderACall}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/defra-node/tests/pinc_sweep_shutdown.rs shutdown_ends_a_sweep_held_in_a_merge_before_the_store_closes",
+    },
+    Property {
+        // A node dropped without shutdown aborts every task its shutdown set
+        // holds, including the transaction sweep and Prolly reclaim. Drop
+        // returns immediately, even while the node's pool is retained.
+        family: "Node shutdown order",
+        name: "LIVE_DroppedNodeReleasesPool / INV_DropNeverWaits: a dropped node releases its pool and store without waiting for a task",
         axis: Tla,
         anchor: "crates/entry-points/defra-node/src/assemble.rs assemble; crates/entry-points/defra-node/src/background_tasks.rs BackgroundTasks; crates/database/db/src/txn/registry/cleanup.rs start_stale_transaction_cleanup; crates/foundation/workers/src/pool/background.rs Background",
         model_ref: "MC_NodeDrop_{Green,Red_SweepOutsideSet,Red_NoAbortOnDrop,Red_DropAwaits}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/entry-points/defra-node/tests/node_drop.rs a_dropped_http_node_releases_its_threads_and_descriptors",
+        bound_by: "crates/entry-points/defra-node/tests/node_drop.rs a_dropped_http_node_releases_its_threads_and_descriptors; crates/entry-points/defra-node/src/background_tasks.rs prolly_reclaim_starts_with_the_node_and_stops_on_shutdown_or_drop",
+    },
+    Property {
+        // Explicit shutdown aborts each node-owned task and gives it at most
+        // one second to let go before the pool stops and regolith closes.
+        family: "Node shutdown order",
+        name: "INV_ShutdownStopsEveryTask: shutdown aborts every node-owned task and bounds each wait to one second",
+        axis: Tla,
+        anchor: "crates/entry-points/defra-node/src/assemble.rs assemble; crates/entry-points/defra-node/src/background_tasks.rs BackgroundTasks; crates/database/db/src/txn/registry/cleanup.rs start_stale_transaction_cleanup; crates/foundation/workers/src/pool/background.rs Background",
+        model_ref: "MC_NodeDrop_{Green,Red_SweepOutsideSet,Red_NoAbortOnDrop,Red_DropAwaits}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
     },
     Property {
         // A node that runs its own Vera node stops it after the request

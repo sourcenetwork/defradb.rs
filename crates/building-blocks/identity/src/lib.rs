@@ -15,6 +15,7 @@
 //! - **secp256r1**: P-256 / NIST curve, browser Web Crypto compatible (ES256 JWTs)
 //! - **BLS12-381**: verify-only HTTP bearer (`BLS_AUG_V1`), 96-byte G2 signatures, no encode path; unavailable on wasm32. Other verifiers refuse it.
 
+pub mod auth;
 mod context;
 mod did;
 mod error;
@@ -29,8 +30,8 @@ pub use error::{Error, Result};
 pub use key_type::IdentityKeyType;
 pub use raw::RawIdentity;
 pub use token::{
-    from_token, new_token, new_token_with_custom_claims, refuse_verify_only_key, verify_auth_token,
-    IdentityClaims, TokenIdentity,
+    from_token, new_token, new_token_with_custom_claims, sign_claims, IdentityClaims,
+    TokenIdentity, DEFAULT_CLOCK_SKEW_SECONDS,
 };
 
 #[cfg(any(test, feature = "testing"))]

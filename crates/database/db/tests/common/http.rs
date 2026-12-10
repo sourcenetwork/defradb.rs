@@ -3,7 +3,8 @@
 //! runtime: the network side of the request runs wherever the code under test
 //! puts it. It answers only `POST` to the paths it was started with: another
 //! path is a 404, another method a 405 and a body that is not JSON a 400, so a
-//! test proves the URL the client builds.
+//! test proves the URL the client builds. A handler that panics answers 500
+//! with its panic message as the body.
 
 #![allow(dead_code)]
 
@@ -109,7 +110,14 @@ where
             };
             match catch_unwind(AssertUnwindSafe(|| handler(request))) {
                 Ok(body) => ("200 OK", body.to_string()),
-                Err(_) => ("500 Internal Server Error", String::new()),
+                Err(payload) => (
+                    "500 Internal Server Error",
+                    payload
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+                        .unwrap_or_default(),
+                ),
             }
         } else {
             ("400 Bad Request", String::new())

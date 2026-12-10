@@ -6,7 +6,8 @@
 \* - envelope gossip: any topic peer may receive ciphertext;
 \* - usable possession: only a decrypt action can move a key into usable[n].
 \*
-\* ECIES is abstracted by CryptoMode. The production assumption is
+\* The X-Wing key envelope (HybridKmsEnvelope.tla) is abstracted by
+\* CryptoMode. The production assumption is
 \* CryptoMode = "RecipientOnly": an envelope can be used only by the requester
 \* whose ephemeral public key it was encrypted to.
 EXTENDS FiniteSets
@@ -204,7 +205,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 INV_OnlyAuthorizedHasKey ==
   \A n \in Nodes, k \in Keys : k \in usable[n] => Authorized(n, k)
 
-\* Safety: the ECIES decryptability abstraction is recipient-bound.
+\* Safety: the envelope decryptability abstraction is recipient-bound.
 INV_OnlyIntendedRecipientDecrypts ==
   \A d \in decryptions : d[1] = d[2].recipient
 

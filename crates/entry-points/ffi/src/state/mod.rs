@@ -77,6 +77,8 @@ pub struct NodeState {
     pub se_encryption_key: AtomOption<Zeroizing<Vec<u8>>>,
     /// The node's options as `defra_node_options` reports them, redacted.
     pub options_json: serde_json::Value,
+    /// The handle the host's radio reports to, when the node has local links.
+    pub(crate) links: Option<crate::p2p::link::Links>,
 }
 
 impl NodeState {

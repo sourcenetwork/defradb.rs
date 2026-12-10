@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::defra_backup_import;
 use crate::identities::{defra_identity_free, defra_identity_new};
 use crate::test_support::{
-    add_collection, close, cstr, err, local_options, node_with, ok, ok_json, query, query_as,
+    add_collection, close, cstr, development_options, err, node_with, ok, ok_json, query, query_as,
 };
 use crate::types::NodeInitOptions;
 
@@ -25,11 +25,12 @@ fn file_with(content: &str) -> (tempfile::TempDir, std::ffi::CString) {
     (directory, path)
 }
 
-/// An in-memory node with a `User` collection, signing when `signing` is set.
+/// An in-memory node in development mode with a `User` collection, signing
+/// when `signing` is set.
 fn users(signing: bool) -> usize {
     let node = node_with(NodeInitOptions {
         disable_signing: c_int::from(!signing),
-        ..local_options()
+        ..development_options()
     });
     add_collection(node, "type User { name: String }");
     node
@@ -82,7 +83,7 @@ fn node_access_control_refuses_an_import_to_a_stranger() {
     let node = node_with(NodeInitOptions {
         identity_ptr: owner,
         enable_node_acp: 1,
-        ..local_options()
+        ..development_options()
     });
     let sdl = cstr("type User { name: String }");
     ok_json(unsafe { crate::collection::defra_collection_add(node, sdl.as_ptr(), owner) });
@@ -122,17 +123,17 @@ mod pinc {
     use crate::backup::defra_backup_import;
     use crate::p2p::{defra_p2p_info, defra_p2p_replicator_add};
     use crate::test_support::{
-        add_collection, close, cstr, local_options, node_with, ok, ok_json, query, wait_for,
+        add_collection, close, cstr, development_options, node_with, ok, ok_json, query, wait_for,
     };
     use crate::types::NodeInitOptions;
 
-    /// A pinc node on a free loopback port.
+    /// A pinc node on a free loopback port, in development mode.
     fn p2p_node() -> usize {
         let listen = cstr("127.0.0.1:0");
         node_with(NodeInitOptions {
             disable_p2p: 0,
             listening_addresses: listen.as_ptr(),
-            ..local_options()
+            ..development_options()
         })
     }
 

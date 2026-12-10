@@ -17,6 +17,7 @@ use crate::test_case::State;
 
 mod existing;
 mod peer;
+mod under_heads;
 mod vector;
 
 const SDL: &str = r#"type Article {
@@ -37,14 +38,19 @@ pub enum ParkedChunkReplay {
     PeerChanged,
     PeerComposite,
     PeerLinked,
-    /// A second parked vector replays onto the chunk the first one created.
     VectorOnExisting,
+    /// A later composite links the same parked vector block again.
+    VectorRelinked,
 }
 
 impl ParkedChunkReplay {
     fn field(self) -> &'static str {
         match self {
-            Self::Vector | Self::NoVector | Self::OpsNoVector | Self::VectorOnExisting => "body_v",
+            Self::Vector
+            | Self::NoVector
+            | Self::OpsNoVector
+            | Self::VectorOnExisting
+            | Self::VectorRelinked => "body_v",
             Self::PeerChanged => schema::CHUNK_SOURCE_CID_FIELD,
             Self::PeerComposite | Self::PeerLinked => "probeValue",
         }
@@ -82,6 +88,7 @@ impl Action for ParkedChunkReplay {
     fn execute(&self, state: &mut State) {
         match self {
             Self::VectorOnExisting => state.block_on(existing::replay()),
+            Self::VectorRelinked => state.block_on(under_heads::relinked()),
             fixture => state.block_on(replay(*fixture)),
         }
     }

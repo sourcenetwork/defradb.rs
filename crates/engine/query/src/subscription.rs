@@ -398,8 +398,9 @@ fn cid_argument(cid: &str) -> Value<'static, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenFailure {
     /// The request itself is invalid, such as a filter naming a field its
-    /// input type does not define: the stream sends this error as its first
-    /// and only result, then completes, as Go's does.
+    /// input type does not define, or its caller lacks the node permission
+    /// it needs: the stream sends this error as its first and only result,
+    /// then completes, as Go's does.
     Invalid(String),
     /// The check failed for a reason that may pass (a store or provider
     /// failure, a deadline): the subscription is kept, where Go's

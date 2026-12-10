@@ -110,6 +110,7 @@ where
 
 #[cfg(test)]
 mod post_commit_tests {
+    use std::future::Future;
     use std::sync::Arc;
 
     use crate::backends::RegolithStore;
@@ -294,6 +295,112 @@ mod post_commit_tests {
                 Ok(Box::new(()) as RetryAttemptValue)
             })
         }
+    }
+
+    /// A post-commit hook that says it started, waits for `release`, and
+    /// says it ended.
+    #[derive(Clone, Default)]
+    struct Gate {
+        entered: Arc<Signal>,
+        release: Arc<Signal>,
+        ended: Arc<Signal>,
+    }
+
+    impl Gate {
+        fn hook(&self) -> OnCommit {
+            let gate = self.clone();
+            OnCommit::OrderedAsync(Box::new(move || {
+                Box::pin(async move {
+                    gate.entered.set();
+                    gate.release.wait().await;
+                    gate.ended.set();
+                    Ok(())
+                })
+            }))
+        }
+
+        /// Runs `job` as a member of a stop group, stops the group once the
+        /// hook started, then lets the hook go on.
+        async fn stopped_in_its_hook<F>(&self, job: F) -> Option<F::Output>
+        where
+            F: Future,
+        {
+            let group = workers::StopGroup::new();
+            let stop = async {
+                self.entered.wait().await;
+                group.stop();
+                self.release.set();
+            };
+            futures::join!(group.member().run(job), stop).0
+        }
+    }
+
+    /// Writes `fenced` and registers the gate's hook.
+    struct GatedAttempt(Gate);
+
+    impl RetryAttemptFn for GatedAttempt {
+        fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
+            Box::pin(async move {
+                let mut io = retry.begin_attempt_io()?;
+                io.set(b"fenced", b"v").await?;
+                let mut callbacks = TxnCallbacks::default();
+                callbacks.on_commit(self.0.hook())?;
+                retry.finish_attempt_io(io, callbacks)?;
+                Ok(Box::new(()) as RetryAttemptValue)
+            })
+        }
+    }
+
+    /// A stop of the job a retry commit runs in, taken while the commit's
+    /// post-commit work runs, waits for that work to end: a replay would
+    /// find the write merged and never run it again.
+    #[test]
+    fn a_stop_waits_for_a_durable_retry_commits_post_commit_work() {
+        crate::backends::test_suite::on_workers(|| async {
+            let store = RegolithStore::in_memory().unwrap();
+            let gate = Gate::default();
+            let outcome = gate
+                .stopped_in_its_hook(
+                    store
+                        .transact_retry(RetryOptions::new(2), Box::new(GatedAttempt(gate.clone()))),
+                )
+                .await;
+            assert!(
+                gate.ended.is_set(),
+                "the stop cut the durable commit's post-commit work off"
+            );
+            assert!(
+                outcome.is_none_or(|outcome| outcome.is_ok()),
+                "the commit stands"
+            );
+            assert_eq!(read(&store, b"fenced").await.as_deref(), Some(&b"v"[..]));
+        });
+    }
+
+    /// The same for a transaction its caller commits.
+    #[test]
+    fn a_stop_waits_for_a_durable_commits_post_commit_work() {
+        crate::backends::test_suite::on_workers(|| async {
+            let store = RegolithStore::in_memory().unwrap();
+            let gate = Gate::default();
+            let outcome = gate
+                .stopped_in_its_hook(async {
+                    let mut txn = store.new_txn(false).await?;
+                    txn.set(b"fenced", b"v").await?;
+                    txn.on_commit(gate.hook())?;
+                    txn.commit().await
+                })
+                .await;
+            assert!(
+                gate.ended.is_set(),
+                "the stop cut the durable commit's post-commit work off"
+            );
+            assert!(
+                outcome.is_none_or(|outcome| outcome.is_ok()),
+                "the commit stands"
+            );
+            assert_eq!(read(&store, b"fenced").await.as_deref(), Some(&b"v"[..]));
+        });
     }
 
     /// A commit's panicking event goes out while another commit's thread

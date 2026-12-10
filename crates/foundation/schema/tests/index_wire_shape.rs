@@ -16,8 +16,9 @@
 //! we add, fails here rather than at a peer.
 
 use schema::{
-    DistanceMetric, HnswParams, IndexDescription, IndexKind, OrderedIndexDescription,
-    VectorAlgorithm, VectorIndexDescription, VectorIndexMaintenance,
+    DeferredVectorIndexConfig, DistanceMetric, HnswParams, IndexDescription, IndexKind,
+    OrderedIndexDescription, PendingLimit, VectorAlgorithm, VectorIndexDescription,
+    VectorIndexMaintenance,
 };
 use serde_json::{json, Value};
 
@@ -47,6 +48,7 @@ fn vector() -> VectorIndexDescription {
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     }
 }
 
@@ -517,6 +519,65 @@ fn maintenance_round_trips_as_go_writes_it() {
             "{spelled:?} reads as the default"
         );
     }
+}
+
+/// The `Deferred` member, from Go's proposal sourcenetwork/defradb#5328
+/// (not in Go v1.2.0): written only when set, and read back exactly.
+#[test]
+fn a_pending_limit_round_trips_and_is_omitted_when_unset() {
+    let deferred = VectorIndexDescription {
+        maintenance: VectorIndexMaintenance::Deferred,
+        deferred: Some(DeferredVectorIndexConfig::new(10_000)),
+        ..vector()
+    };
+    let json = serde_json::to_value(deferred).unwrap();
+    assert_eq!(json["Deferred"], json!({"PendingLimit": 10_000}));
+    assert_eq!(
+        serde_json::from_value::<VectorIndexDescription>(json).unwrap(),
+        deferred
+    );
+    assert!(!keys(&serde_json::to_value(vector()).unwrap()).contains(&"Deferred".to_string()));
+
+    let mut empty = serde_json::to_value(deferred).unwrap();
+    empty["Deferred"] = json!({});
+    let error = serde_json::from_value::<VectorIndexDescription>(empty).unwrap_err();
+    assert!(error.to_string().contains("PendingLimit"), "got: {error}");
+}
+
+#[test]
+fn a_pending_limit_selects_one_of_three_behaviours() {
+    assert_eq!(
+        DeferredVectorIndexConfig::new(i64::MIN).limit(),
+        PendingLimit::Unbounded
+    );
+    assert_eq!(
+        DeferredVectorIndexConfig::new(-1).limit(),
+        PendingLimit::Unbounded
+    );
+    assert_eq!(
+        DeferredVectorIndexConfig::new(0).limit(),
+        PendingLimit::Inline
+    );
+    assert_eq!(
+        DeferredVectorIndexConfig::new(1).limit(),
+        PendingLimit::Refuse(1)
+    );
+    assert_eq!(
+        DeferredVectorIndexConfig::new(i64::MAX).limit(),
+        PendingLimit::Refuse(i64::MAX as u64)
+    );
+}
+
+#[test]
+fn deferred_parameters_require_deferred_maintenance() {
+    let mut description = vector();
+    description.deferred = Some(DeferredVectorIndexConfig::new(100));
+    assert_eq!(
+        description.creation_errors("by_embedding"),
+        ["index 'by_embedding' cannot set deferred parameters unless maintenance is DEFERRED"]
+    );
+    description.maintenance = VectorIndexMaintenance::Deferred;
+    assert!(description.creation_errors("by_embedding").is_empty());
 }
 
 /// Go's create path refuses an unknown mode as `vector index with unknown

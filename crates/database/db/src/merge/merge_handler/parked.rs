@@ -75,8 +75,7 @@ where
     B: blockstore::Blockstore,
 {
     /// Record the field block `cid`, of the type `crdt` this node lacks, for
-    /// a later build that has the type. A blind put under a key of its own:
-    /// parking never conflicts.
+    /// a later build that has the type, under a key of its own.
     pub(super) async fn park(
         &self,
         datastore: &NamespaceView,
@@ -104,6 +103,8 @@ where
             record.cid.clone(),
         )
         .bytes();
+        // Two composites can park the same block under the one key; the later
+        // record says the same thing, so replay still merges the block once.
         datastore
             .sibling(Namespace::Systemstore)
             .set(&key, &value)
@@ -552,6 +553,7 @@ where
                 )
                 .map_err(index_error)?
                 .with_drains(Some(&self.db.owed.requests))
+                .for_replicated_writes()
                 .on_document_update_merge(
                     &datastore,
                     &systemstore,

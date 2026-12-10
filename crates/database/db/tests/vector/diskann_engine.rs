@@ -351,11 +351,11 @@ impl VectorNodeStore for Counting {
     ) -> db::index::error::Result<()> {
         self.inner.put_meta(meta).await
     }
-    async fn iterate_nodes<F>(&self, visit: F) -> db::index::error::Result<()>
+    async fn scan_nodes<F>(&self, limit: usize, visit: F) -> db::index::error::Result<bool>
     where
         F: db::index::vector::store::IterateNodesCallback + Send,
     {
-        self.inner.iterate_nodes(visit).await
+        self.inner.scan_nodes(limit, visit).await
     }
     async fn clear(&mut self) -> db::index::error::Result<()> {
         self.inner.clear().await
