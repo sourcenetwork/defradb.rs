@@ -270,9 +270,9 @@ impl HttpRun for NewIndex {
             // In a transaction the backfill runs once it commits; an async
             // build is left to the scenario's own wait actions.
             if wait_for_build {
-                let name = created["Name"]
-                    .as_str()
-                    .ok_or_else(|| Failure::operation("index create response has no Name"))?;
+                let name = created["Name"].as_str().ok_or_else(|| {
+                    Failure::operation("index create response has no Name".into())
+                })?;
                 wait_until_built(state, action, &collection, name)?;
             }
             Ok(created)

@@ -203,7 +203,10 @@ impl HttpClient {
     ) -> Result<IndexInfo> {
         let fields = fields
             .iter()
-            .map(|name| schema::IndexedFieldDescription { name: name.clone(), descending: false })
+            .map(|name| schema::IndexedFieldDescription {
+                name: name.clone(),
+                descending: false,
+            })
             .collect::<Vec<_>>();
         let response = self
             .index_create_description_with_build_mode(
@@ -244,11 +247,12 @@ impl HttpClient {
         };
         let path = format!("collections/{}/indexes", encode(collection));
         let body = serde_json::to_string(&request)?;
-        self.send(Method::POST, &path, &[], Some(body), txn)
+        let created: serde_json::Map<String, Value> = self
+            .send(Method::POST, &path, &[], Some(body), txn)
             .await?
             .json()
-            .await
-            .map_err(Into::into)
+            .await?;
+        Ok(Value::Object(created))
     }
 
     pub async fn index_list(&self, collection: Option<&str>) -> Result<Vec<IndexInfo>> {
@@ -353,6 +357,7 @@ mod tests {
             "Fields": [{"Name": "embedding", "Descending": false}],
             "Kind": 1,
             "KindDescription": {
+                "Fields": ["embedding"],
                 "Algorithm": "HNSW",
                 "Metric": "COSINE",
                 "Dimensions": 8,
