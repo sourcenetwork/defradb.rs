@@ -244,31 +244,35 @@ pub trait DocFetcher: MaybeSendSync {
         Err(acp::Error::UnsupportedAdministrativeRelationship.into())
     }
 
-    /// An active NAC must make its decision in this fetcher's transaction.
-    /// None means that an enforcing provider cannot bind to that transaction.
-    async fn check_verified_node_permission(
+    /// An active NAC must decide `permissions`, in order and in one
+    /// evaluation, in this fetcher's transaction. None means that an
+    /// enforcing provider cannot bind to that transaction.
+    async fn check_verified_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
-    ) -> Result<Option<bool>> {
+        _permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
         Ok(None)
     }
 
-    async fn check_node_permission(
+    /// Decide `permissions` in order, in one evaluation, in this fetcher's
+    /// transaction.
+    async fn check_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
-    ) -> Result<Option<bool>> {
+        _permissions: &[acp::nac::NodePermission],
+    ) -> Result<Option<acp::nac::NodeDecision>> {
         Ok(None)
     }
 
-    /// Evaluate node authorization only when bound to this transaction.
-    async fn check_bound_node_permission(
+    /// Decide `permissions` in order, in one evaluation, only when bound to
+    /// this transaction.
+    async fn check_bound_node_permissions(
         &self,
         _identity: &identity::Did,
-        _permission: acp::nac::NodePermission,
+        _permissions: &[acp::nac::NodePermission],
         _require_active: bool,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Option<acp::nac::NodeDecision>> {
         Ok(None)
     }
 
@@ -882,7 +886,9 @@ pub struct CommitsQueryOptions {
 /// Provides collection schemas on-demand.
 ///
 /// This trait abstracts collection resolution, allowing the QueryRunner to
-pub use crate::collection_provider::{CollectionProvider, StaticCollectionProvider, ViewStamp};
+pub use crate::collection_provider::{
+    CollectionProvider, SchemaEpoch, StaticCollectionProvider, ViewStamp,
+};
 
 #[cfg(test)]
 mod tests {

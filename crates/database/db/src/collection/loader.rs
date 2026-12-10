@@ -506,7 +506,11 @@ where
         load_collection_from_systemstore_impl(systemstore, collection_name, shared.as_ref())
             .await?;
     if let Some(collection) = &collection {
-        txn.cache_collection(collection.clone());
+        // Under the name this lookup was for, never the definition's own:
+        // a placeholder rename leaves them different, and caching under the
+        // definition's name would answer a later lookup of that name with
+        // this collection.
+        txn.cache_collection_named(collection_name, collection.clone());
     }
     Ok(collection)
 }

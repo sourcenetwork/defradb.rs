@@ -50,12 +50,11 @@ mod graph;
 mod merge;
 mod params;
 mod pending_cache;
+mod reclamation;
 mod record;
 mod reload;
 
-#[cfg(test)]
-pub(crate) use cache::BUILT as CODE_CACHES_BUILT;
-pub use cache::{CodeCache, CodeCaches, Coded, Codes};
+pub use cache::{CodeCache, Coded, Codes};
 pub use codec::State;
 pub use merge::MergePlan;
 pub use params::{
@@ -65,6 +64,9 @@ pub use params::{
 pub use pending_cache::{
     Copy, PendingCache, Segment, Tag, ENTRY_OVERHEAD, MAX_PENDING_CACHE_BYTES,
 };
+pub use reclamation::CodeCaches;
+#[cfg(test)]
+pub(crate) use reclamation::BUILT as CODE_CACHES_BUILT;
 pub use reload::Reload;
 
 use std::sync::Arc;

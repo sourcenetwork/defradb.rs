@@ -220,8 +220,8 @@
 \*     in between.
 \*   * Pool::start is one step: the only effects this mechanism sees are the
 \*     new pool and its publication. Its threads run no caller code before
-\*     they report (the default has no hook: config/mod.rs:197 through
-\*     Config::named, default.rs:60-65), so a start never waits on a thread
+\*     they report (the default has no hook: config/mod.rs:232 through
+\*     Config::named, default.rs:60-63), so a start never waits on a thread
 \*     that waits for the start.
 \*   * After a publish, waiters get through two ways: the permits the publish
 \*     opens (regolith:src/sync/once_cell.rs:175; Turn is enabled once the

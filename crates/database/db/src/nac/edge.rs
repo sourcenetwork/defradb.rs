@@ -89,17 +89,21 @@ impl EdgeSnapshot {
     }
 
     /// [`Self::check`] for each of `permissions` in order, up to and
-    /// including the first that is not granted.
+    /// including the first that is not granted. An identity with no
+    /// decision made ahead of time is decided by the engine in one
+    /// evaluation.
     pub(super) async fn check_all(
         &self,
         identity: &Did,
         permissions: &[NodePermission],
     ) -> Vec<Result<bool>> {
+        let Some(held) = self.held(identity) else {
+            return super::checked(self.grants.nac.check_in_order(identity, permissions).await);
+        };
         let mut outcomes = Vec::with_capacity(permissions.len());
-        for &permission in permissions {
-            let outcome = self.check(identity, permission).await;
-            let granted = matches!(outcome, Ok(true));
-            outcomes.push(outcome);
+        for permission in permissions {
+            let granted = held.is_none_or(|held| held.contains(permission));
+            outcomes.push(Ok(granted));
             if !granted {
                 break;
             }
@@ -109,15 +113,24 @@ impl EdgeSnapshot {
 
     /// The decision made ahead of time, if there is one for `identity`.
     fn lookup(&self, identity: &Did, permission: NodePermission) -> Option<bool> {
+        self.held(identity)
+            .map(|held| held.is_none_or(|held| held.contains(&permission)))
+    }
+
+    /// The permissions decided ahead of time for `identity`: `Some(None)`
+    /// when NAC is off and every permission is held, `None` when there is
+    /// no decision for it (no snapshot yet, or the wildcard identity).
+    fn held(&self, identity: &Did) -> Option<Option<&RapidHashSet<NodePermission>>> {
         let decided = self.decided.as_ref()?;
         if !decided.enabled {
-            return Some(true);
+            return Some(None);
         }
         if identity.is_wildcard() {
             return None;
         }
-        let held = decided.named.get(identity).unwrap_or(&decided.unnamed);
-        Some(held.contains(&permission))
+        Some(Some(
+            decided.named.get(identity).unwrap_or(&decided.unnamed),
+        ))
     }
 
     /// The engine's decision over the copy.

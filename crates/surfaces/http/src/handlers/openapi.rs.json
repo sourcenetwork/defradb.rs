@@ -22,6 +22,16 @@
         },
         "description": "error"
       },
+      "rust_error": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/rust_error"
+            }
+          }
+        },
+        "description": "The JSON error envelope returned by the Rust `HttpError` type. It does not describe axum extractor rejections or the empty timeout and admitted-task failure responses."
+      },
       "success": {
         "description": "ok"
       }
@@ -726,6 +736,29 @@
         },
         "type": "object"
       },
+      "rust_error": {
+        "properties": {
+          "code": {
+            "description": "A stable refusal code, when the handler classifies the error.",
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "outcome": {
+            "description": "Whether a failed write is known not to have committed, or its commit state is unknown.",
+            "enum": [
+              "aborted",
+              "indeterminate"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
       "set_migration": {
         "properties": {
           "lensId": {
@@ -813,7 +846,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -837,7 +870,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -926,7 +959,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -981,7 +1014,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1002,7 +1035,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1043,7 +1076,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1066,7 +1099,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1173,7 +1206,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1197,7 +1230,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1244,7 +1277,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1278,7 +1311,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1302,7 +1335,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1414,7 +1447,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1438,7 +1471,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1462,7 +1495,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -1481,7 +1514,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1881,7 +1914,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -1958,7 +1991,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2214,7 +2247,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2372,7 +2405,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2406,7 +2439,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2637,7 +2670,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2902,7 +2935,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -2925,7 +2958,7 @@
             "description": "Not Implemented: subscriptions over a WebSocket are not served yet."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -2944,7 +2977,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -3074,7 +3107,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -3098,7 +3131,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -3506,7 +3539,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3530,7 +3563,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3564,7 +3597,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3665,7 +3698,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3689,7 +3722,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3727,7 +3760,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3762,7 +3795,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3868,7 +3901,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
@@ -3923,7 +3956,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [],
@@ -4037,7 +4070,7 @@
             "description": "The operation's result. No response schema is derived yet (#3263)."
           },
           "default": {
-            "$ref": "#/components/responses/error"
+            "$ref": "#/components/responses/rust_error"
           }
         },
         "security": [
