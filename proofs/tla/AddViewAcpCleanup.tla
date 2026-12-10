@@ -9,6 +9,7 @@
 \* abandon_view_acp_registrations, DB::claim_view_acp_cleanup,
 \* DB::finish_view_acp_cleanup, DbTxn::stage_view_acp_registration and
 \* OwedAcpRegistration::run_keeping_prefix in crates/database/db/src.
+\* DbTxn's registration preparation and marker check live in txn/view_acp.rs.
 CONSTANTS TrackPrefix, CheckCatalog, PerObject, HonorActionRecord, Tombstone, TwinAfterRead, AtomicClaim, PartialTwin, TrackAction, SettleOnlyTracked
 \* SettleOnlyTracked is the Rust guard that settles only an existing action lease.
 \* TrackPrefix records whether a partial provider registration remembers its prefix.

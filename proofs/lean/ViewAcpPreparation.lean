@@ -1,7 +1,7 @@
 /-!+An external ACP answer belongs to the cleanup marker read by its requesting
 transaction. A later attempt uses it only for the same marker. Invalidating
 that answer must not erase ownership of an object this request registered.
-Rust: `txn/mod.rs` `prepare_view_collection_registrations` and
+Rust: `txn/view_acp.rs` `prepare_view_collection_registrations` and
 `txn/registry/views.rs` `add_view_collections`.
 -/
 namespace ViewAcpPreparation

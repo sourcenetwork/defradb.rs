@@ -4,7 +4,7 @@
 \* a cleanup marker. The twin must check the provider again if that marker
 \* changed. Separately, waiting must not forget an object this request
 \* registered: a later failure still has to undo that registration.
-\* Rust: txn/mod.rs DbTxn::prepare_view_collection_registrations and
+\* Rust: txn/view_acp.rs DbTxn::prepare_view_collection_registrations and
 \* txn/registry/views.rs DbTransactionRegistry::add_view_collections.
 EXTENDS Naturals
 \* Naturals supplies the bounded cleanup steps and marker values.
@@ -16,6 +16,7 @@ VARIABLES phase, cleanup, provider, prepared, owned, requested
 \* phase is the twin's next step; cleanup is 0=absent, 1=claimed,
 \* 2=provider removal finished, 3=marker settled. The remaining values are
 \* the provider's registration, the prepared marker, and request ownership.
+\* requested keeps the marker captured before the external call began.
 vars == <<phase, cleanup, provider, prepared, owned, requested>>
 \* All state that a transition or stutter can touch.
 Marker == IF cleanup = 0 THEN 0 ELSE IF cleanup < 3 THEN 1 ELSE 3

@@ -16,6 +16,7 @@ use crate::downsample::BootstrapInputs;
 use crate::txn::{
     may_have_committed, view_acp_cleaned_value, view_acp_cleanup_token, view_acp_cleanup_value,
     DbTxn, LentTxn, OwedAcpRegistration, RegisteredAcpObject, ViewAcpCleanupClaim,
+    ViewAcpRegistrationInput,
 };
 
 struct ViewAcpCleanupClaimGuard<S>
@@ -94,7 +95,7 @@ where
                         Err(error) => break Err(Error::ViewBuild(Box::new(error))),
                     }
                 }
-                Err(Error::ViewCollectionAcpInput(schemas)) => {
+                Err(Error::ViewCollectionAcpInput(input)) => {
                     let (Some(provider), Some(creator)) = (self.db.document_acp(), creator.clone())
                     else {
                         break Err(Error::Other(
@@ -106,7 +107,7 @@ where
                         context,
                         provider.clone(),
                         creator.clone(),
-                        schemas.clone(),
+                        input.schemas.clone(),
                     )
                     .run_keeping_prefix()
                     .await
@@ -117,7 +118,7 @@ where
                             break Err(partial.error);
                         }
                     }
-                    registered.push(schemas);
+                    registered.push(input);
                 }
                 Err(error @ Error::ViewCollectionAcpCleanup(_)) if context.txn().is_some() => {
                     break Err(error);
@@ -270,7 +271,7 @@ where
         collections: Vec<CollectionVersion>,
         creator: Option<identity::Did>,
         bootstrap: Option<BootstrapInputs>,
-        registered: Vec<Vec<CollectionVersion>>,
+        registered: Vec<ViewAcpRegistrationInput>,
         actions: Option<Arc<Vec<ActionExecutionLease>>>,
     ) -> Result<Vec<CollectionVersion>> {
         let db = self.db.clone();

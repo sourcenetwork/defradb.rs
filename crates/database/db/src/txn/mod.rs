@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::index::vector::engine::diskann::CodeCaches;
 use storage::corekv::{IterOptions, Key, OnAbort, OnCommit, Store};
-use storage::keys::systemstore::{CollectionKey, CollectionNameKey, ViewAcpRegistrationKey};
+use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 
 mod attempt;
 mod catalog;
@@ -26,6 +26,9 @@ pub(crate) mod held;
 pub(crate) mod lenses;
 pub(crate) mod owner;
 pub mod registry;
+mod view_acp;
+
+pub use view_acp::ViewAcpRegistrationInput;
 
 pub(crate) struct ProjectionInputs(pub query::prepared::PreparedInputMemo);
 
@@ -1365,63 +1368,6 @@ where
         }
         self.catalog
             .owe(OwedAcpRegistration::new(context, acp, creator, schemas));
-    }
-
-    /// Settle local registrations in the view attempt. An external provider
-    /// must be called by the request after the attempt has released its reads.
-    async fn prepare_view_collection_registrations(
-        &self,
-        prepared: &[Vec<CollectionVersion>],
-    ) -> Result<()> {
-        for mut registration in self.catalog.take_owed() {
-            if !registration.has_work() {
-                continue;
-            }
-            if let Some(scoped) = registration.acp.bind_transaction(self.acpstore()?) {
-                registration.acp = scoped;
-                registration.run().await?;
-            } else if !prepared
-                .iter()
-                .any(|input| registration.matches_schemas(input))
-            {
-                // Inputs belong to this request only, so its creator, provider,
-                // bearer and sentinel are fixed across all attempts.
-                return Err(Error::ViewCollectionAcpInput(registration.schemas));
-            } else {
-                self.stage_view_acp_registration(&registration.creator, &registration.schemas)
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
-    async fn stage_view_acp_registration(
-        &self,
-        creator: &identity::Did,
-        schemas: &[CollectionVersion],
-    ) -> Result<()> {
-        let systemstore = self.systemstore()?;
-        let mut cleaning = Vec::new();
-        let registered = format!("{VIEW_ACP_REGISTERED_PREFIX}{creator}");
-        for schema in schemas
-            .iter()
-            .filter(|schema| schema.is_branchable && schema.policy.is_some())
-        {
-            let key = ViewAcpRegistrationKey::new(&schema.collection_id);
-            let current = systemstore.get(&key.bytes()).await.map_err(Error::from)?;
-            if current
-                .as_deref()
-                .is_some_and(|value| view_acp_cleanup_token(value).is_some())
-            {
-                cleaning.push(schema.collection_id.clone());
-            } else {
-                systemstore.set(&key.bytes(), registered.as_bytes()).await?;
-            }
-        }
-        if !cleaning.is_empty() {
-            return Err(Error::ViewCollectionAcpCleanup(cleaning));
-        }
-        Ok(())
     }
 
     /// Run the staged collection ACP registrations whose ACP joins this

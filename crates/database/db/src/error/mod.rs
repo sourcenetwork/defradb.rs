@@ -378,7 +378,7 @@ pub enum Error {
 
     #[doc(hidden)]
     #[error("view collection requires external ACP registration")]
-    ViewCollectionAcpInput(Vec<schema::CollectionVersion>),
+    ViewCollectionAcpInput(crate::txn::ViewAcpRegistrationInput),
 
     #[doc(hidden)]
     #[error("view collection requires refresh action registration")]
