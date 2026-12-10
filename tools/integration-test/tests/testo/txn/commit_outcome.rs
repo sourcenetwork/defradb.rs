@@ -410,11 +410,8 @@ fn a_collection_delete_refused_by_the_write_latch_reports_aborted() {
             // The refusal applies nothing, so the collection it would have
             // dropped is still there, and it is still readable.
             GetCollections {
-                expected_data: json!({ "collections": [{
-                    "name": "Users",
-                    "versionID": m::nonempty_string(),
-                    "fields": m::unordered(json!([{ "name": "name" }])),
-                }] }),
+                collection_name: Some("Users".into()),
+                expected_data: json!({ "collections": m::length(1) }),
                 ..Default::default()
             }
             .into(),

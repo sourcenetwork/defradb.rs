@@ -503,6 +503,17 @@ impl Error {
                 .is_some_and(storage::Error::is_unique_constraint_violation)
     }
 
+    /// Whether a failed log sync latched the write-ahead log, through any of
+    /// the wrappers the database reports storage through.
+    pub fn is_wal_latched(&self) -> bool {
+        matches!(
+            self,
+            Self::Storage(storage::Error::WalLatched(_))
+                | Self::SeArtifactStorage(storage::corekv::Error::WalLatched(_))
+                | Self::Datastore(datastore::Error::Storage(storage::Error::WalLatched(_)))
+        )
+    }
+
     pub fn is_storage_full(&self) -> bool {
         match self {
             Self::Storage(source)
