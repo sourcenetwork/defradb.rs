@@ -476,8 +476,10 @@ Removing a parent removes its paired `@chunk` collections, and a record written 
 # `defra.net.replicator.remove_add_race.capabilities`: Replay capabilities follow the surviving collections
 
 - **Parents:** ["defra.net.replicator.remove_add_race"]
+- **Scenarios:** ["net::simple::replicator::remove_race_capability::an_encrypted_push_keeps_its_capability_after_a_partial_removal"]
+- **Scope:** "Rust HTTP supplies the signed replay capabilities; the native and CLI clients have no option for them, and Go does not speak pinc"
 
-A removal clears the replay capabilities of the collections it removed and keeps those of the collections it retained, whichever of the two live updates runs last. No client surface reports that cache, so this sentence is covered by the unit tests in `crates/database/p2p/src/explicit_replay.rs` and by `ReplicatorRemoveAdd.tla` (`INV_CapsFollowLive`), not by a testo scenario.
+A removal clears the replay capabilities of the collections it removed and keeps those of the collections it retained, whichever of the two live updates runs last. When an add of `Users` and `Notes` waits after committing and a partial removal leaves only `Notes`, the add's later live apply keeps the creator's signed capability for `Notes`. An encrypted `Notes` document written afterward reaches the receiving node, which can fetch its encryption key on the creator's delegated authority even though that node has no read grant of its own. The retained capability is observed through this delivery, not through a cache-inspection endpoint.
 
 # `defra.net.push.replay_overlap_ack`: A write overlapping initial replay is acknowledged promptly
 

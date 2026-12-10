@@ -1,4 +1,5 @@
 mod add;
+mod capabilities;
 mod hold;
 mod list;
 mod remove;
