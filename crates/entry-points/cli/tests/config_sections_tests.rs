@@ -37,6 +37,24 @@ fn test_api_config_defaults() {
         query::DEFAULT_MAX_FRAGMENT_NESTING
     );
     assert_eq!(config.query_max_join_rows, query::DEFAULT_MAX_JOIN_ROWS);
+    assert!(config.compiled_queries);
+    assert!(config.compiled_query_sharing);
+    assert_eq!(
+        config.compiled_query_cache_bytes,
+        db::compiled_queries::DEFAULT_CACHE_BYTES
+    );
+}
+
+#[test]
+fn test_api_config_reads_compiled_queries_from_yaml() {
+    let config: ApiConfig =
+        serde_yaml::from_str(
+            "compiled_queries: false\ncompiled_query_sharing: false\ncompiled_query_cache_bytes: 33554432\n",
+        )
+            .expect("api config loads");
+    assert!(!config.compiled_queries);
+    assert!(!config.compiled_query_sharing);
+    assert_eq!(config.compiled_query_cache_bytes, 33_554_432);
 }
 
 #[test]
@@ -75,6 +93,7 @@ fn test_net_config_defaults() {
     );
     assert!(config.pinc_allowed_peers.is_empty());
     assert!(config.pinc_hubs.is_empty());
+    assert_eq!(config.pinc_max_connections, 64);
 }
 
 #[test]
@@ -216,6 +235,29 @@ fn test_net_config_validate_refuses_what_the_endpoint_would() {
     }
 }
 
+/// The connection limit is checked with the config against the range pinc
+/// can run, so a node never starts on a table pinc would refuse.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.max_connections")]
+fn test_net_config_validate_refuses_a_connection_limit_pinc_cannot_run() {
+    let limit = |pinc_max_connections| NetConfig {
+        pinc_max_connections,
+        ..Default::default()
+    };
+    for ok in [1, 2, 65_536] {
+        assert!(limit(ok).validate().is_ok(), "{ok} was refused");
+    }
+    for refused in [0, 65_537] {
+        match limit(refused).validate() {
+            Err(Error::InvalidConfig(message)) => assert_eq!(
+                message,
+                format!("the pinc connection limit must be between 1 and 65536, not {refused}")
+            ),
+            other => panic!("a connection limit of {refused} passed: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn test_net_config_validate_skipped_when_p2p_disabled() {
     let config = NetConfig {
@@ -259,6 +301,22 @@ fn valuelogfilesize_is_not_serialized_into_generated_config() {
         !yaml.contains("valuelogfilesize"),
         "generated config.yaml must not carry the key:\n{yaml}"
     );
+}
+
+#[test]
+fn generated_config_documents_store_tuning_keys() {
+    let yaml = serde_yaml::to_string(&DatastoreConfig::default()).expect("serializes");
+    for key in [
+        "store_profile: server",
+        "memory_budget: null",
+        "block_cache_size: null",
+        "write_buffer_size: null",
+    ] {
+        assert!(
+            yaml.contains(key),
+            "generated config is missing {key}:\n{yaml}"
+        );
+    }
 }
 
 #[test]

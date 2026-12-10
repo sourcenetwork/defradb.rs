@@ -279,6 +279,25 @@ impl ZanzibarStore for MemoryZanzibarStore {
         Ok(())
     }
 
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool> {
+        // `HopscotchMap` is lock-free and offers no compare-and-swap, so a
+        // `delete_policy` racing this could otherwise be overwritten by the
+        // insert below and resurrect a policy. This store is the in-memory
+        // fixture the engine's tests drive from one task; a store that serves
+        // concurrent writers is the persistent one, whose `replace_policy`
+        // compares and writes in one transaction. The upgrade decides
+        // idempotence from the value it reads here, which is correct for that
+        // single writer.
+        Ok(match self.policies.get(&policy.id) {
+            None => false,
+            Some(stored) if &stored == policy => false,
+            Some(_) => {
+                self.policies.insert(policy.id.clone(), policy.clone());
+                true
+            }
+        })
+    }
+
     async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>> {
         Ok(self.policies.get(policy_id))
     }
@@ -491,6 +510,49 @@ impl ZanzibarStore for MemoryZanzibarStore {
             objects.remove(object_id);
         }
         Ok(())
+    }
+
+    /// The in-memory fixture has one writer, so its scan is not validated: it
+    /// decides from the tuples it holds, documented on
+    /// [`ZanzibarStore::objects_with_relation_subject`].
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &Subject,
+    ) -> Result<Vec<String>> {
+        let Some(objects) = self
+            .relationships
+            .get(policy_id)
+            .and_then(|resources| resources.get(resource))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for (object_id, object_node) in objects.iter() {
+            let Some(bucket) = object_node.relations.get(relation) else {
+                continue;
+            };
+            let present = match subject {
+                Subject::Entity(did) => {
+                    bucket.has_entities.load(Ordering::Acquire) && bucket.entities.contains_key(did)
+                }
+                Subject::Wildcard => bucket.wildcard.load(Ordering::Acquire),
+                Subject::TypedWildcard { resource } => {
+                    bucket.has_typed_wildcards.load(Ordering::Acquire)
+                        && bucket.typed_wildcards.contains_key(resource.as_str())
+                }
+                Subject::EntitySet { .. } => {
+                    bucket.has_entity_sets.load(Ordering::Acquire)
+                        && bucket.entity_sets.contains_key(subject)
+                }
+            };
+            if present {
+                found.push(object_id);
+            }
+        }
+        Ok(found)
     }
 }
 

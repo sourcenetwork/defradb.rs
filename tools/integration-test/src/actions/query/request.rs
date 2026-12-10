@@ -173,8 +173,22 @@ impl Request {
         }
     }
 
+    /// Why no client and no node can run this request, if one is: the
+    /// `unsupported op` reason `check_arguments` gives first, and the one
+    /// `TestCase::execute` reports before any setup runs.
+    pub(crate) fn unsupported_everywhere(&self) -> Option<String> {
+        let unsupported = [("nonFiniteFloats", self.non_finite_floats.is_some())];
+        unsupported
+            .iter()
+            .find(|(_, set)| *set)
+            .map(|(name, _)| format!("{} argument {name}", Self::name()))
+    }
+
     /// Fails on the arguments no client supports yet.
     fn check_arguments(&self, state: &State) -> crate::Result<Option<u64>> {
+        if let Some(reason) = self.unsupported_everywhere() {
+            return Err(Failure::unsupported(reason));
+        }
         let identity = self.common.acting_identity(Self::name(), state)?;
         if self.expected_error_code.is_some() && state.node(self.common.node())?.is_go() {
             return Err(Failure::unsupported(format!(
@@ -188,14 +202,7 @@ impl Request {
                 Self::name()
             )));
         }
-        let unsupported = [("nonFiniteFloats", self.non_finite_floats.is_some())];
-        match unsupported.iter().find(|(_, set)| *set) {
-            Some((name, _)) => Err(Failure::unsupported(format!(
-                "{} argument {name}",
-                Self::name()
-            ))),
-            None => Ok(identity),
-        }
+        Ok(identity)
     }
 
     /// The response's `extensions`, kept only when the action checks them, as

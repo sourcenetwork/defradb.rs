@@ -30,6 +30,9 @@ inductive Expr where
   | this
   | computed (relation : Rel)
   | tupleToUserset (tupleRelation computedRelation : Rel)
+  -- ELI5: like `tupleToUserset`, but the one target is written in the rule
+  -- itself instead of being read from the object, so no edge is stored.
+  | fixedTargetUserset (target : Obj) (computedRelation : Rel)
   | union (left right : Expr)
   | intersection (left right : Expr)
   | difference (base subtract : Expr)
@@ -40,6 +43,10 @@ structure Instance where
   targets : Obj -> Rel -> List Obj
   rule : Obj -> Rel -> Expr
 
+/-- The fixed-target arrow, spelled in prose: `resource->object->relation`. It
+is built in code, never parsed from policy text, so `RelationExpression::parse`
+rejects the two-arrow spelling (it is the stored-parent arrow with too many
+arrows) and the model says nothing about a text form. -/
 def eval (i : Instance) (budget : Nat)
     (obj : Obj) (rel : Rel) (subject : Subject) (expr : Expr) : Bool :=
   match budget with
@@ -53,6 +60,10 @@ def eval (i : Instance) (budget : Nat)
           (i.targets obj tupleRel).any
             (fun target =>
               eval i fuel target computedRel subject (i.rule target computedRel))
+      -- ELI5: the one written target is evaluated exactly as a tuple target
+      -- would be, so a fixed arrow costs the same fuel and shares its limits.
+      | Expr.fixedTargetUserset target computedRel =>
+          eval i fuel target computedRel subject (i.rule target computedRel)
       | Expr.union left right =>
           eval i fuel obj rel subject left || eval i fuel obj rel subject right
       | Expr.intersection left right =>
@@ -74,6 +85,9 @@ def derives (i : Instance) (budget : Nat)
             (fun target =>
               target ∈ i.targets obj tupleRel /\
                 derives i fuel target computedRel subject (i.rule target computedRel))
+      -- ELI5: the written target is the only one, so no membership premise.
+      | Expr.fixedTargetUserset target computedRel =>
+          derives i fuel target computedRel subject (i.rule target computedRel)
       | Expr.union left right =>
           derives i fuel obj rel subject left \/
             derives i fuel obj rel subject right
@@ -107,6 +121,11 @@ theorem eval_iff_derives (i : Instance) (budget : Nat) :
           | cons target rest ihList =>
               simp [List.any, ih target computedRel subject
                 (i.rule target computedRel), ihList]
+      -- ELI5: both sides are the same single evaluation at the written target,
+      -- so the induction hypothesis closes it in one step.
+      | fixedTargetUserset target computedRel =>
+          simp [eval, derives, ih target computedRel subject
+            (i.rule target computedRel)]
       | union left right =>
           simp [eval, derives, ih obj rel subject left, ih obj rel subject right]
       | intersection left right =>
@@ -129,6 +148,46 @@ theorem eval_iff_derives (i : Instance) (budget : Nat) :
                   have hDerives := hSub.mp hEval
                   exact False.elim (hNotDerives hDerives)
           simp [eval, derives, hBase, hSubFalse]
+
+/-! ### The fixed-target arrow is a one-target tuple arrow
+
+A fixed arrow names its target in the rule, so the only difference from a
+tuple arrow is that the target list is the singleton written target, not one
+read off the object. These three lemmas state exactly that, at the `eval`,
+`derives` and `List.any` levels, so the Rust code may drop the stored tuple.
+-/
+
+-- ELI5: with fuel to spare, the fixed arrow is just the target's rule.
+theorem eval_fixedTargetUserset (i : Instance) (fuel : Nat)
+    (obj : Obj) (rel : Rel) (subject : Subject)
+    (target : Obj) (computedRel : Rel) :
+    eval i (fuel + 1) obj rel subject
+        (Expr.fixedTargetUserset target computedRel) =
+      eval i fuel target computedRel subject (i.rule target computedRel) := by
+  -- ELI5: unfold both sides; they are the same term.
+  rfl
+
+-- ELI5: …and the derivation relation agrees the same way.
+theorem derives_fixedTargetUserset (i : Instance) (fuel : Nat)
+    (obj : Obj) (rel : Rel) (subject : Subject)
+    (target : Obj) (computedRel : Rel) :
+    derives i (fuel + 1) obj rel subject
+        (Expr.fixedTargetUserset target computedRel) <->
+      derives i fuel target computedRel subject (i.rule target computedRel) := by
+  -- ELI5: unfold both sides; they are the same proposition.
+  rfl
+
+-- ELI5: reading a fixed arrow is reading a stored arrow whose only parent
+-- tuple is the written target: the singleton list `[target]`.
+theorem fixedTargetUserset_is_a_single_tuple_target (i : Instance) (fuel : Nat)
+    (obj : Obj) (rel : Rel) (subject : Subject)
+    (target : Obj) (computedRel : Rel) :
+    eval i (fuel + 1) obj rel subject
+        (Expr.fixedTargetUserset target computedRel) =
+      List.any [target]
+        (fun t => eval i fuel t computedRel subject (i.rule t computedRel)) := by
+  -- ELI5: `any` over one element is that element's answer.
+  simp [eval]
 
 def check (i : Instance) (budget : Nat)
     (obj : Obj) (rel : Rel) (subject : Subject) : Bool :=
@@ -180,6 +239,8 @@ inductive PosExpr where
   | this
   | computed (relation : Rel)
   | tupleToUserset (tupleRelation computedRelation : Rel)
+  -- ELI5: the positive fragment keeps the same written-target arrow.
+  | fixedTargetUserset (target : Obj) (computedRelation : Rel)
   | union (left right : PosExpr)
   | intersection (left right : PosExpr)
 deriving Repr, DecidableEq
@@ -202,6 +263,9 @@ def eval (i : PosInstance) (budget : Nat)
           (i.targets obj tupleRel).any
             (fun target =>
               eval i fuel target computedRel subject (i.rule target computedRel))
+      -- ELI5: the one written target, evaluated as a tuple target is.
+      | PosExpr.fixedTargetUserset target computedRel =>
+          eval i fuel target computedRel subject (i.rule target computedRel)
       | PosExpr.union left right =>
           eval i fuel obj rel subject left || eval i fuel obj rel subject right
       | PosExpr.intersection left right =>
@@ -221,6 +285,9 @@ def derives (i : PosInstance) (budget : Nat)
             (fun target =>
               target ∈ i.targets obj tupleRel /\
                 derives i fuel target computedRel subject (i.rule target computedRel))
+      -- ELI5: the written target is the only one, so no membership premise.
+      | PosExpr.fixedTargetUserset target computedRel =>
+          derives i fuel target computedRel subject (i.rule target computedRel)
       | PosExpr.union left right =>
           derives i fuel obj rel subject left \/
             derives i fuel obj rel subject right
@@ -251,6 +318,10 @@ theorem eval_iff_derives (i : PosInstance) (budget : Nat) :
           | cons target rest ihList =>
               simp [List.any, ih target computedRel subject
                 (i.rule target computedRel), ihList]
+      -- ELI5: both sides are the same single evaluation at the written target.
+      | fixedTargetUserset target computedRel =>
+          simp [eval, derives, ih target computedRel subject
+            (i.rule target computedRel)]
       | union left right =>
           simp [eval, derives, ih obj rel subject left, ih obj rel subject right]
       | intersection left right =>
@@ -312,6 +383,14 @@ theorem derives_monotone
               ih target computedRel subject
                 (after.rule target computedRel) hDerives
             simpa [hRules target computedRel] using hBefore
+      -- ELI5: nothing about the written target changes, so the hypothesis
+      -- applies at it directly.
+      | fixedTargetUserset target computedRel =>
+          simp [derives] at h
+          simp [derives]
+          have hBefore :=
+            ih target computedRel subject (after.rule target computedRel) h
+          simpa [hRules target computedRel] using hBefore
       | union left right =>
           simp [derives] at h
           simp [derives]
@@ -388,6 +467,11 @@ def evalBuggyDifference (i : Instance) (budget : Nat)
             (fun target =>
               evalBuggyDifference i fuel target computedRel subject
                 (i.rule target computedRel))
+      -- ELI5: the RED checker keeps the fixed arrow honest: the bug modelled
+      -- here is difference, not the target.
+      | Expr.fixedTargetUserset target computedRel =>
+          evalBuggyDifference i fuel target computedRel subject
+            (i.rule target computedRel)
       | Expr.union left right =>
           evalBuggyDifference i fuel obj rel subject left ||
             evalBuggyDifference i fuel obj rel subject right

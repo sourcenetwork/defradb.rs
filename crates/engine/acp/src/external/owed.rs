@@ -17,18 +17,65 @@
 
 use identity::Did;
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
-use storage::corekv::Store;
+use storage::corekv::{IterOptions, Store};
 
 use super::settle::{object_of, ObjectKey, Write};
 use super::{ExternalDocumentAcp, OwedScope};
 use crate::error::{Error, Result};
 use crate::outbox::record::of_this_run;
 use crate::outbox::{
-    OwedAuthority, OwedChange, OwedEntry, OwedFilter, OwedHold, OwedOutcome, OwedRef, OwedState,
-    OwedWait, OwedWhat, StagedCount,
+    live_prefix_all, parse_live_object_and_seq, OwedAuthority, OwedChange, OwedChanges, OwedCount,
+    OwedEntry, OwedFilter, OwedHold, OwedOp, OwedOutcome, OwedRef, OwedState, OwedTuple, OwedWait,
+    OwedWhat, StagedCount,
 };
-use crate::pending::{PendingRegistration, PENDING_PREFIX};
+use crate::pending::{pending_key, PendingRegistration, PENDING_PREFIX};
 use crate::provider_command::ProviderCommand;
+
+/// Single-pass blocker state for one object's unsettled changes visited in
+/// ascending sequence order. Tracks checked parked tuples and blocked live
+/// transfers so every change on the object is classified in O(1) per change
+/// (avoiding O(N²) rescanning on long per-object queues).
+struct ObjectBlockerState {
+    blocked_live_any: bool,
+    blocked_live_transfer: bool,
+    blocked_tuples: RapidHashSet<OwedTuple>,
+}
+
+impl ObjectBlockerState {
+    fn new() -> Self {
+        Self {
+            blocked_live_any: false,
+            blocked_live_transfer: false,
+            blocked_tuples: RapidHashSet::new(),
+        }
+    }
+
+    /// Classify `change` (visited in ascending `seq` order on its object) and
+    /// update state for later changes on the same object. Returns `true` when
+    /// `change` is parked or transitively blocked by a parked earlier change.
+    fn step(&mut self, change: &OwedChange) -> bool {
+        let is_transfer = change.op == OwedOp::Transfer;
+        let blocked = change.state != OwedState::Staged
+            || self.blocked_live_transfer
+            || (is_transfer && self.blocked_live_any)
+            || self.blocked_tuples.contains(&change.tuple);
+        if change.authority_checked && change.state != OwedState::Staged {
+            self.blocked_tuples.insert(change.tuple.clone());
+        }
+        let live_for_transfer = match change.state {
+            OwedState::Refused { .. } => false,
+            OwedState::AwaitingAuthority => change.authority_checked,
+            OwedState::Staged => true,
+        };
+        if live_for_transfer && blocked {
+            self.blocked_live_any = true;
+            if is_transfer {
+                self.blocked_live_transfer = true;
+            }
+        }
+        blocked
+    }
+}
 
 fn state_name(state: &OwedState) -> &'static str {
     match state {
@@ -182,12 +229,164 @@ where
         Ok(entries)
     }
 
+    /// How many registrations and relationship changes this node still owes
+    /// its provider, split between entries automatic retries can still submit
+    /// and entries parked as refused, waiting for a fresh credential, or held
+    /// behind a parked registration or change. Both registrations and changes
+    /// are scanned inside one read-only snapshot transaction so the counts
+    /// always reflect a single consistent state of the store.
+    pub async fn owed_count(&self) -> Result<OwedCount> {
+        self.owed_layout().await?;
+        let txn = self.begin(true).await?;
+        let count = self.owed_count_in(&txn.acpstore()).await;
+        txn.discard()
+            .map_err(|error| Error::Storage(error.to_string()))?;
+        count
+    }
+
+    async fn owed_count_in(&self, view: &datastore::NamespaceView) -> Result<OwedCount> {
+        let mut count = OwedCount::default();
+        let changes = self.owed_changes(view, StagedCount::new());
+        // Stream pending registrations in O(1) memory instead of accumulating
+        // every registration key into a map across the whole backlog.
+        {
+            let mut iter = view
+                .iterator(IterOptions::new().with_prefix(PENDING_PREFIX.to_vec()))
+                .await
+                .map_err(|error| Error::Storage(error.to_string()))?;
+            while let Some(entry) = iter
+                .next()
+                .await
+                .map_err(|error| Error::Storage(error.to_string()))?
+            {
+                let owed = PendingRegistration::decode(&entry.value)?;
+                if self.registration_sendable_in(&changes, &owed).await? {
+                    count.retryable_registrations += 1;
+                } else {
+                    count.parked_registrations += 1;
+                }
+            }
+        }
+        // Stream unsettled changes grouped contiguously by object via the live
+        // index so each object's registration is checked once and each change
+        // on the object is evaluated once in ascending sequence order (O(N)
+        // time, O(single object) memory).
+        let mut current_object: Option<(String, String, String)> = None;
+        let mut current_seqs: Vec<u64> = Vec::new();
+        {
+            let mut iter = view
+                .iterator(IterOptions::new().with_prefix(live_prefix_all()))
+                .await
+                .map_err(|error| Error::Storage(error.to_string()))?;
+            while let Some(entry) = iter
+                .next()
+                .await
+                .map_err(|error| Error::Storage(error.to_string()))?
+            {
+                let ((policy, resource, object), seq) = parse_live_object_and_seq(&entry.key)?;
+                let same_object = current_object.as_ref().is_some_and(|(p, r, o)| {
+                    p.as_str() == policy && r.as_str() == resource && o.as_str() == object
+                });
+                if !same_object {
+                    if let Some((p, r, o)) = current_object.take() {
+                        self.count_object_changes_in(
+                            view,
+                            &changes,
+                            &p,
+                            &r,
+                            &o,
+                            &mut current_seqs,
+                            &mut count,
+                        )
+                        .await?;
+                        current_seqs.clear();
+                    }
+                    current_object =
+                        Some((policy.to_owned(), resource.to_owned(), object.to_owned()));
+                }
+                current_seqs.push(seq);
+            }
+        }
+        if let Some((p, r, o)) = current_object {
+            self.count_object_changes_in(view, &changes, &p, &r, &o, &mut current_seqs, &mut count)
+                .await?;
+        }
+        Ok(count)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn count_object_changes_in(
+        &self,
+        view: &datastore::NamespaceView,
+        changes: &OwedChanges,
+        policy_id: &str,
+        resource: &str,
+        object: &str,
+        seqs: &mut [u64],
+        count: &mut OwedCount,
+    ) -> Result<()> {
+        let reg_blocked = match view
+            .get(&pending_key(policy_id, resource, object))
+            .await
+            .map_err(|error| Error::Storage(error.to_string()))?
+        {
+            Some(bytes) => {
+                let owed = PendingRegistration::decode(&bytes)?;
+                !self.registration_sendable_in(changes, &owed).await?
+            }
+            None => false,
+        };
+        if reg_blocked {
+            count.parked_changes += seqs.len() as u64;
+            return Ok(());
+        }
+        seqs.sort_unstable();
+        let mut state = ObjectBlockerState::new();
+        for &seq in seqs.iter() {
+            let Some(change) = changes.get(seq).await? else {
+                continue;
+            };
+            if state.step(&change) {
+                count.parked_changes += 1;
+            } else {
+                count.retryable_changes += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a submission could still move the registration `owed` inside
+    /// the caller's snapshot `changes`: it is staged, or it waits for
+    /// authority the node now has, by its own record or by the delegation of
+    /// a change its creator owes on the same object. One the provider refused
+    /// is not sent again before the next start.
+    async fn registration_sendable_in(
+        &self,
+        changes: &OwedChanges,
+        owed: &PendingRegistration,
+    ) -> Result<bool> {
+        if self.is_pending_cleanup(owed) {
+            return Ok(true);
+        }
+        match owed.state {
+            OwedState::Staged => return Ok(true),
+            OwedState::Refused { .. } => return Ok(false),
+            OwedState::AwaitingAuthority => {}
+        }
+        Ok(self.recorded_registrar(owed, None).is_ok()
+            || self.creators_delegation_in(changes, owed).await?.is_some())
+    }
+
     /// Whether a submission could still move the registration `owed`: it is
     /// staged, or it waits for authority the node now has, by its own
     /// record or by the delegation of a change its creator owes on the same
     /// object. One the provider refused is not sent again before the next
-    /// start.
-    async fn registration_sendable(&self, owed: &PendingRegistration) -> Result<bool> {
+    /// start, unless the provider already accepted it and local cleanup is
+    /// still pending.
+    pub(super) async fn registration_sendable(&self, owed: &PendingRegistration) -> Result<bool> {
+        if self.is_pending_cleanup(owed) {
+            return Ok(true);
+        }
         match owed.state {
             OwedState::Staged => return Ok(true),
             OwedState::Refused { .. } => return Ok(false),
@@ -253,14 +452,87 @@ where
         }
     }
 
-    /// `change` as it is reported: with what it waits behind, and whether
-    /// the node can still send it. `registrations` remembers what each
-    /// object owes and whether that can be sent.
-    async fn change_entry(
+    /// The immediate change holding `change` back inside `changes`, if any:
+    /// first an earlier checked/staged change on the same tuple, otherwise an
+    /// earlier transfer-ordering holder on the same object.
+    async fn immediate_holder_in(
+        changes: &OwedChanges,
+        change: &OwedChange,
+    ) -> Result<Option<OwedChange>> {
+        if let Some(oldest) = Self::oldest_on_in(changes, &change.tuple).await? {
+            // An unchecked change that is parked holds nothing: a later
+            // change of its tuple passes it.
+            if oldest.seq != change.seq
+                && (oldest.authority_checked || oldest.state == OwedState::Staged)
+            {
+                return Ok(Some(oldest));
+            }
+        }
+        // Nothing of its tuple holds it: the order around a transfer on its
+        // object may.
+        super::transfer_order::holder_on_object_in(changes, change, &RapidHashSet::default()).await
+    }
+
+    /// Whether a `Staged` `change` is transitively blocked by a parked earlier
+    /// change on its object inside `changes` (either on the same tuple or via
+    /// transfer ordering, including multi-branch fan-in ahead of a transfer).
+    async fn blocked_on_object_in(changes: &OwedChanges, change: &OwedChange) -> Result<bool> {
+        let tuple = &change.tuple;
+        let mut state = ObjectBlockerState::new();
+        for seq in changes
+            .live_on(&tuple.policy_id, &tuple.resource, &tuple.object)
+            .await?
+        {
+            if seq >= change.seq {
+                break;
+            }
+            let Some(earlier) = changes.get(seq).await? else {
+                continue;
+            };
+            state.step(&earlier);
+        }
+        Ok(state.step(change))
+    }
+
+    /// What holds `change` back (if anything) and whether the node can still
+    /// send it inside the caller's snapshot `changes`. `registration` is
+    /// `Some(sendable)` when the change's object owes a registration in this
+    /// snapshot, or `None` when no registration is owed for it.
+    async fn change_hold_and_sendable_in(
         &self,
-        change: OwedChange,
+        changes: &OwedChanges,
+        change: &OwedChange,
+        registration: Option<bool>,
+    ) -> Result<(Option<OwedHold>, bool)> {
+        let staged = change.state == OwedState::Staged;
+        if let Some(registration) = registration {
+            if !staged || !registration {
+                return Ok((Some(OwedHold::Registration), false));
+            }
+            let blocked = Self::blocked_on_object_in(changes, change).await?;
+            return Ok((Some(OwedHold::Registration), !blocked));
+        }
+        let Some(first) = Self::immediate_holder_in(changes, change).await? else {
+            return Ok((None, staged));
+        };
+        let held_by = Some(OwedHold::Change {
+            seq: (first.actor == change.actor).then_some(first.seq),
+        });
+        if !staged || first.state != OwedState::Staged {
+            return Ok((held_by, false));
+        }
+        let blocked = Self::blocked_on_object_in(changes, change).await?;
+        Ok((held_by, !blocked))
+    }
+
+    /// What holds `change` back (if anything) and whether the node can still
+    /// send it. `registrations` caches what each object owes and whether that
+    /// registration can be sent.
+    async fn change_hold_and_sendable(
+        &self,
+        change: &OwedChange,
         registrations: &mut RapidHashMap<ObjectKey, Option<bool>>,
-    ) -> Result<OwedEntry> {
+    ) -> Result<(Option<OwedHold>, bool)> {
         let tuple = &change.tuple;
         let object = object_of(tuple);
         if !registrations.contains_key(&object) {
@@ -273,39 +545,29 @@ where
             };
             registrations.insert(object.clone(), sendable);
         }
-        let staged = change.state == OwedState::Staged;
-        let (held_by, sendable) = match registrations.get(&object).copied().flatten() {
-            Some(registration) => (Some(OwedHold::Registration), staged && registration),
-            None => match self.oldest_on(tuple).await? {
-                // An unchecked change that is parked holds nothing: a later
-                // change of its tuple passes it.
-                Some(oldest)
-                    if oldest.seq != change.seq
-                        && (oldest.authority_checked || oldest.state == OwedState::Staged) =>
-                {
-                    (
-                        Some(OwedHold::Change {
-                            seq: (oldest.actor == change.actor).then_some(oldest.seq),
-                        }),
-                        staged && oldest.state == OwedState::Staged,
-                    )
-                }
-                // Nothing of its tuple holds it: the order around a
-                // transfer on its object may.
-                _ => match self
-                    .holder_on_object(&change, &RapidHashSet::default())
-                    .await?
-                {
-                    Some(holder) => (
-                        Some(OwedHold::Change {
-                            seq: (holder.actor == change.actor).then_some(holder.seq),
-                        }),
-                        staged && holder.state == OwedState::Staged,
-                    ),
-                    None => (None, staged),
-                },
-            },
-        };
+        let registration = registrations.get(&object).copied().flatten();
+        let txn = self.begin(true).await?;
+        let changes = self.owed_changes(&txn.acpstore(), StagedCount::new());
+        let result = self
+            .change_hold_and_sendable_in(&changes, change, registration)
+            .await;
+        drop(changes);
+        txn.discard()
+            .map_err(|error| Error::Storage(error.to_string()))?;
+        result
+    }
+
+    /// `change` as it is reported: with what it waits behind, and whether
+    /// the node can still send it. `registrations` remembers what each
+    /// object owes and whether that can be sent.
+    async fn change_entry(
+        &self,
+        change: OwedChange,
+        registrations: &mut RapidHashMap<ObjectKey, Option<bool>>,
+    ) -> Result<OwedEntry> {
+        let (held_by, sendable) = self
+            .change_hold_and_sendable(&change, registrations)
+            .await?;
         Ok(OwedEntry {
             what: OwedWhat::Change {
                 seq: change.seq,

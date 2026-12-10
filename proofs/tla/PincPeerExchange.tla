@@ -39,7 +39,7 @@
 \*   |              | not here                                                    |
 \*   | Settle       | pinc's relay client classifies the node and homes it        |
 \*   | SendRecord   | crates/database/pinc/src/serve.rs Node::send_record,    |
-\*   |              | once_settled: signed_record again while pinc says busy      |
+\*   |              | settled_record: signed_record again while pinc says busy    |
 \*
 \* RED configurations:
 \*   - RecordOnly = TRUE is the exchange before rule 1: it hands over only the

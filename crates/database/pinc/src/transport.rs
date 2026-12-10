@@ -86,6 +86,17 @@ impl PincTransport {
         }
     }
 
+    /// The record this node holds for `peer_id`, as that peer's record
+    /// stream delivered it: `None` until one arrives, and not yet verified.
+    #[cfg(test)]
+    pub async fn record(&self, peer_id: &PeerId) -> Result<Option<Vec<u8>>> {
+        self.send_command(|reply| Command::Record {
+            peer_id: peer_id.clone(),
+            reply,
+        })
+        .await
+    }
+
     /// How many of this node's publishes never reached its hubs.
     pub fn publish_stats(&self) -> PublishStats {
         self.publishes.snapshot()
@@ -273,28 +284,6 @@ impl PincTransport {
 
     pub async fn is_peer_revoked(&self, peer_id: &PeerId) -> PincResult<bool> {
         self.send_command(|reply| Command::IsPeerRevoked {
-            peer_id: peer_id.clone(),
-            reply,
-        })
-        .await
-        .map_err(PincError::P2p)
-    }
-
-    /// Publish `pointer` (the service-record pointer) in this node's record,
-    /// and hand the record to every connected peer.
-    pub async fn set_service_pointer(
-        &self,
-        pointer: [u8; services::SERVICE_POINTER_LEN],
-    ) -> PincResult<()> {
-        self.send_command(|reply| Command::SetServicePointer { pointer, reply })
-            .await
-            .map_err(PincError::P2p)
-    }
-
-    /// The service-record pointer `peer_id`'s record carries, if this node
-    /// has its record and it carries one.
-    pub async fn service_pointer(&self, peer_id: &PeerId) -> PincResult<Option<Vec<u8>>> {
-        self.send_command(|reply| Command::ServicePointer {
             peer_id: peer_id.clone(),
             reply,
         })

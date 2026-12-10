@@ -55,6 +55,7 @@ edge = { path = "../../foundation/edge", features = ["testing"] }
 rcgen = "0.14"
 futures = { workspace = true }
 tower = { workspace = true, features = ["util"] }
+workers = { path = "../../foundation/workers" }
 
 [lints]
 workspace = true

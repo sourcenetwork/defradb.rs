@@ -294,6 +294,11 @@ where
     commit_fences: Arc<crate::txn::fence::CommitFences>,
     /// In-memory collection cache (name -> Collection).
     pub(crate) collections: Arc<crate::collection::epoch::EpochedCollections>,
+    /// Decoded collection definitions of one committed schema version, the
+    /// view a read-only transaction, or one that changed no schema, answers
+    /// from without reading a definition key
+    /// (`crate::collection::views::SchemaViews`).
+    pub(crate) schema_views: Arc<crate::collection::views::SchemaViews>,
     /// PQ codes of resident-codes DiskANN indexes, shared by every search.
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
     /// Work commits owe, and how it stands (`crate::owed`).
@@ -371,8 +376,9 @@ where
     /// awaiting what the write created are released.
     local_commit_release:
         regolith::sync::OnceCell<Arc<dyn crate::merge::governance::LocalCommitRelease>>,
-    /// Pushes what background work commits to peers. Weak: the broadcaster's
-    /// coordinator holds this database.
+    /// Pushes what background work commits to peers, embedding switches and
+    /// late chunk replacements among them. Weak: the broadcaster's coordinator
+    /// holds this database.
     txn_broadcaster: regolith::sync::OnceCell<std::sync::Weak<dyn crate::TxnBroadcaster>>,
     /// The identity this node signs with when no request names one.
     background_signer: regolith::sync::OnceCell<String>,
@@ -432,6 +438,7 @@ where
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
+            schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,
@@ -514,6 +521,7 @@ where
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
+            schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,
@@ -1389,7 +1397,7 @@ mod vector_cache_tests {
     #[test]
     fn deleting_a_collection_evicts_its_vector_caches() {
         workers::block_on(async {
-            let db = DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let db = Arc::new(DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
             db.add_collection(
                 &defra_core::RequestContext::ambient(),
                 "type EvictProbe { value: String }",

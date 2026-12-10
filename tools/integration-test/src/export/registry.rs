@@ -100,6 +100,7 @@ registry! {
     UnblockStreamHandlers => [v("stream.unblockHandlers")],
     StartCliHub => [v("hub.startCli")],
     StopCliHub => [v("hub.stopCli")],
+    WaitForCliHubRefusal => [v("hub.waitCliRefusal")],
     AddCollection => [v("schema.addWithMetadata").all(&["expectedResults"]).renames(&[("expectedResults", "expectedData")]), v("schema.add")],
     AddCollectionSubscription => [v("peer.collections.add")],
     AddDACActorRelationship => [v("dac.addActorRelationship")],

@@ -333,3 +333,153 @@ fn a_voided_registration_with_derived_relationships_stays_hidden_from_its_creato
     })
     .unwrap()
 }
+
+/// A provider that calls `OweAgain::settle_owed` re-entrantly from inside
+/// `is_doc_registered` while `ExternalDocumentAcp` already holds its pass lock.
+struct ReentrantProvider {
+    inner: Recording,
+    sink: regolith::sync::OnceCell<std::sync::Weak<dyn OweAgain>>,
+    triggered: std::sync::atomic::AtomicBool,
+}
+
+impl Default for ReentrantProvider {
+    fn default() -> Self {
+        Self {
+            inner: Recording::default(),
+            sink: regolith::sync::OnceCell::new(),
+            triggered: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+#[async_trait]
+impl DocumentACP for ReentrantProvider {
+    async fn register_doc_object(
+        &self,
+        actor: &Did,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+        relationships: &[crate::DerivedRelationship],
+    ) -> Result<()> {
+        self.inner
+            .register_doc_object(actor, policy, resource, doc, relationships)
+            .await
+    }
+
+    async fn is_doc_registered(&self, policy: &str, resource: &str, doc: &str) -> Result<bool> {
+        if !self
+            .triggered
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Some(sink) = self.sink.get().and_then(std::sync::Weak::upgrade) {
+                // Sorts before "bae-first" so the active pass's cursor has
+                // already passed it and only the scheduled follow-up pass sees it.
+                sink.owe_again(&[registration("bae-aaa")]).await.unwrap();
+                sink.settle_owed().await;
+            }
+        }
+        self.inner.is_doc_registered(policy, resource, doc).await
+    }
+
+    async fn get_doc_owner(&self, policy: &str, resource: &str, doc: &str) -> Result<Option<Did>> {
+        self.inner.get_doc_owner(policy, resource, doc).await
+    }
+
+    async fn check_doc_access(
+        &self,
+        identity: &Identity,
+        permission: DocumentPermission,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+    ) -> Result<bool> {
+        self.inner
+            .check_doc_access(identity, permission, policy, resource, doc)
+            .await
+    }
+
+    async fn add_actor_relationship(
+        &self,
+        actor: &Did,
+        target: &Did,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+        relation: &str,
+        managing: &[String],
+    ) -> Result<bool> {
+        self.inner
+            .add_actor_relationship(actor, target, policy, resource, doc, relation, managing)
+            .await
+    }
+
+    async fn delete_actor_relationship(
+        &self,
+        actor: &Did,
+        target: &Did,
+        policy: &str,
+        resource: &str,
+        doc: &str,
+        relation: &str,
+        managing: &[String],
+    ) -> Result<bool> {
+        self.inner
+            .delete_actor_relationship(actor, target, policy, resource, doc, relation, managing)
+            .await
+    }
+
+    async fn unregister_doc_object(&self, policy: &str, resource: &str, doc: &str) -> Result<()> {
+        self.inner
+            .unregister_doc_object(policy, resource, doc)
+            .await
+    }
+}
+
+#[test]
+fn reentrant_settle_owed_does_not_deadlock_and_schedules_a_followup_pass() {
+    workers::block_on(async {
+        let provider = Arc::new(ReentrantProvider::default());
+        let gate = Arc::new(ExternalDocumentAcp::new(
+            provider.clone(),
+            Arc::new(RegolithStore::in_memory().unwrap()),
+        ));
+        let weak = Arc::downgrade(&gate);
+        let sink: std::sync::Weak<dyn OweAgain> = weak;
+        assert!(provider.sink.set(sink).is_ok());
+
+        gate.owe_again(&[registration("bae-first")]).await.unwrap();
+        let _ = gate.take_wake_flags();
+
+        // Calling `redrive_staged_registrations` holds `self.settling` across
+        // `is_doc_registered`, which invokes `settle_owed()` re-entrantly.
+        // That re-entrant call must not deadlock on `self.settling`; it
+        // schedules a retry wake instead so the drainer settles the new item.
+        let report = workers::timeout(
+            std::time::Duration::from_secs(5),
+            gate.redrive_staged_registrations(),
+        )
+        .await
+        .expect("re-entrant settle_owed must not deadlock")
+        .unwrap();
+        assert_eq!(report.settled, 1);
+
+        let flags = gate.take_wake_flags();
+        assert_ne!(
+            flags & super::super::drainer::WAKE_RETRY,
+            0,
+            "re-entrant settle_owed must schedule a retry wake: flags={flags:#b}"
+        );
+        assert_ne!(
+            flags & super::super::drainer::WAKE_RESET_BACKOFF,
+            0,
+            "re-entrant settle_owed must reset backoff: flags={flags:#b}"
+        );
+
+        // Follow-up pass settles the registration owed during the re-entrant call.
+        let followup = gate.redrive_staged_registrations().await.unwrap();
+        assert_eq!(followup.settled, 1);
+        assert_eq!(gate.owed_count().await.unwrap().total(), 0);
+    })
+    .unwrap()
+}

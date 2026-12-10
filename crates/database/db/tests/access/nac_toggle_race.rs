@@ -108,6 +108,10 @@ impl ZanzibarStore for RacingStore {
         self.inner.store_policy(policy).await
     }
 
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool> {
+        self.inner.replace_policy(policy).await
+    }
+
     async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>> {
         self.inner.get_policy(policy_id).await
     }
@@ -196,6 +200,17 @@ impl ZanzibarStore for RacingStore {
     ) -> Result<()> {
         self.inner
             .delete_object_relationships(policy_id, resource, object_id)
+            .await
+    }
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &Subject,
+    ) -> Result<Vec<String>> {
+        self.inner
+            .objects_with_relation_subject(policy_id, resource, relation, subject)
             .await
     }
 }

@@ -87,10 +87,10 @@ pub fn check_chunk_merge(
     merged: &Document,
     encrypted: bool,
 ) -> crate::Result<()> {
+    let schema = merged.collection();
     if let Some(old) = old {
         let is_vector = |field: &str| {
-            merged
-                .collection()
+            schema
                 .vector_embeddings
                 .iter()
                 .any(|embedding| embedding.field_name == field)

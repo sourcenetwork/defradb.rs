@@ -21,8 +21,8 @@ signed-block read decided in another order than Go's; a refused subscription
 streaming anything but its refusal.
 
 Rust owner: crates/database/db/src/access/nac.rs `DB::check_node_access_as`,
-`DB::check_node_access_in_txn`, `DB::holds_node_permission_in_txn` (the one
-decision); crates/engine/query/src/runner/executor.rs `check_nac`,
+`DB::check_node_access_in_txn`, `DB::decide_node_permissions_in_txn` (the one
+decision, Go's order in one evaluation); crates/engine/query/src/runner/executor.rs `check_nac`,
 `permission_for_operation` (every runner asks the core);
 crates/engine/query/src/rest/operations.rs `RestOperationsImpl::check_read_access`
 (REST reads); crates/database/db/src/block/verify.rs

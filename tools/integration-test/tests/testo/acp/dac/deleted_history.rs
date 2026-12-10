@@ -5,8 +5,8 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator,
-    DeleteDACActorRelationship, DeleteDoc, NewNode, PurgeDocs, Request, Restart, TxnBegin,
-    TxnCommit, VerifyBlockSignature, WaitForPeersEvents, WaitForSync,
+    DeleteDACActorRelationship, DeleteDoc, GenesisReadAccessSpec, NewNode, PurgeDocs, Request,
+    Restart, TxnBegin, TxnCommit, VerifyBlockSignature, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
@@ -383,10 +383,17 @@ fn a_deleted_documents_history_stays_hidden_after_peer_replication() {
             ..Default::default()
         }
         .into(),
+        // The receiver registers the replica's owner only for a collection
+        // its host opted into genesis read access; the genesis names no
+        // reader, so the owner alone reads it there.
         NewNode {
             enable_signing: true,
             network: true,
             with_identity: true,
+            genesis_read_access: Some(Box::new(GenesisReadAccessSpec {
+                collection: "Users".into(),
+                addressed_by: Some("addressee".into()),
+            })),
             common: Common {
                 node: Some("db1".into()),
                 ..Default::default()

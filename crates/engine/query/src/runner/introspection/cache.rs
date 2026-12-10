@@ -1,9 +1,13 @@
 //! GraphQL introspection schema cache.
 //!
-//! A cache keyed on the node's schema epoch: a counter bumped every
-//! time the node's collection set changes, starting from zero at startup.
-//! The newest build is published whole through an `Atom`, so a reader never
-//! waits, and a build for an older epoch never replaces a newer one.
+//! A cache keyed on a provider's schema epoch (`SchemaEpoch`), which names
+//! the counter it was read from: the process-wide cache's epoch, which starts
+//! from zero at startup, or the committed schema version in the store, which
+//! survives a restart. The two count unrelated things, so each has its own
+//! head slot, and a value from one never serves a build made for the other.
+//! The newest build per slot is published whole through an `Atom`, so a
+//! reader never waits, and a build for an older epoch never replaces a newer
+//! one.
 //!
 //! A provider with no epoch, such as a transaction's, can see uncommitted
 //! schema changes that no committed epoch describes. Its build is kept with
@@ -23,7 +27,7 @@ use async_graphql::dynamic::Schema;
 use kovan::Atom;
 use schema::CollectionVersion;
 
-use crate::collection_provider::ViewStamp;
+use crate::collection_provider::{SchemaEpoch, ViewStamp};
 
 /// A schema, the collections it was built from, in build order, and the
 /// stamp of the view they were listed from, when it is still that view's.
@@ -33,11 +37,14 @@ struct ViewBuild {
     schema: Schema,
 }
 
-/// One built schema keyed by the epoch it was built for, and one keyed by
-/// the collections it was built from.
+/// One built schema per epoch counter, keyed by the epoch it was built for,
+/// and one keyed by the collections it was built from.
 pub(crate) struct IntrospectionSchemaCache {
     enabled: bool,
-    head: Atom<Option<(u64, Schema)>>,
+    /// Keyed by `SchemaEpoch::Process`.
+    process_head: Atom<Option<(u64, Schema)>>,
+    /// Keyed by `SchemaEpoch::Committed`.
+    committed_head: Atom<Option<(u64, Schema)>>,
     view: Atom<Option<Arc<ViewBuild>>>,
     #[cfg(test)]
     builds: std::sync::atomic::AtomicU64,
@@ -47,7 +54,8 @@ impl IntrospectionSchemaCache {
     pub(crate) fn new(enabled: bool) -> Self {
         Self {
             enabled,
-            head: Atom::new(None),
+            process_head: Atom::new(None),
+            committed_head: Atom::new(None),
             view: Atom::new(None),
             #[cfg(test)]
             builds: std::sync::atomic::AtomicU64::new(0),
@@ -58,18 +66,28 @@ impl IntrospectionSchemaCache {
         self.enabled
     }
 
-    pub(crate) fn head_get(&self, epoch: u64) -> Option<Schema> {
-        self.head.peek(|head| match head {
+    /// The head slot `epoch`'s counter keys, and its value there.
+    fn head(&self, epoch: SchemaEpoch) -> (&Atom<Option<(u64, Schema)>>, u64) {
+        match epoch {
+            SchemaEpoch::Process(value) => (&self.process_head, value),
+            SchemaEpoch::Committed(value) => (&self.committed_head, value),
+        }
+    }
+
+    pub(crate) fn head_get(&self, epoch: SchemaEpoch) -> Option<Schema> {
+        let (head, epoch) = self.head(epoch);
+        head.peek(|head| match head {
             Some((built, schema)) if *built == epoch => Some(schema.clone()),
             _ => None,
         })
     }
 
     /// Publishes `schema`, built at `epoch`, unless a build for a newer epoch
-    /// is published already: epochs only grow, so the older build could never
-    /// be served again.
-    pub(crate) fn head_put(&self, epoch: u64, schema: Schema) {
-        self.head.rcu(|head| match head {
+    /// of the same counter is published already: epochs only grow, so the
+    /// older build could never be served again.
+    pub(crate) fn head_put(&self, epoch: SchemaEpoch, schema: Schema) {
+        let (head, epoch) = self.head(epoch);
+        head.rcu(|head| match head {
             Some((newer, _)) if *newer > epoch => head.clone(),
             _ => Some((epoch, schema.clone())),
         });
@@ -164,8 +182,12 @@ mod tests {
             .expect("a one-field schema builds")
     }
 
-    /// The query type of the schema served at `epoch`.
+    /// The query type of the schema served at process epoch `epoch`.
     fn served(cache: &IntrospectionSchemaCache, epoch: u64) -> Option<&'static str> {
+        served_at(cache, SchemaEpoch::Process(epoch))
+    }
+
+    fn served_at(cache: &IntrospectionSchemaCache, epoch: SchemaEpoch) -> Option<&'static str> {
         cache.head_get(epoch).map(|schema| {
             if schema.sdl().contains("type Newer") {
                 "Newer"
@@ -178,12 +200,26 @@ mod tests {
     #[test]
     fn serves_only_the_epoch_it_was_built_for() {
         let cache = IntrospectionSchemaCache::new(true);
-        assert!(cache.head_get(0).is_none());
+        assert!(cache.head_get(SchemaEpoch::Process(0)).is_none());
 
-        cache.head_put(1, schema_named("Newer"));
+        cache.head_put(SchemaEpoch::Process(1), schema_named("Newer"));
         assert_eq!(served(&cache, 1), Some("Newer"));
         assert_eq!(served(&cache, 0), None);
         assert_eq!(served(&cache, 2), None);
+    }
+
+    /// The process epoch and the committed version count unrelated things: a
+    /// build kept at one never answers the same number of the other, and a
+    /// higher number of one never refuses a build of the other.
+    #[test]
+    fn one_counter_never_answers_or_refuses_for_the_other() {
+        let cache = IntrospectionSchemaCache::new(true);
+        cache.head_put(SchemaEpoch::Committed(47), schema_named("Newer"));
+        assert_eq!(served(&cache, 47), None);
+
+        cache.head_put(SchemaEpoch::Process(1), schema_named("Older"));
+        assert_eq!(served(&cache, 1), Some("Older"));
+        assert_eq!(served_at(&cache, SchemaEpoch::Committed(47)), Some("Newer"));
     }
 
     /// A slow build for an older epoch that finishes after a newer one must
@@ -191,13 +227,13 @@ mod tests {
     #[test]
     fn an_older_build_never_replaces_a_newer_one() {
         let cache = IntrospectionSchemaCache::new(true);
-        cache.head_put(5, schema_named("Newer"));
-        cache.head_put(3, schema_named("Older"));
+        cache.head_put(SchemaEpoch::Process(5), schema_named("Newer"));
+        cache.head_put(SchemaEpoch::Process(3), schema_named("Older"));
 
         assert_eq!(served(&cache, 5), Some("Newer"));
         assert_eq!(served(&cache, 3), None);
 
-        cache.head_put(6, schema_named("Older"));
+        cache.head_put(SchemaEpoch::Process(6), schema_named("Older"));
         assert_eq!(served(&cache, 5), None);
         assert_eq!(served(&cache, 6), Some("Older"));
     }
@@ -327,6 +363,86 @@ mod tests {
             runner.execute_introspection(QUERY).await.unwrap();
             runner.execute_introspection(QUERY).await.unwrap();
             assert_eq!(runner.introspection_build_count(), 2);
+        })
+        .unwrap()
+    }
+
+    /// A provider with a fixed epoch, as `DbCollectionProvider` (process) and
+    /// a read-only `TxnCollectionProvider` (committed) report.
+    struct FixedEpochProvider {
+        epoch: SchemaEpoch,
+        collections: Vec<Arc<CollectionVersion>>,
+    }
+
+    impl FixedEpochProvider {
+        fn new(epoch: SchemaEpoch, collections: Vec<CollectionVersion>) -> Arc<Self> {
+            Arc::new(Self {
+                epoch,
+                collections: collections.into_iter().map(Arc::new).collect(),
+            })
+        }
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+    impl CollectionProvider for FixedEpochProvider {
+        async fn get_collection(&self, name: &str) -> Result<Option<Arc<CollectionVersion>>> {
+            Ok(self.collections.iter().find(|c| c.name == name).cloned())
+        }
+
+        async fn list_collections(&self) -> Result<Vec<String>> {
+            Ok(self.collections.iter().map(|c| c.name.clone()).collect())
+        }
+
+        fn schema_epoch(&self) -> Option<SchemaEpoch> {
+            Some(self.epoch)
+        }
+    }
+
+    /// The type `__type(name: <name>)` answers, or `None` when the schema
+    /// the runner served does not hold it.
+    async fn served_type(runner: &QueryRunner<MockFetcher>, name: &str) -> Option<String> {
+        let query = format!(r#"{{ __type(name: "{name}") {{ name }} }}"#);
+        let result = runner.execute_introspection(&query).await.unwrap();
+        result["__type"]["name"].as_str().map(str::to_string)
+    }
+
+    /// A restarted node: the store's committed version is 47 while the
+    /// process epoch starts again at 1. A read-only transaction's build at
+    /// committed 47 must neither refuse the node's builds at process 1..46
+    /// nor be served to the node once its process epoch reaches 47.
+    #[test]
+    fn a_committed_build_is_never_served_to_a_process_epoch() {
+        workers::block_on(async {
+            let books = CollectionVersion::new("Books", "b1", "books", vec![]);
+            let node = runner_with(
+                true,
+                FixedEpochProvider::new(SchemaEpoch::Process(1), vec![users_collection("v1")]),
+            );
+            let txn = node.with_collection_provider(FixedEpochProvider::new(
+                SchemaEpoch::Committed(47),
+                vec![books],
+            ));
+            assert_eq!(served_type(&txn, "Books").await.as_deref(), Some("Books"));
+
+            assert_eq!(served_type(&node, "Users").await.as_deref(), Some("Users"));
+            assert_eq!(served_type(&node, "Users").await.as_deref(), Some("Users"));
+            assert_eq!(
+                node.introspection_build_count(),
+                2,
+                "the node's build at process epoch 1 is kept beside the transaction's"
+            );
+
+            let later = node.with_collection_provider(FixedEpochProvider::new(
+                SchemaEpoch::Process(47),
+                vec![users_collection("v1")],
+            ));
+            assert_eq!(
+                served_type(&later, "Users").await.as_deref(),
+                Some("Users"),
+                "process epoch 47 must not be served the transaction's committed-47 build"
+            );
+            assert_eq!(served_type(&later, "Books").await, None);
         })
         .unwrap()
     }

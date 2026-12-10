@@ -48,6 +48,23 @@ pub trait ZanzibarStore: MaybeSendSync {
 
     async fn store_policy(&self, policy: &Policy) -> Result<()>;
 
+    /// Replace the stored body of `policy`, under its ID, leaving every
+    /// relationship untouched. Used to upgrade the stored built-in NAC policy
+    /// in place when its definition changes.
+    ///
+    /// Answers `true` only when it wrote: a body already equal to the stored
+    /// one writes nothing, and a policy ID the store does not hold writes
+    /// nothing either, so a node whose NAC was never configured is left alone
+    /// rather than given a policy with no owner. A store that serves
+    /// concurrent writers decides and writes in one transaction, so a lost
+    /// commit is reported as one; `MemoryZanzibarStore` is a single-writer
+    /// fixture and documents that it decides from the value it read.
+    ///
+    /// Every store implements this: a wrapper that forwards
+    /// [`Self::store_policy`] but not this one would turn a startup upgrade
+    /// into a silent no-op, so there is no default.
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool>;
+
     async fn store_policy_with_options(
         &self,
         policy: &Policy,
@@ -120,6 +137,40 @@ pub trait ZanzibarStore: MaybeSendSync {
         resource: &str,
         object_id: &str,
     ) -> Result<()>;
+
+    /// Record `rel`'s subject-first index entry, beside the tuple the caller
+    /// wrote. A tuple without an entry is invisible to
+    /// [`Self::objects_with_relation_subject`]; a store that serves concurrent
+    /// writers writes it blind, so it never conflicts with the tuples around
+    /// it.
+    async fn store_relationship_index(&self, _policy_id: &str, _rel: &Relationship) -> Result<()> {
+        Ok(())
+    }
+
+    /// Remove `rel`'s subject-first index entry, beside the tuple the caller
+    /// removed.
+    async fn delete_relationship_index(&self, _policy_id: &str, _rel: &Relationship) -> Result<()> {
+        Ok(())
+    }
+
+    /// The object IDs of `resource` that carry `relation` aimed at
+    /// `subject`, read from the subject-first index in `policy_id`. The scan
+    /// decides the set it returns, so a store that serves concurrent writers
+    /// scans validated: a write into the scanned range that commits first
+    /// aborts the caller. The range is one subject's entries, so an unrelated
+    /// identity's writes never abort it.
+    async fn objects_with_relation_subject(
+        &self,
+        _policy_id: &str,
+        _resource: &str,
+        _relation: &str,
+        _subject: &Subject,
+    ) -> Result<Vec<String>> {
+        // A snapshot read cannot validate what it scanned, so a store not
+        // bound to a caller's transaction refuses rather than decide a set
+        // it cannot protect.
+        Err(crate::Error::DecidingScanOutsideTransaction)
+    }
 }
 
 /// Owns commit/discard for a standalone authorization operation. Dropping the
