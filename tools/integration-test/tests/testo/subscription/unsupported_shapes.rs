@@ -87,6 +87,31 @@ fn unknown_underscore_subscription_is_refused_on_open() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.query.filter.input-validation")]
+fn underscore_collection_filters_are_validated_on_open() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: "type _Doc { label: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            SubscriptionRequest {
+                subscription: "stream".into(),
+                request: Some("subscription { _Doc(filter: {nope: {_eq: 1}}) { label } }".into()),
+                expected_error: Some("In field \"nope\": Unknown field.".into()),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.events.subscription.roots")]
 fn join_root_subscription_is_refused_on_open() {
     open_refusal(

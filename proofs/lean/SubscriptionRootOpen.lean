@@ -75,4 +75,27 @@ theorem semantic_error_stays_streamed : routesToStream true false = true := by
   -- Routing reads only the selected AST operation kind.
   rfl
 
+-- After filtering by operation name, exactly one operation must remain.
+def selectedKind : List Bool → Option Bool
+  -- The one remaining operation supplies its subscription flag.
+  | [kind] => some kind
+  -- No operation or several operations cannot select a stream.
+  | _ => none
+
+-- Selection succeeds exactly for a singleton list, with that operation's kind.
+theorem selected_kind_exactly_one (kinds : List Bool) (kind : Bool) :
+    selectedKind kinds = some kind ↔ kinds = [kind] := by
+  -- Empty, singleton and longer lists cover every possible filtered document.
+  cases kinds with
+  | nil => simp [selectedKind]
+  | cons first rest =>
+    -- A second operation makes the request ambiguous, even with the same name.
+    cases rest <;> simp [selectedKind]
+
+-- Two matching operations never select a stream, regardless of their kinds.
+theorem ambiguous_operations_refused (first second : Bool) (rest : List Bool) :
+    selectedKind (first :: second :: rest) = none := by
+  -- The non-singleton branch refuses every suffix.
+  rfl
+
 end SubscriptionRootOpen

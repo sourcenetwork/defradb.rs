@@ -732,6 +732,7 @@ mod tests {
         for (query, expected) in [
             ("subscription { User { name } }", Some("User")),
             ("subscription { _Doc { label } }", Some("_Doc")),
+            ("subscription { docs: _Doc { label } }", Some("_Doc")),
             (
                 "subscription { User { name author { name } } }",
                 Some("User"),
