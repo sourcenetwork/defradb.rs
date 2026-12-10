@@ -45,7 +45,7 @@ impl<'a> Reload<'a> {
             let taken = current
                 .loading
                 .is_some_and(|running| running.generation >= generation);
-            if current_enough || taken {
+            if current.detached || current_enough || taken {
                 return current.clone();
             }
             dropped = Some(current.clone());
