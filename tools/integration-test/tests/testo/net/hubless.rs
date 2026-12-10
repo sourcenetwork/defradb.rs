@@ -1,6 +1,6 @@
 use integration_test::actions::{
     AddCollection, AddCollectionSubscription, AddDoc, ConnectPeers, NewNode, Request,
-    SubscriptionRequest, Wait, WaitForPeersEvents, WaitForSync,
+    Wait, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::scenario::{captures, Common, Eventually, Text};
 use integration_test::test_case::TestCase;
@@ -150,14 +150,6 @@ fn a_direct_peer_gets_an_encrypted_documents_key_without_a_hub() {
                 ..Default::default()
             }
             .into(),
-            SubscriptionRequest {
-                subscription: "sub0".into(),
-                request: Some("subscription { Users { age } }".into()),
-                expected_count: Some(1),
-                common: on("db1"),
-                ..Default::default()
-            }
-            .into(),
             AddDoc {
                 collection: "Users".into(),
                 doc_map: Some(json!({"name": "John", "age": 21})),
@@ -177,10 +169,13 @@ fn a_direct_peer_gets_an_encrypted_documents_key_without_a_hub() {
                 ..Default::default()
             }
             .into(),
-            SubscriptionRequest {
-                subscription: "sub0".into(),
-                expected_data: json!({"events": [{"data": {"Users": [{"age": 21}]}}]}),
-                common: on("db1"),
+            Request {
+                request: "query { Users { age } }".into(),
+                expected_data: json!({"Users": [{"age": 21}]}),
+                common: Common {
+                    eventually: Some(Eventually::default()),
+                    ..on("db1")
+                },
                 ..Default::default()
             }
             .into(),
