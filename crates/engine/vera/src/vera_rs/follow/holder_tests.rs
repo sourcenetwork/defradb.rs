@@ -27,6 +27,7 @@ fn signed(by: &PublicKey, term: u64) -> HomeSigner {
     HomeSigner {
         device: by.clone(),
         term,
+        height: 8,
     }
 }
 
