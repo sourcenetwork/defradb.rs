@@ -19,7 +19,9 @@ use crate::database::DB;
 use crate::event::emission::{register_update_event_callback, FollowedParent};
 use crate::txn::held::Held;
 use crate::txn::{DbTxn, LentTxn};
-use crate::write::autocommit::helpers::write_branchable_collection_block;
+use crate::write::autocommit::helpers::{
+    register_block_doc_id_mappings, write_branchable_collection_block,
+};
 use crate::write::create as pipeline;
 use crate::write::update as update_pipeline;
 use crate::write::WriteStores;
@@ -745,22 +747,21 @@ where
                 ))
             })?;
 
-            crate::docid::map::set_block_doc_id_mapping(
+            register_block_doc_id_mappings(
                 &systemstore,
-                &block_result.cid.to_string(),
+                &block_result,
                 &canonical_doc_id.to_string(),
             )
-            .await
-            .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+            .await?;
 
             let col_block_data = write_branchable_collection_block(
-                &self.db,
+                &systemstore,
                 collection_name,
                 &collection,
                 &blockstore,
                 &headstore,
                 block_result.cid,
-                doc_short_id,
+                &block_result.doc_id,
                 context,
                 Some(&self.prepared_inputs),
             )

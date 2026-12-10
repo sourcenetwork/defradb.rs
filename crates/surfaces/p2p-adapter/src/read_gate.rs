@@ -224,7 +224,7 @@ where
                 }
             }
             Err(_) if is_lens_block(data) => BlockClass::Allow,
-            Err(_) => BlockClass::Deny,
+            Err(_) => self.classify_indexed(cid).await.unwrap_or(BlockClass::Deny),
         }
     }
 
@@ -301,6 +301,10 @@ impl BlockReadGate for DbBlockReadGate {
 #[cfg(test)]
 #[path = "read_gate_chunk_tests.rs"]
 mod chunk_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/read_gate_auxiliary.rs"]
+mod auxiliary_tests;
 
 #[cfg(test)]
 mod tests {

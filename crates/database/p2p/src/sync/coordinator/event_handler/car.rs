@@ -503,7 +503,7 @@ where
             return Ok(CarIngestDisposition::Completed);
         }
 
-        let (_roots, blocks) = decode_car(&car_data)?;
+        let (_roots, mut blocks) = decode_car(&car_data)?;
         let oversized = decode_car_oversized(&car_data)?;
 
         if blocks.is_empty() {
@@ -539,7 +539,7 @@ where
 
         // The receive gate judges the document on the fetched CAR before any
         // of it is imported; a refusal discharges the root as a terminal skip.
-        if !self.gate_fetched(&root_cid, &blocks).await? {
+        if !self.gate_fetched(&root_cid, &mut blocks).await? {
             return Ok(CarIngestDisposition::Completed);
         }
 

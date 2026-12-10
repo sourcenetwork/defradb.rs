@@ -405,6 +405,7 @@ where
                         doc_id: write.doc_id.to_string(),
                         field_cids: vec![],
                         encryption_cids: vec![],
+                        signature_cids: vec![],
                     },
                     write.collection_id.clone(),
                     write.collection_name.clone(),
@@ -494,6 +495,7 @@ where
             doc_id: doc_id_str,
             field_cids: vec![],
             encryption_cids: vec![],
+            signature_cids: vec![],
         };
         let creator_did = context.creator().map(str::to_owned);
         let branchable_data = if let (Some(col_cid), Some(col_block)) =
@@ -505,6 +507,7 @@ where
                 doc_id: String::new(),
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             })
         } else {
             None
@@ -829,6 +832,7 @@ where
             doc_id: doc_id_str,
             field_cids: vec![],
             encryption_cids: vec![],
+            signature_cids: vec![],
         };
 
         let creator_did = context.creator().map(str::to_owned);
@@ -843,6 +847,7 @@ where
                 doc_id: String::new(),
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             })
         } else {
             None
@@ -1021,6 +1026,7 @@ where
                 doc_id: doc_id_str,
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             };
 
             let branchable_data = if let (Some(col_cid), Some(col_block)) =
@@ -1032,6 +1038,7 @@ where
                     doc_id: String::new(),
                     field_cids: vec![],
                     encryption_cids: vec![],
+                    signature_cids: vec![],
                 })
             } else {
                 None
@@ -1316,6 +1323,7 @@ where
                     doc_id: doc_id_str,
                     field_cids: vec![],
                     encryption_cids: vec![],
+                    signature_cids: vec![],
                 }
             } else {
                 match read_latest_composite_block(&self.db, &doc_id_str).await {
@@ -1352,6 +1360,7 @@ where
                 doc_id: String::new(),
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             })
         } else {
             None

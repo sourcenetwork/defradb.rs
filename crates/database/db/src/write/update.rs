@@ -140,13 +140,13 @@ where
     .await
     .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     let collection_block = write_branchable_collection_block(
-        db,
+        stores.systemstore,
         target.collection_name,
         collection,
         stores.blockstore,
         stores.headstore,
         built.block_result.cid,
-        target.doc_short_id,
+        target.doc_id,
         context,
         inputs,
     )

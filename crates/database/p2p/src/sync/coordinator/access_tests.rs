@@ -9,6 +9,9 @@ mod arrival_refusal;
 #[path = "../../../tests/unit/car_serving.rs"]
 mod car_serving;
 
+#[path = "../../../tests/unit/local_car_admission.rs"]
+mod local_car;
+
 #[path = "../../../tests/unit/cid_check.rs"]
 mod cid_check;
 

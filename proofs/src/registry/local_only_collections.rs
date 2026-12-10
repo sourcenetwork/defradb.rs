@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "p2p, db, defra-core, defra-p2p-adapter";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        family: "Local-only collections",
+        name: "INV_LocalAuxiliaryNeverServed / INV_UnlinkedRootKept / INV_LocalNeverImported: auxiliary ownership protects local blocks without letting unrelated CAR members cancel shared recovery",
+        axis: Tla,
+        anchor: "crates/database/db/src/write/autocommit/helpers.rs register_block_doc_id_mappings, write_branchable_collection_block; crates/surfaces/p2p-adapter/src/read_gate.rs DbBlockClassifier::classify; crates/database/p2p/src/sync/coordinator/receive_gate.rs SyncCoordinator::gate_fetched, car_root_reaches_local; crates/database/p2p/src/sync/coordinator/event_handler/car.rs SyncCoordinator::handle_car_fetch_response",
+        model_ref: "MC_LocalOnlyBlockAdmission_{Green,Red_*}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/surfaces/p2p-adapter/tests/unit/read_gate_auxiliary.rs locally_written_signatures_keep_the_local_collection_private, local_signed_encrypted_branchable_writes_classify_every_auxiliary_block, shared_signed_encrypted_branchable_writes_retain_document_attribution; crates/database/p2p/tests/unit/local_car_admission.rs an_unlinked_local_block_does_not_discharge_a_shared_root, a_partial_shared_car_drops_its_unlinked_local_block, a_root_linked_to_a_local_block_is_refused_before_import, a_stored_root_linked_to_a_local_block_is_refused_before_import",
+    },
+    Property {
+        family: "Local-only collections",
+        name: "owned_local_is_classified / unrelated_local_member_changes_nothing / shared_has_no_local / shared_member_is_retained: ownership identifies local auxiliary blocks and CAR filtering preserves shared members",
+        axis: Lean,
+        anchor: "crates/database/db/src/write/autocommit/helpers.rs register_block_doc_id_mappings; crates/surfaces/p2p-adapter/src/read_gate.rs DbBlockClassifier::classify; crates/database/p2p/src/sync/coordinator/receive_gate.rs SyncCoordinator::gate_fetched, car_root_reaches_local",
+        model_ref: "LocalOnlyBlockAdmission.lean",
+        tiers: &[Boundary],
+        bound_by: "crates/surfaces/p2p-adapter/tests/unit/read_gate_auxiliary.rs locally_written_signatures_keep_the_local_collection_private, shared_signed_encrypted_branchable_writes_retain_document_attribution; crates/database/p2p/tests/unit/local_car_admission.rs a_shared_car_imports_its_field, an_unlinked_local_block_does_not_discharge_a_shared_root",
+    },
+    Property {
         // Local-only collections are checked at every outbound lane and before
         // every inbound store. Explicit replicator selection fails; an empty
         // selection, meaning all collections, skips local-only collections.

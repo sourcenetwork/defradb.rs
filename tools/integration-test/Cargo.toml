@@ -101,6 +101,7 @@ path = "src/bin/gen_scenarios/main.rs"
 required-features = ["generator"]
 
 [dev-dependencies]
+defra-p2p-adapter = { path = "../../crates/surfaces/p2p-adapter" }
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
 rcgen = "0.14"
 rustls.workspace = true

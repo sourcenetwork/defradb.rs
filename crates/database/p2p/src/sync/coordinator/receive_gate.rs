@@ -14,6 +14,9 @@ use bytes::Bytes;
 use cid::Cid;
 use defra_core::block::CrdtDelta;
 use defra_core::Block;
+use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
+
+const CAR_CHECK_PAGE: usize = 128;
 
 /// Blocks this node already stores.
 struct StoredBlocks<'a, B>(&'a B);
@@ -155,23 +158,46 @@ where
     pub(super) async fn gate_fetched(
         &self,
         root: &Cid,
-        blocks: &[(Cid, Vec<u8>)],
+        blocks: &mut Vec<(Cid, Vec<u8>)>,
     ) -> crate::error::Result<bool> {
-        for (_, data) in blocks {
+        let mut local = RapidHashSet::new();
+        for (index, (cid, data)) in blocks.iter().enumerate() {
             if self.block_is_local_collection(data).await {
-                tracing::debug!(root = %root, "Rejected fetched CAR carrying a local-only collection block");
+                local.insert(*cid);
+            }
+            if (index + 1) % CAR_CHECK_PAGE == 0 {
+                crate::rt::yield_now().await;
+            }
+        }
+        if !local.is_empty() {
+            let stored_root = if blocks.iter().any(|(cid, _)| cid == root) {
+                None
+            } else {
+                self.manager
+                    .blockstore()
+                    .get(root)
+                    .await
+                    .map_err(Error::from_blockstore)?
+            };
+            if car_root_reaches_local(root, blocks, stored_root.as_deref(), &local).await {
+                tracing::debug!(root = %root, "Rejected fetched CAR whose root reaches a local-only collection block");
                 return self.discharge_refused_fetch(root).await;
             }
+            blocks.retain(|(cid, _)| !local.contains(cid));
+        }
+        let pending = self.manager.pending_dag_snapshot(root);
+        if pending
+            .as_ref()
+            .is_some_and(|pending| self.collection_is_local(&pending.collection_id))
+        {
+            return self.discharge_refused_fetch(root).await;
         }
         let Some(gate) = self.manager.receive_gate.get() else {
             return Ok(true);
         };
-        let Some(pending) = self.manager.pending_dag_snapshot(root) else {
+        let Some(pending) = pending else {
             return Ok(true);
         };
-        if self.collection_is_local(&pending.collection_id) {
-            return self.discharge_refused_fetch(root).await;
-        }
         let stored = StoredBlocks(self.manager.blockstore().as_ref());
         let car = CarBlocks::new(
             blocks
@@ -221,4 +247,57 @@ where
         self.manager.diagnostics.record_receive_gate_refusal();
         Ok(false)
     }
+}
+
+/// An unrelated CAR member cannot decide the requested root's admission.
+async fn car_root_reaches_local(
+    root: &Cid,
+    blocks: &[(Cid, Vec<u8>)],
+    stored_root: Option<&[u8]>,
+    local: &RapidHashSet<Cid>,
+) -> bool {
+    let mut by_cid: RapidHashMap<_, _> = blocks
+        .iter()
+        .map(|(cid, data)| (*cid, data.as_slice()))
+        .collect();
+    if let Some(data) = stored_root {
+        by_cid.entry(*root).or_insert(data);
+    }
+    let mut pending = vec![*root];
+    let mut visited = RapidHashSet::new();
+    visited.insert(*root);
+    let mut checked = 0;
+    while let Some(cid) = pending.pop() {
+        checked += 1;
+        if checked == CAR_CHECK_PAGE {
+            crate::rt::yield_now().await;
+            checked = 0;
+        }
+        if local.contains(&cid) {
+            return true;
+        }
+        let Some(data) = by_cid.get(&cid) else {
+            continue;
+        };
+        let Ok(block) = Block::from_dag_cbor(data) else {
+            continue;
+        };
+        for (index, child) in block
+            .heads
+            .into_iter()
+            .flatten()
+            .chain(block.links.into_iter().flatten().map(|link| link.link))
+            .chain(block.encryption)
+            .chain(block.signature)
+            .enumerate()
+        {
+            if by_cid.contains_key(&child) && visited.insert(child) {
+                pending.push(child);
+            }
+            if (index + 1) % CAR_CHECK_PAGE == 0 {
+                crate::rt::yield_now().await;
+            }
+        }
+    }
+    false
 }

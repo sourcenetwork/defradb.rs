@@ -22,6 +22,7 @@ mod get_collection_version;
 mod group;
 mod if_missing;
 mod input_type;
+mod local_blocks;
 mod local_directive;
 mod migrations {
     mod add_lens;

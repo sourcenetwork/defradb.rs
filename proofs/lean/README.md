@@ -8,6 +8,11 @@ The proof split is intentional:
 
 ## Lean Theorems
 
+Local-only block admission (`LocalOnlyBlockAdmission`):
+
+- `owned_local_is_classified`, `missing_signature_owner_is_unclassified`, `ignored_encryption_owner_is_unclassified`, `reachable_local_refuses`: no axioms.
+- `unrelated_local_member_changes_nothing`, `shared_has_no_local`, `shared_member_is_retained`: `[propext]`.
+
 Run:
 
 ```bash
