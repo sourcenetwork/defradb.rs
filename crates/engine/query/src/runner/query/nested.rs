@@ -10,7 +10,7 @@ use web_time::Instant;
 
 use crate::error::Result;
 use crate::executor::GqlWarning;
-use crate::mapper::{Requestable, Select};
+use crate::mapper::{Requestable, Select, CHUNK_CONTEXT_FIELD, CHUNK_PAGE_FIELD};
 use crate::planner::index_selection::estimate_select;
 use crate::planner::Planner;
 use crate::txn::TransactionRegistry;
@@ -312,6 +312,12 @@ where
                         }
                         Requestable::FullTextSearch(fts) => {
                             allowed.insert(fts.output_name().to_string());
+                        }
+                        Requestable::ChunkContext(_) => {
+                            allowed.insert(CHUNK_CONTEXT_FIELD.to_string());
+                        }
+                        Requestable::ChunkPage(_) => {
+                            allowed.insert(CHUNK_PAGE_FIELD.to_string());
                         }
                     }
                 }

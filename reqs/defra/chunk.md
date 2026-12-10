@@ -1120,3 +1120,91 @@ Books with no scored passages are omitted. Both limits apply even when one book
 has enough passages to fill the entire result by itself.
 The exact scan reads all visible chunks twice: once to select the books and
 once to fill their passages.
+# `defra.chunk.order`: Reading a chunked text in order
+
+- **Parents:** ["defra.chunk"]
+
+A search hit is a chunk, but a reader wants the text around it. Chunks carry no
+stored position, so a chunk's place in its parent's text is derived: the
+reader cuts the parent's current text with the field's settings and finds the
+chunk there. Every behaviour below reads the same cut, so the order two reads
+report is the order the splitter gives, never the order chunk documents were
+stored in.
+
+# `defra.chunk.order.context`: A chunk shows the chunks around it
+
+- **Parents:** ["defra.chunk.order"]
+- **Scenarios:** ["chunk::order::a_hit_shows_the_chunks_around_it", "chunk::order::a_paragraph_written_twice_has_one_context_per_place"]
+
+On a chunk collection, a `context(before: <n>, after: <m>) { text offset place }`
+selection returns, for each place the row's chunk appears in its parent's
+current text, the chunks from `n` chunks before it to `m` chunks after it, in
+text order. Each returned item names its `place` (the zero-based occurrence,
+counting from 0) and its `offset` from the row's own chunk (`0` is the row's
+chunk, negative before it, positive after it). A paragraph written twice gives
+one set per place, each with its own `place`. Everything the reader may not
+see stays out and leaves the set short. A set names every position in the
+window once, so a chunk that appears at two of them is shown at both offsets.
+`before` and `after` default to 1 and 1.
+
+# `defra.chunk.order.page`: A reader pages through the text
+
+- **Parents:** ["defra.chunk.order"]
+- **Scenarios:** ["chunk::order::a_page_reads_the_chunks_after_a_chunk", "chunk::order::a_page_reads_the_chunks_before_a_chunk"]
+
+On a chunk collection, a `page(from: <chunk docID>, direction: FORWARD, limit: <n>) { text token }`
+selection reads up to `n` chunks of the parent's current text starting at the
+chunk `from`, in text order. `FORWARD` starts with the chunk `from` and reads
+the ones after it; `BACKWARD` starts with the chunk before it and reads back
+towards the start, so the page is in reverse text order. `limit` defaults to
+100 and may not exceed 1000. The page holds only chunks the reader may see.
+`token` is a string that names the last chunk of the page; when the page is
+empty or the text ends on it, `token` is null. A read costs one page: only the
+chunks on the page are fetched, never the parent's whole text as documents.
+
+# `defra.chunk.order.token`: A token continues the page it came from
+
+- **Parents:** ["defra.chunk.order"]
+- **Scenarios:** ["chunk::order::a_token_reads_the_page_after_it"]
+
+`page(token: <the token the page before returned>, direction: FORWARD, limit: <n>) { text token }`
+reads the page that follows, in the same direction the token was made for.
+A token carries the parent's text it was made from, so paging on from it reads
+the same text the reader was reading. Passing both `from` and `token` fails
+with `page takes from or token, not both`.
+
+# `defra.chunk.order.token_stale`: A token from before an edit fails by name
+
+- **Parents:** ["defra.chunk.order"]
+- **Scenarios:** ["chunk::order::a_token_from_before_an_edit_fails"]
+
+When the parent's text has changed since the token was issued, paging on from
+it fails with `chunk page token is stale: the text of <collection>.<field> has
+changed since the token was issued`. The request fails as a whole; it never
+returns the wrong page. The failure is its own error, carrying the code
+`chunk_page_token_stale`, so a caller can tell a stale page from a bad request.
+
+# `defra.chunk.order.one_source`: Context and pages name one parent
+
+- **Parents:** ["defra.chunk.order"]
+- **Scenarios:** ["chunk::order::context_needs_one_source"]
+
+`context` and `page` read one parent's text, so they are only allowed when the
+chunk query's filter names exactly one parent: one `_sourceID` condition with
+`_eq` and a string value, and nothing else in the filter. Any other query fails
+with `context and page need one source: filter by a single _sourceID with _eq.
+Collection: <chunk collection>`. A chunk collection that is not given a
+`context` or `page` selection reads as before.
+
+# `defra.chunk.order.unknown`: Context and pages refuse what they do not take
+
+- **Parents:** ["defra.chunk.order"]
+- **Scenarios:** ["chunk::order::page_refuses_an_unknown_direction"]
+
+`context` takes `before` and `after` only; `page` takes `from`, `token`,
+`direction` and `limit` only. A negative `before`, `after` or a `limit` outside
+1 to 1000 fails with `before, after and limit must be between 0 and 1000` /
+`limit must be between 1 and 1000`. A `direction` other than `FORWARD` or
+`BACKWARD` fails with `direction must be FORWARD or BACKWARD`. An argument a
+field does not take fails with `context takes before and after only` or `page
+takes from, token, direction and limit only`.
