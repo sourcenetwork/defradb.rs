@@ -20,8 +20,8 @@ async fn stop_code(node: &PincTransport, tag: &'static [u8], len: u32) -> Option
     stop_code_after(node, tag, len.to_be_bytes().to_vec(), Duration::ZERO).await
 }
 
-/// What the bare peer saw after writing `tag` and `head`, waiting `pause`,
-/// then writing on: the code the node stopped the stream with, or `None`.
+/// The reply reset after writing `tag` and `head` and waiting `pause`, or
+/// `None` if the node did not reset its reply.
 async fn stop_code_after(
     node: &PincTransport,
     tag: &'static [u8],
@@ -57,28 +57,18 @@ async fn stop_code_after(
             let mut to = pinc::NodeAddr::new(target);
             to.direct = addrs;
             let connection = ep.connect(to, ALPN_MUX).await.unwrap();
-            let (mut send, _recv) = connection.open_bi_tagged(tag).await.unwrap();
+            let (mut send, mut recv) = connection.open_bi_tagged(tag).await.unwrap();
             send.write_all(&head).await.unwrap();
             p2p::rt::time::sleep(pause).await;
-            // Keep writing until the node stops the stream, or give up.
-            let code = p2p::rt::time::timeout(Duration::from_secs(3), async {
-                loop {
-                    match send.write(&[0u8; 1024]).await {
-                        Ok(_) => p2p::rt::time::sleep(Duration::from_millis(10)).await,
-                        Err(error) => {
-                            return match error.kind() {
-                                pinc::ErrorKind::Stopped(code) | pinc::ErrorKind::Reset(code) => {
-                                    Some(code)
-                                }
-                                _ => None,
-                            }
-                        }
-                    }
-                }
-            })
-            .await
-            .ok()
-            .flatten();
+            // Resetting the reply need not close an already-consumed request's sending half.
+            let code = p2p::rt::time::timeout(Duration::from_secs(3), recv.read(&mut [0u8; 1]))
+                .await
+                .ok()
+                .and_then(Result::err)
+                .and_then(|error| match error.kind() {
+                    pinc::ErrorKind::Stopped(code) | pinc::ErrorKind::Reset(code) => Some(code),
+                    _ => None,
+                });
             ep.close().await;
             code
         })
