@@ -23,6 +23,7 @@ use crate::error::{Error, Result};
 use identity::Identity;
 use storage::backends::DurabilityMode;
 
+pub(crate) use node::regolith_options;
 pub use node::Node;
 pub use pool_args::{StartCommand, WorkerArgs};
 
@@ -71,6 +72,13 @@ pub struct StartArgs {
     #[arg(long, value_delimiter = ',')]
     pub pinc_allowed_peers: Option<Vec<String>>,
 
+    /// The most established pinc sessions with peers, 1 to 65536 (default: 64).
+    /// pinc reserves about 360 KiB per slot when the node starts, for the
+    /// power of two at or above this; the node's hubs share those slots. A
+    /// peer past the limit is refused; no open session is closed for it
+    #[arg(long)]
+    pub pinc_max_connections: Option<usize>,
+
     /// Specify the maximum number of retries per transaction
     #[arg(long)]
     pub max_txn_retries: Option<u32>,
@@ -79,9 +87,25 @@ pub struct StartArgs {
     #[arg(long)]
     pub store: Option<String>,
 
+    /// Store sizing profile for an on-disk store: server, embedded or wasm (sizing only; key and value limits stay the server's)
+    #[arg(long, env = "DEFRA_STORE_PROFILE")]
+    pub store_profile: Option<String>,
+
     /// Specify the datastore value log file size (in bytes)
     #[arg(long)]
     pub valuelogfilesize: Option<u64>,
+
+    /// Total store memory budget in bytes, split between the block cache and the memtables
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_MEMORY_BUDGET")]
+    pub store_memory_budget: Option<u64>,
+
+    /// Store block-cache size in bytes; zero disables the cache
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_BLOCK_CACHE_SIZE")]
+    pub store_block_cache_size: Option<u64>,
+
+    /// Store write-buffer size in bytes
+    #[arg(long, value_name = "BYTES", env = "DEFRA_STORE_WRITE_BUFFER_SIZE")]
+    pub store_write_buffer_size: Option<u64>,
 
     /// Bytes vector indexes may keep in memory between searches, across every
     /// index on the node (default: 268435456, 256 MiB)
@@ -218,6 +242,18 @@ pub struct StartArgs {
     /// attempt at running it. In seconds (0 = no timeout, default: 30)
     #[arg(long)]
     pub query_timeout: Option<u64>,
+
+    /// Run queries without compiling them
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
+    pub no_compiled_queries: Option<bool>,
+
+    /// Do not tell peers the query shapes compiled, and do not prepare theirs
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = crate::cli::bool_value_parser())]
+    pub no_compiled_query_sharing: Option<bool>,
+
+    /// On-disk limit of the compiled queries in bytes (at least 16777216, default: 536870912)
+    #[arg(long)]
+    pub compiled_query_cache_bytes: Option<u64>,
 
     /// Max idle age for explicit HTTP transactions in seconds (0 = disabled, default: 600)
     #[arg(long)]
@@ -585,14 +621,29 @@ impl StartArgs {
         if let Some(ref peers) = self.pinc_allowed_peers {
             config.net.pinc_allowed_peers = peers.clone();
         }
+        if let Some(max) = self.pinc_max_connections {
+            config.net.pinc_max_connections = max;
+        }
         if let Some(retries) = self.max_txn_retries {
             config.datastore.max_txn_retries = retries;
         }
         if let Some(ref store) = self.store {
             config.datastore.store = store.parse()?;
         }
+        if let Some(ref profile) = self.store_profile {
+            config.datastore.store_profile = profile.parse()?;
+        }
         if let Some(size) = self.valuelogfilesize {
             config.datastore.valuelogfilesize = Some(size);
+        }
+        if let Some(bytes) = self.store_memory_budget {
+            config.datastore.memory_budget = Some(bytes);
+        }
+        if let Some(bytes) = self.store_block_cache_size {
+            config.datastore.block_cache_size = Some(bytes);
+        }
+        if let Some(bytes) = self.store_write_buffer_size {
+            config.datastore.write_buffer_size = Some(bytes);
         }
         if let Some(bytes) = self.vector_memory_budget {
             config.datastore.vector_memory_budget = bytes;
@@ -696,6 +747,15 @@ impl StartArgs {
         if let Some(timeout) = self.query_timeout {
             config.api.query_timeout = timeout;
         }
+        if let Some(off) = self.no_compiled_queries {
+            config.api.compiled_queries = !off;
+        }
+        if let Some(off) = self.no_compiled_query_sharing {
+            config.api.compiled_query_sharing = !off;
+        }
+        if let Some(bytes) = self.compiled_query_cache_bytes {
+            config.api.compiled_query_cache_bytes = bytes;
+        }
         if let Some(timeout) = self.transaction_idle_timeout {
             config.api.transaction_idle_timeout = timeout;
         }
@@ -739,6 +799,8 @@ impl StartArgs {
         config.validate()?;
         // The datastore is validated here, past the flags, so an override can fix it.
         config.datastore.validate()?;
+        config.datastore.store_options()?;
+        config.retry_schedule()?;
         config.signs_blocks()?;
         Ok(())
     }

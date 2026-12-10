@@ -34,8 +34,11 @@ use super::disconnect_gate::{DisconnectGate, PincAdmission};
 use super::fetch_stats::FetchStats;
 use super::hub::{hubs, limits};
 use super::inbound_budget::InboundBudget;
+use super::local_link::bridge::LinkBridge;
+use super::local_link::io::RoutedIo;
+use super::local_link::LinkAddr;
 use super::reply_table::ReplyTable;
-use super::services::{self, ALPN_MUX};
+use super::services::ALPN_MUX;
 use super::stream_protocols::StreamProtocols;
 use super::token::PincResponseToken;
 use super::topics::PublishCounters;
@@ -191,6 +194,30 @@ async fn run(
                 source,
             })?;
         let local = socket.local_addr().map_err(PincError::LocalAddress)?;
+        let links = match &config.links {
+            Some(links) => {
+                links.validate()?;
+                let (queues, shared) = links.port.take().ok_or_else(|| {
+                    Error::InvalidConfig("a local links port serves one endpoint".to_string())
+                })?;
+                let me = pinc::NodeId {
+                    alg: pinc_crypto::IdentityAlg::Ed25519,
+                    bytes: ed25519_dalek::SigningKey::from_bytes(&config.seed)
+                        .verifying_key()
+                        .to_bytes(),
+                };
+                let (bridge, io) = LinkBridge::new(
+                    Arc::clone(&links.host),
+                    links.max_links,
+                    shared,
+                    &config.seed,
+                    me,
+                    local.is_ipv6(),
+                );
+                Some((bridge, io, queues))
+            }
+            None => None,
+        };
         let allowlist = Allowlist::from_config(&config.allowlist)?;
         let gate = DisconnectGate::default();
         let directory = PeerDirectory::default();
@@ -207,8 +234,9 @@ async fn run(
                 allowlist: allowlist.clone(),
                 gate: gate.clone(),
             })
-            .build_io(NucleiIo {
+            .build_io(RoutedIo {
                 socket: Rc::new(socket),
+                links: links.as_ref().map(|(_, io, _)| Rc::clone(io)),
             })
             .map_err(|source| PincError::protocol("pinc endpoint", source))?;
         Ok::<_, PincError>((
@@ -218,10 +246,11 @@ async fn run(
             directory,
             !config.hubs.is_empty(),
             stream_protocols,
+            links.map(|(bridge, _, queues)| (bridge, queues)),
         ))
     }
     .await;
-    let (ep, allowlist, gate, directory, has_hubs, stream_protocols) = match built {
+    let (ep, allowlist, gate, directory, has_hubs, stream_protocols, links) = match built {
         Ok(built) => built,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -268,6 +297,10 @@ async fn run(
         publishes,
         fetch_stats,
     });
+    if let Some((bridge, queues)) = links {
+        let linker = Rc::clone(&node);
+        node.spawn(async move { linker.run_links(bridge, queues).await });
+    }
     let _ = ready.send(Ok(node.ep.local_addr()));
     let reply = node.serve(command_rx, running).await;
     if let Some(reply) = reply {
@@ -714,6 +747,14 @@ where
                 let peers = self.peers.borrow().keys().map(node_to_peer_id).collect();
                 let _ = reply.send(Ok(peers));
             }
+            #[cfg(test)]
+            Command::Record { peer_id, reply } => {
+                let record = match node_id(&peer_id) {
+                    Ok(peer) => Ok(self.directory.get(&peer)),
+                    Err(error) => Err(error),
+                };
+                let _ = reply.send(record);
+            }
             Command::WaitConnected { peer_id, reply } => match node_id(&peer_id) {
                 Ok(peer) if self.link(&peer).is_some() => {
                     let _ = reply.send(Ok(()));
@@ -772,25 +813,6 @@ where
             Command::NetworkChange { reply } => {
                 self.ep.network_change().await;
                 let _ = reply.send(Ok(()));
-            }
-            Command::SetServicePointer { pointer, reply } => {
-                let _ = reply.send(self.set_service_pointer(&pointer).await);
-            }
-            Command::ServicePointer { peer_id, reply } => {
-                let result = match node_id(&peer_id) {
-                    Ok(peer) => self
-                        .ep
-                        .lookup(&peer)
-                        .await
-                        .map(|record| {
-                            record
-                                .map(|record| record.hints)
-                                .filter(|hints| hints.len() == services::SERVICE_POINTER_LEN)
-                        })
-                        .map_err(|error| pinc_error("record lookup", error)),
-                    Err(error) => Err(error),
-                };
-                let _ = reply.send(result);
             }
             Command::Request {
                 peer_id,
@@ -997,25 +1019,6 @@ where
             connected_for_secs: Some(since.elapsed().as_secs()),
         })
     }
-
-    async fn set_service_pointer(&self, pointer: &[u8]) -> Result<()> {
-        self.ep
-            .set_hints(pointer)
-            .map_err(|error| pinc_error("record hints", error))?;
-        super::serve::once_settled(|| self.ep.publish_record())
-            .await
-            .map_err(|error| pinc_error("record publish", error))?;
-        let connections: Vec<Connection<H>> = self
-            .peers
-            .borrow()
-            .values()
-            .filter_map(|links| links.first().map(|link| link.connection.clone()))
-            .collect();
-        for connection in connections {
-            self.send_record(&connection).await;
-        }
-        Ok(())
-    }
 }
 
 /// How a connection's active path reaches the peer, and the peer's address
@@ -1023,6 +1026,9 @@ where
 /// (relay, peer) pair, which locates nothing, so it reports no address.
 fn route_path(route: Option<(SocketAddr, SocketAddr)>) -> (&'static str, Option<String>) {
     match route {
+        // A local link's address is a relay address of this host's own, so
+        // it is told apart first.
+        Some((_, remote)) if LinkAddr::is_link(&remote) => ("link", None),
         Some((_, remote)) if pinc_core::is_relay_addr(&remote) => ("relay", None),
         Some((_, remote)) => ("direct", Some(remote.to_string())),
         None => ("direct", None),
@@ -1046,5 +1052,18 @@ mod route_path_tests {
             route_path(Some((local, direct))),
             ("direct", Some("127.0.0.1:4001".to_owned()))
         );
+    }
+
+    #[test]
+    fn a_path_over_a_local_link_reports_link_and_no_address() {
+        let local = SocketAddr::from(([127, 0, 0, 1], 4000));
+        for v6 in [false, true] {
+            let link = LinkAddr {
+                slot: 3,
+                generation: 1,
+            }
+            .to_socket(v6);
+            assert_eq!(route_path(Some((local, link))), ("link", None));
+        }
     }
 }

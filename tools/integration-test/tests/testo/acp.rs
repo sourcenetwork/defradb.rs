@@ -77,6 +77,7 @@ mod dac {
     mod p2p {
         mod add;
         mod delete;
+        mod incoming_genesis;
         mod public_update;
         mod replicator;
         mod replicator_with_doc_actor_relationship;
@@ -91,9 +92,11 @@ mod dac {
     mod query {
         mod with_cid_shared_field;
     }
+    mod owed_drain_retry;
     mod register_and_delete;
     mod register_and_read;
     mod register_and_update;
+    mod relation_filters;
     mod relation_objects;
     mod remote_dac_cli;
     mod similarity;
@@ -152,6 +155,7 @@ mod nac {
     mod add_view;
     mod connect_p2p_peer;
     mod core_decision;
+    mod create_collection_grant;
     mod dac_access_by_empty_user_nac_off;
     mod dac_access_by_node_owner_nac_on;
     mod dac_access_by_owner_nac_off;
@@ -186,6 +190,7 @@ mod nac {
     mod nac_start;
     mod new_encrypted_index;
     mod new_index;
+    mod policy_upgrade;
     mod read_document;
     mod refresh_view;
     mod relation_admin {

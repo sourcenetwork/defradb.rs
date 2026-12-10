@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::go_order::GoOrder;
+
 /// Node-level permissions.
 ///
 /// These permissions control access to node-level operations when NAC is enabled.
@@ -64,6 +66,11 @@ pub enum NodePermission {
     // =========================================================================
     // Collection Operations
     // =========================================================================
+    /// Add a collection (used by POST /api/v0/collections and the CLI's
+    /// `collection add`). Node-wide: adding is not checked on a collection's
+    /// own object, because that object does not exist yet.
+    CollectionCreate,
+
     /// Patch/update collection schema (used by POST /api/v0/collections)
     CollectionPatch,
 
@@ -223,6 +230,7 @@ impl NodePermission {
             Self::NacRelationDelete => "delete-nac-relation",
 
             // Collection operations
+            Self::CollectionCreate => "create-collection",
             Self::CollectionPatch => "patch-collection",
             Self::CollectionGet => "get-collection",
             Self::CollectionTruncate => "truncate-collection",
@@ -283,16 +291,18 @@ impl NodePermission {
     /// write or a truncate reads its collection first (Go's
     /// `GetCollectionByName`), so `get-collection` comes before the
     /// operation's own permission and is the one a caller holding neither is
-    /// refused.
-    pub fn go_order(self) -> impl Iterator<Item = NodePermission> {
+    /// refused. Checked together, in one call, with one result cache and a
+    /// work budget per permission.
+    pub fn go_order(self) -> GoOrder {
         let reads_collection = matches!(
             self,
             Self::DocumentUpdate | Self::DocumentDelete | Self::CollectionTruncate
         );
-        reads_collection
-            .then_some(Self::CollectionGet)
-            .into_iter()
-            .chain(std::iter::once(self))
+        if reads_collection {
+            GoOrder::pair(Self::CollectionGet, self)
+        } else {
+            GoOrder::single(self)
+        }
     }
 
     /// Returns all node permissions.
@@ -315,6 +325,7 @@ impl NodePermission {
             Self::NacRelationAdd,
             Self::NacRelationDelete,
             // Collection
+            Self::CollectionCreate,
             Self::CollectionPatch,
             Self::CollectionGet,
             Self::CollectionTruncate,
@@ -383,6 +394,7 @@ impl NodePermission {
             "add-nac-relation" => Self::NacRelationAdd,
             "delete-nac-relation" => Self::NacRelationDelete,
             // Collection
+            "create-collection" => Self::CollectionCreate,
             "patch-collection" => Self::CollectionPatch,
             "get-collection" => Self::CollectionGet,
             "truncate-collection" => Self::CollectionTruncate,
@@ -453,7 +465,7 @@ mod tests {
 
     #[test]
     fn test_all_permissions_count() {
-        assert_eq!(NodePermission::all().len(), 51);
+        assert_eq!(NodePermission::all().len(), 52);
     }
 
     #[test]

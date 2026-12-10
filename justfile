@@ -20,7 +20,7 @@ go_root     := tooling / "go"
 jdk_root    := tooling / "jdk"
 
 # Pinned to what CI uses. GO_COMPAT_COMMIT declares go 1.26.10; Cargo.toml sets
-# rust-version 1.99; proofs/lean/lean-toolchain pins Lean v4.18.0; #1310 pins
+# rust-version 1.100; proofs/lean/lean-toolchain pins Lean v4.18.0; #1310 pins
 # TLC 1.7.4 by checksum. The upstream 1.8.0 pre-release asset is rolling and
 # cannot provide a reproducible clean-checkout gate.
 protoc_version := "35.1"
@@ -623,13 +623,13 @@ build-apple:
 # Test
 # ---------------------------------------------------------------------------
 
-# Workspace unit tests. Mirrors CI's unit-tests jobs, which exclude the two suites that
+# Workspace unit tests. Mirrors CI's unit-tests jobs, which exclude the suites that
 # need a built binary or an external runtime.
 [doc("Workspace unit tests (mirrors CI's unit-tests jobs).")]
 [group('test')]
 test:
-    cargo nextest run --workspace --cargo-profile {{ profile }} --exclude integration-test --exclude conformance
-    cargo test --doc --workspace --profile {{ profile }} --exclude integration-test --exclude conformance
+    cargo nextest run --workspace --cargo-profile {{ profile }} --exclude integration-test --exclude defra-harness --exclude conformance
+    cargo test --doc --workspace --profile {{ profile }} --exclude integration-test --exclude defra-harness --exclude conformance
 
 # The only place the wasm SIMD kernels execute; they are compiled out of every
 # host build. Their target-feature flag lives in .cargo/config.toml.

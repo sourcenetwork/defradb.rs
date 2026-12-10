@@ -205,7 +205,10 @@ fn a_client_transaction_creates_and_grants_and_the_grant_lands_after_the_commit(
             Some(CALLER),
             "registered to its creator first"
         );
-        assert_eq!(served.owed_by(CALLER).await, 0);
+        eventually("the applied grant stayed owed", || async {
+            served.owed_by(CALLER).await == 0
+        })
+        .await;
 
         // Outside a transaction the route answers as Go's does.
         let (status, revoked) = served.relationship(&auth, None, &doc, true).await;
@@ -336,7 +339,10 @@ fn an_identity_token_for_a_did_whose_key_the_node_holds_stages_under_the_node_ke
             remote.holds(&doc, READER)
         })
         .await;
-        assert_eq!(served.owed_by(&owner_did).await, 0);
+        eventually("the grant stayed owed", || async {
+            served.owed_by(&owner_did).await == 0
+        })
+        .await;
         served.node.shutdown().await.unwrap();
     })
     .unwrap();

@@ -49,11 +49,13 @@ mod rewrite;
 mod slots;
 mod store;
 mod transaction;
+mod tuning;
 mod worker_io;
 
 pub use config::RegolithStoreOptions;
 pub use store::RegolithStore;
 pub use transaction::RegolithTxn;
+pub use tuning::{MemoryBudget, StoreProfile, StoreTuning, MIN_STORE_MEMORY_BUDGET};
 #[cfg(not(target_arch = "wasm32"))]
 pub use worker_io::start_pool;
 pub use worker_io::{with_worker_io, WorkerIo};

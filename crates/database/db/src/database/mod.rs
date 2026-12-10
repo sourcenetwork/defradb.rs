@@ -310,6 +310,11 @@ where
     commit_fences: Arc<crate::txn::fence::CommitFences>,
     /// In-memory collection cache (name -> Collection).
     pub(crate) collections: Arc<crate::collection::epoch::EpochedCollections>,
+    /// Decoded collection definitions of one committed schema version, the
+    /// view a read-only transaction, or one that changed no schema, answers
+    /// from without reading a definition key
+    /// (`crate::collection::views::SchemaViews`).
+    pub(crate) schema_views: Arc<crate::collection::views::SchemaViews>,
     /// PQ codes of resident-codes DiskANN indexes, shared by every search.
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
     /// Work commits owe, and how it stands (`crate::owed`).
@@ -440,6 +445,7 @@ where
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
+            schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,
@@ -519,6 +525,7 @@ where
             collections: Arc::new(crate::collection::epoch::EpochedCollections::new(
                 crate::collection::CollectionMap::default(),
             )),
+            schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
             event_bus: None,

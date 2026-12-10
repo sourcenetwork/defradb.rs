@@ -1,9 +1,10 @@
 //! CBOR types for the KMS pubsub protocol.
 //!
-//! Hybrid requests use the versioned topic while retaining the CBOR field
-//! names used by the previous protocol. The request's ephemeral-key field
-//! carries both public keys, and each wrapped block carries its own version
-//! and ML-KEM ciphertext.
+//! Hybrid requests keep the CBOR field names of the previous protocol. The
+//! request's ephemeral-key field carries the requester's versioned X-Wing key,
+//! the reply's carries one X-Wing encapsulation for all its blocks, and each
+//! block is `version ‖ nonce ‖ AES-GCM ciphertext and tag ‖ HMAC`
+//! (`crypto::encryption::hybrid_ecies`).
 
 use serde::{Deserialize, Serialize};
 
@@ -64,7 +65,7 @@ pub struct FetchEncryptionKeyRequest {
     #[serde(rename = "Links", with = "vec_of_bytes")]
     pub links: Vec<Vec<u8>>,
 
-    /// Requester's X25519 public key followed by its ML-KEM-768 public key.
+    /// Requester's X-Wing encapsulation key, led by the envelope version.
     #[serde(rename = "EphemeralPublicKey", with = "serde_bytes")]
     pub ephemeral_public_key: Vec<u8>,
 
@@ -86,11 +87,13 @@ pub struct FetchEncryptionKeyReply {
     #[serde(rename = "Links", with = "vec_of_bytes")]
     pub links: Vec<Vec<u8>>,
 
-    /// ECIES-encrypted `Encryption` block bytes, one per `links` entry.
+    /// `Encryption` block bytes sealed under the reply's X-Wing keys, one per
+    /// `links` entry.
     #[serde(rename = "Blocks", with = "vec_of_bytes")]
     pub blocks: Vec<Vec<u8>>,
 
-    /// Responder's X25519 public key, shared across blocks in this reply.
+    /// The X-Wing encapsulation, led by the envelope version, that every block
+    /// of this reply is sealed under; empty when the reply releases no block.
     #[serde(rename = "EphemeralPublicKey", with = "serde_bytes")]
     pub ephemeral_public_key: Vec<u8>,
 }

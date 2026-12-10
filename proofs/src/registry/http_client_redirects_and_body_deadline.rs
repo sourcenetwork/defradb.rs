@@ -6,12 +6,12 @@ pub(super) const CRATES: &str = "net";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "HTTP client redirects and body deadline",
-        name: "credentials_stay_with_their_origin / at_most_limit_plus_one_exchanges / endless_redirects_fail / same_origin_redirect_keeps_credentials / cross_origin_redirect_strips_credentials: a credential from the request or the defaults reaches only the request's origin, a proxy credential only its own hop, within eleven exchanges",
+        name: "credentials_stay_with_their_origin / at_most_limit_plus_one_exchanges / endless_redirects_fail / no_redirect_returns_first_response / same_origin_redirect_keeps_credentials / cross_origin_redirect_strips_credentials: a credential from the request or the defaults reaches only the request's origin, a proxy credential only its own hop, within the configured redirect limit (default ten, eleven exchanges), and no_redirect returns the first response directly",
         axis: Lean,
         anchor: "crates/building-blocks/net/src/http/client.rs Client::execute, Client::follow, Client::exchange, redirect, REDIRECT_LIMIT",
         model_ref: "HttpClient.Redirect (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/building-blocks/net/tests/client.rs redirects_are_followed_and_change_the_method_as_the_status_says, credentials_follow_a_redirect_only_to_the_same_origin",
+        bound_by: "crates/building-blocks/net/tests/client.rs redirects_are_followed_and_change_the_method_as_the_status_says, credentials_follow_a_redirect_only_to_the_same_origin, no_redirect_returns_the_redirect_response_directly",
     },
     Property {
         family: "HTTP client redirects and body deadline",

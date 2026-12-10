@@ -84,10 +84,10 @@ pub(super) fn wipe_target(config: &Config) -> Result<storage::WipeTarget> {
         DatastoreType::Memory => None,
         DatastoreType::Regolith => Some((
             config.data_path(),
-            Node::encryption_options(config, super::node::regolith_options(config), false)?,
+            Node::encryption_options(config, super::node::regolith_options(config)?, false)?,
         )),
     };
-    let owned_dirs = match config.acp.document_type {
+    let mut owned_dirs = match config.acp.document_type {
         #[cfg(feature = "embedded-vera")]
         crate::config::AcpDocumentType::VeraEmbedded => {
             vec![
@@ -97,6 +97,9 @@ pub(super) fn wipe_target(config: &Config) -> Result<storage::WipeTarget> {
         }
         _ => Vec::new(),
     };
+    if matches!(config.datastore.store, DatastoreType::Regolith) {
+        owned_dirs.push(db::compiled_queries::cache_dir_in(&config.data_path()));
+    }
     let target = storage::WipeTarget {
         store,
         owned_dirs,

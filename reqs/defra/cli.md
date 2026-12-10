@@ -53,6 +53,13 @@ The addresses in `net.pinc_public_addrs` (`--pinc-public-addrs`, each `<ip>:<por
 
 With its config checked, before the node starts: a `net.pinc_allowed_peers` (`--pinc-allowed-peers`) entry that is not a peer id fails with `invalid config: invalid pinc allowlist entry <entry>: …`, and more than four `net.pinc_hubs` (`--pinc-hubs`) fail with `invalid config: a pinc node names at most 4 hubs, not <count>`, the words the pinc endpoint's start would fail with. The check runs on the config the flags leave, so a flag that replaces a setting the file would fail with, or `--no-p2p`, starts the node.
 
+# `defra.cli.pinc.max_connections`: A node holds its configured pinc sessions, past which only racing dials go, and refuses the next peer
+
+- **Parents:** ["defra.cli.pinc"]
+- **Scenarios:** ["net::pinc_max_connections::a_node_with_a_full_table_refuses_the_next_peer", "node::transport::tests::pinc_max_connections_sets_the_connection_limit", "test_net_config_validate_refuses_a_connection_limit_pinc_cannot_run", "start_refuses_a_connection_limit_flag_pinc_cannot_run"]
+
+A node holds at most `net.pinc_max_connections` (`--pinc-max-connections`; the FFI's `pinc_max_connections`, where 0 keeps the default; `PincConfig::max_connections` for a `defra-node` embedder) established sessions with peers, 64 by default, except that dials racing each other or an incoming peer can go past it, up to its session table (below). pinc's session table, which the node's hub sessions share, holds the power of two at or above the setting, and pinc reserves about 360 KiB per slot of it when the node starts; at a power of two, then, each hub takes one of the setting's slots: a node of 2 naming one hub holds one peer. With the table or the limit full the next peer is refused and no open session is closed to make room (no eviction): the refused peer's connect fails (`failed to connect: timeout dialing <peer id>` when the table is full) and the node's active peers still list only the peers it held. A peer dropped at a full table is counted in pinc's `NodeStats.dropped_in` with the node's other dropped datagrams; pinc has no counter of its own for refusals. The limit bounds sessions that are up: pinc checks it when a dial starts and when an incoming handshake ends, not when a dial completes, so dials that race each other or an incoming peer can take the node past it, up to its table (sourcenetwork/pinc#786). On a node with P2P on, a setting outside 1 to 65,536 fails the config check with `invalid config: the pinc connection limit must be between 1 and 65536, not <n>`, and an FFI one fails `defra_node_new` with `pinc_max_connections: …`. With P2P off (`--no-p2p`, `net.p2p_disabled`, the FFI's `disable_p2p`) the node runs no pinc and the setting goes unchecked, as its other pinc settings do.
+
 # `defra.cli.pinc.node_options`: A node's options report pinc's settings, in one shape
 
 - **Parents:** ["defra.cli.pinc"]
@@ -72,7 +79,7 @@ The bootstrap peers a node's configuration names (`net.peers`, `--peers`; `PincC
 - **Parents:** ["defra"]
 - **Scenarios:** ["hub::nodes_replicate_a_subscribed_collection_through_a_cli_hub", "net::cli_hub::a_cli_hub_exits_0_on_sigint", "net::cli_hub::a_cli_hub_exits_0_on_sigterm", "net::cli_hub::a_cli_hub_keeps_its_peer_id_across_a_restart"]
 
-`defradb hub` binds a pinc hub on `--bind` (`127.0.0.1:9172` by default), prints its address `<peer id>@<ip>:<port>` on one line of standard output, and runs until SIGINT or SIGTERM, then exits 0. Its key lives in `--key-file` (`<rootdir>/hub.key` by default), created when missing, so the hub keeps its peer id across restarts. Two nodes naming the hub in `--pinc-hubs`, connected and subscribed to the same collection, replicate a document created on one to the other.
+`defradb hub` binds a pinc hub on `--bind` (`127.0.0.1:9172` by default), prints its address `<peer id>@<ip>:<port>` on one line of standard output, and runs until SIGINT or SIGTERM, then exits 0. Its key lives in `--key-file` (`<rootdir>/hub.key` by default), created when missing, so the hub keeps its peer id across restarts. Two nodes naming an open hub (`--open`) in `--pinc-hubs`, connected and subscribed to the same collection, replicate a document created on one to the other. Who the hub admits is `defra.cli.hub.members`.
 
 Each `--public-addr` (`<ip>:<port>`, repeatable) is listed first in the printed address. A hub bound on a wildcard address lists its interfaces' addresses but never loopback; with none of those and no `--public-addr` it fails to start rather than print an address no node can reach. `--relay` (off by default) adds pinc's relay role, `defra.cli.hub.relay`.
 
@@ -82,6 +89,36 @@ Each `--public-addr` (`<ip>:<port>`, repeatable) is listed first in the printed 
 - **Scenarios:** ["net::pinc_relay::members_of_a_relaying_hub_connect_by_peer_id_alone", "net::pinc_relay::members_of_a_hub_that_does_not_relay_cannot_connect_by_peer_id_alone", "tests::relay::members_of_a_relaying_hub_reach_each_other_by_id_alone", "endpoint::route_path_tests::a_path_through_a_relay_reports_relay_and_no_address"]
 
 Two nodes naming a hub that runs the relay role connect by peer id alone, with no address of each other: `ConnectPeers` naming only the peer id succeeds and `ActivePeers` lists the peer. The relay carries the session until a direct path works; while it does, the peer's connection details report path `relay` and no remote address, and `direct` with the peer's address once a direct path took over. Through a hub without the role the same connect fails. The relay runs over UDP only: a node whose UDP is blocked is not reached through it.
+
+# `defra.cli.hub.members`: A hub admits only its listed members unless it is open
+
+- **Parents:** ["defra.cli.hub"]
+- **Scenarios:** ["net::hub_members::a_closed_hub_relays_only_between_its_members", "net::hub_members::members_replicate_a_document_through_a_closed_hub", "net::hub_members::a_closed_hub_carries_no_document_to_a_node_it_does_not_list", "net::hub_members::an_open_hub_carries_a_document_to_every_node", "net::hub_members::a_node_naming_only_a_hub_that_does_not_list_it_does_not_start", "hub::a_hub_member_that_is_not_a_peer_id_fails_the_start", "hub::an_open_hub_takes_no_member"]
+
+A hub is closed unless it runs with `--open`: it admits only the nodes listed with `--member <peer id>` (repeatable; the peer id is the part of a node's address before `@`). Every listed member that names the hub replicates through it as through an open hub. A closed hub with no member starts, admits no node, and logs one warning at start: `the pinc hub lists no member and is not open: it admits no peer; name members with --member, or run it with --open`. `--open` admits every node that reaches the hub. Hubs admitted every node before members existed, so a hub that is to keep doing that needs `--open`.
+
+A node the hub does not list holds no session with it: the hub closes each session the node opens with pinc's access-denied code. The node gets none of the topic messages the members publish through the hub, so a document a member creates, in a collection both subscribe to, never reaches it through the hub. It also can't reach a member through the hub's relay role: `ConnectPeers` naming only the member's peer id fails with `failed to connect: timeout dialing`.
+
+The hub counts each refusal per peer, for `defra.cli.hub.diagnostics` to serve. A refused session counts several times, once for each check pinc asks (protocol and direction), and again on each redial. It counts up to 1024 peers, and evicts none while it runs; refusals of any later peer are counted together.
+
+A topic join that no hub confirms fails after 12 s with `no pinc hub confirmed the join of <topic> within 12s: the hubs may be unreachable, or a closed hub may not list this node (peer id <node peer id>); if so, ask its operator to list it with --member, or run the hub with --open`. pinc 0.1.0 tells a node nothing when a hub refuses its hub session, and an unreachable hub, or one that never confirms joins, times out the same way, so the error names the possible causes instead of a particular hub. The node's KMS joins a topic when the node starts, so a node that names only hubs that refuse it does not start, and reports that error.
+
+A `--member` that is not a peer id fails the start, exit code 1, before an address is printed, with `Error: P2P error: invalid configuration: invalid pinc hub member <value>: a node id is 64 lowercase hex characters`. `--open` with any `--member` exits 2 with clap's `error: the argument '--open' cannot be used with '--member <PEER_ID>'`.
+
+# `defra.cli.hub.diagnostics`: A hub serves its counters when asked
+
+- **Parents:** ["defra.cli.hub"]
+- **Scenarios:** ["hub::a_hub_serves_no_diagnostics_unless_asked", "hub::a_hub_serves_its_counters_read_only_with_diagnostics", "hub::a_hub_counts_a_member_listed_twice_once", "hub::a_hub_warns_when_it_serves_diagnostics_beyond_loopback", "commands::hub::tests::diagnostics_with_no_value_serve_on_the_default_address", "net::hub_members::a_closed_hub_carries_no_document_to_a_node_it_does_not_list"]
+
+`defradb hub --diagnostics [<ADDR>]` serves the hub's counters over HTTP on the TCP address `<ADDR>` (`127.0.0.1:9173` when the flag has no value). Without the flag the hub serves no HTTP. Its help text is ``Serve the hub's counters as JSON at `GET /api/v1/hub/stats` on this TCP address (default with no value: `127.0.0.1:9173`). Read-only and unauthenticated; off by default``. Once it listens, before `pinc hub running`, the hub logs `Providing hub diagnostics at http://<ip>:<port>/api/v1/hub/stats` with the address it bound. A bound address that is not loopback adds the warning `the hub serves its diagnostics on an address that is not loopback: anyone who reaches it reads the peer ids the hub refused`. An address it can't bind fails the start, exit code 1, before the hub address is printed, with `Error: failed to serve the hub diagnostics on <ADDR>: <io error>`.
+
+`GET /api/v1/hub/stats` answers 200 with this JSON object:
+
+```json
+{"open": false, "members": 2, "refusals": {"<peer id>": 3}, "uncounted_refusals": 0, "max_counted_peers": 1024}
+```
+
+`open` is whether the hub runs with `--open`, `members` the number of distinct peers it lists with `--member` (ids naming one peer, repeated or in another case, count once; the `members` of its `pinc hub running` log line counts the same way), `refusals` each counted peer's refusals by peer id (`defra.cli.hub.members`), `uncounted_refusals` the refusals of the peers past `max_counted_peers`, together. It is the only route: any other method on it, HEAD included, answers 405, and the hub reads no request body.
 
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 

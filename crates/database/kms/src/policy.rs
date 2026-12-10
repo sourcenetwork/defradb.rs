@@ -9,7 +9,7 @@ use crate::types::{KeyScope, PolicyDecision};
 
 /// Authorization gate consulted before releasing a DEK.
 ///
-/// `DefraKms` calls `check_release` on the serving peer before ECIES-wrapping
+/// `DefraKms` calls `check_release` on the serving peer before sealing
 /// a reply block, and (defense-in-depth) on the requesting peer before
 /// caching a received DEK. `NacDacPolicy` is the M1 default; M4 adds
 /// `VeraAttestedPolicy`.

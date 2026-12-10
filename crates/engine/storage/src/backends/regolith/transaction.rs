@@ -202,7 +202,7 @@ pub(super) fn commit_failure(error: TransactionError) -> Error {
     }
 }
 
-/// The engine errors whose commit applied nothing, by regolith 0.2.5's docs.
+/// The engine errors whose commit applied nothing, by the pinned regolith's docs.
 /// `Io`, `Corruption` and `MergeFailed` are not among them, and a variant
 /// added later counts as one that may have landed until it is classified here.
 fn refused_before_apply(error: &regolith::Error) -> bool {
@@ -216,6 +216,7 @@ fn refused_before_apply(error: &regolith::Error) -> bool {
             | regolith::Error::Busy(_)
             | regolith::Error::NoMergeOperator
             | regolith::Error::ContentMismatch
+            | regolith::Error::WalLatched { .. }
             | regolith::Error::CallbackPanicked { .. }
             | regolith::Error::BackgroundFailed { .. }
             | regolith::Error::LogKeyWrite
@@ -636,6 +637,14 @@ mod append_tests {
             std::io::Error::other("torn record"),
         )));
         assert_eq!(corrupt.commit_outcome(), indeterminate);
+        let latched = commit_failure(TransactionError::Engine(regolith::Error::WalLatched {
+            source: std::io::Error::from_raw_os_error(5),
+        }));
+        assert_eq!(
+            latched.commit_outcome(),
+            Some(defra_core::CommitOutcome::NotCommitted)
+        );
+        assert!(matches!(latched, Error::WalLatched(_)));
         for refused in [regolith::Error::ContentMismatch, regolith::Error::Closed] {
             assert_eq!(
                 commit_failure(TransactionError::Engine(refused)).commit_outcome(),
