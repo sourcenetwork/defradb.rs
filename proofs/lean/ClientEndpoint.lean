@@ -33,3 +33,24 @@ theorem supported_hosts_are_accepted :
   exact ⟨rfl, rfl⟩
 
 end ClientEndpoint
+
+namespace ClientEndpoint
+
+-- A query or fragment changes where a raw appended API path goes.
+def acceptsBase (scheme : Scheme) (hasHost hasSuffix : Bool) : Bool :=
+  -- Authentication requires both a valid authority and an unambiguous base path.
+  accepts scheme hasHost && !hasSuffix
+
+-- A query or fragment can never reach authentication.
+theorem suffix_is_refused (scheme : Scheme) (hasHost : Bool) :
+    acceptsBase scheme hasHost true = false := by
+  -- Either authority result is refused once the suffix is present.
+  simp [acceptsBase]
+
+-- Adding the suffix guard preserves every previously valid plain base.
+theorem plain_base_is_preserved (scheme : Scheme) (hasHost : Bool) :
+    acceptsBase scheme hasHost false = accepts scheme hasHost := by
+  -- An absent suffix leaves the authority decision unchanged.
+  simp [acceptsBase]
+
+end ClientEndpoint

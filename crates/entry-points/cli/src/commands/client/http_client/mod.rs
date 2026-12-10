@@ -39,6 +39,12 @@ pub fn validate_endpoint(endpoint: &str) -> Result<()> {
             "missing host".into(),
         ));
     }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(Error::InvalidUrl(
+            endpoint.to_owned(),
+            "query and fragment are not allowed in the endpoint".into(),
+        ));
+    }
     Ok(())
 }
 

@@ -35,6 +35,12 @@ fn unsupported_schemes_are_refused_before_authentication() {
         "ftp://127.0.0.1:9",
         "http://",
         "https://",
+        "mailto:someone@example.com",
+        "file:/tmp/node",
+        "http://127.0.0.1:9?x=1",
+        "http://127.0.0.1:9#fragment",
+        "127.0.0.1:9?x=1",
+        "[::1]:9#fragment",
     ] {
         let root = tempfile::tempdir().unwrap();
         // An invalid identity would fail first if endpoint validation ran too late.
@@ -56,12 +62,25 @@ fn unsupported_schemes_are_refused_before_authentication() {
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains("invalid URL"), "{endpoint}: {error}");
         if let Some((scheme, rest)) = endpoint.split_once("://") {
-            if !rest.is_empty() {
+            if !rest.is_empty() && !matches!(scheme, "http" | "https") {
                 assert!(
                     error.contains(&format!("unsupported URL scheme '{scheme}'")),
                     "{error}"
                 );
             }
+        }
+        if endpoint.starts_with("mailto:") || endpoint.starts_with("file:") {
+            let scheme = endpoint.split_once(':').unwrap().0;
+            assert!(
+                error.contains(&format!("unsupported URL scheme '{scheme}'")),
+                "{error}"
+            );
+        }
+        if endpoint.contains(['?', '#']) {
+            assert!(
+                error.contains("query and fragment are not allowed in the endpoint"),
+                "{error}"
+            );
         }
         assert!(!error.contains("invalid identity"), "{error}");
     }

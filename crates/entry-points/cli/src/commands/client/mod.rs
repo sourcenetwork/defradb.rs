@@ -297,7 +297,7 @@ pub(crate) fn mint_auth_token(
 /// Uses HTTPS if TLS is configured (both pubkey_path and privkey_path are set).
 pub fn get_url(config: &Config, url_override: Option<String>) -> String {
     let endpoint = url_override.unwrap_or_else(|| config.api.address.clone());
-    if endpoint.contains("://") {
+    if endpoint.contains("://") || has_url_scheme(&endpoint) {
         return if endpoint.ends_with("://") {
             endpoint
         } else {
@@ -312,4 +312,19 @@ pub fn get_url(config: &Config, url_override: Option<String>) -> String {
         "http"
     };
     format!("{}://{}", scheme, endpoint)
+}
+
+fn has_url_scheme(endpoint: &str) -> bool {
+    let Some((scheme, rest)) = endpoint.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    if !bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    {
+        return false;
+    }
+    // A numeric port belongs to a bare host, not a URL scheme.
+    let port = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit())
 }

@@ -47,6 +47,42 @@ fn test_get_url_with_bare_override() {
 
 #[test]
 #[mantra_macros::req_test("defra.cli.client.url")]
+fn client_url_normalization_preserves_schemes_and_bare_hosts() {
+    use cli::commands::client::http_client::validate_endpoint;
+
+    for endpoint in ["mailto:someone@example.com", "file:/tmp/node", "urn:node"] {
+        let normalized = get_url(&Config::default(), Some(endpoint.into()));
+        assert_eq!(normalized, endpoint);
+        let error = validate_endpoint(&normalized).unwrap_err().to_string();
+        assert!(error.contains("unsupported URL scheme"), "{error}");
+    }
+    for endpoint in [
+        "localhost:9185",
+        "node.example:9185/prefix",
+        "[::1]:9185",
+        "127.0.0.1:9185",
+    ] {
+        let normalized = get_url(&Config::default(), Some(endpoint.into()));
+        assert_eq!(normalized, format!("http://{endpoint}"));
+        validate_endpoint(&normalized).unwrap();
+    }
+    for endpoint in [
+        "http://localhost:9185?x=1",
+        "https://localhost:9185/prefix#fragment",
+        "localhost:9185?",
+        "[::1]:9185#",
+    ] {
+        let normalized = get_url(&Config::default(), Some(endpoint.into()));
+        let error = validate_endpoint(&normalized).unwrap_err().to_string();
+        assert!(
+            error.contains("query and fragment are not allowed in the endpoint"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.client.url")]
 fn test_get_url_with_scheme_override() {
     let config = Config::default();
     let url = get_url(&config, Some("http://127.0.0.1:9185/".to_string()));
