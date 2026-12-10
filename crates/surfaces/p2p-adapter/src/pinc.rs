@@ -184,7 +184,7 @@ where
             })?
             .map_err(|error| match error {
                 defra_pinc::Error::P2p(p2p::Error::Unauthorized(message)) => {
-                    P2PError::unauthorized(message)
+                    P2PError::unauthorized(format!("failed to connect: {message}"))
                 }
                 // The endpoint's own connect bound is as long as this one, so
                 // whichever fires first is the same timeout.
