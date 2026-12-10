@@ -8,7 +8,9 @@ use document::NormalValue;
 use lens::TransformStore;
 use schema::IndexDescription;
 use storage::corekv::{MaybeSend, Reader};
-use storage::index::{Bound, ExactMatchIterator, IndexOverlay, OverlayReader, RangeIterator};
+use storage::index::{
+    Bound, ExactMatchIterator, IndexIterator, IndexOverlay, OverlayReader, RangeIterator,
+};
 use storage::keys::{index_pending_log, index_position_key, IndexDataStoreKey};
 
 use super::live::LiveDocs;
@@ -107,6 +109,28 @@ impl IndexRead<'_> {
             }
             None => self.index.get(txn, values).await,
         }
+    }
+
+    /// The entries whose first `values.len()` fields equal `values`, even when
+    /// `values` does not name every indexed field.
+    ///
+    /// An exact match finds the doc short ID right after the encoded values, so
+    /// on a composite index a match on fewer of them names a key no entry has:
+    /// the bytes it reads past are the next fields, not a short ID. Such a
+    /// match is a prefix match — a lookup by a chunk's source ID covers the
+    /// hash and source CID that follow it.
+    pub async fn get_matching<R>(
+        &self,
+        txn: &R,
+        values: &[NormalValue],
+    ) -> Result<Box<dyn IndexIterator>>
+    where
+        R: Reader + MaybeSend,
+    {
+        if values.len() < self.description().fields.len() {
+            return Ok(Box::new(self.scan_prefix(txn, values, false).await?));
+        }
+        Ok(Box::new(self.get(txn, values).await?))
     }
 
     pub async fn scan<R>(&self, txn: &R, reverse: bool) -> Result<RangeIterator>

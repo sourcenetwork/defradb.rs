@@ -60,6 +60,7 @@ mod patch_relation;
 mod query_performance;
 mod query_with_composite_index_field_order;
 mod query_with_composite_index_only_filter;
+mod query_with_composite_index_partial_match;
 mod query_with_composite_inxed_on_relation;
 mod query_with_compound_filter_relation;
 mod query_with_group;
