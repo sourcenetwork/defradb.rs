@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use db::{CollectionSelector, DbTransactionRegistry, DB};
 use defra_core::{ActionStatus, RequestContext};
+use events::{Bus, ChannelBus, EventName};
 
 use super::common::status_read_failure::StatusReadFailure;
 use super::external_registration::RemoteAcp;
@@ -16,7 +17,10 @@ async fn add_view_outcome(lands: bool) {
     let inner = Arc::new(LostCommitAnswer::new(lands));
     let store = Arc::new(StatusReadFailure::new(inner.clone()));
     let remote = RemoteAcp::new();
-    let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+    let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
+    let mut database = DB::open_from_arc(store.clone()).await.unwrap();
+    database.set_event_bus(bus.clone());
+    let db = Arc::new(database);
     db.add_collection(
         &RequestContext::ambient(),
         r#"type Users @policy(id: "remote-policy", resource: "users") { name: String }"#,
@@ -34,6 +38,7 @@ async fn add_view_outcome(lands: bool) {
             inner.arm();
         }
     }));
+    let mut events = bus.subscribe(&[EventName::ActionExecution]);
 
     let error = add_view(&registry, ONE_MATERIALIZED_VIEW)
         .await
@@ -42,6 +47,11 @@ async fn add_view_outcome(lands: bool) {
     assert_eq!(store.injected(), 1, "the action-state read did not fail");
     assert_eq!(db.get_collection("UserView").unwrap().is_some(), lands);
     assert_eq!(remote.registered_objects(), usize::from(lands));
+    let mut statuses = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        statuses.push(event.as_action_execution().unwrap().status);
+    }
+    assert_eq!(statuses, expected_statuses(lands));
     let actions = db.list_actions().await.unwrap();
     if lands {
         assert!(
@@ -57,7 +67,10 @@ async fn add_view_outcome(lands: bool) {
 async fn refresh_outcome(lands: bool) {
     let inner = Arc::new(LostCommitAnswer::new(lands));
     let store = Arc::new(StatusReadFailure::new(inner.clone()));
-    let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+    let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
+    let mut database = DB::open_from_arc(store.clone()).await.unwrap();
+    database.set_event_bus(bus.clone());
+    let db = Arc::new(database);
     db.add_collection(&RequestContext::ambient(), "type Users { name: String }")
         .await
         .unwrap();
@@ -69,6 +82,7 @@ async fn refresh_outcome(lands: bool) {
     )
     .await
     .unwrap();
+    let mut events = bus.subscribe(&[EventName::ActionExecution]);
     inner.arm();
     let error = db
         .refresh_views(CollectionSelector::all())
@@ -76,6 +90,11 @@ async fn refresh_outcome(lands: bool) {
         .unwrap_err();
     assert!(error.to_string().contains("answer was lost"), "{error}");
     assert_eq!(store.injected(), 1, "the action-state read did not fail");
+    let mut statuses = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        statuses.push(event.as_action_execution().unwrap().status);
+    }
+    assert_eq!(statuses, expected_statuses(lands));
     let actions = db.list_actions().await.unwrap();
     if lands {
         assert!(
@@ -86,6 +105,17 @@ async fn refresh_outcome(lands: bool) {
         assert_eq!(actions.len(), 1, "{actions:?}");
         assert_eq!(actions[0].status, ActionStatus::ERRORED, "{actions:?}");
     }
+}
+
+fn expected_statuses(lands: bool) -> Vec<ActionStatus> {
+    vec![
+        ActionStatus::IN_PROGRESS,
+        if lands {
+            ActionStatus::COMPLETED
+        } else {
+            ActionStatus::ERRORED
+        },
+    ]
 }
 
 #[test]
