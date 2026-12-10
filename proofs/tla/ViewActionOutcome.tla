@@ -8,7 +8,7 @@
 \* either decision is being made. A persistent storage outage is not an
 \* outcome: the model covers a transient failed observation, not availability.
 \* Rust: database/action/view_outcome.rs DB::reconcile_view_actions;
-\* txn/registry/views.rs AddView failure handling; view/ops.rs RefreshViews.
+\* txn/registry/views.rs add_view_collections; view/ops.rs refresh_views.
 EXTENDS Naturals
 \* Naturals is available for the ordinary finite-state checker.
 CONSTANTS ReadFails, Policy, CheckRecord, Validate
