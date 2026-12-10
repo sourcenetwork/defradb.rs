@@ -36,6 +36,10 @@ pub mod map;
 pub mod name;
 pub(crate) mod ops;
 mod series;
+pub(crate) mod views;
+
+#[cfg(test)]
+mod schema_version_tests;
 pub use encrypted_index::EncryptedIndexError;
 pub use map::{Cached, CollectionMap};
 pub(crate) mod provider;

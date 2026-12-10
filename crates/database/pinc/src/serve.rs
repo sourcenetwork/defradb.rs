@@ -416,10 +416,10 @@ where
         }
     }
 
-    /// Give the peer on `connection` this node's signed record, so it can
-    /// dial this node by id later and read its service-record pointer.
+    /// Give the peer on `connection` this node's signed record, so it can dial
+    /// this node by id later.
     pub(super) async fn send_record(&self, connection: &Connection<H>) {
-        let record = match once_settled(|| self.ep.signed_record()).await {
+        let record = match self.settled_record().await {
             Ok(record) => record,
             Err(error) => {
                 debug!(%error, "pinc record could not be signed");
@@ -446,38 +446,31 @@ where
             debug!(%error, "pinc record not delivered");
         }
     }
+
+    /// This node's signed record, once pinc's relay client has settled on a
+    /// relay, or `RECORD_SETTLE_DEADLINE` passes: a node with hubs cannot sign
+    /// its record until the client has classified its reach and settled, and
+    /// pinc refuses the call as busy until then, asking the caller to try
+    /// shortly.
+    async fn settled_record(&self) -> pinc::Result<Vec<u8>> {
+        let end = Instant::now() + RECORD_SETTLE_DEADLINE;
+        let mut wait = std::time::Duration::from_millis(1);
+        loop {
+            match self.ep.signed_record().await {
+                Err(error) if error.kind() == pinc::ErrorKind::Busy && Instant::now() < end => {
+                    p2p::rt::time::sleep(wait).await;
+                    wait = (wait * 2).min(RECORD_RETRY_MAX);
+                }
+                done => return done,
+            }
+        }
+    }
 }
 
 /// How long a record call waits for pinc's relay client to settle on a relay.
 const RECORD_SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 /// The longest pause between two record calls pinc refused as busy.
 const RECORD_RETRY_MAX: std::time::Duration = std::time::Duration::from_millis(100);
-
-pub(super) trait RecordAttempt<Fut>: FnMut() -> Fut {}
-
-impl<F, Fut> RecordAttempt<Fut> for F where F: FnMut() -> Fut {}
-
-/// Run `call` until pinc stops refusing it as busy, or until
-/// `RECORD_SETTLE_DEADLINE`. A node with hubs cannot sign or publish its
-/// record until its relay client has classified its reach and settled on a
-/// home relay; pinc asks the caller to try again shortly.
-pub(super) async fn once_settled<T, F, Fut>(mut call: F) -> pinc::Result<T>
-where
-    F: RecordAttempt<Fut>,
-    Fut: std::future::Future<Output = pinc::Result<T>>,
-{
-    let end = Instant::now() + RECORD_SETTLE_DEADLINE;
-    let mut wait = std::time::Duration::from_millis(1);
-    loop {
-        match call().await {
-            Err(error) if error.kind() == pinc::ErrorKind::Busy && Instant::now() < end => {
-                p2p::rt::time::sleep(wait).await;
-                wait = (wait * 2).min(RECORD_RETRY_MAX);
-            }
-            done => return done,
-        }
-    }
-}
 
 /// Serve one embedder protocol stream: its handler runs on a separate edge task
 /// until it returns, the protocol's deadline passes, or the connection closes,

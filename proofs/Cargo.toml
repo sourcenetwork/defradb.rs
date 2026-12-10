@@ -31,8 +31,10 @@ p2p = { path = "../crates/database/p2p" }
 query = { path = "../crates/engine/query" }
 storage = { path = "../crates/engine/storage" }
 defra-harness = { path = "../tools/defra-harness" }
+integration-test = { path = "../tools/integration-test" }
 edge = { path = "../crates/foundation/edge", features = ["compat"] }
 nuclei.workspace = true
+tempfile = "3.17"
 
 [lints]
 workspace = true

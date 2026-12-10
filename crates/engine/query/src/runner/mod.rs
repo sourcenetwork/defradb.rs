@@ -32,6 +32,7 @@ mod dac_bypass;
 mod encrypted_select_tests;
 mod executor;
 mod explain;
+mod export;
 mod fetcher;
 mod filter_index;
 #[cfg(test)]
@@ -890,7 +891,7 @@ where
     fn promote_head(
         &self,
         provider: &Arc<dyn CollectionProvider>,
-        epoch: Option<u64>,
+        epoch: Option<crate::collection_provider::SchemaEpoch>,
         schema: &async_graphql::dynamic::Schema,
     ) {
         if let Some(epoch) = epoch {

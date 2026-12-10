@@ -44,7 +44,7 @@ entries, by book chapter:
 | The worker pool ([Threading](../threading/pool.md)) | [`DefaultPool.tla`](https://github.com/sourcenetwork/defradb.rs/blob/main/proofs/tla/DefaultPool.tla), [`CpuLedger.tla`](https://github.com/sourcenetwork/defradb.rs/blob/main/proofs/tla/CpuLedger.tla) (TLA+ and Lean) |
 | Lens epoch ticks | lens tick models |
 | KMS distribution and replay ([API](../api/index.md)) | [`Kms.tla`](https://github.com/sourcenetwork/defradb.rs/blob/main/proofs/tla/Kms.tla), [`EncryptedLwwReplay.tla`](https://github.com/sourcenetwork/defradb.rs/blob/main/proofs/tla/EncryptedLwwReplay.tla) |
-| P2P: replication, providers, admission ([Replication](../p2p/sync.md)) | DAG convergence, replicator lifecycle, sync ownership, gossip, service-record and reply-driven-fetch families |
+| P2P: replication, providers, admission ([Replication](../p2p/sync.md)) | DAG convergence, replicator lifecycle, sync ownership, gossip and reply-driven-fetch families |
 | JWT issuer binding | [`Jwt.tla`](https://github.com/sourcenetwork/defradb.rs/blob/main/proofs/tla/Jwt.tla) |
 | Index maintenance, unique resolution ([Indexes](../query/indexes.md)) | index reconciliation + unique resolution models |
 

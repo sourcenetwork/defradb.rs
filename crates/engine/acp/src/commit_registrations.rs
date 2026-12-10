@@ -138,10 +138,17 @@ async fn settle(owed: Vec<CommitRegistration>) -> Result<(), String> {
             },
         )
         .await;
+        let mut retryable = false;
         for ((_, _, doc_id), outcome) in objects.iter().zip(outcomes) {
             if let Err(error) = outcome {
+                if crate::external::is_error_retryable_for_registration(&error) {
+                    retryable = true;
+                }
                 failures.push(format!("failed to register ACP document {doc_id}: {error}"));
             }
+        }
+        if retryable {
+            group.acp.schedule_owed_retry(false);
         }
     }
     if failures.is_empty() {

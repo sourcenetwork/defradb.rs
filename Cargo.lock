@@ -2314,12 +2314,14 @@ version = "0.1.0"
 dependencies = [
  "defra-harness",
  "edge",
+ "integration-test",
  "nuclei",
  "p2p",
  "query",
  "serde",
  "serde_json",
  "storage",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -6325,6 +6327,7 @@ dependencies = [
  "tower-service",
  "tracing",
  "url",
+ "workers",
 ]
 
 [[package]]
