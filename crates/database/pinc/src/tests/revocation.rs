@@ -1,6 +1,6 @@
 use super::{run, TestNode};
 use crate::disconnect_gate::MAX_GATED_PEERS;
-use crate::AdmissionAuthority;
+use crate::{AdmissionAuthority, PincTransport};
 use p2p::transport::{P2PTransport, PeerId};
 
 #[test]
@@ -45,9 +45,9 @@ fn an_explicit_connect_cannot_lift_a_denial_in_either_operation_order() {
     });
 }
 
-async fn disconnect_many(node: &TestNode) {
+async fn disconnect_many(transport: &PincTransport) {
     for index in 0..MAX_GATED_PEERS {
-        node.transport
+        transport
             .disconnect(&PeerId::new(format!("{index:064x}")))
             .await
             .unwrap();
@@ -61,7 +61,7 @@ fn disconnect_eviction_preserves_operator_denials() {
         let denied = TestNode::spawn().await;
         node.transport.deny_peer(&denied.id).await.unwrap();
         node.transport.disconnect(&denied.id).await.unwrap();
-        disconnect_many(&node).await;
+        disconnect_many(&node.transport).await;
         assert!(node.transport.is_peer_revoked(&denied.id).await.unwrap());
         assert_eq!(
             node.transport
@@ -82,7 +82,7 @@ fn disconnects_do_not_consume_operator_revocation_capacity() {
     run(async {
         let node = TestNode::spawn().await;
         let denied = TestNode::spawn().await;
-        disconnect_many(&node).await;
+        disconnect_many(&node.transport).await;
         node.transport.deny_peer(&denied.id).await.unwrap();
         assert!(node.transport.is_peer_revoked(&denied.id).await.unwrap());
         node.shutdown().await;
