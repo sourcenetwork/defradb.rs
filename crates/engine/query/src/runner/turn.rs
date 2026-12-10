@@ -445,7 +445,23 @@ where
             if let ParsedOperation::Mutation { mutations, .. } = &parsed {
                 for mutation in mutations {
                     match txn_provider.get_collection(&mutation.collection_name).await {
-                        Ok(Some(collection)) => enforcing |= collection.policy.is_some(),
+                        // The governing policy, not the record's own: a
+                        // mutation through a policy-less version of a bound
+                        // collection is still gated, as its read is
+                        // (`defra.acp.bind_existing`).
+                        Ok(Some(collection)) => {
+                            enforcing |= match txn_provider
+                                .effective_policy_for_version(&collection)
+                                .await
+                            {
+                                Ok(policy) => policy.is_some(),
+                                Err(error) => {
+                                    return Ok(Turned::Done(QueryResponse::error(
+                                        error.to_string(),
+                                    )))
+                                }
+                            };
+                        }
                         Ok(None) => {
                             return Ok(Turned::Done(QueryResponse::error(
                                 "transaction-bound collection is unavailable",

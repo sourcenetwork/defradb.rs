@@ -15,6 +15,8 @@ pub struct NodeScope {
     pub signing: Option<SigningConfig>,
     pub txn: Option<TxnId>,
     pub origin: Option<String>,
+    /// The collection version the call works through, possibly inactive.
+    pub collection_version: Option<String>,
 }
 
 impl NodeScope {
@@ -29,6 +31,7 @@ impl NodeScope {
             .with_bearer(self.bearer.clone())
             .with_signing(self.signing.clone())
             .with_origin(self.origin.clone())
+            .with_collection_version(self.collection_version.clone())
     }
 
     /// This scope carrying the client origin tag `origin`.
