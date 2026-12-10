@@ -11,8 +11,9 @@
 //! at, and forwards a session's packets between two members that cannot
 //! reach each other directly (behind NATs) until hole punching finds a
 //! direct path. Members reach it over UDP, through the hub's own endpoint,
-//! and, with [`HubConfig::ws`], over the WebSocket stream carriers its
-//! listeners take ([`hub_carrier`]).
+//! and over the stream carriers its listeners take ([`hub_carrier`]): with
+//! [`HubConfig::ws`] a WebSocket one, with [`HubConfig::tcp`] a plain TCP
+//! one.
 //!
 //! A hub is closed unless [`HubConfig::members`] opens it: it admits only
 //! the peers it lists ([`super::hub_members`]).
@@ -32,7 +33,7 @@ use p2p::rt::oneshot;
 use super::addr::advertised;
 use super::config::PincAllowlistConfig;
 use super::endpoint::NucleiIo;
-use super::hub_carrier::{accept_until, HubCarriers};
+use super::hub_carrier::{accept_until, HubCarriers, Serves};
 use super::hub_members::{HubMembers, HubRefusals};
 use super::services::ALPN_MUX;
 use super::{Error, Result};
@@ -74,11 +75,15 @@ pub struct HubConfig {
     pub public_addrs: Vec<SocketAddr>,
     /// Run pinc's relay role beside the hub: members behind NATs reach each
     /// other through it. Off by default: the hub then carries topics only.
-    /// [`HubConfig::ws`] turns it on, since carriers exist only there.
+    /// [`HubConfig::ws`] and [`HubConfig::tcp`] turn it on, since carriers
+    /// exist only there.
     pub relay: bool,
     /// The WebSocket carrier addresses to bind, each its own listener. A hub
     /// that names one runs the relay role too.
     pub ws: Vec<SocketAddr>,
+    /// The plain TCP carrier addresses to bind, each its own listener. A hub
+    /// that names one runs the relay role too.
+    pub tcp: Vec<SocketAddr>,
     /// The TLS certificate and key that put every [`HubConfig::ws`] listener
     /// behind `wss://`, as PEM files.
     pub ws_tls: Option<(PathBuf, PathBuf)>,
@@ -103,6 +108,7 @@ impl HubConfig {
             public_addrs: Vec::new(),
             relay: false,
             ws: Vec::new(),
+            tcp: Vec::new(),
             ws_tls: None,
             members: PincAllowlistConfig::Explicit(Default::default()),
             refusals: HubRefusals::default(),
@@ -112,7 +118,7 @@ impl HubConfig {
 
     /// Whether the hub runs pinc's relay role, which carriers need.
     fn relaying(&self) -> bool {
-        self.relay || !self.ws.is_empty()
+        self.relay || !self.ws.is_empty() || !self.tcp.is_empty()
     }
 }
 
@@ -123,6 +129,7 @@ impl std::fmt::Debug for HubConfig {
             .field("public_addrs", &self.public_addrs)
             .field("relay", &self.relay)
             .field("ws", &self.ws)
+            .field("tcp", &self.tcp)
             .field("ws_tls", &self.ws_tls)
             .field("members", &self.members)
             .finish_non_exhaustive()
@@ -132,19 +139,23 @@ impl std::fmt::Debug for HubConfig {
 /// The listeners a hub runs, and the ticket lines it prints.
 struct Listeners {
     ws: Vec<SocketAddr>,
+    tcp: Vec<SocketAddr>,
     tls: Option<net::tls::TlsAcceptor>,
 }
 
-/// Bind every WebSocket listener `config` names, with its TLS acceptor when
-/// it asked for one, before the hub announces itself: an address it cannot
-/// bind fails the start rather than a member's later dial.
-async fn bind_listeners(
-    config: &HubConfig,
-    edge: &edge::Edge,
-) -> Result<(
-    Listeners,
-    Vec<(nuclei::net::TcpListener, Option<net::tls::TlsAcceptor>)>,
-)> {
+/// A bound listener, what it serves, and the TLS acceptor that fronts a
+/// WebSocket listener when it speaks `wss://`.
+type Bound = (
+    nuclei::net::TcpListener,
+    Serves,
+    Option<net::tls::TlsAcceptor>,
+);
+
+/// Bind every listener `config` names, with its TLS acceptor when it asked
+/// for one, before the hub announces itself: an address it cannot bind fails
+/// the start rather than a member's later dial. TLS fronts the WebSocket
+/// listeners only; a TCP listener is plain by definition.
+async fn bind_listeners(config: &HubConfig, edge: &edge::Edge) -> Result<(Listeners, Vec<Bound>)> {
     let tls = match &config.ws_tls {
         Some((cert, key)) => Some(
             net::tls::server_config_from_pem(cert, key, edge)
@@ -154,28 +165,53 @@ async fn bind_listeners(
         ),
         None => None,
     };
-    let mut bound = Vec::with_capacity(config.ws.len());
-    let mut addresses = Vec::with_capacity(config.ws.len());
+    let mut bound = Vec::with_capacity(config.ws.len() + config.tcp.len());
+    let mut ws = Vec::with_capacity(config.ws.len());
     for bind in &config.ws {
-        let listener = nuclei::net::TcpListener::bind(*bind)
-            .await
-            .map_err(|source| Error::Bind {
-                socket: "pinc hub websocket listener",
-                address: *bind,
-                source,
-            })?;
-        let local = listener
-            .get_ref()
-            .local_addr()
-            .map_err(Error::LocalAddress)?;
-        addresses.push(local);
-        bound.push((listener, tls.clone()));
+        let (local, listener) = bind_one(
+            "pinc hub websocket listener",
+            *bind,
+            Serves::WebSocket,
+            tls.clone(),
+        )
+        .await?;
+        ws.push(local);
+        bound.push(listener);
     }
-    Ok((Listeners { ws: addresses, tls }, bound))
+    let mut tcp = Vec::with_capacity(config.tcp.len());
+    for bind in &config.tcp {
+        let (local, listener) = bind_one("pinc hub tcp listener", *bind, Serves::Tcp, None).await?;
+        tcp.push(local);
+        bound.push(listener);
+    }
+    Ok((Listeners { ws, tcp, tls }, bound))
+}
+
+/// Bind one carrier listener on `bind`, serving `serves` and under TLS `tls`
+/// when it speaks `wss://`, and answer the address it took.
+async fn bind_one(
+    socket: &'static str,
+    bind: SocketAddr,
+    serves: Serves,
+    tls: Option<net::tls::TlsAcceptor>,
+) -> Result<(SocketAddr, Bound)> {
+    let listener = nuclei::net::TcpListener::bind(bind)
+        .await
+        .map_err(|source| Error::Bind {
+            socket,
+            address: bind,
+            source,
+        })?;
+    let local = listener
+        .get_ref()
+        .local_addr()
+        .map_err(Error::LocalAddress)?;
+    Ok((local, (listener, serves, tls)))
 }
 
 /// The hub's carrier ticket lines, one `id@ws://host:port` (or `wss://`) per
-/// advertised address of each listener, after the UDP ticket.
+/// advertised address of each WebSocket listener and one `id@tcp://host:port`
+/// per advertised address of each TCP listener, after the UDP ticket.
 ///
 /// `public` is what the operator named with `--public-addr`, not the UDP
 /// ticket's own addresses: a listener that binds loopback must not be
@@ -190,20 +226,29 @@ fn carrier_ticket_lines(
         None => "ws",
     };
     let id = pinc::node_to_string(node);
-    listeners
+    let mut lines = Vec::with_capacity(listeners.ws.len() + listeners.tcp.len());
+    let addr_of = |local: SocketAddr| {
+        // A public address names the host, not the port: each listener keeps
+        // its own port, or a node would dial the hub's UDP one.
+        let named = public
+            .iter()
+            .map(|addr| SocketAddr::new(addr.ip(), local.port()))
+            .collect::<Vec<_>>();
+        advertised(local, &named)
+    };
+    for (scheme, local) in listeners
         .ws
         .iter()
-        .flat_map(|local| {
-            // A public address names the host, not the port: each listener
-            // keeps its own port, or a node would dial the hub's UDP one.
-            let named = public
-                .iter()
-                .map(|addr| SocketAddr::new(addr.ip(), local.port()))
-                .collect::<Vec<_>>();
-            advertised(*local, &named)
-        })
-        .map(|addr| format!("{id}@{scheme}://{addr}"))
-        .collect()
+        .map(|local| (scheme, *local))
+        .chain(listeners.tcp.iter().map(|local| ("tcp", *local)))
+    {
+        lines.extend(
+            addr_of(local)
+                .into_iter()
+                .map(|addr| format!("{id}@{scheme}://{addr}")),
+        );
+    }
+    lines
 }
 
 /// Run a hub on a thread of `edge` as `config` says. Returns its ticket for
@@ -293,11 +338,12 @@ pub async fn spawn_hub(
                     .clone()
                     .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
                 let (carriers, accepted) = HubCarriers::new(opened);
-                for (listener, tls) in bound {
+                for (listener, serves, tls) in bound {
                     let accepted = accepted.clone();
                     let closing = closing.clone();
                     #[allow(clippy::disallowed_methods)]
-                    nuclei::spawn_local(accept_until(listener, tls, accepted, closing)).detach();
+                    nuclei::spawn_local(accept_until(listener, serves, tls, accepted, closing))
+                        .detach();
                 }
                 drop(accepted);
                 let relay = pinc::relay::Relay::builder()

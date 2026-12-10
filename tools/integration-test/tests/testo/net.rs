@@ -13,6 +13,7 @@ mod pinc_bind;
 mod pinc_max_connections;
 mod pinc_relay;
 mod pinc_sticky_disconnect;
+mod pinc_tcp_carrier;
 mod pinc_ws_carrier;
 mod receive_gate;
 mod replay_overlap;

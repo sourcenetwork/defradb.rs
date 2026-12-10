@@ -1,10 +1,13 @@
-//! The hub's stream carriers: its `--ws` listeners, and what pinc's relay
-//! role takes from them.
+//! The hub's stream carriers: its `--ws` and `--tcp` listeners, and what
+//! pinc's relay role takes from them.
 //!
 //! A member opens a WebSocket carrier with an HTTP/1.1 `GET` and gets RFC
-//! 6455's `101`; pinc then frames the stream itself. The plain listener also
-//! serves a raw TCP carrier: a peer that sends anything but `GET ` keeps its
-//! bytes and is handed on as `CarrierKind::Tcp`. A listener behind TLS
+//! 6455's `101`; pinc then frames the stream itself. A `--tcp` listener
+//! serves that same framing over the bare stream, so it reads nothing from a
+//! connection and hands it on as `CarrierKind::Tcp` as it arrived. A
+//! WebSocket listener in the clear also serves a TCP carrier: a peer that
+//! sends anything but `GET ` keeps its bytes and is handed on as
+//! `CarrierKind::Tcp`. A listener behind TLS
 //! (`--ws-tls-cert`/`--ws-tls-key`) serves WebSocket carriers only, since a
 //! TLS stream cannot give back the bytes a protocol test would read.
 //!
@@ -43,6 +46,17 @@ const MAX_HANDSHAKES: usize = 32;
 /// (descriptor exhaustion, most often), and the readiness backend can report
 /// one without suspending: retrying at once would spin on the edge thread.
 const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// What a listener serves: a WebSocket carrier, told by the connection's
+/// opening bytes, or a plain TCP one that needs no reading at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Serves {
+    /// `--ws`: a `GET ` is answered with the upgrade, anything else is a TCP
+    /// carrier, and with TLS only a WebSocket is served.
+    WebSocket,
+    /// `--tcp`: pinc's framing over the bare stream, from the first byte.
+    Tcp,
+}
 
 /// A stream a listener accepted, with how its bytes are framed.
 pub(super) struct Accepted {
@@ -126,10 +140,13 @@ impl HubCarriers {
 /// handing each to `tx` once it said what it is, and ending on
 /// `edge.closing()`.
 ///
-/// With `tls`, each connection first completes its TLS handshake under
-/// [`HANDSHAKE_TIMEOUT`] and WebSocket carriers are all the listener serves.
+/// A [`Serves::Tcp`] listener hands each connection on untouched. Otherwise
+/// the connection has to name its protocol, and with `tls` it first completes
+/// its TLS handshake under [`HANDSHAKE_TIMEOUT`], after which WebSocket
+/// carriers are all that listener serves.
 pub(super) async fn accept_until(
     listener: nuclei::net::TcpListener,
+    serves: Serves,
     tls: Option<TlsAcceptor>,
     tx: nuclei::sync::local::mpsc::Sender<Accepted>,
     edge: edge::Edge,
@@ -172,38 +189,31 @@ pub(super) async fn accept_until(
         #[allow(clippy::disallowed_methods)]
         nuclei::spawn_local(async move {
             let _permit = permit;
-            let stream = match &tls {
-                Some(acceptor) => {
-                    match nuclei::time::timeout(HANDSHAKE_TIMEOUT, acceptor.clone().accept(socket))
-                        .await
+            let (stream, kind) = match serves {
+                // pinc frames a TCP carrier from its first byte: nothing here
+                // may read one first, and no TLS stands in front of it.
+                Serves::Tcp => (CarrierStream::plain(socket), pinc::CarrierKind::Tcp),
+                Serves::WebSocket => {
+                    let Some(stream) = tls_stream(&tls, socket).await else {
+                        return;
+                    };
+                    // The whole upgrade is bounded, not only the opening read:
+                    // a client that sends `GET ` and then stalls cannot hold
+                    // its slot past it.
+                    let kind = match nuclei::time::timeout(
+                        HANDSHAKE_TIMEOUT,
+                        opening_turn(&stream, tls.is_some()),
+                    )
+                    .await
                     {
-                        Ok(Ok(stream)) => CarrierStream::server_tls(stream),
-                        Ok(Err(error)) => {
-                            tracing::debug!(%error, "a carrier's TLS handshake failed");
-                            return;
-                        }
+                        Ok(Some(kind)) => kind,
+                        Ok(None) => return,
                         Err(_) => {
-                            tracing::debug!("a carrier's TLS handshake timed out");
+                            tracing::debug!("a carrier did not finish its upgrade in time");
                             return;
                         }
-                    }
-                }
-                None => CarrierStream::plain(socket),
-            };
-            // The whole upgrade is bounded, not only the opening read: a
-            // client that sends `GET ` and then stalls cannot hold its slot
-            // past it.
-            let kind = match nuclei::time::timeout(
-                HANDSHAKE_TIMEOUT,
-                opening_turn(&stream, tls.is_some()),
-            )
-            .await
-            {
-                Ok(Some(kind)) => kind,
-                Ok(None) => return,
-                Err(_) => {
-                    tracing::debug!("a carrier did not finish its upgrade in time");
-                    return;
+                    };
+                    (stream, kind)
                 }
             };
             if tx.send(Accepted { stream, kind }).await.is_err() {
@@ -211,6 +221,29 @@ pub(super) async fn accept_until(
             }
         })
         .detach();
+    }
+}
+
+/// The TLS handshake a [`Serves::WebSocket`] listener answers before it reads
+/// a carrier's opening bytes, or the plain stream when it has no acceptor.
+/// `None` when the handshake failed or timed out.
+async fn tls_stream(
+    tls: &Option<TlsAcceptor>,
+    socket: nuclei::net::TcpStream,
+) -> Option<CarrierStream> {
+    let Some(acceptor) = tls else {
+        return Some(CarrierStream::plain(socket));
+    };
+    match nuclei::time::timeout(HANDSHAKE_TIMEOUT, acceptor.clone().accept(socket)).await {
+        Ok(Ok(stream)) => Some(CarrierStream::server_tls(stream)),
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "a carrier's TLS handshake failed");
+            None
+        }
+        Err(_) => {
+            tracing::debug!("a carrier's TLS handshake timed out");
+            None
+        }
     }
 }
 

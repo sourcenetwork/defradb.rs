@@ -1,10 +1,10 @@
 //! `defradb hub`: a pinc hub, which the topics and the KMS key exchange of the
 //! nodes naming it in `net.pinc_hubs` run through, and with `--relay` the
 //! sessions of nodes that cannot reach each other directly. With `--ws` it
-//! also takes WebSocket stream carriers, so a node whose UDP is blocked still
-//! reaches it. It admits only the nodes it lists with `--member`, or every
-//! node with `--open`. With `--diagnostics` it also serves its counters over
-//! HTTP, read-only.
+//! also takes WebSocket stream carriers and with `--tcp` plain TCP ones, so a
+//! node whose UDP is blocked still reaches it. It admits only the nodes it
+//! lists with `--member`, or every node with `--open`. With `--diagnostics` it
+//! also serves its counters over HTTP, read-only.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -39,8 +39,8 @@ pub struct HubArgs {
 
     /// Also run pinc's relay role: nodes naming the hub that cannot reach
     /// each other directly (behind NATs) reach each other through it, by
-    /// peer id. Off by default: the hub then carries topics only. `--ws`
-    /// turns it on, since stream carriers exist only in the relay role.
+    /// peer id. Off by default: the hub then carries topics only. `--ws` and
+    /// `--tcp` turn it on, since stream carriers exist only in the relay role.
     #[arg(long)]
     pub relay: bool,
 
@@ -50,6 +50,12 @@ pub struct HubArgs {
     /// reaches the hub.
     #[arg(long, value_name = "ADDR")]
     pub ws: Vec<SocketAddr>,
+
+    /// A plain TCP carrier address to bind (`<ip>:<port>`), printed as
+    /// `<peer id>@tcp://<ip>:<port>` after the hub's own address and any
+    /// `--ws` lines. Repeatable. Implies `--relay`.
+    #[arg(long, value_name = "ADDR")]
+    pub tcp: Vec<SocketAddr>,
 
     /// The PEM certificate chain that puts every `--ws` listener behind
     /// `wss://`, with `--ws-tls-key`.
@@ -114,13 +120,24 @@ impl HubArgs {
             // clap holds `--ws-tls-cert` and `--ws-tls-key` to each other.
             _ => return Err(Error::IncompleteHubTls),
         };
-        if !self.ws.is_empty() && !self.relay {
-            info!(
-                "--ws names WebSocket carriers, which need pinc's relay role: running with --relay"
-            );
+        if !self.relay {
+            match (self.ws.is_empty(), self.tcp.is_empty()) {
+                (false, true) => info!(
+                    "--ws names WebSocket carriers, which need pinc's relay role: running with --relay"
+                ),
+                (true, false) => info!(
+                    "--tcp names TCP carriers, which need pinc's relay role: running with --relay"
+                ),
+                (false, false) => info!(
+                    "--ws and --tcp name stream carriers, which need pinc's relay role: running \
+                     with --relay"
+                ),
+                (true, true) => {}
+            }
         }
-        hub_config.relay = self.relay || !self.ws.is_empty();
+        hub_config.relay = self.relay || !self.ws.is_empty() || !self.tcp.is_empty();
         hub_config.ws = self.ws.clone();
+        hub_config.tcp = self.tcp.clone();
         hub_config.ws_tls = ws_tls;
         let members = match self.open {
             true => defra_pinc::PincAllowlistConfig::AcceptAll,
@@ -249,8 +266,8 @@ struct HubStats {
     uncounted_refusals: u64,
     /// How many peers it counts one by one.
     max_counted_peers: usize,
-    /// How many WebSocket carriers its relay took: zero unless it serves
-    /// `--ws`.
+    /// How many stream carriers its relay took, WebSocket or TCP: zero
+    /// unless it serves `--ws` or `--tcp`.
     carriers_opened: u64,
 }
 
@@ -309,6 +326,39 @@ mod tests {
                 SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 0))
             ]
         );
+    }
+
+    fn tcp(args: &[&str]) -> Vec<SocketAddr> {
+        hub(args).expect("hub arguments").tcp
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.hub.tcp")]
+    fn tcp_is_repeatable_and_absent_by_default() {
+        assert_eq!(tcp(&[]), Vec::new());
+        assert_eq!(tcp(&["--relay"]), Vec::new());
+        assert_eq!(
+            tcp(&["--tcp", "127.0.0.1:0"]),
+            vec![SocketAddr::from(([127, 0, 0, 1], 0))]
+        );
+        assert_eq!(
+            tcp(&["--tcp", "127.0.0.1:0", "--tcp", "[::1]:0"]),
+            vec![
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+                SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 0))
+            ]
+        );
+        // A hub may serve both kinds at once; they are separate flags.
+        let both = hub(&["--ws", "127.0.0.1:1", "--tcp", "127.0.0.1:2"]).expect("both kinds");
+        assert_eq!(both.ws, vec![SocketAddr::from(([127, 0, 0, 1], 1))]);
+        assert_eq!(both.tcp, vec![SocketAddr::from(([127, 0, 0, 1], 2))]);
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.cli.hub.tcp")]
+    fn a_tcp_address_that_is_not_ip_port_is_refused() {
+        let error = hub(&["--tcp", "localhost:0"]).expect_err("not an ip");
+        assert!(error.to_string().contains("invalid value"), "{error}");
     }
 
     #[test]

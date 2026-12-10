@@ -1,11 +1,13 @@
-//! The node's stream carriers to its hubs: the WebSocket dial.
+//! The node's stream carriers to its hubs: the WebSocket and TCP dials.
 //!
 //! A node reaches a hub it names over UDP, and, when the hub's ticket names
-//! a WebSocket carrier (`ws://` or `wss://`), over a stream pinc frames
-//! itself ([`pinc::CarrierKind::Ws`]). The dial is this node's work: the TCP
-//! connect, the RFC 6455 upgrade and, for the addresses an `wss://` ticket
-//! named, the TLS handshake with the system's roots plus the certificate
-//! `--pinc-hub-ca` names.
+//! a stream carrier, over a stream pinc frames itself: a WebSocket
+//! (`ws://`/`wss://`, [`pinc::CarrierKind::Ws`]) or a plain TCP one
+//! (`tcp://`, [`pinc::CarrierKind::Tcp`]). The dial is this node's work: the
+//! TCP connect, the RFC 6455 upgrade of a WebSocket and, for the addresses
+//! an `wss://` ticket named, the TLS handshake with the system's roots plus
+//! the certificate `--pinc-hub-ca` names. A TCP carrier needs the connect
+//! alone.
 //!
 //! No carrier is dialled for a hub that names only UDP, and no peer is ever
 //! dialled here: these carriers go to hubs.
@@ -59,31 +61,23 @@ impl HubTls {
     }
 }
 
-/// Open a carrier to `relay`: its `ws` address as a WebSocket, over TLS when
-/// the ticket that named it said `wss://`, or its `tcp` address as a plain
-/// TCP stream that pinc frames itself.
-pub(super) async fn dial_websocket(
+/// Open a carrier to `relay`: its `tcp` address as a plain stream, or its
+/// `ws` address as a WebSocket over TLS when the ticket that named it said
+/// `wss://`.
+pub(super) async fn dial_carrier(
     relay: &pinc::Relay,
     kind: pinc::CarrierKind,
     tls: Option<&HubTls>,
 ) -> io::Result<CarrierStream> {
-    let dialed = match kind {
-        pinc::CarrierKind::Tcp => match relay.tcp {
-            Some(addr) => nuclei::time::timeout(DIAL_TIMEOUT, connect_tcp(addr)).await,
-            None => {
+    let (addr, secure) = match kind {
+        pinc::CarrierKind::Tcp => {
+            let Some(addr) = relay.tcp else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "the hub names no TCP address",
-                ))
-            }
-        },
-        // A browser's whole-message WebSocket: this host serves byte streams
-        // only (sourcenetwork/pinc#787).
-        pinc::CarrierKind::WsMessages => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "this node opens byte-stream WebSocket carriers, not whole messages",
-            ))
+                ));
+            };
+            (addr, None)
         }
         pinc::CarrierKind::Ws => {
             let Some(addr) = relay.ws else {
@@ -92,13 +86,21 @@ pub(super) async fn dial_websocket(
                     "the hub names no WebSocket address",
                 ));
             };
-            let secure = tls.filter(|tls| tls.is_tls(addr));
-            nuclei::time::timeout(DIAL_TIMEOUT, connect(addr, secure)).await
+            (addr, tls.filter(|tls| tls.is_tls(addr)))
+        }
+        pinc::CarrierKind::WsMessages => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "this node opens byte-stream WebSocket carriers, not whole messages",
+            ));
         }
     };
-    match dialed {
+    match nuclei::time::timeout(DIAL_TIMEOUT, connect(addr, kind, secure)).await {
         Ok(Ok(stream)) => Ok(stream),
-        Ok(Err(error)) => Err(error),
+        Ok(Err(error)) => {
+            tracing::debug!(%error, %addr, "a hub's carrier could not be opened");
+            Err(error)
+        }
         Err(_) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "the hub's carrier dial timed out",
@@ -106,17 +108,18 @@ pub(super) async fn dial_websocket(
     }
 }
 
-/// A plain TCP carrier: the stream to `addr`, with nothing above it, since
-/// pinc frames a `CarrierKind::Tcp` stream itself.
-async fn connect_tcp(addr: SocketAddr) -> io::Result<CarrierStream> {
+async fn connect(
+    addr: SocketAddr,
+    kind: pinc::CarrierKind,
+    tls: Option<&HubTls>,
+) -> io::Result<CarrierStream> {
     let socket = nuclei::net::TcpStream::connect(addr).await?;
     set_nodelay(&socket);
-    Ok(CarrierStream::plain(socket))
-}
-
-async fn connect(addr: SocketAddr, tls: Option<&HubTls>) -> io::Result<CarrierStream> {
-    let socket = nuclei::net::TcpStream::connect(addr).await?;
-    set_nodelay(&socket);
+    // A TCP carrier is pinc's own framing over the bare stream: nothing to
+    // upgrade, and no TLS in front of it.
+    if kind == pinc::CarrierKind::Tcp {
+        return Ok(CarrierStream::plain(socket));
+    }
     let stream = match tls {
         None => CarrierStream::plain(socket),
         Some(HubTls { config, .. }) => {

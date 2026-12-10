@@ -480,10 +480,10 @@ pub struct NetConfig {
     pub pinc_allowed_peers: Vec<String>,
     /// The pinc hubs topics run through, at most four, each `<peer
     /// id>@<address>` with one address: `<ip>:<port>` for the hub's UDP
-    /// socket, `ws://<ip>:<port>` or `wss://<ip>:<port>` for a WebSocket
-    /// carrier. Topic broadcasts and the KMS key exchange reach peers only
-    /// through a hub, so a node that names none syncs only over direct
-    /// requests.
+    /// socket, `tcp://<ip>:<port>` for a plain TCP carrier, `ws://<ip>:<port>`
+    /// or `wss://<ip>:<port>` for a WebSocket one. Topic broadcasts and the
+    /// KMS key exchange reach peers only through a hub, so a node that names
+    /// none syncs only over direct requests.
     #[serde(default)]
     pub pinc_hubs: Vec<String>,
     /// The most established sessions with peers the node holds, 1 to 65,536
