@@ -5,9 +5,9 @@
 \* not an HTTP error envelope, and complete without running a query.
 \* Rust: crates/engine/query/src/subscription.rs root_shape;
 \* crates/database/db/src/stream/delivery/graphql.rs graphql;
-\* crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse.
+\* crates/surfaces/http/src/handlers/graphql/query.rs graphql_transactional, graphql_sse.
 \* Each constant removes one of the checks for a RED counterexample.
-CONSTANTS CheckShape, AllowUnderscore, RejectEncrypted, StreamError
+CONSTANTS CheckShape, AllowUnderscore, RejectEncrypted, StreamError, QueryGateFirst
 \* These stand for syntactic root classes, not collection authorization.
 Roots == {"collection", "underscoreCollection", "commits", "aggregate",
           "system", "encrypted", "introspection"}
@@ -28,10 +28,15 @@ Init == /\ root \in Roots
         /\ frame = "none"
         /\ envelope = "none"
         /\ ran = FALSE
-\* Registration still precedes validation, preserving the update boundary.
+\* A query-only encrypted-field gate must not preempt SSE root validation.
 Register == /\ phase = "asked"
-            /\ phase' = "registered"
-            /\ UNCHANGED <<root, frame, envelope, ran>>
+            /\ IF QueryGateFirst /\ root = "encrypted"
+                  THEN /\ phase' = "done"
+                       /\ frame' = "error"
+                       /\ envelope' = "http"
+                  ELSE /\ phase' = "registered"
+                       /\ UNCHANGED <<frame, envelope>>
+            /\ UNCHANGED <<root, ran>>
 \* Validation refuses unsupported shapes before invoking the open check.
 Validate == /\ phase = "registered"
             /\ IF Accepted(root)

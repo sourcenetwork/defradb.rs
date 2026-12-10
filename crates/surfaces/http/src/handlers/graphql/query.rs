@@ -328,9 +328,6 @@ pub async fn graphql_transactional(
     headers: HeaderMap,
     Json(request): Json<TransactionalQueryRequest>,
 ) -> crate::Result<Response> {
-    // Validate encrypted field queries require P2P
-    check_encrypted_fields(&state, &request.query)?;
-
     let is_write = graphql_is_write(
         &request.query,
         request.operation_name.as_deref(),
@@ -360,6 +357,9 @@ pub async fn graphql_transactional(
             .await
             .map(|sse| sse.into_response());
     }
+
+    // SSE validates against Subscription, not the query-only encrypted fields.
+    check_encrypted_fields(&state, &request.query)?;
 
     let query_request = QueryRequest {
         query: request.query,
