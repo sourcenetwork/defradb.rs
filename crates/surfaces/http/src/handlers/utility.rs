@@ -52,7 +52,7 @@ pub async fn get_node_identity(
     let Some(did) = state.node_identity_did.clone() else {
         return Ok(Json(None));
     };
-    let public_key = public_key_for_did(&did, None).or_else(|| {
+    let public_key = public_key_for_did(&did).or_else(|| {
         defra_core::signing::get_identity(&did).map(|identity| identity.public_key_hex.clone())
     });
 
@@ -62,12 +62,11 @@ pub async fn get_node_identity(
     })))
 }
 
-fn public_key_for_did(did: &str, registered_public_key: Option<&str>) -> Option<String> {
+fn public_key_for_did(did: &str) -> Option<String> {
     crypto::parse_did_key(did)
         .ok()
         .and_then(|(key_type, bytes)| crypto::public_key_from_bytes(key_type, &bytes).ok())
         .map(|public_key| hex::encode(public_key.raw()))
-        .or_else(|| registered_public_key.map(str::to_owned))
 }
 
 /// GET /api/v0/debug/dump
@@ -164,14 +163,6 @@ mod tests {
         let response: Option<NodeIdentityResponse> = None;
         let json = serde_json::to_value(response).unwrap();
         assert_eq!(json, Value::Null);
-    }
-
-    #[test]
-    fn an_unparseable_did_falls_back_to_its_registered_public_key() {
-        assert_eq!(
-            public_key_for_did("did:key:zRegisteredRemote", Some("020304")),
-            Some("020304".to_string())
-        );
     }
 
     #[nuclei::test]
