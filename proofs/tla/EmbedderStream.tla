@@ -36,7 +36,7 @@
 \* holds it; an opener's finish reads as delivered after the node cancelled
 \* the stream, its data never taken; a bridge queue grows without a bound; a
 \* stream is served with no handler task behind it; a handler is cut by
-\* anything but its own deadline, a closed connection or shutdown; a handler
+\* anything but its own deadline, a closed connection, shutdown or a closed edge scope; a handler
 \* never receives its cancel; or a handler runs forever.
 \*
 \* Code this models:
@@ -107,7 +107,7 @@ VARIABLES
   edgeOpen,       \* whether the edge pool still takes new tasks
   stop,           \* why the node stopped each stream's upload: none yet, handled, cancelled or refused
   fin,            \* each opener's finish: none yet, sent before any stop, ok or failed
-  handler,        \* each stream's handler task: none, running, returned, stopped from outside, or cut by the edge at shutdown
+  handler,        \* each stream's handler task: none, running, returned, stopped from outside, or cut when the edge's scope closes
   cancel,         \* the endpoint's abort of the handler task: none yet, sent, or seen by the handler
   queued          \* items waiting in one bridge direction for each stream
 
@@ -581,7 +581,7 @@ INV_TypeOK == /\ phase \in [Streams -> Phases]
               /\ stop \in [Streams -> {"none", "handled", "cancelled", "refused"}]
               \* each finish has an outcome, or none yet
               /\ fin \in [Streams -> {"none", "sent", "ok", "failed"}]
-              \* a handler task is absent, running, returned, stopped from outside, or cut by the edge at shutdown
+              \* a handler task is absent, running, returned, stopped from outside, or cut when the edge's scope closes
               /\ handler \in [Streams -> {"none", "running", "returned", "stopped", "edge"}]
               \* an abort is unsent, on its way or seen
               /\ cancel \in [Streams -> {"none", "sent", "seen"}]
