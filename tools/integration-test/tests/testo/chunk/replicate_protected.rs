@@ -2,8 +2,8 @@
 //! (`defra.chunk.replicate.protected`).
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, ConnectPeers, NewNode,
-    Request, SyncDocs, WaitForPeersEvents,
+    Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, ConnectPeers,
+    GenesisReadAccessSpec, NewNode, Request, SyncDocs, WaitForPeersEvents,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -99,6 +99,15 @@ fn alice_writes_on_db0(encrypted: bool) -> Vec<Actions> {
                 kms: encrypted,
                 with_identity: true,
                 enable_signing: true,
+                // A Local ACP node registers a replicated genesis's signer
+                // only for a collection its host opted in, so both nodes
+                // opt `Article` in: Alice owns it on `db0` and, replicated,
+                // on `db1`, where the grants below and the chunk signer
+                // checks need her as its owner.
+                genesis_read_access: Some(Box::new(GenesisReadAccessSpec {
+                    collection: "Article".into(),
+                    addressed_by: None,
+                })),
                 common: on(node, None),
                 ..Default::default()
             }

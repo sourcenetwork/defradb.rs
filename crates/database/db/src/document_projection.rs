@@ -566,6 +566,10 @@ where
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait DocumentMutationProjector: MaybeSendSync {
+    /// The read access a signed genesis of `collection` grants, if the host
+    /// opts the collection in. On a local provider only an opted-in
+    /// collection's replicas are registered on the receiving node, under
+    /// their genesis signer; others stay unregistered there.
     fn genesis_read_access(
         &self,
         _collection: &str,

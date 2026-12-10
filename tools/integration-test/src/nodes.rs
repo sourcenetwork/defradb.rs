@@ -53,6 +53,8 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
+    /// The collection the node's host opts into genesis read access.
+    pub genesis_read_access: Option<crate::actions::GenesisReadAccessSpec>,
     /// The most blocks of one history a merge takes in one go; `None` keeps the default.
     pub max_merge_depth: Option<usize>,
     /// The model URL the node embeds with when an `@embedding` gives none.
@@ -283,6 +285,7 @@ impl NodeSpec {
             || self.max_join_rows.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
+            || self.genesis_read_access.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
@@ -715,6 +718,10 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(links) = &spec.local_links {
         builder = builder.with_local_links(links.config.clone());
+    }
+    if let Some(access) = &spec.genesis_read_access {
+        builder = builder
+            .with_document_projector(Arc::new(crate::genesis_read_access::OptIn::new(access)));
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);

@@ -10,6 +10,7 @@ pub mod crash;
 mod cross_runtime;
 pub mod export;
 mod feature_binaries;
+mod genesis_read_access;
 pub mod hostile;
 pub mod index_gate;
 pub mod introspection_sdl;
