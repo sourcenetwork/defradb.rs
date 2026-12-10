@@ -911,6 +911,13 @@ pub(crate) async fn open_txn_raw_collection_stream<S>(
 where
     S: Store + 'static,
 {
+    // Raw streams do not register the document dependencies needed at write commit.
+    if !txn
+        .is_readonly()
+        .map_err(|error| QueryError::execution(error.to_string()))?
+    {
+        return Ok(None);
+    }
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load_query(&**txn, collection_name).await?;
     let stream = RawCollectionStream::open(
@@ -934,6 +941,12 @@ pub(crate) async fn open_txn_raw_index_stream<S>(
 where
     S: Store + 'static,
 {
+    if !txn
+        .is_readonly()
+        .map_err(|error| QueryError::execution(error.to_string()))?
+    {
+        return Ok(None);
+    }
     let (collection, datastore, systemstore) =
         get_collection_with_lazy_load_query(&**txn, collection_name).await?;
     if opts.check_owed {

@@ -14,10 +14,10 @@
 
 use alloy_sol_types::SolCall;
 use serde::{Deserialize, Serialize};
-use vera_domain::NativeTx;
+use vera_domain::{NativeRequest, NativeTx};
 use vera_modules::acp::types::{PolicyCmd, Relationship, Subject};
 
-use super::super::abi::IAcp;
+use super::super::abi::{IAcp, ACP_ADDRESS};
 use super::super::did_spelling;
 
 /// A registration or relationship change a term voided, to be owed again.
@@ -248,9 +248,12 @@ impl Effect {
 /// command the provider sends does nothing a term could take away from a
 /// document.
 pub(crate) fn effect_of(wire: &[u8]) -> Effect {
-    let Ok(tx) = NativeTx::decode_wire(wire) else {
+    let Ok(tx) = NativeRequest::decode_wire(wire).map(NativeRequest::into_native) else {
         return Effect::Other;
     };
+    if tx.target != ACP_ADDRESS {
+        return Effect::Other;
+    }
     if let Some(creation) = policy_creation_of(&tx) {
         return creation;
     }

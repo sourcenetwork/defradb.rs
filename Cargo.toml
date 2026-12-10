@@ -316,16 +316,14 @@ opt-level = "z"
 [profile.release.package."tracing-subscriber"]
 opt-level = "z"
 
-# The Vera node crates come from git, and in git they depend on the published
-# Vera crates by path. This builds them on the crates.io releases instead, so
-# the lockfile holds one copy of each published crate the node crates use.
-[patch."https://github.com/sourcenetwork/vera.rs"]
-vera-crypto = "=0.2.0"
-vera-domain = "=0.2.0"
-vera-identity = "=0.2.0"
-vera-modules = "=0.2.0"
-vera-permission = "=0.2.0"
-
 [patch.crates-io]
+# The Vera post-quantum integration branch (vera.rs `iverc/pq`), one revision for every Vera crate.
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6" }
+
 # regolith v0.2.6 carries the typed WAL-latch refusal; use crates.io once published.
 regolith = { git = "https://github.com/sourcenetwork/regolith", tag = "v0.2.6" }

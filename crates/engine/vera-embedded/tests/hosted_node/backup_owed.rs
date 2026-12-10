@@ -22,10 +22,7 @@ use vera::vera_rs::{NativeWorker, RpcTransport as _, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
 use vera_client::term::{approve_term, TermCertificate, TermChange};
 use vera_embedded::{HostConfig, HostDevice, HostedNode};
-use vera_node::{
-    Device, DeviceKey, EmbedError, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis,
-    Switching, TermRefusal,
-};
+use vera_node::{Device, DeviceKey, EmbedError, EmbeddedNode, SoloGenesis, Switching, TermRefusal};
 
 use super::{config, now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
 
@@ -68,12 +65,13 @@ async fn provider(
     let transport = Arc::new(node.transport(tuning.request_timeout));
     let keyring = keyring::FileKeyring::open(directory.join("keys"), b"test-password").unwrap();
     let worker = NativeWorker::open(&directory.join("worker"), &keyring, DEPLOYMENT).unwrap();
-    VeraRsProvider::with_transport(
+    VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        node.consensus_key(),
-        vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-        &[42; 32],
+        node.home_trust().expect("home trust"),
+        std::sync::Arc::new(
+            vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+        ),
         worker,
         &tuning,
         Some(bus),
@@ -168,6 +166,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     ];
     let [laptop_addr, phone_addr] = [free_address(), free_address()];
     let identity = SoloGenesis {
+        sealed_bulletin: false,
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(serde_json::json!({
             "threshold": 1,
@@ -178,7 +177,9 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
         policies: Vec::new(),
         devices: keys.iter().map(DeviceKey::public_key).collect(),
     };
-    let deployment = SoloDeployment::create(&identity, laptop_addr).unwrap();
+    let laptop_vera = laptop_dir.path().join("vera");
+    std::fs::create_dir_all(&laptop_vera).unwrap();
+    let record = super::support::home(&identity, &[&laptop_vera, phone_dir.path()]);
     // The laptop asks the other device where it stands before it builds on
     // a block older than a second, as a device waking after a while does.
     let laptop_switching = Switching {
@@ -191,8 +192,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
             }],
         )
     };
-    let mut phone_active =
-        EmbeddedConfig::adopt(phone_dir.path(), deployment.clone(), phone_addr).unwrap();
+    let mut phone_active = super::support::validating(phone_dir.path(), &record, phone_addr);
     phone_active.switching = Some(Switching::new(
         keys[1].clone(),
         vec![Device {
@@ -210,7 +210,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
             laptop_dir.path(),
             laptop_addr,
             HostDevice::Active {
-                deployment: Box::new(deployment.clone()),
+                record: Some(record.clone()),
                 switching: Some(laptop_switching.clone()),
             },
         ),
@@ -256,10 +256,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     // registration is void.
     let mut phone = EmbeddedNode::start(phone_backup.clone()).await.unwrap();
     let change = takeover_from(&phone).await;
-    phone
-        .take_over(deployment.keys().clone(), certify(change))
-        .await
-        .unwrap();
+    phone.take_over(certify(change)).await.unwrap();
     assert_eq!(phone.term(), 1);
 
     // The laptop wakes as it stopped, learns of the term from the phone,
@@ -279,7 +276,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
             laptop_dir.path(),
             laptop_addr,
             HostDevice::Active {
-                deployment: Box::new(deployment.clone()),
+                record: Some(record.clone()),
                 switching: Some(laptop_switching.clone()),
             },
         ),
@@ -332,7 +329,7 @@ async fn a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_
     let change = hosted_takeover_from(&laptop).await;
     assert_eq!(change.term, 2);
     laptop
-        .take_over(deployment.keys().clone(), certify(change))
+        .take_over(certify(change))
         .await
         .expect("the laptop takes over");
     eventually("the owed registration is sent", || async {

@@ -2,17 +2,19 @@
 
 use std::sync::Arc;
 
+use futures::future::{select, Either};
+
 use crate::node_acp::{verified_acp_setup, DocumentAcpSetup};
-use crate::{EmbeddedVeraConfig, Error, Result};
+use crate::{EmbeddedVeraConfig, EmbeddedVeraTransport, Error, Result};
 
 /// Starts the Vera node, then builds document ACP on its in-process
 /// transport. The node is returned with the setup and stopped by
 /// [`Node::shutdown`](crate::Node::shutdown); a setup that fails after the
 /// node started drops it, which tells it to stop.
 ///
-/// The provider trusts the consensus key of the deployment this process
-/// created or reopened, and verifies every receipt, proof and header against
-/// it as it does over the network. Once the node stops, by shutdown or on
+/// The provider trusts the home this process created or reopened, from its
+/// genesis record, and verifies every receipt, proof and header under the
+/// home's committees as it does over the network. Once the node stops, by shutdown or on
 /// its own, its transport refuses every call, so a decision that was not
 /// asked before fails. Document ACP remembers a decision under the verified
 /// state it was read at and may repeat it while that state is fresh, which
@@ -23,20 +25,7 @@ pub(crate) async fn start(
     edge: &edge::Edge,
     store: Arc<storage::RegolithStore>,
 ) -> Result<DocumentAcpSetup> {
-    let node = vera_embedded::HostedNode::start_serving(
-        vera_embedded::HostConfig {
-            data_dir: config.data_dir.clone(),
-            deployment: config.deployment.clone(),
-            device: config.device.clone(),
-            listen: config.listen,
-            dialable: config.dialable,
-            start_deadline: config.start_deadline,
-            stop_deadline: config.stop_deadline,
-        },
-        config.rpc_listen,
-        edge,
-    )
-    .await?;
+    let node = open_embedded_vera_host(config, edge).await?;
     let threads = node.threads();
     tracing::info!(
         chain_id = node.chain_id(),
@@ -51,47 +40,177 @@ pub(crate) async fn start(
             node.chain_id(),
         );
         edge.spawn_blocking(move || {
-            vera::vera_rs::NativeWorker::open(&directory, keyring.as_ref(), deployment)
+            vera::vera_rs::NativeWorker::open_with_keyring(&directory, keyring, deployment)
         })
         .await
         .map_err(Error::EdgeRuntime)?
         .map_err(Error::VeraProvider)?
     };
     let transport = Arc::new(node.transport(config.tuning.request_timeout));
-    let consensus_key = node.consensus_key();
-    let tuning = &config.tuning;
-    let provider = match &config.actor {
-        crate::EmbeddedVeraActor::Secp256k1Key(key) => {
-            vera::VeraRsProvider::with_transport(
-                transport.clone(),
-                transport,
-                consensus_key,
-                vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-                key,
-                worker,
-                tuning,
-                event_bus,
-                edge,
-            )
-            .await
-        }
-        crate::EmbeddedVeraActor::Signer(signer) => {
-            vera::VeraRsProvider::with_signer(
-                transport.clone(),
-                transport,
-                consensus_key,
-                vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-                Arc::clone(signer),
-                worker,
-                tuning,
-                event_bus,
-                edge,
-            )
-            .await
+    let provider = vera::VeraRsProvider::with_transition(
+        transport.clone(),
+        transport,
+        node.home_trust()?,
+        embedded_signer(&config.actor)?,
+        worker,
+        &config.tuning,
+        event_bus,
+        edge,
+    );
+    // The former holder can learn the certified successor while ACP is still
+    // waiting for a fresh header. Return the term refusal so the caller can
+    // reopen the host as a backup.
+    let startup = {
+        match select(
+            std::pin::pin!(node.superseded_at_start()),
+            std::pin::pin!(provider),
+        )
+        .await
+        {
+            Either::Left((superseded, _)) => Err(superseded),
+            Either::Right((provider, _)) => Ok(provider),
         }
     };
-    let provider = Arc::new(provider.map_err(Error::VeraProvider)?);
+    let provider = match startup {
+        Err(certificate) => {
+            tracing::debug!(
+                term = certificate.change.term,
+                "embedded Vera startup discovered a successor"
+            );
+            let superseded = node.prepare_superseded_restart(certificate).await;
+            node.stop().await?;
+            return Err(Error::EmbeddedVera(superseded.into()));
+        }
+        Ok(provider) => Arc::new(provider.map_err(Error::VeraProvider)?),
+    };
     let mut setup = verified_acp_setup(provider, edge, config.tuning.request_timeout, store);
     setup.embedded_vera = Some(node);
     Ok(setup)
+}
+
+/// Open the embedded Vera host without opening DefraDB or serving document ACP.
+async fn open_embedded_vera_host(
+    config: &EmbeddedVeraConfig,
+    edge: &edge::Edge,
+) -> Result<vera_embedded::HostedNode> {
+    let transport = match &config.transport {
+        EmbeddedVeraTransport::Provided(transport) => transport.clone(),
+        EmbeddedVeraTransport::KeyringValidator {
+            create,
+            allow_backups,
+        } => {
+            let keyring = Arc::clone(&config.keyring);
+            let create = *create;
+            let validator = edge
+                .spawn_blocking(move || validator_transport_seed(keyring.as_ref(), create))
+                .await
+                .map_err(Error::EdgeRuntime)??;
+            vera_embedded::HostTransport {
+                validator: Some(validator),
+                allow_backups: *allow_backups,
+                ..Default::default()
+            }
+        }
+    };
+    let host = vera_embedded::HostConfig {
+        transport,
+        data_dir: config.data_dir.clone(),
+        deployment: config.deployment.clone(),
+        device: config.device.clone(),
+        listen: config.listen,
+        dialable: config.dialable,
+        start_deadline: config.start_deadline,
+        stop_deadline: config.stop_deadline,
+    };
+    Ok(vera_embedded::HostedNode::start_serving(host, config.rpc_listen, edge).await?)
+}
+
+/// An existing embedded home opened for term recovery before starting the database.
+pub struct EmbeddedVeraRecovery {
+    host: vera_embedded::HostedNode,
+}
+
+impl EmbeddedVeraRecovery {
+    /// Open the backup, or reopen an already certified successor using its local keys.
+    /// The recovery host exposes no HTTP RPC. The caller owns the network runtime.
+    pub async fn open(config: &EmbeddedVeraConfig, edge: &edge::Edge) -> Result<Self> {
+        if !matches!(
+            &config.device,
+            crate::EmbeddedVeraDevice::Backup {
+                switching: Some(_),
+                ..
+            } | crate::EmbeddedVeraDevice::Active {
+                record: Some(_),
+                switching: Some(_),
+                ..
+            }
+        ) {
+            return Err(Error::EmbeddedVeraRecoveryRequiresHome);
+        }
+        let mut config = config.clone();
+        config.rpc_listen = None;
+        if let EmbeddedVeraTransport::KeyringValidator { create, .. } = &mut config.transport {
+            *create = false;
+        }
+        let host = open_embedded_vera_host(&config, edge).await?;
+        Ok(Self { host })
+    }
+
+    /// The device that provides and applies a certified recovery cut.
+    pub fn host(&self) -> &vera_embedded::HostedNode {
+        &self.host
+    }
+
+    /// Stop the host before releasing the caller's store lock.
+    pub async fn close(self) -> Result<()> {
+        Ok(self.host.stop().await?)
+    }
+}
+
+fn embedded_signer(
+    actor: &crate::EmbeddedVeraActor,
+) -> Result<Arc<dyn vera::vera_rs::DelegationSigner>> {
+    match actor {
+        crate::EmbeddedVeraActor::Secp256k1Key(key) => {
+            let signer = vera::vera_rs::Secp256k1Signer::from_slice(key).map_err(|error| {
+                Error::VeraProvider(vera::ProviderError::Config(error.to_string()))
+            })?;
+            Ok(Arc::new(signer))
+        }
+        crate::EmbeddedVeraActor::Signer(signer) => Ok(Arc::clone(signer)),
+    }
+}
+
+/// Read the existing embedded validator transport seed from protected custody.
+pub fn read_embedded_validator_transport_key(
+    keyring: &dyn keyring::Keyring,
+) -> Result<vera_embedded::TransportSeed> {
+    validator_transport_seed(keyring, false)
+}
+
+fn validator_transport_seed(
+    keyring: &dyn keyring::Keyring,
+    create: bool,
+) -> Result<vera_embedded::TransportSeed> {
+    const NAME: &str = "vera-validator-transport-v1";
+    let seed = match keyring.get(NAME) {
+        Err(keyring::Error::NotFound(_)) if create => {
+            let seed = vera_embedded::TransportSeed::generate()
+                .map_err(|_| Error::EmbeddedVeraTransportEntropy)?;
+            match keyring.create(NAME, seed.encode().as_ref()) {
+                Ok(()) => return Ok(seed),
+                Err(keyring::Error::AlreadyExists(_)) => keyring.get(NAME),
+                Err(error) => Err(error),
+            }
+        }
+        other => other,
+    }
+    .map_err(Error::EmbeddedVeraTransportKey)?;
+    let bytes = seed
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error::EmbeddedVeraTransportSeed)?;
+    Ok(vera_embedded::TransportSeed::new(zeroize::Zeroizing::new(
+        bytes,
+    )))
 }

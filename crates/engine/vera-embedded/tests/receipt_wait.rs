@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use vera::vera_rs::{GenesisSource, NativeWorker, VeraRsProvider};
+use vera::vera_rs::{NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
 use vera_embedded::{Deployment, HostConfig, HostedNode};
 
@@ -32,8 +32,10 @@ const OUT_OF_REACH: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn config(directory: &Path) -> HostConfig {
     HostConfig {
+        transport: Default::default(),
         data_dir: directory.to_path_buf(),
         deployment: Deployment {
+            sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,
             operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -69,12 +71,13 @@ async fn writes_are_confirmed_at_their_blocks_header_and_not_at_the_fallback() {
         .expect("keyring");
     let worker =
         NativeWorker::open(&directory.path().join("worker"), &keyring, DEPLOYMENT).expect("worker");
-    let provider = VeraRsProvider::with_transport(
+    let provider = VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        node.consensus_key(),
-        GenesisSource::Hosted(node.genesis_id()),
-        &[42; 32],
+        node.home_trust().expect("home trust"),
+        std::sync::Arc::new(
+            vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).expect("actor key"),
+        ),
         worker,
         &tuning,
         None,

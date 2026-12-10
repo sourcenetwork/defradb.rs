@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 description = "Vera ACP client for DefraDB"
 
+[features]
+# Hybrid native requests and sealed bulletin posts. Enabled here rather than on the
+# dependency: the native consumer qualification requires plain SDK version declarations.
+default = ["vera-client/post-quantum", "vera-client/sealed-bulletin"]
+
 [lib]
 bench = false
 
@@ -38,9 +43,9 @@ crypto = { path = "../../foundation/crypto" }
 # Delegation minting, the signers and the typed policy commands it digests.
 vera-delegation = { path = "../../engine/vera-delegation" }
 events = { path = "../../foundation/events" }
-vera-modules = "0.2.0"
+vera-modules = "0.3.0"
 # vera.rs's own token verifier: for a caller's delegation, and for the tokens built here in tests.
-vera-crypto = "0.2.0"
+vera-crypto = "0.3.0"
 
 # Lock-free shared state
 kovan.workspace = true
@@ -69,14 +74,19 @@ alloy-primitives.workspace = true
 # Verified RPC requires Vera's native consensus SDK.
 net = { path = "../../building-blocks/net" }
 # The verified ACP provider and durable worker use native Vera clients.
-acp-light-client = { package = "vera-light-client", version = "0.2.0" }
-commonware-codec = "=2026.10.0"
+acp-light-client = { package = "vera-light-client", git = "https://github.com/sourcenetwork/vera.rs", rev = "a89ccd9a0208d85990fdb6563fe7dae4dd77c6b6", features = ["post-quantum"] }
+borsh = "1"
+# The device key a sealed bulletin reader proves its key with.
+ed25519-dalek.workspace = true
+commonware-codec = { git = "https://github.com/iverc/commonware-upstream", rev = "3119000eb5d7ead83ee0ebc0d35e20812314a859" }
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"
-vera-client = "0.2.0"
-vera-domain = "0.2.0"
-vera-permission = "0.2.0"
+vera-client = "0.3.0"
+vera-domain = "0.3.0"
+vera-permission = "0.3.0"
 nuclei.workspace = true
+rand.workspace = true
+zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }

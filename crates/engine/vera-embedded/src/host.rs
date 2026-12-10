@@ -15,6 +15,7 @@ mod approval;
 mod device;
 mod device_list;
 mod devices;
+mod finality;
 mod held;
 #[cfg(test)]
 mod pruned_tests;
@@ -24,6 +25,8 @@ mod submission;
 mod switch;
 #[cfg(test)]
 mod tests;
+mod voter;
+pub use voter::home_trust;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -32,15 +35,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use commonware_codec::Encode as _;
 use edge::Edge;
 use futures::future::{select, Either};
 use regolith::sync::{Atom, Event};
-use vera_domain::{ConsensusPublicKey, PublicKey};
+use vera_domain::PublicKey;
 use vera_node::{EmbeddedConfig, EmbeddedNode, SoloGenesis, ThreadSetup};
 
 pub use device::HostDevice;
-pub use device_list::DeviceChange;
+pub use device_list::{DeviceChange, DeviceTransportEnrollmentContext};
 pub use vera_node::ThreadBudget;
 
 use crate::link::Link;
@@ -55,6 +57,8 @@ const DIRECTORY_RETRY: Duration = Duration::from_millis(50);
 pub struct Deployment {
     /// Chain identifier, fixed when the directory is first used.
     pub chain_id: u64,
+    /// Enable sealed bulletin operations at genesis.
+    pub sealed_bulletin: bool,
     /// How many distinct operator approvals an administrative change needs.
     /// A home's deployment is administered by its account key alone: one.
     pub threshold: u16,
@@ -66,9 +70,14 @@ pub struct Deployment {
     pub operator_keys: Vec<String>,
     /// The transport keys ([`DeviceKey`](vera_node::DeviceKey)) of the
     /// account's first devices, which the deployment's device list starts
-    /// with: normally the key of the device that deals the deployment. Vera
-    /// adds no key, so a host lists its own. Two listed devices approve a
-    /// term change ([`HostedNode::approve_term`]); later devices are listed
+    /// with: normally the key of the device that creates the deployment,
+    /// its [`Switching::device_key`](vera_node::Switching::device_key), which
+    /// becomes the holder of term 0. Vera adds no key, so a host lists its
+    /// own. The creator enrolls its local ML-DSA-65 voter key at genesis.
+    /// Other devices enroll their own keys and become eligible in the next
+    /// epoch. A majority of the listed
+    /// devices approves a term change ([`HostedNode::approve_term`],
+    /// [`HostedNode::term_approvals_required`]); later devices are listed
     /// by the account key ([`HostedNode::device_request`]). Part of the
     /// deployment's identity: a directory is reopened only with the same
     /// keys in the same order. A lone validator ([`HostDevice::Alone`]),
@@ -80,18 +89,6 @@ pub struct Deployment {
     /// Policies the deployment starts with. Part of its identity: a
     /// directory is reopened only with the list it was created with.
     pub policies: Vec<SeededPolicy>,
-}
-
-impl Deployment {
-    /// Deal this deployment in memory, with a validator key and consensus
-    /// share from operating-system randomness, for a host that keeps them
-    /// in its keystore and starts its devices with [`HostDevice::Active`]
-    /// and [`HostDevice::Backup`]. Nothing is written. `listen` is the
-    /// consensus listener of the device that first runs it.
-    pub fn deal(&self, listen: SocketAddr) -> crate::Result<vera_node::SoloDeployment> {
-        vera_node::SoloDeployment::create(&genesis(self.clone())?, listen)
-            .map_err(|source| HostError::Device(source).into())
-    }
 }
 
 /// A policy a deployment holds from its first block. vera.rs derives its ID
@@ -127,11 +124,14 @@ impl SeededPolicy {
 pub struct HostConfig {
     /// Directory the node owns. No other store shares it.
     pub data_dir: PathBuf,
-    /// The deployment a [`HostDevice::Alone`] node creates. The other
-    /// devices read their deployment's identity from its record instead.
+    /// The deployment a [`HostDevice::Alone`] node, or an active device
+    /// that creates it, starts. The other devices read their deployment's
+    /// identity from its record instead.
     pub deployment: Deployment,
     /// Which of the account's devices this node is.
     pub device: HostDevice,
+    /// Host-held hybrid transport keys and the proof refresh endpoint.
+    pub transport: vera_node::HostTransport,
     /// Consensus listener. A lone validator dials no peer but still binds
     /// it; `127.0.0.1:0` keeps it on loopback with a port the system picks,
     /// which [`HostedNode::consensus_addr`] reports.
@@ -180,8 +180,6 @@ pub enum HostError {
     Runtime(#[source] edge::EdgeError),
     #[error("the embedded Vera node's deployment cannot be opened: {0}")]
     Device(#[source] vera_node::SoloError),
-    #[error("the embedded Vera node holds no deployment to export: {0}")]
-    Export(#[source] vera_node::SoloError),
     #[error("the embedded Vera node did not switch: {source}")]
     Switch {
         #[source]
@@ -208,6 +206,12 @@ pub enum HostError {
          again sets them"
     )]
     DevicesElapsed(Duration),
+    #[error("the embedded Vera node did not enroll its voter key: {0}")]
+    Enrollment(#[source] vera_node::EmbedError),
+    #[error("the home's finality cannot be verified: {0}")]
+    Trust(String),
+    #[error("the home's finality cannot be verified at startup: {0}")]
+    StartTrust(#[source] Box<HostError>),
     #[error("the embedded Vera node did not approve the term change: {0}")]
     Approve(#[source] vera_node::EmbedError),
     #[error("the embedded Vera node holds no device list: {0}")]
@@ -263,6 +267,7 @@ impl HostError {
         match self {
             Self::Start(vera_node::EmbedError::Term(refusal))
             | Self::Approve(vera_node::EmbedError::Term(refusal))
+            | Self::Enrollment(vera_node::EmbedError::Term(refusal))
             | Self::Switch {
                 source: vera_node::EmbedError::Term(refusal),
                 ..
@@ -280,14 +285,16 @@ impl HostError {
     pub const fn node_runs(&self) -> bool {
         match self {
             Self::Switch { running, .. } | Self::SwitchElapsed { running, .. } => *running,
-            Self::Export(_)
-            | Self::Running
+            Self::Running
             | Self::DevicesElapsed(_)
             | Self::DeviceList(_)
             | Self::Administration(_)
             | Self::AdministrationRefused(_)
+            | Self::Trust(_)
             | Self::ActiveRecord(_) => true,
-            Self::Approve(error) => !matches!(error, vera_node::EmbedError::Interrupted),
+            Self::Approve(error) | Self::Enrollment(error) => {
+                !matches!(error, vera_node::EmbedError::Interrupted)
+            }
             Self::Devices(refusal) => !matches!(refusal, vera_node::DeviceRefusal::Stopped),
             _ => false,
         }
@@ -313,11 +320,14 @@ pub struct HostedNode {
     /// The configuration the node was first started with, for a restart.
     /// The device the node runs as is the slot's.
     config: HostConfig,
+    finality_pin: Option<vera_node::Mldsa65ActivationPin>,
+    hybrid_rpc: Option<vera_client::HybridRpcEndpoint>,
     link: Link,
-    consensus_key: String,
-    /// The same key, which receipts and blocks the host reads are verified
-    /// against.
-    trusted: ConsensusPublicKey,
+    /// The deployment's genesis record, the same on every device.
+    record: Vec<u8>,
+    /// The home's committees, which receipts the host reads are verified
+    /// under.
+    finality: finality::HomeFinality,
     /// The deployment's genesis block identifier, from the node's genesis
     /// record: the same on every device, and kept after pruning.
     genesis_id: [u8; 32],
@@ -345,6 +355,19 @@ trait ConfigureTestNode: FnOnce(&mut EmbeddedConfig) {}
 impl<Callback> ConfigureTestNode for Callback where Callback: FnOnce(&mut EmbeddedConfig) {}
 
 impl HostedNode {
+    /// Share the verified endpoint with backup submission and archived proofs.
+    #[must_use]
+    pub fn with_hybrid_rpc(mut self, endpoint: vera_client::HybridRpcEndpoint) -> Self {
+        self.hybrid_rpc = Some(endpoint);
+        self
+    }
+
+    /// The route used by the backup’s submission and evidence clients.
+    #[must_use]
+    pub fn hybrid_rpc(&self) -> Option<&vera_client::HybridRpcEndpoint> {
+        self.hybrid_rpc.as_ref()
+    }
+
     /// Creates or reopens the deployment and returns once the node serves
     /// requests. Its threads run on `edge`'s CPUs when `edge` holds cores of
     /// its own; a refused pin fails the start before the node builds its
@@ -365,7 +388,18 @@ impl HostedNode {
         rpc_listen: Option<SocketAddr>,
         edge: &Edge,
     ) -> crate::Result<Self> {
-        let (settings, threads) = placed(&config, rpc_listen, edge)?;
+        Self::start_serving_with_finality(config, rpc_listen, None, edge).await
+    }
+
+    /// Start with the host's pinned ML-DSA activation and optional evidence archive.
+    pub async fn start_serving_with_finality(
+        config: HostConfig,
+        rpc_listen: Option<SocketAddr>,
+        finality_pin: Option<vera_node::Mldsa65ActivationPin>,
+        edge: &Edge,
+    ) -> crate::Result<Self> {
+        let (mut settings, threads) = placed(&config, rpc_listen, edge)?;
+        settings.finality_pin = finality_pin;
         Self::start_placed(config, settings, threads, edge)
             .await
             .map_err(crate::Error::Host)
@@ -390,6 +424,7 @@ impl HostedNode {
         edge: &Edge,
     ) -> Result<Self, HostError> {
         let moved = active::recorded(&config)?;
+        let finality_pin = settings.finality_pin.clone();
         let node = match edge
             .timeout(config.start_deadline, start_held(settings, edge))
             .await
@@ -403,11 +438,19 @@ impl HostedNode {
             }
             Err(error) => return Err(HostError::Runtime(error)),
         };
+        let record = node.record().map_err(HostError::Start)?;
+        let genesis_id = node.genesis_id().0;
+        let trust = voter::trust(&record, genesis_id)
+            .map_err(|error| HostError::StartTrust(Box::new(error)))?;
+        let terms = node
+            .accepted_home_terms()
+            .map_err(|error| HostError::StartTrust(Box::new(HostError::refused(error))))?;
+        let finality = finality::HomeFinality::new(trust.with_home_terms(terms));
         Ok(Self {
-            link: Link::new(node.rpc().clone()),
-            consensus_key: hex::encode(node.consensus_key().encode()),
-            trusted: *node.consensus_key(),
-            genesis_id: node.genesis_id().0,
+            link: Link::hosted(&node, config.device.is_backup()),
+            record,
+            finality,
+            genesis_id,
             chain_id: node.genesis().chain_id,
             rpc_addr: node.rpc_addr(),
             first_bound: node.p2p_addr(),
@@ -420,6 +463,8 @@ impl HostedNode {
             start_deadline: config.start_deadline,
             stop_deadline: config.stop_deadline,
             config,
+            finality_pin,
+            hybrid_rpc: None,
         })
     }
 
@@ -468,12 +513,6 @@ impl HostedNode {
     /// in its place. `request_timeout` bounds each submission call.
     pub fn transport(&self, request_timeout: Duration) -> EmbeddedTransport {
         EmbeddedTransport::linked(self.link.clone(), request_timeout, &self.edge)
-    }
-
-    /// The key finality proofs of this deployment verify against, in the
-    /// hexadecimal form the provider takes as its trusted consensus key.
-    pub fn consensus_key(&self) -> &str {
-        &self.consensus_key
     }
 
     /// The identifier of the deployment's genesis block, which term changes,
@@ -664,6 +703,7 @@ fn launch(
 
 fn genesis(deployment: Deployment) -> Result<SoloGenesis, HostError> {
     Ok(SoloGenesis {
+        sealed_bulletin: deployment.sealed_bulletin,
         chain_id: deployment.chain_id,
         operators: serde_json::from_value(serde_json::json!({
             "threshold": deployment.threshold,

@@ -43,54 +43,107 @@ pub(crate) async fn create_document_acp(
 
     match config {
         #[cfg(feature = "vera")]
-        crate::DocumentAcpConfig::Vera(config) => {
+        crate::DocumentAcpConfig::Vera(remote)
+        | crate::DocumentAcpConfig::VeraTransition(remote, _) => {
+            if remote.home.is_some() && matches!(config, crate::DocumentAcpConfig::VeraTransition(..))
+            {
+                return Err(Error::VeraProvider(vera::ProviderError::Config(
+                    "Vera home trust and an explicit ML-DSA transition pin are mutually exclusive"
+                        .into(),
+                )));
+            }
             let edge = remote_edge(network)?;
             let worker = {
                 let (directory, keyring, deployment) = (
-                    config.worker_dir.clone(),
-                    Arc::clone(&config.keyring),
-                    config.deployment_id,
+                    remote.worker_dir.clone(),
+                    Arc::clone(&remote.keyring),
+                    remote.deployment_id,
                 );
                 edge.spawn_blocking(move || {
-                    vera::vera_rs::NativeWorker::open(&directory, keyring.as_ref(), deployment)
+                    vera::vera_rs::NativeWorker::open_with_keyring(&directory, keyring, deployment)
                 })
                 .await
                 .map_err(Error::EdgeRuntime)?
                 .map_err(Error::VeraProvider)?
             };
-            let provider = match &config.actor {
-                crate::VeraActor::Secp256k1Key(key) => {
-                    vera::VeraRsProvider::new(
-                        config.rpc_address.clone(),
-                        &config.consensus_key,
-                        genesis_source(config.genesis_id),
-                        key,
-                        worker,
-                        &config.tuning,
-                        event_bus,
-                        &edge,
-                    )
-                    .await
-                }
-                crate::VeraActor::Signer(signer) => {
-                    vera::VeraRsProvider::new_with_signer(
-                        config.rpc_address.clone(),
-                        &config.consensus_key,
-                        genesis_source(config.genesis_id),
-                        Arc::clone(signer),
-                        worker,
-                        &config.tuning,
-                        event_bus,
-                        &edge,
-                    )
-                    .await
+            let provider = if let Some(home) = &remote.home {
+                let signer: Arc<dyn vera::vera_rs::DelegationSigner> = match &remote.actor {
+                    crate::VeraActor::Secp256k1Key(key) => Arc::new(
+                        vera::vera_rs::Secp256k1Signer::from_slice(key)
+                            .map_err(|error| Error::VeraProvider(error.into()))?,
+                    ),
+                    crate::VeraActor::Signer(signer) => Arc::clone(signer),
+                };
+                vera::VeraRsProvider::new_with_trust(
+                    remote.rpc_address.clone(),
+                    home.schedule().map_err(Error::VeraProvider)?,
+                    signer,
+                    worker,
+                    &remote.tuning,
+                    event_bus,
+                    &edge,
+                )
+                .await
+            } else if let crate::DocumentAcpConfig::VeraTransition(_, finality) = config {
+                let genesis = remote.genesis_id.ok_or_else(|| {
+                    Error::VeraProvider(vera::ProviderError::Config(
+                        "ML-DSA finality requires a configured Vera genesis ID".into(),
+                    ))
+                })?;
+                let signer: Arc<dyn vera::vera_rs::DelegationSigner> = match &remote.actor {
+                    crate::VeraActor::Secp256k1Key(key) => Arc::new(
+                        vera::vera_rs::Secp256k1Signer::from_slice(key)
+                            .map_err(|error| Error::VeraProvider(error.into()))?,
+                    ),
+                    crate::VeraActor::Signer(signer) => Arc::clone(signer),
+                };
+                vera::VeraRsProvider::new_with_transition(
+                    remote.rpc_address.clone(),
+                    &remote.consensus_key,
+                    genesis,
+                    finality,
+                    signer,
+                    worker,
+                    &remote.tuning,
+                    event_bus,
+                    &edge,
+                )
+                .await
+            } else {
+                match &remote.actor {
+                    crate::VeraActor::Secp256k1Key(key) => {
+                        vera::VeraRsProvider::new(
+                            remote.rpc_address.clone(),
+                            &remote.consensus_key,
+                            genesis_source(remote.genesis_id),
+                            key,
+                            worker,
+                            &remote.tuning,
+                            event_bus,
+                            &edge,
+                        )
+                        .await
+                    }
+                    crate::VeraActor::Signer(signer) => {
+                        vera::VeraRsProvider::new_with_signer(
+                            remote.rpc_address.clone(),
+                            &remote.consensus_key,
+                            genesis_source(remote.genesis_id),
+                            Arc::clone(signer),
+                            worker,
+                            &remote.tuning,
+                            event_bus,
+                            &edge,
+                        )
+                        .await
+                    }
                 }
             };
             let provider = Arc::new(provider.map_err(Error::VeraProvider)?);
             Ok(verified_acp_setup(
                 provider,
                 &edge,
-                config.tuning.request_timeout,
+                remote.tuning.request_timeout,
                 store,
             ))
         }
@@ -250,6 +303,7 @@ mod tests {
                     rpc_address: "http://127.0.0.1:1".into(),
                     consensus_key: "not-a-key".into(),
                     genesis_id: None,
+                    home: None,
                     deployment_id: 9001,
                     actor: crate::VeraActor::Secp256k1Key(vec![7; 32]),
                     worker_dir: worker_dir.clone(),

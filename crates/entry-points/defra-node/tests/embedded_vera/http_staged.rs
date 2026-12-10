@@ -54,8 +54,10 @@ impl Home {
         let node = Node::builder()
             .with_http(defra_node::HttpConfig::with_listener(listener).unwrap())
             .with_embedded_vera(EmbeddedVeraConfig {
+                transport: Default::default(),
                 data_dir: directory.path().join("vera"),
                 deployment: EmbeddedVeraDeployment {
+                    sealed_bulletin: false,
                     chain_id,
                     threshold: 1,
                     operator_keys: vec![ACCOUNT_KEY.to_string()],

@@ -357,8 +357,8 @@ impl RootCacheSync for AcpLightClient {
 
     fn certified_term(&self) -> u64 {
         self.header_chain()
-            .term_certificate()
-            .map_or(0, |certificate| certificate.change.term)
+            .certified_term_change()
+            .map_or(0, |certificate| certificate.term)
     }
 
     fn invalidate_stale(&self, current_root: B256) {

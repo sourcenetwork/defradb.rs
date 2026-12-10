@@ -1,6 +1,6 @@
 //! A switch that does not complete: a stop that begins during it, and a
-//! take-over whose start fails once the backup stopped for it, which the
-//! host completes in place.
+//! take-over dropped once the backup stopped for it, which the host
+//! completes in place.
 //!
 //! Both start a laptop, active, and a phone, its backup; the laptop then
 //! stops without a handover and the phone takes the deployment over from its
@@ -8,39 +8,74 @@
 
 use std::time::Duration;
 
-use defra_node::vera_embedded::{
-    Error, HostConfig, HostError, HostedNode, SoloDeployment, TermCertificate,
-};
+use defra_node::vera_embedded::{Error, HostConfig, HostError, HostedNode, TermCertificate};
 use defra_node::{EmbeddedVeraDevice, Node};
 use serde_json::Value;
 use vera::vera_rs::RpcTransport as _;
 
 use super::switching::{
-    certify, device, free_address, identity, listing, pair, until_settled, vera, Paired, PATIENCE,
+    certify, device, free_address, identity, pair, until_settled, vera, Paired, PATIENCE,
 };
 
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
+fn offline_recovery_refuses_a_backup_without_switching() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().expect("recovery directory");
+        let keyring = keyring::FileKeyring::open(directory.path().join("keys"), b"test-password")
+            .expect("keyring");
+        let config = defra_node::EmbeddedVeraConfig {
+            transport: Default::default(),
+            data_dir: directory.path().join("vera"),
+            deployment: identity(),
+            device: EmbeddedVeraDevice::Backup {
+                record: Vec::new(),
+                active: free_address(),
+                switching: None,
+            },
+            listen: free_address(),
+            dialable: None,
+            start_deadline: PATIENCE,
+            stop_deadline: Duration::from_secs(30),
+            actor: defra_node::EmbeddedVeraActor::Secp256k1Key(vec![4; 32]),
+            rpc_listen: None,
+            worker_dir: directory.path().join("worker"),
+            keyring: std::sync::Arc::new(keyring),
+            tuning: Default::default(),
+        };
+        let edge = edge::testing::edge();
+        assert!(matches!(
+            defra_node::EmbeddedVeraRecovery::open(&config, &edge).await,
+            Err(defra_node::Error::EmbeddedVeraRecoveryRequiresHome)
+        ));
+        assert!(!config.data_dir.exists());
+    })
+    .unwrap();
+}
+
 /// The phone, a backup of the laptop, once the laptop stopped, with the
-/// certificate of the phone's take-over and the deployment's key material.
+/// certificate of the phone's takeover and the public genesis record.
 struct Stranded {
     directory: tempfile::TempDir,
     phone: Node,
     paired: Paired,
-    deployment: SoloDeployment,
+    deployment: Vec<u8>,
     certificate: TermCertificate,
 }
 
 async fn stranded() -> Stranded {
     let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let [laptop_device, phone_device] = pair();
-    let deployment = listing(&[&laptop_device.key, &phone_device.key])
-        .deal(laptop_device.listen)
-        .expect("deployment");
+    let deployment = super::home::deal(&[
+        (&laptop_device.key, directories[0].path()),
+        (&phone_device.key, directories[1].path()),
+    ]);
     let laptop = device(
         directories[0].path(),
         42,
         laptop_device.listen,
         EmbeddedVeraDevice::Active {
-            deployment: Box::new(deployment.clone()),
+            record: Some(deployment.to_vec()),
             switching: laptop_device.switching(),
         },
     )
@@ -50,7 +85,7 @@ async fn stranded() -> Stranded {
         43,
         phone_device.listen,
         EmbeddedVeraDevice::Backup {
-            record: deployment.record().to_vec(),
+            record: deployment.to_vec(),
             active: laptop_device.listen,
             switching: phone_device.switching(),
         },
@@ -71,9 +106,45 @@ async fn stranded() -> Stranded {
 
 fn active(stranded: &Stranded) -> EmbeddedVeraDevice {
     EmbeddedVeraDevice::Active {
-        deployment: Box::new(stranded.deployment.clone()),
+        record: Some(stranded.deployment.clone()),
         switching: stranded.paired.switching(),
     }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
+fn a_stopped_takeover_restarts_with_the_devices_own_voter() {
+    workers::block_on(async {
+        let stranded = stranded().await;
+        let hosted = vera(&stranded.phone);
+        let address = stranded.phone.embedded_vera_consensus_addr();
+        assert!(address.is_some());
+        assert!(matches!(
+            hosted.restart(active(&stranded)).await,
+            Err(Error::Host(HostError::Running))
+        ));
+
+        let voters = stranded.directory.path().join("vera/mldsa65-voters");
+        let withheld = stranded.directory.path().join("withheld-voters");
+        std::fs::rename(&voters, &withheld).expect("set aside the phone's voter key");
+        let failed = hosted.take_over(stranded.certificate.clone()).await;
+        std::fs::rename(&withheld, &voters).expect("restore the phone's voter key");
+
+        let error = failed.expect_err("the accepted takeover needs the local voter key");
+        assert!(
+            matches!(&error, Error::Host(error) if !error.node_runs()),
+            "{error}"
+        );
+        hosted
+            .restart(active(&stranded))
+            .await
+            .expect("restart with the phone's own voter");
+        assert!(hosted.is_active().await);
+        assert_eq!(hosted.term().await.expect("accepted term"), 1);
+        assert_eq!(stranded.phone.embedded_vera_consensus_addr(), address);
+        stranded.phone.shutdown().await.expect("phone shutdown");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -82,10 +153,7 @@ fn a_stop_during_a_switch_starts_no_node() {
     workers::block_on(async {
         let stranded = stranded().await;
         let edge = edge::testing::edge();
-        let switching = vera(&stranded.phone).take_over(
-            stranded.deployment.keys().clone(),
-            stranded.certificate.clone(),
-        );
+        let switching = vera(&stranded.phone).take_over(stranded.certificate.clone());
         let stopping = async {
             edge.sleep(Duration::from_millis(20)).await;
             stranded.phone.shutdown().await
@@ -115,6 +183,7 @@ fn a_stop_during_a_switch_starts_no_node() {
         // free for the next node, in whichever role the interrupted switch
         // left it.
         let start = |device| HostConfig {
+            transport: Default::default(),
             data_dir: stranded.directory.path().join("vera"),
             deployment: identity(),
             device,
@@ -127,7 +196,7 @@ fn a_stop_during_a_switch_starts_no_node() {
             Ok(node) => node,
             Err(Error::Host(error)) if error.term_refusal().is_some() => HostedNode::start(
                 start(EmbeddedVeraDevice::Backup {
-                    record: stranded.deployment.record().to_vec(),
+                    record: stranded.deployment.clone(),
                     active: free_address(),
                     switching: stranded.paired.switching(),
                 }),
@@ -153,14 +222,12 @@ fn a_stop_during_a_switch_waits_for_the_node() {
         let stranded = stranded().await;
         let edge = edge::testing::edge();
         let hosted = vera(&stranded.phone);
-        let switching = hosted.take_over(
-            stranded.deployment.keys().clone(),
-            stranded.certificate.clone(),
-        );
+        let switching = hosted.take_over(stranded.certificate.clone());
         let stopping = async {
             edge.sleep(Duration::from_millis(20)).await;
             let stopped = hosted.stop().await;
             let probe = HostedNode::resume_stopped(&HostConfig {
+                transport: Default::default(),
                 data_dir: stranded.directory.path().join("vera"),
                 deployment: identity(),
                 device: active(&stranded),
@@ -184,93 +251,6 @@ fn a_stop_during_a_switch_waits_for_the_node() {
     .unwrap();
 }
 
-#[test]
-#[mantra_macros::req_test("defra.acp.vera_embedded_switching")]
-fn a_failed_take_over_is_completed_in_place() {
-    workers::block_on(async {
-        let stranded = stranded().await;
-        let hosted = vera(&stranded.phone);
-
-        // Keys of another deployment pass the certificate's check, and the
-        // backup stops for the switch; the node they would start is refused.
-        let other = identity().deal(free_address()).expect("other deployment");
-        let failed = hosted
-            .take_over(other.keys().clone(), stranded.certificate.clone())
-            .await
-            .expect_err("a start with another deployment's keys fails");
-        assert!(matches!(&failed, Error::Host(error) if !error.node_runs()), "{failed}");
-        assert!(matches!(hosted.term().await, Err(Error::Host(HostError::NotRunning))));
-        assert!(!hosted.is_active().await);
-
-        // A follow of the laptop finds no node to switch and leaves the
-        // device the take-over recorded.
-        let switching = stranded.paired.switching().expect("switching");
-        let laptop: [u8; 32] = switching.devices[0]
-            .key
-            .as_ref()
-            .try_into()
-            .expect("a transport key");
-        let mut to_laptop = stranded.certificate.change;
-        to_laptop.holder = laptop.into();
-        assert!(matches!(
-            hosted.follow(certify(to_laptop)).await,
-            Err(Error::Host(HostError::NotRunning))
-        ));
-
-        // Completing the switch asks again with the same keys, and fails the
-        // same way; the slot stays empty.
-        let again = hosted
-            .complete_switch()
-            .await
-            .expect_err("the same keys fail again");
-        assert!(matches!(&again, Error::Host(error) if !error.node_runs()), "{again}");
-        assert!(
-            matches!(again, Error::Host(HostError::Start(_))),
-            "the take-over's keys are asked again: {again}"
-        );
-
-        // Started in place with the deployment's own keys, the phone is the
-        // active device of the term the certificate started, behind the same
-        // transports.
-        hosted
-            .restart(active(&stranded))
-            .await
-            .expect("the phone starts as the active device");
-        assert!(hosted.is_active().await);
-        assert_eq!(
-            hosted.term().await.unwrap(),
-            stranded.certificate.change.term
-        );
-        assert!(matches!(
-            hosted.restart(active(&stranded)).await,
-            Err(Error::Host(HostError::Running))
-        ));
-        let owner = stranded.phone.vera_acp().unwrap().self_did().unwrap();
-        stranded
-            .phone
-            .vera_acp()
-            .unwrap()
-            .add_policy(&owner, super::POLICY, None)
-            .await
-            .expect("the provider reaches the restarted node");
-
-        // A refused switch leaves the node running: the phone cannot follow a
-        // term it holds itself.
-        let refused = hosted
-            .follow(stranded.certificate.clone())
-            .await
-            .expect_err("a device does not follow itself");
-        assert!(
-            matches!(&refused, Error::Host(error) if error.term_refusal().is_some() && error.node_runs()),
-            "{refused}"
-        );
-        assert!(hosted.is_active().await);
-
-        stranded.phone.shutdown().await.expect("phone shutdown");
-    })
-    .unwrap();
-}
-
 /// A caller that drops a take-over once the backup it replaces has stopped
 /// finds the slot settled: empty and naming the take-over's device, which
 /// completes the switch, or holding the new node in the role it runs.
@@ -287,10 +267,7 @@ fn a_dropped_switch_leaves_a_recoverable_slot() {
             .await
             .expect("the backup serves");
         {
-            let switching = hosted.take_over(
-                stranded.deployment.keys().clone(),
-                stranded.certificate.clone(),
-            );
+            let switching = hosted.take_over(stranded.certificate.clone());
             // The backup's method table closes as its thread ends: after the
             // take-over accepted the certificate and told the backup to stop,
             // and before it points the transports at the node it starts.
@@ -327,10 +304,6 @@ fn a_dropped_switch_leaves_a_recoverable_slot() {
             hosted.is_active().await,
             "the slot names the take-over's role"
         );
-        assert!(
-            hosted.export().await.is_ok(),
-            "the node runs as the active device"
-        );
         assert_eq!(
             hosted.term().await.expect("the node runs"),
             stranded.certificate.change.term
@@ -349,15 +322,16 @@ fn a_failed_follow_report_leaves_the_started_backup_running() {
     workers::block_on(async {
         let directories = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let [laptop_device, phone_device] = pair();
-        let deployment = listing(&[&laptop_device.key, &phone_device.key])
-            .deal(laptop_device.listen)
-            .expect("deployment");
+        let deployment = super::home::deal(&[
+            (&laptop_device.key, directories[0].path()),
+            (&phone_device.key, directories[1].path()),
+        ]);
         let laptop = device(
             directories[0].path(),
             42,
             laptop_device.listen,
             EmbeddedVeraDevice::Active {
-                deployment: Box::new(deployment.clone()),
+                record: Some(deployment.to_vec()),
                 switching: laptop_device.switching(),
             },
         )
@@ -367,7 +341,7 @@ fn a_failed_follow_report_leaves_the_started_backup_running() {
             43,
             phone_device.listen,
             EmbeddedVeraDevice::Backup {
-                record: deployment.record().to_vec(),
+                record: deployment.to_vec(),
                 active: laptop_device.listen,
                 switching: phone_device.switching(),
             },

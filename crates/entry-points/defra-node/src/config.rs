@@ -17,6 +17,9 @@ pub enum DocumentAcpConfig {
     /// Document ACP via a vera.rs node.
     #[cfg(feature = "vera")]
     Vera(crate::VeraConfig),
+    /// Document ACP with an operator-pinned ML-DSA finality transition.
+    #[cfg(feature = "vera")]
+    VeraTransition(crate::VeraConfig, crate::Mldsa65FinalityConfig),
     /// Document ACP via a provider the host built.
     #[cfg(feature = "vera")]
     Provider(crate::DocumentAcpProvider),
@@ -38,6 +41,8 @@ impl DocumentAcpConfig {
             Self::Local => "the default document access control",
             #[cfg(feature = "vera")]
             Self::Vera(_) => "NodeBuilder::with_vera",
+            #[cfg(feature = "vera")]
+            Self::VeraTransition(..) => "NodeBuilder::with_vera_transition",
             #[cfg(feature = "vera")]
             Self::Provider(_) => "NodeBuilder::with_document_acp_provider",
             #[cfg(feature = "embedded-vera")]

@@ -573,6 +573,14 @@ pub(crate) fn lower_select(
     runtime: &SagaxRuntime,
     supports_index_queries: bool,
 ) -> Result<Option<LoweredQuery>> {
+    // Exact document reads use the planner's point lookup so their transaction
+    // read set includes the selected document.
+    if !select.show_deleted
+        && crate::plan::ScanNode::point_id_for(None, select.filter.as_ref()).is_some()
+    {
+        return Ok(None);
+    }
+
     // Bail out immediately on features reserved for Volcano.
     if collection.query.is_some()
         || collection.chunk_of.is_some()

@@ -31,40 +31,67 @@ mod link;
 mod sent;
 mod submission;
 
+#[cfg(feature = "node")]
+pub use vera_client::HybridTermEvidence;
+#[cfg(feature = "node")]
+pub use vera_client::{
+    administration::{
+        external_approval, AdministrationState, DeviceTransportEnrollment, Mldsa65EvidenceStore,
+        Mldsa65LiveFinality, Mldsa65ScheduleAnchor,
+    },
+    devices::DeviceTransportEvidence,
+    BlsSigner, VeraClient,
+};
+#[cfg(feature = "node")]
+pub use vera_domain::{
+    Block, BlockId, ConsensusPublicKey, FinalityTrust, LightBlock, LightBlockError,
+    Mldsa65TransitionTrust,
+};
+#[cfg(feature = "node")]
+pub use vera_domain::{
+    HybridDeviceApproval, HybridRpcRequest, HybridRpcRoute, HybridTermCertificate, HybridTermQuery,
+};
+#[cfg(feature = "node")]
+pub use vera_node::{
+    home_activation_pin, read_solo_public_genesis, DeviceTransportAnchor, HostTransport,
+    Mldsa65ActivationPin, Mldsa65EvidenceArchive, TransportSeed,
+};
+#[cfg(feature = "node")]
+pub use vera_node::{HybridFollowRoute, HybridTermAuthorization};
+
 pub use error::{EmbeddedError, Error, Result};
 #[cfg(feature = "node")]
 pub use host::{
-    Deployment, DeviceChange, HostConfig, HostDevice, HostError, HostedNode, SeededPolicy,
-    ThreadBudget,
+    home_trust, Deployment, DeviceChange, DeviceTransportEnrollmentContext, HostConfig, HostDevice,
+    HostError, HostedNode, SeededPolicy, ThreadBudget,
 };
 pub use submission::{SubmissionForwardFuture, SubmissionForwarder};
 pub use vera::vera_rs::ClientError as SubmissionError;
-/// A term change and the certificate that approves it: by two listed
-/// devices ([`TermCertificate::by_devices`], from each device's
-/// [`DeviceApproval`]) or by the account key
+/// A term change and the certificate that approves it: by a majority of the
+/// listed devices ([`TermCertificate::by_devices`], from each device's
+/// [`DeviceApproval`], [`term_device_quorum`] of them) or by the account key
 /// ([`TermCertificate::by_operators`], from [`TermApproval`]s).
 #[cfg(feature = "node")]
 pub use vera_domain::{
-    DeviceApproval, PublicKey, TermApproval, TermCertificate, TermChange, TermError,
-    TERM_DEVICE_APPROVALS,
+    term_device_quorum, DeviceApproval, PublicKey, TermApproval, TermCertificate, TermChange,
+    TermError, MAX_TERM_DEVICE_APPROVALS,
 };
-pub use vera_jsonrpc::LocalRpc;
-/// The administrative requests that change the device list, which the
-/// account key approves, and the list as the deployment's state holds it.
+pub use vera_jsonrpc::{LocalRpc, TransportSuite};
+/// Administrative requests and their operator approvals.
 #[cfg(feature = "node")]
 pub use vera_modules::vera::administration::{
     AdministrativeCommand, AdministrativeRequest, OperatorApproval, SignedAdministrativeRequest,
 };
 #[cfg(feature = "node")]
-pub use vera_modules::vera::devices::{DeviceEntry, DeviceSet};
+pub use vera_modules::vera::devices::{DeviceEntry, DeviceSet, DeviceVoterEnrollment};
 /// What a host needs to run one of several devices of a deployment: the
-/// key material it keeps in its keystore, the account's devices and why a
-/// running node refuses a new list of them, and what a switch of the active
-/// device reports.
+/// transport key it may keep in its keystore, the account's devices and why
+/// a running node refuses a new list of them, what authorizes a switch of
+/// the active device and what a switch reports.
 #[cfg(feature = "node")]
 pub use vera_node::{
-    Contest, Device, DeviceKey, DeviceRefusal, DiscardedSubmission, SoloDeployment, SoloError,
-    SoloKeys, Switching, TermRefusal,
+    Contest, Device, DeviceKey, DeviceRefusal, DiscardedSubmission, SoloError, Switching,
+    TermAuthorization, TermRefusal,
 };
 
 /// The in-process channel to one embedded Vera node.
@@ -92,7 +119,7 @@ impl EmbeddedTransport {
     /// `request_timeout` bounds each submission call, as it does for the
     /// HTTP transport: the provider's `AcpTuning::request_timeout`.
     pub fn new(rpc: LocalRpc, request_timeout: Duration, edge: &Edge) -> Self {
-        Self::linked(link::Link::new(rpc), request_timeout, edge)
+        Self::linked(link::Link::new(rpc, false), request_timeout, edge)
     }
 
     pub(crate) fn linked(rpc: link::Link, request_timeout: Duration, edge: &Edge) -> Self {

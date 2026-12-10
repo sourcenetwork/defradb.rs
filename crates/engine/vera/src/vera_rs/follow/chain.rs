@@ -7,9 +7,13 @@ use std::time::Duration;
 use acp_light_client::AcpLightClient;
 use alloy_primitives::B256;
 use defra_core::thread_bounds::MaybeBoxFuture;
-use vera_domain::{ConsensusPublicKey, NativeTx, ReceiptResponse, RefusalKind, RefusingModule};
+use vera_domain::{
+    FinalityTrust, ModuleId, NativeRequest, ReceiptResponse, RefusalKind, RefusingModule,
+};
 
-use super::{Chain, Replay, Replayed};
+use vera_modules::vera::command_keys::{command_key_record_key, CommandKeyRecord};
+
+use super::{Chain, HolderTrust, Replay, Replayed};
 use crate::provider::ProviderError;
 use crate::vera_rs::client::{ClientError, VeraRsClient};
 use crate::vera_rs::receipt_wait::{until_receipt, Fallback, Start};
@@ -17,7 +21,8 @@ use crate::vera_rs::receipt_wait::{until_receipt, Fallback, Start};
 pub(crate) struct ProviderChain {
     pub client: Arc<VeraRsClient>,
     pub light_client: Arc<AcpLightClient>,
-    pub trusted: ConsensusPublicKey,
+    /// The finality receipts and their revisions verify under.
+    pub trust: HolderTrust,
     /// How long one replay may take, receipt included ([`replay_bound`]).
     pub timeout: Duration,
     /// Longest wait between two asks for a receipt with no new header.
@@ -45,20 +50,62 @@ impl ProviderChain {
     /// admits: a block above that term's cut of an earlier term was finalized
     /// by a device the term replaced.
     pub(crate) fn admitted(&self, response: &ReceiptResponse) -> crate::Result<bool> {
-        let block = vera_domain::verify_finalized_block(&response.revision, &self.trusted)
+        let block = self
+            .trust
+            .finalized_block(&response.revision)
             .map_err(unavailable)?;
         Ok(self
             .light_client
             .header_chain()
-            .term_certificate()
+            .certified_term_change()
             .is_none_or(|certificate| certificate.admits(block.height, block.term)))
     }
 
     async fn receipt(&self, submission: B256) -> crate::Result<Option<ReceiptResponse>> {
         self.client
-            .receipt(submission, &self.trusted)
+            .receipt_with_live_finality(submission, &self.trust)
             .await
             .map_err(unavailable)
+    }
+
+    async fn require_replay_signing_key(&self, request: &NativeRequest) -> crate::Result<()> {
+        let NativeRequest::Hybrid(request) = request else {
+            return Ok(());
+        };
+        let headers = self.light_client.header_chain();
+        let term = headers
+            .certified_term_change()
+            .ok_or_else(|| unavailable("hybrid replay requires a certified term"))?;
+        let key = command_key_record_key(&request.native().bls_pubkey.0);
+        let response = edge::compat(self.light_client.read_current_record(ModuleId::Vera, &key))
+            .await
+            .map_err(unavailable)?;
+        if headers
+            .certified_term_change()
+            .is_none_or(|current| current != term)
+        {
+            return Err(unavailable(
+                "the certified term changed while checking the hybrid replay key",
+            ));
+        }
+        let record = response.record.value.ok_or_else(|| {
+            unavailable("the active term has no binding for the hybrid replay signer")
+        })?;
+        let binding = CommandKeyRecord::decode(&record).map_err(unavailable)?;
+        if request.generation() != binding.generation {
+            return Err(unavailable(format!(
+                "hybrid replay requires key generation {}, but the active term certifies generation {}",
+                request.generation(), binding.generation,
+            )));
+        }
+        request
+            .verify(&term.genesis_id.0, &binding.public_key)
+            .map_err(|_| {
+                unavailable(
+                    "the active term certifies a different key for the hybrid replay signer",
+                )
+            })?;
+        Ok(())
     }
 
     /// Sends `wire` until it is confirmed at a revision the newest certified
@@ -66,7 +113,8 @@ impl ProviderChain {
     /// (`receipt_wait.rs`). A node that is a backup takes no submission and
     /// none is relayed: the wait ends there, with nothing sent.
     async fn send_and_confirm(&self, wire: &[u8]) -> crate::Result<Replay> {
-        let submission = NativeTx::decode_wire(wire).map_err(unavailable)?.tx_id().0;
+        let request = NativeRequest::decode_wire(wire).map_err(unavailable)?;
+        let submission = request.native().tx_id().0;
         let standby = std::sync::atomic::AtomicBool::new(false);
         let standby = &standby;
         let response = until_receipt(
@@ -79,7 +127,8 @@ impl ProviderChain {
                     _ => Ok(None),
                 }
             },
-            || async move {
+            || async {
+                self.require_replay_signing_key(&request).await?;
                 match self.client.send(wire).await {
                     Ok(_) => Ok(true),
                     Err(error) if error.client_error().is_some_and(ClientError::standby) => {
@@ -105,7 +154,7 @@ impl ProviderChain {
             response => response?,
         };
         let receipt = response
-            .verify(submission, &self.trusted)
+            .verify_with_finality(submission, &self.trust)
             .map_err(unavailable)?;
         Ok(Replay::Answered(Replayed {
             executed: receipt.success(),

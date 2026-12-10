@@ -131,8 +131,10 @@ pub(crate) async fn own(
             }),
         ))
         .with_embedded_vera(EmbeddedVeraConfig {
+            transport: Default::default(),
             data_dir: spec.home.join("vera"),
             deployment: EmbeddedVeraDeployment {
+                sealed_bulletin: false,
                 chain_id,
                 threshold: 1,
                 operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -174,8 +176,9 @@ pub(crate) async fn shared(spec: &PeerSpec, rpc: SocketAddr, trust: &EmbeddedVer
     builder(spec)
         .with_vera(VeraConfig {
             rpc_address: format!("http://{rpc}"),
-            consensus_key: trust.consensus_key.clone(),
+            consensus_key: String::new(),
             genesis_id: None,
+            home: Some(trust.home.clone()),
             deployment_id: trust.chain_id,
             actor: VeraActor::Signer(signer(spec)),
             worker_dir: spec.home.join("worker"),

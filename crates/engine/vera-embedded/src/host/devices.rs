@@ -73,11 +73,8 @@ fn with_devices(device: &HostDevice, devices: &[Device]) -> HostDevice {
     };
     match device {
         HostDevice::Alone => HostDevice::Alone,
-        HostDevice::Active {
-            deployment,
-            switching,
-        } => HostDevice::Active {
-            deployment: deployment.clone(),
+        HostDevice::Active { record, switching } => HostDevice::Active {
+            record: record.clone(),
             switching: switching.as_ref().map(listed),
         },
         HostDevice::Backup {

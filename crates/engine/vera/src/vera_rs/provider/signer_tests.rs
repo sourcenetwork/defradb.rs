@@ -16,12 +16,11 @@ use serde_json::Value;
 use vera_domain::NativeTx;
 
 use super::transport_tests::{Silent, Workers};
-use super::{
-    trusted_key, Follow, Follower, IAcp, ProviderChain, ProviderError, VeraProvider, VeraRsProvider,
-};
-use crate::vera_rs::client::tests::{Recorded, TRUSTED_KEY};
+use super::{Follow, Follower, IAcp, ProviderChain, ProviderError, VeraProvider, VeraRsProvider};
+use crate::vera_rs::client::tests::{trusted, Recorded};
 use crate::vera_rs::client::VeraRsClient;
 use crate::vera_rs::did_spelling;
+use crate::vera_rs::follow::HolderTrust;
 use crate::vera_rs::receipt_wait::Fallback;
 use crate::vera_rs::signer::admission;
 use crate::vera_rs::signer::DelegationSigner as _;
@@ -36,7 +35,7 @@ pub(super) async fn provider(
     let light_client = edge::compat(async {
         AcpLightClient::with_transport(
             Arc::new(Silent::default()),
-            TRUSTED_KEY,
+            trusted(),
             10,
             FreshnessPolicy::default(),
         )
@@ -56,7 +55,7 @@ pub(super) async fn provider(
         chain: ProviderChain {
             client: client.clone(),
             light_client: light_client.clone(),
-            trusted: trusted_key(TRUSTED_KEY).expect("trusted key"),
+            trust: HolderTrust::unsigned(light_client.clone()),
             timeout: Duration::from_secs(5),
             fallback: Arc::new(Fallback::new(Duration::from_millis(200))),
         },
@@ -69,6 +68,7 @@ pub(super) async fn provider(
         holds_key: Box::new(|_: &str| false),
     });
     VeraRsProvider {
+        trust: HolderTrust::unsigned(light_client.clone()),
         light_client,
         client,
         follower,
@@ -77,7 +77,6 @@ pub(super) async fn provider(
         genesis_id: Arc::new(regolith::sync::OnceCell::new()),
         worker,
         actor_did: did_spelling::defra(signer.did()).into_owned(),
-        trusted: trusted_key(TRUSTED_KEY).expect("trusted key"),
         signer,
         sync_timeout: Duration::from_secs(5),
         receipt_fallback: Arc::new(Fallback::new(Duration::from_millis(200))),

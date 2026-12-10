@@ -13,10 +13,30 @@ pub use vera_embedded::SeededPolicy as EmbeddedVeraPolicy;
 
 pub use crate::vera_config::VeraActor as EmbeddedVeraActor;
 
+/// Custody of the embedded node's post-quantum transport keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EmbeddedVeraTransport {
+    /// Use the supplied seeds and proof endpoint.
+    Provided(vera_embedded::HostTransport),
+    /// Use a validator seed in the configured keyring.
+    KeyringValidator {
+        /// Create the seed if it is absent when initializing a deployment.
+        create: bool,
+        /// Start discovery with capacity for subsequent backup admissions.
+        allow_backups: bool,
+    },
+}
+
+impl Default for EmbeddedVeraTransport {
+    fn default() -> Self {
+        Self::Provided(vera_embedded::HostTransport::default())
+    }
+}
+
 /// vera.rs document ACP from a single-validator Vera node the DefraDB node
 /// starts before document ACP and stops on shutdown. The node is reached
-/// in-process; every read is still verified against the deployment's
-/// consensus key.
+/// in-process; every read is still verified under the home's committees,
+/// rooted in its genesis record.
 #[derive(Clone)]
 pub struct EmbeddedVeraConfig {
     /// Directory the Vera node owns. It must not hold another store.
@@ -26,9 +46,11 @@ pub struct EmbeddedVeraConfig {
     /// their deployment from its record instead.
     pub deployment: EmbeddedVeraDeployment,
     /// Which of the account's devices this node's Vera node is: the only
-    /// one, the active one with the key material the host holds, or a
-    /// backup of the active one.
+    /// one, the active one, or a backup of the active one. Each holds its
+    /// own keys alone.
     pub device: EmbeddedVeraDevice,
+    /// Host-held hybrid transport keys and the proof refresh endpoint.
+    pub transport: EmbeddedVeraTransport,
     /// The Vera node's consensus listener. `127.0.0.1:0` keeps it on
     /// loopback with a port the system picks, which
     /// [`Node::embedded_vera_consensus_addr`](crate::Node::embedded_vera_consensus_addr)
@@ -69,6 +91,7 @@ impl fmt::Debug for EmbeddedVeraConfig {
             .field("data_dir", &self.data_dir)
             .field("deployment", &self.deployment)
             .field("device", &self.device)
+            .field("transport", &self.transport)
             .field("listen", &self.listen)
             .field("dialable", &self.dialable)
             .field("start_deadline", &self.start_deadline)
@@ -86,6 +109,7 @@ impl PartialEq for EmbeddedVeraConfig {
         self.data_dir == other.data_dir
             && self.deployment == other.deployment
             && self.device == other.device
+            && self.transport == other.transport
             && self.listen == other.listen
             && self.dialable == other.dialable
             && self.start_deadline == other.start_deadline
@@ -107,6 +131,7 @@ impl Eq for EmbeddedVeraConfig {}
 pub struct EmbeddedVeraTrust {
     /// The deployment's chain identifier.
     pub chain_id: u64,
-    /// Hex consensus key every proof and header is verified against.
-    pub consensus_key: String,
+    /// The home's trust root, which every proof and header is verified
+    /// under.
+    pub home: vera::vera_rs::HomeTrust,
 }

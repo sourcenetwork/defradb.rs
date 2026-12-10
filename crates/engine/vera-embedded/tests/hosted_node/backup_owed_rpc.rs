@@ -15,11 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use events::Bus as _;
-use vera::vera_rs::{GenesisSource, NativeWorker, VeraRsProvider};
+use vera::vera_rs::{NativeWorker, VeraRsProvider};
 use vera::{AcpTuning, VeraProvider};
-use vera_node::{
-    Device, DeviceKey, EmbeddedConfig, EmbeddedNode, SoloDeployment, SoloGenesis, Switching,
-};
+use vera_node::{Device, DeviceKey, EmbeddedNode, SoloGenesis, Switching};
 
 use super::backup_owed::{certify, eventually, free_address, height, takeover_from, PATIENCE};
 use super::{now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
@@ -28,7 +26,7 @@ use super::{now, ACCOUNT_KEY, DEPLOYMENT, POLICY};
 /// worker in `directory`.
 async fn provider(
     url: &str,
-    consensus_key: &str,
+    record: &[u8],
     genesis: [u8; 32],
     directory: &Path,
     bus: Arc<dyn events::Bus>,
@@ -36,11 +34,10 @@ async fn provider(
 ) -> VeraRsProvider {
     let keyring = keyring::FileKeyring::open(directory.join("keys"), b"test-password").unwrap();
     let worker = NativeWorker::open(&directory.join("worker"), &keyring, DEPLOYMENT).unwrap();
-    VeraRsProvider::new(
+    VeraRsProvider::new_with_trust(
         url.to_owned(),
-        consensus_key,
-        GenesisSource::Configured(genesis),
-        &[42; 32],
+        vera_embedded::home_trust(record, genesis).unwrap(),
+        Arc::new(vera::vera_rs::Secp256k1Signer::from_slice(&[42; 32]).unwrap()),
         worker,
         &AcpTuning::default(),
         Some(bus),
@@ -62,6 +59,7 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     ];
     let [laptop_addr, phone_addr, rpc_addr] = [free_address(), free_address(), free_address()];
     let identity = SoloGenesis {
+        sealed_bulletin: false,
         chain_id: DEPLOYMENT,
         operators: serde_json::from_value(serde_json::json!({
             "threshold": 1,
@@ -72,9 +70,9 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
         policies: Vec::new(),
         devices: keys.iter().map(DeviceKey::public_key).collect(),
     };
-    let deployment = SoloDeployment::create(&identity, laptop_addr).unwrap();
+    let record = super::support::home(&identity, &[laptop_dir.path(), phone_dir.path()]);
     let paired = |directory: &Path, listen, this: usize, other_addr| {
-        let mut config = EmbeddedConfig::adopt(directory, deployment.clone(), listen).unwrap();
+        let mut config = super::support::validating(directory, &record, listen);
         config.switching = Some(Switching::new(
             keys[this].clone(),
             vec![Device {
@@ -102,20 +100,11 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     let laptop = EmbeddedNode::start(laptop_active.clone()).await.unwrap();
     assert_eq!(laptop.rpc_addr(), Some(rpc_addr));
     let url = format!("http://{rpc_addr}");
-    let consensus_key = hex::encode(commonware_codec::Encode::encode(laptop.consensus_key()));
     let genesis = laptop.genesis_id().0;
     let phone = EmbeddedNode::start(phone_backup.clone()).await.unwrap();
     let bus = Arc::new(events::ChannelBus::default());
     let worker_dir = laptop_dir.path().join("defra");
-    let acp = provider(
-        &url,
-        &consensus_key,
-        genesis,
-        &worker_dir,
-        bus.clone(),
-        &edge,
-    )
-    .await;
+    let acp = provider(&url, &record, genesis, &worker_dir, bus.clone(), &edge).await;
     let owner = acp.self_did().unwrap();
     let delegation = acp.create_bearer_token(&owner).await.unwrap();
     let kept_policy = acp.create_policy(POLICY, None).await.unwrap();
@@ -143,10 +132,7 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     // registration is void.
     let mut phone = EmbeddedNode::start(phone_backup.clone()).await.unwrap();
     let change = takeover_from(&phone).await;
-    phone
-        .take_over(deployment.keys().clone(), certify(change))
-        .await
-        .unwrap();
+    phone.take_over(certify(change)).await.unwrap();
 
     // The laptop wakes, learns of the term from the phone and follows it:
     // its node, at the same URL, is now a backup.
@@ -164,15 +150,7 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     assert!(!discarded.is_empty(), "the registration was voided");
     assert_eq!(laptop.rpc_addr(), Some(rpc_addr));
     let mut reports = bus.subscribe(&[events::EventName::AcpTakeoverReconciled]);
-    let acp = provider(
-        &url,
-        &consensus_key,
-        genesis,
-        &worker_dir,
-        bus.clone(),
-        &edge,
-    )
-    .await;
+    let acp = provider(&url, &record, genesis, &worker_dir, bus.clone(), &edge).await;
     eventually("the backup verifies a document the switch kept", || async {
         acp.query_object_owner(&kept_policy, "document", "kept")
             .await
@@ -201,7 +179,7 @@ async fn a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is
     let change = takeover_from(&laptop).await;
     assert_eq!(change.term, 2);
     laptop
-        .take_over(deployment.keys().clone(), certify(change))
+        .take_over(certify(change))
         .await
         .expect("the laptop takes over");
     eventually("the owed registration is sent", || async {

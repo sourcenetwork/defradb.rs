@@ -27,6 +27,13 @@ A client that signs a create itself, over the graph it built from its own truste
 
 The Rust HTTP client approves each document against its trusted schema and compares the entire ordered list of returned unaliased `_docID` values to the precomputed list. A different length, value or order is refused with `server returned a different document ID`.
 
+# `defra.document.id.client_signed_batch`: A client-signed array create returns the precomputed IDs in input order
+
+- **Parents:** ["defra.document.id"]
+- **Scenarios:** ["signature::client_session::array_create_returns_precomputed_ids_in_input_order", "signature::client_session::array_create_refuses_reordered_returned_ids"]
+
+The Rust HTTP client approves each document against its trusted schema and compares the entire ordered list of returned unaliased `_docID` values to the precomputed list. A different length, value or order is refused with `server returned a different document ID`.
+
 # `defra.document.id.replicated`: A peer shows the creator's ID
 
 - **Parents:** ["defra.document.id"]

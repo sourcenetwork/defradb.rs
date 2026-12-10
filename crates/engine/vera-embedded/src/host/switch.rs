@@ -19,7 +19,7 @@ use commonware_codec::Encode as _;
 use futures::FutureExt as _;
 use regolith::sync::Atom;
 use vera_domain::{PublicKey, TermCertificate, TermChange};
-use vera_node::{Contest, DiscardedSubmission, EmbedError, EmbeddedNode, SoloDeployment, SoloKeys};
+use vera_node::{Contest, DiscardedSubmission, EmbedError, EmbeddedNode, TermAuthorization};
 
 use crate::link::Link;
 
@@ -36,26 +36,47 @@ impl<F> DeviceHeading for F where F: FnOnce(&HostDevice) -> HostDevice {}
 type SwitchNode<State, T> = for<'node> fn(State, &'node mut EmbeddedNode) -> Switch<'node, T>;
 
 impl HostedNode {
-    /// The deployment's genesis record and key material, as
-    /// [`HostDevice::Active`](super::HostDevice::Active) takes them on
-    /// another device. Whoever holds the result can finalize blocks for the
-    /// deployment. A backup holds no key material and fails.
-    pub async fn export(&self) -> crate::Result<SoloDeployment> {
-        let slot = self.held.read().await;
-        Ok(running(&slot)?.export().map_err(HostError::Export)?)
-    }
-
-    /// The key the account's other devices know this node by: the
-    /// validator key on the active device, the transport key on a backup.
+    /// The key the account's other devices know this node by: its transport
+    /// key, the one the deployment's device list holds.
     pub async fn identity(&self) -> crate::Result<PublicKey> {
         Ok(running(&*self.held.read().await)?.identity().clone())
+    }
+
+    /// Wait for a verified successor that prevents this host from serving as active.
+    pub async fn superseded_at_start(&self) -> TermCertificate {
+        if !self.is_active().await {
+            return std::future::pending().await;
+        }
+        match self.demoted().await {
+            Some(certificate) => certificate,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Preserve the former holder's transport proof and report the certified successor.
+    pub async fn prepare_superseded_restart(&self, certificate: TermCertificate) -> HostError {
+        let cache = async {
+            let slot = self.held.read().await;
+            let Some(node) = slot.node.as_ref() else {
+                return;
+            };
+            if let Err(error) = node.cache_follow_transport(&certificate.change).await {
+                tracing::warn!(%error, "could not cache the former holder's transport proof");
+            }
+        };
+        if let Err(error) = self.edge.timeout(self.stop_deadline, cache).await {
+            tracing::warn!(%error, "could not finish caching the former holder's transport proof");
+        }
+        HostError::Start(EmbedError::Term(vera_node::TermRefusal::Superseded(
+            Box::new(certificate),
+        )))
     }
 
     /// Whether the node runs as the deployment's validator: as its only
     /// device or as the active one. `false` for a backup and once stopped.
     pub async fn is_active(&self) -> bool {
         let slot = self.held.read().await;
-        slot.node.is_some() && !matches!(slot.device, HostDevice::Backup { .. })
+        running(&slot).is_ok() && !matches!(slot.device, HostDevice::Backup { .. })
     }
 
     /// The term this device holds. A deployment whose active device never
@@ -72,8 +93,11 @@ impl HostedNode {
 
     /// Announce that `successor`, one of the configured devices that the
     /// deployment's device list holds, takes the deployment over, and return
-    /// the term change to certify: this device and the successor approve it
-    /// ([`approve_term`](Self::approve_term)), or the account key does. A
+    /// the term change to certify: a majority of the listed devices approves
+    /// it ([`approve_term`](Self::approve_term) on
+    /// [`term_approvals_required`](Self::term_approvals_required) of them), or
+    /// the account key does. With more than three devices listed, this
+    /// device and the successor are not enough. A
     /// successor the list does not hold is refused with
     /// [`TermRefusal::UnknownDevice`](vera_node::TermRefusal::UnknownDevice).
     /// The node proposes nothing more until it follows the successor or
@@ -108,9 +132,18 @@ impl HostedNode {
             .map_err(HostError::refused)?)
     }
 
-    /// Become the deployment's validator, with `keys`, in the term
-    /// `certificate` starts. The node restarts in place, within the start
-    /// deadline, and the host's transports reach the new node.
+    /// Become the deployment's validator in the term `authorization`
+    /// starts: a [`TermCertificate`] the account key approved, or a
+    /// [`HybridTermAuthorization`](vera_node::HybridTermAuthorization) a
+    /// majority of the listed devices approved. The device validates under
+    /// its own voter key; no key moves. The committee of the epoch after the
+    /// cut must list that key: a key enrolled during an epoch counts from the
+    /// next one, and before then the call is refused with
+    /// [`TermRefusal::NotListed`](vera_node::TermRefusal::NotListed). The
+    /// node restarts in place, within the start deadline, and the host's
+    /// transports reach the new node. A hybrid authorization is routed
+    /// through the shared endpoint ([`with_hybrid_rpc`](Self::with_hybrid_rpc))
+    /// when the host set one.
     ///
     /// A refusal leaves the backup running. An error after the certificate
     /// was accepted, or the deadline, leaves the node stopped
@@ -124,26 +157,40 @@ impl HostedNode {
     /// (`defra_node::Node::take_over_embedded_vera` does).
     pub async fn take_over(
         &self,
-        keys: SoloKeys,
-        certificate: TermCertificate,
+        authorization: impl Into<TermAuthorization>,
     ) -> crate::Result<()> {
-        let kept = keys.clone();
-        let heading = move |device: &HostDevice| activated(device, &kept);
-        let change = certificate.change;
+        let authorization = match authorization.into() {
+            TermAuthorization::Classical(certificate)
+                if self.config.transport.device.is_some()
+                    && !certificate.approvals.is_empty()
+                    && certificate.devices.is_empty() =>
+            {
+                self.account_transport_authorization(certificate)
+                    .await?
+                    .into()
+            }
+            authorization => authorization,
+        };
+        let change = *authorization.change();
+        let record = self.record.clone();
+        let heading = move |device: &HostDevice| activated(device, record);
+        let routed = self.routed(authorization);
         Ok(self
-            .switch(
-                heading,
-                change,
-                (keys, certificate),
-                |(keys, certificate), node| Box::pin(node.take_over(keys, certificate)),
-            )
+            .switch(heading, change, routed, |routed, node| match routed {
+                Routed::Direct(authorization) => Box::pin(node.take_over(authorization)),
+                Routed::Hybrid(authorization, endpoint) => {
+                    Box::pin(node.take_over_routed(*authorization, endpoint))
+                }
+            })
             .await?)
     }
 
-    /// Follow the device that holds the term `certificate` starts. The node
-    /// restarts in place as its backup, within the start deadline, and the
-    /// host's transports reach the new node. Returns the submissions this
-    /// device finalized above the certificate's cut, which the term voided.
+    /// Follow the device that holds the term `authorization` starts, a
+    /// certificate or a hybrid authorization as for
+    /// [`take_over`](Self::take_over). The node restarts in place as its
+    /// backup, within the start deadline, and the host's transports reach
+    /// the new node. Returns the submissions this device finalized above the
+    /// certificate's cut, which the term voided.
     ///
     /// A refusal leaves the node running. An error after the certificate was
     /// accepted while the replacement starts, or the deadline, leaves the node
@@ -160,18 +207,33 @@ impl HostedNode {
     /// device is active again.
     pub async fn follow(
         &self,
-        certificate: TermCertificate,
+        authorization: impl Into<TermAuthorization>,
     ) -> crate::Result<Vec<DiscardedSubmission>> {
-        let change = certificate.change;
-        let heading = move |device: &HostDevice| following(device, change.holder.as_slice());
+        let authorization = authorization.into();
+        let change = *authorization.change();
+        let record = self.record.clone();
+        let heading =
+            move |device: &HostDevice| following(device, record, change.holder.as_slice());
+        let routed = self.routed(authorization);
         Ok(self
-            .switch(heading, change, certificate, |certificate, node| {
-                Box::pin(async move {
-                    node.follow(certificate).await?;
-                    node.discarded()
-                })
+            .switch(heading, change, routed, |routed, node| match routed {
+                Routed::Direct(authorization) => Box::pin(node.follow(authorization)),
+                Routed::Hybrid(authorization, endpoint) => {
+                    Box::pin(node.follow_routed(*authorization, endpoint))
+                }
             })
             .await?)
+    }
+
+    /// `authorization` with the shared endpoint a hybrid one is routed
+    /// through, when the host set one.
+    fn routed(&self, authorization: TermAuthorization) -> Routed {
+        match (authorization, self.hybrid_rpc()) {
+            (TermAuthorization::Hybrid(authorization), Some(endpoint)) => {
+                Routed::Hybrid(authorization, endpoint.clone())
+            }
+            (authorization, _) => Routed::Direct(authorization),
+        }
     }
 
     /// The finalized submissions that switches voided on this device and the
@@ -235,8 +297,6 @@ impl HostedNode {
             return Err(HostError::NotRunning);
         }
         let replaced = self.held.replace().await;
-        // An empty slot has no node to switch, and keeps the device a failed
-        // switch recorded for `complete_switch`.
         if replaced.node.is_none() {
             return Err(HostError::NotRunning);
         }
@@ -261,6 +321,15 @@ impl HostedNode {
             Bounded::Runtime(error) => Err(HostError::Runtime(error)),
         }
     }
+}
+
+/// An authorization and how the switch carries it.
+enum Routed {
+    Direct(TermAuthorization),
+    Hybrid(
+        Box<vera_node::HybridTermAuthorization>,
+        vera_client::HybridRpcEndpoint,
+    ),
 }
 
 /// The slot a switch writes, settled even when its caller drops the switch.
@@ -297,18 +366,19 @@ impl<'held> Settling<'held> {
         self.settled = true;
         if !self.switched {
             self.switched = self.slot.node.as_ref().is_some_and(|node| {
+                let accepted = node.accepted_term_change();
                 committed(
-                    node.term_certificate().as_ref(),
-                    node.export().is_ok(),
+                    accepted.as_ref(),
+                    node.is_backup(),
                     &self.committed,
                     &self.target,
                 )
             });
         }
         let running = settle(&mut self.slot, self.target.clone(), self.switched);
-        if let Some(node) = self.slot.node.as_ref() {
+        if let Some(node) = self.slot.node.as_ref().filter(|_| running) {
             self.bound.store(node.p2p_addr());
-            self.link.open(node.rpc());
+            self.link.open(node, self.slot.device.is_backup());
         }
         running
     }
@@ -336,24 +406,16 @@ impl Drop for Settling<'_> {
     }
 }
 
-/// Whether a node that holds `held` and can (`exports`) or cannot export
-/// key material runs as the switch to `target` that accepted `change`
-/// left it: it holds that certificate and runs in that role. A refused
-/// certificate of any term or holder records nothing, also one whose term
-/// is at or below the node's (proofs/tla/EmbeddedVeraSwitch.tla,
-/// MatchesHeld).
+/// A switch committed if the node accepted the exact change and runs in
+/// the target role (proofs/tla/EmbeddedVeraSwitch.tla, MatchesHeld).
 fn committed(
-    held: Option<&TermCertificate>,
-    exports: bool,
+    held: Option<&TermChange>,
+    node_is_backup: bool,
     change: &TermChange,
     target: &HostDevice,
 ) -> bool {
-    held.is_some_and(|held| held.change == *change)
-        && match target {
-            HostDevice::Active { .. } => exports,
-            HostDevice::Backup { .. } => !exports,
-            HostDevice::Alone => true,
-        }
+    held == Some(change)
+        && (matches!(target, HostDevice::Alone) || node_is_backup == target.is_backup())
 }
 
 /// Whether the slot's node still runs after a switch ended, however it
@@ -385,45 +447,36 @@ pub(super) fn settle(slot: &mut Slot, target: HostDevice, switched: bool) -> boo
     running
 }
 
-/// The device a take-over with `keys` makes of `device`. A backup without
-/// switching is refused the take-over before the node stops, so it stays as
-/// it is.
-fn activated(device: &HostDevice, keys: &SoloKeys) -> HostDevice {
-    let (record, switching) = match device {
-        HostDevice::Alone => return HostDevice::Alone,
-        HostDevice::Active {
-            deployment,
-            switching,
-        } => (deployment.record().to_vec(), switching.clone()),
+/// The device a take-over makes of `device`, the deployment's genesis
+/// record being `record`. A backup without switching is refused the
+/// take-over before the node stops, so it stays as it is.
+fn activated(device: &HostDevice, record: Vec<u8>) -> HostDevice {
+    match device {
+        HostDevice::Alone
+        | HostDevice::Active { .. }
+        | HostDevice::Backup {
+            switching: None, ..
+        } => device.clone(),
         HostDevice::Backup {
-            record,
             switching: Some(switching),
             ..
-        } => (record.clone(), Some(switching.clone())),
-        HostDevice::Backup {
-            switching: None, ..
-        } => return device.clone(),
-    };
-    HostDevice::Active {
-        deployment: Box::new(SoloDeployment::new(record, keys.clone())),
-        switching,
+        } => HostDevice::Active {
+            record: Some(record),
+            switching: Some(switching.clone()),
+        },
     }
 }
 
 /// The device following the holder `holder` (a certificate names a device
-/// by its transport key's encoding) makes of `device`. A holder that is not
-/// one of the account's devices is refused before the node stops, so the
-/// device stays as it is.
-fn following(device: &HostDevice, holder: &[u8]) -> HostDevice {
-    let (record, switching) = match device {
+/// by its transport key's encoding) makes of `device`, the deployment's
+/// genesis record being `record`. A holder that is not one of the account's
+/// devices is refused before the node stops, so the device stays as it is.
+fn following(device: &HostDevice, record: Vec<u8>, holder: &[u8]) -> HostDevice {
+    let switching = match device {
         HostDevice::Alone => return HostDevice::Alone,
-        HostDevice::Active {
-            deployment,
-            switching,
-        } => (deployment.record().to_vec(), switching.as_ref()),
-        HostDevice::Backup {
-            record, switching, ..
-        } => (record.clone(), switching.as_ref()),
+        HostDevice::Active { switching, .. } | HostDevice::Backup { switching, .. } => {
+            switching.as_ref()
+        }
     };
     let Some(active) = switching.and_then(|switching| {
         switching

@@ -16,8 +16,8 @@ const STOP_DEADLINE: Duration = Duration::from_secs(30);
 /// Starts a single-validator Vera node under `<rootdir>/vera` and builds
 /// document ACP on its in-process transport. The node identity is the actor
 /// that owns this node's policies and, unless operators are configured, the
-/// deployment's only operator. Every read is verified against the consensus
-/// key of the deployment this process created or reopened.
+/// deployment's only operator. Reads are verified against the finality committees
+/// anchored in the home this process created or reopened.
 pub(super) async fn setup(
     config: &Config,
     identity_key_bytes: Option<&[u8]>,
@@ -52,8 +52,10 @@ pub(super) async fn setup(
 
     let node = vera_embedded::HostedNode::start(
         vera_embedded::HostConfig {
+            transport: Default::default(),
             data_dir: config.rootdir.join("vera"),
             deployment: vera_embedded::Deployment {
+                sealed_bulletin: false,
                 chain_id,
                 threshold: config.acp.vera_embedded_threshold.unwrap_or(1),
                 operator_keys,
@@ -87,12 +89,15 @@ pub(super) async fn setup(
     let worker = open_vera_worker(config, edge, chain_id).await?;
     let transport = Arc::new(node.transport(tuning.request_timeout));
     let provider = Arc::new(
-        vera::VeraRsProvider::with_transport(
+        vera::VeraRsProvider::with_transition(
             transport.clone(),
             transport,
-            node.consensus_key(),
-            vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
-            actor_key,
+            node.home_trust()
+                .map_err(|error| invalid("home trust", &error))?,
+            Arc::new(
+                vera::vera_rs::Secp256k1Signer::from_slice(actor_key)
+                    .map_err(|error| invalid("actor key", &error))?,
+            ),
             worker,
             &tuning,
             Some(event_bus),

@@ -3,6 +3,7 @@ use alloy_primitives::Address;
 use nuclei::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use nuclei::net::TcpListener;
 use serde_json::{json, Value};
+use vera_domain::{ConsensusPublicKey, NativeTx};
 
 async fn server(response: String) -> (VeraRsClient, nuclei::Task<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -170,6 +171,12 @@ async fn stalled_transport_times_out_and_transient_rpc_errors_are_retryable() {
 /// A well-formed consensus key that signed nothing these tests return.
 pub(in crate::vera_rs) const TRUSTED_KEY: &str = "92b050b6fbe80695b5d56835e978918e37c8707a7fad09a01ae782d4c3170c9baa4c2c196b36eac6b78ceb210b287aeb0727ef1c60e48042142f7bcc8b6382305cd50c5a4542c44ec72a4de6640c194f8ef36bea1dbed168ab6fd8681d910d55";
 
+/// [`TRUSTED_KEY`] as the light client takes it.
+pub(in crate::vera_rs) fn trusted() -> ConsensusPublicKey {
+    use commonware_codec::DecodeExt as _;
+    ConsensusPublicKey::decode(hex::decode(TRUSTED_KEY).unwrap()).unwrap()
+}
+
 /// Answers every call with a fixed result and records what it was asked.
 pub(in crate::vera_rs) struct Recorded {
     result: Result<Value, (bool, &'static str)>,
@@ -217,34 +224,47 @@ async fn injected_transport_keeps_the_submission_and_receipt_checks() {
         .sign_native_tx_with_sequence(Address::ZERO, Bytes::new(), 0)
         .unwrap();
     let hash = NativeTx::decode_wire(&wire).unwrap().tx_id().0;
-    for returned in [B256::ZERO, hash] {
-        let transport = Recorded::answering(Ok(json!(returned)));
-        let client = VeraRsClient::with_transport(transport.clone());
-        let result = client.send(&wire).await;
-        if returned == hash {
-            assert_eq!(result.unwrap(), hash);
-        } else {
-            assert!(matches!(
-                result,
-                Err(crate::ProviderError::Client(ClientError::InvalidResponse(
-                    "submission ID mismatch"
-                )))
-            ));
+    let key = vera_crypto::mldsa65::SigningKey::from_seed(&[7; 32]);
+    let hybrid = signer
+        .sign_hybrid_native_tx_with_sequence(
+            Address::ZERO,
+            Bytes::new(),
+            0,
+            &vera_domain::HybridSigningContext {
+                genesis_id: [8; 32],
+                generation: 1,
+            },
+            &key,
+            &mut rand::rngs::SysRng,
+        )
+        .unwrap();
+    for wire in [&wire, &hybrid] {
+        for returned in [B256::ZERO, hash] {
+            let transport = Recorded::answering(Ok(json!(returned)));
+            let client = VeraRsClient::with_transport(transport.clone());
+            let result = client.send(wire).await;
+            if returned == hash {
+                assert_eq!(result.unwrap(), hash);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(crate::ProviderError::Client(ClientError::InvalidResponse(
+                        "submission ID mismatch"
+                    )))
+                ));
+            }
+            assert_eq!(
+                transport.only_call(),
+                (
+                    "vera_sendNativeTx".to_owned(),
+                    json!([Bytes::copy_from_slice(wire)]),
+                    4096
+                )
+            );
         }
-        assert_eq!(
-            transport.only_call(),
-            (
-                "vera_sendNativeTx".to_owned(),
-                json!([Bytes::copy_from_slice(&wire)]),
-                4096
-            )
-        );
     }
 
-    let trusted = {
-        use commonware_codec::DecodeExt as _;
-        ConsensusPublicKey::decode(hex::decode(TRUSTED_KEY).unwrap()).unwrap()
-    };
+    let trusted = trusted();
     let absent = Recorded::answering(Ok(Value::Null));
     let client = VeraRsClient::with_transport(absent.clone());
     assert!(client.receipt(hash, &trusted).await.unwrap().is_none());

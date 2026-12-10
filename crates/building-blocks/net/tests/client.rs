@@ -157,6 +157,27 @@ fn redirects_are_followed_and_change_the_method_as_the_status_says() {
 }
 
 #[test]
+fn an_authenticated_endpoint_can_disable_redirects() {
+    edge::testing::edge()
+        .block_on(async {
+            let address = support::start(None).await;
+            let client = Client::builder(edge::testing::edge())
+                .no_proxy()
+                .no_redirect()
+                .build()
+                .unwrap();
+            let response = client
+                .post(url(address, "/redirect/307"))
+                .body("payload")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        })
+        .unwrap();
+}
+
+#[test]
 fn credentials_follow_a_redirect_only_to_the_same_origin() {
     edge::testing::edge()
         .block_on(async {

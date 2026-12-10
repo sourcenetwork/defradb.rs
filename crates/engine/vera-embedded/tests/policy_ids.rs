@@ -27,8 +27,10 @@ resources:
 
 async fn start(directory: &Path, policies: Vec<SeededPolicy>) -> HostedNode {
     let config = HostConfig {
+        transport: Default::default(),
         data_dir: directory.join("vera"),
         deployment: Deployment {
+            sealed_bulletin: false,
             chain_id: DEPLOYMENT,
             threshold: 1,
             operator_keys: vec![ACCOUNT_KEY.to_string()],
@@ -64,11 +66,10 @@ async fn provider(
         .expect("keyring");
     let worker = NativeWorker::open(&directory.join(name).join("worker"), &keyring, DEPLOYMENT)
         .expect("worker");
-    VeraRsProvider::with_signer(
+    VeraRsProvider::with_transition(
         transport.clone(),
         transport,
-        node.consensus_key(),
-        vera::vera_rs::GenesisSource::Hosted(node.genesis_id()),
+        node.home_trust().expect("home trust"),
         signer,
         worker,
         &tuning,
@@ -102,7 +103,7 @@ async fn a_supplied_nonce_gives_the_id_known_beforehand() {
     let owner = provider(&node, directory.path(), "ed25519", ed25519(42)).await;
     let expected = vera_client::predict_policy_id(
         POLICY,
-        &PolicyMarshalingType::ShortYaml,
+        PolicyMarshalingType::ShortYaml,
         &vera_client::PolicyNonce(nonce.0),
         &owner.self_did().expect("actor DID"),
     )

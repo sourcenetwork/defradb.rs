@@ -72,6 +72,8 @@ UNIT_NAMES = (
     "follow::effect::tests::an_archive_and_other_requests_are_told_apart",
     "follow::effect::tests::a_transfer_is_read_back_with_its_new_owner_and_its_delegation",
     "follow::effect::tests::registrations_and_relationship_changes_are_read_back_with_their_delegation",
+    "follow::holder::tests::a_revision_of_another_term_is_accepted_from_any_listed_device",
+    "follow::holder::tests::a_revision_of_the_certified_term_signed_by_another_device_is_refused",
     "follow::journal::tests::a_failed_write_leaves_what_the_journal_reports_as_it_was",
     "follow::journal::tests::a_gap_in_the_sequences_is_refused",
     "follow::journal::tests::a_journal_begun_for_a_worker_that_signed_before_cannot_vouch_for_those_requests",
@@ -193,6 +195,10 @@ UNIT_NAMES = (
     "receipt_wait::tests::a_receipt_is_asked_for_at_the_next_verified_height_and_not_after_a_sleep",
     "receipt_wait::tests::with_no_header_each_wait_ends_at_its_fallback_and_an_unheard_send_is_sent_again",
     "worker::tests::pending_request_and_identity_survive_reopen",
+    "provider::sealed_bulletin::tests::a_new_holder_below_the_old_head_requires_a_new_term_check",
+    "provider::tests::staged_worker_requires_a_binding_proof_at_the_certified_holder_advance",
+    "worker::tests::configured_hybrid_signing_keeps_the_pending_command_and_sequence",
+    "worker::tests::pending_rotation_keeps_the_signature_of_the_key_it_replaces",
 )
 UNIT_TESTS = tuple("vera_rs::" + name for name in UNIT_NAMES)
 LIVE_CASES = (

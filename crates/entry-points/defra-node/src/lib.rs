@@ -56,6 +56,8 @@ mod embedded_signer;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera;
 #[cfg(feature = "embedded-vera")]
+pub use embedded_vera::{read_embedded_validator_transport_key, EmbeddedVeraRecovery};
+#[cfg(feature = "embedded-vera")]
 mod embedded_vera_config;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_devices;
@@ -162,7 +164,7 @@ pub use embedded_signer::{EmbeddedSigner, EmbeddedSignerError};
 #[cfg(feature = "embedded-vera")]
 pub use embedded_vera_config::{
     EmbeddedVeraActor, EmbeddedVeraConfig, EmbeddedVeraDeployment, EmbeddedVeraDevice,
-    EmbeddedVeraNode, EmbeddedVeraPolicy, EmbeddedVeraTrust,
+    EmbeddedVeraNode, EmbeddedVeraPolicy, EmbeddedVeraTransport, EmbeddedVeraTrust,
 };
 pub use error::{Error, Result};
 pub use events::EventName;
@@ -189,9 +191,11 @@ pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
 #[cfg(feature = "vera")]
+pub use vera::vera_rs::Mldsa65FinalityConfig;
+#[cfg(feature = "vera")]
 pub use vera_config::{VeraActor, VeraConfig};
-/// The embedded Vera host's types: a deployment's key material, the
-/// account's devices, term certificates and what a switch reports.
+/// The embedded Vera host's deployment, device, term certificate, and
+/// switch types.
 #[cfg(feature = "embedded-vera")]
 pub use vera_embedded;
 pub use zeroize::Zeroizing;
