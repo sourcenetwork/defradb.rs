@@ -104,7 +104,8 @@ pub struct NewNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
     /// The vector rebuild and merge sweep interval of a Rust node hosted by the
-    /// test harness: raised to keep a pending write out of the graph.
+    /// test harness: it delays the startup sweep too, so raising it keeps a
+    /// pending write out of the graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_rebuild_sweep_ms: Option<u64>,
     /// A Rust node whose vector indexes may keep this many bytes in memory
@@ -402,13 +403,7 @@ impl Op for NewNode {
         }
         let embedding_url = self.embedding_url(client)?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
-        if (self.deferred_index_sweep_ms.is_some() || self.vector_rebuild_sweep_ms.is_some())
-            && (self.own_process || state.client_type() == ClientType::GoHttp)
-        {
-            return Err(Failure::unsupported(
-                "deferredIndexSweepMs requires a Rust node hosted by the test harness",
-            ));
-        }
+        self.check_sweep_settings(state.client_type())?;
         let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
         if self.query_timeout_secs.is_some() && state.client_type() == ClientType::GoHttp {
             return Err(Failure::unsupported(format!(
@@ -1131,6 +1126,36 @@ impl NewNode {
         Ok(())
     }
 
+    /// Neither sweep interval exists in Go's harness, and a process node is
+    /// given neither, so each one set needs a Rust node the harness hosts.
+    fn check_sweep_settings(&self, client: ClientType) -> Result<(), Failure> {
+        let supplied: Vec<&str> = [
+            (
+                "deferredIndexSweepMs",
+                self.deferred_index_sweep_ms.is_some(),
+            ),
+            (
+                "vectorRebuildSweepMs",
+                self.vector_rebuild_sweep_ms.is_some(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, supplied)| supplied.then_some(name))
+        .collect();
+        if supplied.is_empty() || !(self.own_process || client == ClientType::GoHttp) {
+            return Ok(());
+        }
+        let needs = match supplied.len() {
+            1 => "it needs",
+            _ => "they need",
+        };
+        Err(Failure::unsupported(format!(
+            "{} argument {} under {client:?}: {needs} a Rust node hosted by the test harness",
+            Self::name(),
+            supplied.join(" and "),
+        )))
+    }
+
     /// How many times the node re-runs a transaction that lost a race. Go's
     /// harness has no such option, so a Go node cannot take it.
     fn max_txn_retries(&self, client: ClientType) -> Result<Option<u32>, Failure> {
@@ -1228,6 +1253,49 @@ mod tests {
             ..Default::default()
         };
         assert!(NewNode::check_own_process_node(ClientType::GoHttp, &go).is_ok());
+    }
+
+    /// Only the sweep options the scenario set are named, so a scenario that
+    /// sets just the vector rebuild sweep is not told about the deferred one.
+    #[test]
+    fn the_sweep_refusal_names_the_option_the_scenario_set() {
+        let refuses = |node: NewNode, client: ClientType| {
+            node.check_sweep_settings(client).unwrap_err().to_string()
+        };
+        let rebuild = NewNode {
+            vector_rebuild_sweep_ms: Some(1),
+            ..Default::default()
+        };
+        let message = refuses(rebuild.clone(), ClientType::GoHttp);
+        assert!(message.contains("vectorRebuildSweepMs"), "{message}");
+        assert!(!message.contains("deferredIndexSweepMs"), "{message}");
+
+        let deferred = NewNode {
+            deferred_index_sweep_ms: Some(1),
+            ..Default::default()
+        };
+        let message = refuses(deferred, ClientType::GoHttp);
+        assert!(message.contains("deferredIndexSweepMs"), "{message}");
+
+        let both = NewNode {
+            deferred_index_sweep_ms: Some(1),
+            ..rebuild
+        };
+        let message = refuses(both, ClientType::GoHttp);
+        assert!(message.contains("deferredIndexSweepMs"), "{message}");
+        assert!(message.contains("vectorRebuildSweepMs"), "{message}");
+    }
+
+    /// A Rust node the harness hosts takes either sweep interval.
+    #[test]
+    fn a_hosted_rust_node_takes_a_sweep_interval() {
+        let node = NewNode {
+            deferred_index_sweep_ms: Some(1),
+            vector_rebuild_sweep_ms: Some(1),
+            ..Default::default()
+        };
+        assert!(node.check_sweep_settings(ClientType::InProcess).is_ok());
+        assert!(node.check_sweep_settings(ClientType::RustHttp).is_ok());
     }
 
     /// A CLI-configured node keeps a port its flags name, `defradb start`'s

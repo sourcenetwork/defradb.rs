@@ -524,7 +524,7 @@ Two kinds of vector index keep writes apart from their graph: a trained DISKANN 
 
 On a field whose vector indexes keep no pending writes (synchronous HNSW, FLAT, IVF and SSG indexes), and on a field with no vector index, the option changes nothing: every shape runs, and a page the index cannot fill still reads the collection.
 
-The deferred backlog's part is checked by the db tests `index::deferred_vector::a_graph_only_search_leaves_out_the_backlog` and `a_graph_only_search_of_an_empty_graph_returns_nothing`: the node drains a deferred index on every commit, so no client scenario can hold a write in the backlog for a query to skip.
+The deferred backlog's part is checked by the db tests `index::deferred_vector::a_graph_only_search_leaves_out_the_backlog` and `a_graph_only_search_of_an_empty_graph_returns_nothing`. A commit asks for a drain rather than running or waiting for one: it wakes the drain task, which applies the backlog on its own worker, so a client query issued right after a write can still find that write pending and skip it. No client scenario is built on that race, which is why the backlog's part is a db test.
 
 # `defra.query.simple.similarity.graph_only.answered_by_the_index`: Only the shapes the vector index answers run graph-only
 
@@ -536,9 +536,9 @@ A graph-only query on such an index must be answered from the vector index: orde
 # `defra.query.simple.similarity.graph_only.subscription`: A graph-only subscription is refused before it opens
 
 - **Parents:** ["defra.query.simple.similarity.graph_only"]
-- **Scenarios:** ["query::simple::with_similarity_graph_only::a_graph_only_subscription_on_a_vector_index_is_refused_before_opening"]
+- **Scenarios:** ["query::simple::with_similarity_graph_only::a_graph_only_subscription_on_a_vector_index_is_refused_before_opening", "query::simple::with_similarity_graph_only::a_graph_only_subscription_under_a_join_is_refused_before_opening"]
 
-A subscription that selects `includePending: false` on such an index is refused before it opens, with the refusal an unrouted shape gets: every event-scoped query carries the event's `docID` and `cid`, which the vector index never answers. The open check runs before the first event is rendered, so no client is handed a stream that would fail on every update.
+A subscription that selects `includePending: false` on such an index is refused before it opens, with the refusal an unrouted shape gets: every event-scoped query carries the event's `docID` and `cid`, which the vector index never answers. The open check runs before the first event is rendered, so no client is handed a stream that would fail on every update. It looks through a `_join` as well as through relations: a join names its target collection outright rather than a relation field of the parent, and a graph-only selection under one is refused the same way.
 
 # `defra.query.simple.similarity.graph_only.chunk`: A graph-only chunk similarity follows the same rules
 

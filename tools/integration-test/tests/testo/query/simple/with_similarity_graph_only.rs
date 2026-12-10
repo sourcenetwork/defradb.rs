@@ -21,7 +21,7 @@ const WIDER_THAN_THE_BUDGET: usize = 4_097;
 
 /// Keep the post-training write pending for the assertions that skip it: both
 /// the drain that would apply it and the sweep that would merge it into the
-/// graph are pushed past any test's lifetime.
+/// graph (its startup run included) are pushed past any test's lifetime.
 const NO_SWEEP_MS: u64 = 24 * 60 * 60 * 1_000;
 
 const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
@@ -46,6 +46,22 @@ const DEFERRED_DISKANN_SDL: &str = r#"
         vector: [Float32!] @index(vector: {
             dimensions: 2,
             maintenance: DEFERRED,
+            diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
+        })
+    }
+"#;
+
+/// A `User` whose `Book` target carries a DISKANN index, reached through a
+/// `_join`: the join names its collection outright rather than a relation
+/// field, which is the case the open check has to resolve.
+const USERS_AND_BOOKS_SDL: &str = r#"
+    type User {
+        name: String
+    }
+    type Book {
+        name: String
+        vector: [Float32!] @index(vector: {
+            dimensions: 2,
             diskann: {metric: COSINE, R: 8, lBuild: 8, lSearch: 8, m: 1}
         })
     }
@@ -485,6 +501,37 @@ fn a_graph_only_subscription_on_a_vector_index_is_refused_before_opening() {
                 subscription: "stream".into(),
                 request: Some(
                     "subscription { User(order: {_alias: {sim: DESC}}, limit: 1) { name sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } }"
+                        .into(),
+                ),
+                expected_error: Some(UNROUTED_ERROR.into()),
+                ..Default::default()
+            }
+            .into(),
+        ],
+    );
+}
+
+/// A `_join` names its target collection outright, so the open check has to
+/// look through the join as well as through relations: a child under one is
+/// refused too, not handed a stream that drops the option on every event.
+#[test]
+#[mantra_macros::req_test("defra.query.simple.similarity.graph_only.subscription")]
+fn a_graph_only_subscription_under_a_join_is_refused_before_opening() {
+    run_over(
+        integration_test::scenario_id!(),
+        SUBSCRIPTION_CLIENTS,
+        vec![
+            collection(USERS_AND_BOOKS_SDL),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({ "name": "graph-near", "vector": [0.9, 0.1] })),
+                ..Default::default()
+            }
+            .into(),
+            SubscriptionRequest {
+                subscription: "stream".into(),
+                request: Some(
+                    "subscription { User { name _join(collection: \"Book\", on: {name: \"name\"}) { sim: SIMILARITY(vector: {vector: [1, 0], includePending: false}) } } }"
                         .into(),
                 ),
                 expected_error: Some(UNROUTED_ERROR.into()),

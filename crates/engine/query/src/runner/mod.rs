@@ -805,10 +805,16 @@ where
                 let crate::mapper::Requestable::Select(nested) = field else {
                     continue;
                 };
-                if let Some(target) = self
-                    .related_collection(&collection, &nested.field.name, &mut collections)
-                    .await?
-                {
+                // A `_join` names its collection outright, so it is no relation
+                // field of the parent and the relation lookup would skip it.
+                let target = match nested.general_join.is_some() {
+                    true => self.get_collection(&nested.collection_name).await.ok(),
+                    false => {
+                        self.related_collection(&collection, &nested.field.name, &mut collections)
+                            .await?
+                    }
+                };
+                if let Some(target) = target {
                     worklist.push((nested, target));
                 }
             }
