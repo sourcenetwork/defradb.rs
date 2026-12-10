@@ -232,6 +232,7 @@ where
             .with_pending_lease(coordinator.manager().pending_dag_lease(root_cid))
             .with_peer_permit(peer_permit)
             .with_block_sync_completions(coordinator.manager().block_sync_completion_tracker())
+            .with_block_sync_timeout(coordinator.block_sync_timeout())
             .with_rooted_provider_discovery();
 
         let attempt = context.clone();

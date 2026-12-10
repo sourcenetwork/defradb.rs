@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use regolith::sync::SegQueue;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,10 @@ pub struct PushCommit {
     pub version_id: Text,
     /// String and integer field values, by field name.
     pub fields: Map<String, Value>,
+    /// Answer the target's CAR requests with the pushed blocks this many
+    /// milliseconds after each request. `None` holds them open unanswered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_sync_delay_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,9 +101,24 @@ impl Op for PushCommit {
         let addresses = addresses_of(state, &[self.target.as_str()])?;
         let fragment = genesis(&self.fields()?, self.version_id.as_str(), &author(0x11));
         let collection_id = self.collection_id.as_str().to_owned();
+        let block_sync_delay = self
+            .block_sync_delay_ms
+            .map(Duration::from_millis)
+            .unwrap_or(Duration::ZERO);
+        let serves_blocks = self.block_sync_delay_ms.is_some();
         let (peer, reply) = edge::testing::edge()
             .block_on(async move {
-                let peer = HostilePeer::dial(&addresses).await;
+                let peer = match serves_blocks {
+                    true => {
+                        HostilePeer::dial_serving_blocks_after(
+                            &addresses,
+                            fragment.clone(),
+                            block_sync_delay,
+                        )
+                        .await
+                    }
+                    false => HostilePeer::dial(&addresses).await,
+                };
                 let reply = peer.push_root(&fragment, &collection_id).await;
                 (peer, reply)
             })

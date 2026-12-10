@@ -3,11 +3,32 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use blockstore::Blockstore;
+use p2p::sync::{BLOCK_SYNC_COMPLETION_GRACE, MAX_DEADLINE_AHEAD};
 use p2p::transport::PeerId;
 use p2p::P2PTransport;
 use rapidhash::{HashSetExt, RapidHashSet};
 
 use crate::{P2PError, P2PErrorExt as _, P2PResult};
+
+const BLOCK_SYNC_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The wait for a block pinc accepted: its block-sync timeout, which starts
+/// once the request is written, plus [`BLOCK_SYNC_COMPLETION_GRACE`], the time
+/// the accepted blocks take to land. Any wait the clock holds is placed
+/// exactly; one it cannot hold leaves the deadline [`MAX_DEADLINE_AHEAD`] out
+/// instead of panicking.
+fn block_wait_deadline(now: web_time::Instant, timeout: std::time::Duration) -> web_time::Instant {
+    let wait = timeout.saturating_add(BLOCK_SYNC_COMPLETION_GRACE);
+    now.checked_add(wait)
+        .or_else(|| now.checked_add(MAX_DEADLINE_AHEAD))
+        .unwrap_or(now)
+}
+
+fn block_poll_interval(deadline: web_time::Instant) -> std::time::Duration {
+    deadline
+        .saturating_duration_since(web_time::Instant::now())
+        .min(BLOCK_SYNC_POLL_INTERVAL)
+}
 
 /// Trait for syncing collection versions via a generic transport.
 #[async_trait]
@@ -34,6 +55,7 @@ where
     merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
     db: Arc<db::DB<S>>,
     transport: T,
+    block_sync_timeout: std::time::Duration,
 }
 
 impl<S, B, T> Clone for DbTransportVersionSyncer<S, B, T>
@@ -48,6 +70,7 @@ where
             merge_handler: Arc::clone(&self.merge_handler),
             db: Arc::clone(&self.db),
             transport: self.transport.clone(),
+            block_sync_timeout: self.block_sync_timeout,
         }
     }
 }
@@ -80,12 +103,14 @@ where
         merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
         db: Arc<db::DB<S>>,
         transport: T,
+        block_sync_timeout: std::time::Duration,
     ) -> Self {
         Self {
             blockstore,
             merge_handler,
             db,
             transport,
+            block_sync_timeout,
         }
     }
 
@@ -94,8 +119,15 @@ where
         merge_handler: Arc<db::merge::DbMergeHandler<S, B>>,
         db: Arc<db::DB<S>>,
         transport: T,
+        block_sync_timeout: std::time::Duration,
     ) -> Arc<dyn TransportVersionSyncer> {
-        Arc::new(Self::new(blockstore, merge_handler, db, transport))
+        Arc::new(Self::new(
+            blockstore,
+            merge_handler,
+            db,
+            transport,
+            block_sync_timeout,
+        ))
     }
 }
 
@@ -105,7 +137,7 @@ async fn fetch_block<B, T>(
     network: &p2p::network::Network,
     transport: &T,
     peers: &[PeerId],
-    timeout_secs: u64,
+    timeout: std::time::Duration,
 ) -> P2PResult<bytes::Bytes>
 where
     B: Blockstore,
@@ -118,14 +150,18 @@ where
     request_block(network, transport, target_cid, peers)
         .await
         .map_err(|error| P2PError::transport(format!("block sync for {target_cid}: {error}")))?;
+    // The wait starts once the request is handed to pinc, so the hand-off is
+    // not taken out of the time the blocks have to land.
+    let deadline = block_wait_deadline(web_time::Instant::now(), timeout);
 
-    let timeout = std::time::Duration::from_secs(timeout_secs);
-    let start = web_time::Instant::now();
-    while start.elapsed() < timeout {
+    loop {
         if let Ok(Some(data)) = blockstore.get(&target_cid).await {
             return Ok(data);
         }
-        network.sleep(std::time::Duration::from_millis(100)).await;
+        if web_time::Instant::now() >= deadline {
+            break;
+        }
+        network.sleep(block_poll_interval(deadline)).await;
     }
 
     Err(P2PError::transport(format!(
@@ -139,6 +175,7 @@ async fn sync_lens<S, B, T>(
     transport: &T,
     db: &Arc<db::DB<S>>,
     connected_peers: &[PeerId],
+    block_sync_timeout: std::time::Duration,
 ) -> P2PResult<()>
 where
     S: storage::corekv::Store + 'static,
@@ -157,7 +194,7 @@ where
         &network,
         transport,
         connected_peers,
-        10,
+        block_sync_timeout,
     )
     .await?;
     let config_block: LensConfigBlock = serde_ipld_dagcbor::from_slice(&config_data)
@@ -171,7 +208,7 @@ where
             &network,
             transport,
             connected_peers,
-            10,
+            block_sync_timeout,
         )
         .await?;
         let module_block: LensModuleBlock =
@@ -185,7 +222,7 @@ where
             &network,
             transport,
             connected_peers,
-            10,
+            block_sync_timeout,
         )
         .await?;
         let wasm_block: LensWasmBlock =
@@ -204,7 +241,7 @@ where
                         &network,
                         transport,
                         connected_peers,
-                        10,
+                        block_sync_timeout,
                     )
                     .await?;
                     let decoded: serde_bytes::ByteBuf = serde_ipld_dagcbor::from_slice(&chunk_data)
@@ -293,11 +330,12 @@ where
                 tracing::warn!(cid = %version_cid, error = %error, "block sync failed");
                 continue;
             }
+            // The wait starts once the request is handed to pinc, so the
+            // hand-off is not taken out of the time the blocks have to land.
+            let deadline = block_wait_deadline(web_time::Instant::now(), self.block_sync_timeout);
 
-            let timeout = std::time::Duration::from_secs(30);
-            let start = web_time::Instant::now();
             let mut block_found = false;
-            while start.elapsed() < timeout {
+            loop {
                 let txn = match self.db.new_txn(true).await {
                     Ok(txn) => txn,
                     Err(error) => {
@@ -318,7 +356,8 @@ where
                         block_found = true;
                         break;
                     }
-                    Ok(false) => network.sleep(std::time::Duration::from_millis(100)).await,
+                    Ok(false) if web_time::Instant::now() >= deadline => break,
+                    Ok(false) => network.sleep(block_poll_interval(deadline)).await,
                     Err(error) => {
                         tracing::warn!(error = %error, "blockstore check failed");
                         break;
@@ -376,19 +415,20 @@ where
                         tracing::warn!(cid = %link_cid, error = %error, "block sync failed for link");
                         continue;
                     }
+                    // The wait starts once the request is handed to pinc, so
+                    // the hand-off is not taken out of the block's time.
+                    let deadline =
+                        block_wait_deadline(web_time::Instant::now(), self.block_sync_timeout);
 
-                    let link_timeout = std::time::Duration::from_secs(10);
-                    let link_start = web_time::Instant::now();
                     let mut link_found = false;
-                    while link_start.elapsed() < link_timeout {
+                    loop {
                         match self.blockstore.get(&link_cid).await {
                             Ok(Some(_)) => {
                                 link_found = true;
                                 break;
                             }
-                            Ok(None) => {
-                                network.sleep(std::time::Duration::from_millis(100)).await;
-                            }
+                            Ok(None) if web_time::Instant::now() >= deadline => break,
+                            Ok(None) => network.sleep(block_poll_interval(deadline)).await,
                             Err(error) => {
                                 tracing::warn!(cid = %link_cid, error = %error, "error waiting for link");
                                 break;
@@ -433,6 +473,7 @@ where
                             &self.transport,
                             &self.db,
                             &connected_peers,
+                            self.block_sync_timeout,
                         )
                         .await
                         {
@@ -444,5 +485,44 @@ where
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wait placed from a timeout past the clock's range must not panic and
+    /// must stay far in the future, so normal timeouts keep working next to it.
+    #[test]
+    fn an_unrepresentable_timeout_places_a_deadline_the_clock_holds() {
+        let now = web_time::Instant::now();
+        for timeout in [
+            BLOCK_SYNC_COMPLETION_GRACE,
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(300),
+            std::time::Duration::MAX,
+        ] {
+            let deadline = block_wait_deadline(now, timeout);
+            assert!(deadline > now, "{timeout:?}");
+            assert!(
+                deadline <= now + MAX_DEADLINE_AHEAD,
+                "{timeout:?} placed a deadline past the representable range"
+            );
+        }
+        assert!(block_wait_deadline(now, std::time::Duration::MAX) > now + MAX_DEADLINE_AHEAD / 2);
+        // A wait the clock holds is placed in full: the fallback is not a cap,
+        // so a timeout far past thirty years still gets its full grace.
+        let forty_years = std::time::Duration::from_secs(86_400 * 365 * 40);
+        assert_eq!(
+            block_wait_deadline(now, forty_years),
+            now.checked_add(forty_years + BLOCK_SYNC_COMPLETION_GRACE)
+                .expect("forty years is representable")
+        );
+        assert_eq!(
+            block_wait_deadline(now, std::time::Duration::from_secs(30)),
+            now.checked_add(std::time::Duration::from_secs(35))
+                .expect("35 seconds is representable")
+        );
     }
 }

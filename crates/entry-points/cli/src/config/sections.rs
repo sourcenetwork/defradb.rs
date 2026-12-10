@@ -500,6 +500,10 @@ pub struct NetConfig {
     /// dials a `wss://` hub carrier, such as a self-signed hub's own.
     #[serde(default)]
     pub pinc_hub_ca: Option<std::path::PathBuf>,
+    /// Seconds a block sync (a CAR fetch) waits for a provider's blocks once
+    /// its request is written. Default: 30.
+    #[serde(default = "default_p2p_block_sync_timeout")]
+    pub p2p_block_sync_timeout: u64,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
     #[serde(default = "default_rate_limit_burst")]
     pub p2p_rate_limit_burst: u32,
@@ -550,6 +554,9 @@ fn default_pinc_max_connections() -> usize {
 fn default_rate_limit_burst() -> u32 {
     500
 }
+fn default_p2p_block_sync_timeout() -> u64 {
+    defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT.as_secs()
+}
 fn default_rate_limit_rate() -> f64 {
     50.0
 }
@@ -589,6 +596,7 @@ impl Default for NetConfig {
             pinc_hubs: Vec::new(),
             pinc_max_connections: default_pinc_max_connections(),
             pinc_hub_ca: None,
+            p2p_block_sync_timeout: default_p2p_block_sync_timeout(),
             p2p_rate_limit_burst: default_rate_limit_burst(),
             p2p_rate_limit_rate: default_rate_limit_rate(),
             p2p_max_doc_sync_request_doc_ids: default_max_doc_sync_request_doc_ids(),
@@ -619,6 +627,13 @@ impl NetConfig {
         )
     }
 
+    /// Treat zero as the default, as Go and the FFI do.
+    pub fn normalize_block_sync_timeout(&mut self) {
+        if self.p2p_block_sync_timeout == 0 {
+            self.p2p_block_sync_timeout = default_p2p_block_sync_timeout();
+        }
+    }
+
     /// Validate the network configuration: what the pinc endpoint would
     /// refuse at start is refused here first, with the endpoint's words.
     pub fn validate(&self) -> Result<()> {
@@ -641,6 +656,25 @@ impl NetConfig {
         defra_pinc::PincEndpointConfig::check_max_connections(self.pinc_max_connections)
             .map_err(|e| Error::InvalidConfig(e.to_string()))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod block_sync_timeout_tests {
+    use super::*;
+
+    #[test]
+    fn a_zero_block_sync_timeout_uses_the_default() {
+        let mut config = NetConfig {
+            p2p_block_sync_timeout: 0,
+            ..Default::default()
+        };
+        config.normalize_block_sync_timeout();
+        assert_eq!(
+            config.p2p_block_sync_timeout,
+            default_p2p_block_sync_timeout()
+        );
+        assert!(config.validate().is_ok());
     }
 }
 

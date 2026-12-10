@@ -137,7 +137,10 @@ fn an_acked_root_is_dispatched_within_a_quantum_of_trickling_holders() {
             transport,
             blockstore.clone(),
             crate::network::Network::on(edge.clone()),
-            SyncConfig::default(),
+            SyncConfig {
+                block_sync_timeout: Duration::from_secs(300),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();

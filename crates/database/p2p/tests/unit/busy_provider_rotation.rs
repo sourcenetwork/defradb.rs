@@ -85,7 +85,11 @@ async fn a_busy_reply_ends_the_window_at_once_as_busy_not_stalled() {
         &f.blockstore,
         &PeerId::new("remote-peer".to_string()),
         &f.alt_context(),
-        ClosureDepth::initial(),
+        FetchWindow {
+            depth: ClosureDepth::initial(),
+            deadline: crate::rt::time::Instant::now()
+                + f.alt_context().block_sync_completion_watchdog(),
+        },
     )
     .await;
 
