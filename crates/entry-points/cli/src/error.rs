@@ -261,6 +261,9 @@ pub enum Error {
     #[error("invalid identifier: {0}")]
     InvalidIdentifier(String),
 
+    #[error("{reason}. Field: {field}")]
+    InvalidIndexField { field: String, reason: &'static str },
+
     #[error("invalid vector index config: {0}")]
     InvalidVectorIndexConfig(String),
 

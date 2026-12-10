@@ -1,0 +1,24 @@
+use super::{Axis::*, Property, Tier::*};
+
+pub(super) const CRATES: &str = "cli, http";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "Index create output",
+        name: "INV_Directions / INV_Identity / INV_KindFields",
+        axis: Tla,
+        anchor: "crates/entry-points/cli/src/commands/client/index.rs IndexNewArgs::execute; crates/entry-points/cli/src/commands/client/index_fields.rs parse; crates/entry-points/cli/src/commands/client/http_client/index.rs HttpClient::index_create_description_with_build_mode; crates/surfaces/http/src/handlers/index/go_description.rs GoIndexDescription::serialize",
+        model_ref: "MC_IndexCreateOutput_{Green,Red_Id,Red_Kind,Red_Fields,Red_Direction}.cfg",
+        tiers: &[Behavioral],
+        bound_by: "tools/integration-test/tests/testo/index/new_output.rs client_index_new_prints_the_public_json_shape, client_index_new_preserves_descending_fields, client_index_new_preserves_vector_configuration, malformed_index_field_directions_are_refused; crates/surfaces/http/tests/vector_index_api.rs an_ordered_response_keeps_the_go_wire_shape, the_response_reports_the_kind",
+    },
+    Property {
+        family: "Index create output",
+        name: "IndexCreateOutput.ordered_fields / vector_fields / print_unchanged / desc_preserved / invalid_refused",
+        axis: Lean,
+        anchor: "crates/surfaces/http/src/handlers/index/go_description.rs GoIndexDescription::serialize; crates/entry-points/cli/src/commands/client/index_fields.rs parse; crates/entry-points/cli/src/commands/client/index.rs IndexNewArgs::execute",
+        model_ref: "IndexCreateOutput (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/cli/tests/client/index_fields.rs field_directions_match_go_cli_syntax, malformed_fields_are_not_silently_defaulted; crates/surfaces/http/tests/vector_index_api.rs an_ordered_response_keeps_the_go_wire_shape, the_response_reports_the_kind",
+    },
+];

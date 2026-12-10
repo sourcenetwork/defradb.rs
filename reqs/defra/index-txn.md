@@ -309,9 +309,9 @@ With `type User { name: String @index(unique: true) age: Int }`, an explicit tra
 # `defra.index.cli.new-output`: `client index new` prints Go's public JSON shape
 
 - **Parents:** ["go.index.definition.create"]
-- **Scenarios:** ["index::new_output::client_index_new_prints_the_public_json_shape"]
+- **Scenarios:** ["index::new_output::client_index_new_prints_the_public_json_shape", "index::new_output::client_index_new_preserves_descending_fields", "index::new_output::client_index_new_preserves_vector_configuration", "index::new_output::malformed_index_field_directions_are_refused"]
 
-`defradb client index new` against a Rust node prints one machine-readable JSON object with `name`, `collection`, `fields` (each with `name` and `direction` as `ASC` or `DESC`), and `unique`. For an ordinary index it omits the node's internal `ID`, `Kind`, and `KindDescription` fields. Kind-specific indexes keep their kind configuration in the same CLI output, and `index list` and `index delete` keep their existing output.
+`defradb client index new` prints the server's index description, as Go's CLI does: `Name`, `ID`, `Fields` (each with `Name` and `Descending`), `Kind`, `KindDescription` and `Unique`. Ordered kind descriptions include `Unique` and the same `Fields`; vector descriptions include their field names and vector configuration. Fields accept `name`, `name:ASC` or `name:DESC`, with case-insensitive directions and ASC as the default. An invalid direction fails with `invalid order: expected ASC or DESC. Field: <input>`; more than one colon fails with `invalid or malformed field description. Field: <input>`. Neither refusal creates an index. Index listing and deletion keep their existing output, with listing descriptions also carrying the complete kind fields.
 
 # `go.txn.definitions.commit-visible`: Committed definition changes take effect
 

@@ -12,11 +12,11 @@ use crate::error::Result;
 
 /// Go's index create body (`client.IndexDescriptionCreateRequest`).
 #[derive(Debug, Serialize)]
-struct GoIndexCreateRequest {
+struct GoIndexCreateRequest<'fields> {
     #[serde(rename = "Name", skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     #[serde(rename = "Fields")]
-    fields: Vec<GoIndexedField>,
+    fields: &'fields [schema::IndexedFieldDescription],
     #[serde(rename = "Unique", skip_serializing_if = "std::ops::Not::not")]
     unique: bool,
     #[serde(rename = "Vector", skip_serializing_if = "Option::is_none")]
@@ -201,15 +201,42 @@ impl HttpClient {
         fulltext: Option<schema::FullTextIndexDescription>,
         build_in_background: bool,
     ) -> Result<IndexInfo> {
+        let fields = fields
+            .iter()
+            .map(|name| schema::IndexedFieldDescription { name: name.clone(), descending: false })
+            .collect::<Vec<_>>();
+        let response = self
+            .index_create_description_with_build_mode(
+                txn,
+                collection,
+                &fields,
+                name,
+                unique,
+                vector,
+                fulltext,
+                build_in_background,
+            )
+            .await?;
+        let created: GoIndexDescription = serde_json::from_value(response)?;
+        Ok(created.into_info(collection))
+    }
+
+    /// The unmodified create response, including its assigned ID and kind fields.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn index_create_description_with_build_mode(
+        &self,
+        txn: Option<&str>,
+        collection: &str,
+        fields: &[schema::IndexedFieldDescription],
+        name: Option<&str>,
+        unique: bool,
+        vector: Option<Value>,
+        fulltext: Option<schema::FullTextIndexDescription>,
+        build_in_background: bool,
+    ) -> Result<Value> {
         let request = GoIndexCreateRequest {
             name: name.map(|s| s.to_string()),
-            fields: fields
-                .iter()
-                .map(|name| GoIndexedField {
-                    name: name.clone(),
-                    descending: false,
-                })
-                .collect(),
+            fields,
             unique,
             vector,
             fulltext,
@@ -217,12 +244,11 @@ impl HttpClient {
         };
         let path = format!("collections/{}/indexes", encode(collection));
         let body = serde_json::to_string(&request)?;
-        let created: GoIndexDescription = self
-            .send(Method::POST, &path, &[], Some(body), txn)
+        self.send(Method::POST, &path, &[], Some(body), txn)
             .await?
             .json()
-            .await?;
-        Ok(created.into_info(collection))
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn index_list(&self, collection: Option<&str>) -> Result<Vec<IndexInfo>> {
@@ -295,13 +321,13 @@ mod tests {
     use super::GoIndexDescription;
 
     #[test]
-    fn an_ordered_create_response_prints_the_go_cli_shape() {
+    fn an_ordered_response_keeps_the_legacy_sdk_projection() {
         let served = json!({
             "Name": "Book_title_ASC",
             "ID": 1,
             "Fields": [{"Name": "title", "Descending": false}],
             "Kind": 0,
-            "KindDescription": {"Unique": false},
+            "KindDescription": {"Unique": false, "Fields": [{"Name": "title", "Descending": false}]},
             "Unique": false
         });
 

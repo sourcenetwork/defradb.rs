@@ -54,22 +54,17 @@ pub struct GoIndexedFieldDescription {
 }
 
 /// Go-compatible index description response.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct GoIndexDescription {
     /// Index name.
-    #[serde(rename = "Name")]
     pub name: String,
     /// Index ID (local identifier).
-    #[serde(rename = "ID")]
     pub id: u32,
     /// Indexed fields.
-    #[serde(rename = "Fields")]
     pub fields: Vec<GoIndexedFieldDescription>,
     /// Kind and kind-specific config.
-    #[serde(flatten)]
     pub kind: schema::IndexKind,
     /// Whether the index enforces uniqueness.
-    #[serde(rename = "Unique")]
     pub unique: bool,
 }
 
@@ -515,7 +510,9 @@ mod tests {
         assert!(json.contains("\"ID\":1"));
         assert!(json.contains("\"Fields\""));
         assert!(json.contains("\"Kind\":0"));
-        assert!(json.contains("\"KindDescription\":{\"Unique\":true}"));
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["KindDescription"]["Unique"], true);
+        assert_eq!(parsed["KindDescription"]["Fields"], parsed["Fields"]);
         assert!(json.contains("\"Unique\":true"));
     }
 }
