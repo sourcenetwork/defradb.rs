@@ -21,6 +21,7 @@ const SDL: &str = r#"
 
     type Book @index(includes: [{field: "_authorID"}, {field: "title"}]) {
         title: String
+        note: String
         author: Author
     }
 "#;
@@ -49,6 +50,35 @@ fn authors_and_books() -> Vec<Action> {
         doc("Book", "b", json!({ "title": "b", "author": m::r("ann") })).into(),
         doc("Book", "c", json!({ "title": "c", "author": m::r("bob") })).into(),
     ]
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.query.composite-prefix-scan")]
+fn full_key_match_on_a_non_unique_composite_index_returns_every_document_with_those_values() {
+    let mut actions = authors_and_books();
+    // A second book by Ann titled "a", told apart by its unindexed note: two
+    // documents share every indexed field's value, and the index is not unique.
+    actions.push(
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({ "title": "a", "note": "a second copy", "author": m::r("ann") })),
+            ..Default::default()
+        }
+        .into(),
+    );
+    actions.push(
+        Request {
+            request: Text::concat([
+                Text::from(r#"query { Book(filter: {_authorID: {_eq: ""#),
+                Text::reference("ann"),
+                Text::from(r#""}, title: {_eq: "a"}}) { title } }"#),
+            ]),
+            expected_data: json!({ "Book": [{ "title": "a" }, { "title": "a" }] }),
+            ..Default::default()
+        }
+        .into(),
+    );
+    scenario(integration_test::scenario_id!(), actions).execute();
 }
 
 fn scenario(id: &'static str, actions: Vec<Action>) -> TestCase {
