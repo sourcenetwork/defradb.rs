@@ -1,0 +1,305 @@
+---- MODULE ViewEligibility ----
+\* The story. In the first release of view sync, only a view over public
+\* sources may travel between nodes: a view with no policy, none of whose
+\* source collections (read by its query directly, through a relation, or
+\* through a migration) has a policy. Encrypted source documents do not decide
+\* anything here: every view skips them on every node. Policies are local:
+\* they are never carried in a synced definition block, so each node decides
+\* a view's eligibility from its own definitions, and two nodes can disagree
+\* about the same view.
+\*
+\* Who acts:
+\*   - each node, which maintains the view and writes new versions of it
+\*     whatever its eligibility (local maintenance is unaffected);
+\*   - each node's send paths: a direct push to a replicator, a broadcast on
+\*     the view's topic, a pull answer or a deferred group fetch, and the
+\*     retry replay of a direct push; here a "direct" send stands for a push,
+\*     which leaves a retry marker and gets a reply, a "broadcast" for a topic
+\*     message, which gets none, and a "pull" for an answer to a pull or fetch;
+\*   - the network, which can lose a direct push, leaving its marker for the
+\*     replay;
+\*   - each node's admission, which takes a received version or refuses it,
+\*     answering a direct push with ViewNotSyncable (a final answer: the
+\*     sender clears its marker) and dropping a broadcast;
+\*   - a user, who activates a new version of a source collection that adds
+\*     a policy, or one that removes it. From the commit that makes the view
+\*     ineligible on a node, it is neither sent nor taken there, the node
+\*     unsubscribes from the view's topic and logs once, naming the view and
+\*     the reason; its retry markers stay, and replays skip them. From the
+\*     commit that makes it eligible again, the node resubscribes and sends
+\*     and takes it again; the kept markers are replayed.
+\*
+\* What must never happen: a node sends (a push, broadcast, replay, pull or
+\* fetch answer) a version of a view that is not eligible on it at the time of
+\* the send, or admits one that is not eligible on it at the time of the
+\* admission, even when the other node holds the view eligible; a node's
+\* subscription disagrees with its eligibility after a commit; a node logs
+\* the same change twice; a sender drops a retry marker without an answer
+\* from the receiver. And what was sent before stays sent: a node never drops
+\* versions it already holds because the view became ineligible.
+\*
+\* Code it models (planned code is marked so; the rest exists today and changes):
+\*   crates/database/p2p/src/sync/receive_gate.rs   ArrivalRefusal (the ViewNotSyncable refusal)
+\*   crates/surfaces/p2p-adapter/src/retry.rs       run_retry_pass (the replay, which skips an
+\*                                                  ineligible view and keeps its markers)
+\*   crates/surfaces/p2p-adapter/src/peer.rs        add_p2p_collections, add_replicator (the refusal
+\*                                                  to add an ineligible view, naming the reason)
+\*   crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version (the commit
+\*                                                  that makes a view ineligible or eligible again)
+\* Planned code, named by module path as no file exists yet:
+\*   planned: db::view::sync::eligibility::view_sync_eligibility (decides from this node's own
+\*            definitions: the view, every source through the query, relations and migrations)
+\*   planned: p2p::sync::view_push (the push, broadcast and fetch send checks)
+\*   planned: p2p::sync::view_admit (the admission check)
+\*   planned: p2p::sync::view_topic (unsubscribing and resubscribing at the activating commit)
+EXTENDS Naturals, FiniteSets
+
+CONSTANTS
+  Nodes,        \* the nodes that hold the view
+  W,            \* how many versions each node writes
+  Activations,  \* how many source versions that add or remove a policy may be activated
+  Disagree,     \* "On": the last node's related source has a policy from the start | "Off": all agree
+  Check,        \* "AsItRuns": every send and admission checks eligibility as it runs |
+                \* "AtSubscribe" (bug): the node decided once, when it first subscribed
+  Sides,        \* "Both": sender and receiver each check | "SenderOnly" (bug): the receiver does not
+  Reach,        \* "All": the check reads every source through the query, relations and migrations |
+                \* "DirectOnly" (bug): it reads the view and its direct source only
+  Logging,      \* "Once": a node logs once when the view becomes ineligible | "Every" (bug): on each refusal too
+  Keep,         \* "On": what a node holds stays | "Purge" (bug): it drops received versions on becoming ineligible
+  Resume,       \* "On": the commit that makes the view eligible again resubscribes | "Off" (bug): it does not
+  Markers       \* "Keep": an ineligible sender keeps its retry markers | "Drop" (bug): it drops them
+
+\* Every constant takes one of its allowed values.
+ASSUME W \in Nat /\ Activations \in Nat /\ Disagree \in {"On", "Off"}
+ASSUME Check \in {"AsItRuns", "AtSubscribe"} /\ Sides \in {"Both", "SenderOnly"}
+ASSUME Reach \in {"All", "DirectOnly"} /\ Logging \in {"Once", "Every"} /\ Keep \in {"On", "Purge"}
+ASSUME Resume \in {"On", "Off"} /\ Markers \in {"Keep", "Drop"}
+
+\* What a view's eligibility reads: the view itself, its direct source, a
+\* source it reaches through a relation, and one it reaches through a migration.
+Sources == {"view", "direct", "related", "migrated"}
+\* What the check reads: everything, or, in the bug, the view and its direct source.
+CheckedSources == IF Reach = "All" THEN Sources ELSE {"view", "direct"}
+\* A version of the view: the node that wrote it and its number there.
+Versions == Nodes \X (1..W)
+\* How a version travels: a push with a reply, a topic message, or a pull or fetch answer.
+Kinds == {"direct", "broadcast", "pull"}
+\* The node that starts out disagreeing, when Disagree is On.
+Last == CHOOSE n \in Nodes : TRUE
+
+VARIABLES
+  policy,     \* per node, per source: whether its active version has a policy there
+  has,        \* per node: the versions of the view it holds
+  written,    \* per node: how many versions it has written
+  msgs,       \* versions in flight: [from, to, v, kind, se] (se: ghost, the sender's true eligibility at the send)
+  marker,     \* per node: the retry markers of its direct pushes, as <<receiver, version>>
+  subscribed, \* per node: whether it is subscribed to the view's topic
+  subOk,      \* per node: what the check said when it first subscribed (all the bug looks at)
+  replies,    \* direct pushes refused with ViewNotSyncable
+  logs,       \* per node: how many times it logged the view becoming ineligible
+  trans,      \* ghost, per node: how many times the view became ineligible there
+  badSend,    \* ghost: a node sent while the view was not eligible on it
+  badFlow,    \* ghost: a node admitted while the view was not eligible on it, or from a sender on which it was not
+  lost,       \* ghost: a node dropped versions it held
+  markerLost, \* ghost: a sender dropped a retry marker with no answer from its receiver
+  actLeft     \* activations left
+
+\* Every variable, for stuttering.
+vars == <<policy, has, written, msgs, marker, subscribed, subOk, replies, logs, trans, badSend,
+          badFlow, lost, markerLost, actLeft>>
+
+\* What each variable may hold.
+TypeOK ==
+  \* Each source of each node has a policy or not.
+  /\ policy \in [Nodes -> [Sources -> BOOLEAN]]
+  \* Each node holds some versions and wrote a bounded number.
+  /\ has \in [Nodes -> SUBSET Versions] /\ written \in [Nodes -> 0..W]
+  \* Markers name a receiver and a version.
+  /\ marker \in [Nodes -> SUBSET (Nodes \X Versions)]
+  \* Flags are flags.
+  /\ subscribed \in [Nodes -> BOOLEAN] /\ subOk \in [Nodes -> BOOLEAN]
+
+\* The truth: the view is eligible on n by n's own definitions, every source included.
+Eligible(n) == \A s \in Sources : ~policy[n][s]
+\* What n's eligibility check computes (in the bug, reading too few sources).
+Checked(n) == \A s \in CheckedSources : ~policy[n][s]
+\* What n's send and admission paths go by: the check as they run, or, in the bug, the first subscription's answer.
+Decides(n) == IF Check = "AsItRuns" THEN Checked(n) ELSE subOk[n]
+
+\* The starting policies: none, except on the last node's related source when Disagree is On.
+Policy0 == [n \in Nodes |-> [s \in Sources |-> Disagree = "On" /\ n = Last /\ s = "related"]]
+
+\* Every node starts holding nothing, subscribed exactly where its check passes.
+Init ==
+  \* The starting definitions.
+  /\ policy = Policy0
+  \* No versions anywhere yet.
+  /\ has = [n \in Nodes |-> {}] /\ written = [n \in Nodes |-> 0]
+  \* Nothing in flight, owed a retry, refused or logged.
+  /\ msgs = {} /\ marker = [n \in Nodes |-> {}] /\ replies = {}
+  \* Adding the view to the P2P collections fails, naming the reason, where the check fails.
+  /\ subscribed = [n \in Nodes |-> Checked(n)] /\ subOk = [n \in Nodes |-> Checked(n)]
+  \* Nothing logged; no transitions yet.
+  /\ logs = [n \in Nodes |-> 0] /\ trans = [n \in Nodes |-> 0]
+  \* No ghost has fired.
+  /\ badSend = FALSE /\ badFlow = FALSE /\ lost = FALSE /\ markerLost = FALSE
+  \* The activation budget.
+  /\ actLeft = Activations
+
+\* Node n writes a new version of the view: local maintenance, whatever its eligibility.
+Write(n) ==
+  /\ written[n] < W
+  /\ written' = [written EXCEPT ![n] = written[n] + 1]
+  /\ has' = [has EXCEPT ![n] = has[n] \cup {<<n, written[n] + 1>>}]
+  \* Nothing else changes.
+  /\ UNCHANGED <<policy, msgs, marker, subscribed, subOk, replies, logs, trans, badSend, badFlow,
+                 lost, markerLost, actLeft>>
+
+\* Whether version v is already on its way to m.
+InFlight(m, v) == \E x \in msgs : x.to = m /\ x.v = v
+
+\* Put a message from n to m by path k on the wire, recording a send the view's
+\* ineligibility on n should have stopped.
+Emit(n, m, v, k) ==
+  /\ msgs' = msgs \cup {[from |-> n, to |-> m, v |-> v, kind |-> k, se |-> Eligible(n)]}
+  /\ badSend' = (badSend \/ ~Eligible(n))
+
+\* Node n sends version v to node m by path k. The send path checks
+\* eligibility as it runs; if the check fails nothing is sent. A direct push
+\* first writes its retry marker.
+Send(n, m, v, k) ==
+  \* A version n holds that m lacks, not already on its way to m, with no marker owed for it.
+  /\ n # m /\ v \in has[n] /\ v \notin has[m] /\ ~InFlight(m, v) /\ <<m, v>> \notin marker[n]
+  \* A broadcast goes only on a topic n is subscribed to.
+  /\ k = "broadcast" => subscribed[n]
+  \* The send path's check passes.
+  /\ Decides(n)
+  /\ Emit(n, m, v, k)
+  \* A direct push leaves a retry marker until the receiver answers.
+  /\ marker' = IF k = "direct" THEN [marker EXCEPT ![n] = marker[n] \cup {<<m, v>>}] ELSE marker
+  \* Nothing else changes.
+  /\ UNCHANGED <<policy, has, written, subscribed, subOk, replies, logs, trans, badFlow, lost,
+                 markerLost, actLeft>>
+
+\* The replay sweep resends a marked push whose message was lost. It checks
+\* eligibility as it runs: while the view is not eligible on n it skips the
+\* marker and keeps it.
+Replay(n, m, v) ==
+  \* A marker with nothing on the wire for it.
+  /\ <<m, v>> \in marker[n] /\ ~InFlight(m, v)
+  \* The replay's check passes; otherwise it skips.
+  /\ Decides(n)
+  /\ Emit(n, m, v, "direct")
+  \* Nothing else changes.
+  /\ UNCHANGED <<policy, has, written, marker, subscribed, subOk, replies, logs, trans, badFlow,
+                 lost, markerLost, actLeft>>
+
+\* The network loses a direct push; its marker stays for the replay.
+Lose(x) ==
+  /\ x \in msgs /\ x.kind = "direct"
+  /\ msgs' = msgs \ {x}
+  \* Nothing else changes.
+  /\ UNCHANGED <<policy, has, written, marker, subscribed, subOk, replies, logs, trans, badSend,
+                 badFlow, lost, markerLost, actLeft>>
+
+\* Node x.to receives message x. Its admission checks eligibility as it runs
+\* (in the bug, only the sender checked). If it fails, a direct push is answered
+\* with ViewNotSyncable, and a broadcast or pull answer is dropped. Either
+\* answer to a direct push clears the sender's marker.
+Receive(x) ==
+  /\ x \in msgs
+  /\ msgs' = msgs \ {x}
+  \* The sender clears its marker on the acknowledgement or the final refusal.
+  /\ marker' = IF x.kind = "direct" THEN [marker EXCEPT ![x.from] = marker[x.from] \ {<<x.to, x.v>>}]
+               ELSE marker
+  /\ LET m == x.to IN
+     IF Sides = "SenderOnly" \/ Decides(m)
+       \* Admitted: m holds the version; record a flow either side should have stopped.
+       THEN /\ has' = [has EXCEPT ![m] = has[m] \cup {x.v}]
+            /\ badFlow' = (badFlow \/ ~Eligible(m) \/ ~x.se)
+            /\ UNCHANGED <<replies, logs>>
+       \* Refused: the reply for a direct push; in the bug, a log line on every refusal.
+       ELSE /\ replies' = IF x.kind = "direct" THEN replies \cup {x} ELSE replies
+            /\ logs' = IF Logging = "Every" THEN [logs EXCEPT ![m] = logs[m] + 1] ELSE logs
+            /\ UNCHANGED <<has, badFlow>>
+  \* Nothing else changes.
+  /\ UNCHANGED <<policy, written, subscribed, subOk, trans, badSend, lost, markerLost, actLeft>>
+
+\* A user on node n activates a new version of source s that adds a policy
+\* (p TRUE) or removes it (p FALSE). The commit that turns the check
+\* unsubscribes and logs once, or resubscribes.
+Activate(n, s, p) ==
+  \* Bounded, and a change.
+  /\ actLeft > 0 /\ policy[n][s] # p
+  /\ actLeft' = actLeft - 1
+  /\ policy' = [policy EXCEPT ![n][s] = p]
+  /\ LET was == Checked(n)
+         \* What the check says after this commit.
+         now == \A u \in CheckedSources : ~(IF u = s THEN p ELSE policy[n][u])
+         \* The view really became ineligible on n with this commit.
+         became == Eligible(n) /\ p
+     IN
+     \* The commit unsubscribes where the check now fails, and resubscribes where
+     \* it passes again (the bugs: deciding once at subscribe, or never resuming).
+     /\ subscribed' = CASE Check = "AsItRuns" /\ was /\ ~now -> [subscribed EXCEPT ![n] = FALSE]
+                        [] Check = "AsItRuns" /\ ~was /\ now /\ Resume = "On" -> [subscribed EXCEPT ![n] = TRUE]
+                        [] OTHER -> subscribed
+     \* One log line, naming the view and the reason, when the check turns off.
+     /\ logs' = IF was /\ ~now THEN [logs EXCEPT ![n] = logs[n] + 1] ELSE logs
+     \* Count the true transition.
+     /\ trans' = IF became THEN [trans EXCEPT ![n] = trans[n] + 1] ELSE trans
+     \* What was sent before stays; in the bug, the node drops what it received.
+     /\ has' = IF Keep = "Purge" /\ became THEN [has EXCEPT ![n] = {v \in has[n] : v[1] = n}] ELSE has
+     /\ lost' = (lost \/ (Keep = "Purge" /\ became /\ \E v \in has[n] : v[1] # n))
+     \* The retry markers stay; in the bug, the sender drops them unanswered.
+     /\ marker' = IF Markers = "Drop" /\ was /\ ~now THEN [marker EXCEPT ![n] = {}] ELSE marker
+     /\ markerLost' = (markerLost \/ (Markers = "Drop" /\ was /\ ~now /\ marker[n] # {}))
+  \* Nothing else changes.
+  /\ UNCHANGED <<written, msgs, subOk, replies, badSend, badFlow>>
+
+\* Everything that can happen next.
+Next ==
+  \/ \E n \in Nodes : Write(n)
+  \/ \E n, m \in Nodes, v \in Versions, k \in Kinds : Send(n, m, v, k)
+  \/ \E n, m \in Nodes, v \in Versions : Replay(n, m, v)
+  \/ \E x \in msgs : Receive(x) \/ Lose(x)
+  \/ \E n \in Nodes, s \in Sources, p \in BOOLEAN : Activate(n, s, p)
+
+\* The whole behaviour (safety only).
+Spec == Init /\ [][Next]_vars
+
+\* ---------------------------------------------------------------------------
+\* What must always hold.
+
+\* No node ever sends (a push, broadcast, replay, pull or fetch answer) a version
+\* of a view not eligible on it at the time of the send.
+INV_NoSendIneligible == ~badSend
+
+\* No node ever admits a version of a view not eligible on it at the time of the
+\* admission, nor one sent while the view was not eligible on its sender:
+\* refusal in both directions, so two nodes that disagree exchange nothing.
+INV_FlowNeedsBoth == ~badFlow
+
+\* Only a direct push gets a ViewNotSyncable reply; a refused broadcast or pull
+\* answer is dropped without one.
+INV_RefusalNamed == \A x \in replies : x.kind = "direct"
+
+\* After every commit a node is subscribed exactly while the view is eligible
+\* on it: unsubscribed by the commit that makes it ineligible, resubscribed by
+\* the one that makes it eligible again.
+INV_SubscribedIffEligible == \A n \in Nodes : subscribed[n] = Eligible(n)
+
+\* A node logs once per time the view becomes ineligible on it.
+INV_LogOnce == \A n \in Nodes : logs[n] <= trans[n]
+
+\* What was sent before stays sent: no node drops versions it held.
+INV_SentStays == ~lost
+
+\* A sender drops a retry marker only on the receiver's answer, never because
+\* the view became ineligible on the sender.
+INV_MarkersKept == ~markerLost
+
+\* Every safety property at once.
+Safety == /\ INV_NoSendIneligible /\ INV_FlowNeedsBoth /\ INV_RefusalNamed /\ INV_SubscribedIffEligible
+          /\ INV_LogOnce /\ INV_SentStays /\ INV_MarkersKept
+====

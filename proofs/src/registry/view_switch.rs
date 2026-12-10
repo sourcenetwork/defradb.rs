@@ -1,0 +1,64 @@
+use super::{Axis::*, Property, Tier::*};
+
+/// The crates this family's models cover.
+pub(super) const CRATES: &str =
+    "db, p2p, p2p-adapter (view-only peers and view sync eligibility, #3647 stage 2)";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        // A view-only peer switches definitions only once its building
+        // generation covers the answered snapshot, in one validated write.
+        family: "View switch and sync eligibility (#3647 stage 2)",
+        name: "INV_ServingCovered / INV_AbandonedNeverServes / INV_NoWriteAbandoned / INV_ServesLast: a view-only peer never serves a building generation before its snapshot is covered, never serves or writes an abandoned one, and once no switch is pending serves the last activated definition",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version; crates/database/db/src/view/ops.rs DB::refresh_views",
+        model_ref: "MC_ViewSwitch_{Green,Green_Groups,Green_Peers,Red_SwitchArrived,Red_SwitchNoCheck,Red_AdmitNoCheck}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // Synced definitions arrive inactive; only a user's activation or
+        // refresh starts a switch.
+        family: "View switch and sync eligibility (#3647 stage 2)",
+        name: "INV_OnlyActivationStarts: only activation or refresh starts a switch, and a synced definition arrives inactive",
+        axis: Tla,
+        anchor: "crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta",
+        model_ref: "MC_ViewSwitch_{Green,Red_SyncActivates}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // The pull is retried at the edge, single-flight, capped backoff, a
+        // push under the building definition starting an attempt, with no
+        // deadline; the switch completes once a reachable peer serves it.
+        family: "View switch and sync eligibility (#3647 stage 2)",
+        name: "PROP_SwitchCompletes / INV_BackoffCapped / INV_PushStartsAttempt / INV_GaugeExact / INV_PendingExact: the switch completes once a reachable peer serves the definition, the backoff is capped, a push starts an attempt, defradb.view.switch.pending is 1 exactly while a switch waits, and the listing's Pending counts exactly the answered entries not yet admitted or superseded",
+        axis: Tla,
+        anchor: "crates/surfaces/p2p-adapter/src/retry.rs run_retry_pass; crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal",
+        model_ref: "MC_ViewSwitch_{Green,Green_Peers,Red_LiveRoot,Red_ExistCheck,Red_NoCap,Red_PushIgnored,Red_GaugeAttempt,Red_PendingBuildCount}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // Each node decides eligibility from its own policies, and every
+        // send, replay and admission path checks it as it runs.
+        family: "View switch and sync eligibility (#3647 stage 2)",
+        name: "INV_NoSendIneligible / INV_FlowNeedsBoth / INV_SubscribedIffEligible / INV_MarkersKept / INV_LogOnce / INV_SentStays: no node sends, replays or admits a version of a view ineligible on it (by policy) at that moment, refusal runs in both directions, a view eligible again resubscribes, an ineligible sender keeps its retry markers, the node logs once, and what was sent stays",
+        axis: Tla,
+        anchor: "crates/database/p2p/src/sync/receive_gate.rs ArrivalRefusal; crates/surfaces/p2p-adapter/src/peer.rs add_p2p_collections, add_replicator; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version",
+        model_ref: "MC_ViewEligibility_{Green,Green_Disagree,Red_AtSubscribe,Red_SenderOnly,Red_DirectOnly,Red_LogEvery,Red_Purge,Red_NoResume,Red_DropMarkers}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A node that gains the collections a view reads moves from view-only
+        // to maintaining at its next refresh, losing no source write.
+        family: "View switch and sync eligibility (#3647 stage 2)",
+        name: "INV_NoLostWrite / INV_RefreshMaintains / PROP_BecomesMaintainer: a build keeps the role it started with, a refresh replaces a running pull once the node holds every source, a write validates its read of h/vg/, so no maintained generation misses a write and a refresh called after the collection was added returns from a rebuild",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::refresh_views; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version",
+        model_ref: "MC_ViewRoleChange_{Green,Green_Writes,Red_JoinAny,Red_RoleAtSwitch,Red_WriteNoCheck}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+];

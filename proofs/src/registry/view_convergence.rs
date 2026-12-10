@@ -1,0 +1,63 @@
+use super::{Axis::*, Property, Tier::*};
+
+/// The crates this family's models cover.
+pub(super) const CRATES: &str = "db (view convergence across nodes, #3647 stage 2)";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        // Every node serves the same head once settled, and a node holding
+        // every source write serves the view over the merged sources.
+        family: "View convergence",
+        name: "Convergence / MergedOutput: settled nodes serve the same head, the view over the merged sources when a maintainer holds every write",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache; crates/building-blocks/crdt/src/field/lww.rs LwwField",
+        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_Counter,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Red_StringCidOrder,Red_CoverByRootAlone,Red_ReuseAncestor,Red_AdmissionOwesNothing,Red_StaleDropAlone,Red_SettledReachable,Red_SettledReachable_OneWay,Red_SettledReachable_ReExecute,Red_SettledReachable_ReExecuteBoth,Red_SettledReachable_SplitPersists,Red_SettledReachable_Counter}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A merge lists only heads whose read fields' writes its writer has applied.
+        family: "View convergence",
+        name: "MergeRanEveryHead: a version never lists a head whose values its writer never held",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
+        model_ref: "MC_ViewConvergence_{Red_NoPrecondition,Red_PreconditionBetweenHeads}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // Equivalent heads are not split, covered heads are not served, and
+        // an output other than the merged one shows as a split.
+        family: "View convergence",
+        name: "EquivalentNotSplit / CoveredNeverKept / SplitVisible",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
+        model_ref: "MC_ViewConvergence_{Red_EquivalentCountedSplit,Red_CoveredKept,Red_CounterEqualRootsHideSplit,Red_ValueLeaf}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // Once source writes stop, maintainers stop writing versions to each
+        // other: admission owes no drain for a head that already includes
+        // the node's own root, and no owed drain is cut short by the bound.
+        family: "View convergence",
+        name: "PROP_Settles / PrioBoundUnreached: nodes settle once writes stop; a head whose history has the node's own root owes no drain",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache",
+        model_ref: "MC_ViewConvergence_{Green_Synced,Green_SyncedLive,Green_OneWay,Green_SplitPersists,Green_ReExecute,Green_ReExecuteBoth,Red_AdmitAnyRoot}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A forged or missing CID set never lets a maintainer list a head,
+        // and a set kept while reachable lets it list once it has applied
+        // every write.
+        family: "View convergence",
+        name: "INV_ListedOnlyIfApplied / PROP_ListsOnceApplied: a leaf's CID set is used only if it hashes to the leaf, every block must be applied, and peers keep sets while a kept tree reaches them",
+        axis: Tla,
+        anchor: "crates/database/db/src/merge/merge_handler/field_ops.rs",
+        model_ref: "MC_ViewLeafSet_{Green,Red_NoHashCheck,Red_StoredNotApplied,Red_CurrentOnly}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+];
