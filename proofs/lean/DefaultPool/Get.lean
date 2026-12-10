@@ -6,30 +6,29 @@ import DefaultPool.Slot
 
 The story, in plain words. `default_pool()` first looks at the registration
 slot: a registered pool that runs is the answer. Only when none runs does it
-answer the started pool. `Pool::stop` uses this to time its own deadline: it
-shuts its pool down first and then asks, so the pool it stops no longer runs
-and cannot be the answer.
+answer the started pool. Native `Pool::stop` does not call this function: it
+waits on its pool's latch from a dedicated thread. A stopped pool is still
+never a default answer for any other caller.
 
 A tiny example. Pool 4 is registered and runs, and pool 9 was started on
-first use. `default_pool()` answers 4. Pool 4 is stopped: it shuts down, so
-it no longer runs, and the stop's own call answers 9.
+first use. `default_pool()` answers 4. Pool 4 is stopped: it shuts down, so it
+no longer runs, and a later call answers 9.
 
 What must never happen:
 * a running registered pool is passed over for the started one
   (`registered_wins`);
 * the started pool is answered while a registered pool runs
   (`started_only_when_none_runs`);
-* a stop times its deadline on the very pool it is stopping
-  (`stop_deadline_elsewhere`).
+* a stopped pool is selected as the default for a later caller
+  (`stopped_not_answered`).
 
 The moments in between (the slot loaded, then the pool checked, a pool
 registering or closing between them) are the TLA+ model
 `proofs/tla/DefaultPool.tla`; this file proves the choice itself for any
 pools.
 
-Rust anchors: `DefaultPool::get` (`crates/foundation/workers/src/pool/default.rs`) and
-`Pool::stop` (`crates/foundation/workers/src/pool/mod.rs`, its shutdown before its
-deadline's `timeout`).
+Rust anchor: `DefaultPool::get`
+(`crates/foundation/workers/src/pool/default.rs`).
 -/
 
 namespace DefaultPool
@@ -61,9 +60,8 @@ theorem started_only_when_none_runs (running : Running) (slot : Slot) (started :
   -- Unfold the answer; its look at the slot finds nothing running.
   simp [defaultOf, h]
 
--- Promise: a stop never times its deadline on the pool it stops, because it shut
--- that pool down before asking (and the started pool is not the one it stops).
-theorem stop_deadline_elsewhere (running : Running) (slot : Slot) (started p : Nat)
+-- Promise: a stopped pool is never selected by a later default lookup.
+theorem stopped_not_answered (running : Running) (slot : Slot) (started p : Nat)
     -- Given that `p`, the pool being stopped, no longer runs,
     (hp : running p = false)
     -- and that `p` is not the started pool,
