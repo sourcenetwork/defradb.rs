@@ -1,7 +1,10 @@
 /-!
 A reader asks for at most a fixed number of passages from each book. Each new
 passage is placed after the passages that rank at least as high. Keeping the
-front of that list must preserve rank order and fit the reader's limit.
+front of that list must preserve rank order and fit the reader's limit. A
+passage's rank comes from whichever scoring the reader selected, a vector
+similarity or a `BM25` over the chunk text; the ordering laws read only the
+number, so they hold for both.
 
 Code: crates/engine/query/src/plan/grouped_similarity.rs, insert_passage.
 -/

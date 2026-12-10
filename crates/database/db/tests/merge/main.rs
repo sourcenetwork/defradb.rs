@@ -15,6 +15,7 @@ mod chunk_definition_guard;
 mod chunk_delete;
 mod chunk_filter_support;
 mod chunk_forged;
+mod chunk_fulltext_merge;
 mod chunk_history;
 mod chunk_kept;
 mod chunk_late_peer;

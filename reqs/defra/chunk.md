@@ -1208,3 +1208,117 @@ Collection: <chunk collection>`. A chunk collection that is not given a
 `BACKWARD` fails with `direction must be FORWARD or BACKWARD`. An argument a
 field does not take fails with `context takes before and after only` or `page
 takes from, token, direction and limit only`.
+
+
+# `defra.chunk.fts`: Full-text search over chunk text
+
+- **Parents:** ["defra.chunk"]
+
+A `@fulltext` on a `@chunk` field indexes the chunks' `text`, not the parent
+field, so a `BM25` query ranks passages and a keyword search need not fall back
+to a `_like` scan. The index is recorded in the chunk collection's own
+definition, as its `@embedding` is, and it is maintained by the chunk write that
+makes, rewrites and deletes chunks, so no separate index step is needed.
+
+# `defra.chunk.fts.declare`: The full-text index lives on the chunks
+
+- **Parents:** ["defra.chunk.fts"]
+- **Scenarios:** ["chunk::fts_declare::the_chunk_collection_lists_the_fulltext_and_the_parent_does_not", "chunk::fts_declare::the_fulltext_arguments_reach_the_chunk_index", "chunk::fts_declare::a_fulltext_on_a_field_that_is_not_chunked_stays_on_the_parent", "chunk::fts_declare::two_chunked_fields_each_list_their_own_fulltext"]
+
+With `body: String @chunk(maxChars: 64) @fulltext`, `Article__body_chunk` lists
+the index `__fulltext__:text` over its `text` field beside its `_sourceID` one, and
+`Article` lists no index. The `@fulltext` arguments are the chunks':
+`@fulltext(language: "spanish", k1: 1.5, b: 0.5)` lists them as the index's
+`Language`, `K1` and `B`. A `@fulltext` on a field that is not chunked stays on
+its own collection and scores that collection's documents: with
+`type Note { title: String @fulltext }`,
+`Note { title score: BM25(query: "rivers", fields: ["title"]) }` scores the
+note. Declaring a `@fulltext` on two chunked fields gives each chunk collection
+its own index, with its own arguments.
+
+# `defra.chunk.fts.search`: `BM25` ranks the passages
+
+- **Parents:** ["defra.chunk.fts"]
+- **Scenarios:** ["chunk::fts_search::bm25_ranks_the_passages_that_hold_the_term", "chunk::fts_search::a_passage_without_the_term_scores_zero", "chunk::fts_search::every_passage_shows_its_score", "chunk::fts_search::a_score_is_positive_for_a_matching_passage"]
+
+With `Article__body_chunk`'s `text` full-text indexed, one article of a single
+rivers paragraph, one of three, and one about engines,
+`Article__body_chunk(order: {_alias: {score: DESC}}, limit: 2) { text score: BM25(query: "rivers", fields: ["text"]) }`
+returns the three-rivers passage first and the one-rivers passage second, each
+with a score above zero. A passage without the term scores `0`.
+`filter: {_alias: {score: {_gt: 0}}}` keeps only the passages that hold it, and
+every passage is listed when the selection takes no filter, each with its own
+score.
+
+# `defra.chunk.fts.source`: A source filter narrows the passages it scores
+
+- **Parents:** ["defra.chunk.fts"]
+- **Scenarios:** ["chunk::fts_source::a_source_filter_keeps_only_the_matching_articles_passages", "chunk::fts_source::a_source_filter_that_matches_nothing_scores_no_passage", "chunk::fts_source::a_source_filter_ranks_the_matching_articles_passages_alone"]
+
+With articles `rivers`, `rivers again` and `undescribed`,
+`Article__body_chunk(filter: {source: {title: {_eq: "rivers"}}}) { text score: BM25(query: "rivers", fields: ["text"]) }`
+returns only the first article's passage. A filter matching no article returns
+nothing. A filter, an order by the score and a `limit` rank the matching
+article's passages alone: of a three-rivers article and a one-rivers article,
+selecting `one` returns its passage first.
+
+# `defra.chunk.fts.grouped`: Rank a page of articles and their passages
+
+- **Parents:** ["defra.chunk.fts"]
+- **Scenarios:** ["chunk::fts_grouped::grouped_bm25_limits_the_articles_and_orders_their_passages", "chunk::fts_grouped::grouped_bm25_shows_a_matching_passage_for_each_article"]
+
+On a chunk collection, `groupBy: [_sourceID]` with a positive outer `limit` and
+a single `GROUP` selection with its own positive `limit` and
+`order: {_alias: {score: DESC}}` returns articles ordered by their best visible
+passage, where the inner score alias names a `BM25` selection on the chunk
+`text`. Each article returns up to the inner limit of scored passages, best
+first, and an article with no scored passage is left out. Both limits apply
+even when one article has enough passages to fill the whole result by itself.
+
+# `defra.chunk.fts.access`: A reader scores only the passages they may read
+
+- **Parents:** ["defra.chunk.fts"]
+- **Scenarios:** ["chunk::fts_access::a_reader_scores_only_the_passages_of_documents_they_may_read"]
+
+Under a local policy, Alice's article about rivers and a public article about
+engines, both indexed: `Article__body_chunk { text score: BM25(query: "rivers", fields: ["text"]) }`
+returns Alice both passages, her rivers one scoring above zero and the public
+engines one scoring zero, and Bob, who has no relation to her article, only the
+public engines passage. After Alice grants Bob the `reader` relation on her
+article, the same query returns him both, and after she deletes it, only the
+public one again. `COUNT` with the same selection gives the same numbers.
+
+# `defra.chunk.fts.edit`: An edit re-indexes the chunks it changes
+
+- **Parents:** ["defra.chunk.fts"]
+- **Scenarios:** ["chunk::fts_edit::editing_one_paragraph_reindexes_only_its_chunk"]
+
+With an article of forty paragraphs where paragraph 20 says `talks`, a
+`BM25(query: "talks", fields: ["text"])` selection scores it. After the article
+is rewritten so that paragraph 20 says `walks`, a `talks` query scores no
+passage and a `walks` query scores that one. The other thirty-nine passages keep
+the `_docID` they had, and a `walks` query still returns one passage, so the
+index holds no entry for a chunk the edit removed.
+
+# `defra.chunk.fts.replicate`: A peer searches the chunks it is sent
+
+- **Parents:** ["defra.chunk.fts"]
+- **Scenarios:** ["chunk::fts_replicate::a_peers_passages_are_searchable"]
+
+Two nodes with the same `Article` and `Article__body_chunk`, `db0` replicating
+both to `db1`. After `db0` adds an article about rivers, a
+`BM25(query: "rivers", fields: ["text"])` selection on `db1` scores its passage
+the same way, and after `db0` rewrites the article to be about engines, a
+`rivers` query on `db1` scores no passage and an `engines` query scores one.
+
+# `defra.chunk.fts.patch`: A patch cannot move or change a chunk full-text index
+
+- **Parents:** ["defra.chunk.fts"]
+- **Scenarios:** ["chunk::fts_patch::a_patch_cannot_move_or_change_a_chunk_fulltext_index"]
+
+Removing `/Article__body_chunk/FullTextIndexes/0`, or replacing its `Language`,
+fails with `collection chunk settings cannot be mutated. Collection: Article__body_chunk, Changed: the @fulltext of a @chunk field`. Adding to
+`/Article/FullTextIndexes` an index over `body` fails with
+`a full-text index over a chunked field belongs to its chunk collection. Field: Article.body`.
+After both refusals the chunk collection still lists `__fulltext__:text` and a
+`BM25` query over `text` still scores a matching passage.

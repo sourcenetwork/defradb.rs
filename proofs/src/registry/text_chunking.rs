@@ -189,13 +189,15 @@ pub(super) const PROPERTIES: &[Property] = &[
         // A first version follows the SDL's rules, a patch keeps its previous
         // version's settings, and activation refuses settings other than the
         // first version's, even for a record stored before the merge checked.
+        // The settings compared include the `@fulltext` a chunk collection is
+        // indexed with, since its passages were cut for that index.
         family: "Text chunking",
-        name: "FirstValid / MergedMatchFirst / ActiveMatchesFirst / MergedKeepName / ActiveKeepsName: a synced version's @chunk settings are ones a schema could declare, and every merged or active version keeps its collection's first version's settings and name",
+        name: "FirstValid / MergedMatchFirst / ActiveMatchesFirst / MergedKeepName / ActiveKeepsName: a synced version's @chunk settings are ones a schema could declare, and every merged or active version keeps its collection's first version's settings, name and chunk full-text index",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta_merge; crates/database/db/src/merge/merge_handler/definition_chunks.rs chunk_settings_error, chunk_parent_error; crates/foundation/schema/src/chunk_rules.rs chunk_settings_errors, chunk_settings_change, ensure_chunk_settings_kept; crates/database/db/src/chunk/user_writes.rs ensure_keeps_first_chunk_settings; crates/database/db/src/collection/ops/version.rs stage_active_collection_version; crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as",
+        anchor: "crates/database/db/src/merge/merge_handler/definition.rs process_collection_definition_delta_merge; crates/database/db/src/merge/merge_handler/definition_chunks.rs chunk_settings_error, chunk_parent_error; crates/foundation/schema/src/chunk_rules.rs chunk_settings_errors, chunk_settings_change, chunk_fulltext, ensure_chunk_settings_kept; crates/database/db/src/chunk/user_writes.rs ensure_keeps_first_chunk_settings; crates/database/db/src/collection/ops/version.rs stage_active_collection_version; crates/database/db/src/txn/registry/collections.rs set_collection_active_in_txn_as",
         model_ref: "MC_ChunkSettingsSync_{Green,Green_Legacy}.cfg (GREEN) / MC_ChunkSettingsSync_{Red_NoFirstCheck,Red_NoMergeGuard,Red_NoActivateGuard,Red_NoNameCheck}.cfg (RED)",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/merge/chunk_definition_guard.rs a_patch_that_changes_max_chars_is_rejected, a_first_version_with_max_chars_below_the_minimum_is_rejected, an_honest_patch_that_keeps_the_chunk_settings_is_accepted, activating_a_version_with_other_chunk_settings_is_refused, a_patch_that_changes_the_splitter_version_is_rejected, activating_a_version_with_another_splitter_version_is_refused, a_patch_that_renames_the_parent_is_rejected, activating_a_renamed_version_is_refused; crates/foundation/schema/tests/chunk_validation_tests.rs renaming_the_parent_is_refused, renaming_the_chunk_collection_is_refused",
+        bound_by: "crates/database/db/tests/merge/chunk_definition_guard.rs a_patch_that_changes_max_chars_is_rejected, a_first_version_with_max_chars_below_the_minimum_is_rejected, an_honest_patch_that_keeps_the_chunk_settings_is_accepted, activating_a_version_with_other_chunk_settings_is_refused, a_patch_that_changes_the_splitter_version_is_rejected, activating_a_version_with_another_splitter_version_is_refused, a_patch_that_renames_the_parent_is_rejected, activating_a_renamed_version_is_refused; crates/foundation/schema/tests/chunk_validation_tests.rs renaming_the_parent_is_refused, renaming_the_chunk_collection_is_refused, changing_a_chunk_collections_fulltext_is_refused, the_chunk_fulltext_is_named_as_the_change",
     },
     Property {
         family: "Text chunking",
@@ -237,7 +239,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Text chunking",
         name: "Exact / BookBound / PassageBound",
         axis: Tla,
-        anchor: "crates/engine/query/src/plan/grouped_similarity.rs GroupedSimilarityNode::leaders, GroupedSimilarityNode::collect, insert_passage",
+        anchor: "crates/engine/query/src/plan/grouped_similarity.rs GroupedSimilarityNode::leaders, GroupedSimilarityNode::collect, insert_passage; crates/engine/query/src/planner/builder/grouped_similarity.rs Planner::plan_grouped_similarity; crates/engine/query/src/runner/query/nested_fulltext.rs precompute_fulltext_scores",
         model_ref: "MC_GroupedSimilarity_Green.cfg / MC_GroupedSimilarity_Red_NoBookCap.cfg / MC_GroupedSimilarity_Red_NoPassageCap.cfg / MC_GroupedSimilarity_Red_NoRevisit.cfg",
         tiers: &[Boundary],
         bound_by: "",
@@ -246,7 +248,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Text chunking",
         name: "INV_HiddenNeverScored / INV_AnswerIsExact",
         axis: Tla,
-        anchor: "crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info; crates/engine/query/src/planner/joins/sub_joins.rs Planner::apply_relation_sub_joins; crates/engine/query/src/mapper/filter/split.rs Filter::split_for_scores; crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::best_of",
+        anchor: "crates/engine/query/src/planner/builder/mod.rs Planner::plan_with_index_info; crates/engine/query/src/planner/joins/sub_joins.rs Planner::apply_relation_sub_joins; crates/engine/query/src/mapper/filter/split.rs Filter::split_for_scores; crates/engine/query/src/plan/chunk_similarity/passages.rs Passages::best_of; crates/engine/query/src/planner/aggregates.rs Planner::add_bm25_nodes; crates/engine/query/src/runner/query/nested_fulltext.rs precompute_fulltext_scores",
         model_ref: "MC_SimilarityOrder_Green.cfg / MC_SimilarityOrder_Red_ScoreBeforeAccess.cfg / MC_SimilarityOrder_Red_AliasBeforeScore.cfg",
         tiers: &[Boundary],
         bound_by: "tools/integration-test/tests/testo/chunk/rank_nested.rs a_nested_ranking_scores_only_the_articles_the_reader_may_read",
