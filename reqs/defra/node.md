@@ -1,3 +1,10 @@
+# `defra.node.identity.absent`: An identity-less Rust node returns null
+
+- **Parents:** ["go.node.identity"]
+- **Scenarios:** ["node::identity::a_node_without_an_identity_returns_null"]
+
+A Rust node configured without any node identity returns JSON `null` from `GET /api/v0/node/identity` and `client node-identity`, and the in-process client observes the same absence. It does not return an object whose identity fields are null or invent an identity. A node that has an identity still returns its DID and public key as `go.node.identity` describes. This covers Rust's optional identity; Go's ordinary node configuration always creates an identity.
+
 # `defra.node.p2p_application_topics`: An embedder publishes and subscribes to application P2P topics
 
 - **Parents:** ["defra"]

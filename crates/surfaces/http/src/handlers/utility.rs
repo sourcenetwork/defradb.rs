@@ -52,9 +52,9 @@ pub async fn get_node_identity(
     let Some(did) = state.node_identity_did.clone() else {
         return Ok(Json(None));
     };
-    let registered_public_key =
-        defra_core::signing::get_identity(&did).map(|identity| identity.public_key_hex.clone());
-    let public_key = public_key_for_did(&did, registered_public_key.as_deref());
+    let public_key = public_key_for_did(&did, None).or_else(|| {
+        defra_core::signing::get_identity(&did).map(|identity| identity.public_key_hex.clone())
+    });
 
     Ok(Json(Some(NodeIdentityResponse {
         public_key,

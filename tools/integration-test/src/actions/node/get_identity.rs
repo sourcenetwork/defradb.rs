@@ -36,13 +36,14 @@ impl Op for GetNodeIdentity {
         let Some(did) = node.node_identity_did() else {
             return identity(Value::Null);
         };
-        let registered_public_key =
-            defra_core::signing::get_identity(did).map(|identity| identity.public_key_hex.clone());
         let public_key = crypto::parse_did_key(did)
             .ok()
             .and_then(|(key_type, bytes)| crypto::public_key_from_bytes(key_type, &bytes).ok())
             .map(|public_key| hex::encode(public_key.raw()))
-            .or(registered_public_key);
+            .or_else(|| {
+                defra_core::signing::get_identity(did)
+                    .map(|identity| identity.public_key_hex.clone())
+            });
         identity(json!({ "PublicKey": public_key, "DID": did }))
     }
 }
