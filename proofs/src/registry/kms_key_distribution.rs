@@ -1,16 +1,38 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "kms, db, db-merge";
+pub(super) const CRATES: &str = "kms, db, db-merge, p2p, crypto";
 
 pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        // Harvest-now-decrypt-later: a recorded reply must not open once
+        // X25519 falls. G1 refuse classical and version 1 requests, G2
+        // advertise only the X-Wing key, G3 refuse replies that are not
+        // version 2 X-Wing, G4 derive from both halves.
+        family: "KMS key distribution",
+        name: "INV_HarvestLearnsNoKeyOfThisLine / INV_UsesOnlyHybrid / INV_RefusalCarriesNoKey: a key of this line never sits under X25519 alone, a classical reply is never used, a refusal carries no key",
+        axis: Tla,
+        anchor: "crates/database/kms/src/defra_kms.rs serve_request; crates/database/kms/src/remote.rs RemoteKeys::fetch_batch; crates/database/p2p/src/kms/pubsub_transport.rs dispatch_incoming; crates/foundation/crypto/src/encryption/hybrid_ecies.rs derive_keys",
+        model_ref: "MC_HybridKmsEnvelope_{Green,Red_ServesClassical,Red_RefusalCarriesKey,Red_AdvertisesX25519,Red_AcceptsClassical,Red_X25519OnlyKeys}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/kms/src/defra_kms_tests.rs serve_request_returns_block_bytes_sealed_under_x_wing, get_keys_identifies_the_requesting_node_on_the_wire; crates/database/kms/src/defra_kms_envelope_tests.rs a_version_1_reply_or_block_is_refused_and_nothing_is_stored; crates/database/p2p/src/kms/pubsub_transport.rs legacy_request_gets_only_a_correlated_refusal; crates/foundation/crypto/src/encryption/hybrid_ecies_tests.rs knowing_the_x25519_secret_without_the_ml_kem_secret_opens_nothing",
+    },
+    Property {
+        family: "KMS key distribution",
+        name: "readKey_frame / readCiphertext_frame / readSealed_seal / readKey_ok / readKey_versionOne / requestRefusal_classical / requestRefusal_invalid / requestRefusal_sealTo_valid / readSealed_otherVersion / readSealed_short: the X-Wing envelope's framing reads back, and a classical, version 1, other-version, invalid-key or short value reads only as its refusal",
+        axis: Lean,
+        anchor: "crates/foundation/crypto/src/encryption/hybrid_ecies.rs versioned, Recipient::parse, RequestKey::decapsulate, ReplyOpener::open; crates/database/kms/src/ecies_envelope.rs request_refusal",
+        model_ref: "HybridKmsEnvelope (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/foundation/crypto/src/encryption/hybrid_ecies_tests.rs values_of_version_1_or_another_shape_are_refused, a_block_shorter_than_seal_writes_is_too_short, the_vector_is_repeatable; crates/database/kms/src/ecies_envelope.rs a_classical_key_needs_the_hybrid_key_and_another_version_is_unsupported",
+    },
     Property {
         // The unauthorized-denied leg is now observable: a serve-side
         // `tracing::warn!("DEK release DENIED")` at the KMS policy check makes the
         // previously-silent denial loggable, and the behavioral test reads node0's
         // log to confirm node0 denies the DEK to an unauthorized node1's fetch.
-        // ECIES secrecy of a released envelope remains a crypto Boundary (proven
-        // by crates/database/kms ecies_envelope unit tests).
+        // Secrecy of a released envelope remains a crypto Boundary (proven by
+        // the X-Wing envelope unit tests in crypto's hybrid_ecies).
         family: "KMS key distribution",
         name: "INV_AuthorizedEventuallyGets / no-unauthorized-usable",
         axis: Tla,

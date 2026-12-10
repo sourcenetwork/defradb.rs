@@ -13,6 +13,7 @@ mod request;
 mod response;
 mod url;
 
+pub use crate::connect::{Resolve, ResolveFuture};
 pub use client::{Client, ClientBuilder};
 pub use error::Error;
 pub use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};

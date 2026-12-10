@@ -125,6 +125,8 @@ n0-future = "0.3"
 
 # The P2P transport.
 pinc = "0.1.0"
+# pinc's core, already under pinc: it names the paths that run through a relay.
+pinc-core = "0.1.0"
 postcard = { version = "1.0", features = ["alloc"] }
 
 # Storage
@@ -308,11 +310,12 @@ opt-level = "z"
 [profile.release.package."tracing-subscriber"]
 opt-level = "z"
 
-[patch.crates-io]
-# Temporary: the unreleased Vera 0.2.0 crates, from vera.rs main.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "e94201f6319db350605deb2edcf0fa31ebee5914" }
+# The Vera node crates come from git, and in git they depend on the published
+# Vera crates by path. This builds them on the crates.io releases instead, so
+# the lockfile holds one copy of each published crate the node crates use.
+[patch."https://github.com/sourcenetwork/vera.rs"]
+vera-crypto = "=0.2.0"
+vera-domain = "=0.2.0"
+vera-identity = "=0.2.0"
+vera-modules = "=0.2.0"
+vera-permission = "=0.2.0"

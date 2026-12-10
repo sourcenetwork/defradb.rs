@@ -1,5 +1,3 @@
-use acp::nac::NodePermission;
-
 use crate::request::Request;
 use crate::target::CollectionArgs;
 use crate::types::{CollectionOptions, DefraResult};
@@ -17,7 +15,7 @@ pub unsafe fn defra_collection_set_active(
     identity_ptr: usize,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::CollectionPatch));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let version_id = CollectionArgs::read(&opts).version.unwrap_or_default();
         let context = request.context();
         let runner = try_ffi!(request.runner());

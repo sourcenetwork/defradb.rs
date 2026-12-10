@@ -1,4 +1,4 @@
-use crdt::stored::StoredDocument;
+use crdt::stored::StoredParts;
 use storage::keys::doc_id_index::decode_doc_short_id;
 
 use super::*;
@@ -177,8 +177,8 @@ impl Collection {
                 // A part map is decoded once: every field of one that decodes
                 // materializes.
                 match projected {
-                    Some(bytes) => match StoredDocument::decode(&bytes)
-                        .and_then(|stored| stored.materialize(self.schema_arc(), &self.crdts))
+                    Some(bytes) => match StoredParts::decode(&bytes)
+                        .and_then(|parts| parts.materialize(self.schema_arc(), &self.crdts))
                     {
                         Some(doc) => Some(doc),
                         None => whole(datastore.get(&key).await.map_err(Error::from)?)?,

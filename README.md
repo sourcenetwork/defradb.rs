@@ -18,7 +18,7 @@ Compatible with Go DefraDB v1.0.0-rc1. Full feature parity across CLI, HTTP API 
 ## Features
 
 - **GraphQL query engine** — queries, mutations, subscriptions, aggregates, explain - full coverage of the defradb test suite
-- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc): direct QUIC connections, and topics through hubs (`defradb hub`)
+- **P2P replication** — over [pinc](https://github.com/sourcenetwork/pinc) (encrypted, over UDP): blocks move on direct peer sessions; update announcements and KMS key exchange go through hubs (`defradb hub`)
 - **Access control** — local Zanzibar engine, and remote via [`vera.rs`](https://github.com/sourcenetwork/vera.rs) (Commonware)
 - **Full-text search** — (rust only) BM25 ranking with language-aware tokenization
 - **Schema migration** — non-destructive evolution via WASM transforms (Lens)

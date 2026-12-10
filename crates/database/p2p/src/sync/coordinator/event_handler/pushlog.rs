@@ -7,6 +7,7 @@ use super::super::SyncCoordinator;
 use crate::error::Result;
 use crate::message::{PushLogBroadcast, PushLogReply};
 use crate::signing::sign_with_transport;
+use crate::sync::receive_gate::ArrivalRefusal;
 use crate::transport::{P2PTransport, PeerId};
 use crate::ExplicitReplayAuthorization;
 
@@ -27,6 +28,9 @@ fn build_pushlog_reply(
 ) -> PushLogReply {
     let reply = match process_result {
         Ok(()) => PushLogReply::success(message_id),
+        Err(crate::error::Error::UnsignedDocumentRefused { .. }) => {
+            PushLogReply::error(message_id, ArrivalRefusal::UnsignedUnderPolicy.message())
+        }
         Err(e) => match e.backpressure_reply_message() {
             Some(nack) => PushLogReply::error(message_id, nack),
             None => PushLogReply::error(message_id, &e.to_string()),
@@ -160,9 +164,12 @@ where
         tracing::trace!(?cid, "Parsed valid CID from PushLog request");
 
         let broadcast = PushLogBroadcast::from_request(&request);
-        // A document the receive gate refuses is a deliberate skip: the push
-        // is answered as handled, and nothing of it is stored or fetched.
-        let process_result = if self.gate_arrival(&broadcast).await {
+        // A push refused for good is answered with the refusal. A document
+        // the receive gate skips is a deliberate skip: the push is answered
+        // as handled. Either way nothing of it is stored or fetched.
+        let process_result = if let Some(refusal) = self.arrival_refusal(&broadcast).await {
+            Err(refusal)
+        } else if self.gate_arrival(&broadcast).await {
             self.manager
                 .process_pushlog_from_dag_provider(
                     &broadcast,
@@ -175,7 +182,11 @@ where
             Ok(())
         };
 
-        if let Err(e) = &process_result {
+        if let Some(e) = process_result
+            .as_ref()
+            .err()
+            .filter(|error| !error.is_arrival_refusal())
+        {
             tracing::warn!(
                 peer_id = %peer_id,
                 doc_id = %request.doc_id,
@@ -273,7 +284,9 @@ where
             is_explicit_replicator || explicit_replay_authorization.is_some();
         let broadcast = PushLogBroadcast::from_request(&request);
         // A replicator's direct push meets the receive gate too.
-        let process_result = if self.gate_arrival(&broadcast).await {
+        let process_result = if let Some(refusal) = self.arrival_refusal(&broadcast).await {
+            Err(refusal)
+        } else if self.gate_arrival(&broadcast).await {
             self.manager
                 .process_pushlog_from_dag_provider(
                     &broadcast,

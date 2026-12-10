@@ -1,6 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
 use defra_p2p_adapter::peer;
 
 use super::{json, ok, run, timeout};
@@ -21,7 +20,7 @@ pub unsafe fn defra_p2p_collection_add(
 ) -> DefraResult {
     ffi_entry! {
         let collections = split_comma_separated(&go_string(collections));
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pCollectionAdd, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::add_p2p_collections(&*ops, &collections).await
         }))
     }
@@ -40,7 +39,7 @@ pub unsafe fn defra_p2p_collection_delete(
 ) -> DefraResult {
     ffi_entry! {
         let collections = split_comma_separated(&go_string(collections));
-        ok(run(node_ptr, identity_ptr, NodePermission::P2pCollectionDelete, None, |ops| async move {
+        ok(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::delete_p2p_collections(&*ops, &collections).await
         }))
     }
@@ -49,7 +48,7 @@ pub unsafe fn defra_p2p_collection_delete(
 /// Answers with the collections the node replicates as a JSON array.
 pub fn defra_p2p_collection_list(node_ptr: usize, identity_ptr: usize) -> DefraResult {
     ffi_entry! {
-        json(run(node_ptr, identity_ptr, NodePermission::P2pCollectionList, None, |ops| async move {
+        json(run(node_ptr, identity_ptr, None, |ops| async move {
             peer::list_p2p_collections(&*ops).await
         }))
     }
@@ -71,11 +70,7 @@ pub unsafe fn defra_p2p_collection_sync_branchable(
     ffi_entry! {
         let limit = try_ffi!(timeout(timeout_str));
         let collection_id = go_string(collection_id);
-        ok(run(
-            node_ptr,
-            identity_ptr,
-            NodePermission::P2pSyncBranchableCollection,
-            limit,
+        ok(run(node_ptr, identity_ptr, limit,
             |ops| async move { peer::sync_branchable_collection(&*ops, &collection_id).await },
         ))
     }
@@ -98,11 +93,7 @@ pub unsafe fn defra_p2p_collection_sync_versions(
     ffi_entry! {
         let limit = try_ffi!(timeout(timeout_str));
         let version_ids = split_comma_separated(&go_string(version_ids));
-        ok(run(
-            node_ptr,
-            identity_ptr,
-            NodePermission::P2pSyncCollectionVersions,
-            limit,
+        ok(run(node_ptr, identity_ptr, limit,
             |ops| async move { peer::sync_collection_versions(&*ops, &version_ids).await },
         ))
     }

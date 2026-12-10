@@ -75,7 +75,7 @@ pub enum Error {
     #[error("connection closed")]
     ConnectionClosed,
 
-    /// The peer reset or stopped a stream, with this QUIC code.
+    /// The peer reset or stopped a stream, with this pinc stream code.
     #[error("stream reset by the peer with code {0}")]
     StreamReset(u64),
 
@@ -119,6 +119,11 @@ pub enum Error {
     /// Response timeout.
     #[error("response timeout")]
     ResponseTimeout,
+
+    /// A request reached `peer_id`, which did not answer it: no reply came in
+    /// time, or the stream or connection ended before one was read.
+    #[error("no reply from peer {peer_id}: {reason}")]
+    NoReply { peer_id: String, reason: String },
 
     /// I/O error.
     #[error("io error: {0}")]
@@ -259,6 +264,15 @@ pub enum Error {
     /// A gossip head refused at admission could not be kept durably and was
     /// dropped; the node reported it with a `p2p-gossip-head-dropped` event
     /// (#2489).
+    /// An unsigned document of a collection under a policy was pushed to
+    /// this node in Vera mode. Its sender is answered and the refusal is
+    /// counted, so it is not a fault.
+    #[error("unsigned document {doc_id} of collection {collection_id} refused: the collection is under an access policy and this node, in Vera mode, takes only signed blocks")]
+    UnsignedDocumentRefused {
+        collection_id: String,
+        doc_id: String,
+    },
+
     #[error("gossip head {cid} dropped: {reason}")]
     GossipHeadDropped {
         /// The dropped root.
@@ -418,6 +432,13 @@ impl Error {
         )
     }
 
+    /// Returns true for a push refused for good as it arrived: its sender is
+    /// answered and the refusal counted where it happens, so it is not a
+    /// fault.
+    pub fn is_arrival_refusal(&self) -> bool {
+        matches!(self, Error::UnsignedDocumentRefused { .. })
+    }
+
     /// Reply text for hub-side backpressure rejections (rate limit or
     /// pending-DAG capacity overflow, or same-CID single-flight suppression),
     /// or `None` for every other error.
@@ -449,6 +470,13 @@ impl Error {
 /// (defradb#1112).
 pub fn is_at_capacity_message(message: &str) -> bool {
     message == AT_CAPACITY_MESSAGE
+}
+
+/// Returns true when a peer reply says it refused an unsigned document of a
+/// collection under a policy.
+pub fn is_unsigned_refusal_message(message: &str) -> bool {
+    crate::sync::receive_gate::ArrivalRefusal::from_reply(message)
+        == Some(crate::sync::receive_gate::ArrivalRefusal::UnsignedUnderPolicy)
 }
 
 /// Returns true when a peer reply carries the coordinator's explicit rate-limit signal.

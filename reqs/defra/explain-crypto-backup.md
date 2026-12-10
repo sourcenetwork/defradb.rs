@@ -407,14 +407,21 @@ An in-process (embedded) write whose request carries the acting client identity'
 
 - **Parents:** ["defra.signature"]
 
-A client that keeps its own Ed25519 key creates, updates or deletes one document over the `/api/v0/graphql/client-sign` WebSocket: it sends the mutation, the server asks it to sign the blocks the mutation writes, and the server commits them with the client's signatures. The server, not only the client, holds the session to the blocks it asked for.
+A client that keeps its own Ed25519 key creates one or more documents, or updates or deletes one document, over the `/api/v0/graphql/client-sign` WebSocket: it sends the mutation, the server asks it to sign the blocks the mutation writes, and the server commits them with the client's signatures. The server, not only the client, holds the session to the blocks it asked for.
+
+# `defra.signature.client_session.keepalive`: A transport keep-alive does not end a session
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::a_client_that_pings_before_answering_a_wave_still_creates_the_document", "signature::client_session::a_client_that_pings_before_its_start_still_creates_the_document", "db::stream::signing_session::a_keep_alive_before_a_waves_answer_does_not_end_the_session", "db::stream::signing_session::a_keep_alive_before_the_start_does_not_end_the_session"]
+
+The WebSocket carries control frames the session has no use for: a ping, a pong, a raw continuation frame. One that arrives before the start, before or between waves, or in place of an answer the server is waiting on, is skipped, and the session keeps waiting for the start or the wave's answer in turn. It never ends the session, is never taken as an answer, and never costs the session its start slot. Only the answer the server waits for, a malformed message, or the socket closing ends it.
 
 # `defra.signature.client_session.waves`: Each signing wave is numbered and answered once
 
 - **Parents:** ["defra.signature.client_session"]
 - **Scenarios:** ["signature::client_session::a_client_that_signs_each_wave_once_creates_the_document"]
 
-The server asks for signatures in waves, `{"wave": <n>, "blocks": [<hex>, …]}`, numbered from 1 within the session; a create asks for its field blocks, then its `_C` block. The client answers each wave once with `{"wave": <n>, "signatures": [<hex>, …]}`, one signature per block in the wave's order. A client that answers every wave this way gets the mutation's response, and the document it created reads back. The server never asks twice for a block the client already signed in the session: a wave that would, or that names one block twice, fails the mutation with `block <i> of signing wave <n> was already signed in this session`.
+The server asks for signatures in waves, `{"wave": <n>, "blocks": [<hex>, …]}`, numbered from 1 within each mutation; a create asks for its field blocks before the corresponding `_C` blocks. The client answers each wave once with `{"wave": <n>, "signatures": [<hex>, …]}`, one signature per block in the wave's order. A client that answers every wave this way gets the mutation's response, and the document it created reads back. The server never asks twice for a block the client already signed in the mutation: a wave that would, or that names one block twice, fails the mutation with `block <i> of signing wave <n> was already signed in this session`.
 
 # `defra.signature.client_session.resigned`: A wave answered twice is refused
 
@@ -429,6 +436,20 @@ An answer naming a wave the client already answered fails the session with `sign
 - **Scenarios:** ["signature::client_session::a_client_that_answers_an_unrequested_wave_is_refused", "signature::client_session::a_client_that_signs_a_block_outside_the_graph_is_refused"]
 
 An answer naming a wave the server never asked for fails the session with `signing wave <n> is outside the approved graph`. A signature that does not verify over the block the server asked for in that position fails it with `signature <i> of signing wave <n> does not sign a block of the approved graph`; an answer with a different number of signatures than the wave has blocks fails it with `signing wave <n> has <k> blocks but the answer has <m> signatures`, and one that is not `{"wave", "signatures"}` with `signing answer is malformed: <reason>`. Once refused, the session signs nothing more, so the mutation's response carries the error and nothing is written. An answer that arrives after the last wave was signed is refused the same way but cannot change a block that is already signed.
+
+# `defra.signature.client_session.batch`: Array creates share one signing conversation
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::array_create_returns_precomputed_ids_in_input_order", "signature::client_session::array_create_accepts_chunked_waves"]
+
+A single unencrypted create accepts a nonempty input array and runs through the normal mutation transaction or statement savepoint. Documents that share a field block share its signature. Large sets of blocks may be split into successive waves. The client refuses any wave that repeats a block, includes an unapproved block, or asks for a composite before its field blocks are signed, with `server requested a block outside the approved graph`.
+
+# `defra.signature.client_session.reuse`: A successful response allows another mutation on the same socket
+
+- **Parents:** ["defra.signature.client_session"]
+- **Scenarios:** ["signature::client_session::the_same_socket_accepts_sequential_creates", "signature::client_session::a_refused_socket_cannot_start_another_create", "db::stream::signing_session::a_second_start_between_waves_ends_the_session"]
+
+After a successful response, the client may send another Start frame on the same WebSocket. Every Start requires an unexpired bearer, node permission and an Ed25519 key matching the authenticated DID; node access is asked for again for each operation, so a grant withdrawn between two operations ends the socket. A fresh signer and wave ledger start at wave 1 for each mutation, even when mutations share block bytes. A refused mutation ends the socket. A second Start that arrives while an operation is running ends the socket at once, so its response never follows a frame the client cannot match to the operation it started. The session slot, frame and message bounds, and overall deadline still apply to the connection.
 
 # `go.signature.verify.acp`: Verification gated by access control
 
@@ -471,7 +492,7 @@ After a subscribed peer receives an encrypted document's blocks but not yet its 
 - **Parents:** ["go.encryption.peer"]
 - **Scenarios:** ["encryption::peer_kms_batch::a_peer_gets_the_keys_of_more_encrypted_documents_than_one_topic_message_holds", "tests::topics::an_oversized_raw_publish_fails_its_caller_and_is_counted", "tests::topics::a_raw_publish_of_one_whole_topic_message_is_delivered", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
 
-A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (470) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
+A peer that receives more encrypted documents at once than one 64 KiB pinc topic message holds keys for (459) gets every key, and every document becomes queryable: the KMS sends its key request in chunks whose request and reply each fit one topic message. A raw topic publish over 64 KiB fails its caller with `GossipTooLarge` before anything is sent, and is counted and logged at warn; a publish that fails after its caller was answered is also counted and logged at warn.
 
 # `defra.backup.import.signed_and_replicated`: An imported document is signed and replicated as a created one is
 
@@ -522,4 +543,93 @@ With node ACP enabled, a backup export is checked for the `read-document` node p
 - **Parents:** ["go.backup"]
 - **Scenarios:** ["backup::print_dump::a_dump_lists_the_keys_of_the_store"]
 
-`dump` (Go's `PrintDump`, `GET /api/v0/debug/dump`) lists every key of the node's store, one line each naming its namespace, the key and its value's size, through the embedded node, its HTTP server and the CLI. After a collection and a document are added the list is not empty. The HTTP API answers it only in development mode, and with node ACP enabled only for a caller with the `read-document` node permission, since it hands the store's keys to the caller where Go only logs them.
+`dump` (Go's `PrintDump`, `GET /api/v0/debug/dump`) lists every key of the node's store, one line each naming its namespace, the key and its value's size, through the embedded node, its HTTP server and the CLI. After a collection and a document are added the list is not empty. Only a node in development mode answers it, on every client (`defra.node_options.development.dump`), and with node ACP enabled only for a caller with the `read-document` node permission, since it hands the store's keys to the caller where Go only logs them.
+
+
+# `defra.encryption.peer.hybrid_key_envelope`: Peer key replies are sealed under X-Wing
+
+- **Parents:** ["go.encryption.peer"]
+
+Rust peers request and release document keys in a version 2 envelope built on X-Wing (X25519 and ML-KEM-768, FIPS 203; both must hold), the construction Vera uses, then HKDF-SHA256, AES-256-GCM and HMAC-SHA256. Requests on the previous topic, and values of any other envelope version, are refused without a key.
+
+# `defra.encryption.peer.hybrid_key_envelope.fetch`: A granted peer obtains a hybrid key reply
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["encryption::peer_node_identity_grant::a_granted_peer_obtains_the_key", "encryption::peer_hybrid_envelope::a_peer_reads_documents_and_fields_encrypted_on_another_node", "encryption::peer_hybrid_envelope::a_restarted_key_holder_wraps_its_stored_keys_for_a_peer", "defra_kms::tests::serve_request_returns_block_bytes_sealed_under_x_wing", "defra_kms::tests::envelope::a_hybrid_reply_releases_the_key", "kms::request_keys::tests::a_request_and_its_reply_fit_one_pinc_topic_message"]
+
+A Rust node requests document keys on the versioned encryption topic with a
+fresh X-Wing key for the request, advertised in the request's
+`EphemeralPublicKey` field as the version byte `2` followed by the 1216-byte
+encapsulation key (1217 bytes). The key holder encapsulates once per reply and
+returns `2` followed by the 1120-byte X-Wing ciphertext (1121 bytes) in the
+reply's `EphemeralPublicKey` field; a reply that releases no block carries
+none. Each released encryption block is
+`2 ‖ nonce (12) ‖ AES-GCM ciphertext and tag ‖ HMAC (32)`, sealed under the
+reply's keys with its CID as associated data; the keys bind the requester's
+key, the encapsulation and the key holder's peer id. A 39-byte encryption
+block wraps to 100 bytes, so one 64 KiB pinc topic message holds the reply for
+459 keys and a peer fetches the keys of 600 documents in two requests. A
+document encrypted with `encrypt: true`, and a field listed in
+`encryptedFields`, on one node are read in plaintext on a peer that fetched
+their keys, and so are documents a key holder stored before it restarted.
+Indicative times, measured once in a release build with
+`hybrid_envelope_size_and_time` on an Apple M5 Max: X-Wing key 83 µs,
+encapsulation 73 µs and decapsulation 116 µs per reply, seal 1.5 µs and open
+0.35 µs per key.
+
+# `defra.encryption.peer.hybrid_key_envelope.legacy_topic`: A request on the previous topic is refused
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["legacy_request_gets_only_a_correlated_refusal"]
+
+A request published on the previous `encryption` topic receives the error
+`ML-KEM-768 key required` and an empty response.
+
+# `defra.encryption.peer.hybrid_key_envelope.version`: A value of another envelope version is refused
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["encryption::hybrid_ecies::tests::values_of_version_1_or_another_shape_are_refused", "defra_kms::tests::envelope::a_version_1_reply_or_block_is_refused_and_nothing_is_stored", "defra_kms::tests::serve_request_returns_block_bytes_sealed_under_x_wing", "kms::pubsub_transport::tests::an_envelope_refusal_reaches_the_requester_typed", "ecies_envelope::tests::every_refusal_a_responder_sends_reads_back"]
+
+A key holder answers a request whose `EphemeralPublicKey` is a bare 32-byte
+X25519 key with `ML-KEM-768 key required`, and any other value that is not a
+version 2 X-Wing key (the version 1 layout of an X25519 key followed by an
+ML-KEM-768 key, 1216 bytes with no version byte, included) with `X-Wing key
+envelope version 2 required`. It refuses before reading any key, so the
+refusal carries no key material, and the refusal reaches a Rust requester as
+that error. A requester refuses a reply whose encapsulation, or a sealed block
+whose version byte, is not version 2 with `X-Wing key envelope version 2
+required`, and stores nothing from it.
+
+# `defra.encryption.peer.hybrid_key_envelope.both_keys`: An X-Wing envelope needs both component secrets
+
+- **Parents:** ["defra.encryption.peer.hybrid_key_envelope"]
+- **Scenarios:** ["encryption::hybrid_ecies::tests::knowing_the_x25519_secret_without_the_ml_kem_secret_opens_nothing", "encryption::hybrid_ecies::tests::a_changed_block_aad_context_or_encapsulation_does_not_open", "encryption::hybrid_ecies::tests::the_vector_is_repeatable", "defra_kms::tests::envelope::a_tampered_or_misattributed_reply_stores_nothing"]
+
+Someone who holds the requester's X25519 secret but not its ML-KEM-768 secret,
+or the ML-KEM-768 secret but not the X25519 secret, cannot open a sealed key:
+X-Wing's combiner hashes both shared secrets. A changed sealed key, a changed
+encapsulation (its ML-KEM part or its X25519 part), a sealed key presented
+under another CID, and a reply attributed to a peer other than the one that
+sealed it do not open, and the requester stores nothing from them. An X25519
+share that yields the all-zero secret is refused.
+
+# `defra.signature.ml_dsa_block_signature`: ML-DSA-65 signed genesis
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa::ml_dsa_signed_genesis_verifies_over_http"]
+
+With Rust-only signing enabled, the same ML-DSA-65 signing seed, schema and document content produce the same signed genesis and document ID. The 7258-byte DAG-CBOR signature block carries `ML-DSA-65`, the hex public key and a 3309-byte signature. HTTP signature verification accepts that public key as `mldsa65`.
+
+# `defra.signature.ml_dsa_remote_signer`: ML-DSA-65 remote signer
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa_remote_signer::ml_dsa_remote_signers_accept_full_length_keys_and_signatures"]
+
+The FFI accepts a 1952-byte ML-DSA-65 public key as raw bytes or hex. A synchronous callback receives room for a 3309-byte signature and an asynchronous callback can complete with a signature of the same size. The existing size limits still apply to other key types. A raw ML-DSA-65 key above the limit reports `public_key_len <length> exceeds maximum 1952`. A callback reporting more than 3309 bytes fails with `remote signer callback reported <length> bytes, exceeding the 3309 byte limit`.
+
+# `defra.signature.ml_dsa_cli_key_roundtrip`: Reusable ML-DSA-65 CLI private keys
+
+- **Parents:** ["defra.signature"]
+- **Scenarios:** ["signature::ml_dsa_cli_key::printed_ml_dsa_keys_keep_their_did", "signature::ml_dsa_cli_key::named_ml_dsa_keys_return_the_raw_seed"]
+
+Without a key name, `identity new --type mldsa65` prints the private key as `mldsa65:<64 hex digits>` in both JSON and text. Passing that value to `--identity` preserves the printed DID. For named keys, a verified ML-DSA-65 keyring handle accepts the stored `mldsa65:` marker followed by the 32 seed bytes and returns the raw seed. It also accepts a raw 32-byte seed. A seed of the wrong size reports `invalid key length for MlDsa65: expected 32 bytes, got <length>`, where the length excludes a recognized marker.

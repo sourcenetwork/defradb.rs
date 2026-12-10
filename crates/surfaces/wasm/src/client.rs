@@ -615,7 +615,6 @@ mod tests {
     use super::*;
     use crate::bindings::from_js;
     use crypto::keys::{Key as _, PrivateKey as _};
-    use identity::Identity as _;
     use wasm_bindgen_test::*;
 
     wasm_bindgen_test_configure!(run_in_browser);
@@ -743,10 +742,9 @@ mod tests {
         let (mut client, _) = client_with_identity("signing_token").await;
         let token = client.auth_token(Some("example.test:9181".into())).unwrap();
 
-        let parsed = identity::from_token(token.as_bytes()).unwrap();
-        identity::verify_auth_token(&parsed, "example.test:9181").unwrap();
+        let caller = identity::auth::verify_bearer(&token, &["example.test:9181"]).unwrap();
         assert_eq!(
-            parsed.did().unwrap().to_string(),
+            caller.did.to_string(),
             client.did().unwrap(),
             "the token and the blocks must name one identity"
         );

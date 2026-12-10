@@ -8,7 +8,8 @@ use document::{DocID, Document, NormalValue};
 use query::mutator::DocMutator;
 
 use super::chunk_forged::{
-    chunk, chunks_of, merge, node_with, stored, write_update, Node, EMBEDDED_SDL,
+    chunk, chunks_of, development_node_with, merge, node_with, stored, write_update, Node,
+    EMBEDDED_SDL,
 };
 
 const TEXT: &str = "One paragraph of the story.";
@@ -192,7 +193,8 @@ fn a_create_owes_the_chunks_that_arrived_before_it() {
 #[mantra_macros::req_test("defra.chunk.embed.deferred.kept")]
 fn a_backup_import_owes_the_chunks_that_arrived_before_it() {
     workers::block_on(async {
-        let (author, node) = nodes().await;
+        let author = node_with(EMBEDDED_SDL, None).await;
+        let node = development_node_with(EMBEDDED_SDL).await;
         let created = db::AutoCommitMutator::new(Arc::clone(&author.db))
             .create("Article", article(&author, Some(TEXT)))
             .await

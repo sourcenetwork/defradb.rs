@@ -57,6 +57,12 @@ impl Node {
             defra_p2p_adapter::PincPeerConfig::new(endpoint, document_acp, edge.clone());
         peer_config.sync = Self::sync_config(config);
         peer_config.access_mode = Self::access_mode(config);
+        // A node in Vera mode holds replicated documents to the registrations
+        // Vera certifies, refuses unsigned ones and registers what it owes.
+        peer_config.strict_replicated_doc_access = config.acp.document_type.is_vera();
+        if peer_config.strict_replicated_doc_access {
+            info!("Replicated documents are held to Vera's registrations (strict access)");
+        }
         peer_config.max_merge_depth = config.datastore.max_merge_depth;
         peer_config.retry_schedule = config.retry_schedule()?;
         peer_config.rebroadcast_on_merge = config.net.p2p_rebroadcast_on_merge;

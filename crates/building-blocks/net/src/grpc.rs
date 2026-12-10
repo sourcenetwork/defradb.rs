@@ -121,7 +121,9 @@ impl Endpoint {
         let connector = Connector {
             tls: Ok(TlsConnector::from(tls)),
             connect_timeout: self.connect_timeout,
+            tcp_keepalive: crate::connect::TcpKeepaliveConfig::default(),
             proxies: None,
+            resolver: None,
         };
         let inflight = Inflight::default();
         let client = legacy::Client::builder(ClientExecutor::new(self.edge, inflight.clone()))

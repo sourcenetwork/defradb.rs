@@ -146,6 +146,7 @@ jobs:
           - { family: read_baseline, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: replication_filter, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: retry_markers, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: response_memory, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: schema_validate, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: sift, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: startup, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
@@ -154,6 +155,7 @@ jobs:
           - { family: json_merge, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: transaction, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: transport, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { family: update_filter, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: vector_mutations, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: vector_search, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { family: write_baseline, os: ubuntu-latest, target: x86_64-unknown-linux-gnu }

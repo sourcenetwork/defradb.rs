@@ -55,4 +55,32 @@ impl NodeOps {
         })
         .await
     }
+
+    /// [`crate::Node::authorized_signed_block_bytes`] as `context` names:
+    /// the `verify-signature` node permission, then document access, both
+    /// read in the one read-only transaction the block is loaded in.
+    pub(crate) async fn authorized_signed_block_bytes(
+        &self,
+        context: RequestContext,
+        cid: &str,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let caller: acp::Identity = acting_identity(&context)?.into();
+        let (database, acp, cid) = (
+            self.database.clone(),
+            self.document_acp.clone(),
+            cid.to_owned(),
+        );
+        self.on_pool(move || async move {
+            db::block::verify::authorized_signed_block_bytes_as(
+                &context,
+                &database,
+                acp.as_ref(),
+                &cid,
+                &caller,
+            )
+            .await
+            .map_err(Error::BlockAccess)
+        })
+        .await
+    }
 }

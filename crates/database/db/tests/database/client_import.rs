@@ -14,10 +14,16 @@ use storage::RegolithStore;
 
 const USERS_SDL: &str = "type User { name: String }";
 
-/// A database with the `User` collection and a runner writing to it.
+/// A database in development mode, the only one that imports, with the
+/// `User` collection and a runner writing to it.
 async fn users() -> (Arc<DB<RegolithStore>>, Arc<dyn QueryExecutor>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let database = Arc::new(DB::open_from_arc(store).await.unwrap());
+    let options = db::DbOptions::new().with_development(true);
+    let database = Arc::new(
+        DB::open_from_arc_with_options(store, options)
+            .await
+            .unwrap(),
+    );
     let users = database
         .add_collection(&RequestContext::ambient(), USERS_SDL)
         .await
