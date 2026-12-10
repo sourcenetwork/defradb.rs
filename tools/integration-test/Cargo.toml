@@ -108,7 +108,7 @@ defra-node = { path = "../../crates/entry-points/defra-node", features = ["embed
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c88f79f5b2aaed5f733f0d54eff6471001ea3c87" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
 mantra-macros = "0.9"
 vera-client = "0.3.0"
 vera-domain = "0.3.0"

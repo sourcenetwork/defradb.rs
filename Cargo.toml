@@ -316,9 +316,9 @@ opt-level = "z"
 
 [patch.crates-io]
 # The Vera post-quantum integration branch (vera.rs `iverc/pq`), one revision for every Vera crate.
-vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c88f79f5b2aaed5f733f0d54eff6471001ea3c87" }
-vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c88f79f5b2aaed5f733f0d54eff6471001ea3c87" }
-vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c88f79f5b2aaed5f733f0d54eff6471001ea3c87" }
-vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c88f79f5b2aaed5f733f0d54eff6471001ea3c87" }
-vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c88f79f5b2aaed5f733f0d54eff6471001ea3c87" }
-vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "c88f79f5b2aaed5f733f0d54eff6471001ea3c87" }
+vera-client = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+vera-crypto = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+vera-domain = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+vera-identity = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+vera-modules = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
+vera-permission = { git = "https://github.com/sourcenetwork/vera.rs", rev = "8ffb82ab4dc82c5de5db37cd0ce65e0d1202d083" }
