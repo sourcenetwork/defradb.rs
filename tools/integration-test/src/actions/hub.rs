@@ -37,6 +37,9 @@ pub struct CliHub {
     root: TempDir,
     running: SegQueue<Child>,
     stats_url: Atom<String>,
+    /// The PEM certificate and key a hub started with TLS serves `wss://`
+    /// with, written on its first start and reused by every later one.
+    tls: Atom<Option<(std::path::PathBuf, std::path::PathBuf)>>,
 }
 
 impl Drop for CliHub {
@@ -75,6 +78,14 @@ pub struct StartCliHub {
     pub open: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay: bool,
+    /// Bind a WebSocket carrier listener on a loopback address the OS picks,
+    /// so its ticket names one a node with no UDP path still reaches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ws: bool,
+    /// Put the WebSocket listener behind TLS (`wss://`) with a self-signed
+    /// certificate, whose PEM path a node names as its `pincHubCa`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ws_tls: bool,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub expected_data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +127,7 @@ impl Op for StartCliHub {
                     root,
                     running: SegQueue::new(),
                     stats_url: Atom::new(String::new()),
+                    tls: Atom::new(None),
                 });
                 state.cli_hubs.insert(self.name.clone(), Arc::clone(&hub));
                 hub
@@ -145,8 +157,23 @@ impl Op for StartCliHub {
         if self.open {
             command.arg("--open");
         }
-        if self.relay {
+        if self.relay || self.ws {
             command.arg("--relay");
+        }
+        if self.ws {
+            command.args(["--ws", "127.0.0.1:0"]);
+            if self.ws_tls {
+                let (cert, key) = match hub.tls.load_clone() {
+                    Some(pair) => pair,
+                    None => {
+                        let pair = self_served_certificate(hub.root.path())?;
+                        hub.tls.store(Some(pair.clone()));
+                        pair
+                    }
+                };
+                command.args(["--ws-tls-cert"]).arg(cert);
+                command.args(["--ws-tls-key"]).arg(key);
+            }
         }
         let mut child = command
             .stdin(Stdio::null())
@@ -168,13 +195,33 @@ impl Op for StartCliHub {
             });
         }
         hub.running.push(child);
-        let mut line = String::new();
+        // The hub prints its own ticket first, then one line per stream
+        // carrier it serves (`--ws`). Every line goes out as printed; a
+        // scenario names the one it wants (`/address`, `/addresses/N`).
+        // One `--ws` listener prints one carrier line after the address, so
+        // exactly that many are read: nothing waits for the hub to exit.
+        let mut address = String::new();
+        let mut carrier_lines: Vec<String> = Vec::new();
         if let Some(stdout) = stdout {
-            BufReader::new(stdout)
-                .read_line(&mut line)
+            let mut reader = BufReader::new(stdout);
+            reader
+                .read_line(&mut address)
                 .map_err(|e| Failure::operation(format!("could not read the hub address: {e}")))?;
+            let count = usize::from(self.ws);
+            for _ in 0..count {
+                let mut line = String::new();
+                reader.read_line(&mut line).map_err(|e| {
+                    Failure::operation(format!("could not read a hub carrier address: {e}"))
+                })?;
+                if line.trim().is_empty() {
+                    return Err(Failure::operation(
+                        "the hub printed no WebSocket carrier address".to_owned(),
+                    ));
+                }
+                carrier_lines.push(line);
+            }
         }
-        let address = line.trim();
+        let address = address.trim();
         let Some((peer_id, _)) = address.split_once('@') else {
             return Err(Failure::operation(format!(
                 "the hub printed no address: {address:?}"
@@ -191,7 +238,45 @@ impl Op for StartCliHub {
                 }
             };
         hub.stats_url.store(url);
-        Ok(json!({ "address": address, "peerId": peer_id }))
+        let mut answer = json!({ "address": address, "peerId": peer_id });
+        // A hub serving stream carriers answers them too, and a scenario
+        // names one (`/addresses/N`). A hub serving none answers what it
+        // always did, so an unchanged scenario's expectations still hold.
+        if !carrier_lines.is_empty() {
+            let carriers: Vec<&str> = carrier_lines.iter().map(|line| line.trim()).collect();
+            answer["addresses"] = json!(carriers);
+            // The certificate a `wss://` hub serves, for a node to trust
+            // with `pincHubCa`.
+            if let Some((cert, _)) = hub.tls.load_clone() {
+                answer["ca"] = json!(cert.display().to_string());
+            }
+        }
+        Ok(answer)
+    }
+}
+
+/// A self-signed certificate for `127.0.0.1`, written under `root`, as the
+/// certificate and key PEM paths a hub serves `wss://` with and a node
+/// trusts. It lasts the test: nothing in a scenario restarts it.
+fn self_served_certificate(
+    root: &std::path::Path,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), Failure> {
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])
+        .map_err(|e| Failure::operation(format!("could not make a TLS certificate: {e}")))?;
+    let cert_path = root.join("ws-tls-cert.pem");
+    let key_path = root.join("ws-tls-key.pem");
+    std::fs::write(&cert_path, cert.cert.pem())
+        .map_err(|e| Failure::operation(format!("could not write {}: {e}", cert_path.display())))?;
+    std::fs::write(&key_path, cert.signing_key.serialize_pem())
+        .map_err(|e| Failure::operation(format!("could not write {}: {e}", key_path.display())))?;
+    Ok((cert_path, key_path))
+}
+
+impl Action for WaitForCliHubCarriers {
+    type TState = State;
+
+    fn execute(&self, state: &mut State) {
+        crate::scenario::execute(self, state);
     }
 }
 
@@ -250,6 +335,15 @@ impl Op for WaitForCliHubRefusal {
         let peer_id = crate::scenario::identity::peer_id(self.peer_key_seed);
         let deadline = Instant::now() + REFUSAL_TIMEOUT;
         loop {
+            // As in `WaitForCliHubCarriers`: asked before the fetch, so the
+            // last poll fails as "counted no refusal", not as a zero-budget
+            // fetch.
+            if Instant::now() > deadline {
+                return Err(Failure::operation(format!(
+                    "hub {} counted no refusal of {peer_id} within {REFUSAL_TIMEOUT:?}",
+                    self.name
+                )));
+            }
             let budget = deadline.saturating_duration_since(Instant::now());
             let stats: Value =
                 serde_json::from_str(&fetch(state, url.clone(), budget)?).map_err(|e| {
@@ -258,11 +352,87 @@ impl Op for WaitForCliHubRefusal {
             if let Some(refusals) = stats["refusals"][&peer_id].as_u64().filter(|n| *n >= 1) {
                 return Ok(json!({ "refusals": refusals }));
             }
+            std::thread::sleep(REFUSAL_POLL);
+        }
+    }
+}
+
+/// Reads hub `name`'s counters (`GET /api/v1/hub/stats`) until it counts at
+/// least `carriers` carriers opened, for up to 20 s, and answers
+/// `{"carriersOpened"}`: the proof that a node reached the hub over a
+/// carrier it serves, rather than over UDP alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitForCliHubCarriers {
+    pub name: String,
+    #[serde(default = "one")]
+    pub carriers: u64,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub expected_data: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_error: Option<String>,
+    #[serde(flatten)]
+    pub common: Common,
+}
+
+/// The default `carriers` a `WaitForCliHubCarriers` asks for.
+const fn one() -> u64 {
+    1
+}
+
+impl Default for WaitForCliHubCarriers {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            carriers: one(),
+            expected_data: Value::Null,
+            expected_error: None,
+            common: Common::default(),
+        }
+    }
+}
+
+impl Op for WaitForCliHubCarriers {
+    fn common(&self) -> &Common {
+        &self.common
+    }
+
+    fn expected_data(&self) -> &Value {
+        &self.expected_data
+    }
+
+    fn expected_error(&self) -> Option<&str> {
+        self.expected_error.as_deref()
+    }
+
+    fn run(&self, state: &State) -> Result<Value, Failure> {
+        self.common.plain(Self::name())?;
+        let hub = state
+            .cli_hubs
+            .get(&self.name)
+            .ok_or_else(|| Failure::operation(format!("no hub {}", self.name)))?;
+        let url = hub.stats_url.load_clone();
+        let deadline = Instant::now() + REFUSAL_TIMEOUT;
+        loop {
+            // Asked before the fetch, not after: a zero budget fails the
+            // fetch as "did not answer within 0ns", which reads as a broken
+            // hub rather than as the carriers that never came.
             if Instant::now() > deadline {
                 return Err(Failure::operation(format!(
-                    "hub {} counted no refusal of {peer_id} within {REFUSAL_TIMEOUT:?}: {stats}",
-                    self.name
+                    "hub {} opened no {} carrier within {REFUSAL_TIMEOUT:?}",
+                    self.name, self.carriers
                 )));
+            }
+            let budget = deadline.saturating_duration_since(Instant::now());
+            let stats: Value =
+                serde_json::from_str(&fetch(state, url.clone(), budget)?).map_err(|e| {
+                    Failure::operation(format!("hub {} answered no stats: {e}", self.name))
+                })?;
+            if let Some(opened) = stats["carriers_opened"]
+                .as_u64()
+                .filter(|n| *n >= self.carriers)
+            {
+                return Ok(json!({ "carriersOpened": opened }));
             }
             std::thread::sleep(REFUSAL_POLL);
         }
