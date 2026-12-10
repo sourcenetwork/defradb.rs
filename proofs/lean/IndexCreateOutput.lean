@@ -22,6 +22,7 @@ inductive KindFields where
   deriving DecidableEq
 -- The fields recorded in each kind's configuration.
 def kindFields (vector : Bool) (fields : List Field) : KindFields :=
+  -- Vectors use field names; ordered indexes use the complete descriptions.
   if vector then .vector (fields.map Field.name) else .ordered fields
 -- Ordered output retains the complete field list, including directions.
 theorem ordered_fields (fields : List Field) :
@@ -49,8 +50,11 @@ inductive DirectionToken where
   deriving DecidableEq
 -- Parsing does not turn an invalid direction into a default.
 def parseDirection : DirectionToken → Option Bool
+  -- Missing or ASC means ascending.
   | .absent | .asc => some false
+  -- DESC sets the descending flag.
   | .desc => some true
+  -- A malformed suffix cannot produce a request flag.
   | .invalid => none
 -- A descending suffix must set the descending flag on the request.
 theorem desc_preserved : parseDirection .desc = some true := by

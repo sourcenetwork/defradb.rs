@@ -79,7 +79,7 @@ fn client_index_new_preserves_vector_configuration() {
         id: integration_test::scenario_id!(),
         actions: vec![
             AddCollection {
-                sdl: "type Book { embedding: [Float64!] }".into(),
+                sdl: "type Book { embedding: [Float32!] }".into(),
                 ..Default::default()
             }
             .into(),
