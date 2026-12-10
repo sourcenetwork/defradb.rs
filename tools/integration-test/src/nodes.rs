@@ -285,6 +285,7 @@ impl NodeSpec {
             || self.max_join_rows.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
+            || self.embedding_url.is_some()
             || self.genesis_read_access.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
@@ -731,6 +732,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
         .with_store_profile(spec.store_profile);
     if let Some(url) = &spec.embedding_url {
         builder = builder.with_embedding_url(url.clone());
+    }
+    if let Some(retries) = spec.max_txn_retries {
+        builder = builder.with_max_txn_retries(retries);
     }
     if let Some(every) = spec.deferred_index_sweep {
         builder = builder.with_deferred_index_sweep(every);

@@ -139,6 +139,7 @@ fn embedding_keys(
             api_key: embedding_config.api_key.clone(),
             max_tokens: embedding.max_tokens,
             text: source_text(embedding, doc),
+            generation: doc.collection().embedding_generation.clone(),
         };
         wanted.push((
             embedding.field_name.clone(),
@@ -242,6 +243,8 @@ struct PreparedEmbeddingRequest {
     #[serde(default)]
     max_tokens: Option<u32>,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
 }
 
 pub(crate) fn prepared_embedding_request(
@@ -261,6 +264,7 @@ pub(crate) fn prepared_embedding_request(
         api_key: config.api_key.clone(),
         max_tokens: embedding.max_tokens,
         text: source_text(embedding, doc),
+        generation: doc.collection().embedding_generation.clone(),
     };
     let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
     Ok(query::prepared::PreparedInputRequest::new(
@@ -307,6 +311,7 @@ pub(crate) struct EmbeddingInput {
     pub api_key: String,
     pub max_tokens: Option<u32>,
     pub text: String,
+    pub generation: Option<String>,
 }
 
 impl EmbeddingInput {
@@ -321,6 +326,7 @@ impl EmbeddingInput {
             api_key: request.api_key,
             max_tokens: request.max_tokens,
             text: request.text,
+            generation: request.generation,
         })
     }
 }
@@ -411,6 +417,7 @@ fn query_input(
         api_key: embedding_config.api_key.clone(),
         max_tokens: max_tokens.filter(|tokens| *tokens > 0),
         text: text.to_string(),
+        generation: None,
     })
 }
 
