@@ -55,6 +55,47 @@ where
         }
         let variables = super::executor::convert_variables(&request.variables);
         let parsed = self.checked_operation(request, variables.as_ref()).await?;
+        if let ParsedOperation::Export(plan) = &parsed {
+            if !plan.is_mutation() {
+                return Ok(None);
+            }
+            // The bypass node access control grants the caller now, or the
+            // one an attempt decided in its own transaction; each attempt
+            // decides it again there. Prepared again, the request keeps its
+            // time and the inputs it already resolved.
+            let decided = match again {
+                Some((_, bypassed)) => self.with_dac_bypass_as_decided(bypassed),
+                None => {
+                    self.with_decided_dac_bypass(self.fetcher.as_ref(), request.identity.as_ref())
+                        .await?
+                }
+            };
+            let bypassed = decided.as_ref().unwrap_or(self).context().dac_bypass();
+            // Its input memo holds prepared authorities that wasm32 does not
+            // require to be `Send`; that target runs one thread.
+            #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+            let prepared = Arc::new(PreparedMutations {
+                request_time: match again {
+                    Some((stale, _)) => stale.request_time,
+                    None => Utc::now().with_timezone(&FixedOffset::east_opt(0).unwrap()),
+                },
+                mutations: RapidHashMap::default(),
+                inputs: match (again, &request.known_inputs) {
+                    (Some((stale, _)), _) => stale.inputs.clone(),
+                    (None, Some(known)) => {
+                        crate::prepared::PreparedInputMemo::default().with_known(known.clone())
+                    }
+                    (None, None) => crate::prepared::PreparedInputMemo::default(),
+                },
+                engine_managed_retry: mutator.engine_retries_batches(),
+                parsed: Some(Arc::new(parsed.clone())),
+                dac_bypass: crate::prepared::PreparedDacBypass {
+                    caller: request.identity.clone(),
+                    bypassed,
+                },
+            });
+            return Ok(Some(prepared));
+        }
         let ParsedOperation::Mutation {
             mutations, explain, ..
         } = &parsed

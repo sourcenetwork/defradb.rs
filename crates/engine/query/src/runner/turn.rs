@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acp::nac::NodePermission;
+use chrono::{DateTime, FixedOffset, Utc};
 use identity::Did;
 
 use crate::error::{QueryError, TransactionError};
@@ -147,10 +148,11 @@ where
         Fut: std::future::Future<Output = crate::Result<Turned>>,
     {
         let inputs = PreparedInputMemo::default();
+        // One time for every attempt of this request, parsed here or not.
+        let request_time = Some(Utc::now().fixed_offset());
         // Inputs are fetched as the identity acting in the request, the one
         // its runs act as, not the transaction's.
         let acting = self.for_caller(request.identity.as_ref());
-        let context = acting.context();
         loop {
             if !request.context.authorization_valid_now() {
                 return Ok(QueryResponse::error(QueryResponseError::from_query_error(
@@ -162,26 +164,20 @@ where
             let memo = inputs.clone();
             let start = std::mem::replace(&mut start, Start::Text);
             let job = txn_job(move |turn| {
-                Box::pin(async move { runner.run_turn(turn, attempt, memo, start).await })
+                Box::pin(async move {
+                    runner
+                        .run_turn_with_delegation(turn, attempt, memo, start, None, request_time)
+                        .await
+                })
             });
             let (input, txn_mutator) = match submit(job).await? {
                 Turned::Done(response) => return Ok(response),
                 Turned::NeedsInput(input, txn_mutator) => (input, txn_mutator),
             };
-            let Some(resolver) = self.mutator.clone().or(txn_mutator) else {
-                return Ok(QueryResponse::error(QueryResponseError::from_query_error(
-                    QueryError::NeedsInput(input),
-                )));
-            };
-            // Answered through the request's memo, as the attempt ran on it: a
-            // prepared projection authority is kept there for the next attempt.
-            let resolver = resolver
-                .with_prepared_inputs(inputs.clone())
-                .unwrap_or(resolver);
+            let mut resolver = acting.scoped_runner(acting.acp.clone());
+            resolver.mutator = self.mutator.clone().or(txn_mutator);
             if let Err(error) = inputs
-                .answer_wave(&input, |wave| {
-                    resolver.resolve_prepared_inputs_as(&context, wave)
-                })
+                .answer_wave(&input, |wave| resolver.resolve_wave(&inputs, wave))
                 .await
             {
                 return Ok(QueryResponse::error(QueryResponseError::from_query_error(
@@ -194,6 +190,7 @@ where
     /// One run of `request` on `turn`: parse (unless `start` already holds
     /// the parse), open the statement when it writes, run with the
     /// transaction lent, close the statement.
+    #[cfg(test)]
     pub(super) async fn run_turn(
         &self,
         turn: &mut dyn TxnTurn,
@@ -201,10 +198,12 @@ where
         inputs: PreparedInputMemo,
         start: Start,
     ) -> Turned {
-        self.run_turn_with_delegation(turn, request, inputs, start, None)
+        self.run_turn_with_delegation(turn, request, inputs, start, None, None)
             .await
     }
 
+    /// `Self::run_turn` under `delegation`, with the request's time when
+    /// its caller fixed one.
     pub(super) async fn run_turn_with_delegation(
         &self,
         turn: &mut dyn TxnTurn,
@@ -212,6 +211,7 @@ where
         inputs: PreparedInputMemo,
         start: Start,
         delegation: Option<DelegatedAuthority>,
+        request_time: Option<DateTime<FixedOffset>>,
     ) -> Turned {
         let parsed = match start {
             Start::Remembered(remembered) => {
@@ -256,7 +256,8 @@ where
             }
         };
         let statement = !turn.is_readonly()
-            && matches!(&parsed, ParsedOperation::Mutation { explain: None, .. });
+            && (matches!(&parsed, ParsedOperation::Mutation { explain: None, .. })
+                || matches!(&parsed, ParsedOperation::Export(plan) if plan.is_mutation()));
         if statement {
             if let Err(error) = turn.begin_statement() {
                 return Turned::Done(QueryResponse::error(format!(
@@ -270,7 +271,15 @@ where
         let turned = match self.pin_selected_version(turn, &request).await {
             Ok(pinned) => {
                 let turned = self
-                    .lent(turn, parsed, request, variables, inputs, delegation)
+                    .lent(
+                        turn,
+                        parsed,
+                        request,
+                        variables,
+                        inputs,
+                        delegation,
+                        request_time,
+                    )
                     .await
                     .unwrap_or_else(|error| Turned::Done(QueryResponse::error(error.to_string())));
                 match pinned.then(|| turn.pin_collection(None)) {
@@ -365,6 +374,7 @@ where
 
     /// The part of a run that holds the transaction: every handle it makes
     /// is dropped when it returns.
+    #[allow(clippy::too_many_arguments)]
     async fn lent(
         &self,
         turn: &mut dyn TxnTurn,
@@ -373,9 +383,17 @@ where
         variables: Option<rapidhash::RapidHashMap<String, serde_json::Value>>,
         inputs: PreparedInputMemo,
         delegation: Option<DelegatedAuthority>,
+        request_time: Option<DateTime<FixedOffset>>,
     ) -> crate::Result<Turned> {
         let txn_ctx = turn.context()?;
         let require_authority = request.context.transactional_authority_required();
+        if require_authority
+            && matches!(&parsed, ParsedOperation::Export(plan) if plan.is_mutation())
+        {
+            return Ok(Turned::Done(QueryResponse::error(
+                "verified mutation requires statically known inputs",
+            )));
+        }
         // The transaction's own provider, so its uncommitted schemas are visible.
         let txn_provider = match txn_ctx.collection_provider() {
             Some(provider) => provider,
@@ -514,6 +532,48 @@ where
 
         let execution = async {
             match parsed {
+                ParsedOperation::Export(plan) if plan.is_mutation() => {
+                    if txn_ctx.is_readonly() {
+                        return Err(QueryError::execution(
+                            "No sets or deletes are allowed in a read-only transaction",
+                        ));
+                    }
+                    let mutator = txn_ctx.doc_mutator().ok_or_else(|| {
+                        QueryError::execution("mutations not supported in this transaction context")
+                    })?;
+                    mutator.set_document_acp(self.acp.clone());
+                    let mutator = mutator
+                        .with_prepared_inputs(inputs.clone())
+                        .unwrap_or(mutator);
+                    let mut runner = scoped_runner.for_caller(identity.as_ref());
+                    runner.retry_inputs = Some(inputs.clone());
+                    runner
+                        .execute_export_mutations(
+                            &plan,
+                            super::export::ExportWrite {
+                                fetcher: txn_ctx.doc_fetcher(),
+                                mutator,
+                                inputs: inputs.clone(),
+                                identity,
+                                request_time: request_time
+                                    .unwrap_or_else(|| Utc::now().fixed_offset()),
+                                request: &request,
+                            },
+                        )
+                        .await
+                }
+                ParsedOperation::Export(plan) => {
+                    scoped_runner.retry_inputs = Some(inputs.clone());
+                    scoped_runner
+                        .execute_export_query(
+                            plan,
+                            &request,
+                            txn_ctx.doc_fetcher().as_ref(),
+                            identity,
+                            &mut warnings,
+                        )
+                        .await
+                }
                 ParsedOperation::Query {
                     mut selects,
                     explain,

@@ -95,6 +95,12 @@ pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> Option<NodeP
         ParsedOperation::Query { .. } | ParsedOperation::Subscription { .. } => {
             Some(NodePermission::CollectionGet)
         }
+        ParsedOperation::Export(plan) if plan.is_mutation() => Some(if plan.deletes_documents() {
+            NodePermission::DocumentDelete
+        } else {
+            NodePermission::DocumentUpdate
+        }),
+        ParsedOperation::Export(_) => Some(NodePermission::CollectionGet),
         ParsedOperation::Mutation { mutations, .. } => Some(
             if mutations
                 .iter()
@@ -718,7 +724,9 @@ where
             Err(error) => return QueryResponse::error(QueryResponseError::from_query_error(error)),
         };
 
-        if matches!(&parsed, ParsedOperation::Query { .. }) {
+        let read = matches!(&parsed, ParsedOperation::Query { .. })
+            || matches!(&parsed, ParsedOperation::Export(plan) if !plan.is_mutation());
+        if read {
             // A standalone query reads a snapshot of its own on a worker,
             // which nothing registers. Its first run takes a copy of this
             // parse; a registry that runs none leaves the query to the path
@@ -763,6 +771,27 @@ where
         // Pass identity and variables through for ACP permission checks and variable substitution
         let execution = Box::pin(async {
             match parsed {
+                ParsedOperation::Export(plan) if plan.is_mutation() => {
+                    let prepared = prepared.as_deref().ok_or_else(|| {
+                        crate::error::QueryError::execution(
+                            "@export mutation has no request preparation capsule",
+                        )
+                    })?;
+                    runner
+                        .execute_export_batch(plan, request.clone(), identity, prepared)
+                        .await
+                }
+                ParsedOperation::Export(plan) => {
+                    runner
+                        .execute_export_query(
+                            plan,
+                            &request,
+                            runner.fetcher.as_ref(),
+                            identity,
+                            &mut warnings,
+                        )
+                        .await
+                }
                 ParsedOperation::Query {
                     mut selects,
                     explain,
