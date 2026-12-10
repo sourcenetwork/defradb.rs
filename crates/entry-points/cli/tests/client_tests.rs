@@ -12,6 +12,32 @@ use cli::config::{ApiConfig, Config};
 use cli::error::Error;
 
 #[test]
+fn client_endpoint_validation_refuses_unsupported_schemes_and_missing_hosts() {
+    use cli::commands::client::http_client::validate_endpoint;
+
+    for endpoint in [
+        "http://127.0.0.1:9185",
+        "https://localhost:9185/",
+        "HTTPS://localhost:9185",
+    ] {
+        validate_endpoint(endpoint).unwrap();
+    }
+    for endpoint in [
+        "htps://127.0.0.1:9185",
+        "ftp://localhost:9185",
+        "wss://localhost:9185",
+    ] {
+        let error = validate_endpoint(endpoint).unwrap_err().to_string();
+        assert!(error.contains("unsupported URL scheme"), "{error}");
+    }
+    for endpoint in ["http://", "https://"] {
+        let url = get_url(&Config::default(), Some(endpoint.into()));
+        assert_eq!(url, endpoint);
+        assert!(validate_endpoint(&url).is_err());
+    }
+}
+
+#[test]
 #[mantra_macros::req_test("defra.cli.client.url")]
 fn test_get_url_with_bare_override() {
     let config = Config::default();

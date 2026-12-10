@@ -159,6 +159,7 @@ impl ClientArgs {
         edge: edge::Edge,
     ) -> Result<()> {
         let url = get_url(&config, url_override);
+        http_client::validate_endpoint(&url)?;
 
         let identity_key_bytes = if let Some(ref identity_hex) = self.identity {
             Some(decode_identity_hex(identity_hex)?)
@@ -296,10 +297,14 @@ pub(crate) fn mint_auth_token(
 /// Uses HTTPS if TLS is configured (both pubkey_path and privkey_path are set).
 pub fn get_url(config: &Config, url_override: Option<String>) -> String {
     let endpoint = url_override.unwrap_or_else(|| config.api.address.clone());
-    let endpoint = endpoint.trim_end_matches('/');
     if endpoint.contains("://") {
-        return endpoint.to_string();
+        return if endpoint.ends_with("://") {
+            endpoint
+        } else {
+            endpoint.trim_end_matches('/').to_string()
+        };
     }
+    let endpoint = endpoint.trim_end_matches('/');
 
     let scheme = if config.api.tls_enabled() {
         "https"

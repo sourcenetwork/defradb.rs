@@ -123,9 +123,11 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 # `defra.cli.client.url`: Client `--url` accepts an HTTP URL or a bare socket address
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["client_tests::client_url_with_scheme_loads_and_is_used_as_given", "client_tests::client_bare_address_loads_and_gets_http_scheme", "client_tests::start_url_still_requires_a_socket_address"]
+- **Scenarios:** ["node::client_url::client_commands_accept_http_urls", "node::client_url::unsupported_schemes_are_refused_before_authentication", "client_tests::client_bare_address_loads_and_gets_http_scheme", "client_tests::start_url_still_requires_a_socket_address"]
 
 `defradb --url <endpoint> client ...` accepts both `http://127.0.0.1:9185` and `127.0.0.1:9185`. A URL with a scheme is used as the client endpoint; a bare socket address gets `http://` unless TLS is configured, when it gets `https://`. Commands that bind an address, such as `defradb --url http://127.0.0.1:9185 start`, still require a socket address and refuse the URL with `invalid API address 'http://127.0.0.1:9185': invalid socket address syntax`.
+
+Only `http` and `https` schemes are accepted. Any other scheme fails before authentication or networking with `unsupported URL scheme '<scheme>': expected http or https`. A scheme without a host is refused as an invalid URL. This URL support covers `--url` and its `DEFRA_API_ADDRESS` environment form on client commands; `api.address` in config.yaml remains a socket address.
 
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 
