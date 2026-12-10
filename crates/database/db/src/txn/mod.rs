@@ -130,7 +130,7 @@ pub(crate) struct OwedAcpRegistration {
     schemas: Vec<CollectionVersion>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RegisteredAcpObject {
     policy_id: String,
     resource: String,

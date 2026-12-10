@@ -5,6 +5,7 @@ use acp::nac::NodePermission;
 use query::error::QueryError;
 use query::mutator::DocMutator;
 use query::txn::TxnTurn;
+use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
 use std::sync::atomic::Ordering;
 use storage::corekv::{IterOptions, Iterator as KvIterator, OnCommit};
@@ -73,7 +74,7 @@ where
             .any(|col| col.downsample_interval.is_some())
             .then(BootstrapInputs::new);
         let mut registered = Vec::new();
-        let mut registered_objects = Vec::new();
+        let mut registered_objects = RapidHashSet::default();
         let mut actions = None;
         let result = loop {
             let result = self
@@ -124,7 +125,6 @@ where
                 Err(Error::ViewCollectionAcpCleanup(ids)) => {
                     self.db.wait_for_view_acp_cleanup(&ids).await;
                     registered.clear();
-                    registered_objects.clear();
                 }
                 Err(Error::ViewBootstrap(error))
                     if matches!(error.as_ref(), Error::Query(QueryError::NeedsInput(_))) =>
@@ -170,8 +170,12 @@ where
                 }
             }
             if let Some(creator) = &creator {
-                self.abandon_view_acp_registrations(context, creator, registered_objects)
-                    .await;
+                self.abandon_view_acp_registrations(
+                    context,
+                    creator,
+                    registered_objects.into_iter().collect(),
+                )
+                .await;
             }
             if let Some(actions) = actions {
                 let actions =
