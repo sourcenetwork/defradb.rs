@@ -31,7 +31,7 @@ pub const MAX_CAR_SIZE: usize = 64 * 1024 * 1024;
 /// The largest management message.
 pub const MAX_MANAGE_MSG_SIZE: usize = 4 * 1024 * 1024;
 /// An identity request or reply is a peer ID or a token.
-const MAX_IDENTITY_MSG_SIZE: usize = 64 * 1024;
+pub(super) const MAX_IDENTITY_MSG_SIZE: usize = 64 * 1024;
 /// The fixed part of pinc's signed-record wire format, before the identity key
 /// and signature: magic, publisher and home node ids, sequence, reachability,
 /// address count, the most addresses, the hint length, and the most hints.

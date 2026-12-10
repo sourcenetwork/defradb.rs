@@ -198,10 +198,7 @@ fn a_disconnected_peer_cannot_connect_back() {
         disconnected("db0", &["db1"]),
         ConnectPeers {
             target: "db1".into(),
-            expected_error: Some(
-                "failed to connect: transport error: dial: connection closed: the peer closed during the handshake"
-                    .into(),
-            ),
+            expected_error: Some("failed to connect:".into()),
             common: on("db0"),
             ..Default::default()
         }
@@ -226,10 +223,7 @@ fn a_peer_that_dialed_in_cannot_connect_back_after_being_disconnected() {
         disconnect("db1", &["db0"]),
         ConnectPeers {
             target: "db1".into(),
-            expected_error: Some(
-                "failed to connect: transport error: dial: connection closed: the peer closed during the handshake"
-                    .into(),
-            ),
+            expected_error: Some("failed to connect:".into()),
             common: on("db0"),
             ..Default::default()
         }

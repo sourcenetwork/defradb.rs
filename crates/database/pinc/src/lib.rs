@@ -27,6 +27,7 @@
 
 mod addr;
 mod admission;
+mod admission_probe;
 mod command;
 mod config;
 mod direct_push;

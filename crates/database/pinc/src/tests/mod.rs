@@ -4,12 +4,14 @@
 //! (`workers::block_on` on its task), so the transports' timers and sockets
 //! are the edge's, as in a node.
 
+mod admission_peer;
 mod allowlist;
 mod bench;
 mod block_sync;
 mod bridge;
 mod direct_push;
 mod exchange;
+mod explicit_admission;
 mod hub_members;
 mod identity;
 mod inbound_admission;

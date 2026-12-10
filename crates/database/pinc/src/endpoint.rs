@@ -27,6 +27,7 @@ use p2p::transport::{MessageId, PeerAddr, PeerConnectionInfo, PeerId, TransportE
 
 use super::addr::{advertised, node_id, node_to_peer_id, socket_addrs};
 use super::admission::Allowlist;
+use super::admission_probe::{confirm_serving, AdmissionCheck};
 use super::command::{Command, Reply};
 use super::config::PincEndpointConfig;
 use super::directory::PeerDirectory;
@@ -60,8 +61,6 @@ pub(super) const REPLY_DEADLINE: Duration = Duration::from_secs(60);
 /// How often owed replies past their deadline are reset.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long an explicit dial waits for a peer's access check to reject it.
-const EXPLICIT_DIAL_ADMISSION_GRACE: Duration = Duration::from_millis(50);
 /// The close code of a `DisconnectPeers`: the peer reads the hang-up as
 /// deliberate and keeps this node quiet (#3510). Distinct from pinc's DENIED
 /// (3) and BUSY (0x42), and from 0, which every other close and a drop carry.
@@ -636,6 +635,16 @@ where
         peer: &NodeId,
         direct: Vec<SocketAddr>,
     ) -> Result<Connection<H>> {
+        self.connection_checked(peer, direct, AdmissionCheck::Answered)
+            .await
+    }
+
+    async fn connection_checked(
+        self: &Rc<Self>,
+        peer: &NodeId,
+        direct: Vec<SocketAddr>,
+        check: AdmissionCheck,
+    ) -> Result<Connection<H>> {
         if !self.gate.may_dial(peer) {
             return Err(Error::Transport(format!(
                 "peer {} was explicitly disconnected",
@@ -643,6 +652,9 @@ where
             )));
         }
         if let Some(connection) = self.link(peer) {
+            if matches!(check, AdmissionCheck::Serving) {
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await?;
+            }
             return Ok(connection);
         }
         for addr in &direct {
@@ -662,7 +674,20 @@ where
             .await
             .map_err(|_| Error::ConnectionTimeout(node_to_peer_id(peer).to_string()))?
             .map_err(|error| pinc_error("dial", error))?;
+        if matches!(check, AdmissionCheck::Serving) {
+            if let Err(error) =
+                confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
+            {
+                connection.close(0).await;
+                return Err(error);
+            }
+        }
         self.connected(connection.clone()).await;
+        if matches!(check, AdmissionCheck::Serving) {
+            if let Some(reason) = connection.close_reason() {
+                return Err(pinc_error("dial", reason));
+            }
+        }
         Ok(connection)
     }
 
@@ -715,16 +740,14 @@ where
                             "peer {peer_id} was explicitly disconnected"
                         )));
                     }
-                    let connection = dialer.connection(&peer, socket_addrs(&addrs)).await?;
-                    if explicit {
-                        p2p::rt::time::sleep(EXPLICIT_DIAL_ADMISSION_GRACE).await;
-                        if connection.close_reason().is_some() {
-                            return Err(Error::Transport(
-                                "dial: connection closed: the peer closed during the handshake"
-                                    .to_owned(),
-                            ));
-                        }
-                    }
+                    let check = if explicit {
+                        AdmissionCheck::Serving
+                    } else {
+                        AdmissionCheck::Answered
+                    };
+                    dialer
+                        .connection_checked(&peer, socket_addrs(&addrs), check)
+                        .await?;
                     Ok(())
                 });
             }
