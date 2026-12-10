@@ -6,13 +6,12 @@ use crate::{spawn_hub, HubConfig, PincAllowlistConfig, PincEndpointConfig};
 use p2p::topics::DefraTopic;
 use p2p::transport::P2PTransport;
 
-/// The peer id the Ed25519 `seed` gives.
+/// The endpoint's peer id derived from its persisted seed.
 fn peer_id(seed: &[u8; 32]) -> String {
-    hex::encode(
-        ed25519_dalek::SigningKey::from_bytes(seed)
-            .verifying_key()
-            .to_bytes(),
-    )
+    crate::identity::PincIdentity::from_ed_seed(seed)
+        .unwrap()
+        .peer_id()
+        .to_string()
 }
 
 /// A node with `seed` naming only `hub`.
