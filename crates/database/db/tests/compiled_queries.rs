@@ -319,6 +319,28 @@ fn answered_counts_only_compiled_answers() {
     .unwrap();
 }
 
+#[test]
+fn document_id_filter_uses_the_point_lookup() {
+    workers::block_on(async {
+        let (db, versions) = seeded(2).await;
+        let runtime = Arc::new(SagaxRuntime::new(SagaxConfig::default()).unwrap());
+        let runner = compiled(&db, &versions, &runtime);
+        let data = run(&runner, "{ User(order: {age: ASC}) { _docID age } }").await;
+        let id = data["User"][0]["_docID"].as_str().unwrap();
+        let answered = runtime.stats().answered;
+        assert_eq!(answered, 1, "the initial scan uses compiled queries");
+
+        let response = run(
+            &runner,
+            &format!(r#"{{ User(filter: {{_docID: {{_eq: "{id}"}}}}) {{ age }} }}"#),
+        )
+        .await;
+        assert_eq!(response, serde_json::json!({"User": [{"age": 0}]}));
+        assert_eq!(runtime.stats().answered, answered);
+    })
+    .unwrap();
+}
+
 const RELATED_SDL: &str = r#"
     type Author { name: String, books: [Book] }
     type Book { title: String, a: Int, b: Int, c: Int, d: Int, e: Int, author: Author }
