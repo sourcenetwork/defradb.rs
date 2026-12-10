@@ -486,13 +486,14 @@ impl DocumentACP for RemoteAcp {
     ) -> acp::Result<Option<Did>> {
         self.reachable()?;
         self.owner_lookups.fetch_add(1, Ordering::SeqCst);
+        let owner = self.owner(doc_id);
         if let Some(hook) = self.owner_lookup_hook.get(&()) {
             hook();
         }
         if self.malformed_owner.load(Ordering::SeqCst) {
             return Err(acp::Error::Storage("invalid owner DID".into()));
         }
-        Ok(self.owner(doc_id))
+        Ok(owner)
     }
 
     async fn check_doc_access(

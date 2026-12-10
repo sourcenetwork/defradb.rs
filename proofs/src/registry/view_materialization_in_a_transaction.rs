@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "View materialization in a transaction",
+        name: "INV_CommittedObjectExists: cleanup between a provider check and commit invalidates that prepared answer",
+        axis: Tla,
+        anchor: "crates/database/db/src/txn/mod.rs DbTxn::prepare_view_collection_registrations, DbTxn::stage_view_acp_registration; crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections",
+        model_ref: "MC_ViewAcpPreparation_{Green_Removed,Green_Stale,Red_StaleAnswer,Red_ForgottenOwned}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/access/external_view_retry.rs a_provider_answer_from_before_cleanup_is_checked_again_before_commit",
+    },
+    Property {
+        family: "View materialization in a transaction",
+        name: "stale_answer_is_rejected / reuse_has_current_marker: a prepared ACP answer is reused only for the marker its request read",
+        axis: Lean,
+        anchor: "crates/database/db/src/txn/mod.rs DbTxn::prepare_view_collection_registrations",
+        model_ref: "ViewAcpPreparation.stale_answer_is_rejected / ViewAcpPreparation.reuse_has_current_marker",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/access/external_view_retry.rs a_provider_answer_from_before_cleanup_is_checked_again_before_commit",
+    },
+    Property {
+        family: "View materialization in a transaction",
         name: "INV_OwnRegistrationIsUndone: invalidating a provider answer retains ownership of objects this request registered",
         axis: Tla,
         anchor: "crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections, DbTransactionRegistry::abandon_view_acp_registrations",

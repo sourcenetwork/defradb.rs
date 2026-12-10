@@ -487,7 +487,7 @@ Waiting for cleanup invalidates prepared provider answers, not the request's rec
 # `defra.view.add_checks.acp_cleanup.twin`: Cleanup cannot take an object from a committed twin AddView
 
 - **Parents:** ["defra.view.add_checks"]
-- **Scenarios:** ["access::external_view_cleanup::a_losing_add_view_keeps_the_object_its_committed_twin_uses", "access::external_view_cleanup::a_twin_add_view_started_during_cleanup_keeps_its_object", "access::external_view_cleanup::a_stale_cleanup_claim_does_not_hang_the_next_add_view"]
+- **Scenarios:** ["access::external_view_cleanup::a_losing_add_view_keeps_the_object_its_committed_twin_uses", "access::external_view_cleanup::a_twin_add_view_started_during_cleanup_keeps_its_object", "access::external_view_cleanup::a_stale_cleanup_claim_does_not_hang_the_next_add_view", "access::external_view_retry::a_provider_answer_from_before_cleanup_is_checked_again_before_commit"]
 - **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs: no testo client orders a second AddView between cleanup's catalog read and provider unregistration"
 
 An AddView writes a per-view ACP registration claim in the transaction that defines the view. Cleanup changes the same claim to `cleaning` only after a validated catalog scan shows no active view uses the object. A twin AddView that races the claim conflicts, waits for cleanup to finish, registers the object again, and commits its own claim. A finished cleanup leaves a tombstone that makes the next AddView check the provider again, and an unreachable claim left by a stopped process is settled as a tombstone rather than waited on forever. Cleanup therefore never unregisters an object a committed twin depends on.
