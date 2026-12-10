@@ -414,6 +414,20 @@ fn shutdown_past_its_deadline_abandons_what_is_left() {
 }
 
 #[test]
+fn async_stop_past_its_deadline_abandons_what_is_left() {
+    let pool = Pool::start(Config {
+        shutdown_deadline: Duration::from_millis(20),
+        ..small(1)
+    })
+    .unwrap();
+    let never = block_on(pool.submit(Target::Worker(0), std::future::pending::<()>))
+        .unwrap()
+        .unwrap();
+    assert_eq!(block_on(pool.stop()).unwrap(), Err(Error::TimedOut));
+    assert_eq!(never.wait(), Err(Error::ShutDown));
+}
+
+#[test]
 fn a_one_worker_pool_serves_every_target_and_measures_its_own_polls() {
     let pool = Pool::start(Config {
         stuck_after: Duration::from_millis(1),
@@ -630,6 +644,58 @@ fn every_worker_runs_pinned_where_the_plan_put_it() {
         0
     );
     pool.shutdown_blocking().unwrap();
+}
+
+/// The `Auto` opt-in pins only a pool started on a thread whose CPU set
+/// leaves out an online CPU, and then within that set.
+#[cfg(target_os = "linux")]
+#[test]
+fn auto_pins_only_within_a_cpu_set_narrowed_for_it() {
+    let allowed = crate::os::current_affinity().unwrap();
+    if allowed.len() < 2 {
+        return;
+    }
+    let start = |narrow: bool| {
+        std::thread::spawn(move || {
+            let mut cpus = crate::os::current_affinity().unwrap();
+            if narrow {
+                let last = cpus.iter().last().unwrap();
+                cpus.remove_all(&std::iter::once(last).collect());
+                crate::os::set_current_affinity(&cpus).unwrap();
+            }
+            let narrowed = Topology::detect().narrowed;
+            let pool = Pool::start(Config {
+                placement: Placement::Auto,
+                ..small(2)
+            })
+            .unwrap();
+            let report = pool.report().clone();
+            pool.shutdown_blocking().unwrap();
+            (narrowed, cpus, report)
+        })
+        .join()
+        .unwrap()
+    };
+    let (narrowed, _, shared) = start(false);
+    if !narrowed {
+        assert!(
+            shared
+                .workers
+                .iter()
+                .all(|worker| worker.placement.pinning.granted == "unpinned"),
+            "a process on every online CPU pins nothing: {shared}"
+        );
+    }
+    let (narrowed, cpus, given) = start(true);
+    assert!(narrowed);
+    for worker in &given.workers {
+        let pinning = &worker.placement.pinning;
+        let pinned = CpuSet::parse(pinning.granted.trim_start_matches("CPUs ")).unwrap();
+        assert!(
+            !pinned.is_empty() && pinned.iter().all(|cpu| cpus.contains(cpu)),
+            "pinned within {cpus}: {given}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

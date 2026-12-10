@@ -9,7 +9,9 @@ use crate::types::DefraResult;
 use crate::{try_ffi, ERR_INVALID_NODE_HANDLE};
 
 use super::{
-    dac_bypass, subscription_accepts_doc_id, subscription_doc_ids, subscription_to_scoped_query,
+    dac_bypass, subscription_accepts_collection, subscription_accepts_doc_id,
+    subscription_collection_filter, subscription_collection_name_with_limits, subscription_doc_ids,
+    subscription_to_scoped_query,
 };
 
 /// Executes a GraphQL request on a node, or in a transaction, as the
@@ -312,14 +314,33 @@ async fn subscribe(
         .validate_subscription_request(&subscription_check)
         .await
         .map_err(|error| DefraResult::error(error.to_string()))?;
-    let mut subscription = NODES
+    let (mut subscription, query_runner, query_limits) = NODES
         .get(node_ptr, |state| {
-            state.event_bus.subscribe(&[events::EventName::Update])
+            (
+                state.event_bus.subscribe(&[events::EventName::Update]),
+                state.query_runner.clone(),
+                state.query_limits,
+            )
         })
         .ok_or_else(|| DefraResult::error(ERR_INVALID_NODE_HANDLE))?;
     let sub_id = subscription.id();
 
     let doc_ids_filter = subscription_doc_ids(&query_str, variables.as_ref(), op_name.as_deref());
+    // The stable ID of the collection a plain root selection reads, resolved
+    // once from the collection cache. Every other shape, a view and a name the
+    // cache does not hold pass `None`, which skips nothing.
+    let collection_id_filter = subscription_collection_name_with_limits(
+        &query_str,
+        variables.as_ref(),
+        op_name.as_deref(),
+        query_limits,
+    )
+    .and_then(|name| {
+        NODES
+            .get(node_ptr, |state| state.database.query_schema(&name))
+            .flatten()
+            .and_then(|schema| subscription_collection_filter(&schema))
+    });
     let (result_tx, result_rx) = kovan_channel::bounded::<String>(256);
 
     let service = get_rt()?.spawn_service(async move {
@@ -358,6 +379,12 @@ async fn subscribe(
             let Some(update) = message.as_update() else {
                 continue;
             };
+            if !subscription_accepts_collection(
+                collection_id_filter.as_deref(),
+                update.observation_collection_id(),
+            ) {
+                continue;
+            }
             let event_doc_id = update.doc_id.clone();
             if !subscription_accepts_doc_id(doc_ids_filter.as_deref(), &event_doc_id) {
                 continue;

@@ -21,12 +21,18 @@ multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
   peer. A topic message is at most 64 KiB: an update
   announcement over that goes to every connected peer as a direct PushLog request
   instead, a larger raw publish fails with `GossipTooLarge` before anything is sent, and
-  the KMS splits its key requests so that each request and its reply fit (470 keys a
+  the KMS splits its key requests so that each request and its reply fit (459 keys a
   request).
 - **Relay through a hub**: `defradb hub --relay` (off by default) also relays sessions
   between its members, so two nodes behind NATs reach each other by peer id alone,
   without knowing each other's address, until a direct path works. It relays over UDP
   only: a node whose UDP is blocked is not reached.
+- **Hub members**: a hub admits only the nodes it lists with `--member <peer-id>`
+  (repeatable); with none listed it admits no one and warns at start. `--open` admits
+  every node, as every hub did before members existed. A node the hub does not list
+  gets no session with it: none of the hub's topics and none of its relaying.
+  `defradb hub --diagnostics` (off by default; `127.0.0.1:9173` with no address) serves
+  how often the hub refused each peer at `GET /api/v1/hub/stats`, as JSON.
 - **Peer exchange**: a node hands each new peer the peers it is connected to, so peers of
   a peer connect ([`crates/database/pinc/src/exchange.rs`](https://github.com/sourcenetwork/defradb.rs/blob/main/crates/database/pinc/src/exchange.rs)).
 
@@ -49,6 +55,15 @@ A node bound on a wildcard address lists one address per interface, never loopba
 IPv6 link-local. The addresses in `net.pinc_public_addrs` (`--pinc-public-addrs`; for a
 hub, `--public-addr`), such as a public address in front of a NAT, are listed first.
 A hub on a wildcard bind with no address to list fails to start.
+
+A node holds at most `net.pinc_max_connections` (`--pinc-max-connections`; the FFI's
+`pinc_max_connections`; 64 by default) established sessions with peers. pinc's session
+table, which the hubs share, holds the power of two at or above it, about 360 KiB reserved
+per slot at start. A peer past either is refused, and no open session is closed to make
+room. pinc checks the limit when a dial starts and when an incoming handshake ends, not
+when a dial completes, so racing dials can go past it, up to the table
+([pinc#786](https://github.com/sourcenetwork/pinc/issues/786)). With P2P off the setting
+is not checked, like the other pinc settings.
 
 A block sync (a CAR fetch) waits `block_sync_timeout` (30 s by default; the FFI's
 `p2p_block_sync_timeout_ms`) for a provider's blocks.

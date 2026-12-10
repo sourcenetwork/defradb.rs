@@ -24,11 +24,14 @@ pub(crate) struct ProviderChain {
     pub fallback: Arc<Fallback>,
 }
 
-/// How long one replay may take: the receipt wait, but never less than an
-/// ask and a send can take. Each ends within `request`, a backup's forward
-/// included, so a node that is a backup is told before the replay's bound
-/// ends and the check defers instead of failing; the third `request` is the
-/// headroom for the answers to come back.
+/// How long one replay may take: the receipt wait, but never less than one
+/// ask and one send can take. Each ends within `request`, a backup's forward
+/// included, and the third `request` is the headroom for the answers to come
+/// back, so when the replay's first send meets a node that is a backup the
+/// replay learns it within the bound and the check defers. A send that ends
+/// retryable is sent again, and when only a later send meets the backup the
+/// bound can run out first: the replay times out, the term stays unchecked,
+/// and the next provider call that decides or sends checks it again.
 pub(crate) fn replay_bound(request: Duration, receipt: Duration) -> Duration {
     receipt.max(request.saturating_mul(3))
 }

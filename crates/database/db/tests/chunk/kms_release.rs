@@ -134,8 +134,7 @@ fn collection_id(node: &Node, name: &str) -> String {
 
 /// Whether a peer replaying for `OWNER` under a delegation on `collection_id` gets `cid`.
 async fn delegate_gets(node: &Node, collection_id: &str, cid: EncryptionCid) -> bool {
-    let requester =
-        crypto::encryption::hybrid_ecies::RequestKey::generate(crypto::generate_x25519().unwrap());
+    let requester = crypto::encryption::hybrid_ecies::RequestKey::generate();
     let request = FetchEncryptionKeyRequest {
         identity: STRANGER.as_bytes().to_vec(),
         links: vec![cid.to_bytes()],

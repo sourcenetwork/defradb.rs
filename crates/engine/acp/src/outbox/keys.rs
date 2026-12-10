@@ -146,6 +146,49 @@ pub(super) fn live_key(tuple: &OwedTuple, seq: u64) -> Vec<u8> {
     [&live_prefix(tuple)[..], &seq.to_be_bytes()].concat()
 }
 
+/// Prefix for every live sequence across all objects, grouped contiguously by
+/// `(policy_id, resource, object)`.
+pub(crate) fn live_prefix_all() -> Vec<u8> {
+    LIVE_PREFIX.to_vec()
+}
+
+fn read_part(input: &[u8]) -> Result<(&[u8], &[u8])> {
+    let (len_bytes, tail) = input
+        .split_at_checked(8)
+        .ok_or_else(|| Error::Serialization("owed ACP live key is malformed".into()))?;
+    let len = usize::try_from(u64::from_be_bytes(
+        len_bytes.try_into().expect("8-byte length prefix"),
+    ))
+    .map_err(|_| Error::Serialization("owed ACP live key is malformed".into()))?;
+    tail.split_at_checked(len)
+        .ok_or_else(|| Error::Serialization("owed ACP live key is malformed".into()))
+}
+
+/// Extract the `(policy_id, resource, object)` triple and trailing sequence
+/// number from a live key under [`LIVE_PREFIX`].
+pub(crate) fn parse_live_object_and_seq(key: &[u8]) -> Result<((&str, &str, &str), u64)> {
+    let rest = key
+        .strip_prefix(LIVE_PREFIX)
+        .ok_or_else(|| Error::Serialization("owed ACP live key is malformed".into()))?;
+    let (policy_bytes, rest) = read_part(rest)?;
+    let (resource_bytes, rest) = read_part(rest)?;
+    let (object_bytes, rest) = read_part(rest)?;
+    let policy = std::str::from_utf8(policy_bytes)
+        .map_err(|_| Error::Serialization("owed ACP live key is malformed".into()))?;
+    let resource = std::str::from_utf8(resource_bytes)
+        .map_err(|_| Error::Serialization("owed ACP live key is malformed".into()))?;
+    let object = std::str::from_utf8(object_bytes)
+        .map_err(|_| Error::Serialization("owed ACP live key is malformed".into()))?;
+    if rest.len() < 8 {
+        return Err(Error::Serialization(
+            "owed ACP live key is malformed".into(),
+        ));
+    }
+    let tail = key.len() - 8;
+    let seq = live_seq(key, &key[..tail])?;
+    Ok(((policy, resource, object), seq))
+}
+
 /// The sequence a live key under `prefix` names.
 pub(super) fn live_seq(key: &[u8], prefix: &[u8]) -> Result<u64> {
     key.strip_prefix(prefix)
@@ -406,5 +449,21 @@ mod tests {
         ] {
             assert!(!key.starts_with(LEGACY_PREFIX), "{key:?}");
         }
+    }
+
+    #[test]
+    fn parse_live_object_and_seq_round_trips_adversarial_tuples() {
+        for (i, tuple) in adversarial_tuples().iter().enumerate() {
+            let seq = (i as u64) * 17 + 1;
+            let key = live_key(tuple, seq);
+            assert!(key.starts_with(&live_prefix_all()));
+            let ((policy, resource, object), parsed_seq) =
+                parse_live_object_and_seq(&key).expect("parse live key");
+            assert_eq!(policy, tuple.policy_id);
+            assert_eq!(resource, tuple.resource);
+            assert_eq!(object, tuple.object);
+            assert_eq!(parsed_seq, seq);
+        }
+        assert!(parse_live_object_and_seq(b"/acp-owed2/l/short").is_err());
     }
 }

@@ -347,3 +347,64 @@ fn rename_patch_keeps_the_registered_lookup_name() {
     }
     .execute();
 }
+
+/// A read-only transaction answers a renamed collection by the name it is
+/// registered under, as a write transaction does: the query it runs names
+/// `Users`, whose definition is `Actors`, and finds it. The definition's own
+/// name has no registered key, so a query naming `Actors` is refused.
+#[test]
+#[mantra_macros::req_test("defra.collection_version.transaction_rename_lookup")]
+fn a_read_only_transaction_answers_a_renamed_collection_by_its_registered_name() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        // Go resolves the renamed collection by its new name, so only the
+        // clients with Rust's registered-name lookup share this expectation.
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin::default().into(),
+            patch(json!([{ "op": "replace", "path": "/Users/IsPlaceholder", "value": true }]))
+                .into(),
+            patch(json!([
+                { "op": "replace", "path": "/Users/Name", "value": "Actors" },
+                { "op": "replace", "path": "/Users/IsPlaceholder", "value": false },
+            ]))
+            .into(),
+            TxnCommit {
+                txn: 0,
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin {
+                read_only: true,
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Users { name } }".into(),
+                txn: Some(1),
+                expected_data: json!({ "Users": [] }),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Actors { name } }".into(),
+                txn: Some(1),
+                expected_error: Some(r#"Cannot query field "Actors" on type "Query"."#.into()),
+                ..Default::default()
+            }
+            .into(),
+            TxnDiscard {
+                txn: 1,
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}

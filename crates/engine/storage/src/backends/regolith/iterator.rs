@@ -407,6 +407,33 @@ impl Iterator for RegolithIterator {
         self.next_in_range().await
     }
 
+    async fn next_page(
+        &mut self,
+        max_entries: usize,
+        max_bytes: usize,
+        out: &mut Vec<KvPair>,
+    ) -> Result<bool> {
+        if self.closed {
+            return Err(Error::Iterator("iterator is closed".to_string()));
+        }
+        let mut bytes = 0usize;
+        for _ in 0..max_entries {
+            let pair = match self.peeked.take() {
+                Some(pair) => pair,
+                None => match self.next_in_range().await? {
+                    Some(pair) => pair,
+                    None => return Ok(false),
+                },
+            };
+            bytes = bytes.saturating_add(pair.key.len() + pair.value.len());
+            out.push(pair);
+            if bytes >= max_bytes {
+                break;
+            }
+        }
+        Ok(true)
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.closed = true;
         self.peeked = None;

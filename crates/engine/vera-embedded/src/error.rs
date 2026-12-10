@@ -60,6 +60,15 @@ pub enum EmbeddedError {
     /// The node did not accept the subscription.
     #[error("{method}: subscription failed: {reason}")]
     Subscription { method: String, reason: String },
+
+    /// Test-injected transient unavailability (for example, a node not yet
+    /// proposing in its new term).
+    #[cfg(feature = "testing")]
+    #[error("{method}: {reason}")]
+    Transient {
+        method: String,
+        reason: &'static str,
+    },
 }
 
 /// Why a call produced no result.

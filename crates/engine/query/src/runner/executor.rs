@@ -15,7 +15,7 @@ use crate::executor::{GqlWarning, QueryExecutor, QueryRequest, QueryResponse, Qu
 use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::txn::{TransactionHandle, TransactionRegistry};
 
-use super::turn::answered;
+use super::turn::{answered, Start};
 use super::{DocFetcher, QueryRunner};
 
 /// `future`'s output, or why its deadline ended it first: `limit` passed, or
@@ -71,7 +71,7 @@ fn timed_out(limit: std::time::Duration) -> String {
 }
 
 /// [`within_deadline`] for a query's own result.
-async fn await_with_timeout<T, F>(
+pub(super) async fn await_with_timeout<T, F>(
     future: F,
     limit: Option<std::time::Duration>,
     deadline_pool: Option<&workers::Pool>,
@@ -95,6 +95,12 @@ pub(super) fn permission_for_operation(parsed: &ParsedOperation) -> Option<NodeP
         ParsedOperation::Query { .. } | ParsedOperation::Subscription { .. } => {
             Some(NodePermission::CollectionGet)
         }
+        ParsedOperation::Export(plan) if plan.is_mutation() => Some(if plan.deletes_documents() {
+            NodePermission::DocumentDelete
+        } else {
+            NodePermission::DocumentUpdate
+        }),
+        ParsedOperation::Export(_) => Some(NodePermission::CollectionGet),
         ParsedOperation::Mutation { mutations, .. } => Some(
             if mutations
                 .iter()
@@ -140,7 +146,19 @@ where
     F: DocFetcher + 'static,
     R: TransactionRegistry,
 {
-    let permission = permission_for_operation(parsed)?;
+    check_nac_permission(runner, identity, permission_for_operation(parsed)?).await
+}
+
+/// [`check_nac`] for one `permission`.
+pub(super) async fn check_nac_permission<F, R>(
+    runner: &QueryRunner<F, R>,
+    identity: &Option<Did>,
+    permission: NodePermission,
+) -> Option<QueryResponse>
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
     // The request's caller, or the one its context names when it names none.
     let context = runner
         .context()
@@ -313,7 +331,7 @@ where
         let runner = self.for_query(&request);
         let (context, deadline) = (runner.context(), runner.deadline());
         let outcome = runner
-            .drive(&request, None, |job| {
+            .drive(&request, Start::Text, |job| {
                 runner.registry.run_as(&context, handle, deadline, job)
             })
             .await;
@@ -657,6 +675,23 @@ where
     }
 }
 
+/// The response a standalone query's run on a worker ends with, or `None`
+/// when the registry runs no such jobs and the query runs on this thread.
+fn read_outcome(outcome: crate::Result<QueryResponse>) -> Option<QueryResponse> {
+    match outcome {
+        Err(QueryError::Transaction(TransactionError::NotSupported(_))) => None,
+        Err(
+            error @ QueryError::Transaction(
+                TransactionError::Execution(_) | TransactionError::Storage(_),
+            ),
+        ) => Some(answered(Err(error))),
+        Err(error) => Some(QueryResponse::error(format!(
+            "failed to create implicit read-only transaction: {error}"
+        ))),
+        outcome => Some(answered(outcome)),
+    }
+}
+
 impl<F, R> QueryRunner<F, R>
 where
     F: DocFetcher + 'static,
@@ -671,7 +706,31 @@ where
         // Convert variables from JSON to RapidHashMap format for the parser
         let variables = convert_variables(&request.variables);
 
-        // A prepared request was parsed when it was prepared: a copy runs.
+        let remembered = (prepared.is_none()
+            && request.operation_name.is_none()
+            && request.variables.is_none()
+            && request.parsed.is_none()
+            && request.context.collection_version().is_none())
+        .then(|| {
+            self.sagax
+                .as_ref()
+                .and_then(|sagax| sagax.remembered(&request.query))
+        })
+        .flatten();
+        if let Some(remembered) = remembered {
+            let (context, deadline) = (self.context(), self.deadline());
+            let outcome = self
+                .drive(&request, Start::Remembered(remembered.clone()), |job| {
+                    self.registry.read_as(&context, deadline, job)
+                })
+                .await;
+            if let Some(response) = read_outcome(outcome) {
+                return response;
+            }
+            if let Some(response) = self.answer_remembered_embedded(&request, &remembered).await {
+                return response;
+            }
+        }
         let parsed = match prepared
             .as_ref()
             .and_then(|prepared| prepared.parsed.as_deref())
@@ -692,33 +751,21 @@ where
             Err(error) => return QueryResponse::error(QueryResponseError::from_query_error(error)),
         };
 
-        if matches!(&parsed, ParsedOperation::Query { .. }) {
+        let read = matches!(&parsed, ParsedOperation::Query { .. })
+            || matches!(&parsed, ParsedOperation::Export(plan) if !plan.is_mutation());
+        if read {
             // A standalone query reads a snapshot of its own on a worker,
             // which nothing registers. Its first run takes a copy of this
             // parse; a registry that runs none leaves the query to the path
             // below, which still holds it.
             let (context, deadline) = (self.context(), self.deadline());
-            match self
-                .drive(&request, Some(parsed.clone()), |job| {
+            let outcome = self
+                .drive(&request, Start::Parsed(parsed.clone()), |job| {
                     self.registry.read_as(&context, deadline, job)
                 })
-                .await
-            {
-                Err(crate::QueryError::Transaction(TransactionError::NotSupported(_))) => {}
-                Err(
-                    error @ crate::QueryError::Transaction(
-                        TransactionError::Execution(_) | TransactionError::Storage(_),
-                    ),
-                ) => {
-                    return answered(Err(error));
-                }
-                Err(error) => {
-                    return QueryResponse::error(format!(
-                        "failed to create implicit read-only transaction: {}",
-                        error
-                    ));
-                }
-                outcome => return answered(outcome),
+                .await;
+            if let Some(response) = read_outcome(outcome) {
+                return response;
             }
         }
 
@@ -751,6 +798,27 @@ where
         // Pass identity and variables through for ACP permission checks and variable substitution
         let execution = Box::pin(async {
             match parsed {
+                ParsedOperation::Export(plan) if plan.is_mutation() => {
+                    let prepared = prepared.as_deref().ok_or_else(|| {
+                        crate::error::QueryError::execution(
+                            "@export mutation has no request preparation capsule",
+                        )
+                    })?;
+                    runner
+                        .execute_export_batch(plan, request.clone(), identity, prepared)
+                        .await
+                }
+                ParsedOperation::Export(plan) => {
+                    runner
+                        .execute_export_query(
+                            plan,
+                            &request,
+                            runner.fetcher.as_ref(),
+                            identity,
+                            &mut warnings,
+                        )
+                        .await
+                }
                 ParsedOperation::Query {
                     mut selects,
                     explain,
@@ -772,6 +840,17 @@ where
                             )
                             .await
                     } else {
+                        if prepared.is_none() {
+                            runner
+                                .remember(
+                                    &request,
+                                    &selects,
+                                    exhaustive,
+                                    runner.effective_provider().as_ref(),
+                                    runner.fetcher.as_ref(),
+                                )
+                                .await;
+                        }
                         runner
                             .execute_selects_internal(
                                 selects,

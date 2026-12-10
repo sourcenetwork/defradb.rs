@@ -51,6 +51,7 @@ UNIT_NAMES = (
     "bearer::request::tests::a_request_delegation_lasts_no_longer_than_vera_rs_keeps_a_request_open",
     "bearer::request::tests::a_request_delegation_outside_its_window_names_the_window_and_the_provider_time",
     "bearer::request::tests::vera_rs_takes_the_token_as_its_own_builder_makes_it",
+    "client::tests::a_backup_nodes_refusal_over_http_is_a_standby",
     "client::tests::http_status_retains_its_typed_cause_and_is_retryable",
     "client::tests::injected_transport_keeps_the_submission_and_receipt_checks",
     "client::tests::rpc_binds_response_and_requires_a_result",
@@ -89,15 +90,23 @@ UNIT_NAMES = (
     "follow::lost::tests::what_was_owed_before_a_replay_stopped_still_taints",
     "follow::owed::tests::a_lost_change_is_owed_as_its_delegations_issuer_under_the_key_the_node_holds_or_the_delegation",
     "follow::owed::tests::a_lost_transfer_is_owed_again_as_a_transfer_to_the_same_owner",
+    "follow::standby_rpc_tests::a_backup_reached_over_rpc_defers_the_check_and_serves_other_reads",
     "follow::standby_tests::a_backup_keeps_what_a_term_voided_owed_and_sends_it_once_when_active",
     "follow::standby_tests::a_backup_serves_reads_an_earlier_terms_owed_changes_cannot_see",
     "follow::standby_tests::a_grant_refused_at_its_exp_second_or_in_a_subtracting_policy_stays_owed",
     "follow::standby_tests::a_later_term_checks_what_an_earlier_one_left_waiting",
     "follow::standby_tests::a_waiting_request_whose_authority_expired_is_reported_and_not_owed_again",
+    "follow::subtraction::tests::a_create_rule_key_the_walk_does_not_know_counts_as_subtracting",
     "follow::subtraction::tests::a_create_rule_that_subtracts_lets_a_grant_take_access_away",
+    "follow::subtraction::tests::a_permission_key_the_walk_does_not_know_counts_as_subtracting",
     "follow::subtraction::tests::a_permission_that_subtracts_lets_a_grant_take_access_away",
+    "follow::subtraction::tests::a_permission_with_no_authored_expression_does_not_subtract",
+    "follow::subtraction::tests::a_policy_in_another_format_counts_as_subtracting",
     "follow::subtraction::tests::a_policy_that_subtracts_nowhere_only_gives_access_by_a_grant",
     "follow::subtraction::tests::a_record_that_cannot_be_read_counts_as_subtracting",
+    "follow::subtraction::tests::a_relation_named_with_a_dash_does_not_subtract",
+    "follow::subtraction::tests::a_resource_key_the_walk_does_not_know_counts_as_subtracting",
+    "follow::subtraction::tests::a_resource_named_with_a_dash_does_not_subtract",
     "follow::tests::a_checked_term_is_published_with_what_it_leaves_to_owe",
     "follow::tests::a_journal_begun_after_the_worker_signed_cannot_vouch_for_a_void_reaching_back",
     "follow::tests::a_missing_registration_and_grant_are_sent_again_and_what_is_refused_is_owed_in_order",
@@ -205,7 +214,7 @@ LIVE_CASES = (
     ("policy-administration", "policy_lifecycle::rust_vera_policy_lifecycle"),
     ("compartments", "compartments::rust_vera_compartments"),
 )
-CARGO = ["cargo", "+1.99.1"]
+CARGO = ["cargo", "+1.100.0"]
 BUILD = ["--release", "--frozen"]
 PROFILES = ("release", "release-fast")
 PUBLIC_FIELDS = ("phase", "exit_code", "seconds", "passed", "panic_site", "error")
@@ -457,7 +466,7 @@ class Runner:
         self.save()
 
     def runtime_identity(self):
-        return {"version": 1, "source": self.sources["vera"], "rust": "1.99.1",
+        return {"version": 1, "source": self.sources["vera"], "rust": "1.100.0",
                 "profile": "release", "driver_sha256": digest(Path(__file__))}
 
     def restore_runtime(self):

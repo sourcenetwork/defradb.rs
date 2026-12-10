@@ -7,7 +7,7 @@ use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use super::codec::{self, GraphState, Record, Trained};
 use super::pending_cache::{Copy, Segment, Tag, MAX_PENDING_CACHE_BYTES};
-use super::record::ClusterSizes;
+use super::record::{ClusterSizes, CodeReads};
 use super::DiskAnn;
 use crate::index::error::Result;
 use crate::index::vector::engine::ann::{Admit, Candidate, Neighbor, VectorIndexEngine};
@@ -48,9 +48,10 @@ where
         entry: NodeId,
         table: &[f32],
         l: usize,
+        reads: &mut CodeReads,
     ) -> Result<Vec<Visit>> {
         let m = pq.code_len();
-        let Some((start, _)) = self.record(m, entry).await? else {
+        let Some((start, _)) = self.record_under(m, entry, reads).await? else {
             return Ok(Vec::new());
         };
         let mut frontier = vec![Visit {
@@ -78,7 +79,7 @@ where
                 .then(|| (frontier[l - 1].distance, frontier[l - 1].id));
             let mut added = Vec::new();
             let found = self
-                .each_edge(m, next.id, |id, code| {
+                .each_edge(m, next.id, reads, |id, code| {
                     if !seen.insert(id) {
                         return;
                     }
@@ -153,7 +154,13 @@ where
         };
         let table = pq.distance_table(vector);
         let visited = self
-            .walk(pq, entry, &table, self.params.l_build as usize)
+            .walk(
+                pq,
+                entry,
+                &table,
+                self.params.l_build as usize,
+                &mut CodeReads::default(),
+            )
             .await?;
         let cluster = match linked {
             Some(cluster) => cluster,
@@ -423,11 +430,23 @@ where
         let table = pq.distance_table(&prepared);
 
         let graph = self.graph_state().await?;
+        let activity = self
+            .codes
+            .as_ref()
+            .filter(|_| self.params.resident_codes)
+            .and_then(|cache| cache.search());
         self.refresh_codes(pq.code_len(), graph.generation).await?;
+        let mut reads = CodeReads {
+            generation: Some(graph.generation),
+            refused: 0,
+        };
         let mut candidates = match graph.entry {
-            Some(entry) => self.walk(&pq, entry, &table, l).await?,
+            Some(entry) => self.walk(&pq, entry, &table, l, &mut reads).await?,
             None => Vec::new(),
         };
+        if let Some(activity) = activity {
+            activity.finish(reads.refused);
+        }
         if include_pending {
             self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
                 .await?;

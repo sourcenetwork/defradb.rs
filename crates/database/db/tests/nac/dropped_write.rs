@@ -63,6 +63,10 @@ impl ZanzibarStore for StallingReloadStore {
         self.inner.store_policy(policy).await
     }
 
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool> {
+        self.inner.replace_policy(policy).await
+    }
+
     async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>> {
         self.stall().await;
         self.inner.get_policy(policy_id).await

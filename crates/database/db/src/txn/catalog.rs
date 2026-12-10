@@ -92,6 +92,15 @@ impl Catalog {
         self.changed();
     }
 
+    /// The version id of the pinned collection, if one is pinned.
+    pub(super) fn pinned_version(&self) -> Option<String> {
+        self.pinned.peek(|pinned| {
+            pinned
+                .as_ref()
+                .map(|collection| collection.version_id().to_owned())
+        })
+    }
+
     /// The pinned collection, when it carries the name `name`.
     pub(super) fn pinned(&self, name: &str) -> Option<Collection> {
         self.pinned.peek(|pinned| {

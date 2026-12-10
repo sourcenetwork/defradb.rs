@@ -72,6 +72,8 @@
 \*   crates/engine/vera/src/vera_rs/provider.rs           admitted_to_read, admitted_read
 \*   crates/engine/vera/src/vera_rs/provider/submission.rs confirm_tx (admitted strictly)
 \*   crates/engine/vera-embedded/src/submission.rs        client_error, not_relayed (ClientError::Standby)
+\*   crates/engine/vera/src/vera_rs/client.rs             node_error (ClientError::Standby for a node
+\*       reached over JSON-RPC that answers as a backup)
 \*
 \* Correspondence table (model -> Rust):
 \*   role                 whether this device's Vera node is a backup or the active device
@@ -82,8 +84,8 @@
 \*   handled              Journal::handled_term reached the certified term
 \*   earlier              Journal::undelivered holds an earlier term's revocation (on C, policy Q)
 \*   expired              the requests whose delegation or identity deadline passed (lapse.rs)
-\*   restrictive          Chain::subtracts for the grant's policy: a permission, create rule or
-\*                        management rule subtracts, or the policy cannot be read
+\*   restrictive          Chain::subtracts for the grant's policy: a permission or create rule
+\*                        subtracts, or the policy cannot be read
 \*                        (follow/subtraction.rs record_subtracts)
 \*   refusedExpired       the grant was refused when sent again after its authority ran out
 \*   owedAgain, reported  TakeoverReport::owed handed to the outbox, TakeoverReport::unrestorable

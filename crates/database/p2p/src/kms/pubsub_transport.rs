@@ -436,7 +436,7 @@ where
         // Register by request CID before publishing on the hybrid topic.
         // Replies on our per-peer sub-topic are routed into the correlator.
         // Multiple peers may answer, and an empty reply only means that peer
-        // did not supply a key. This layer cannot verify ECIES envelopes or
+        // did not supply a key. This layer cannot verify X-Wing envelopes or
         // content CIDs, so it keeps listening until the downstream KMS
         // aggregator verifies all requested keys and closes the receiver, or
         // until the bounded request deadline expires.
@@ -465,8 +465,8 @@ where
 
         // Adapt the pubsub_rpc response stream into the KMS reply stream
         // `(FetchEncryptionKeyReply, responder_peer_id)`. The responder peer id
-        // is the verified gossip source of the `_response` message — exactly
-        // what Go binds into the ECIES AAD via `resp.From`.
+        // is the verified gossip source of the `_response` message, which the
+        // requester binds into the reply's X-Wing key derivation.
         //
         // Go parity (internal/kms/pubsub.go): while waiting, republish the
         // identical request every `REPUBLISH_INTERVAL` and give up after
@@ -492,10 +492,10 @@ where
                         };
                         if let Some(err) = &resp.err {
                             debug!(from = %resp.from, error = %err, "KMS reply carried responder error");
-                            if err == &kms::Error::HybridKeyRequired.to_string()
-                                && tx.send(Err(kms::Error::HybridKeyRequired)).await.is_err()
-                            {
-                                break;
+                            if let Some(refusal) = kms::refusal_from_wire(err) {
+                                if tx.send(Err(refusal)).await.is_err() {
+                                    break;
+                                }
                             }
                             continue;
                         }
@@ -1063,6 +1063,105 @@ mod tests {
             .expect("reply must succeed");
         assert_eq!(got_reply, key_reply);
         assert_eq!(responder_id, key_responder.to_string());
+    }
+
+    /// A responder that refuses a version 1 key answers with the refusal in
+    /// the response's `Err`, and the requester reports it typed; a responder
+    /// error of any other kind still leaves the key to other peers.
+    #[nuclei::test(threads = 0)]
+    #[mantra_macros::req_test("defra.encryption.peer.hybrid_key_envelope.version")]
+    async fn an_envelope_refusal_reaches_the_requester_typed() {
+        struct RefusingHandler;
+        #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+        #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+        impl IncomingHandler for RefusingHandler {
+            async fn handle(
+                &self,
+                _from: kms::PeerIdentity,
+                _req: FetchEncryptionKeyRequest,
+            ) -> KmsResult<FetchEncryptionKeyReply> {
+                Err(kms::Error::UnsupportedEnvelope)
+            }
+        }
+
+        let responder_transport = RacyTransport::new(0);
+        let published = responder_transport.published.clone();
+        let responder = PubsubKeyTransport::new(
+            responder_transport,
+            Arc::new(crate::AnonymousResolver),
+            edge::testing::edge(),
+        )
+        .await
+        .unwrap();
+        responder.install_handler(Arc::new(RefusingHandler));
+
+        let requester = PubsubKeyTransport::new(
+            RacyTransport::new(1),
+            Arc::new(crate::AnonymousResolver),
+            edge::testing::edge(),
+        )
+        .await
+        .unwrap();
+        let request = FetchEncryptionKeyRequest {
+            identity: b"did:key:zrequester".to_vec(),
+            links: vec![vec![1]],
+            ephemeral_public_key: vec![2; 1216],
+            explicit_replay_capability: None,
+        };
+        let payload = defra_core::cbor::to_vec(&request).unwrap();
+        let mut rx = requester
+            .send_request(EncodedFetchRequest {
+                payload: payload.clone(),
+                request_id: "r1".to_string(),
+            })
+            .await
+            .expect("send_request");
+
+        let caller = a_peer();
+        responder
+            .dispatch_incoming(
+                caller.to_string(),
+                HYBRID_ENCRYPTION_TOPIC.to_string(),
+                payload.clone(),
+            )
+            .await;
+        let reply_topic = format!("{ENCRYPTION_TOPIC}/{caller}/_response");
+        let refusal = published
+            .load()
+            .iter()
+            .find(|(topic, _)| *topic == reply_topic)
+            .map(|(_, bytes)| bytes.clone())
+            .expect("the refusal is published on the caller's _response sub-topic");
+        let envelope = InternalResponse::from_cbor(&refusal).unwrap();
+        assert!(
+            envelope.data.is_empty(),
+            "a refusal carries no key material"
+        );
+        assert_eq!(envelope.err, "X-Wing key envelope version 2 required");
+
+        let other_error = InternalResponse {
+            id: derive_request_id(&payload).to_string(),
+            err: "key unavailable".into(),
+            data: Vec::new(),
+            from: Vec::new(),
+        };
+        for bytes in [other_error.to_cbor().unwrap(), refusal] {
+            requester
+                .dispatch_incoming(
+                    a_peer().to_string(),
+                    requester.self_response_topic().to_string(),
+                    bytes,
+                )
+                .await;
+        }
+        let first = crate::rt::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("the refusal arrives within the timeout")
+            .expect("an item");
+        assert!(
+            matches!(first, Err(kms::Error::UnsupportedEnvelope)),
+            "{first:?}"
+        );
     }
 
     #[nuclei::test(threads = 0)]

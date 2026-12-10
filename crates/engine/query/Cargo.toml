@@ -10,8 +10,14 @@ repository.workspace = true
 [lib]
 bench = false
 
+[package.metadata.cargo-machete]
+# Named for its `jit` feature only: `machine-code` turns the code generator on.
+ignored = ["sagax-jit"]
+
 [features]
 testing = []
+# Compile hot queries to machine code, on the targets the code generator supports.
+machine-code = ["dep:sagax-jit"]
 
 [dependencies]
 # Query deadlines on the worker pool's deadline queue.
@@ -52,6 +58,9 @@ serde.workspace = true
 serde_json.workspace = true
 ciborium.workspace = true
 
+# Accelerated compiled query engine
+sagax.workspace = true
+
 # Error handling
 thiserror.workspace = true
 
@@ -85,10 +94,14 @@ sha2 = { workspace = true, features = ["asm"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bm25 = { workspace = true, features = ["default_tokenizer"] }
 
+[target.'cfg(all(not(target_arch = "wasm32"), any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "linux", target_os = "macos", target_os = "windows")))'.dependencies]
+sagax-jit = { workspace = true, features = ["jit"], optional = true }
+
 [dev-dependencies]
 defra-core = { path = "../../foundation/defra-core", features = ["ambient"] }
 mantra-macros = "0.9"
-query = { path = ".", features = ["testing"] }
+proptest.workspace = true
+query = { path = ".", features = ["testing", "machine-code"] }
 
 [lints]
 workspace = true

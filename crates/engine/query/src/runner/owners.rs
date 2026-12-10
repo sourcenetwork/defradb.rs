@@ -4,7 +4,7 @@ use defra_core::RequestContext;
 use identity::Did;
 use rapidhash::RapidHashSet;
 
-use super::turn::Turned;
+use super::turn::{Start, Turned};
 use super::{DocFetcher, QueryRunner};
 use crate::error::{QueryError, Result};
 use crate::executor::QueryRequest;
@@ -132,8 +132,9 @@ where
                 })?;
                 let node = ctx
                     .doc_fetcher()
-                    .check_bound_node_permission(&actor, node_permission, true)
-                    .await?;
+                    .check_bound_node_permissions(&actor, &[node_permission], true)
+                    .await?
+                    .map(acp::nac::NodeDecision::is_granted);
                 let fetcher = ctx.doc_fetcher();
                 let Some(node_allowed) = node else {
                     return Ok(vec![DocumentAccessDecision::Unknown; doc_ids.len()]);
@@ -192,13 +193,13 @@ where
                 };
                 if result.iter().any(discloses_existence)
                     && fetcher
-                        .check_bound_node_permission(
+                        .check_bound_node_permissions(
                             &actor,
-                            acp::nac::NodePermission::DacBypass,
+                            &[acp::nac::NodePermission::DacBypass],
                             true,
                         )
                         .await?
-                        != Some(true)
+                        != Some(acp::nac::NodeDecision::Granted)
                 {
                     for decision in result
                         .iter_mut()
@@ -372,7 +373,14 @@ where
                 _ => None,
             };
             let response = match runner
-                .run_turn_with_delegation(turn, request, inputs.clone(), None, delegation)
+                .run_turn_with_delegation(
+                    turn,
+                    request,
+                    inputs.clone(),
+                    Start::Text,
+                    delegation,
+                    None,
+                )
                 .await
             {
                 Turned::Done(response) => response,

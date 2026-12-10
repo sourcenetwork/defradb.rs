@@ -341,6 +341,10 @@ pub enum Error {
     #[cfg(feature = "p2p")]
     #[error("stream protocols require a P2P transport")]
     StreamProtocolsNeedP2P,
+    /// Local links were given to a node with no P2P transport to carry.
+    #[cfg(feature = "p2p")]
+    #[error("local links require a P2P transport")]
+    LocalLinksNeedP2P,
     /// NAC could not be initialised.
     #[error("failed to initialize NAC: {0}")]
     NacInit(#[source] db::Error),

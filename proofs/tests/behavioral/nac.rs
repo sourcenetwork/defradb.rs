@@ -9,8 +9,7 @@
 //! denial assertions would fail; if NAC failed closed for everyone, the
 //! admin-success step itself would fail. Either regression breaks the test.
 
-use crate::support;
-use defra_harness::{generate_identity, TestCluster};
+use crate::support::{self, generate_identity, TestCluster};
 
 const NAC_SCHEMA: &str = r#"
 type Product {

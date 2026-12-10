@@ -59,13 +59,13 @@ zeroize = "1.8"
 hex.workspace = true
 uuid = { workspace = true }
 cid = { workspace = true }
-x25519-dalek = { version = "3.0", features = ["static_secrets"] }
 # The KMS's bounded channels, on every target.
 async-channel = "2"
 
 [dev-dependencies]
 workers = { path = "../../foundation/workers" }
 kovan-queue.workspace = true
+mantra-macros = "0.9"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 nuclei.workspace = true

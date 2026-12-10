@@ -216,6 +216,52 @@ where
         Ok(())
     }
 
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool> {
+        // Compare and write in one transaction: a concurrent purge or upgrade
+        // either commits first (this try then reads its result and decides
+        // again) or loses to this write. A conflict is retried by the caller,
+        // not flattened, so a startup upgrade never fails on one.
+        let key = Self::policy_key(&policy.id);
+        let value = serde_json::to_vec(policy)?;
+        let mut txn = self.store.new_txn(false).await.map_err(|e| {
+            Error::Serialization(format!("replace_policy: create transaction: {}", e))
+        })?;
+        let existing = txn
+            .get(key.as_bytes())
+            .await
+            .map_err(|error| Error::Serialization(error.to_string()))?;
+        let Some(existing) = existing else {
+            // No stored body: nothing to upgrade, and writing one here would
+            // create a policy with no owner.
+            return Ok(false);
+        };
+        if existing.as_ref() == value.as_slice() {
+            return Ok(false);
+        }
+        // A body that is not a policy is not one an older build wrote: refuse
+        // it instead of overwriting bytes this code cannot read.
+        serde_json::from_slice::<Policy>(existing.as_ref()).map_err(|error| {
+            Error::InvalidPolicy(format!(
+                "stored policy '{}' does not parse as a policy: {}",
+                policy.id, error
+            ))
+        })?;
+        // Overwrite the body in place. Relationships live under
+        // `/zanzibar/<policy>/rel/`, apart from the body key, so they are
+        // untouched.
+        txn.set(key.as_bytes(), &value)
+            .await
+            .map_err(|e| Error::Serialization(format!("replace_policy: set key: {}", e)))?;
+        txn.commit().await.map_err(|error| {
+            if error.is_txn_conflict() {
+                Error::TransactionConflict(error.to_string())
+            } else {
+                Error::Serialization(error.to_string())
+            }
+        })?;
+        Ok(true)
+    }
+
     async fn get_policy(&self, policy_id: &str) -> Result<Option<Policy>> {
         let txn =
             self.store.new_txn(true).await.map_err(|e| {
