@@ -447,9 +447,12 @@ impl Op for NewNode {
             Err(failure) => return Err(failure),
         };
         let local_links = self.local_links(state)?;
+        let store = start.store;
         let spec = NodeSpec {
             local_links,
             network: self.spec_network(&start),
+            store_tuning: store.0,
+            store_profile: store.1,
             dir,
             pinc_bind: start.pinc_bind,
             pinc_public_addrs: start.pinc_public_addrs,
@@ -557,6 +560,8 @@ struct CliStart {
     development: Option<bool>,
     /// `--node-acp-owner`: node ACP on at start, owned by this DID.
     node_acp_owner: Option<String>,
+    /// The store sizing the node opens with: its tuning and its profile.
+    store: CliStore,
     /// Whether the flags or the config name pinc hubs.
     pinc_hubs_named: bool,
     /// Whether the flags or the config set P2P: `network` otherwise only
@@ -576,6 +581,10 @@ fn harness_cannot_parse(start_args: &[&str]) -> bool {
     let args = ["defradb", "start"].iter().chain(start_args).copied();
     cli::cli::Cli::try_parse_from(args).is_err()
 }
+
+/// The store sizing a CLI-configured node opens with: its tuning, and its
+/// profile.
+type CliStore = (storage::StoreTuning, storage::StoreProfile);
 
 /// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
 /// (when given) through the CLI's loader, as `defradb --rootdir <dir> start
@@ -616,6 +625,8 @@ fn cli_config_start(
     if let cli::cli::Command::Start(start) = &args.command {
         start
             .apply_to_config(&mut config)
+            .and_then(|()| config.validate())
+            .and_then(|()| config.datastore.store_options().map(|_| ()))
             .map_err(|e| Failure::operation(format!("invalid start flags: {e}")))?;
     }
     let mut bind = config.net.pinc_bind();
@@ -637,6 +648,10 @@ fn cli_config_start(
         max_merge_depth: Some(config.datastore.max_merge_depth),
         development: Some(config.development),
         node_acp_owner: config.acp.node_owner.clone(),
+        store: (
+            config.datastore.store_tuning(),
+            config.datastore.store_profile.into(),
+        ),
         pinc_hubs_named: !config.net.pinc_hubs.is_empty(),
         log_level: match config.log.level {
             cli::config::LogLevel::Debug => "debug",
@@ -880,6 +895,7 @@ impl NewNode {
             development: None,
             node_acp_owner: None,
             max_merge_depth: None,
+            store: Default::default(),
             pinc_hubs_named: false,
             p2p_named: false,
             log_level: "info",

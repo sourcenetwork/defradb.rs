@@ -155,6 +155,52 @@ pub enum DatastoreType {
     Memory,
 }
 
+/// Store sizing profile options.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum StoreProfile {
+    #[default]
+    Server,
+    Embedded,
+    Wasm,
+}
+
+impl std::fmt::Display for StoreProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoreProfile::Server => write!(f, "server"),
+            StoreProfile::Embedded => write!(f, "embedded"),
+            StoreProfile::Wasm => write!(f, "wasm"),
+        }
+    }
+}
+
+impl std::str::FromStr for StoreProfile {
+    type Err = Error;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "server" => Ok(StoreProfile::Server),
+            "embedded" => Ok(StoreProfile::Embedded),
+            "wasm" => Ok(StoreProfile::Wasm),
+            _ => Err(Error::InvalidConfig(format!(
+                "invalid store profile '{s}': expected 'server', 'embedded', or 'wasm'"
+            ))),
+        }
+    }
+}
+
+impl From<StoreProfile> for storage::StoreProfile {
+    fn from(profile: StoreProfile) -> Self {
+        match profile {
+            StoreProfile::Server => storage::StoreProfile::Server,
+            StoreProfile::Embedded => storage::StoreProfile::Embedded,
+            StoreProfile::Wasm => storage::StoreProfile::Wasm,
+        }
+    }
+}
+
 /// Document ACP (Access Control Policy) type options.
 ///
 /// - `None`: No document-level access control (default)
