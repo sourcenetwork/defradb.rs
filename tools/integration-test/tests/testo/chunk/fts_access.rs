@@ -12,7 +12,9 @@ use integration_test::USER_ACP_POLICY;
 use serde_json::json;
 
 use super::access_support::{ALICE, BOB};
-use super::fts_support::{passages_matching, passages_matching_as, policy_schema, scoring};
+use super::fts_support::{
+    not_scoring, passages_matching, passages_matching_as, policy_schema, scoring,
+};
 use super::rank_support::{add_article, add_article_about, body_about};
 use super::support::CHUNKS;
 
@@ -23,7 +25,7 @@ fn as_alice() -> Common {
     }
 }
 
-/// Alice's article about rivers under a local policy, and a public one about rivers.
+/// Alice's article about rivers under a local policy, and a public one about engines.
 fn alice_secret_and_public() -> Vec<Actions> {
     vec![
         AddDACPolicy {
@@ -47,16 +49,16 @@ fn alice_secret_and_public() -> Vec<Actions> {
             Some("secret"),
         ),
         // Created with no identity, so anyone may read it.
-        add_article_about("public", &["rivers"], None),
+        add_article_about("public", &["engines"], None),
     ]
 }
 
 fn both() -> Vec<serde_json::Value> {
-    vec![scoring(0, "rivers", true), scoring(0, "rivers", true)]
+    vec![scoring(0, "rivers", true), not_scoring(0, "engines", true)]
 }
 
 fn public() -> Vec<serde_json::Value> {
-    vec![scoring(0, "rivers", true)]
+    vec![not_scoring(0, "engines", true)]
 }
 
 fn grant_bob() -> Actions {

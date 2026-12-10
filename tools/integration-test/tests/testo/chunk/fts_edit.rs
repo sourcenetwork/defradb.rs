@@ -8,8 +8,8 @@ use integration_test::test_case::TestCase;
 use serde_json::json;
 
 use super::embed_support::paragraph;
-use super::fts_support::{add_article_captured, add_indexed_collection, indexed_schema};
-use super::support::CHUNKS;
+use super::fts_support::{add_indexed_collection, indexed_schema};
+use super::support::{add_article, CHUNKS};
 
 const PARAGRAPHS: usize = 40;
 const EDITED: usize = 20;
@@ -73,7 +73,7 @@ fn one_passage(verb: &str) -> serde_json::Value {
 fn editing_one_paragraph_reindexes_only_its_chunk() {
     TestCase::from_actions(vec![
         add_indexed_collection(indexed_schema(), None),
-        add_article_captured(&book("talks"), "article"),
+        add_article(&book("talks"), "article"),
         read_chunks(
             Common {
                 capture: captures([("others_before", "/data/others")]),

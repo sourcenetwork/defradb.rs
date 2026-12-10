@@ -1184,11 +1184,12 @@ even when one article has enough passages to fill the whole result by itself.
 - **Scenarios:** ["chunk::fts_access::a_reader_scores_only_the_passages_of_documents_they_may_read"]
 
 Under a local policy, Alice's article about rivers and a public article about
-rivers, both indexed: `Article__body_chunk { text score: BM25(query: "rivers", fields: ["text"]) }`
-returns Alice both passages, and Bob, who has no relation to her article, only
-the public one. After Alice grants Bob the `reader` relation on her article, the
-same query returns him both, and after she deletes it, only the public one
-again. `COUNT` with the same selection gives the same numbers.
+engines, both indexed: `Article__body_chunk { text score: BM25(query: "rivers", fields: ["text"]) }`
+returns Alice both passages, her rivers one scoring above zero and the public
+engines one scoring zero, and Bob, who has no relation to her article, only the
+public engines passage. After Alice grants Bob the `reader` relation on her
+article, the same query returns him both, and after she deletes it, only the
+public one again. `COUNT` with the same selection gives the same numbers.
 
 # `defra.chunk.fts.edit`: An edit re-indexes the chunks it changes
 

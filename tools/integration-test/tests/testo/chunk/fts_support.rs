@@ -3,7 +3,7 @@
 
 use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
 use integration_test::m;
-use integration_test::scenario::{captures, Common, Text};
+use integration_test::scenario::{Common, Text};
 use serde_json::{json, Value};
 
 use super::embed_support::paragraph;
@@ -133,25 +133,6 @@ pub fn scoring(i: usize, topic: &str, last: bool) -> Value {
 /// The chunk of paragraph `i` about `topic`, which does not score.
 pub fn not_scoring(i: usize, topic: &str, last: bool) -> Value {
     json!({ "text": paragraph(i, topic, last), "score": 0.0 })
-}
-
-/// Adds an article with `body`, naming its docID `capture`.
-pub fn add_article_captured(body: &str, capture: &str) -> Actions {
-    add_article_captured_on(body, capture, None)
-}
-
-/// [`add_article_captured`] on `node`.
-pub fn add_article_captured_on(body: &str, capture: &str, node: Option<&str>) -> Actions {
-    let mut common = on(node);
-    common.retry = true;
-    common.capture = captures([(capture, "/docID")]);
-    AddDoc {
-        collection: "Article".into(),
-        doc_map: Some(json!({ "title": "t", "body": body })),
-        common,
-        ..Default::default()
-    }
-    .into()
 }
 
 /// `Common` that shows the rows of `Article__body_chunk` in any order.
