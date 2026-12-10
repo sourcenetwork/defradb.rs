@@ -316,6 +316,13 @@ impl Config {
             self.keyring.path = rootdir.join(&self.keyring.path).display().to_string();
         }
 
+        // The hub CA a `wss://` carrier is trusted with
+        if let Some(ca) = &self.net.pinc_hub_ca {
+            if !ca.is_absolute() {
+                self.net.pinc_hub_ca = Some(rootdir.join(ca));
+            }
+        }
+
         // API key paths
         if !self.api.pubkey_path.is_empty() && !Path::new(&self.api.pubkey_path).is_absolute() {
             self.api.pubkey_path = rootdir.join(&self.api.pubkey_path).display().to_string();

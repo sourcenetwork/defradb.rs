@@ -88,7 +88,36 @@ Each `--public-addr` (`<ip>:<port>`, repeatable) is listed first in the printed 
 - **Parents:** ["defra.cli.hub"]
 - **Scenarios:** ["net::pinc_relay::members_of_a_relaying_hub_connect_by_peer_id_alone", "net::pinc_relay::members_of_a_hub_that_does_not_relay_cannot_connect_by_peer_id_alone", "tests::relay::members_of_a_relaying_hub_reach_each_other_by_id_alone", "endpoint::route_path_tests::a_path_through_a_relay_reports_relay_and_no_address"]
 
-Two nodes naming a hub that runs the relay role connect by peer id alone, with no address of each other: `ConnectPeers` naming only the peer id succeeds and `ActivePeers` lists the peer. The relay carries the session until a direct path works; while it does, the peer's connection details report path `relay` and no remote address, and `direct` with the peer's address once a direct path took over. Through a hub without the role the same connect fails. The relay runs over UDP only: a node whose UDP is blocked is not reached through it.
+Two nodes naming a hub that runs the relay role connect by peer id alone, with no address of each other: `ConnectPeers` naming only the peer id succeeds and `ActivePeers` lists the peer. The relay carries the session until a direct path works; while it does, the peer's connection details report path `relay` and no remote address, and `direct` with the peer's address once a direct path took over. Through a hub without the role the same connect fails. Without carriers the relay runs over UDP only, and a node whose UDP is blocked is not reached through it; a hub serving `--ws` carriers reaches it over WebSocket (`defra.cli.hub.ws`).
+
+# `defra.cli.hub.ws`: A hub serves WebSocket carriers when asked
+
+- **Parents:** ["defra.cli.hub"]
+- **Scenarios:** ["net::pinc_ws_carrier::a_hub_with_ws_serves_its_carrier_and_its_members_replicate_through_it", "net::pinc_ws_carrier::a_dead_carrier_ticket_carries_no_document", "commands::hub::tests::ws_is_repeatable_and_absent_by_default", "commands::hub::tests::a_ws_address_that_is_not_ip_port_is_refused"]
+
+`defradb hub --ws <ip>:<port>` (repeatable) binds a TCP listener that serves pinc's relay-role stream carriers as WebSockets: a `GET` request carrying `Sec-WebSocket-Key` is answered with RFC 6455's `101 Switching Protocols`, and pinc frames the stream from there. A `GET` without that key gets no 101 and is not read as a carrier. A connection that sends anything else on a plain listener is served as a raw TCP carrier instead. `--ws` turns on `--relay`, since carriers exist only in the relay role, and the hub logs `--ws names WebSocket carriers, which need pinc's relay role: running with --relay` when it was not asked for separately.
+
+The hub prints its own ticket on the first line of standard output, as it always has, then one line per advertised address of each WebSocket listener: `<peer id>@ws://<ip>:<port>`. A hub bound on a wildcard address lists its interfaces' addresses for a carrier too, so `--public-addr` names a carrier's address as well. It supplies only the host: each carrier keeps its own listener's port, so `--ws 0.0.0.0:9000 --public-addr 203.0.113.1:443` prints `…@ws://203.0.113.1:9000`, not `:443`.
+
+A node names a hub by one address per ticket: `<peer id>@ws://<ip>:<port>` for a WebSocket carrier, `<peer id>@wss://<ip>:<port>` for one behind TLS, `<peer id>@tcp://<ip>:<port>` for a plain TCP carrier, and `<peer id>@<ip>:<port>` for the hub's UDP socket, as before. A ticket naming more than one address, or none, is refused: `invalid config: pinc hub <ticket> names <n> addresses: a hub is named by one, its UDP socket or a stream carrier`, and one with no address `invalid config: pinc hub <ticket> names 0 addresses: …`. A scheme the node does not speak is refused with `invalid config: pinc hub <scheme>://<addr> names an address this node does not speak: a hub is <ip>:<port>, tcp://<ip>:<port>, ws://<ip>:<port> or wss://<ip>:<port>`.
+
+A node naming only a WebSocket ticket of a hub that lists it starts, subscribes, publishes and replicates documents through it, with no UDP path to the hub at all: the carrier carries its topic messages and its peer-to-peer fetches. The relay's `carriers` limit is 256; a carrier past it is closed after its handshake while the carriers that are up keep working.
+
+# `defra.cli.hub.ws.tls`: A hub behind TLS serves `wss://` carriers
+
+- **Parents:** ["defra.cli.hub.ws"]
+- **Scenarios:** ["net::pinc_ws_carrier::a_wss_hub_with_its_certificate_trusted_replicates_a_document", "commands::hub::tests::the_tls_pair_is_all_or_nothing", "commands::start::tests::the_hub_ca_flag_reaches_the_pinc_endpoint"]
+
+`defradb hub --ws <addr> --ws-tls-cert <pem> --ws-tls-key <pem>` puts every WebSocket listener behind TLS, and prints its carrier lines as `<peer id>@wss://<ip>:<port>`. The certificate chain and the key must be given together: either one alone exits 2 with clap's error naming the other flag, and either one without `--ws` exits 2 naming `--ws`. A certificate or key that cannot be read fails the start.
+
+A node dials an `wss://` carrier over TLS, trusting the system's root certificates plus the one PEM file `net.pinc_hub_ca` (`--pinc-hub-ca`) names; the CLI start path passes that path to pinc's endpoint (`commands::start::tests::the_hub_ca_flag_reaches_the_pinc_endpoint`). A hub whose certificate the node does not trust carries nothing: the TLS handshake fails and the carrier is never opened (not yet exercised by a scenario: the trusted one and the dead-ticket control are what the suite pins today).
+
+# `defra.cli.pinc.hub_carriers`: A node's hub ticket says how it reaches the hub
+
+- **Parents:** ["defra.cli.pinc"]
+- **Scenarios:** ["net::pinc_ws_carrier::a_hub_with_ws_serves_its_carrier_and_its_members_replicate_through_it", "hub_ticket::tests::each_scheme_sets_exactly_one_address_field", "hub_ticket::tests::an_unknown_scheme_is_refused_with_its_text", "hub_ticket::tests::a_ticket_names_one_address"]
+
+A `net.pinc_hubs` (`--pinc-hubs`) entry is `<peer id>@<ip>:<port>` for the hub's UDP socket, `<peer id>@tcp://<ip>:<port>` for a plain TCP carrier, `<peer id>@ws://<ip>:<port>` for a WebSocket carrier, or `<peer id>@wss://<ip>:<port>` for one behind TLS. Each sets exactly one address on the `pinc::Relay` the endpoint names the hub by: `udp`, `tcp`, `ws`, or `ws` with the node's TLS configuration. A ticket with no UDP address is not an error: a node whose only route to its hub is a carrier starts and reaches it. The errors are `defra.cli.hub.ws`'s.
 
 # `defra.cli.hub.members`: A hub admits only its listed members unless it is open
 
@@ -115,10 +144,10 @@ A `--member` that is not a peer id fails the start, exit code 1, before an addre
 `GET /api/v1/hub/stats` answers 200 with this JSON object:
 
 ```json
-{"open": false, "members": 2, "refusals": {"<peer id>": 3}, "uncounted_refusals": 0, "max_counted_peers": 1024}
+{"open": false, "members": 2, "refusals": {"<peer id>": 3}, "uncounted_refusals": 0, "max_counted_peers": 1024, "carriers_opened": 0}
 ```
 
-`open` is whether the hub runs with `--open`, `members` the number of distinct peers it lists with `--member` (ids naming one peer, repeated or in another case, count once; the `members` of its `pinc hub running` log line counts the same way), `refusals` each counted peer's refusals by peer id (`defra.cli.hub.members`), `uncounted_refusals` the refusals of the peers past `max_counted_peers`, together. It is the only route: any other method on it, HEAD included, answers 405, and the hub reads no request body.
+`open` is whether the hub runs with `--open`, `members` the number of distinct peers it lists with `--member` (ids naming one peer, repeated or in another case, count once; the `members` of its `pinc hub running` log line counts the same way), `refusals` each counted peer's refusals by peer id (`defra.cli.hub.members`), `uncounted_refusals` the refusals of the peers past `max_counted_peers`, together, and `carriers_opened` how many stream carriers its relay took, which is zero for a hub started without `--ws`. It is the only route: any other method on it, HEAD included, answers 405, and the hub reads no request body.
 
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 

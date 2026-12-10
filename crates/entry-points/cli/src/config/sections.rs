@@ -478,8 +478,10 @@ pub struct NetConfig {
     /// a collection.
     #[serde(default)]
     pub pinc_allowed_peers: Vec<String>,
-    /// The pinc hubs topics run through, as `<peer id>@<udp address>`, at
-    /// most four. Topic broadcasts and the KMS key exchange reach peers only
+    /// The pinc hubs topics run through, at most four, each `<peer
+    /// id>@<address>` with one address: `<ip>:<port>` for the hub's UDP
+    /// socket, `ws://<ip>:<port>` or `wss://<ip>:<port>` for a WebSocket
+    /// carrier. Topic broadcasts and the KMS key exchange reach peers only
     /// through a hub, so a node that names none syncs only over direct
     /// requests.
     #[serde(default)]
@@ -494,6 +496,10 @@ pub struct NetConfig {
     /// (sourcenetwork/pinc#786). With P2P off it is not checked.
     #[serde(default = "default_pinc_max_connections")]
     pub pinc_max_connections: usize,
+    /// A PEM certificate the node trusts besides the system's roots when it
+    /// dials a `wss://` hub carrier, such as a self-signed hub's own.
+    #[serde(default)]
+    pub pinc_hub_ca: Option<std::path::PathBuf>,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
     #[serde(default = "default_rate_limit_burst")]
     pub p2p_rate_limit_burst: u32,
@@ -582,6 +588,7 @@ impl Default for NetConfig {
             pinc_allowed_peers: Vec::new(),
             pinc_hubs: Vec::new(),
             pinc_max_connections: default_pinc_max_connections(),
+            pinc_hub_ca: None,
             p2p_rate_limit_burst: default_rate_limit_burst(),
             p2p_rate_limit_rate: default_rate_limit_rate(),
             p2p_max_doc_sync_request_doc_ids: default_max_doc_sync_request_doc_ids(),
@@ -622,6 +629,10 @@ impl NetConfig {
             defra_pinc::parse_public_peer_addr(addr)
                 .map_err(|e| Error::InvalidConfig(format!("invalid pinc address {addr}: {e}")))?;
         }
+        // A hub ticket is checked for what the endpoint would refuse, so a
+        // scheme it does not speak fails here with the endpoint's words.
+        defra_pinc::check_hub_tickets(&self.pinc_hubs)
+            .map_err(|e| Error::InvalidConfig(e.to_string()))?;
         defra_pinc::check_hub_count(self.pinc_hubs.len())
             .map_err(|e| Error::InvalidConfig(e.to_string()))?;
         for id in &self.pinc_allowed_peers {
