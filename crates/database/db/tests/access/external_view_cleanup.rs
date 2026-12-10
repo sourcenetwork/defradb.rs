@@ -29,12 +29,12 @@ const ONE_VIEW: &str =
 
 const FIRST_VIEW: &str = r#"type FirstView @materialized(if: false) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
-const ONE_MATERIALIZED_VIEW: &str = r#"type UserView @materialized(if: true) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
+pub(super) const ONE_MATERIALIZED_VIEW: &str = r#"type UserView @materialized(if: true) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
 /// Not materialized, so it claims no refresh action a twin would wait on.
 pub(super) const LIVE_VIEW: &str = r#"type UserView @materialized(if: false) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#;
 
-fn materialized_view() -> CollectionVersion {
+pub(super) fn materialized_view() -> CollectionVersion {
     let mut view = query::parse_sdl(r#"type UserView { name: String }"#)
         .unwrap()
         .remove(0);

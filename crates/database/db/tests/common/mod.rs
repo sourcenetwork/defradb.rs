@@ -14,5 +14,6 @@ pub mod http;
 pub mod owned;
 pub mod refusing_lens_store;
 pub mod schema;
+pub mod status_read_failure;
 pub mod stream;
 pub mod worker_io;

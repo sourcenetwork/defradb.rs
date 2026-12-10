@@ -524,10 +524,12 @@ An AddView whose explicit transaction snapshot holds a cleanup claim returns the
 # `defra.view.atomic_materialization.actions.indeterminate`: An uncertain AddView does not leave an unfinished refresh action
 
 - **Parents:** ["defra.view.atomic_materialization.actions"]
-- **Scenarios:** ["access::external_view_cleanup::an_add_view_whose_commit_is_unknown_keeps_its_registration", "access::external_view_cleanup::an_add_view_whose_commit_did_not_land_ends_its_refresh_action", "access::external_view_cleanup::a_refresh_whose_commit_landed_leaves_no_failed_action"]
-- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs: no testo action can arm a commit fault after AddView registers its refresh action and before its view commit"
+- **Scenarios:** ["access::external_view_cleanup::an_add_view_whose_commit_is_unknown_keeps_its_registration", "access::external_view_cleanup::an_add_view_whose_commit_did_not_land_ends_its_refresh_action", "access::external_view_cleanup::a_refresh_whose_commit_landed_leaves_no_failed_action", "access::external_view_outcome::a_landed_add_view_is_not_failed_when_its_action_read_fails", "access::external_view_outcome::an_unlanded_add_view_settles_when_its_action_read_fails", "access::external_view_outcome::a_landed_refresh_is_not_failed_when_its_action_read_fails", "access::external_view_outcome::an_unlanded_refresh_settles_when_its_action_read_fails"]
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs and external_view_outcome.rs: no testo action can inject a lost commit answer followed by an action-state read failure"
 
 If an AddView or RefreshViews commit answers indeterminate, its durable refresh-action record decides whether the commit landed. When the record is gone, the commit that deleted it landed, so the view, cache replacement and ACP registration stay. When the record is still present, the view commit did not land; cleanup removes the ACP registration and changes the refresh action to ERRORED, never leaving IN_PROGRESS work nobody is doing.
+
+A transient failure reading that outcome is not evidence of a failed commit. Both operations must resolve the actual durable outcome: a landed commit must not acquire an ERRORED record, and an unlanded one must still settle its action and undo its own ACP registration.
 
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 
