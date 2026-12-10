@@ -53,6 +53,7 @@ fn ivfpq_vector_description() -> VectorIndexDescription {
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     }
 }
 
@@ -67,6 +68,7 @@ fn hnsw_vector_description() -> VectorIndexDescription {
         ssg: None,
         diskann: None,
         maintenance: Default::default(),
+        deferred: None,
     }
 }
 

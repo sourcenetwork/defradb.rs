@@ -41,7 +41,7 @@ async fn server_dump_reads_encrypted_regolith_store() {
             )
             .await
             .unwrap();
-        database.print_dump().await.unwrap()
+        database.print_dump_offline().await.unwrap()
     };
 
     let output = Command::new(env!("CARGO_BIN_EXE_defradb"))

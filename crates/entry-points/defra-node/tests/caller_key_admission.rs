@@ -44,12 +44,14 @@ fn k1_key() -> (String, SigningConfig) {
     (identity.did().unwrap().to_string(), config)
 }
 
-/// A node with an Ed25519 node identity that signs, and a `Fact` collection.
+/// A node with an Ed25519 node identity that signs, and a `Fact` collection,
+/// in development mode so it imports a backup.
 async fn node() -> (Node, String) {
     let (node_did, node_key) = ed_key();
     defra_core::signing::store_identity(&node_did, node_key).unwrap();
     let node = Node::builder()
         .with_node_identity_did(&node_did)
+        .with_development(true)
         .build()
         .await
         .unwrap();

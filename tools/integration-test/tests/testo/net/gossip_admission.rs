@@ -31,7 +31,7 @@ fn burst(admission: AdmissionSpec, logs: i64) -> Vec<Actions> {
     let mut actions: Vec<Actions> = vec![
         NewNode {
             network: true,
-            admission: Some(admission),
+            admission: Some(Box::new(admission)),
             common: on(RECEIVER),
             ..Default::default()
         }
@@ -142,6 +142,7 @@ fn a_gossip_burst_over_the_admission_limits_loses_no_document() {
             max_pending_dags: 8,
             rate_limit_burst: 5,
             rate_limit_rate: 1.0,
+            max_active_car_serves: None,
             deferral_peer_bytes: None,
             max_doc_sync_request_doc_ids: None,
         },
@@ -163,6 +164,7 @@ fn a_gossip_head_past_the_deferral_budget_is_reported() {
             max_pending_dags: 8,
             rate_limit_burst: 1,
             rate_limit_rate: 0.0,
+            max_active_car_serves: None,
             deferral_peer_bytes: Some(0),
             max_doc_sync_request_doc_ids: None,
         },

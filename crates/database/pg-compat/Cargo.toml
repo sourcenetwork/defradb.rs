@@ -20,10 +20,7 @@ schema = { path = "../../foundation/schema" }
 identity = { path = "../../building-blocks/identity" }
 
 # Postgres wire protocol
-# `server-api-ring` in place of the default `server-api-aws-lc-rs`: ring is
-# unavoidable (rustls in cli, defra-http and net builds on it), so this keeps
-# one provider in the graph.
-pgwire = { version = "0.38", default-features = false, features = ["server-api-ring", "pg-ext-types"] }
+pgwire = { version = "0.38", default-features = false, features = ["server-api-aws-lc-rs", "pg-ext-types"] }
 
 # SQL parsing
 sqlparser = { version = "0.55", features = ["visitor"] }
@@ -60,6 +57,7 @@ rapidhash.workspace = true
 
 [dev-dependencies]
 edge = { path = "../../foundation/edge", features = ["testing"] }
+crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 

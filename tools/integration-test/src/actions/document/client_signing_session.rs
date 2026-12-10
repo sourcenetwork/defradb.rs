@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_tungstenite::tungstenite::Message;
@@ -21,6 +22,12 @@ pub enum SigningMisstep {
     UnrequestedWave,
     /// Answers the first wave with a signature over a block it was not asked to sign.
     ForeignBlock,
+    /// Sends a WebSocket ping before answering the first wave.
+    PingBeforeAnswer,
+    /// Sends a WebSocket ping before the session's start.
+    PingBeforeStart,
+    /// Sends a second start between two waves, which ends the socket.
+    SecondStartBetweenWaves,
 }
 
 /// Creates one document over the HTTP client-signing WebSocket, signing every
@@ -30,6 +37,12 @@ pub enum SigningMisstep {
 #[serde(rename_all = "camelCase")]
 pub struct ClientSigningSession {
     pub request: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_batches: Vec<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_closed_after_refusal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse_batch_response: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub misstep: Option<SigningMisstep>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -62,10 +75,33 @@ impl Op for ClientSigningSession {
             )));
         }
         let url = state.url_on(self.common.node())?;
+        let schema = if self.approved_batches.is_empty() {
+            None
+        } else {
+            let node = state.node(self.common.node())?;
+            Some(
+                node.embedded()
+                    .ok_or_else(|| Failure::operation("expected a Rust HTTP node".into()))?
+                    .get_collection("Users")
+                    .map_err(|error| Failure::operation(error.to_string()))?
+                    .ok_or_else(|| Failure::operation("missing Users schema".into()))?,
+            )
+        };
         let request = self.request.clone();
         let misstep = self.misstep;
+        let batches = self.approved_batches.clone();
+        let check_closed = self.check_closed_after_refusal;
+        let reverse_response = self.reverse_batch_response;
         let response = state
-            .block_on(network_edge().spawn(converse(url, request, misstep)))
+            .block_on(network_edge().spawn(converse(
+                url,
+                request,
+                misstep,
+                schema,
+                batches,
+                check_closed,
+                reverse_response,
+            )))
             .map_err(|error| Failure::operation(error.to_string()))?
             .map_err(Failure::operation)?;
         let errors = response["errors"].as_array().cloned().unwrap_or_default();
@@ -84,6 +120,10 @@ async fn converse(
     url: String,
     request: String,
     misstep: Option<SigningMisstep>,
+    schema: Option<schema::CollectionVersion>,
+    batches: Vec<Vec<Value>>,
+    check_closed: bool,
+    reverse_response: bool,
 ) -> Result<Value, String> {
     let private = crypto::generate_ed25519().map_err(|error| error.to_string())?;
     let public_key_hex = hex::encode(private.public_key().raw());
@@ -102,16 +142,79 @@ async fn converse(
         url.strip_prefix("http://").unwrap_or(&url)
     );
     let handshake =
-        defra_http::client_signed_create::websocket_request(&endpoint, &format!("Bearer {token}"))
+        defra_http::client_signed::websocket_request(&endpoint, &format!("Bearer {token}"))
             .map_err(|error| error.to_string())?;
     let stream = net::connect(handshake.uri())
         .await
         .map_err(|error| error.to_string())?;
-    let config = defra_http::client_signed_create::websocket_config();
+    let config = defra_http::client_signed::websocket_config();
     let (mut socket, _) =
         async_tungstenite::client_async_with_config(handshake, stream, Some(config))
             .await
             .map_err(|error| error.to_string())?;
+    if let Some(schema) = schema {
+        let config = defra_core::signing::SigningConfig {
+            key_type: defra_core::signing::SigningKeyType::Ed25519,
+            private_key_bytes: private.raw_owned(),
+            public_key_bytes: private.public_key().raw_owned(),
+            public_key_hex,
+            remote_signer: None,
+            signing_authorization: None,
+        };
+        let wave_count = AtomicUsize::new(0);
+        let mut socket = socket.map(|message| {
+            message.map(|message| observe_batch_message(message, &wave_count, reverse_response))
+        });
+        let mut results = Vec::with_capacity(batches.len());
+        for inputs in batches {
+            let mut graph = db::block::builder::ClientCreateBatchSignatures::from_inputs(
+                &crdt::Crdts::default(),
+                &schema,
+                &inputs,
+                &config,
+            )
+            .map_err(|error| error.to_string())?;
+            let request = query::QueryRequest::new(
+                "mutation($input: [UsersMutationInputArg!]!) { created: create_Users(input: $input) { _docID } }",
+            ).with_variables(json!({"input": inputs}));
+            let response = nuclei::time::timeout(
+                Duration::from_secs(45),
+                defra_http::client_signed::execute_with_socket(
+                    &mut socket,
+                    request,
+                    None,
+                    &mut graph,
+                ),
+            )
+            .await
+            .map_err(|_| "the signing session went silent".to_owned())?
+            .map_err(|error| error.to_string())?;
+            if response.has_errors() {
+                return Err(format!("{:?}", response.errors));
+            }
+            let committed = response
+                .data
+                .as_ref()
+                .and_then(|data| data.get("created"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| "missing create results".to_owned())?;
+            let returned = committed.iter().map(|row| row["_docID"].as_str());
+            if !returned.eq(graph.doc_ids().iter().map(|id| Some(id.as_str()))) {
+                return Err("committed IDs differ from approved IDs".into());
+            }
+            results.push(json!({
+                "documents": committed.len(),
+                "waves": wave_count.swap(0, Ordering::Relaxed),
+            }));
+        }
+        return Ok(json!({"data": {"batches": results}}));
+    }
+    if misstep == Some(SigningMisstep::PingBeforeStart) {
+        socket
+            .send(Message::Ping(Vec::new().into()))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     let mut opening = vec![json!({"query": request, "public_key_hex": public_key_hex})];
     if misstep == Some(SigningMisstep::UnrequestedWave) {
         opening.push(json!({"wave": 9, "signatures": []}));
@@ -133,6 +236,19 @@ async fn converse(
         };
         let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
         if let Some(response) = value.get("response") {
+            if check_closed {
+                let start = json!({"query": request, "public_key_hex": public_key_hex});
+                if socket
+                    .send(Message::Text(start.to_string().into()))
+                    .await
+                    .is_ok()
+                {
+                    match nuclei::time::timeout(Duration::from_secs(5), socket.next()).await {
+                        Ok(None | Some(Err(_)) | Some(Ok(Message::Close(_)))) => {}
+                        _ => return Err("a refused socket accepted another Start".into()),
+                    }
+                }
+            }
             return Ok(response.clone());
         }
         let wave = value["wave"]
@@ -157,6 +273,12 @@ async fn converse(
                     .map_err(|error| error.to_string())
             })
             .collect::<Result<Vec<_>, String>>()?;
+        if misstep == Some(SigningMisstep::PingBeforeAnswer) && wave == 1 {
+            socket
+                .send(Message::Ping(Vec::new().into()))
+                .await
+                .map_err(|error| error.to_string())?;
+        }
         let answer = json!({"wave": wave, "signatures": signatures}).to_string();
         let times = match misstep {
             Some(SigningMisstep::AnswerTwice) if wave == 1 => 2,
@@ -168,7 +290,38 @@ async fn converse(
                 .await
                 .map_err(|error| error.to_string())?;
         }
+        if misstep == Some(SigningMisstep::SecondStartBetweenWaves) && wave == 1 {
+            // A start for another operation arrives while this one runs.
+            socket
+                .send(Message::Text(
+                    json!({"query": request, "public_key_hex": public_key_hex})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .map_err(|error| error.to_string())?;
+        }
     }
+}
+
+fn observe_batch_message(message: Message, waves: &AtomicUsize, reverse: bool) -> Message {
+    let Message::Text(ref text) = message else {
+        return message;
+    };
+    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+        return message;
+    };
+    if value.get("wave").is_some() {
+        waves.fetch_add(1, Ordering::Relaxed);
+    }
+    if !reverse {
+        return message;
+    }
+    let Some(rows) = value["response"]["data"]["created"].as_array_mut() else {
+        return message;
+    };
+    rows.reverse();
+    Message::Text(value.to_string().into())
 }
 
 impl Action for ClientSigningSession {

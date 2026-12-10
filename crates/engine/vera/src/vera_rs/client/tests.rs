@@ -303,3 +303,54 @@ async fn transport_failures_say_whether_the_call_may_be_sent_again() {
         );
     }
 }
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.acp.vera_backup_owed_replays")]
+async fn a_backup_nodes_refusal_over_http_is_a_standby() {
+    let signer = vera_client::BlsSigner::random(9001).unwrap();
+    let wire = signer
+        .sign_native_tx_with_sequence(Address::ZERO, Bytes::new(), 0)
+        .unwrap();
+    // As vera.rs `TxSubmitError::Backup` answers `vera_sendNativeTx`.
+    let backup = json!({"jsonrpc":"2.0", "id":1, "error":{
+        "code": -32002,
+        "message": "this node is a backup of its deployment; submit to the active device",
+        "data": {"retryable": true, "role": "backup"},
+    }});
+    let (client, task) = server(http(&backup.to_string())).await;
+    let error = client.send(&wire).await.unwrap_err();
+    let cause = error.client_error().expect("client cause");
+    assert!(cause.standby(), "{cause:?}");
+    assert!(
+        !cause.retryable(),
+        "the same node takes it only once it is active"
+    );
+    assert!(cause.to_string().contains("backup"), "{cause}");
+    task.join().await.unwrap();
+
+    // A busy node, or a role the client does not know, is asked again as before.
+    // The error's data decides, not its message: a backup's message without
+    // the role is a busy node's answer.
+    let busy = "pending request capacity reached";
+    let backup_message = "this node is a backup of its deployment; submit to the active device";
+    for (message, data) in [
+        (busy, json!({"retryable": true})),
+        (busy, json!({"retryable": true, "role": "validator"})),
+        (busy, json!({"retryable": false, "role": "backup"})),
+        (backup_message, json!({"retryable": true})),
+    ] {
+        let body = json!({"jsonrpc":"2.0", "id":1, "error":{
+            "code": -32002, "message": message, "data": data,
+        }});
+        let (client, task) = server(http(&body.to_string())).await;
+        let error = client.send(&wire).await.unwrap_err();
+        assert!(
+            matches!(
+                error.client_error(),
+                Some(ClientError::Rpc { code: -32002, .. })
+            ),
+            "{error:?}"
+        );
+        task.join().await.unwrap();
+    }
+}

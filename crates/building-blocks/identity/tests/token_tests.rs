@@ -8,7 +8,7 @@ use std::time::Duration;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use crypto::{generate_ed25519, generate_secp256k1, generate_secp256r1};
 use identity::{
-    from_token, new_token, verify_auth_token, Error, Identity, IdentityKeyType, RawIdentity,
+    auth::verify_bearer, from_token, new_token, Error, Identity, IdentityKeyType, RawIdentity,
 };
 
 #[test]
@@ -103,8 +103,8 @@ fn test_roundtrip_secp256r1() {
     let token_identity = from_token(&token).unwrap();
 
     assert_eq!(token_identity.pub_key().raw(), original_pub_key);
-    let result = verify_auth_token(&token_identity, "roundtrip-test");
-    assert!(result.is_ok());
+    let caller = verify_bearer(std::str::from_utf8(&token).unwrap(), &["roundtrip-test"]).unwrap();
+    assert_eq!(caller.did, identity.did().unwrap());
 }
 
 #[test]
@@ -170,114 +170,6 @@ fn test_from_token_secp256k1() {
 }
 
 #[test]
-fn test_verify_auth_token_valid_audience() {
-    let private_key = generate_ed25519().unwrap();
-    let identity = RawIdentity::from_private_key(private_key).unwrap();
-
-    let token = new_token(
-        &identity,
-        Duration::from_secs(3600),
-        Some("expected-audience".to_string()),
-        None,
-    )
-    .unwrap();
-
-    let token_identity = from_token(&token).unwrap();
-    let result = verify_auth_token(&token_identity, "expected-audience");
-
-    assert!(result.is_ok());
-}
-
-#[test]
-fn test_verify_auth_token_wrong_audience() {
-    let private_key = generate_ed25519().unwrap();
-    let identity = RawIdentity::from_private_key(private_key).unwrap();
-
-    let token = new_token(
-        &identity,
-        Duration::from_secs(3600),
-        Some("actual-audience".to_string()),
-        None,
-    )
-    .unwrap();
-
-    let token_identity = from_token(&token).unwrap();
-    let result = verify_auth_token(&token_identity, "wrong-audience");
-
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        Error::AudienceMismatch { .. }
-    ));
-}
-
-#[test]
-fn test_verify_auth_token_missing_audience() {
-    let private_key = generate_ed25519().unwrap();
-    let identity = RawIdentity::from_private_key(private_key).unwrap();
-
-    let token = new_token(&identity, Duration::from_secs(3600), None, None).unwrap();
-
-    let token_identity = from_token(&token).unwrap();
-    let result = verify_auth_token(&token_identity, "any-audience");
-
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        Error::AudienceMismatch { .. }
-    ));
-}
-
-#[test]
-fn test_expired_token() {
-    let private_key = generate_ed25519().unwrap();
-    let identity = RawIdentity::from_private_key(private_key).unwrap();
-
-    let token = new_token(
-        &identity,
-        Duration::from_secs(3600),
-        Some("audience".to_string()),
-        None,
-    )
-    .unwrap();
-
-    let mut token_identity = from_token(&token).unwrap();
-    // Manipulate claims to simulate expiration without sleeping
-    token_identity.claims.exp = 0;
-
-    let result = verify_auth_token(&token_identity, "audience");
-
-    assert!(result.is_err());
-    assert!(matches!(result.unwrap_err(), Error::TokenExpired { .. }));
-}
-
-#[test]
-fn test_token_not_yet_valid() {
-    let private_key = generate_ed25519().unwrap();
-    let identity = RawIdentity::from_private_key(private_key).unwrap();
-
-    let token = new_token(
-        &identity,
-        Duration::from_secs(3600),
-        Some("audience".to_string()),
-        None,
-    )
-    .unwrap();
-
-    let mut token_identity = from_token(&token).unwrap();
-    // Set nbf far in the future
-    token_identity.claims.nbf = u64::MAX;
-
-    let result = verify_auth_token(&token_identity, "audience");
-
-    assert!(result.is_err());
-    assert!(matches!(
-        result.unwrap_err(),
-        Error::TokenNotYetValid { .. }
-    ));
-}
-
-#[test]
 fn test_roundtrip_ed25519() {
     let private_key = generate_ed25519().unwrap();
     let identity = RawIdentity::from_private_key(private_key).unwrap();
@@ -294,8 +186,8 @@ fn test_roundtrip_ed25519() {
     let token_identity = from_token(&token).unwrap();
 
     assert_eq!(token_identity.pub_key().raw(), original_pub_key);
-    let result = verify_auth_token(&token_identity, "roundtrip-test");
-    assert!(result.is_ok());
+    let caller = verify_bearer(std::str::from_utf8(&token).unwrap(), &["roundtrip-test"]).unwrap();
+    assert_eq!(caller.did, identity.did().unwrap());
     assert_eq!(token_identity.authorized_account(), Some("test-account"));
 }
 
@@ -316,8 +208,8 @@ fn test_roundtrip_secp256k1() {
     let token_identity = from_token(&token).unwrap();
 
     assert_eq!(token_identity.pub_key().raw(), original_pub_key);
-    let result = verify_auth_token(&token_identity, "roundtrip-test");
-    assert!(result.is_ok());
+    let caller = verify_bearer(std::str::from_utf8(&token).unwrap(), &["roundtrip-test"]).unwrap();
+    assert_eq!(caller.did, identity.did().unwrap());
 }
 
 #[test]

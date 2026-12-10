@@ -76,12 +76,107 @@ impl CarOutcome {
     }
 }
 
+/// A request write the peer took none of within its deadline.
+struct Stalled;
+
+/// One step of a request's write, given `idle` to make progress.
+async fn step<T>(
+    idle: Duration,
+    what: &'static str,
+    step: impl std::future::Future<Output = std::result::Result<T, pinc::Error>>,
+) -> std::result::Result<Result<T>, Stalled> {
+    match p2p::rt::time::timeout(idle, step).await {
+        Ok(done) => Ok(done.map_err(|e| pinc_error(what, e))),
+        Err(_) => Err(Stalled),
+    }
+}
+
+/// Writes all of `bytes`, one stream write at a time: each write has `idle`
+/// to take some of them, so every byte the peer takes renews the deadline.
+async fn write_taken<H>(
+    send: &mut SendStream<H>,
+    mut bytes: &[u8],
+    idle: Duration,
+    what: &'static str,
+) -> std::result::Result<Result<()>, Stalled>
+where
+    H: Hosted,
+{
+    while !bytes.is_empty() {
+        match step(idle, what, send.write(bytes)).await? {
+            Ok(taken) => bytes = bytes.get(taken..).unwrap_or_default(),
+            Err(error) => return Ok(Err(error)),
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// Writes `body`, framed, and ends the stream. Each stream write, and each
+/// other step, has `idle` to make progress, so a peer that takes nothing for
+/// that long stalls the write, and one that keeps taking bytes does not,
+/// however long the whole body takes.
+async fn write_request<H>(
+    send: &mut SendStream<H>,
+    urgency: u8,
+    body: &[u8],
+    idle: Duration,
+) -> std::result::Result<Result<()>, Stalled>
+where
+    H: Hosted,
+{
+    if let Err(error) = step(idle, "stream urgency", send.set_urgency(urgency)).await? {
+        return Ok(Err(error));
+    }
+    let length = match wire::length_prefix(body) {
+        Ok(length) => length,
+        Err(error) => return Ok(Err(error)),
+    };
+    if let Err(error) = write_taken(send, &length, idle, "write length").await? {
+        return Ok(Err(error));
+    }
+    if let Err(error) = write_taken(send, body, idle, "write payload").await? {
+        return Ok(Err(error));
+    }
+    step(idle, "finish request", send.finish()).await
+}
+
+/// The reply to an [`Outbound::AskAnswered`] request the peer took. When
+/// the request's task ends before its reply came, as the endpoint's shutdown
+/// ends it, the caller hears [`Error::NoReply`]: the request was sent.
+struct WrittenAsk {
+    peer_id: PeerId,
+    reply: Option<Reply<Vec<u8>>>,
+}
+
+impl WrittenAsk {
+    fn answer(mut self, answer: Result<Vec<u8>>) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(answer);
+        }
+    }
+}
+
+impl Drop for WrittenAsk {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Err(Error::NoReply {
+                peer_id: self.peer_id.to_string(),
+                reason: "the request's task ended before its reply came".to_owned(),
+            }));
+        }
+    }
+}
+
 impl<H> Node<H>
 where
     H: Hosted + 'static,
 {
     /// Open a `tag` stream to `peer_id`, dialing it if no connection is held,
-    /// write `body` and end the request.
+    /// write `body` and end the request. A peer that takes none of the
+    /// request's bytes for
+    /// [`PincEndpointConfig::request_write_timeout`](super::PincEndpointConfig)
+    /// gets the stream reset, so every phase of a request ends on a
+    /// deadline; a slow peer that keeps taking bytes renews it.
     async fn open_request(
         self: &Rc<Self>,
         peer_id: &PeerId,
@@ -99,13 +194,22 @@ where
                     reason: "timed out opening a pinc stream".to_owned(),
                 })?
                 .map_err(|e| pinc_error("open stream", e))?;
-        send.set_urgency(services::urgency_of(tag))
-            .await
-            .map_err(|e| pinc_error("stream urgency", e))?;
-        wire::write_payload(&mut send, body).await?;
-        send.finish()
-            .await
-            .map_err(|e| pinc_error("finish request", e))?;
+        let written = write_request(
+            &mut send,
+            services::urgency_of(tag),
+            body,
+            self.request_write_timeout,
+        )
+        .await;
+        let Ok(written) = written else {
+            send.reset(super::serve::RESET_STALLED).await;
+            return Err(Error::Transport(format!(
+                "peer {peer_id} took no more of its {} request for {:?}",
+                String::from_utf8_lossy(tag),
+                self.request_write_timeout
+            )));
+        };
+        written?;
         Ok((connection, send, recv))
     }
 
@@ -136,6 +240,19 @@ where
             }
             Outbound::Ask => {
                 let _ = reply.send(read_reply_bytes(&connection, &mut recv, max_reply).await);
+            }
+            Outbound::AskAnswered => {
+                let asked = WrittenAsk {
+                    peer_id: peer_id.clone(),
+                    reply: Some(reply),
+                };
+                let answer = read_reply_bytes(&connection, &mut recv, max_reply)
+                    .await
+                    .map_err(|error| Error::NoReply {
+                        peer_id: peer_id.to_string(),
+                        reason: error.to_string(),
+                    });
+                asked.answer(answer);
             }
             Outbound::Event {
                 to_event,

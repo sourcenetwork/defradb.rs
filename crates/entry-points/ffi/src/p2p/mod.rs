@@ -6,6 +6,7 @@
 
 mod collection;
 mod document;
+pub mod link;
 mod mobile;
 mod peer;
 mod replicator;
@@ -14,7 +15,6 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use acp::nac::NodePermission;
 use defra_p2p_adapter::P2POperations;
 
 use crate::request::Request;
@@ -29,12 +29,11 @@ const ERR_NO_P2P: &str = "no p2p system configured";
 const ERR_DEADLINE: &str = "context deadline exceeded";
 
 /// Runs the P2P operation `operation` builds for node `node_ptr`, as the
-/// identity `identity_ptr` names, admitted for `permission`; with `timeout`,
-/// it fails once that passes.
+/// identity `identity_ptr` names, whose node access the operation checks;
+/// with `timeout`, it fails once that passes.
 fn run<M, Fut, T, E>(
     node_ptr: usize,
     identity_ptr: usize,
-    permission: NodePermission,
     timeout: Option<Duration>,
     operation: M,
 ) -> Result<T, DefraResult>
@@ -43,20 +42,17 @@ where
     Fut: Future<Output = Result<T, E>>,
     E: std::fmt::Display,
 {
-    let ops =
-        admit(node_ptr, identity_ptr, permission)?.ok_or_else(|| DefraResult::error(ERR_NO_P2P))?;
+    let ops = peer_ops(node_ptr, identity_ptr)?.ok_or_else(|| DefraResult::error(ERR_NO_P2P))?;
     drive(ops, timeout, operation)
 }
 
 /// The P2P operations of node `node_ptr` for the identity `identity_ptr`
-/// names, once admitted for `permission`; none when the node runs without
-/// P2P.
-fn admit(
+/// names; none when the node runs without P2P.
+fn peer_ops(
     node_ptr: usize,
     identity_ptr: usize,
-    permission: NodePermission,
 ) -> Result<Option<Arc<dyn P2POperations>>, DefraResult> {
-    let request = Request::begin(node_ptr, identity_ptr, permission)?;
+    let request = Request::resolve(node_ptr, identity_ptr)?;
     // Go's P2P calls take a node, never a transaction.
     let node = request.require_node("P2P")?;
     let context = request.context();
@@ -160,5 +156,7 @@ where
 {
 }
 
+#[cfg(test)]
+mod link_tests;
 #[cfg(test)]
 mod tests;
