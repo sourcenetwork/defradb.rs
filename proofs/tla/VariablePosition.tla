@@ -15,7 +15,8 @@ vars == <<entry, path, fits, phase>>
 \* Start before validation with either possible type relationship.
 Init == /\ entry \in {"direct", "prepare", "turn"} \* Any of the three Rust entry points.
         \* Nested commit links and version counts need the same validation as root arguments.
-        /\ path \in {"argument", "rootCommitLink", "versionCommitLink", "versionCount"}
+        /\ path \in {"argument", "rootCommitLink", "versionCommitLink", "versionCount",
+                      "commitAggregate", "commitSignature", "commitGroup"}
         /\ fits \in BOOLEAN \* The declaration might or might not fit.
         \* No entry has run its check yet.
         /\ phase = "received"

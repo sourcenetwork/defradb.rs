@@ -44,6 +44,56 @@ fn wrappers_follow_graphql_subtyping() {
 }
 
 #[test]
+fn commit_positions_match_the_native_schema() {
+    let collections = [Arc::new(CollectionVersion::new(
+        "User",
+        "user",
+        "user",
+        vec![],
+    ))];
+    for parent in ["_commits", "User { _version"] {
+        let closing = if parent == "_commits" { "" } else { "}" };
+        for (selection, variable, expected) in [
+            ("COUNT(field: $value)", "String", "commitCountFieldArg"),
+            ("SUM(field: $value)", "String", "commitNumericFieldArg"),
+            ("AVG(field: $value)", "String", "commitNumericFieldArg"),
+            ("MIN(field: $value)", "String", "commitNumericFieldArg"),
+            ("MAX(field: $value)", "String", "commitNumericFieldArg"),
+            (
+                "signature { identity @skip(if: $value) }",
+                "String",
+                "Boolean!",
+            ),
+            (
+                "signature { identity @include(if: $value) }",
+                "String",
+                "Boolean!",
+            ),
+            ("GROUP { heads(cid: $value) { cid } }", "ID", "[ID!]"),
+            ("GROUP { links(docID: $value) { cid } }", "ID", "[ID!]"),
+        ] {
+            for (declared, allowed) in [(variable, false), (expected, true)] {
+                let query =
+                    format!("query($value: {declared}) {{ {parent} {{ {selection} }} {closing} }}");
+                let document = graphql_parser::parse_query::<String>(&query).expect("document");
+                let result = check_document(&document, &collections);
+                if allowed {
+                    result.unwrap_or_else(|error| panic!("{query}: {error}"));
+                } else {
+                    assert_eq!(
+                        result.expect_err(&query).to_string(),
+                        format!(
+                            "Variable \"$value\" of type \"{declared}\" used in position expecting type \"{expected}\"."
+                        ),
+                        "{query}",
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn every_operation_is_checked_even_when_another_would_be_selected() {
     let collection = Arc::new(CollectionVersion::new("User", "user", "user", vec![]));
     let collections = [collection];

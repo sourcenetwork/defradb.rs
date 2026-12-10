@@ -165,6 +165,25 @@ impl<'a> Positions<'a> {
                     ("order".into(), "[commitsOrderArg]".into()),
                 ],
             }),
+            "Commit" if name == "GROUP" => Some(FieldPosition {
+                return_type: Some("Commit".into()),
+                args: vec![],
+            }),
+            "Commit" if name == "signature" => Some(FieldPosition {
+                return_type: Some("Signature".into()),
+                args: vec![],
+            }),
+            "Commit" if matches!(name, "COUNT" | "SUM" | "AVG" | "MIN" | "MAX") => {
+                let field_type = if name == "COUNT" {
+                    "commitCountFieldArg"
+                } else {
+                    "commitNumericFieldArg"
+                };
+                Some(FieldPosition {
+                    return_type: None,
+                    args: vec![("field".into(), field_type.into())],
+                })
+            }
             _ => self
                 .collections
                 .get(parent)

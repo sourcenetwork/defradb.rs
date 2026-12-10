@@ -67,13 +67,47 @@ inductive NestedPosition where
   | versionCommitLink
   -- A limit or offset under COUNT(_version: ...).
   | versionCount
+  -- Commit COUNT selects a field through its own enum.
+  | commitCount
+  -- Numeric commit aggregates use the numeric-field enum.
+  | commitNumeric
+  -- A directive below a signature still needs a required Boolean.
+  | signatureDirective
+  -- Grouping preserves the type of nested commit links.
+  | groupedCommitLink
 
 -- These are the native schema's expected types for the browser's nested routes.
 def nestedExpected : NestedPosition → Ty
   -- Count selectors take an optional integer, not a string.
   | .versionCount => .named "Int"
+  -- Aggregate selectors are enums, not arbitrary strings.
+  | .commitCount => .named "commitCountFieldArg"
+  -- All four numeric aggregates share this enum.
+  | .commitNumeric => .named "commitNumericFieldArg"
+  -- Descending into an object never weakens directive arguments.
+  | .signatureDirective => .required (.named "Boolean")
   -- Commit links take optional lists whose ID elements cannot be null.
-  | .rootCommitLink | .versionCommitLink => .list (.required (.named "ID"))
+  | .rootCommitLink | .versionCommitLink | .groupedCommitLink =>
+      .list (.required (.named "ID"))
+
+-- A string cannot replace a commit aggregate's field enum.
+theorem commit_aggregate_refuses_string :
+    compatible (.named "String") (nestedExpected .commitCount) = false ∧
+    compatible (.named "String") (nestedExpected .commitNumeric) = false := by
+  -- Both enum names differ from String.
+  decide
+
+-- A directive under a signature retains its required Boolean type.
+theorem signature_directive_refuses_string :
+    compatible (.named "String") (nestedExpected .signatureDirective) = false := by
+  -- A nullable String cannot fill a required Boolean.
+  rfl
+
+-- Grouping does not let a scalar ID fill a nested list argument.
+theorem grouped_commit_link_refuses_scalar :
+    compatible (.named "ID") (nestedExpected .groupedCommitLink) = false := by
+  -- The nested link retains its list wrapper.
+  rfl
 
 -- A scalar ID declaration cannot fill a root commit link's list argument.
 theorem root_commit_link_refuses_scalar :

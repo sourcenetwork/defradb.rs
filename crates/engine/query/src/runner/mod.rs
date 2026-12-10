@@ -1103,6 +1103,42 @@ mod browser_introspection_tests {
                     "Variable \"$n\" of type \"String\" used in position expecting type \"Int\".",
                 ),
                 (
+                    "query($f: String) { _commits { COUNT(field: $f) } }",
+                    "Variable \"$f\" of type \"String\" used in position expecting type \"commitCountFieldArg\".",
+                ),
+                (
+                    "query($f: String) { _commits { SUM(field: $f) } }",
+                    "Variable \"$f\" of type \"String\" used in position expecting type \"commitNumericFieldArg\".",
+                ),
+                (
+                    "query($f: String) { _commits { AVG(field: $f) } }",
+                    "Variable \"$f\" of type \"String\" used in position expecting type \"commitNumericFieldArg\".",
+                ),
+                (
+                    "query($f: String) { _commits { MIN(field: $f) } }",
+                    "Variable \"$f\" of type \"String\" used in position expecting type \"commitNumericFieldArg\".",
+                ),
+                (
+                    "query($f: String) { _commits { MAX(field: $f) } }",
+                    "Variable \"$f\" of type \"String\" used in position expecting type \"commitNumericFieldArg\".",
+                ),
+                (
+                    "query($skip: String) { _commits { signature { identity @skip(if: $skip) } } }",
+                    "Variable \"$skip\" of type \"String\" used in position expecting type \"Boolean!\".",
+                ),
+                (
+                    "query($skip: String) { User { _version { signature { identity @include(if: $skip) } } } }",
+                    "Variable \"$skip\" of type \"String\" used in position expecting type \"Boolean!\".",
+                ),
+                (
+                    "query($id: ID) { _commits(groupBy: [docID]) { GROUP { heads(cid: $id) { cid } } } }",
+                    "Variable \"$id\" of type \"ID\" used in position expecting type \"[ID!]\".",
+                ),
+                (
+                    "query($id: ID) { User { _version { GROUP { links(docID: $id) { cid } } } } }",
+                    "Variable \"$id\" of type \"ID\" used in position expecting type \"[ID!]\".",
+                ),
+                (
                     "query($n: String) { User { COUNT(_version: {limit: $n}) } }",
                     "Variable \"$n\" of type \"String\" used in position expecting type \"Int\".",
                 ),

@@ -436,7 +436,10 @@ mod tests {
     /// the runner served does not hold it.
     async fn served_type(runner: &QueryRunner<MockFetcher>, name: &str) -> Option<String> {
         let query = format!(r#"{{ __type(name: "{name}") {{ name }} }}"#);
-        let result = runner.execute_introspection(&query).await.unwrap();
+        let result = runner
+            .execute_introspection(&query, None, None)
+            .await
+            .unwrap();
         result["__type"]["name"].as_str().map(str::to_string)
     }
 
