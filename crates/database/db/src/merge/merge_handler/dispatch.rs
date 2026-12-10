@@ -266,6 +266,7 @@ where
             .map(str::to_owned)
             .or_else(|| recovered.as_ref().map(|value| value.creator.clone()));
         let mut retry_deks = super::retry_decryption_keys();
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
         let retry_inputs = Arc::new(query::prepared::PreparedInputMemo::default());
         let mut history_mode = false;
         let mut prepare_history_keys = false;

@@ -10,6 +10,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn bad_sdl_leaves_no_collection() {
+        #[allow(clippy::arc_with_non_send_sync)]
         let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
 
         let result = db
