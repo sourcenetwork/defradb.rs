@@ -309,6 +309,13 @@ The second node admits what it is sent with a pending-DAG map of 4 entries, one 
 
 A replicator set up for `Article` alone gives the second node exactly the same chunks. The CLI sets the replicator with `--collection Article`.
 
+# `defra.chunk.replicate.subscription`: A collection subscription to the parent carries its chunks
+
+- **Parents:** ["defra.chunk.replicate"]
+- **Scenarios:** ["chunk::replicate_subscription::a_subscription_to_the_parent_carries_its_chunks", "chunk::replicate_subscription::removing_the_parent_subscription_stops_its_chunks"]
+
+A node subscribed to `Article` alone receives the chunks of an article created on its peer, so both show the same chunk hashes. With the chunks embedded, which the node's merge of the parent never makes, they arrive with the vectors the peer's model gave them. After it removes the `Article` subscription, its peer sees it leave the `Article` topic and the chunk topic; when the peer then edits the article, the new chunks do not arrive, and its chunks still show the first text. Every peer that listens on a collection's topic listens on its `@chunk` topic too, so the chunk's head reaches it and it pulls the missing blocks.
+
 # `defra.chunk.replicate.concurrent`: Peers that edit apart end with the chunks of the merged text
 
 - **Parents:** ["defra.chunk.replicate"]
@@ -567,6 +574,15 @@ A transaction that creates an article and is discarded leaves nothing owed: the 
 - **Scope:** "the database test reads the notes in the store, which no client can see"
 
 In an explicit transaction, one statement creates an article and a second one creates two articles of which the last breaks a unique index, so the statement fails as a whole. After the commit only the first article's chunks exist, the model is asked for each of them once, and the embedding status shows `pending: 0`.
+
+# `defra.chunk.embed.input_limit`: A text goes to the model whole and is cut only when refused
+
+- **Parents:** ["defra.chunk.embed"]
+- **Scenarios:** ["chunk::embed_input_limit::a_text_that_fits_is_sent_whole", "chunk::embed_input_limit::a_refused_text_is_cut_to_the_reported_limit_and_sent_again", "chunk::embed_input_limit::an_ollama_refusal_is_cut_to_the_reported_limit", "chunk::embed_input_limit::a_comma_grouped_refusal_limit_is_read_whole", "chunk::embed_input_limit::a_model_with_no_known_limit_is_never_cut", "chunk::embed_input_limit::a_refused_text_is_sent_again_at_most_twice", "chunk::embed_input_limit::a_fitting_text_in_a_refused_batch_is_sent_whole", "chunk::embed_input_limit::an_explicit_limit_cuts_the_text_before_it_is_sent", "chunk::embed_input_limit::an_accented_chunk_reaches_the_model_whole", "chunk::embed_input_limit::an_explicit_limit_sizes_the_default_chunks", "chunk::embed_input_limit::an_explicit_chunk_width_is_capped_by_the_model_limit"]
+
+An `@embedding` field may carry `maxTokens`, an upper bound on what is sent to its model; `maxTokens: 0` fails with `@embedding maxTokens must be at least 1. Field: Article.body_v`. A text is sent to the embedding provider whole. With `maxTokens`, it is first cut to at most that many characters, whole characters from the start, for a document's source and for a dense search's query text on that field alike, and a `@chunk` field that the embedding reads is capped at that many characters per chunk (`@chunk(maxChars: 200)` becomes 100 under `maxTokens: 100`; a derived width below `@chunk`'s minimum of 64 is refused), so a chunk is sent whole, accented text included. Without `maxTokens` no limit narrows a chunk, and a text is sent whole and cut only if the provider refuses it.
+
+When the provider refuses a text as too long (a 400, 413 or 422 answer, or the 500 Ollama answers, whose text names the context length, the input length or too many tokens), the text as it was sent, already cut to `maxTokens` characters or whole, is cut and sent again. The cut is the model's limit in UTF-8 bytes, between characters, since no tokenizer makes more tokens than bytes; the limit is the field's `maxTokens`, else the limit the provider reports in its model metadata (an OpenAI-compatible `GET /models/<model>`, else `GET /models` whose entry has `id`, `model` or `name` equal to the model's name, or Ollama's `POST /show` `model_info.<architecture>.context_length`; asked within 5 seconds, only after a refusal; an answer, with a limit or without one, is kept for the endpoint and not asked again, while a provider that could not be asked, by a transport error, a 408, a 429, a 5xx, a body that is not JSON or the 5 seconds running out, is asked again at the next refusal), else the published limit of a supported model (an Ollama model matched by its name before the tag, so `nomic-embed-text:latest` takes `nomic-embed-text`'s), else the number the refusal names after "maximum" or "limit". A second refusal cuts that text to half that limit, never below one byte, and a third refusal fails the write with the provider's error. A refused request of several texts does not say which was too long, so each of its texts is first sent again on its own, and only a text refused alone is cut: a text the provider takes is embedded whole even when another text of its request was too long. The cut texts of a retry are each sent on their own too, so a cut the provider takes is never halved because another text was still too long. These single sends go 16 at a time. Any other failure while they run (a 5xx, a 429, a timeout) fails the whole request, which is retried as a failure of the first send is. A text is sent at most three times on its own, four when it first went in a refused request of several. A model with no known limit is never cut: its refusal fails the write as the provider gave it, for example `embedding provider returned 400 Bad Request: {"error":{"message":"input too long"}}`.
 
 # `defra.chunk.embed.replicate`: A peer gets the vectors with the chunks
 
@@ -955,6 +971,13 @@ A chunked write's chunks get their vectors after it commits (`defra.chunk.embed.
 - **Scenarios:** ["chunk::rank_best_chunk::articles_rank_by_their_best_chunk_through_the_chunk_index"]
 
 With an article whose second paragraph is about rivers, one about rivers and engines, and one about music, `Article(order: {_alias: {sim: DESC}}, limit: 2) { title sim: SIMILARITY(body_v: {vector: [1, 0, 0]}) }` returns the first with similarity 1 and the second with similarity 0.7071. Under `@explain(type: execute)`, the article scan names the chunk collection's vector index in `vectorIndex` and reads it once.
+
+# `defra.chunk.rank.hnsw_breadth`: Repeated embeddings cannot hide a match within search breadth
+
+- **Parents:** ["defra.chunk.rank"]
+- **Scenarios:** ["chunk::rank_best_chunk::default_hnsw_finds_the_match_among_repeated_chunks"]
+
+When the default HNSW chunk index contains at most 64 stored vectors, a similarity query with `limit: 1` returns the best matching article even when many indexed chunks share an embedding. With forty music paragraphs, one rivers paragraph and one separate music article, a query for rivers returns the article containing the rivers paragraph with similarity 1.
 
 # `defra.chunk.rank.index_answers`: A routed article reads only the chunks the index returned
 

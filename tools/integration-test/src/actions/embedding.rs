@@ -24,11 +24,15 @@ pub const MODEL_CAPTURE: &str = "embeddingModel";
 /// The path under which the model answers every vector moved by the number
 /// after it in each dimension, as another model would answer the same text.
 const SHIFT_PATH: &str = "/shift/";
+/// The same model as [`EMBEDDING_CAPTURE`], asked in Ollama's form:
+/// `provider: "ollama", model: "...", url: "..."`.
+pub const OLLAMA_CAPTURE: &str = "ollamaEmbedding";
 /// The capture an `@embedding` directive takes the arguments of a model from
 /// that takes every request and answers none.
 pub const HANGING_CAPTURE: &str = "embeddingHanging";
 const HANG_PATH: &str = "/hang";
 const SEEN_CAPTURE: &str = "embeddingSeen";
+const REFUSED_CAPTURE: &str = "embeddingRefused";
 
 /// The longest a held request waits for its release, and a step for a request.
 const HOLD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -64,6 +68,11 @@ struct Model {
     url: String,
     embedded: Atom<Vec<(String, Vec<String>)>>,
     reject_text: Atom<Vec<(String, String)>>,
+    /// The texts the model refused as too long, by model name.
+    refused: Atom<Vec<(String, String)>>,
+    /// Per model name: the most characters a text may take, whether the model
+    /// reports that limit in its metadata, and whether it names that limit in a refusal.
+    limits: Atom<Vec<(String, u32, bool, bool)>>,
     /// The model names that answer every request with a server error.
     failing: Atom<Vec<String>>,
     /// The model names that hold back every answer.
@@ -72,7 +81,7 @@ struct Model {
     held: Atom<Vec<String>>,
     /// Texts a model refuses with 400, and texts it answers with a vector of
     /// two dimensions: model names with a part of the text.
-    refused: Atom<Vec<(String, String)>>,
+    marked_refused: Atom<Vec<(String, String)>>,
     short: Atom<Vec<(String, String)>>,
     /// How many texts each answered request asked for.
     requests: Atom<Vec<(String, usize)>>,
@@ -106,10 +115,12 @@ fn model() -> &'static Model {
             url,
             embedded: Atom::new(Vec::new()),
             reject_text: Atom::new(Vec::new()),
+            refused: Atom::new(Vec::new()),
+            limits: Atom::new(Vec::new()),
             failing: Atom::new(Vec::new()),
             holding: Atom::new(Vec::new()),
             held: Atom::new(Vec::new()),
-            refused: Atom::new(Vec::new()),
+            marked_refused: Atom::new(Vec::new()),
             short: Atom::new(Vec::new()),
             requests: Atom::new(Vec::new()),
             delays: Atom::new(Vec::new()),
@@ -204,21 +215,17 @@ fn answer(mut stream: TcpStream) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone the stream"));
     let mut length = 0;
     let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() {
         return;
     }
-    let shift = line
+    let shift = request_line
         .split_whitespace()
         .nth(1)
         .and_then(|path| path.strip_prefix(SHIFT_PATH))
         .and_then(|rest| rest.split('/').next())
         .and_then(|shift| shift.parse::<f64>().ok())
         .unwrap_or(0.0);
-    let hangs = line
-        .split_whitespace()
-        .nth(1)
-        .is_some_and(|path| path.starts_with(HANG_PATH));
-    line.clear();
     let mut key = String::new();
     while reader.read_line(&mut line).is_ok_and(|read| read > 0) {
         let header = line.trim().to_ascii_lowercase();
@@ -237,11 +244,73 @@ fn answer(mut stream: TcpStream) {
     if reader.read_exact(&mut body).is_err() {
         return;
     }
+    let mut request_parts = request_line.split_whitespace();
+    let method = request_parts.next().unwrap_or_default();
+    let path = request_parts.next().unwrap_or_default();
+    // A shifted model answers under `/shift/<n>`, then the provider's own path.
+    let path = path
+        .strip_prefix(SHIFT_PATH)
+        .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
+        .unwrap_or(path);
+    let hangs = path.starts_with(HANG_PATH);
+    if method == "GET" {
+        if let Some(name) = path.strip_prefix("/models/") {
+            if let Some((_, limit, _, _)) = model()
+                .limits
+                .load_clone()
+                .into_iter()
+                .find(|(model, _, reported, _)| model == name && *reported)
+            {
+                let body = json!({ "max_input_tokens": limit }).to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                return;
+            }
+        }
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    if method == "POST" && path == "/show" {
+        let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let name = request["model"].as_str().unwrap_or_default();
+        let body = match model()
+            .limits
+            .load_clone()
+            .into_iter()
+            .find(|(model, _, reported, _)| model == name && *reported)
+        {
+            Some((_, limit, _, _)) => json!({ "model_info": { "mock.context_length": limit } }),
+            None => json!({ "model_info": {} }),
+        }
+        .to_string();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        return;
+    }
+    if method != "POST" || (path != "/embeddings" && !hangs) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
     let request: Value = serde_json::from_slice(&body).unwrap_or_default();
     let name = request["model"].as_str().unwrap_or_default().to_owned();
-    let texts: Vec<String> = match &request["input"] {
-        Value::String(text) => vec![text.clone()],
-        other => serde_json::from_value(other.clone()).unwrap_or_default(),
+    // Ollama's form asks for one `prompt`; the OpenAI form for `input`.
+    let prompt = request["prompt"].as_str();
+    let texts: Vec<String> = match (prompt, &request["input"]) {
+        (Some(text), _) => vec![text.to_owned()],
+        (None, Value::String(text)) => vec![text.clone()],
+        (None, other) => serde_json::from_value(other.clone()).unwrap_or_default(),
     };
     if hangs {
         std::thread::sleep(HOLD_TIMEOUT);
@@ -262,9 +331,57 @@ fn answer(mut stream: TcpStream) {
         return;
     }
     hold(&name);
-    if is_marked(&model().refused, &name, &texts) {
+    if is_marked(&model().marked_refused, &name, &texts) {
         refuse(&mut stream, "400 Bad Request", &texts, &key);
         return;
+    }
+    let limit = model()
+        .limits
+        .load_clone()
+        .into_iter()
+        .find(|(model, _, _, _)| *model == name);
+    if let Some((_, limit, reported, names_limit)) = limit {
+        let over: Vec<String> = texts
+            .iter()
+            .filter(|text| text.chars().count() > limit as usize)
+            .cloned()
+            .collect();
+        if !over.is_empty() {
+            model().refused.rcu(|refused| {
+                let mut refused = refused.clone();
+                refused.extend(over.iter().map(|text| (name.clone(), text.clone())));
+                refused
+            });
+            let longest = over
+                .iter()
+                .map(|text| text.chars().count())
+                .max()
+                .unwrap_or_default();
+            let (status, body) = match (prompt, reported, names_limit) {
+                (Some(_), _, _) => (
+                    "500 Internal Server Error",
+                    json!({ "error": "the input length exceeds the context length" }),
+                ),
+                (None, _, true) => (
+                    "400 Bad Request",
+                    json!({ "error": { "message": format!(
+                        "This model's maximum context length is {} tokens, however you requested {longest} tokens",
+                        decimal_with_commas(limit)
+                    ) } }),
+                ),
+                (None, _, false) => (
+                    "400 Bad Request",
+                    json!({ "error": { "message": "input too long" } }),
+                ),
+            };
+            let body = body.to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            return;
+        }
     }
     model().requests.rcu(|requests| {
         let mut requests = requests.clone();
@@ -302,7 +419,12 @@ fn answer(mut stream: TcpStream) {
     if let Some(ms) = delayed {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
-    let body = json!({ "data": data }).to_string();
+    let body = match prompt {
+        // Ollama's answer is normalized, so it may not be all zeros.
+        Some(text) => json!({ "embedding": [1.0, text.len() as f64] }),
+        None => json!({ "data": data }),
+    }
+    .to_string();
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -310,19 +432,36 @@ fn answer(mut stream: TcpStream) {
     );
 }
 
+fn decimal_with_commas(value: u32) -> String {
+    let digits = value.to_string();
+    let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            formatted.push(',');
+        }
+        formatted.push(digit);
+    }
+    formatted
+}
+
 /// The test's embedding model. Returns `{"embedded": [...]}`, the texts it
-/// embedded for this run since the last call. `failing` makes it answer 500,
-/// `holding` makes it hold back its answers, `refuses` makes it answer 400 to
-/// a request with that part of a text, and `shortens` answers a text with that
-/// part with two dimensions; an empty part ends that. `awaits_request` waits until a request is held
-/// back, and `counts_requests` adds how many texts each answered request of
-/// the run asked for. `outcomes` scripts this run's calls one by one: entry
-/// `n` decides what the `n`th call after the script was installed does (entry
-/// 0 is the first), and every call past the end of the script answers. A
-/// `fail` entry throws the call away and answers none of its texts, so a call
-/// after it is asked for them again; three of them in a row end the call the
-/// client's three attempts belong to; a `delay` entry answers its call that
-/// many milliseconds late.
+/// embedded for this run since the last call, and `"refused": [...]`, the
+/// texts it refused as too long since the last call, when there are any.
+/// `failing` makes it answer 500, `holding` makes it hold back its answers,
+/// `refuses` makes it answer 400 to a request with that part of a text, and
+/// `shortens` answers a text with that part with two dimensions; an empty
+/// part ends that. `awaits_request` waits until a request is held back, and
+/// `counts_requests` adds how many texts each answered request of the run
+/// asked for. `maxInputTokens` makes it refuse a text of more tokens, a token
+/// being a character, naming the limit, and report the limit in its metadata;
+/// `unreportedLimit` refuses the same way but reports no metadata limit;
+/// `refusalNamesLimit` makes that refusal name the limit. `outcomes` scripts
+/// the run's calls one by one: entry `n` decides what the `n`th call after the
+/// script was installed does (entry 0 is the first), and every call past the
+/// end of the script answers. A `fail` entry throws the call away and answers
+/// none of its texts, so a call after it is asked for them again; three of
+/// them in a row end the call the client's three attempts belong to; a `delay`
+/// entry answers its call that many milliseconds late.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbeddingModel {
@@ -340,6 +479,14 @@ pub struct EmbeddingModel {
     pub awaits_request: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub counts_requests: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreported_limit: Option<u32>,
+    /// Whether `unreportedLimit` names its limit in the refusal, with
+    /// thousands separated by commas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal_names_limit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reject_text: Option<String>,
     /// Answer each request of this model only after this many milliseconds.
@@ -388,6 +535,13 @@ impl Op for EmbeddingModel {
                     model.url
                 )),
             );
+            state.captures.insert(
+                OLLAMA_CAPTURE.to_owned(),
+                json!(format!(
+                    r#"provider: "ollama", model: "{name}", url: "{}""#,
+                    model.url
+                )),
+            );
             state.captures.insert(MODEL_CAPTURE.to_owned(), json!(name));
             state.captures.insert(SEEN_CAPTURE.to_owned(), json!(0));
         }
@@ -407,6 +561,22 @@ impl Op for EmbeddingModel {
                     names.push(name.clone());
                 }
                 names
+            });
+        }
+        let limit = match (self.max_input_tokens, self.unreported_limit) {
+            (Some(limit), _) => Some((limit, true, true)),
+            (None, Some(limit)) => Some((limit, false, self.refusal_names_limit.unwrap_or(false))),
+            (None, None) => None,
+        };
+        if let Some((limit, reported, names_limit)) = limit {
+            model.limits.rcu(|limits| {
+                let mut limits: Vec<(String, u32, bool, bool)> = limits
+                    .iter()
+                    .filter(|(seen, _, _, _)| *seen != name)
+                    .cloned()
+                    .collect();
+                limits.push((name.clone(), limit, reported, names_limit));
+                limits
             });
         }
         if let Some(ms) = self.delay_ms {
@@ -439,7 +609,7 @@ impl Op for EmbeddingModel {
             });
         }
         for (marked, part) in [
-            (&model.refused, &self.refuses),
+            (&model.marked_refused, &self.refuses),
             (&model.short, &self.shortens),
         ] {
             let Some(part) = part else { continue };
@@ -484,7 +654,26 @@ impl Op for EmbeddingModel {
         state
             .captures
             .insert(SEEN_CAPTURE.to_owned(), json!(batches.len()));
-        let mut result = json!({ "embedded": texts });
+        let refused: Vec<String> = model
+            .refused
+            .load_clone()
+            .into_iter()
+            .filter(|(model, _)| *model == name)
+            .map(|(_, text)| text)
+            .collect();
+        let refused_seen = state
+            .captures
+            .get(REFUSED_CAPTURE)
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        state
+            .captures
+            .insert(REFUSED_CAPTURE.to_owned(), json!(refused.len()));
+        let refused = &refused[refused_seen.min(refused.len())..];
+        let mut result = match refused {
+            [] => json!({ "embedded": texts }),
+            refused => json!({ "embedded": texts, "refused": refused }),
+        };
         if self.counts_requests {
             let mut requests: Vec<usize> = model
                 .requests

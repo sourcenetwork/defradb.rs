@@ -8,7 +8,6 @@ use axum::http::Method;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use defra_http::route_permissions::{route_permission, RoutePermission};
-use defra_http::router::NodePermission;
 use tower::ServiceExt;
 
 async fn echo_matched_path(request: Request, _next: Next) -> Response {
@@ -43,73 +42,73 @@ fn parameterized_routes_use_their_registered_permissions() {
                     "/api/v0/collections/Users",
                     Method::GET,
                     "/api/v0/collections/{name}",
-                    RoutePermission::Required(NodePermission::CollectionGet),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users",
                     Method::POST,
                     "/api/v0/collections/{name}",
-                    RoutePermission::Required(NodePermission::DocumentUpdate),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users",
                     Method::PATCH,
                     "/api/v0/collections/{name}",
-                    RoutePermission::Required(NodePermission::DocumentUpdate),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users",
                     Method::DELETE,
                     "/api/v0/collections/{name}",
-                    RoutePermission::Required(NodePermission::DocumentDelete),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users/exists",
                     Method::GET,
                     "/api/v0/collections/{name}/exists",
-                    RoutePermission::Required(NodePermission::CollectionGet),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users/truncate",
                     Method::DELETE,
                     "/api/v0/collections/{name}/truncate",
-                    RoutePermission::Required(NodePermission::CollectionTruncate),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users/document/doc",
                     Method::GET,
                     "/api/v0/collections/{name}/document/{docID}",
-                    RoutePermission::Required(NodePermission::DocumentRead),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users/document/doc",
                     Method::PATCH,
                     "/api/v0/collections/{name}/document/{docID}",
-                    RoutePermission::Required(NodePermission::DocumentUpdate),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users/document/doc",
                     Method::DELETE,
                     "/api/v0/collections/{name}/document/{docID}",
-                    RoutePermission::Required(NodePermission::DocumentDelete),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users/indexes",
                     Method::GET,
                     "/api/v0/collections/{name}/indexes",
-                    RoutePermission::Required(NodePermission::IndexList),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users/indexes",
                     Method::POST,
                     "/api/v0/collections/{name}/indexes",
-                    RoutePermission::Required(NodePermission::IndexCreate),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users/indexes/by_name",
                     Method::DELETE,
                     "/api/v0/collections/{name}/indexes/{index}",
-                    RoutePermission::Required(NodePermission::IndexDelete),
+                    RoutePermission::Dynamic,
                 ),
                 (
                     "/api/v0/collections/Users/encrypted-indexes",
@@ -133,7 +132,7 @@ fn parameterized_routes_use_their_registered_permissions() {
                     "/api/v0/acp/policy/test",
                     Method::GET,
                     "/api/v0/acp/policy/{id}",
-                    RoutePermission::Required(NodePermission::DacStatus),
+                    RoutePermission::Dynamic,
                 ),
             ];
 

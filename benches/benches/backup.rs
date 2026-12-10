@@ -35,9 +35,15 @@ struct Fixture {
     runner: Arc<dyn QueryExecutor>,
 }
 
+/// A database in development mode, the only one that exports and imports.
 async fn fixture(count: usize) -> Fixture {
     let store = Arc::new(RegolithStore::in_memory().expect("an in-memory store"));
-    let db = Arc::new(DB::open_from_arc(store).await.expect("a database"));
+    let options = db::DbOptions::new().with_development(true);
+    let db = Arc::new(
+        DB::open_from_arc_with_options(store, options)
+            .await
+            .expect("a database"),
+    );
     let version = db
         .add_collection(&defra_core::RequestContext::ambient(), COLLECTION_SDL)
         .await
@@ -158,6 +164,7 @@ fn import_signed_node(c: &mut Criterion) {
                     rt.block_on(async {
                         let node = defra_node::Node::builder()
                             .enable_signing()
+                            .with_development(true)
                             .build()
                             .await
                             .expect("a signing node");

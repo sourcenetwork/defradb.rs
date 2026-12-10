@@ -78,7 +78,6 @@ async fn an_import_writes_through_this_servers_executor() {
     };
     let router = Server::with_config(executor, ServerConfig::default(), edge::testing::edge())
         .with_client_arc(Arc::new(MockClient::new()))
-        .with_dev_mode(true)
         .router()
         .expect("router builds");
 
@@ -103,7 +102,6 @@ async fn the_import_driver_runs_off_the_workers_and_its_writes_on_them() {
     let client = Arc::new(MockClient::new());
     let router = Server::with_config(executor, ServerConfig::default(), edge::testing::edge())
         .with_client_arc(client.clone())
-        .with_dev_mode(true)
         .with_pool(Some(pool.clone()))
         .router()
         .expect("router builds");

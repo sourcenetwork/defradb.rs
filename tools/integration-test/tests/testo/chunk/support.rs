@@ -199,7 +199,9 @@ fn pair(sdl: Text, collections: &[&str], admission: Option<AdmissionSpec>) -> Ve
         actions.push(
             NewNode {
                 network: true,
-                admission: (node == "db1").then(|| admission.clone()).flatten(),
+                admission: (node == "db1")
+                    .then(|| admission.clone().map(Box::new))
+                    .flatten(),
                 common: on(Some(node)),
                 ..Default::default()
             }

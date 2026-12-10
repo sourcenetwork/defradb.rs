@@ -30,6 +30,9 @@ pub(crate) struct NodeSetup {
     pub(crate) signing_enabled: bool,
     pub(crate) searchable_encryption_key: Option<Zeroizing<Vec<u8>>>,
     pub(crate) peer_key: Option<Zeroizing<Vec<u8>>>,
+    /// The local links the host's radio reports to, and the configuration
+    /// the node starts them with, when `options` names a link host.
+    pub(crate) links: Option<crate::p2p::link::Setup>,
 }
 
 /// Reads `options`.
@@ -92,7 +95,9 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
         ..Default::default()
     };
 
+    let links = crate::p2p::link::from_options(options)?;
     Ok(NodeSetup {
+        links,
         store,
         store_file_size: (options.store_file_size > 0).then_some(options.store_file_size as u64),
         store_encryption_key: key_bytes(

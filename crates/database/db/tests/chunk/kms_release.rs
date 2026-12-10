@@ -134,13 +134,11 @@ fn collection_id(node: &Node, name: &str) -> String {
 
 /// Whether a peer replaying for `OWNER` under a delegation on `collection_id` gets `cid`.
 async fn delegate_gets(node: &Node, collection_id: &str, cid: EncryptionCid) -> bool {
-    // The x25519 base point: any valid public key will do.
-    let mut ephemeral_public_key = vec![0u8; 32];
-    ephemeral_public_key[0] = 9;
+    let requester = crypto::encryption::hybrid_ecies::RequestKey::generate();
     let request = FetchEncryptionKeyRequest {
         identity: STRANGER.as_bytes().to_vec(),
         links: vec![cid.to_bytes()],
-        ephemeral_public_key,
+        ephemeral_public_key: requester.public_key(),
         explicit_replay_capability: Some("capability".into()),
     };
     let from = PeerIdentity {

@@ -6,7 +6,8 @@ use crate::executor::{
     DOCUMENT_ALREADY_EXISTS_ERROR_CODE, DOCUMENT_DELETED_ERROR_CODE, PERMISSION_DENIED_ERROR_CODE,
     SECONDARY_RELATION_ERROR_CODE, STORAGE_FULL_ERROR_CODE, TXN_CONFLICT_ERROR_CODE,
     TXN_RETRY_EXHAUSTED_ERROR_CODE, UNIQUE_CONSTRAINT_VIOLATION_ERROR_CODE,
-    UNKNOWN_MUTATION_COLLECTION_ERROR_CODE, WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE,
+    UNKNOWN_MUTATION_COLLECTION_ERROR_CODE, VECTOR_PENDING_LIMIT_ERROR_CODE,
+    WRITE_AUTHORITY_UNAVAILABLE_ERROR_CODE,
 };
 
 /// The `_docID` of each document mutation `op` on `collection` returned, or
@@ -88,6 +89,7 @@ fn kind(error: &QueryResponseError) -> Error {
             Error::AlreadyExists(named_doc_id(&error.message))
         }
         Some(DOCUMENT_DELETED_ERROR_CODE) => Error::Deleted(named_doc_id(&error.message)),
+        Some(VECTOR_PENDING_LIMIT_ERROR_CODE) => Error::VectorPendingLimit(error.message.clone()),
         Some(STORAGE_FULL_ERROR_CODE) => Error::StorageFull(error.message.clone()),
         Some(
             TXN_RETRY_EXHAUSTED_ERROR_CODE

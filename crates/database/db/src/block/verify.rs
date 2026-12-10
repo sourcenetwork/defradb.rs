@@ -123,6 +123,7 @@ pub async fn authorized_signed_block_bytes_in_txn_as<S>(
 where
     S: Store,
 {
+    check_signature_access(context, database, txn).await?;
     let (_, _, block_bytes, signature_bytes) = load_authorized_block_signature(
         database,
         document_acp,
@@ -133,6 +134,28 @@ where
     )
     .await?;
     Ok((block_bytes, signature_bytes))
+}
+
+/// Go's `VerifySignature` node check: the caller `context` names needs the
+/// `verify-signature` node permission, read at `txn`, before any block is.
+async fn check_signature_access<S>(
+    context: &RequestContext,
+    database: &DB<S>,
+    txn: &DbTxn<S>,
+) -> crate::Result<()>
+where
+    S: Store,
+{
+    let systemstore = txn
+        .systemstore()
+        .map_err(|e| format!("failed to get systemstore: {}", e))?;
+    database
+        .check_node_access_in_txn(
+            context,
+            systemstore.sibling(storage::namespace::Namespace::Acpstore),
+            acp::nac::NodePermission::SignatureVerify,
+        )
+        .await
 }
 
 /// [`verified_block_signer_did_in_txn_as`] in [`RequestContext::ambient`].
@@ -214,6 +237,7 @@ pub fn verified_signature_signer_did(
         defra_core::block::SignatureType::ES256 => crypto::KeyType::Secp256r1,
         defra_core::block::SignatureType::EdDSA => crypto::KeyType::Ed25519,
         defra_core::block::SignatureType::BLSAugV1 => crypto::KeyType::Bls12381,
+        defra_core::block::SignatureType::MlDsa65 => crypto::KeyType::MlDsa65,
     };
     let public_key = crypto::public_key_from_string(key_type, signature_identity)
         .map_err(|e| format!("invalid signature identity: {}", e))?;
@@ -355,16 +379,7 @@ async fn verify_block_signature_with_txn<S>(
 where
     S: Store,
 {
-    let systemstore = txn
-        .systemstore()
-        .map_err(|e| format!("failed to get systemstore: {}", e))?;
-    database
-        .check_node_access_in_txn(
-            context,
-            systemstore.sibling(storage::namespace::Namespace::Acpstore),
-            acp::nac::NodePermission::SignatureVerify,
-        )
-        .await?;
+    check_signature_access(context, database, txn).await?;
     let pub_key = crypto::public_key_from_string(key_type, public_key_hex)
         .map_err(|e| format!("invalid public key: {}", e))?;
     let dac_bypass = context.dac_bypass();
@@ -441,14 +456,27 @@ where
         .map_err(|e| format!("failed to decode signature block: {}", e))?;
 
     // Check document/collection-level ACP permission (Read) if the block has
-    // collection metadata.
+    // collection metadata. The collection resolves at `txn`'s view first, as
+    // Go's `GetCollections` does at the caller's: a protected collection the
+    // transaction created is in neither the process cache nor the stored
+    // versions until it commits, and a block whose collection is unknown here
+    // is served without a check.
     if let Some(collection_version_id) = block.delta.collection_version_id() {
-        if let Some(collection) = database
-            .get_collection_by_version_id_full(collection_version_id)
-            .await
-            .map_err(|e| format!("failed to get collection: {}", e))?
-        {
-            let mut collection = collection.schema().clone();
+        let in_txn = crate::definition::loader::get_collection_by_version_id(
+            &systemstore,
+            collection_version_id,
+        )
+        .await
+        .map_err(|e| format!("failed to get collection: {}", e))?;
+        let collection = match in_txn {
+            Some(collection) => Some(collection),
+            None => database
+                .get_collection_by_version_id_full(collection_version_id)
+                .await
+                .map_err(|e| format!("failed to get collection: {}", e))?
+                .map(|collection| collection.schema().clone()),
+        };
+        if let Some(mut collection) = collection {
             // A `@chunk` collection has no policy. Its blocks are part of the parent's
             // history, so the parent's policy decides, even for a deleted parent.
             let mut owners_override = None;

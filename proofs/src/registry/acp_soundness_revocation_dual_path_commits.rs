@@ -216,6 +216,25 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "",
     },
     Property {
+        // A device that was active and starts again as a backup of the
+        // device that took over has its own node refuse every submission.
+        // Its check of the new term sends nothing again: the voided requests
+        // stay owed under the journal's replay mark, reads of a policy they
+        // or an earlier term's undelivered changes are on wait, reads of
+        // other policies are served, the provider's own submissions wait,
+        // and once the device is active each is sent once, in its order. A
+        // host forwarder relays them instead. A grant refused after its
+        // authority expired is reported, not owed again (nor its carried
+        // copy), unless its policy subtracts, where it stays owed.
+        family: "ACP soundness + revocation + dual-path commits",
+        name: "INV_BackupNeverSubmits / INV_NothingLost / INV_AtMostOnce / INV_InSequence / INV_NoWideRead / INV_ExpiredGrantNotOwed / INV_RestrictiveGrantKept / LIVE_BackupServes / LIVE_ActiveChecks: a backup's check submits nothing, what a term voided is neither lost nor executed twice nor overtaken by a later request, no read sees past a waiting revocation or an earlier term's undelivered one, an expired grant that only gives access is not owed again and one that takes access away is, other reads are served on the backup whether or not an earlier term left changes owed, and the term is checked once the device stays active",
+        axis: Tla,
+        anchor: "crates/engine/vera/src/vera_rs/follow/mod.rs reconcile, restricting, Replay, Replayed, Follow::admit, Follow::admit_read, Follow::defer, Follow::update; crates/engine/vera/src/vera_rs/follow/deferral.rs Deferral::of, Deferral::covers, ReadScope; crates/engine/vera/src/vera_rs/follow/chain.rs ProviderChain::send_and_confirm, ProviderChain::subtracts, replay_bound; crates/engine/vera/src/vera_rs/follow/subtraction.rs record_subtracts; crates/engine/vera/src/vera_rs/follow/lost.rs single_effect; crates/engine/vera/src/vera_rs/follow/lapse.rs lapsed; crates/engine/vera/src/vera_rs/provider/terms.rs Follower::check_with; crates/engine/vera/src/vera_rs/provider.rs admitted_to_read, admitted_read, decision_state; crates/engine/vera-embedded/src/submission.rs client_error, not_relayed; crates/engine/vera/src/vera_rs/client.rs node_error",
+        model_ref: "MC_FollowDeploymentStandby_{Green,Green_Relay,Red_SendsOnBackup,Red_ForgetsMark,Red_SendsTwice,Red_NewFirst,Red_ReadsVoided,Red_RefusesAllReads,Red_OwesExpired,Red_ReadsEarlier,Red_RefusesWithEarlier,Red_DropsRestrictive,Red_KeepsCarried}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/engine/vera/src/vera_rs/follow/standby_tests.rs a_backup_keeps_what_a_term_voided_owed_and_sends_it_once_when_active, a_later_term_checks_what_an_earlier_one_left_waiting, a_waiting_request_whose_authority_expired_is_reported_and_not_owed_again, a_backup_serves_reads_an_earlier_terms_owed_changes_cannot_see, a_grant_refused_at_its_exp_second_or_in_a_subtracting_policy_stays_owed; crates/engine/vera/src/vera_rs/follow/deferral_tests.rs a_waiting_request_refuses_every_read_of_its_policy_and_none_of_another, a_waiting_revocation_or_archive_refuses_reads_of_its_policy, a_waiting_registration_list_refuses_reads_of_its_policy, a_change_an_earlier_term_left_owed_joins_the_scope; crates/engine/vera/src/vera_rs/follow/subtraction_tests.rs a_create_rule_that_subtracts_lets_a_grant_take_access_away; crates/engine/vera/src/vera_rs/follow/lost_tests.rs an_expired_grant_an_earlier_term_left_owed_is_reported_and_owed_no_more; crates/engine/vera/src/vera_rs/follow/standby_rpc_tests.rs a_backup_reached_over_rpc_defers_the_check_and_serves_other_reads; crates/engine/vera-embedded/tests/hosted_node/backup_owed.rs a_stopped_active_device_starts_as_a_backup_with_what_the_switch_voided_owed; crates/engine/vera-embedded/tests/hosted_node/backup_owed_rpc.rs a_provider_over_rpc_keeps_what_the_switch_voided_owed_while_its_node_is_a_backup",
+    },
+    Property {
         // A takeover report is not an internal count: the embedder is told
         // once per checked term, by the call that checks it, which
         // submissions were applied again, which are owed again, and which

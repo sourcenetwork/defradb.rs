@@ -23,7 +23,7 @@ pub enum HttpError {
     Acp(#[source] std::sync::Arc<acp::Error>),
     #[cfg(feature = "server")]
     #[error("{0}")]
-    ClientSigning(#[source] std::sync::Arc<crate::client_signed_create::ClientSignedCreateError>),
+    ClientSigning(#[source] std::sync::Arc<crate::client_signed::ClientSignedError>),
     #[cfg(feature = "server")]
     #[error("{0}")]
     Identity(#[source] std::sync::Arc<crate::identity_extractor::IdentityExtractionError>),
@@ -369,6 +369,8 @@ fn classify_backend_message(message: &str) -> Option<ErrorStatus> {
         &message,
         &[
             "developer mode",
+            // an operation only a node in development mode serves
+            "development mode",
             "nac is disabled",
             "missing permission",
             "missing required permission",
@@ -452,6 +454,10 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         QueryError::Execution(message) => http_error_from_backend_message(message.clone()),
         QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
         QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message()),
+        QueryError::VectorPendingLimit(_) => HttpError::Refused {
+            message: message(),
+            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
+        },
         _ => HttpError::BadRequest(message()),
     }
 }
@@ -499,6 +505,8 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         DbError::Other(message) | DbError::Acp(message) | DbError::Lens(message) => {
             http_error_from_backend_message(message.clone())
         }
+        // An operation only a node in development mode serves.
+        DbError::DevelopmentModeRequired(_) => HttpError::Forbidden(message),
         DbError::VectorEntryPointNotFound { .. }
         | DbError::DiskAnnCodeLength { .. }
         | DbError::DiskAnnCodeSlots { .. } => http_error_from_backend_message(message),
@@ -541,6 +549,10 @@ pub(crate) fn document_refused(error: &query::documents::Error) -> HttpError {
         Error::DocumentNotFound => HttpError::NotFound(message()),
         Error::Conflict => HttpError::TransactionConflict,
         Error::UniqueViolation(_) => HttpError::UniqueViolation(message()),
+        Error::VectorPendingLimit(_) => HttpError::Refused {
+            message: message(),
+            code: query::executor::VECTOR_PENDING_LIMIT_ERROR_CODE,
+        },
         Error::Request(_)
         | Error::SecondaryRelation(_)
         | Error::CollectionNotFound
@@ -691,8 +703,15 @@ mod tests {
         use axum::response::IntoResponse;
         use std::sync::Arc;
         let source = Arc::new(db::Error::DatabaseClosed);
-        let legacy =
-            IdentityExtractionError::TokenVerificationFailed(source.to_string()).into_response();
+        let legacy = (
+            axum::http::StatusCode::FORBIDDEN,
+            axum::Json(super::ErrorResponse {
+                error: format!("Token verification failed: {source}"),
+                code: None,
+                outcome: None,
+            }),
+        )
+            .into_response();
         let error = super::HttpError::from(IdentityExtractionError::Delegation(
             super::HttpError::Database(Arc::clone(&source)),
         ));
@@ -1354,8 +1373,8 @@ impl From<crate::identity_extractor::IdentityExtractionError> for HttpError {
 }
 
 #[cfg(feature = "server")]
-impl From<crate::client_signed_create::ClientSignedCreateError> for HttpError {
-    fn from(source: crate::client_signed_create::ClientSignedCreateError) -> Self {
+impl From<crate::client_signed::ClientSignedError> for HttpError {
+    fn from(source: crate::client_signed::ClientSignedError) -> Self {
         Self::ClientSigning(std::sync::Arc::new(source))
     }
 }

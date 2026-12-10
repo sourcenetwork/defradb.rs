@@ -14,10 +14,15 @@ pub type ThreadStart = Arc<dyn Fn() + Send + Sync + 'static>;
 pub struct EdgeConfig {
     /// Threads that run network tasks. `None`: one per CPU of a quarter of
     /// the cores, held for them alone so no worker pool plans on them
-    /// ([`workers::EdgeCores`]); a count: that many threads, unpinned.
+    /// (`workers::EdgeCores` on native targets); a count: that many threads,
+    /// unpinned.
     pub threads: Option<NonZeroUsize>,
     /// The name every runtime thread carries.
     pub thread_name: String,
+    /// Stack size in bytes for native nuclei worker/blocking threads (and the
+    /// optional `compat` tokio runtime's threads when enabled). `None` keeps
+    /// each runtime's default. Ignored on wasm32 and on the owner thread.
+    pub thread_stack_size: Option<usize>,
     /// How long a waiter waits on a completion before it gets
     /// [`EdgeError::Deadline`](crate::EdgeError::Deadline), unless the
     /// completion sets its own with [`Task::within`](crate::Task::within).
@@ -35,6 +40,7 @@ impl Default for EdgeConfig {
         Self {
             threads: None,
             thread_name: "defra-edge".to_string(),
+            thread_stack_size: None,
             deadline: Duration::from_secs(300),
             drain: Duration::from_secs(30),
             stop: Duration::from_secs(5),
@@ -48,6 +54,7 @@ impl fmt::Debug for EdgeConfig {
         f.debug_struct("EdgeConfig")
             .field("threads", &self.threads)
             .field("thread_name", &self.thread_name)
+            .field("thread_stack_size", &self.thread_stack_size)
             .field("deadline", &self.deadline)
             .field("drain", &self.drain)
             .field("stop", &self.stop)

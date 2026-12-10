@@ -19,6 +19,7 @@ use crate::error::{crypto_error, unsupported_key_type};
 use crate::keys::bls::BlsPublicKey;
 use crate::keys::{
     ed25519::{Ed25519PrivateKey, Ed25519PublicKey},
+    ml_dsa::{MlDsa65PrivateKey, MlDsa65PublicKey},
     secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey},
     secp256r1::{Secp256r1PrivateKey, Secp256r1PublicKey},
     PrivateKey,
@@ -40,6 +41,13 @@ use crate::types::{KeyType, AES_KEY_SIZE};
 /// ```
 pub fn generate_key(key_type: KeyType) -> Result<Box<dyn PrivateKey>> {
     match key_type {
+        KeyType::MlDsa65 => {
+            let mut seed = Zeroizing::new([0u8; 32]);
+            SysRng
+                .try_fill_bytes(seed.as_mut())
+                .map_err(|error| crypto_error(format!("key generation failed: {error}")))?;
+            Ok(Box::new(MlDsa65PrivateKey::from_bytes(seed.as_ref())?))
+        }
         KeyType::Secp256k1 => {
             let key = generate_secp256k1()?;
             Ok(Box::new(key))
@@ -182,6 +190,7 @@ pub fn private_key_from_bytes(key_type: KeyType, bytes: &[u8]) -> Result<Box<dyn
             let key = Secp256k1PrivateKey::from_bytes(bytes)?;
             Ok(Box::new(key))
         }
+        KeyType::MlDsa65 => Ok(Box::new(MlDsa65PrivateKey::from_bytes(bytes)?)),
         KeyType::Ed25519 => {
             let key = Ed25519PrivateKey::from_bytes(bytes)?;
             Ok(Box::new(key))
@@ -232,6 +241,7 @@ pub fn public_key_from_bytes(
             let key = Secp256r1PublicKey::from_bytes(bytes)?;
             Ok(Box::new(key))
         }
+        KeyType::MlDsa65 => Ok(Box::new(MlDsa65PublicKey::from_bytes(bytes)?)),
         #[cfg(not(target_arch = "wasm32"))]
         KeyType::Bls12381 => {
             let key = BlsPublicKey::from_bytes(bytes)?;

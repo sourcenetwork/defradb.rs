@@ -41,6 +41,7 @@ pub(super) async fn compute_blocks(
     schema: &Arc<CollectionVersion>,
     context: &RequestContext,
     memo: Option<&PreparedInputMemo>,
+    no_owner: bool,
 ) -> query::error::Result<Vec<Computed>> {
     let count = docs.len();
     let lanes = pool.map_or(0, workers::Pool::workers) + 1;
@@ -68,7 +69,9 @@ pub(super) async fn compute_blocks(
             context.clone(),
             memo.cloned(),
         );
-        let job = move || async move { compute_run(&crdts, run, &schema, &context, memo.as_ref()) };
+        let job = move || async move {
+            compute_run(&crdts, run, &schema, &context, memo.as_ref(), no_owner)
+        };
         there.push((workers::Target::Worker(lane - 1), job));
     }
     let pending = match pool {
@@ -86,7 +89,7 @@ pub(super) async fn compute_blocks(
         let run = if is_here {
             let run = here
                 .next()
-                .map(|run| compute_run(crdts, run, schema, context, memo));
+                .map(|run| compute_run(crdts, run, schema, context, memo, no_owner));
             if index < last {
                 // One run per poll: the other tasks of this core run between.
                 workers::yield_now().await;
@@ -115,6 +118,7 @@ fn compute_run(
     schema: &CollectionVersion,
     context: &RequestContext,
     memo: Option<&PreparedInputMemo>,
+    no_owner: bool,
 ) -> Vec<Computed> {
     run.into_iter()
         .map(|(doc, identity)| {
@@ -126,6 +130,7 @@ fn compute_run(
                 context.encryption(),
                 context.signing(),
                 memo,
+                no_owner,
             );
             (doc, blocks)
         })
@@ -171,6 +176,7 @@ mod tests {
             &schema,
             &context,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -189,6 +195,7 @@ mod tests {
                 None,
                 None,
                 None,
+                false,
             )
             .unwrap();
             assert_eq!(doc, &expected_doc);

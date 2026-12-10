@@ -34,6 +34,18 @@ fn a_parked_vector_replaces_the_vector_of_an_existing_chunk() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
+fn a_relinked_parked_vector_writes_one_record() {
+    run(
+        integration_test::scenario_id!(),
+        [
+            ParkedChunkReplay::VectorRelinked,
+            ParkedChunkReplay::VectorRelinked,
+        ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
 fn an_encrypted_partial_chunk_replays_when_checked_fields_agree() {
     run(
         integration_test::scenario_id!(),

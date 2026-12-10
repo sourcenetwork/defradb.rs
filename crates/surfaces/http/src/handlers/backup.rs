@@ -4,10 +4,10 @@
 //! - Export database to JSON
 //! - Import database from JSON
 //!
-//! Both import and export require development mode to be enabled.
-//! All endpoints enforce NAC permissions when NAC is enabled.
-//! Export requires `DocumentRead` permission.
-//! Import requires `DocumentUpdate` permission.
+//! The core serves both only in development mode, and checks the caller's
+//! node permission after that: `DocumentRead` for export, `DocumentUpdate`
+//! for import. The handlers keep their body checks in front, so a malformed
+//! import is a 400 rather than the core's 403.
 //!
 //! Note: Export uses POST method with JSON body to match Go DefraDB behavior.
 //! Go DefraDB writes to a file path specified in the request; this implementation
@@ -24,16 +24,12 @@ use serde::Deserialize;
 
 use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
 use crate::request_path::Server;
-use crate::router::{AppState, NodePermission};
+use crate::router::AppState;
 use crate::validation::validate_collection_name;
 
 /// Maximum number of collections that can be specified in export request.
 const MAX_EXPORT_COLLECTIONS: usize = 100;
-
-const OPERATION_REQUIRES_DEVELOPER_MODE: &str =
-    "operation not permitted whilst development mode is disabled";
 
 /// Request body for export (Go-compatible format).
 #[derive(Debug, Clone, Deserialize)]
@@ -78,20 +74,13 @@ pub struct GoImportRequest {
 /// Note: Go DefraDB also accepts a "filepath" field and writes to disk.
 /// This implementation ignores filepath and returns the data in the response body instead.
 ///
-/// Requires `DocumentRead` permission when NAC is enabled.
+/// Requires `DocumentRead` permission when NAC is enabled, checked by the
+/// core after its development check.
 pub async fn export(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(request): Json<ExportRequest>,
 ) -> crate::Result<Response> {
-    require_permission(&state, &identity, NodePermission::DocumentRead).await?;
-
-    if !state.dev_mode {
-        return Err(HttpError::Forbidden(
-            OPERATION_REQUIRES_DEVELOPER_MODE.into(),
-        ));
-    }
-
     let client = state.require_backup()?;
 
     // Log warning if filepath was provided (Go-compatibility note)
@@ -154,7 +143,8 @@ pub async fn export(
 /// 2. **Direct data format**: Raw backup JSON in request body
 ///    `{"CollectionName": [{"_docID": "...", ...}]}`
 ///
-/// Requires `DocumentUpdate` permission when NAC is enabled.
+/// Requires `DocumentUpdate` permission when NAC is enabled, checked by the
+/// core after its development check.
 ///
 /// Returns HTTP 200 with empty body to match Go DefraDB behavior.
 pub async fn import(
@@ -162,14 +152,6 @@ pub async fn import(
     identity: ExtractIdentity,
     body: Bytes,
 ) -> crate::Result<StatusCode> {
-    require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
-
-    if !state.dev_mode {
-        return Err(HttpError::Forbidden(
-            OPERATION_REQUIRES_DEVELOPER_MODE.into(),
-        ));
-    }
-
     let client = state.require_backup()?;
     let context = identity.context();
 

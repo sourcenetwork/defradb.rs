@@ -60,8 +60,10 @@ pub use pinc::PincP2PAdapter;
 pub use pinc_peer::KmsBinder;
 #[cfg(feature = "pinc")]
 pub use pinc_peer::{
-    PincBlockstore, PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
-    PincReplicationStack,
+    ApplicationTopicMessage, ApplicationTopicSubscription, ApplicationTopics, PincBlockstore,
+    PincCoordinator, PincManageChannel, PincPeer, PincPeerConfig, PincPeerShutdown,
+    PincReplicationStack, TopicPublishers, APPLICATION_TOPIC_PREFIX, MAX_APPLICATION_TOPIC_NAME,
+    SUBSCRIPTION_CAPACITY,
 };
 pub use pooled_doc_pusher::pooled;
 pub use read_gate::{DbBlockClassifier, DbBlockReadGate};

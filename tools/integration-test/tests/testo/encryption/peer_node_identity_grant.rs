@@ -224,6 +224,7 @@ fn owner_reads_on_peer(users: serde_json::Value) -> Actions {
 
 #[test]
 #[mantra_macros::req_test("defra.encryption.peer.node_identity_grant")]
+#[mantra_macros::req_test("defra.encryption.peer.hybrid_key_envelope.fetch")]
 fn a_granted_peer_obtains_the_key() {
     let mut actions = encrypted_doc_on_pair(true);
     actions.extend([
