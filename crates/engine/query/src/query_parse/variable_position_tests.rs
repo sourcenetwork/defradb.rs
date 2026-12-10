@@ -44,6 +44,59 @@ fn wrappers_follow_graphql_subtyping() {
 }
 
 #[test]
+fn inline_array_comparisons_keep_the_native_scalar_types() {
+    let collections = [Arc::new(CollectionVersion::new(
+        "User",
+        "user",
+        "user",
+        vec![
+            schema::FieldDescription::new(
+                "1",
+                "tags",
+                schema::FieldKind::int_array(),
+                schema::CType::LwwRegister,
+            ),
+            schema::FieldDescription::new(
+                "2",
+                "names",
+                schema::FieldKind::string_array(),
+                schema::CType::LwwRegister,
+            ),
+        ],
+    ))];
+    for operator in ["_gt", "_geq", "_lt", "_leq"] {
+        for declared in ["Int", "String"] {
+            let query = format!("query($n: {declared}) {{ User {{ COUNT(tags: {{filter: {{{operator}: $n}}}}) }} }}");
+            let document = graphql_parser::parse_query::<String>(&query).unwrap();
+            let result = check_document(&document, &collections);
+            if declared == "Int" {
+                result.expect("matching array comparison");
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "Variable \"$n\" of type \"String\" used in position expecting type \"Int\"."
+                );
+            }
+        }
+    }
+    for operator in ["_like", "_nlike", "_ilike", "_nilike"] {
+        for declared in ["String", "Int"] {
+            let query = format!("query($n: {declared}) {{ User {{ COUNT(names: {{filter: {{{operator}: $n}}}}) }} }}");
+            let document = graphql_parser::parse_query::<String>(&query).unwrap();
+            let result = check_document(&document, &collections);
+            if declared == "String" {
+                result.expect("matching array string operator");
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "Variable \"$n\" of type \"Int\" used in position expecting type \"String\"."
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn commit_positions_match_the_native_schema() {
     let collections = [Arc::new(CollectionVersion::new(
         "User",

@@ -504,6 +504,8 @@ The browser client's `getCollections()` returns data-only `client.CollectionVers
 
 The browser build executes ordinary GraphQL queries and returns `Query` for a root `__typename` field, including under an alias. It omits `__schema` and `__type`; either fails with `introspection error: GraphQL schema introspection is not available in the browser build`. A document that mixes a root `__typename` with another root field is refused for the same reason. Native CLI, FFI and HTTP builds keep introspection enabled by default and retain their Go-compatible output and integration coverage.
 
+Fragment references and type compatibility are validated throughout an introspection document before selecting an operation or applying `@skip` and `@include`. Skipped and unselected selections cannot hide an undefined or incompatible fragment. `Signature` remains a valid fragment type. A `__typename` field accepts neither arguments nor child selections. A Boolean directive variable uses its default only when absent; a supplied null or non-Boolean value is refused. Fragment nesting counts spreads and inline fragments, not fields. Shared fragment bodies are analyzed once for their maximum nesting and executed at most once per operation when included; a skipped occurrence does not suppress a later included one. Ordinary array-filter variable positions keep native comparison and string-operator types.
+
 # `defra.collection_version.merge_reindex_settlement`: Off-version merges settle their indexes after commit
 
 - **Scenarios:** ["index::owed_reindex::off_version_merge_settles_indexes", "index::owed_reindex::maintenance_retries_a_failed_rebuild_without_another_schema_change"]

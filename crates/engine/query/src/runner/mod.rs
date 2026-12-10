@@ -789,16 +789,19 @@ where
         operation_name: Option<&str>,
     ) -> Result<JsonValue> {
         let provider = self.effective_provider();
-        let collection_names = if query.contains("fragment") {
-            provider.list_collections().await?
-        } else {
-            Vec::new()
-        };
+        let mut collections = Vec::new();
+        if query.contains("fragment") {
+            for name in provider.list_collections().await? {
+                if let Some(collection) = provider.get_collection(&name).await? {
+                    collections.push(collection);
+                }
+            }
+        }
         introspection::execute(
             query,
             variables,
             operation_name,
-            &collection_names,
+            &collections,
             self.query_limits,
         )
     }
@@ -957,6 +960,8 @@ where
     }
 }
 
+#[cfg(test)]
+mod browser_validation_tests;
 #[cfg(test)]
 mod owners_tests;
 

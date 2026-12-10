@@ -22,12 +22,7 @@ pub(crate) fn check<'document, 'source>(
             Definition::Operation(_) => None,
         })
         .collect::<RapidHashMap<_, _>>();
-    super::check_fragment_cycles(&document.definitions)?;
-    check_fragment_depth(
-        &document.definitions,
-        &fragments,
-        limits.max_fragment_nesting,
-    )?;
+    super::fragment_depth::check(&document.definitions, limits.max_fragment_nesting)?;
 
     let positions = Positions::new(collections);
     for definition in &document.definitions {
@@ -70,62 +65,19 @@ pub(crate) fn check<'document, 'source>(
     Ok(())
 }
 
-fn check_fragment_depth<'document, 'source>(
-    definitions: &'document [Definition<'source, String>],
-    fragments: &RapidHashMap<&'document str, &'document FragmentDefinition<'source, String>>,
-    max_nesting: usize,
-) -> Result<()> {
-    for definition in definitions {
-        let Definition::Operation(operation) = definition else {
-            continue;
-        };
-        let selections = match operation {
-            OperationDefinition::Query(operation) => &operation.selection_set,
-            OperationDefinition::Mutation(operation) => &operation.selection_set,
-            OperationDefinition::Subscription(operation) => &operation.selection_set,
-            OperationDefinition::SelectionSet(selection_set) => selection_set,
-        };
-        let mut pending = vec![(selections, 0usize)];
-        while let Some((selections, depth)) = pending.pop() {
-            for selection in &selections.items {
-                match selection {
-                    Selection::FragmentSpread(spread) => {
-                        let next = depth + 1;
-                        if next > max_nesting {
-                            return Err(fragment_depth_error(max_nesting));
-                        }
-                        if let Some(fragment) = fragments.get(spread.fragment_name.as_str()) {
-                            pending.push((&fragment.selection_set, next));
-                        }
-                    }
-                    Selection::InlineFragment(fragment) => {
-                        let next = depth + 1;
-                        if next > max_nesting {
-                            return Err(fragment_depth_error(max_nesting));
-                        }
-                        pending.push((&fragment.selection_set, next));
-                    }
-                    Selection::Field(field) => pending.push((&field.selection_set, depth)),
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 fn fragment_depth_error(max_nesting: usize) -> QueryError {
     QueryError::introspection(format!(
         "The recursion depth of the query cannot be greater than `{max_nesting}`"
     ))
 }
 
-struct Positions<'a> {
+pub(crate) struct Positions<'a> {
     collections: RapidHashMap<&'a str, &'a CollectionVersion>,
     id_to_name: RapidHashMap<String, String>,
 }
 
 impl<'a> Positions<'a> {
-    fn new(collections: &'a [Arc<CollectionVersion>]) -> Self {
+    pub(crate) fn new(collections: &'a [Arc<CollectionVersion>]) -> Self {
         let collections = collections
             .iter()
             .map(|collection| (collection.name.as_str(), collection.as_ref()))
@@ -189,6 +141,11 @@ impl<'a> Positions<'a> {
                 .get(parent)
                 .and_then(|collection| self.collection_field(collection, name)),
         }
+    }
+
+    pub(crate) fn output_type(&self, parent: &str, field: &str) -> Option<String> {
+        self.field(parent, field)
+            .and_then(|position| position.return_type)
     }
 
     fn query_field(&self, name: &str) -> Option<FieldPosition> {
@@ -736,7 +693,7 @@ impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
                                     .items
                                     .iter()
                                     .rev()
-                                    .map(|selection| (selection, return_type.clone(), depth + 1)),
+                                    .map(|selection| (selection, return_type.clone(), depth)),
                             );
                         }
                     }
@@ -931,8 +888,12 @@ fn operator_field(input: &str, field: &str) -> Option<String> {
 fn operator_for_scalar(scalar: &str, list: bool, field: &str) -> Option<String> {
     let ty = match field {
         "_eq" | "_neq" => scalar,
-        "_gt" | "_geq" | "_lt" | "_leq" => scalar,
-        "_like" | "_nlike" | "_ilike" | "_nilike" => scalar,
+        "_gt" | "_geq" | "_lt" | "_leq"
+            if matches!(scalar, "Int" | "Float" | "Float32" | "Float64" | "DateTime") =>
+        {
+            scalar
+        }
+        "_like" | "_nlike" | "_ilike" | "_nilike" if scalar == "String" => scalar,
         "_in" | "_nin" if list => "[ID!]",
         "_in" | "_nin" => return Some(format!("[{scalar}]")),
         _ => return None,
@@ -955,9 +916,7 @@ fn list_or_filter_operator_field(input: &str, field: &str) -> Option<String> {
     match field {
         "_and" => Some(format!("[{input}!]")),
         "_or" => Some(format!("[{input}!]")),
-        "_eq" | "_neq" => Some(scalar.to_string()),
-        "_in" | "_nin" => Some(format!("[{scalar}]")),
-        _ => None,
+        _ => operator_for_scalar(scalar, false, field),
     }
 }
 
@@ -1014,3 +973,7 @@ pub(super) fn compatible(actual: &str, expected: &str) -> bool {
 fn list_inner(ty: &str) -> Option<&str> {
     ty.strip_prefix('[')?.strip_suffix(']')
 }
+
+#[cfg(all(test, feature = "introspection"))]
+#[path = "variable_positions_parity_tests.rs"]
+mod parity_tests;

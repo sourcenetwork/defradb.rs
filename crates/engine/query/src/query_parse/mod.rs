@@ -16,6 +16,8 @@ pub(crate) mod export;
 mod filter_shape;
 mod filters;
 mod fragment_cycles;
+#[cfg(any(test, not(feature = "introspection")))]
+pub(crate) mod fragment_depth;
 pub(crate) use fragment_cycles::check_fragment_cycles;
 pub mod limits;
 mod mutations;
@@ -27,7 +29,7 @@ mod values;
 mod variable_position_tests;
 #[cfg(feature = "introspection")]
 pub(crate) mod variable_positions;
-#[cfg(not(feature = "introspection"))]
+#[cfg(any(test, not(feature = "introspection")))]
 pub(crate) mod variable_positions_disabled;
 mod variables;
 

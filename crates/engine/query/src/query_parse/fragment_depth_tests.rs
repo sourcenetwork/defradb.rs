@@ -1,0 +1,37 @@
+use super::*;
+
+#[test]
+fn shared_fragment_bodies_are_summarized_once() {
+    let document = graphql_parser::parse_query::<String>(
+        "{ ...A ...B } fragment A on Query { ...C ...C } fragment B on Query { ...C } fragment C on Query { __typename }",
+    ).unwrap();
+    check(&document.definitions, 2).unwrap();
+    let depths = analyze(&document.definitions);
+    assert_eq!(depths.completed.len(), 3);
+    assert_eq!(depths.heights.len(), 3);
+    assert!(depths
+        .roots
+        .iter()
+        .all(|root| root.depth(&depths.heights) == 2));
+}
+
+#[test]
+fn fields_do_not_consume_fragment_depth() {
+    let document = graphql_parser::parse_query::<String>(
+        "{ User { friend { friend { ...A } } } } fragment A on User { ...B } fragment B on User { name }",
+    ).unwrap();
+    check(&document.definitions, 2).unwrap();
+    assert!(check(&document.definitions, 1).is_err());
+}
+
+#[test]
+fn a_deeper_shared_path_is_not_hidden() {
+    for query in [
+        "{ ...C ...A } fragment A on Query { ...B } fragment B on Query { ...C } fragment C on Query { __typename }",
+        "{ ...A ...C } fragment A on Query { ...B } fragment B on Query { ...C } fragment C on Query { __typename }",
+    ] {
+        let document = graphql_parser::parse_query::<String>(query).unwrap();
+        assert!(check(&document.definitions, 2).is_err());
+        check(&document.definitions, 3).unwrap();
+    }
+}
