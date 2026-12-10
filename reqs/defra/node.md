@@ -132,6 +132,16 @@ An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState
 
 The owner is recorded only when node ACP is first set up on the store. A later start naming another owner still starts, keeps the first owner and logs the warning `node ACP keeps the owner it was first set up with; the owner given at startup is ignored`: the first owner still adds a node ACP relationship, and the newly named one adding one fails with `not authorized to perform operation. Permission: add-nac-relation`.
 
+# `defra.node_options.genesis_readers`: A C host names, per collection, the genesis field that grants a reader
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["genesis_reader_tests::a_genesis_reader_option_needs_a_node_identity", "genesis_reader_tests::a_genesis_reader_option_starts_with_an_identity", "genesis_reader_tests::a_malformed_genesis_reader_option_is_refused", "genesis_reader_tests::a_replica_grants_the_reader_its_genesis_names", "genesis_reader_tests::a_replica_whose_identity_is_a_remote_signer_grants_the_reader_its_genesis_names"]
+- **Scope:** "C API only: a Rust host installs a `DocumentMutationProjector` instead (`NodeBuilder::with_document_projector`), and `defradb start` takes no such option"
+
+`genesis_readers` in `DefraNodeInitOptions` is a comma-separated list of `Collection=field` pairs, such as `"Notes=addressee,Records=reader"`. For a collection it names, the field holds the DID a document's genesis grants the `reader` relation, so the field must be declared `@immutable`. A node grants that reader when it first registers a replicated document whose genesis names the node's own DID: the document carries its own initial reader across the network. A node never grants another node's DID, and the creating node grants nothing under the local document access provider. An empty value installs nothing. Anything else that is not exactly one `Collection=field` pair fails the node's start with a message starting `genesis readers: ` — a missing `=`, an empty side, an extra `=`, a name with whitespace in it, or a collection named twice (`genesis readers: collection "Notes" is named twice`).
+
+The configured reader is the node's identity, so the node needs one it keeps: `identity_ptr` names it, signing need not be enabled, and the identity's key may stay on the host with a remote signer. With signing turned off and no `identity_ptr`, the node refuses to start with `genesis_readers needs a node identity this node keeps: signing is disabled and identity_ptr is unset, so no document can name this node`.
+
 # `defra.node_options.compiled_queries`: A node compiles the queries it runs
 
 - **Parents:** ["defra.node_options"]

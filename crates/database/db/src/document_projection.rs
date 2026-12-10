@@ -6,6 +6,8 @@ use identity::Did;
 use storage::corekv::{MaybeSendSync, OnCommit, Store};
 use storage::namespace::Namespace;
 
+#[cfg(test)]
+mod projection_gate_tests;
 mod relationship_input;
 
 /// Trusted context for projecting an authorized document mutation. The
@@ -582,6 +584,16 @@ pub trait DocumentMutationProjector: MaybeSendSync {
     fn projection_rules(&self) -> &[acp::projection::Rule] {
         &[]
     }
+
+    /// Whether this projector projects document changes at all: whether
+    /// [`Self::reconcile`], [`Self::project`] and the hooks beside them do
+    /// anything. A projector that answers only [`Self::genesis_read_access`]
+    /// returns `false`, so a mutation pays nothing for a projection it does not
+    /// run.
+    fn projects_documents(&self) -> bool {
+        true
+    }
+
     async fn reconcile(&self, context: &DocumentMutationContext<'_>) -> crate::Result<()>;
     async fn project_related(
         &self,
@@ -733,9 +745,19 @@ pub(crate) fn genesis_read_access(
         .and_then(|projector| projector.genesis_read_access(collection, policy, resource)))
 }
 
-/// Whether this transaction has an owner context to dispatch or refuse.
+/// Whether this transaction has a projector that projects document changes.
+///
+/// A projector that only answers [`DocumentMutationProjector::genesis_read_access`]
+/// is installed but does not count here, so its node binds no projection
+/// context, stages no owed relationship and needs no public DocID for a
+/// collection it does not project.
 pub fn has_document_projector(view: &NamespaceView) -> bool {
-    view.owner_context().is_some()
+    match bound(view) {
+        Ok(Some(projector)) => projector.projector.projects_documents(),
+        Ok(None) => false,
+        // An owner this module does not know still refuses, later, as it did.
+        Err(_) => true,
+    }
 }
 
 /// Run the database's document projector inside this view's transaction.
@@ -744,7 +766,10 @@ pub async fn project_document(
     collection: &str,
     doc_id: &str,
 ) -> crate::Result<()> {
-    if let Some(projector) = bound(view)? {
+    let Some(projector) = bound(view)? else {
+        return Ok(());
+    };
+    if projector.projector.projects_documents() {
         projector.project(view, collection, doc_id).await?;
     }
     Ok(())
@@ -752,7 +777,10 @@ pub async fn project_document(
 
 /// Reconcile trusted host sources inside this view's transaction.
 pub async fn project_host_source_change(view: &NamespaceView) -> crate::Result<()> {
-    if let Some(projector) = bound(view)? {
+    let Some(projector) = bound(view)? else {
+        return Ok(());
+    };
+    if projector.projector.projects_documents() {
         projector.source_changed(view).await?;
     }
     Ok(())

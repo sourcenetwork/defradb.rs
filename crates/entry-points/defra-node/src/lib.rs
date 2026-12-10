@@ -62,6 +62,7 @@ mod embedded_vera_devices;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
 mod error;
+mod genesis_readers;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
 mod network;
@@ -166,6 +167,7 @@ pub use embedded_vera_config::{
 };
 pub use error::{Error, Result};
 pub use events::EventName;
+pub use genesis_readers::GenesisReaders;
 pub use keyring;
 pub use keyring::Keyring;
 pub use lens::{LensConfig, LensModule, TransformId};

@@ -72,6 +72,7 @@ pub(crate) async fn build_node_state(
         searchable_encryption_key,
         peer_key,
         links,
+        genesis_readers,
     } = setup;
 
     let db_path = match store {
@@ -106,6 +107,9 @@ pub(crate) async fn build_node_state(
     }
     if let Some(key) = store_encryption_key {
         builder = builder.with_at_rest_encryption_key(*key);
+    }
+    if !genesis_readers.is_empty() {
+        builder = builder.with_document_projector(genesis_readers.into_projector());
     }
     let links = match links {
         Some(setup) => {

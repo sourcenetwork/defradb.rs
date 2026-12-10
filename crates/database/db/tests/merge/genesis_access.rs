@@ -28,7 +28,7 @@ fn access(name: &str) -> Option<GenesisReadAccess> {
     match name {
         "off" => None,
         "public" => Some(GenesisReadAccess::Public),
-        "addressed" => Some(GenesisReadAccess::AddressedBy(FIELD)),
+        "addressed" => Some(GenesisReadAccess::AddressedBy(FIELD.to_owned())),
         other => panic!("unknown model access {other}"),
     }
 }
@@ -56,7 +56,7 @@ fn only_an_immutable_address_naming_this_node_selects_it() {
     let address = cbor(node.as_str());
     let other = cbor("did:key:other");
     let undecodable = [0xff_u8];
-    let addressed = || Some(GenesisReadAccess::AddressedBy(FIELD));
+    let addressed = || Some(GenesisReadAccess::AddressedBy(FIELD.to_owned()));
 
     assert_eq!(
         genesis_reader(addressed(), field(&address), Some(&node)),
@@ -254,7 +254,7 @@ fn named(address: Option<&str>) -> impl ReadGenesisField<'_, str> + '_ {
 
 #[test]
 fn a_creator_grants_exactly_the_address_its_document_names() {
-    let addressed = || Some(GenesisReadAccess::AddressedBy(FIELD));
+    let addressed = || Some(GenesisReadAccess::AddressedBy(FIELD.to_owned()));
     let receiver = Did::new("did:key:receiver").unwrap();
 
     assert_eq!(

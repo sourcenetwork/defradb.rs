@@ -1045,6 +1045,9 @@ where
         let Some(projector) = self.document_projector.get() else {
             return Ok(());
         };
+        if !projector.projector.projects_documents() {
+            return Ok(());
+        }
         // Actorless: the projection and its prepared inputs act as the node
         // the projector was bound to.
         let context = defra_core::RequestContext::default();

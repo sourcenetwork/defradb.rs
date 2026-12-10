@@ -61,31 +61,10 @@ impl ReplicaOwnership for Deployment {
 
 /// The host's opt-in: a `Notes` row's genesis grants `reader` to the node
 /// its immutable `addressee` names. Nothing else is projected.
-struct Addressed;
-
-#[async_trait::async_trait]
-impl db::DocumentMutationProjector for Addressed {
-    fn genesis_read_access(
-        &self,
-        collection: &str,
-        _policy: &str,
-        _resource: &str,
-    ) -> Option<db::GenesisReadAccess> {
-        (collection == "Notes").then_some(db::GenesisReadAccess::AddressedBy("addressee"))
-    }
-
-    async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
-        Ok(())
-    }
-
-    async fn project(
-        &self,
-        _context: &db::DocumentMutationContext<'_>,
-        _collection: &str,
-        _doc_id: &str,
-    ) -> db::Result<()> {
-        Ok(())
-    }
+fn addressed() -> Arc<dyn db::DocumentMutationProjector> {
+    defra_node::GenesisReaders::parse("Notes=addressee")
+        .expect("a genesis reader list")
+        .into_projector()
 }
 
 fn keyring(spec: &PeerSpec) -> Arc<dyn keyring::Keyring> {
@@ -104,7 +83,7 @@ fn signer(spec: &PeerSpec) -> Arc<dyn DelegationSigner> {
 fn builder(spec: &PeerSpec) -> defra_node::NodeBuilder {
     Node::builder()
         .data_path(spec.home.join("data"))
-        .with_document_projector(Arc::new(Addressed))
+        .with_document_projector(addressed())
         .with_signing_key(SigningKey::Ed25519(spec.owner.key.clone()))
         .with_pinc(PincConfig {
             bind: std::net::SocketAddr::new(

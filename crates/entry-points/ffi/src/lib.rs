@@ -29,6 +29,8 @@ pub mod dump;
 mod duration;
 pub mod encrypted_index;
 mod error;
+#[cfg(test)]
+mod genesis_reader_tests;
 pub mod helpers;
 pub mod identities;
 pub mod index;
