@@ -564,4 +564,47 @@ where
 
         Ok(items)
     }
+
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        let txn = self.shared_txn()?;
+        crate::read::sagax_raw::open_txn_raw_collection_stream(
+            &txn,
+            collection_name,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        )
+        .await
+    }
+
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        params: &IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        let txn = self.shared_txn()?;
+        crate::read::sagax_raw::open_txn_raw_index_stream(
+            &txn,
+            collection_name,
+            params,
+            crate::read::sagax_raw::RawIndexStreamOpts {
+                show_deleted,
+                need_doc_id,
+                limit_hint,
+                lens_store: None,
+                check_owed: false,
+                dedup_limit: crate::read::sagax_raw::MAX_INDEX_DEDUP_IDS,
+            },
+        )
+        .await
+    }
 }

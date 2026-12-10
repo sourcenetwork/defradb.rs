@@ -1,6 +1,4 @@
-use crate::support;
-use defra_harness::fixtures::PRODUCT_SCHEMA;
-use defra_harness::{generate_identity, TestCluster};
+use crate::support::{self, generate_identity, TestCluster, PRODUCT_SCHEMA};
 
 /// NAC lifecycle privilege-escalation: a NAC `admin` grant that is later
 /// revoked must not leave the actor with residual admin capability.

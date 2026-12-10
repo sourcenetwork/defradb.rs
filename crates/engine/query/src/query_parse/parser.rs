@@ -77,6 +77,8 @@ impl ParsedOperation {
 /// Result of parsing a GraphQL request.
 #[derive(Debug, Clone)]
 pub enum ParsedOperation {
+    /// A single block whose root fields pass projected values in request order.
+    Export(std::sync::Arc<super::ExportOperation>),
     /// Query operations (SELECT)
     Query {
         selects: Vec<Select>,
@@ -260,6 +262,7 @@ struct MutationFields {
     excluded: Vec<ExcludedMutation>,
     /// The fragments already expanded where they were left out.
     checked: RapidHashSet<String>,
+    projection_fragments: bool,
 }
 
 /// Parse `selection` into `fields`; with `included` false, an enclosing
@@ -275,7 +278,13 @@ fn parse_selection_to_mutations<'source>(
 ) -> Result<()> {
     match selection {
         Selection::Field(field) => {
-            let mutation = parse_field_to_mutation(field, variables)?;
+            let empty = FragmentMap::default();
+            let projection = if fields.projection_fragments {
+                fragments
+            } else {
+                &empty
+            };
+            let mutation = parse_field_to_mutation(field, variables, projection, visiting)?;
             if included && should_include_selection(&field.directives, variables)? {
                 fields.run.push(mutation);
             } else {
@@ -346,6 +355,7 @@ pub fn parse_query(query: &str) -> Result<Vec<Select>> {
         ParsedOperation::Mutation { .. } => Err(QueryError::parse(
             "Expected query but got mutation. Use parse_request() for mutations.",
         )),
+        ParsedOperation::Export(_) => Err(QueryError::parse("@export requires operation execution")),
         ParsedOperation::Subscription { .. } => Err(QueryError::parse(
             "Expected query but got subscription. Use parse_request() for subscriptions.",
         )),
@@ -377,6 +387,9 @@ pub fn parse_query_with_limits(
         ParsedOperation::Mutation { .. } => Err(QueryError::parse(
             "Expected query but got mutation. Use parse_mutations_with_variables() for mutations.",
         )),
+        ParsedOperation::Export(_) => {
+            Err(QueryError::parse("@export requires operation execution"))
+        }
         ParsedOperation::Subscription { .. } => {
             Err(QueryError::parse("Expected query but got subscription."))
         }
@@ -412,6 +425,9 @@ pub fn parse_mutations_with_limits(
     match parse_request_with_limits(query, variables, None, limits)? {
         ParsedOperation::Mutation { mutations, .. } => Ok(mutations),
         ParsedOperation::Query { .. } => Err(QueryError::parse("Expected mutation but got query")),
+        ParsedOperation::Export(_) => {
+            Err(QueryError::parse("@export requires operation execution"))
+        }
         ParsedOperation::Subscription { .. } => {
             Err(QueryError::parse("Expected mutation but got subscription"))
         }
@@ -546,13 +562,29 @@ pub(crate) fn parse_document(query: &str) -> Result<Document<'_, String>> {
 }
 
 pub(crate) fn parse_request_document(
-    mut doc: Document<'_, String>,
+    doc: Document<'_, String>,
     query: &str,
     variables: Option<&RapidHashMap<String, JsonValue>>,
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> Result<ParsedOperation> {
     super::fragment_cycles::check_fragment_cycles(&doc.definitions)?;
+    if query.contains("export") {
+        if let Some(plan) = super::export::plan(&doc, operation_name, limits)? {
+            return Ok(ParsedOperation::Export(std::sync::Arc::new(plan)));
+        }
+    }
+    parse_operation_document(doc, query, variables, operation_name, limits, false)
+}
+
+pub(super) fn parse_operation_document(
+    mut doc: Document<'_, String>,
+    query: &str,
+    variables: Option<&RapidHashMap<String, JsonValue>>,
+    operation_name: Option<&str>,
+    limits: QueryLimits,
+    projection_fragments: bool,
+) -> Result<ParsedOperation> {
     super::variables::omit_unset_variables(&mut doc, variables, operation_name);
 
     // Check for introspection queries (__schema, __type, __typename) before
@@ -565,7 +597,7 @@ pub(crate) fn parse_request_document(
     }
 
     // First pass: collect all fragment definitions
-    let mut fragments: RapidHashMap<String, &FragmentDefinition<'_, String>> = RapidHashMap::new();
+    let mut fragments = FragmentMap::new();
     for def in &doc.definitions {
         if let Definition::Fragment(frag) = def {
             fragments.insert(frag.name.clone(), frag);
@@ -585,7 +617,10 @@ pub(crate) fn parse_request_document(
     }
 
     let mut selects = Vec::new();
-    let mut mutations = MutationFields::default();
+    let mut mutations = MutationFields {
+        projection_fragments,
+        ..MutationFields::default()
+    };
     let mut subscription_selects = Vec::new();
     let mut has_query = false;
     let mut has_mutation = false;

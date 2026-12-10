@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use acp::{
-    DocumentACP, InFlight, OwedChange, OwedJournal, OwedOp, OwedScope, OwedSettlement, OwedState,
-    PreparedRequest, RequestOutcome, Submission,
+    drain_owed_changes_with_backoff, DocumentACP, InFlight, OwedChange, OwedCount, OwedJournal,
+    OwedOp, OwedScope, OwedSettlement, OwedState, PreparedRequest, RequestOutcome, Submission,
+    MAX_FAILED_SUBMISSIONS,
 };
 use identity::Did;
 use regolith::sync::{HopscotchMap, SegQueue};
@@ -813,6 +814,506 @@ fn transactions_on_a_document_commit_while_the_drainer_settles_there() {
         assert!(!journal.take_requests().is_empty());
         assert!(!staging.remote.holds(&doc, &bob()));
         assert!(staging.remote.holds(&doc, &mallory()));
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_drainer_retries_owed_registrations_and_updates_owed_count_with_bounded_backoff() {
+    workers::block_on(async {
+        let (staging, journal) = journaled().await;
+        staging.remote.down.store(true, Ordering::SeqCst);
+        let doc = staging.create(alice(), "retryable", None).await;
+        staging.commit_change(add(alice(), &doc, bob())).await;
+        assert_eq!(
+            staging.gate.owed_count().await.unwrap(),
+            OwedCount {
+                retryable_registrations: 1,
+                parked_registrations: 0,
+                retryable_changes: 1,
+                parked_changes: 0,
+            }
+        );
+
+        let drainer_gate = Arc::clone(&staging.gate);
+        let task = workers::spawn_background(None, "test::drainer_retry", move || async move {
+            drain_owed_changes_with_backoff(
+                drainer_gate,
+                std::time::Duration::from_millis(15),
+                std::time::Duration::from_millis(45),
+            )
+            .await;
+        });
+
+        // While the provider is down, nothing settles and nothing is dropped.
+        workers::delay(std::time::Duration::from_millis(60))
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(staging.gate.owed_count().await.unwrap().retryable(), 2);
+
+        // Provider recovers: drainer settles registration first, then change,
+        // each exactly once, and the visible count reaches zero.
+        staging.remote.down.store(false, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while staging.gate.owed_count().await.unwrap().total() > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "owed work did not drain: {:?}",
+                staging.gate.owed_count().await.unwrap()
+            );
+            workers::delay(std::time::Duration::from_millis(10))
+                .unwrap()
+                .await
+                .unwrap();
+        }
+        task.abort();
+        let _ = workers::timeout(std::time::Duration::from_secs(1), task).await;
+
+        assert_eq!(staging.remote.owner(&doc), Some(alice()));
+        assert_eq!(
+            staging.remote.registrations.load(Ordering::SeqCst),
+            1,
+            "registration applied once"
+        );
+        assert_eq!(
+            staging.remote.take_writes(),
+            [(true, doc.clone(), bob().to_string())]
+        );
+        assert_eq!(journal.take_requests(), [1]);
+        assert!(staging.queue().await.is_empty());
+    })
+    .unwrap()
+}
+
+#[test]
+fn final_registration_refusals_and_exhausted_errors_stay_parked_and_are_not_retried() {
+    workers::block_on(async {
+        let (staging, _journal) = journaled().await;
+        staging.remote.down.store(true, Ordering::SeqCst);
+        let refused_doc = staging.create(alice(), "refused", None).await;
+        let garbled_doc = staging.create(alice(), "garbled", None).await;
+        staging.remote.down.store(false, Ordering::SeqCst);
+
+        // First doc gets a final refusal immediately.
+        staging.remote.refuse_object(&refused_doc);
+        // Second doc gets unclassified errors until MAX_FAILED_SUBMISSIONS.
+        staging
+            .remote
+            .garble_registration
+            .store(true, Ordering::SeqCst);
+
+        let drainer_gate = Arc::clone(&staging.gate);
+        let task = workers::spawn_background(None, "test::drainer_final", move || async move {
+            drain_owed_changes_with_backoff(
+                drainer_gate,
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(20),
+            )
+            .await;
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while staging.gate.owed_count().await.unwrap().retryable() > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "unclassified registration never reached parked state: {:?}",
+                staging.gate.owed_count().await.unwrap()
+            );
+            workers::delay(std::time::Duration::from_millis(10))
+                .unwrap()
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            staging.gate.owed_count().await.unwrap(),
+            OwedCount {
+                retryable_registrations: 0,
+                parked_registrations: 2,
+                retryable_changes: 0,
+                parked_changes: 0,
+            }
+        );
+
+        let submissions_at_rest = staging.remote.submissions.load(Ordering::SeqCst);
+        workers::delay(std::time::Duration::from_millis(80))
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(
+            staging.remote.submissions.load(Ordering::SeqCst),
+            submissions_at_rest,
+            "parked final refusals are never retried automatically"
+        );
+        let entries = staging
+            .gate
+            .owed_entries(acp::OwedFilter::Actor(&alice()))
+            .await
+            .unwrap();
+        let refused_entry = entries
+            .iter()
+            .find(|entry| entry.object == refused_doc)
+            .unwrap();
+        assert!(matches!(refused_entry.state, OwedState::Refused { .. }));
+        assert_eq!(refused_entry.attempts, 1);
+        let garbled_entry = entries
+            .iter()
+            .find(|entry| entry.object == garbled_doc)
+            .unwrap();
+        assert!(matches!(garbled_entry.state, OwedState::Refused { .. }));
+        assert_eq!(garbled_entry.attempts, MAX_FAILED_SUBMISSIONS);
+
+        task.abort();
+        let _ = workers::timeout(std::time::Duration::from_secs(1), task).await;
+    })
+    .unwrap()
+}
+
+/// A staged relationship change behind a permanently refused registration is
+/// counted as parked (matching `OwedEntry::sendable == false`), and neither
+/// `settle_owed_changes_once` nor the background drainer resubmits the parked
+/// registration.
+#[test]
+fn a_staged_change_behind_a_refused_registration_counts_as_parked_and_never_resubmits_it() {
+    workers::block_on(async {
+        let (staging, _journal) = journaled().await;
+        staging.remote.down.store(true, Ordering::SeqCst);
+        let doc = staging.create(alice(), "parked-reg", None).await;
+        staging.commit_change(add(alice(), &doc, bob())).await;
+        staging.remote.down.store(false, Ordering::SeqCst);
+
+        // Provider refuses the registration permanently.
+        staging.remote.refuse_object(&doc);
+
+        // Pass 1 attempts the registration once and parks it as Refused.
+        let first = staging.pass_once().await;
+        assert_eq!(
+            first,
+            OwedSettlement {
+                left: 1,
+                ..OwedSettlement::default()
+            }
+        );
+        assert!(!first.wants_another_pass());
+        let attempts_after_first = staging.remote.submissions.load(Ordering::SeqCst);
+        let entries = staging
+            .gate
+            .owed_entries(acp::OwedFilter::Actor(&alice()))
+            .await
+            .unwrap();
+        let reg_entry = entries
+            .iter()
+            .find(|entry| entry.what == acp::OwedWhat::Registration && entry.object == doc)
+            .unwrap();
+        assert!(matches!(reg_entry.state, OwedState::Refused { .. }));
+        assert_eq!(reg_entry.attempts, 1);
+        assert!(!reg_entry.sendable);
+        let chg_entry = entries
+            .iter()
+            .find(|entry| matches!(entry.what, acp::OwedWhat::Change { .. }) && entry.object == doc)
+            .unwrap();
+        assert_eq!(chg_entry.state, OwedState::Staged);
+        assert!(!chg_entry.sendable);
+
+        // `owed_count` agrees with `OwedEntry::sendable`: the staged change
+        // behind the parked registration is counted under `parked_changes`.
+        assert_eq!(
+            staging.gate.owed_count().await.unwrap(),
+            OwedCount {
+                retryable_registrations: 0,
+                parked_registrations: 1,
+                retryable_changes: 0,
+                parked_changes: 1,
+            }
+        );
+
+        // Subsequent passes (change settlement and staged-only registration
+        // redrive) must NOT resubmit the parked registration.
+        let second = staging.pass_once().await;
+        assert_eq!(
+            second,
+            OwedSettlement {
+                left: 1,
+                ..OwedSettlement::default()
+            }
+        );
+        let redrive = staging.gate.redrive_staged_registrations().await.unwrap();
+        assert_eq!(redrive, acp::RedriveReport::default());
+        assert_eq!(
+            staging.remote.submissions.load(Ordering::SeqCst),
+            attempts_after_first,
+            "register_first and redrive_staged_registrations must not resubmit a parked registration"
+        );
+        let entries_after = staging
+            .gate
+            .owed_entries(acp::OwedFilter::Actor(&alice()))
+            .await
+            .unwrap();
+        let reg_after = entries_after
+            .iter()
+            .find(|entry| entry.what == acp::OwedWhat::Registration && entry.object == doc)
+            .unwrap();
+        assert_eq!(reg_after.attempts, 1);
+    })
+    .unwrap()
+}
+
+/// A combined drainer pass (`drain_owed_once`) must not submit a failing
+/// registration twice in the same pass when the same object also has a staged
+/// relationship change: `attempts` increments by 1 per pass, not 2.
+#[test]
+fn a_combined_drainer_pass_does_not_double_attempt_a_failing_registration() {
+    workers::block_on(async {
+        let (staging, _journal) = journaled().await;
+        staging.remote.down.store(true, Ordering::SeqCst);
+        let doc = staging.create(alice(), "reg-plus-change", None).await;
+        staging.commit_change(add(alice(), &doc, bob())).await;
+        staging.remote.down.store(false, Ordering::SeqCst);
+
+        // Provider returns an unclassified error that leaves the registration
+        // staged until MAX_FAILED_SUBMISSIONS attempts.
+        staging
+            .remote
+            .garble_registration
+            .store(true, Ordering::SeqCst);
+
+        let (registrations, changes) = staging.gate.drain_owed_once().await.unwrap();
+        assert_eq!(registrations.settled, 0);
+        assert_eq!(registrations.failed, 1);
+        assert_eq!(registrations.retryable, 1);
+        assert!(registrations.wants_another_pass());
+        assert_eq!(
+            changes,
+            OwedSettlement {
+                left: 1,
+                ..OwedSettlement::default()
+            }
+        );
+
+        let entries = staging
+            .gate
+            .owed_entries(acp::OwedFilter::Actor(&alice()))
+            .await
+            .unwrap();
+        let reg = entries
+            .iter()
+            .find(|entry| entry.what == acp::OwedWhat::Registration && entry.object == doc)
+            .unwrap();
+        assert_eq!(
+            reg.attempts, 1,
+            "a single combined pass must attempt the registration once, not twice"
+        );
+        assert_eq!(reg.state, OwedState::Staged);
+
+        // Clearing the transient error lets the next combined pass settle both.
+        staging
+            .remote
+            .garble_registration
+            .store(false, Ordering::SeqCst);
+        let (registrations, changes) = staging.gate.drain_owed_once().await.unwrap();
+        assert_eq!(registrations.settled, 1);
+        assert_eq!(changes.settled, 1);
+        assert_eq!(staging.gate.owed_count().await.unwrap().total(), 0);
+    })
+    .unwrap()
+}
+
+/// An authority-checked grant waiting for fresh authority holds a staged
+/// transfer on the same object, which in turn holds a later staged grant on
+/// another tuple: `owed_count` classifies all three changes as parked until
+/// fresh authority is provided.
+#[test]
+fn owed_count_classifies_changes_indirectly_held_behind_a_parked_change_as_parked() {
+    workers::block_on(async {
+        let staging = Staging::new().await;
+        let doc = staging.create(alice(), "indirect-hold", None).await;
+        let mut manager = Change::new(alice(), &doc, OwedOp::Add, carol());
+        manager.relation = super::external_registration::MANAGER;
+        staging.on_provider(alice(), manager).await;
+        staging.remote.credentials.store(true, Ordering::SeqCst);
+
+        // 1. Stage an authority-checked grant under a delegation that then
+        //    expires, parking it as `AwaitingAuthority`.
+        staging.remote.carry_delegation(&alice(), "short");
+        let grant_one = staging.commit_change(add(alice(), &doc, bob())).await;
+        assert!(grant_one.authority_checked);
+        staging.remote.expire("short");
+        staging.remote.forget_delegation(&alice());
+        let first_pass = staging.pass_once().await;
+        assert_eq!(first_pass.awaiting_authority, 1);
+
+        // 2. Stage a transfer of the same object (held behind grant_one), then
+        //    a later grant on a different tuple (held behind the transfer).
+        staging.remote.carry_delegation(&alice(), "live-alice");
+        staging.remote.hold_key(&carol());
+        let txn = datastore::BasicTxn::new(&*staging.store, 0, false)
+            .await
+            .unwrap();
+        let view = txn.acpstore();
+        view.set_scans_validated(true);
+        let outbox = staging
+            .gate
+            .transaction_outbox(&view, acp::StagedCount::new())
+            .expect("external outbox");
+        let transfer = outbox
+            .stage_transfer(acp::StageTransfer {
+                txn: None,
+                actor: &alice(),
+                new_owner: &carol(),
+                policy_id: POLICY,
+                resource: RESOURCE,
+                object: &doc,
+            })
+            .await
+            .unwrap()
+            .expect("transfer staged");
+        let managers = [super::external_registration::MANAGER.to_string()];
+        let grant_two = outbox
+            .stage(acp::StageRelationship {
+                txn: None,
+                actor: &carol(),
+                subject: zanzibar::types::Subject::Entity(mallory()),
+                policy_id: POLICY,
+                resource: RESOURCE,
+                object: &doc,
+                relation: "reader",
+                managing_relations: &managers,
+                op: OwedOp::Add,
+            })
+            .await
+            .unwrap();
+        drop(outbox);
+        drop(view);
+        txn.commit().await.unwrap();
+        assert!(grant_one.seq < transfer.seq && transfer.seq < grant_two.seq);
+
+        // Settlement leaves both staged entries held while grant_one waits for
+        // fresh authority.
+        let held_pass = staging.pass_once().await;
+        assert_eq!(held_pass.settled, 0);
+        assert_eq!(held_pass.left, 2);
+        assert!(!held_pass.wants_another_pass());
+
+        // `owed_count` classifies all three changes (grant_one, transfer, and
+        // indirectly-blocked grant_two) as parked, agreeing with `sendable`.
+        assert_eq!(
+            staging.gate.owed_count().await.unwrap(),
+            OwedCount {
+                retryable_registrations: 0,
+                parked_registrations: 0,
+                retryable_changes: 0,
+                parked_changes: 3,
+            }
+        );
+        let alice_entries = staging
+            .gate
+            .owed_entries(acp::OwedFilter::Actor(&alice()))
+            .await
+            .unwrap();
+        let carol_entries = staging
+            .gate
+            .owed_entries(acp::OwedFilter::Actor(&carol()))
+            .await
+            .unwrap();
+        assert!(
+            alice_entries
+                .iter()
+                .chain(carol_entries.iter())
+                .all(|entry| !entry.sendable),
+            "all three entries must be non-sendable while grant_one awaits authority: {alice_entries:?} {carol_entries:?}"
+        );
+
+        // Handing in fresh authority for grant_one unblocks the chain so the
+        // remaining two changes become retryable and settle cleanly.
+        staging.remote.carry_delegation(&alice(), "fresh");
+        let outcome = staging
+            .gate
+            .reauthorize(&alice(), &acp::OwedRef::Change { seq: grant_one.seq })
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, acp::OwedOutcome::Settled),
+            "expected grant_one to settle on reauthorize: {outcome:?}"
+        );
+        let unblocked = staging.gate.owed_count().await.unwrap();
+        assert_eq!(unblocked.parked_changes, 0);
+        if unblocked.total() > 0 {
+            let final_pass = staging.pass_once().await;
+            assert_eq!(final_pass.settled, unblocked.retryable_changes);
+        }
+        assert_eq!(staging.gate.owed_count().await.unwrap().total(), 0);
+    })
+    .unwrap()
+}
+
+/// Even when an object owes a sendable registration (`OwedHold::Registration`),
+/// a staged change behind a parked predecessor on that object is classified as
+/// parked (`sendable = false`) in both `owed_count` and `owed_entries`.
+#[test]
+fn owed_count_and_entries_mark_change_behind_parked_predecessor_parked_even_with_sendable_registration(
+) {
+    workers::block_on(async {
+        let staging = Staging::new().await;
+        let doc = staging.create(alice(), "sendable-reg-parked-pred", None).await;
+        staging.remote.credentials.store(true, Ordering::SeqCst);
+
+        // 1. Park an authority-checked grant on `(doc, reader, bob)` as
+        //    `AwaitingAuthority`, then stage a second grant on the same tuple.
+        staging.remote.carry_delegation(&alice(), "short");
+        let parked = staging.commit_change(add(alice(), &doc, bob())).await;
+        assert!(parked.authority_checked);
+        staging.remote.expire("short");
+        staging.remote.forget_delegation(&alice());
+        let first_pass = staging.pass_once().await;
+        assert_eq!(first_pass.awaiting_authority, 1);
+
+        staging.remote.carry_delegation(&alice(), "live");
+        let behind = staging.commit_change(add(alice(), &doc, bob())).await;
+        assert!(parked.seq < behind.seq);
+
+        // 2. Record a sendable (`Staged`) pending registration on the same
+        //    object (e.g., restored after a voided term).
+        let pending = acp::PendingRegistration::new(alice(), POLICY, RESOURCE, &doc)
+            .with_authority(Ok(acp::OwedAuthority::NodeKey), false);
+        let txn = datastore::BasicTxn::new(&*staging.store, 0, false)
+            .await
+            .unwrap();
+        let view = txn.acpstore();
+        acp::PendingRegistrations::new(&view)
+            .record(&pending)
+            .await
+            .unwrap();
+        drop(view);
+        txn.commit().await.unwrap();
+
+        // Both `owed_count` and `owed_entries` must report the registration as
+        // retryable and BOTH changes as parked (`sendable == false`).
+        assert_eq!(
+            staging.gate.owed_count().await.unwrap(),
+            OwedCount {
+                retryable_registrations: 1,
+                parked_registrations: 0,
+                retryable_changes: 0,
+                parked_changes: 2,
+            }
+        );
+        let entries = staging
+            .gate
+            .owed_entries(acp::OwedFilter::Actor(&alice()))
+            .await
+            .unwrap();
+        let change_entries: Vec<_> = entries
+            .iter()
+            .filter(|entry| matches!(entry.what, acp::OwedWhat::Change { .. }))
+            .collect();
+        assert_eq!(change_entries.len(), 2);
+        for entry in change_entries {
+            assert_eq!(entry.held_by, Some(acp::OwedHold::Registration));
+            assert!(
+                !entry.sendable,
+                "change behind parked predecessor must not be sendable even with a sendable registration: {entry:?}"
+            );
+        }
     })
     .unwrap()
 }

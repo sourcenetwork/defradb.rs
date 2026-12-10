@@ -2,8 +2,7 @@
 //! returns exactly the live docs: no stale entry, none missing.
 //! Model: `proofs/lean/IndexMaintenance` (`onDocumentUpdate_correct`).
 
-use crate::support;
-use defra_harness::TestCluster;
+use crate::support::{self, TestCluster};
 use serde_json::Value;
 
 fn count(v: &Value) -> usize {

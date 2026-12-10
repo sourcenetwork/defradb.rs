@@ -43,6 +43,7 @@ members = [
     "crates/building-blocks/inputs",
     "tools/lens-host",
     "tools/ffi-test",
+    "tools/defra-harness",
     "tools/integration-test",
     "proofs",
     "benches",
@@ -56,7 +57,7 @@ libraries = [{ path = "tools/code-shape" }]
 version = "0.5.0"
 authors = ["Source Network <contact@source.network>"]
 edition = "2021"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/sourcenetwork/defradb.rs"
 
@@ -207,6 +208,10 @@ tracing = "0.1"
 proptest = "1.11.0"
 criterion = { version = "0.8", features = ["async"] }
 
+# Query acceleration engine
+sagax = { version = "0.1.1", default-features = false }
+sagax-jit = { version = "0.1.1", default-features = false }
+
 # Synchronization (non-poisoning locks)
 
 [profile.dev]
@@ -319,3 +324,7 @@ vera-domain = "=0.2.0"
 vera-identity = "=0.2.0"
 vera-modules = "=0.2.0"
 vera-permission = "=0.2.0"
+
+[patch.crates-io]
+# regolith v0.2.6 carries the typed WAL-latch refusal; use crates.io once published.
+regolith = { git = "https://github.com/sourcenetwork/regolith", tag = "v0.2.6" }

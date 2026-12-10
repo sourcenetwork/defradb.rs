@@ -118,7 +118,7 @@ fn main() {
             }
         })
     );
-    let server = common::server_edge();
+    let server = common::server_edge(workers::Placement::default());
     let edge = server.edge().clone();
     let only = std::env::var("DEFRA_BASELINE_SCENARIOS").ok();
     for scenario in workload::selected(only.as_deref()) {

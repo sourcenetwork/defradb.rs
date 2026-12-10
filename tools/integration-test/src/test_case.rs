@@ -219,9 +219,9 @@ impl State {
         if self.client_type() != ClientType::GoHttp || !spec.network {
             return Ok(());
         }
-        let rust = spec.needs_rust_node();
+        let rust = spec.runs_rust_under_go_http();
         let mixed = self.nodes.0.iter().any(|(other, slot)| {
-            other != name && slot.spec.network && slot.spec.needs_rust_node() != rust
+            other != name && slot.spec.network && slot.spec.runs_rust_under_go_http() != rust
         });
         match mixed {
             true => Err(Failure::unsupported(format!(
@@ -621,6 +621,9 @@ impl TestCase {
                 (true, ClientType::InProcess) => ClientType::RustHttp,
                 (_, other) => other,
             };
+            if let Some(reason) = first_unsupported(&actions, client_type) {
+                panic!("unsupported op: {reason}");
+            }
             let actions = client_type.apply(&actions);
             let state = State {
                 action_gate_nodes: action_gate_nodes.clone(),
@@ -638,6 +641,34 @@ fn starts_process(action: &Actions) -> bool {
         Actions::NewNode(node) => node.process.is_some(),
         Actions::Parallel(group) => group.actions.iter().any(starts_process),
         _ => false,
+    }
+}
+
+/// The `unsupported op` reason of the first step in `actions` that no node
+/// can run under `client_type`, so the test stops before running setup that
+/// can only end there. Each reason comes from the action's own check.
+fn first_unsupported(
+    actions: &[ActionInstance<Actions>],
+    client_type: ClientType,
+) -> Option<String> {
+    actions.iter().find_map(|instance| match instance {
+        ActionInstance::Sync(action) | ActionInstance::Async(action) => {
+            unsupported_action(action, client_type)
+        }
+    })
+}
+
+fn unsupported_action(action: &Actions, client_type: ClientType) -> Option<String> {
+    match action {
+        Actions::Benchmark(_) => {
+            crate::actions::Benchmark::unsupported_under(client_type).map(str::to_owned)
+        }
+        Actions::Request(request) => request.unsupported_everywhere(),
+        Actions::Parallel(parallel) => parallel
+            .actions
+            .iter()
+            .find_map(|child| unsupported_action(child, client_type)),
+        _ => None,
     }
 }
 

@@ -48,6 +48,23 @@ pub trait ZanzibarStore: MaybeSendSync {
 
     async fn store_policy(&self, policy: &Policy) -> Result<()>;
 
+    /// Replace the stored body of `policy`, under its ID, leaving every
+    /// relationship untouched. Used to upgrade the stored built-in NAC policy
+    /// in place when its definition changes.
+    ///
+    /// Answers `true` only when it wrote: a body already equal to the stored
+    /// one writes nothing, and a policy ID the store does not hold writes
+    /// nothing either, so a node whose NAC was never configured is left alone
+    /// rather than given a policy with no owner. A store that serves
+    /// concurrent writers decides and writes in one transaction, so a lost
+    /// commit is reported as one; `MemoryZanzibarStore` is a single-writer
+    /// fixture and documents that it decides from the value it read.
+    ///
+    /// Every store implements this: a wrapper that forwards
+    /// [`Self::store_policy`] but not this one would turn a startup upgrade
+    /// into a silent no-op, so there is no default.
+    async fn replace_policy(&self, policy: &Policy) -> Result<bool>;
+
     async fn store_policy_with_options(
         &self,
         policy: &Policy,

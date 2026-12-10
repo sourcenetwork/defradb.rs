@@ -4,6 +4,17 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error(
+        "compiled query cache size must be at least {} bytes; turn compiled queries off instead",
+        crate::compiled_queries::MIN_CACHE_BYTES
+    )]
+    CompiledQueryCacheTooSmall,
+    #[error("compiled query cache directory could not be created: {0}")]
+    CompiledQueryCacheDir(#[source] std::io::Error),
+    #[error("compiled query cache keys could not be derived from the store key")]
+    CompiledQueryKey(#[source] crypto::Error),
+    #[error("compiled queries could not be read back from disk")]
+    CompiledQueryRecovery(#[source] workers::Error),
     #[error("{0}")]
     ChunkMerge(#[from] crate::chunk::guard::ChunkMergeError),
     #[error("{0}")]
@@ -492,6 +503,17 @@ impl Error {
                 .is_some_and(storage::Error::is_unique_constraint_violation)
     }
 
+    /// Whether a failed log sync latched the write-ahead log, through any of
+    /// the wrappers the database reports storage through.
+    pub fn is_wal_latched(&self) -> bool {
+        matches!(
+            self,
+            Self::Storage(storage::Error::WalLatched(_))
+                | Self::SeArtifactStorage(storage::corekv::Error::WalLatched(_))
+                | Self::Datastore(datastore::Error::Storage(storage::Error::WalLatched(_)))
+        )
+    }
+
     pub fn is_storage_full(&self) -> bool {
         match self {
             Self::Storage(source)
@@ -654,6 +676,15 @@ where
             };
             query::error::QueryError::Storage(storage::Error::Io(cause))
         }
+        Error::Storage(storage::Error::WalLatched(cause))
+        | Error::SeArtifactStorage(storage::Error::WalLatched(cause))
+        | Error::Datastore(datastore::Error::Storage(storage::Error::WalLatched(cause))) => {
+            let cause = match context {
+                Some(context) => cause.with_context(context),
+                None => cause,
+            };
+            query::error::QueryError::Storage(storage::Error::WalLatched(cause))
+        }
         Error::Storage(cause @ storage::Error::CommitIndeterminate(_))
         | Error::SeArtifactStorage(cause @ storage::Error::CommitIndeterminate(_))
         | Error::Datastore(datastore::Error::Storage(
@@ -670,10 +701,14 @@ pub(crate) fn transaction_error(error: Error) -> query::error::QueryError {
     };
     let cause = match error {
         Error::Storage(
-            cause @ (storage::Error::Io(_) | storage::Error::CommitIndeterminate(_)),
+            cause @ (storage::Error::Io(_)
+            | storage::Error::WalLatched(_)
+            | storage::Error::CommitIndeterminate(_)),
         )
         | Error::Datastore(datastore::Error::Storage(
-            cause @ (storage::Error::Io(_) | storage::Error::CommitIndeterminate(_)),
+            cause @ (storage::Error::Io(_)
+            | storage::Error::WalLatched(_)
+            | storage::Error::CommitIndeterminate(_)),
         )) => query::error::TransactionError::Storage(cause),
         other => query::error::TransactionError::execution(other.to_string()),
     };

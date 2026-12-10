@@ -26,7 +26,8 @@ where
 use db::stream::delivery::{self, DeliveryQuery, SubscriptionRequest};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::subscription::{
-    is_subscription_operation_with_limits, validate_subscription_with_limits,
+    is_subscription_operation_with_limits, subscription_collection_filter,
+    subscription_collection_name_with_limits, validate_subscription_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
@@ -68,21 +69,20 @@ pub(crate) fn check_encrypted_fields(state: &AppState, query: &str) -> crate::Re
         Ok(p) => p,
         Err(_) => return Ok(()),
     };
-    let encrypted_select = match &parsed {
-        ParsedOperation::Query { selects, .. } => selects.iter().find(|s| s.is_encrypted),
-        ParsedOperation::Subscription { select, .. } => {
-            if select.is_encrypted {
-                Some(select.as_ref())
-            } else {
-                None
-            }
-        }
+    let encrypted_collection = match &parsed {
+        ParsedOperation::Query { selects, .. } => selects
+            .iter()
+            .find(|s| s.is_encrypted)
+            .map(|select| select.collection_name.as_str()),
+        ParsedOperation::Subscription { select, .. } => select
+            .is_encrypted
+            .then_some(select.collection_name.as_str()),
+        ParsedOperation::Export(plan) => plan.encrypted_collection(),
         _ => None,
     };
-    if let Some(select) = encrypted_select {
+    if let Some(collection) = encrypted_collection {
         return Err(HttpError::BadRequest(format!(
-            "Cannot query field \"encrypted_{}\" on type \"Query\".",
-            select.collection_name
+            "Cannot query field \"encrypted_{collection}\" on type \"Query\"."
         )));
     }
     Ok(())
@@ -139,6 +139,7 @@ pub(crate) fn graphql_is_write(
     limits: QueryLimits,
 ) -> bool {
     match parse_request_with_limits(query, None, operation_name, limits) {
+        Ok(ParsedOperation::Export(plan)) if plan.is_mutation() => true,
         Ok(ParsedOperation::Mutation { .. }) => true,
         Ok(_) => false,
         Err(_) => query.trim_start().starts_with("mutation"),
@@ -150,6 +151,12 @@ pub(crate) fn mark_write_error_outcome(response: &mut QueryResponse, is_write: b
         return;
     }
     for error in &mut response.errors {
+        // An outcome the engine already decided wins over the code's default:
+        // a latched refusal keeps `STORAGE_FULL` and reports `aborted`, since
+        // it applies nothing (`defra.txn.commit_outcome.not_committed`).
+        if error.has_commit_outcome() {
+            continue;
+        }
         let outcome = match error.code() {
             Some(
                 query::executor::TXN_CONFLICT_ERROR_CODE
@@ -435,7 +442,9 @@ pub async fn graphql_transactional(
 /// `/graphql` SSE behavior. Each update event triggers the subscription query
 /// to be re-executed against the current database state. A subscription sent
 /// with the `x-defradb-origin` header skips, before any query, the updates
-/// made by requests sent with the same tag (Go has no such header).
+/// made by requests sent with the same tag (Go has no such header). A plain
+/// collection selection skips, before any query, another collection's
+/// updates, as Go's does.
 ///
 /// SSE event format:
 /// - `event: next` + `data: {json}` for each result
@@ -462,6 +471,13 @@ async fn graphql_sse(
                 .and_then(|did| identity.context().bearer_token_for(did.as_str())),
         )
         .with_origin(identity.context().origin().map(str::to_owned));
+    let collection_id = subscription_collection_id(
+        &state,
+        &request.query,
+        request.variables.as_ref(),
+        request.operation_name.as_deref(),
+    )
+    .await;
     let subscriber = SubscriptionRequest {
         query: request.query,
         operation_name: request.operation_name,
@@ -469,6 +485,7 @@ async fn graphql_sse(
         identity: did,
         context,
         limits: state.query_limits,
+        collection_id,
     };
     let closing = state.edge.closing();
     // Signing configuration is fixed; authorization is resolved for each event.
@@ -484,6 +501,38 @@ async fn graphql_sse(
         closing,
         queries,
     )))
+}
+
+/// The stable ID of the collection a subscription's plain root selection
+/// reads, resolved once when the stream opens, so the delivery skips another
+/// collection's update before its query. `None`, for every other shape, a
+/// view, or a name the lookup cannot resolve, skips nothing: a lookup that
+/// fails is traced, and the stream keeps every update rather than going
+/// silent.
+async fn subscription_collection_id(
+    state: &AppState,
+    query: &str,
+    variables: Option<&serde_json::Value>,
+    operation_name: Option<&str>,
+) -> Option<String> {
+    let name = subscription_collection_name_with_limits(
+        query,
+        variables,
+        operation_name,
+        state.query_limits,
+    )?;
+    match state
+        .collection_lookup
+        .as_ref()?
+        .find_collection_by_name(&name)
+        .await
+    {
+        Ok(found) => found.as_ref().and_then(subscription_collection_filter),
+        Err(error) => {
+            tracing::warn!(%error, %name, "GraphQL subscription could not resolve its collection; handling every update");
+            None
+        }
+    }
 }
 
 /// The queries a GraphQL subscription runs, in its subscriber's context.
@@ -576,6 +625,29 @@ mod tests {
         }
     }
 
+    /// A node without P2P refuses an `@export` block that reads an
+    /// `encrypted_` root here, with a bad request, also when a fragment
+    /// reaches the root.
+    #[test]
+    fn an_export_block_reading_an_encrypted_root_is_a_bad_request() {
+        let state = state_with_limits(QueryLimits::default());
+        for query in [
+            r#"query { encrypted_Book { docIDs @export(as: "ids") } }"#,
+            r#"query { ... on Query { encrypted_Book { docIDs @export(as: "ids") } } }"#,
+            r#"query { ...Read } fragment Read on Query { encrypted_Book { docIDs @export(as: "ids") } }"#,
+            r#"query { _cursor { encrypted_Book { docIDs @export(as: "ids") } } }"#,
+            r#"query { _cursor { ...Read } } fragment Read on Book { encrypted_Book { docIDs @export(as: "ids") } }"#,
+        ] {
+            match check_encrypted_fields(&state, query) {
+                Err(HttpError::BadRequest(message)) => assert_eq!(
+                    message, "Cannot query field \"encrypted_Book\" on type \"Query\".",
+                    "{query}"
+                ),
+                other => panic!("expected a bad request for {query}, got {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn response_metrics_count_only_typed_conflicts() {
         assert_eq!(
@@ -585,6 +657,42 @@ mod tests {
         assert_eq!(
             escaped_conflict_surface(&QueryResponse::transaction_conflict("conflict")),
             Some("graphql")
+        );
+    }
+
+    /// The engine's typed outcome survives the code-based pass. A latched
+    /// refusal keeps `STORAGE_FULL` yet reports `aborted`, because it applies
+    /// nothing; before, the code alone made it `indeterminate`
+    /// (`defra.txn.commit_outcome.not_committed`).
+    #[test]
+    fn a_latched_refusal_keeps_the_aborted_outcome_the_engine_decided() {
+        let latched =
+            query::error::QueryError::Storage(storage::Error::from(regolith::Error::WalLatched {
+                source: std::io::Error::new(
+                    std::io::ErrorKind::StorageFull,
+                    "injected full storage",
+                ),
+            }));
+        let mut response = QueryResponse {
+            data: None,
+            errors: vec![query::executor::QueryResponseError::from_query_error(
+                latched,
+            )],
+            extensions: None,
+        };
+
+        mark_write_error_outcome(&mut response, true);
+
+        assert_eq!(
+            response.errors[0].code(),
+            Some(query::executor::STORAGE_FULL_ERROR_CODE)
+        );
+        assert_eq!(
+            response.errors[0]
+                .extensions
+                .as_ref()
+                .and_then(|extensions| extensions.outcome),
+            Some(query::txn::WriteOutcome::Aborted)
         );
     }
 
