@@ -150,14 +150,25 @@ mod tests {
 
     #[test]
     fn the_record_limits_are_sized_for_the_hybrid_identity() {
-        assert_eq!(
-            MAX_RECORD_MSG_SIZE,
-            max_record_msg_size(IdentityAlg::Hybrid)
-        );
-        assert_eq!(
-            MAX_PEERS_MSG_SIZE,
-            MAX_SHARED_PEERS * 2 * MAX_RECORD_MSG_SIZE
-        );
+        use pinc_connect::record::{self, RecordFields, MAX_ADDRS, MAX_RECORD_LEN};
+        use pinc_crypto::Keypair;
+        use std::net::{Ipv6Addr, SocketAddr};
+
+        let key = Keypair::from_seed(IdentityAlg::Hybrid, &[7; 64]).unwrap();
+        let addresses = [SocketAddr::from((Ipv6Addr::LOCALHOST, u16::MAX)); MAX_ADDRS];
+        let hints = [255; pinc::MAX_HINTS];
+        let fields = RecordFields {
+            home: key.node_id(),
+            seq: u64::MAX,
+            reach: record::Reach::Public,
+            addrs: &addresses,
+            hints: &hints,
+        };
+        let mut encoded = vec![0; MAX_RECORD_LEN];
+        let length = record::sign(&key, &fields, &mut encoded).unwrap();
+        assert_eq!(length, MAX_RECORD_MSG_SIZE);
+        assert_eq!(lookup(STREAM_RECORD).unwrap().max_message, length);
+        assert!(length > 4 * 1024);
     }
 
     #[test]

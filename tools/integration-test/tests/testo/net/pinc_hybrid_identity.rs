@@ -6,6 +6,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use p2p::message::{Message, PushLogRequest};
 use p2p::transport::PeerId;
 use pinc_crypto::{IdentityAlg, Keypair};
@@ -14,10 +15,15 @@ use serde_json::json;
 #[test]
 #[mantra_macros::req_test("defra.net.peers.pinc_hybrid_identity")]
 fn a_hybrid_peer_with_one_invalid_signature_half_is_refused() {
+    let (peer, request) = hybrid_signed_request();
+    defra_pinc::verify_signed_sender_for_testing(&peer, &mut request.clone()).unwrap();
     for half in [0, IdentityAlg::Hybrid.signature_len() - 1] {
-        let (peer, mut request) = hybrid_signed_request();
-        request.signature.as_mut().unwrap()[half] ^= 1;
-        assert!(defra_pinc::verify_signed_sender_for_testing(&peer, &mut request).is_err());
+        let mut tampered = request.clone();
+        tampered.signature.as_mut().unwrap()[half] ^= 1;
+        assert!(matches!(
+            defra_pinc::verify_signed_sender_for_testing(&peer, &mut tampered),
+            Err(defra_pinc::Error::P2p(p2p::Error::InvalidSignature))
+        ));
     }
 }
 
@@ -51,7 +57,7 @@ fn hybrid_signed_request() -> (PeerId, PushLogRequest) {
 #[test]
 #[mantra_macros::req_test("defra.net.peers.pinc_hybrid_identity")]
 fn two_hybrid_identity_peers_replicate() {
-    TestCase::from_actions(vec![
+    let mut case = TestCase::from_actions(vec![
         NewNode {
             network: true,
             common: Common {
@@ -166,6 +172,9 @@ fn two_hybrid_identity_peers_replicate() {
             ..Default::default()
         }
         .into(),
-    ])
-    .execute();
+    ]);
+    case.id = integration_test::scenario_id!();
+    case.without_db = true;
+    case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
+    case.execute();
 }

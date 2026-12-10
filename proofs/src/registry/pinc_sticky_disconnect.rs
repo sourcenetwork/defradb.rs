@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "p2p";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "pinc sticky disconnect",
+        name: "INV_OperatorOwnsRevocation / INV_DisconnectBound: disconnects, explicit reconnects and disconnect eviction never change operator revocations",
+        axis: Tla,
+        anchor: "crates/database/pinc/src/endpoint.rs Node::hang_up, handle, allow, deny",
+        model_ref: "MC_PincRevocationIsolation_{Green,Red_DisconnectRevokes,Red_ConnectLifts,Red_EvictionLifts}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/pinc/src/tests/revocation.rs a_disconnect_is_not_an_operator_revocation, an_explicit_connect_cannot_lift_a_denial_in_either_operation_order, disconnect_eviction_preserves_operator_denials, disconnects_do_not_consume_operator_revocation_capacity; tools/integration-test/tests/testo/net/pinc_revocation.rs a_connect_after_disconnect_then_deny_keeps_the_denial, a_connect_after_deny_then_disconnect_keeps_the_denial",
+    },
+    Property {
+        family: "pinc sticky disconnect",
+        name: "disconnect_preserves_revocations / connect_preserves_revocations / deny_then_disconnect_then_connect_stays_barred / disconnect_then_deny_then_connect_stays_barred: disconnect state cannot alias the operator bar",
+        axis: Lean,
+        anchor: "crates/database/pinc/src/endpoint.rs Node::hang_up, handle, allow, deny",
+        model_ref: "PincRevocationIsolation (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/database/pinc/src/tests/revocation.rs a_disconnect_is_not_an_operator_revocation, an_explicit_connect_cannot_lift_a_denial_in_either_operation_order, disconnect_eviction_preserves_operator_denials",
+    },
+    Property {
+        family: "pinc sticky disconnect",
         name: "INV_BlockedNeverLinked / INV_QuietNeverDialsOut / INV_DropQuietsNothing / INV_ExplicitConnectWins / INV_LateDialRefused / INV_NoStaleCache / INV_HangUpTellsPeer / INV_StaleCloseNeverRequiets: no link stands between a node and a peer it disconnected, the peer hung up on never dials it back, only a deliberate hang-up quiets anyone, every explicit connect from the node that disconnected gets through, a dial decided before a disconnect never lands after it, pinc keeps no remembered allow the gate would now refuse, a peer hung up on over a live link always learns of it, and the close of a link the peer has since replaced never quiets it again",
         axis: Tla,
         anchor: "crates/database/pinc/src/disconnect_gate.rs DisconnectGate::block, quiet, lift, clear_quiet, admits, may_dial, PincAdmission::admit; crates/database/pinc/src/endpoint.rs Node::hang_up, accept_loop, hung_up_on, has_newer_link, CLOSE_DISCONNECTED; crates/database/pinc/src/serve.rs Node::serve_connection; crates/database/pinc/src/transport.rs PincTransport::dial_explicit",

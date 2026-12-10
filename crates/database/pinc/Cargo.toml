@@ -59,6 +59,8 @@ identity = { path = "../../building-blocks/identity", features = ["testing"] }
 mantra-macros = "0.9"
 # What pinc reads a local link's address as.
 pinc-core = "0.1.0"
+# Exercise the upstream signed-record encoder at its actual maximum size.
+pinc-connect = "0.1.0"
 
 [lints]
 workspace = true

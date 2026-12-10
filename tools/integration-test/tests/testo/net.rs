@@ -13,6 +13,7 @@ mod pinc_bind;
 mod pinc_hybrid_identity;
 mod pinc_max_connections;
 mod pinc_relay;
+mod pinc_revocation;
 mod pinc_sticky_disconnect;
 mod receive_gate;
 mod replay_overlap;

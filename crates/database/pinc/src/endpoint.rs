@@ -708,7 +708,6 @@ where
                         if dialer.gate.lift(&peer) {
                             // The gate's answer changed: pinc drops the
                             // answer it cached for the peer.
-                            dialer.ep.unrevoke(&peer);
                             dialer.ep.admission_changed(&peer);
                         }
                     } else if !dialer.gate.may_dial(&peer) {
@@ -982,7 +981,6 @@ where
     /// Idempotent, and blocks the peer with no link up too.
     async fn hang_up(&self, peer: &NodeId) {
         if let Some(evicted) = self.gate.block(*peer) {
-            self.ep.unrevoke(&evicted);
             self.ep.admission_changed(&evicted);
         }
         let links: Vec<Connection<H>> = self
@@ -995,9 +993,6 @@ where
             connection.close(CLOSE_DISCONNECTED).await;
         }
         self.close_links(peer).await;
-        if let Err(error) = self.ep.revoke(peer).await {
-            warn!(peer_id = %node_to_peer_id(peer), %error, "pinc disconnect could not bar the peer in pinc");
-        }
         // The gate's answer changed: pinc drops the answer it cached, so a
         // dial decided before the hang-up and landing after it is refused.
         self.ep.admission_changed(peer);

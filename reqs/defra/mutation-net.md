@@ -261,6 +261,14 @@ Over pinc, after node A runs `DisconnectPeers` for node B, A's `ConnectPeers` to
 
 Over pinc, only `DisconnectPeers` keeps a peer away. When a link ends any other way (the peer restarts, stops or times out), peer exchange dials the peer again as soon as a list names it. A restart forgets every disconnect the restarted node ran.
 
+# `defra.net.peers.sticky_disconnect.operator_revocation`: Disconnects do not grant revoke authority
+
+- **Parents:** ["defra.net.peers.sticky_disconnect"]
+- **Scenarios:** ["net::pinc_revocation::a_connect_after_disconnect_then_deny_keeps_the_denial", "net::pinc_revocation::a_connect_after_deny_then_disconnect_keeps_the_denial"]
+- **Scope:** "In-process: the allow and deny operations are embedder APIs"
+
+A disconnect does not revoke the peer. Disconnecting before or after an operator denial, explicitly reconnecting, and evicting an old disconnect do not lift that denial. An explicit connect to the locally denied peer fails with `the access check refused the peer`; an authorized allow lets it connect again. Disconnect entries do not consume space in the separate operator revocation table.
+
 # `defra.net.peers.pinc_hybrid_identity`: Pinc peer authentication is hybrid
 
 - **Parents:** ["go.net.peers"]

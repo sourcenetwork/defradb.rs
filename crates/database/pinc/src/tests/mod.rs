@@ -20,6 +20,7 @@ mod protocol_streams;
 mod redial;
 mod relay;
 mod request_write;
+mod revocation;
 mod send_ahead;
 mod sticky_disconnect;
 mod topics;
