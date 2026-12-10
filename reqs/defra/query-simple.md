@@ -551,6 +551,12 @@ When an HNSW index's recorded live nodes and deletion waste fit within its searc
 
 Under a local policy, with only Alice's note holding a 3-dimension `vec`, `SIMILARITY(vec: {vector: [1, 0]})` in `Note { ... }` returns no notes to Bob, and in `Author { notes { ... } }` returns the author with no notes, with no error. For Alice both fail with `source and vector must be of the same length. Source: 3, Vector: 2`. The scores are computed after the access check, so a hidden document never changes the answer.
 
+# `defra.query.simple.similarity.protected_vector`: A protected collection's similarity query uses the vector index
+
+- **Parents:** ["go.query.simple.similarity"]
+
+A top-level `SIMILARITY` query on a collection under a document policy, or under an app read validator, uses the collection's vector index like an unprotected one: it returns exactly the `limit` (after `offset`) documents the reader may read, ordered by similarity as the exhaustive path orders them, and carries no `VECTOR_INDEX_UNUSED` warning. When the reader may read some of the collection, the search widens past the hidden documents the index returns until the page is full; it falls back to scoring every document only when the index runs out of candidates. A reader who may read nothing gets an empty page, and a reader who may read everything gets the same page as on an unprotected collection. The access decision is taken at the query's snapshot: a grant or revoke that commits before the query changes what it returns. On an approximate index the routed page can differ from the exhaustive one exactly as it can on an unprotected collection; on an exact index (Flat) the two pages are identical.
+
 # `defra.query.filter.input-validation`: Filters are checked against their generated input types
 
 - **Parents:** ["go.query.simple.filter"]

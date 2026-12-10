@@ -188,6 +188,11 @@ pub struct PermissionFilterNode {
     /// Documents the permission filter removed. Their reads are not reported.
     hidden_docs: u64,
     hidden_fields: u64,
+
+    /// The rows this check let through, when a routed scan below it fills a
+    /// page of rows that cleared the check rather than of candidates it
+    /// emitted. `None` when nothing below is routed.
+    accepted: Option<crate::planner::vector_routing::AcceptedRows>,
 }
 
 impl PermissionFilterNode {
@@ -234,6 +239,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            accepted: None,
         }
     }
 
@@ -283,6 +289,7 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            accepted: None,
         }
     }
 
@@ -311,12 +318,23 @@ impl PermissionFilterNode {
             visible_fields: 0,
             hidden_docs: 0,
             hidden_fields: 0,
+            accepted: None,
         }
     }
 
     /// Also require the app read check, when there is one.
     pub fn with_app_check(mut self, app: Option<AppReadCheck>) -> Self {
         self.app = app;
+        self
+    }
+
+    /// Report the rows this check lets through to a routed scan below it, so
+    /// that scan fills a page of readable rows rather than of candidates.
+    pub fn with_accepted_rows(
+        mut self,
+        accepted: Option<crate::planner::vector_routing::AcceptedRows>,
+    ) -> Self {
+        self.accepted = accepted;
         self
     }
 
@@ -375,6 +393,19 @@ impl PermissionFilterNode {
         projection: Option<Arc<AcpRegistrationProjection>>,
         retry_inputs: Option<crate::prepared::PreparedInputMemo>,
     ) -> Box<dyn PlanNode> {
+        Self::wrap_with_accepted_rows(source, acp, app, projection, retry_inputs, None)
+    }
+
+    /// [`Self::wrap_with_projection_and_inputs`] reporting the rows it lets
+    /// through, for a routed scan below it whose page is counted in those.
+    pub fn wrap_with_accepted_rows(
+        source: Box<dyn PlanNode>,
+        acp: Option<AcpRead>,
+        app: Option<AppReadCheck>,
+        projection: Option<Arc<AcpRegistrationProjection>>,
+        retry_inputs: Option<crate::prepared::PreparedInputMemo>,
+        accepted: Option<crate::planner::vector_routing::AcceptedRows>,
+    ) -> Box<dyn PlanNode> {
         match (acp, app) {
             (Some(read), app) => Box::new(
                 Self::new(
@@ -389,10 +420,17 @@ impl PermissionFilterNode {
                 .with_strict_access(read.strict)
                 .with_app_check(app)
                 .with_projection(projection)
-                .with_retry_inputs(retry_inputs),
+                .with_retry_inputs(retry_inputs)
+                .with_accepted_rows(accepted),
             ),
-            (None, Some(app)) => Box::new(Self::app_only(source, app)),
-            (None, None) => source,
+            (None, Some(app)) => Box::new(Self::app_only(source, app).with_accepted_rows(accepted)),
+            (None, None) => {
+                debug_assert!(
+                    accepted.is_none(),
+                    "a routed scan's page is counted by no read check above it"
+                );
+                source
+            }
         }
     }
 
@@ -436,6 +474,9 @@ impl PlanNode for PermissionFilterNode {
         self.visible_fields = 0;
         self.hidden_docs = 0;
         self.hidden_fields = 0;
+        if let Some(accepted) = &self.accepted {
+            accepted.reset();
+        }
         self.source.init().await
     }
 
@@ -447,6 +488,7 @@ impl PlanNode for PermissionFilterNode {
         loop {
             while !self.source_exhausted
                 && self.pending.get_mut().len() < MAX_IN_FLIGHT_PERMISSION_CHECKS
+                && self.may_pull()
             {
                 if !self.source.next().await? {
                     self.source_exhausted = true;
@@ -476,8 +518,7 @@ impl PlanNode for PermissionFilterNode {
                 if let Some(Some(result)) = self.pending.get_mut().next().now_or_never() {
                     let (doc, allowed) = result?;
                     if allowed {
-                        self.record_visible(&doc);
-                        self.current_doc = doc;
+                        self.yield_allowed(doc);
                         return Ok(true);
                     }
                     self.record_hidden(&doc);
@@ -486,8 +527,7 @@ impl PlanNode for PermissionFilterNode {
 
             match self.pending.get_mut().next().await {
                 Some(Ok((doc, true))) => {
-                    self.record_visible(&doc);
-                    self.current_doc = doc;
+                    self.yield_allowed(doc);
                     return Ok(true);
                 }
                 Some(Ok((doc, false))) => {
@@ -541,17 +581,49 @@ impl PlanNode for PermissionFilterNode {
 
     fn explain_execute_inner(&self) -> serde_json::Value {
         let mut explanation = self.source.explain_execute();
-        if self.hidden_docs > 0 {
-            subtract_scan_metrics(&mut explanation, self.hidden_docs, self.hidden_fields);
+        if self.hidden_docs > 0 || self.accepted.is_some() {
+            subtract_scan_metrics(
+                &mut explanation,
+                self.hidden_docs,
+                self.hidden_fields,
+                self.visible_docs,
+                self.accepted.is_some(),
+            );
         }
         explanation
     }
 }
 
 impl PermissionFilterNode {
-    fn record_visible(&mut self, doc: &Doc) {
+    /// Whether pulling one more source row can still fill the page below.
+    ///
+    /// Without a routed page every row this source emits counts, so pulling
+    /// until the window is full is what keeps the index search cheap. With one,
+    /// the page is `k` rows that cleared these checks: if the rows already in
+    /// flight would fill it even when every one of them passes, one more row is
+    /// past the page, and the scan below would widen or read the collection for
+    /// nothing. So that row is not pulled until a decision lands, and in
+    /// between the window still pipelines.
+    fn may_pull(&mut self) -> bool {
+        let Some(page) = &self.accepted else {
+            return true;
+        };
+        let Some(target) = page.target() else {
+            return true;
+        };
+        let pending = self.pending.get_mut().len();
+        pending == 0 || page.count() + pending < target
+    }
+
+    /// Hand `doc` up as this node's next row, counting it for a routed scan
+    /// below that fills its page with what got through.
+    fn yield_allowed(&mut self, doc: Doc) {
         self.visible_docs += 1;
         self.visible_fields += doc.stored_field_count as u64;
+        if let Some(accepted) = &self.accepted {
+            accepted.accept();
+        }
+        self.current_doc = doc;
     }
 
     fn record_hidden(&mut self, doc: &Doc) {
@@ -560,8 +632,22 @@ impl PermissionFilterNode {
     }
 }
 
-/// Remove the hidden rows' reads from the first scan's counters.
-fn subtract_scan_metrics(value: &mut serde_json::Value, docs: u64, fields: u64) -> bool {
+/// Remove the hidden rows' reads from the first scan's counters, so an explain
+/// tells nothing about documents the caller may not read.
+///
+/// A routed scan reports every index entry it read across widened searches, so
+/// that count says how many candidates were hidden. For it, `indexFetches` is
+/// redacted the way `docFetches` is: it becomes the entries for the rows that
+/// survived, `visible`, leaving `indexFetches == docFetches` as an unprotected
+/// routed page reports. An unrouted scan's `indexFetches` is one read per
+/// document, so the hidden rows are simply subtracted.
+fn subtract_scan_metrics(
+    value: &mut serde_json::Value,
+    docs: u64,
+    fields: u64,
+    visible: u64,
+    routed: bool,
+) -> bool {
     match value {
         serde_json::Value::Object(object) => {
             if object
@@ -577,16 +663,33 @@ fn subtract_scan_metrics(value: &mut serde_json::Value, docs: u64, fields: u64) 
                 subtract_count(scan, "iterations", docs);
                 subtract_count(scan, "docFetches", docs);
                 subtract_count(scan, "fieldFetches", fields);
-                subtract_count(scan, "indexFetches", docs);
+                match (routed, docs) {
+                    // A routed scan that hid nothing reports what it read: no
+                    // count of hidden rows can leak from it.
+                    (true, 0) => {}
+                    // A routed scan that hid rows reports the entries for the
+                    // rows that survived, never the widening's raw count.
+                    (true, _) => {
+                        scan.insert(
+                            "indexFetches".to_string(),
+                            serde_json::json!(visible.min(
+                                scan.get("indexFetches")
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(0)
+                            )),
+                        );
+                    }
+                    (false, _) => subtract_count(scan, "indexFetches", docs),
+                }
                 return true;
             }
             object
                 .values_mut()
-                .any(|child| subtract_scan_metrics(child, docs, fields))
+                .any(|child| subtract_scan_metrics(child, docs, fields, visible, routed))
         }
         serde_json::Value::Array(items) => items
             .iter_mut()
-            .any(|child| subtract_scan_metrics(child, docs, fields)),
+            .any(|child| subtract_scan_metrics(child, docs, fields, visible, routed)),
         _ => false,
     }
 }
@@ -1042,7 +1145,7 @@ mod tests {
             },
         });
 
-        assert!(subtract_scan_metrics(&mut explanation, 4, 5));
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5, 1, false));
         assert_eq!(explanation["selectNode"]["filterMatches"], 1);
         assert_eq!(explanation["selectNode"]["scanNode"]["docFetches"], 1);
         assert_eq!(explanation["selectNode"]["scanNode"]["fieldFetches"], 2);
@@ -1051,6 +1154,35 @@ mod tests {
             explanation["selectNode"]["typeIndexJoin"]["typeJoinMany"]["subType"]["selectNode"]
                 ["scanNode"]["docFetches"],
             2
+        );
+    }
+
+    /// A routed scan reports every index entry it read across widened searches,
+    /// which would say how many candidates the reader may not see. Its
+    /// `indexFetches` is redacted to the rows that survived, like `docFetches`.
+    #[test]
+    fn a_routed_scan_reports_only_the_index_entries_of_visible_rows() {
+        let mut explanation = serde_json::json!({
+            "selectNode": {
+                "iterations": 6,
+                "filterMatches": 5,
+                "scanNode": {
+                    "iterations": 6,
+                    "docFetches": 5,
+                    "fieldFetches": 7,
+                    "indexFetches": 17,
+                },
+            },
+        });
+
+        // Four of five rows were hidden, so the visible page kept one.
+        assert!(subtract_scan_metrics(&mut explanation, 4, 5, 1, true));
+        assert_eq!(explanation["selectNode"]["filterMatches"], 1);
+        assert_eq!(explanation["selectNode"]["scanNode"]["docFetches"], 1);
+        assert_eq!(explanation["selectNode"]["scanNode"]["fieldFetches"], 2);
+        assert_eq!(
+            explanation["selectNode"]["scanNode"]["indexFetches"], 1,
+            "a routed scan reports the index entries of the rows that survived"
         );
     }
 

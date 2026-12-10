@@ -16,6 +16,7 @@ use query::planner::PlanNode;
 use schema::{CollectionVersion, FieldDescription, FieldKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 const CORPUS: u64 = 64;
 
@@ -46,6 +47,8 @@ struct WideningFetcher {
     corpus: u64,
     max_requested: AtomicUsize,
     searches: AtomicUsize,
+    /// How many times the scan gave up on the index and read the collection.
+    fallbacks: AtomicUsize,
 }
 
 impl Default for WideningFetcher {
@@ -57,6 +60,7 @@ impl Default for WideningFetcher {
             corpus: CORPUS,
             max_requested: AtomicUsize::new(0),
             searches: AtomicUsize::new(0),
+            fallbacks: AtomicUsize::new(0),
         }
     }
 }
@@ -109,6 +113,7 @@ impl DocFetcher for WideningFetcher {
         _collection: &str,
         _show_deleted: bool,
     ) -> Result<Box<dyn DocStream>> {
+        self.fallbacks.fetch_add(1, Ordering::Relaxed);
         self.opened.fetch_add(1, Ordering::Relaxed);
         let documents: Vec<(document::Document, bool)> = (1..=self.corpus)
             .map(|id| (Self::document(id), false))
@@ -365,4 +370,349 @@ fn definition(fields: &[&str]) -> schema::CollectionVersion {
             },
         )
         .build()
+}
+
+/// A read check that answers only once the test lets it: every routed
+/// candidate's check is still pending while the filter pulls, the worst case
+/// for a page counted in accepted rows. A remote ACP behaves the same way:
+/// nothing it is asked resolves within the synchronous pull that empties the
+/// index stream.
+struct LaggingReadCheck {
+    /// Which documents this check lets through.
+    visible: &'static [&'static str],
+    /// Set by the test once the scan has finished its first pull.
+    release: Arc<regolith::sync::Event>,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl query::access_hooks::ReadValidator for LaggingReadCheck {
+    fn governs(&self, _collection: &CollectionVersion) -> bool {
+        true
+    }
+
+    async fn may_read(&self, request: &query::access_hooks::ReadRequest<'_>) -> Result<bool> {
+        // The check suspends until the test says the pull is over. This is the
+        // wait a remote ACP does, without its network.
+        self.release.wait().await;
+        Ok(self.visible.contains(&request.doc_id))
+    }
+}
+
+/// A check that is pending on its first poll and ready on the next, for every
+/// row, waking the task so it is polled again. Rows never resolve within the
+/// pull that queued them.
+struct FirstPollLagCheck;
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl query::access_hooks::ReadValidator for FirstPollLagCheck {
+    fn governs(&self, _collection: &CollectionVersion) -> bool {
+        true
+    }
+
+    async fn may_read(&self, _request: &query::access_hooks::ReadRequest<'_>) -> Result<bool> {
+        let mut first = true;
+        std::future::poll_fn(move |cx| {
+            if first {
+                first = false;
+                // The task must be polled again: it holds the decision.
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(Ok(true))
+            }
+        })
+        .await
+    }
+}
+
+/// A page counted in accepted rows stays correct when every read check is
+/// still in flight as the scan reaches the end of its index stream: no
+/// document is emitted twice, no readable row is lost, and the order is the
+/// similarity order.
+///
+/// The two nearest candidates are hidden, so the page needs a wider search.
+/// The check answers only after the test lets it, which is what a remote ACP
+/// or an async read validator does: nothing it is asked resolves within the
+/// pull that queued it.
+#[test]
+fn a_lagging_read_check_neither_duplicates_nor_drops_a_page_row() {
+    let (ids, fetcher) = workers::block_on_timeout(
+        async {
+            let release = Arc::new(regolith::sync::Event::new());
+            let fetcher = Arc::new(WideningFetcher {
+                indexed: 16,
+                ..WideningFetcher::default()
+            });
+            let validator: Arc<dyn query::access_hooks::ReadValidator> =
+                Arc::new(LaggingReadCheck {
+                    // The nearest two are hidden; the next two fill the page.
+                    visible: &["bae-3", "bae-4"],
+                    release: release.clone(),
+                });
+            let accepted = query::planner::vector_routing::AcceptedRows::new();
+            let check =
+                query::access_hooks::AppReadCheck::bind(Some(&validator), None, &collection())
+                    .expect("the validator governs the collection");
+            let source: Box<dyn PlanNode> = Box::new(
+                ScanNode::new(collection(), mapping())
+                    .with_fetcher(fetcher.clone())
+                    .with_vector_route(VectorRoute {
+                        index_id: 0,
+                        query_vector: vec![1.0],
+                        k: 2,
+                    })
+                    .with_vector_page(accepted.clone()),
+            );
+            let mut node = query::plan::PermissionFilterNode::app_only(source, check)
+                .with_accepted_rows(Some(accepted));
+
+            node.init().await.unwrap();
+
+            // The first page is driven while every check is pending. The test
+            // lets them loose from another task, so the first row is produced
+            // only once a decision lands.
+            let first = futures::join!(
+                async {
+                    let has_row = node.next().await.unwrap();
+                    (has_row, node.value().doc_id().map(str::to_owned))
+                },
+                async {
+                    workers::delay(Duration::from_millis(20))
+                        .unwrap()
+                        .await
+                        .unwrap();
+                    release.set();
+                }
+            )
+            .0;
+
+            let mut ids: Vec<String> = Vec::new();
+            if let (true, Some(id)) = first {
+                ids.push(id);
+            }
+            while node.next().await.unwrap() {
+                ids.push(node.value().doc_id().unwrap().to_string());
+            }
+            node.close().await.unwrap();
+            (ids, fetcher)
+        },
+        Duration::from_secs(30),
+    )
+    .expect("a lagging check must not hang the scan");
+
+    assert_eq!(
+        fetcher.fallbacks.load(Ordering::Relaxed),
+        0,
+        "the index holds the page, so the fallback must never open"
+    );
+    let unique: rapidhash::RapidHashSet<&String> = ids.iter().collect();
+    assert_eq!(
+        unique.len(),
+        ids.len(),
+        "a routed page must not emit a document twice: {ids:?}"
+    );
+    assert_eq!(
+        ids,
+        ["bae-3", "bae-4"],
+        "the readable page must be complete and in similarity order"
+    );
+}
+
+/// A page of readable rows must not cost a wider search, or a full collection
+/// read, when every check lags: the filter fills its page from the first batch
+/// and stops pulling there. Without the settled-count rule the filter keeps
+/// pulling to fill its 16-check window, the scan sees a short page and widens.
+#[test]
+fn a_lagging_check_does_not_widen_past_the_page() {
+    let (rows, fetcher) = workers::block_on_timeout(
+        async {
+            let fetcher = Arc::new(WideningFetcher {
+                indexed: 16,
+                ..WideningFetcher::default()
+            });
+            let validator: Arc<dyn query::access_hooks::ReadValidator> =
+                Arc::new(FirstPollLagCheck);
+            let accepted = query::planner::vector_routing::AcceptedRows::new();
+            let check =
+                query::access_hooks::AppReadCheck::bind(Some(&validator), None, &collection())
+                    .expect("the validator governs the collection");
+            let source: Box<dyn PlanNode> = Box::new(
+                ScanNode::new(collection(), mapping())
+                    .with_fetcher(fetcher.clone())
+                    .with_vector_route(VectorRoute {
+                        index_id: 0,
+                        query_vector: vec![1.0],
+                        k: 2,
+                    })
+                    .with_vector_page(accepted.clone()),
+            );
+            let mut node = query::plan::PermissionFilterNode::app_only(source, check)
+                .with_accepted_rows(Some(accepted));
+
+            node.init().await.unwrap();
+            let mut rows = 0;
+            while node.next().await.unwrap() {
+                rows += 1;
+            }
+            node.close().await.unwrap();
+            (rows, fetcher)
+        },
+        Duration::from_secs(30),
+    )
+    .expect("a lagging check must not hang the scan");
+
+    assert_eq!(
+        fetcher.max_requested.load(Ordering::Relaxed),
+        2,
+        "a full page of accepted rows must not widen the first batch"
+    );
+    assert_eq!(
+        fetcher.fallbacks.load(Ordering::Relaxed),
+        0,
+        "a full page of accepted rows must not read the collection"
+    );
+    assert_eq!(rows, 2);
+    assert_eq!(
+        fetcher.searches.load(Ordering::Relaxed),
+        1,
+        "a full page of accepted rows must cost exactly the first search"
+    );
+}
+
+/// How many checks were in flight at once, for the fallback test.
+struct InFlight {
+    active: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl InFlight {
+    fn new() -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        }
+    }
+
+    fn enter(&self) {
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(active, Ordering::SeqCst);
+    }
+
+    fn leave(&self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A check that answers at once for the index's rows and holds back every
+/// collection row, recording how many it holds at once.
+struct HoldingCheck {
+    release: Arc<regolith::sync::Event>,
+    in_flight: Arc<InFlight>,
+    routed_rows: usize,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl query::access_hooks::ReadValidator for HoldingCheck {
+    fn governs(&self, _collection: &CollectionVersion) -> bool {
+        true
+    }
+
+    async fn may_read(&self, request: &query::access_hooks::ReadRequest<'_>) -> Result<bool> {
+        // The routed rows are decided at once, so the index phase fills its page
+        // and the scan reaches the collection. The collection's rows then park,
+        // which is where a page target left set would show.
+        let routed = (1..=self.routed_rows).any(|rank| request.doc_id == format!("bae-{rank}"));
+        if routed {
+            return Ok(true);
+        }
+        self.in_flight.enter();
+        self.release.wait().await;
+        self.in_flight.leave();
+        Ok(true)
+    }
+}
+
+/// The full collection read a fallback opens is as parallel as a routed page:
+/// once the scan stops filling a page from the index, the filter must pull more
+/// than one row at a time again. A page target left set pins it to one check in
+/// flight for the whole fallback, because the page is all but one row full when
+/// the fallback opens.
+#[test]
+fn a_fallback_scan_keeps_checks_in_flight() {
+    let (in_flight, fetcher) = workers::block_on_timeout(
+        async {
+            let release = Arc::new(regolith::sync::Event::new());
+            let in_flight = Arc::new(InFlight::new());
+            // The index holds four of the five rows the page wants.
+            let fetcher = Arc::new(WideningFetcher {
+                indexed: 4,
+                ..WideningFetcher::default()
+            });
+            let validator: Arc<dyn query::access_hooks::ReadValidator> = Arc::new(HoldingCheck {
+                release: release.clone(),
+                in_flight: in_flight.clone(),
+                routed_rows: 4,
+            });
+            let accepted = query::planner::vector_routing::AcceptedRows::new();
+            let check =
+                query::access_hooks::AppReadCheck::bind(Some(&validator), None, &collection())
+                    .expect("the validator governs the collection");
+            let source: Box<dyn PlanNode> = Box::new(
+                ScanNode::new(collection(), mapping())
+                    .with_fetcher(fetcher.clone())
+                    .with_vector_route(VectorRoute {
+                        index_id: 0,
+                        query_vector: vec![1.0],
+                        k: 5,
+                    })
+                    .with_vector_page(accepted.clone()),
+            );
+            let mut node = query::plan::PermissionFilterNode::app_only(source, check)
+                .with_accepted_rows(Some(accepted));
+
+            node.init().await.unwrap();
+
+            // Let the collection rows park, then let them all go.
+            let (rows, ()) = futures::join!(
+                async {
+                    let mut rows = 0;
+                    while node.next().await.unwrap() {
+                        rows += 1;
+                    }
+                    node.close().await.unwrap();
+                    rows
+                },
+                async {
+                    workers::delay(Duration::from_millis(20))
+                        .unwrap()
+                        .await
+                        .unwrap();
+                    release.set();
+                }
+            );
+            (
+                in_flight.peak.load(Ordering::SeqCst),
+                (rows, fetcher.fallbacks.load(Ordering::Relaxed)),
+            )
+        },
+        Duration::from_secs(30),
+    )
+    .expect("a fallback must not hang the scan");
+
+    let (rows, fallbacks) = fetcher;
+    assert_eq!(
+        fallbacks, 1,
+        "a four-row index cannot fill a five-row page, so the fallback opens"
+    );
+    assert!(
+        rows >= 5,
+        "the fallback must supply the rows the index could not: {rows}"
+    );
+    assert!(
+        in_flight > 1,
+        "the fallback must keep more than one check in flight, saw {in_flight}"
+    );
 }
