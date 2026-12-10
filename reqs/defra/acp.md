@@ -372,6 +372,16 @@ An HTTP request accepts an identity token whose JWT header algorithm is `BLS_AUG
 
 An identity token whose JWT header algorithm is `BLS_AUG_V1` and whose `key_type` claim is `bls12381` is refused everywhere it would authenticate a caller except an HTTP request, with `Bls12381 is not supported for identity operations`: a Postgres cleartext password, a pinc peer-identity challenge, and a P2P management actor token. The Postgres client sees an invalid password. The challenge and the management token fail before a DID is accepted.
 
+# `defra.acp.vera_trust_period`: Vera permission decisions expire with their verified state
+
+- **Parents:** ["defra.acp"]
+- **Scenarios:** ["stopped_node_decisions::a_remembered_decision_is_not_given_past_the_configured_freshness_limit", "vera_names::cli_rejects_a_trust_period_below_the_floor"]
+- **Scope:** "crate tests, not testo: a testo node takes no Vera document ACP, so the trust period is checked through the embedded provider and the `defradb` binary"
+
+Vera document ACP now defaults to a trust period of 300 seconds, raised from the light client's previous 30-second default. Operators set it in whole seconds with `--vera-trust-period`, `DEFRA_VERA_TRUST_PERIOD`, or `acp.vera_trust_period` in the configuration file, with the usual override order. Embedded callers set `AcpTuning::trust_period` for either Vera provider. A period below 15 seconds is rejected with `Vera trust period must be at least 15 seconds`. The floor budgets 10 seconds for the embedded node's default idle heartbeat and 5 seconds for header delivery and proof verification together. Deployments with longer delays can configure a longer period.
+
+A cached decision requires the current authenticated ACP root and an authenticated revision whose age is strictly less than the trust period, subject to the light client's clock-skew and monotonic age checks. Reading the cache does not renew the revision. A changed ACP root stops reuse as soon as its header is verified. A disconnected header stream leaves the same expiry in effect. At expiry the provider stops reusing the revision and an access check fails closed unless fresh evidence arrives within its existing deadline.
+
 # `defra.acp.vera_mode`: A node in Vera mode signs its blocks, and a document it adds without an identity says it has no owner
 
 - **Parents:** ["defra.acp"]

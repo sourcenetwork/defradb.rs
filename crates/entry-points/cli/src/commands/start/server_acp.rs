@@ -202,17 +202,19 @@ fn gate_external_acp(
     Arc::new(acp::ExternalDocumentAcp::new(provider, store))
 }
 
-/// The timeouts of a vera.rs provider, from the ACP configuration.
+/// The timeouts and trust period of a vera.rs provider, from the ACP configuration.
 #[cfg(feature = "vera")]
 pub(super) fn vera_tuning(config: &Config) -> vera::AcpTuning {
     info!(
         request_timeout_s = config.acp.request_timeout,
         receipt_timeout_s = config.acp.receipt_timeout,
+        trust_period_s = config.acp.vera_trust_period,
         "Resolved ACP tuning (vera.rs)"
     );
     vera::AcpTuning {
         request_timeout: std::time::Duration::from_secs(config.acp.request_timeout),
         receipt_timeout: std::time::Duration::from_secs(config.acp.receipt_timeout),
+        trust_period: std::time::Duration::from_secs(config.acp.vera_trust_period),
         ..vera::AcpTuning::default()
     }
 }
@@ -294,6 +296,16 @@ pub(super) fn vera_setup(
 #[cfg(all(test, feature = "vera"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_configured_trust_period_reaches_the_provider_tuning() {
+        let mut config = Config::default();
+        config.acp.vera_trust_period = 45;
+        assert_eq!(
+            vera_tuning(&config).trust_period,
+            std::time::Duration::from_secs(45)
+        );
+    }
 
     fn genesis(configured: &str) -> Result<vera::vera_rs::GenesisSource> {
         let mut config = Config::default();
