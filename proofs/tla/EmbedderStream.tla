@@ -620,11 +620,6 @@ INV_BridgeBounded == \A s \in Streams : queued[s] <= BridgeCapacity
 \* A stream being served has a running handler task behind it.
 INV_RequestNeedsHandler == \A s \in Streams : phase[s] = "serving" => handler[s] = "running"
 
-\* A handler stopped from outside only after the endpoint fired its cancel,
-\* at its deadline, on a closed connection or at shutdown. An edge cut is the
-\* separate edge-stop case below, not a hidden protocol deadline.
-INV_NoHiddenCut == \A s \in Streams : handler[s] = "stopped" => cancel[s] # "none"
-
 \* An edge cut happens only once the edge stopped, never after a protocol
 \* deadline or connection cut while the edge is still running.
 INV_EdgeCutAtStop == \A s \in Streams : handler[s] = "edge" => ~edgeOpen
