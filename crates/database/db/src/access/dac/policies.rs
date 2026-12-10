@@ -175,7 +175,6 @@ impl acp::PolicyLookup for DacPolicies {
 mod tests {
     use acp::policy_yaml::{build_policy, parse_policy_yaml};
     use acp::{PersistentZanzibarStore, ZanzibarStore};
-    use storage::RegolithStore;
 
     use super::DacPolicies;
 
@@ -217,6 +216,7 @@ resources:
                 .unwrap()
                 .expect("stored");
             assert_eq!(stored.author.as_deref(), Some(AUTHOR));
-        });
+        })
+        .unwrap();
     }
 }
