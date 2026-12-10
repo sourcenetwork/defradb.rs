@@ -103,3 +103,28 @@ fn a_collection_with_a_migration_is_declined_and_one_without_gets_a_stream() {
     })
     .unwrap();
 }
+
+#[test]
+fn raw_scans_are_available_only_in_read_only_transactions() {
+    workers::block_on(async {
+        let (db, _) = database("type Note { n: Int }").await;
+        for readonly in [false, true] {
+            let fetchers: [Box<dyn DocFetcher>; 2] = [
+                Box::new(db::DbDocFetcher::new(db.new_txn(readonly).await.unwrap())),
+                Box::new(db::LensedDocFetcher::new(
+                    db.clone(),
+                    db.new_txn(readonly).await.unwrap(),
+                    db.lens_store().clone(),
+                )),
+            ];
+            for fetcher in fetchers {
+                let stream = fetcher
+                    .open_raw_collection_stream("Note", false, true, None)
+                    .await
+                    .unwrap();
+                assert_eq!(stream.is_some(), readonly);
+            }
+        }
+    })
+    .unwrap();
+}
