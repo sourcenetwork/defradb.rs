@@ -146,6 +146,17 @@ impl<S> RemoteWalk<'_, S> {
     fn spare_used(&self) -> usize {
         (self.asked.len() + self.arrived.len() + self.opened).saturating_sub(self.path())
     }
+
+    /// Whether the next piece is a peer subtree nobody has been handed yet.
+    fn front_unasked(&self) -> bool {
+        matches!(
+            self.pending.front(),
+            Some(Piece {
+                pending: Pending::Read { place: Some(_), .. },
+                ..
+            })
+        )
+    }
 }
 
 impl<'s, S> RemoteWalk<'s, S>
@@ -201,7 +212,13 @@ where
     /// descends level by level, and a sibling never takes the place the
     /// descent needs, because one place always stays free.
     pub fn wants(&mut self) -> Vec<Hash> {
-        let room = self.frontier.get().saturating_sub(self.spare_used());
+        // One place stays free for the read the descent ends in, so a sibling
+        // never takes it; the node the next piece needs itself is asked for
+        // even then, or the walk would stop.
+        let mut room = self.frontier.get().saturating_sub(self.spare_used() + 1);
+        if self.front_unasked() {
+            room = room.max(1);
+        }
         let mut wants = Vec::new();
         for piece in &mut self.pending {
             if wants.len() == room {
@@ -306,12 +323,14 @@ where
                         return Ok(Progress::Nodes);
                     }
                     // One node opens whole, so one bigger than what is left of
-                    // the slice waits for a call that takes it first.
+                    // the slice waits for a call that takes it first. The open
+                    // piece counts itself too: `cost` pieces and the one the
+                    // loop adds below.
                     let cost = self
                         .arrived
                         .get(hash)
                         .map_or(0, |(node, _)| node.items.len());
-                    if spent > 0 && spent + cost > SLICE {
+                    if spent > 0 && spent + cost + 1 > SLICE {
                         return Ok(Progress::Page);
                     }
                     spent += self.open_at(0).await?;
@@ -343,7 +362,11 @@ where
                 _ => None,
             };
             let Some(cost) = reached else {
+                // A piece the batch cannot open yet still went through the
+                // call: it counts against the slice, so a long run of them
+                // yields like any other work.
                 at += 1;
+                spent += 1;
                 continue;
             };
             // A sibling's node opens only while the frontier keeps one place
@@ -351,6 +374,7 @@ where
             // that place.
             if at > 0 && self.spare_used() + 1 >= self.frontier.get() {
                 at += 1;
+                spent += 1;
                 continue;
             }
             // A node opens whole, so one bigger than the budget waits for a

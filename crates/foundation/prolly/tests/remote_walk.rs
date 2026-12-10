@@ -886,6 +886,51 @@ fn a_batch_of_arrived_nodes_opens_within_one_call() {
 
 #[test]
 #[mantra_macros::req_test("defra.prolly.remote_diff.pages")]
+fn one_call_does_at_most_a_slice_of_work() {
+    run(async {
+        // A peer tree whose leaves are far bigger than a call's remaining
+        // slice: every call must stop at 4096 pieces of work, counting the
+        // pieces it opens and the ones it reports, not just the page.
+        let right: BTreeMap<u16, u8> = (0..60_000).map(|k| (k, 1)).collect();
+        let left_store = MemStore::new();
+        let mut right_store = MemStore::new();
+        let lhs = Tree::empty(DEFAULT_TARGET);
+        let rhs = build(&mut right_store, DEFAULT_TARGET, &right).await;
+        let page = NonZeroUsize::new(usize::MAX).unwrap();
+        let mut walk =
+            RemoteWalk::new(&left_store, &lhs, rhs.root(), NonZeroUsize::new(1).unwrap())
+                .await
+                .unwrap();
+        let mut differences = 0;
+        let mut backlog = Vec::new();
+        loop {
+            let before = walk.occupancy();
+            let mut out = Vec::new();
+            let progress = walk.advance(&mut out, page).await.unwrap();
+            let after = walk.occupancy();
+            differences += out.len();
+            let opened = after
+                .opened
+                .saturating_add(after.arrived)
+                .saturating_sub(before.opened.saturating_add(before.arrived));
+            let work = out.len() + after.queued.saturating_sub(before.queued) + opened;
+            assert!(work <= 4096, "one call did {work} pieces of work");
+            match progress {
+                Progress::Done => break,
+                Progress::Nodes => backlog.extend(walk.wants()),
+                Progress::Page => backlog.extend(walk.wants()),
+            }
+            for hash in backlog.drain(..) {
+                let node = right_store.get(&hash).await.unwrap().unwrap();
+                walk.accept(&hash, &node.encode()).unwrap();
+            }
+        }
+        assert_eq!(differences, 60_000);
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.prolly.remote_diff.pages")]
 fn advance_yields_on_a_long_run_of_equal_entries() {
     run(async {
         let map: BTreeMap<u16, u8> = (0..20_000).map(|k| (k, 1)).collect();

@@ -21,9 +21,9 @@ A peer subtree the local tree already holds is skipped without being asked for. 
 # `defra.prolly.remote_diff.rounds`: Each round trip asks for the next level of every differing subtree
 
 - **Parents:** ["defra.prolly.remote_diff"]
-- **Scenarios:** ["prolly::remote_walk::equal_roots_ask_for_nothing", "prolly::remote_walk::one_changed_entry_reads_one_path_and_asks_one_level_per_round", "prolly::remote_walk::a_local_entry_before_a_held_subtree_is_reported", "prolly::remote_walk::a_batch_of_arrived_nodes_opens_within_one_call"]
+- **Scenarios:** ["prolly::remote_walk::equal_roots_ask_for_nothing", "prolly::remote_walk::one_changed_entry_reads_one_path_and_asks_one_level_per_round", "prolly::remote_walk::a_local_entry_before_a_held_subtree_is_reported"]
 
-Once every node it asked for has arrived, the walk asks for the children of all of them in its next request, a batch at a time bounded by its slice of work (see `defra.prolly.remote_diff.pages`). With a frontier wide enough, the walk takes one round trip per level of the peer's tree. A peer subtree the local tree holds, reachable from the local root at the same level with the same last key, is never asked for. Equal roots ask for nothing.
+Once every node it asked for has arrived, the walk asks for the children of all of them in its next request, a batch at a time bounded by its slice of work (see `defra.prolly.remote_diff.pages`). With a frontier wide enough, and once the arrived batch has opened, the walk takes one round trip per level of the peer's tree. A batch bigger than the slice opens over several calls, and a caller that asks for the children already queued between those calls adds a request for that level: the one-round-per-level count assumes the batch finishes opening before the next request. A peer subtree the local tree holds, reachable from the local root at the same level with the same last key, is never asked for. Equal roots ask for nothing.
 
 An edit that keeps every chunk boundary asks for one node per level, so its round trips and its nodes are the same count. An edit that moves a boundary splits or merges chunks, and the new chunks beside the changed one are not held locally: they are asked for in the same round as the changed path. The round trips stay one per level; the nodes asked for in a round is the number of differing subtrees, not always one.
 
@@ -32,12 +32,13 @@ An edit that keeps every chunk boundary asks for one node per level, so its roun
 - **Parents:** ["defra.prolly.remote_diff"]
 - **Scenarios:** ["prolly::remote_walk::the_frontier_caps_what_is_asked_for_and_held", "prolly::remote_walk::an_open_sibling_never_takes_the_place_the_descent_needs", "prolly::remote_walk::a_frontier_of_one_still_walks"]
 
-The walk counts every peer node it holds beyond the open path to the next piece: asked for and not yet arrived, arrived and not yet opened, or opened with children still waiting. The open path itself is the descent, so it is not counted, and it never grows past the peer tree's depth. The walk asks for no more nodes than the frontier leaves room for, and one place always stays free for the read the next piece needs, so a sibling subtree opened beside that path never takes it. A walk with a frontier of 1 still finishes: it descends level by level, holding at most one node beyond the open path.
+The walk counts every peer node it holds beyond the open path to the next piece: asked for and not yet arrived, arrived and not yet opened, or opened with children still waiting. The open path itself is the descent, so it is not counted, and it never grows past the peer tree's depth. The walk asks for no more nodes than the frontier leaves room for, keeping one place free for the read the next piece needs, so a sibling never takes it. The next piece's own node is still asked for when that reserved place is all there is, because otherwise the walk would stop. A walk with a frontier of 1 still finishes: it descends level by level, holding at most one node beyond the open path.
 
 # `defra.prolly.remote_diff.pages`: Differences come out in pages and long runs yield, and opening a batch is budgeted
 
 - **Parents:** ["defra.prolly.remote_diff"]
-- **Scenarios:** ["prolly::remote_walk::the_walk_reports_what_diff_reports", "prolly::remote_walk::advance_yields_on_a_long_run_of_equal_entries", "prolly::remote_walk::a_batch_of_arrived_nodes_opens_within_one_call"]
+- **Scenarios:** ["prolly::remote_walk::the_walk_reports_what_diff_reports", "prolly::remote_walk::advance_yields_on_a_long_run_of_equal_entries"
+  "prolly::remote_walk::a_batch_of_arrived_nodes_opens_within_one_call", "prolly::remote_walk::one_call_does_at_most_a_slice_of_work"]
 
 One call to `advance` adds at most a page of differences, then returns `Page`. A call also returns `Page` after going through 4096 pieces, even when none of them differs, so a long run of equal entries never holds the thread. Opening the arrived batch is charged against that same slice: the children of a batch queue a piece at a time, and a batch bigger than the slice finishes over the next calls, from where it stopped, so one call never queues a whole batch. It returns `Nodes` when the next difference needs a peer node not yet in hand, and `Done` once every difference is out.
 
@@ -48,7 +49,7 @@ One call to `advance` adds at most a page of differences, then returns `Page`. A
 
 An `advance` dropped before it returns, for example while it waits on a local read, leaves the walk where it was. The next call carries on, and the walk still reports exactly the differences. A caller may answer only some of the nodes asked for before calling again, and may ask for more nodes after a full page.
 
-The differences a dropped call already appended to `out` are the caller's to keep: the walk consumed the peer entries behind them, so the next call never reports those again. A caller that drops an `advance` and discards its `out` loses those differences from its own report. It must keep and reuse the same `out` across calls for the report to be whole.
+The differences a call appended to `out` are the caller's to keep: the walk consumed the peer entries behind them, so the next call never reports those again. A caller must drain `out` before calling again, keeping its contents and clearing the vector, and must keep whatever a dropped call already put there. A caller that clears `out` after a dropped call, or discards it, loses those differences from its own report.
 
 # `defra.prolly.remote_diff.node_checks`: A peer node that does not fit its place is refused
 

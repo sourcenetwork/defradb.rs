@@ -89,16 +89,16 @@ VARIABLES asked, arrived, opened, handed, queue, batch, done, out, kept, merged
 vars == <<asked, arrived, opened, handed, queue, batch, done, out, kept, merged>>
 
 \* The walk starts with the peer root queued and nothing else.
-Init == /\ asked = {}
-        /\ arrived = {}
-        /\ opened = 0
-        /\ handed = {}
-        /\ queue = <<RootPiece>>
-        /\ batch = FALSE
-        /\ done = 0
-        /\ out = {}
-        /\ kept = {}
-        /\ merged = {}
+Init == /\ asked = {}          \* nothing asked for yet
+        /\ arrived = {}        \* nothing received yet
+        /\ opened = 0          \* no opened node has children queued
+        /\ handed = {}         \* nobody has been handed a node
+        /\ queue = <<RootPiece>> \* the peer's root is the only piece
+        /\ batch = FALSE       \* no arrived batch is being opened
+        /\ done = 0            \* the call has gone through no pieces
+        /\ out = {}            \* the call has reported no difference
+        /\ kept = {}           \* the caller kept no difference yet
+        /\ merged = {}         \* the walk merged no difference yet
 
 \* How many opened nodes enclose the next piece: the open path to it.
 Path == IF Len(queue) = 0 THEN 0 ELSE Head(queue)[3]
@@ -112,26 +112,34 @@ FrontUnasked == Len(queue) > 0 /\ Head(queue)[1] = "read" /\
 \* Room for another node off the descent's path: the frontier has one place
 \* free for the next piece's own node when a place is kept, and none otherwise.
 Room == Counted + (IF KeepFree THEN 1 ELSE 0) < Frontier
+\* The next piece's own node fits when the frontier can still hold it: one place
+\* past what is counted is always free for it.
+Fits == Counted < Frontier
 
-\* The hashes queued to read, in queue order.
-Queued == {queue[i][2] : i \in 1..Len(queue)}
-\* The number of read pieces past the front: the siblings queued behind it.
-Behind == Cardinality({i \in 2..Len(queue) : queue[i][1] = "read"})
+\* The first read piece of the queue nobody has been handed yet: the node the
+\* walk asks for next. Rust's `wants` scans the queue in key order, so no piece
+\* behind it is asked for before it.
+NextUnhanded ==
+    LET i == CHOOSE i \in 1..Len(queue) :
+                 queue[i][1] = "read" /\ queue[i][2] \notin handed /\
+                 \A j \in 1..i - 1 : ~(queue[j][1] = "read" /\ queue[j][2] \notin handed)
+    IN IF \E k \in 1..Len(queue) : queue[k][1] = "read" /\ queue[k][2] \notin handed
+       THEN queue[i][2]
+       ELSE 0
 
-\* Ask the peer for one unhanded peer subtree `n`. The next piece's own node is
-\* always asked for while the frontier can hold it; a piece behind it only
-\* while the frontier keeps its one free place, so a sibling never takes the
-\* place the descent needs.
-Request(n) == /\ ~batch
-              /\ n \in Queued
-              /\ n \notin handed
-              /\ \/ n = Head(queue)[2] /\ FrontUnasked
-                    /\ (Counted < Frontier \/ PathCounted)
-                 \/ n # Head(queue)[2] /\ Room
-              /\ asked' = asked \cup {n}
-              /\ handed' = handed \cup {n}
-              /\ UNCHANGED <<arrived, opened, queue, batch, done, out, kept,
-                             merged>>
+\* Ask the peer for the next unhanded read, in queue order as Rust's `wants`
+\* does. The frontier keeps one place free for the read the descent ends in, so
+\* a sibling never takes it; "reserve" drops that place, and "path" lets the
+\* next piece's own node be asked for even past the frontier.
+Request == /\ ~batch
+           /\ NextUnhanded \in Nodes
+           /\ \/ Fits
+              \/ Bug = "path" /\ NextUnhanded = Head(queue)[2]
+              \* "reserve" lets a sibling take the place kept free.
+              \/ Bug = "reserve" /\ NextUnhanded # Head(queue)[2]
+           /\ asked' = asked \cup {NextUnhanded}
+           /\ handed' = handed \cup {NextUnhanded}
+           /\ UNCHANGED <<arrived, opened, queue, batch, done, out, kept, merged>>
 
 \* The peer answers one node it was asked for, in any order.
 Arrive(n) == /\ n \in asked
@@ -148,12 +156,15 @@ BeginBatch == /\ ~batch
                              kept, merged>>
 
 \* The children of `h`, as pieces at `d + 1`, the last closing `c + 1`.
+\* The children of node `h` as pieces at depth `d + 1`: a leaf's one entry
+\* closes it, and an internal node's two children are `2h` and twice `h` plus
+\* one, so no two nodes share a child and every child is the only piece of its
+\* hash. The last child closes `c + 1` opened nodes, as Rust's `closes` does.
 KidsOf(h, d, c) ==
     IF h \in {4, 5, 6, 7}
     THEN << <<"entry", h, d + 1, c + 1>> >>
-    ELSE IF h = 1
-         THEN << <<"read", 2, d + 1, 0>>, <<"read", 3, d + 1, c + 1>> >>
-         ELSE << <<"read", h + 2, d + 1, 0>>, <<"read", h + 3, d + 1, c + 1>> >>
+    ELSE << <<"read", 2 * h, d + 1, 0>>,
+            <<"read", 2 * h + 1, d + 1, c + 1>> >>
 
 \* Open one arrived node: its children take its place, one level deeper. With
 \* Bug = "budget" the open is not charged against the slice.
@@ -184,7 +195,10 @@ OpenSibling == /\ batch
                     /\ queue[i][1] = "read"
                     /\ queue[i][2] \in arrived
                     /\ queue[i][2] \in {4, 5, 6, 7}
-                    /\ Room
+                    \* The place the frontier keeps free is what stops a
+                    \* sibling here; "reserve" drops it, so a sibling opens
+                    \* whenever its node has arrived.
+                    /\ (Bug # "reserve" => Room)
                     /\ LET p == queue[i]
                        IN /\ queue' = [queue EXCEPT ![i] =
                                         <<"entry", p[2], p[3], p[4] + 1>>]
@@ -215,7 +229,11 @@ Merge == /\ ~batch
         /\ UNCHANGED <<asked, arrived, handed, batch, kept>>
 
 \* The caller keeps what the call reported and starts the next call.
-Yield == /\ ~batch
+\* The call ends: the caller keeps what it reported, and the next call starts
+\* afresh. A batch still open stays open across calls (`opening` in Rust), so
+\* this is allowed while `batch` holds, as long as the slice is spent or
+\* nothing more can be opened.
+Yield == /\ (~batch \/ (batch /\ done >= Slice))
         /\ kept' = kept \cup out
         /\ out' = {}
         /\ done' = 0
@@ -232,7 +250,8 @@ Drop == /\ ~batch
        /\ done' = 0
        /\ UNCHANGED <<asked, arrived, opened, handed, queue, batch, merged>>
 
-Next == \/ (\E n \in Nodes : Request(n) \/ Arrive(n))
+\* Every step of the protocol, any of which may happen at any time.
+Next == \/ Request \/ (\E n \in Nodes : Arrive(n))
         \/ BeginBatch \/ Open \/ OpenSibling \/ EndBatch \/ Merge \/ Yield \/ Drop
 
 Spec == Init /\ [][Next]_vars
