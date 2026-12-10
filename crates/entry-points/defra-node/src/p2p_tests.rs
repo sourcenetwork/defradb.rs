@@ -2107,7 +2107,7 @@ fn encrypted_create_replicates_plaintext_to_replicator() {
 
     let response = writer
         .execute(
-            r#"mutation { create_SecretNote(encrypt: true, input: {name: "classified", age: 7}) { _docID } }"#,
+            r#"mutation { add_SecretNote(encrypt: true, input: {name: "classified", age: 7}) { _docID } }"#,
         )
         .await;
     assert!(
@@ -2175,7 +2175,7 @@ fn encrypted_create_replicates_plaintext_to_replicator() {
     .unwrap()
 }
 
-/// The accept-side allowlist can close QUIC after the local handshake, so
+/// The accept-side allowlist can close the pinc session after the local handshake, so
 /// rejection can surface either before or during the adapter's connected wait.
 fn assert_refused_dial(result: defra_p2p_adapter::P2PResult<()>) {
     if let Err(error) = result {
@@ -2775,7 +2775,7 @@ fn remote_key_arrival_wakes_a_parked_encrypted_merge() {
             install_one_way_replicator(&writer, &replica, &["SecretNote"]).await;
             let mut merges = replica.subscribe(&[crate::EventName::MergeComplete]);
             let response = writer
-                .execute(r#"mutation { create_SecretNote(encrypt: true, input: {name: "classified", age: 7}) { _docID } }"#)
+                .execute(r#"mutation { add_SecretNote(encrypt: true, input: {name: "classified", age: 7}) { _docID } }"#)
                 .await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
             let data = response.data.unwrap();

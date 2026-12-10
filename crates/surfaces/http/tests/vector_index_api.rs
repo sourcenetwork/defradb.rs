@@ -59,6 +59,7 @@ fn the_response_reports_the_kind() {
             ssg: None,
             diskann: None,
             maintenance: Default::default(),
+            deferred: None,
         }),
     };
     let json = serde_json::to_value(&described).unwrap();

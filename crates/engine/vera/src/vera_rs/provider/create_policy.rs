@@ -10,7 +10,9 @@ use vera_domain::{RefusalKind, RefusingModule};
 use vera_modules::acp::types::PolicyRecord;
 
 use super::submission::{rejected, ConfirmedSubmission};
-use super::{bearer, did_spelling, verified, ProviderError, VeraRsProvider, ACP_ADDRESS};
+use super::{
+    bearer, did_spelling, verified, ProviderError, ReadScope, VeraRsProvider, ACP_ADDRESS,
+};
 use crate::vera_rs::abi::IAcp;
 use crate::vera_rs::predict_policy_id;
 
@@ -128,7 +130,7 @@ impl VeraRsProvider {
     /// The verified record of policy `id`, which must exist.
     async fn read_policy_record(&self, id: &str) -> crate::Result<PolicyRecord> {
         let record = self
-            .admitted_read(|| async {
+            .admitted_read(ReadScope::Policy { policy: id }, || async {
                 verified(self.light_client.header_chain(), || {
                     self.light_client.read_policy(id)
                 })

@@ -1,3 +1,15 @@
+# `defra.node.p2p_application_topics`: An embedder publishes and subscribes to application P2P topics
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::application_topics::a_listed_publisher_reaches_the_subscriber_with_its_identity", "net::application_topics::a_peer_off_the_allow_list_is_refused_and_counted", "net::application_topics::a_full_subscription_keeps_64_messages_and_counts_the_rest", "net::application_topics::names_and_payloads_over_the_limits_are_refused_and_not_sent", "net::application_topics::a_revoked_publishers_later_messages_are_not_delivered", "net::application_topics::a_node_without_pinc_refuses_application_topics", "net::application_topics::a_held_subscription_ends_when_its_node_shuts_down"]
+- **Scope:** "in-process client only: application topics are a Rust embedder API on `Node`, with no HTTP, CLI, FFI or Go surface"
+
+An embedder running the pinc transport can call `Node::subscribe_p2p_topic` and `Node::publish_p2p_topic` with an application topic name such as `station/up`. These are methods of the embedded `Node` only; no HTTP route, CLI command or C API reaches them. The name must be non-empty and must not start, end, or repeat `/`, otherwise the call fails with `invalid request: application topic name must be non-empty and must not start, end, or repeat '/'`, and it is at most 244 bytes, so that its wire topic fits pinc's 255 bytes, otherwise the call fails with `invalid request: application topic name is <size> bytes, over the 244 byte limit`. The wire topic is always `/defra-app/<name>`.
+
+Every subscription names who may publish to it: a list of pinc peer ids, or any peer the node admits (`P2pTopicPublishers::AnyAdmittedPeer`), which is never the default, so an open topic is a choice the embedder makes. An empty list admits no peer, so only the node's own publishes, which it does not receive, are on it. A peer id that is not one fails the subscription with `invalid request: application topic publisher <id> is not a pinc peer id: <reason>`. The receiving node checks each message's publisher, the pinc identity whose signature pinc verified, against the subscription's list before the message reaches the subscription; a message from a peer the list does not name is dropped and counted (`P2pTopicSubscription::refused_publishers`). A topic is therefore an access boundary only as far as its subscriptions' lists make it one.
+
+An application payload is at most one pinc topic message, 65,536 bytes (`Node::max_p2p_topic_payload()`); a larger payload fails with `invalid request: application topic payload is <size> bytes, over the 65536 byte limit` and is not sent. A subscriber receives each message with the application topic name, the publisher's pinc peer id, and the original bytes. A subscription holds 64 undelivered messages; a message for a full subscription is dropped and counted (`P2pTopicSubscription::dropped_full`). Dropping a subscription removes it from the node, which then stays joined to the pinc topic. When the node shuts down, every subscription an embedder still holds returns the messages it already holds and then ends (`recv` returns `None`), and a new subscription is refused. The end is final: once `recv` has returned `None`, it and `try_recv` return nothing more, and the receiver is closed so a delivery under way at the shutdown cannot queue another message for it; such an offer is dropped, uncounted. The race needs a registry snapshot held across `close`, which no testo action can schedule, so the unit test `a_message_queued_after_the_end_is_not_handed_over` covers it. pinc drops a message whose publisher this node revoked (`deny_p2p_peer`) before the node sees it; a message pinc handed over before the revocation is still delivered. Application messages share the node's admission lane for P2P events with replication. These operations require pinc and fail with `application topics require the pinc transport` on a node with no P2P.
+
 # `defra.node.query_timeout`: The query timeout bounds every step of a GraphQL request
 
 - **Parents:** ["defra"]
@@ -63,10 +75,48 @@ Node options an embedder (`NodeBuilder`), a C caller (`NodeInitOptions`) and `de
 # `defra.node_options.development`: Development mode is a node option
 
 - **Parents:** ["defra.node_options"]
-- **Scenarios:** ["node::development::a_development_node_serves_the_dump", "node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::development_mode_is_off_unless_the_caller_turns_it_on"]
-- **Scope:** "rust-http and cli in testo: the development-only operations are refused at the HTTP API until the core carries the gates (#3717), so the in-process client meets no gate and go-http runs Go's own node"
+- **Scenarios:** ["node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::development_mode_is_off_unless_the_caller_turns_it_on"]
 
-Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The node's HTTP API reads it: a node in development mode serves `GET /api/v0/debug/dump` (and purge, backup import and export, and lens modules named by a path on the node's disk), and one without it answers `dump is only available in development mode`. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
+Development mode is off unless the node is started with it: `NodeBuilder::with_development(true)`, the C option `enable_development = 1`, or `defradb start --development`, which feeds the same node option. The database reads it, so every client meets the same answer: the embedded node, its HTTP API, the CLI and FFI. A node out of development mode refuses a dump, a purge, a backup export or import, a lens module named by a file path on its disk, and a node access control purge; a client's own `--development` flag changes none of that. `defra_node_options` reports it as `EnableDevelopment`, `false` by default.
+
+# `defra.node_options.development.dump`: Only a development node serves the dump
+
+- **Parents:** ["defra.node_options.development"]
+- **Scenarios:** ["node::development::a_development_node_serves_the_dump", "node::development::a_node_is_not_in_development_mode_by_default", "node_settings_tests::print_dump_logs_the_stores_keys", "node_settings_tests::a_node_out_of_development_mode_refuses_the_dump"]
+
+A node in development mode lists its store's keys on `dump` (`GET /api/v0/debug/dump`, `defradb client dump`, `defra_print_dump`). A node out of development mode refuses it on every client with `dump is only available in development mode` (HTTP status 403). `defradb server-dump`, which reads a data directory no node serves, is not refused.
+
+This is an intentional divergence from Go, whose `PrintDump` is served on any node: Go only writes the store to its own log, while this dump hands the store's keys to the caller. testo cannot show it under go-http, because a Go node's dump returns no lines to the caller (`debug.dump` is an unsupported op on a Go node), so it is recorded here rather than in `.github/testo/divergences.txt`.
+
+# `defra.node_options.development.backup`: Only a development node exports or imports a backup
+
+- **Parents:** ["defra.node_options.development"]
+- **Scenarios:** ["node::development::a_development_node_exports_and_imports_a_backup", "node::development::a_node_out_of_development_mode_refuses_a_backup_export", "node::development::a_node_out_of_development_mode_refuses_a_backup_import"]
+
+A node in development mode exports its documents and imports a backup file. A node out of development mode refuses both on every client with `operation not permitted whilst development mode is disabled` (HTTP status 403) before it checks node access control, and an import it refuses writes no document.
+
+The refusal is the core's, so it comes after everything the surface checks first. Over HTTP the body is checked before the route calls the core: a malformed import body (not JSON, an empty object, a Go `filepath` request) is a 400 whatever the node's mode. With node access control on, a caller the node does not admit is refused with `not authorized to perform operation. Permission: read-document` for an export and `. Permission: update-document` for an import; the core checks development mode before that, so a node out of development mode answers 403 with the development refusal instead. An embedded node and the CLI call the core directly and meet the same order.
+
+# `defra.node_options.development.purge`: Only a development node purges its database
+
+- **Parents:** ["defra.node_options.development"]
+
+A purge (`POST /api/v0/purge`, `defradb client purge --force`, `Node::purge_as`) is refused on a node out of development mode; `defra.store_purge.dev_mode` says how, and that the node's own option decides whichever way the purge is asked for. A node in development mode still needs a purge handler (`NodeBuilder::with_purge_handler`) to wipe its store and restart; without one it refuses the purge in either mode, `defra.store_purge.no_handler` says how.
+
+# `defra.node_options.development.lens_path`: Only a development node reads a lens module from a file
+
+- **Parents:** ["defra.node_options.development"]
+- **Scenarios:** ["node::development::a_development_node_reads_a_lens_module_from_a_file", "node::development::a_node_out_of_development_mode_refuses_a_lens_module_from_a_file"]
+
+A lens (adding a lens, setting a migration, a collection patch's migration) whose module names a file path is read from the node's disk only in development mode. Out of development mode it fails on every client with `file path not allowed: a lens module is read from a file path only in development mode; use inline module bytes instead`, and no lens is added. A module given as inline bytes is taken in either mode.
+
+# `defra.node_options.development.nac_purge`: Only a development node purges its node access control
+
+- **Parents:** ["defra.node_options.development"]
+- **Scenarios:** ["node_settings_tests::purging_node_access_control_resets_it", "node_settings_tests::a_node_out_of_development_mode_keeps_its_node_access_control"]
+- **Scope:** "FFI only: `defra_acp_nac_purge` is the one surface that purges node access control, and testo has no FFI client"
+
+An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState`) on a node in development mode resets node access control to `not configured`. On a node out of development mode it fails with `NAC purge is only allowed in dev mode` and node access control stays `enabled`. This holds for an embedded node (`NodeBuilder`, FFI) and `defradb start` alike.
 
 # `defra.node_options.nac_owner`: A node started with a node ACP owner is owned by that DID
 

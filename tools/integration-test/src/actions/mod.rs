@@ -6,9 +6,12 @@ mod document;
 mod embedding;
 mod encrypted_index;
 mod expect;
+mod graphql_get;
+mod http_auth;
 mod hub;
 mod index;
 mod lens;
+mod link;
 mod list_actions;
 mod nac;
 mod node;
@@ -20,6 +23,7 @@ mod replicator;
 pub mod shared;
 mod storage_stats;
 pub mod stream;
+pub mod topic;
 mod txn;
 mod view;
 mod wait;
@@ -31,9 +35,12 @@ pub use dac::*;
 pub use document::*;
 pub use embedding::*;
 pub use encrypted_index::*;
+pub use graphql_get::GraphqlGet;
+pub use http_auth::HttpAuth;
 pub use hub::{CliHub, HubSignal, StartCliHub, StopCliHub};
 pub use index::*;
 pub use lens::*;
+pub use link::{LinkInRange, LinkOutOfRange, PeerPath};
 pub use list_actions::ListActions;
 pub use nac::*;
 pub use node::*;
@@ -47,6 +54,7 @@ pub use stream::{
     AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream,
     UnblockStreamHandlers,
 };
+pub use topic::{PublishP2pTopic, ReceiveP2pTopic, SubscribeP2pTopic};
 pub use txn::*;
 pub use view::*;
 pub use wait::Wait;
@@ -150,6 +158,7 @@ client_actions! {
         ExportBackup,
         GetCollections,
         GetNACStatus,
+        HttpAuth,
         ImportBackup,
         IntrospectionRequest,
         ListActions,
@@ -161,6 +170,7 @@ client_actions! {
         ListReplicators,
         NewEncryptedIndex,
         NewIndex,
+        NodeOptions,
         OpenApiDocument,
         PatchCollection,
         PeerInfo,
@@ -188,17 +198,25 @@ client_actions! {
         LensFile,
         StartCliHub,
         StopCliHub,
+        LinkInRange,
+        LinkOutOfRange,
+        PeerPath,
         ArmCommitFault,
         StorageStats,
         Connect,
         Parallel,
         AllowStreamPeer,
         DenyStreamPeer,
+        PublishP2pTopic,
+        ReceiveP2pTopic,
+        SubscribeP2pTopic,
         NewStreamNode,
         OpenStream,
+        PushCommit,
         ReadKeptStream,
         UnblockStreamHandlers,
         Await,
+        GraphqlGet,
         Benchmark,
         BlsBearer,
         ClientSigningSession,
@@ -213,6 +231,10 @@ client_actions! {
         HoldCommit,
         Kill,
         ReleaseCommit,
+        Purge,
+        WaitMergeHeld,
+        ExpectHeldMergesEnded,
+        ReleaseMerges,
         SaveDocs,
         Restart,
         Start,

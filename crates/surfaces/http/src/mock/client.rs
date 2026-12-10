@@ -299,7 +299,7 @@ impl db::Client for MockClient {
         self.document_acp
     }
 
-    fn caller_of_delegation(&self, _token: &str) -> Option<Result<acp::AuthenticatedCaller>> {
+    fn caller_of_delegation(&self, _token: &str) -> Option<Result<identity::auth::Caller>> {
         None
     }
 

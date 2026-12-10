@@ -7,7 +7,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{
         sse::{Event, Sse},
-        IntoResponse,
+        IntoResponse, Response,
     },
     Json,
 };
@@ -23,22 +23,23 @@ where
     let opt: Option<String> = Option::deserialize(deserializer)?;
     Ok(opt.filter(|s| !s.is_empty()))
 }
+use db::stream::delivery::{self, DeliveryQuery, SubscriptionRequest};
+use defra_core::thread_bounds::MaybeBoxFuture;
 use query::subscription::{
-    is_subscription_operation_with_limits, response_has_data, subscription_accepts_doc_id,
-    subscription_accepts_origin, subscription_doc_ids_with_limits,
-    subscription_to_scoped_query_with_limits, validate_subscription_with_limits,
+    is_subscription_operation_with_limits, validate_subscription_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
+use crate::error::http_error_from_backend_message;
 use crate::error::{pool_failure, HttpError};
-use crate::handlers::closing::next_unless_closing;
+use crate::handlers::delivery::sse;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
 use crate::query_context::{
     execute_in_txn_with_context, execute_with_context, execute_with_resolved_context,
 };
 use crate::router::{AppState, NodePermission};
 
+use super::streamed::json_response;
 use super::TX_HEADER_NAME;
 
 fn record_response_metrics(response: &QueryResponse) {
@@ -107,53 +108,40 @@ fn wants_sse(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-/// Determine the NAC permission required for a GraphQL query string.
-///
-/// - Query operations → `DocumentRead`
-/// - Delete mutations → `DocumentDelete`
-/// - Other mutations → `DocumentUpdate`
-/// - Subscriptions → `DocumentRead`
-/// - Introspection → `DocumentRead`
-pub(crate) fn graphql_required_permission(
-    query: &str,
-    operation_name: Option<&str>,
-    limits: QueryLimits,
-) -> NodePermission {
-    graphql_operation(query, operation_name, limits).0
+/// The refusal a GraphQL GET whose operation is a mutation answers.
+const GET_MUTATION_REFUSED: &str =
+    "mutations are not allowed over GET /graphql: send them with POST";
+
+/// Whether a GraphQL GET would run a mutation: any operation of the document
+/// `operationName` names, or of the whole document without one, as the
+/// executor considers them. A document this cannot parse the executor cannot
+/// parse either, so nothing it holds runs.
+fn selects_mutation(query: &str, operation_name: Option<&str>) -> bool {
+    use graphql_parser::query::{Definition, OperationDefinition};
+
+    let Ok(document) = graphql_parser::parse_query::<String>(query) else {
+        return false;
+    };
+    document.definitions.iter().any(|definition| {
+        let Definition::Operation(OperationDefinition::Mutation(mutation)) = definition else {
+            return false;
+        };
+        operation_name.is_none_or(|name| mutation.name.as_deref() == Some(name))
+    })
 }
 
 /// Whether the operation a GraphQL request selects is a mutation, which may
-/// commit; a malformed one that starts as a mutation counts as one.
+/// commit; a malformed one that starts as a mutation counts as one. A
+/// document holding several operations runs the one `operationName` names.
 pub(crate) fn graphql_is_write(
     query: &str,
     operation_name: Option<&str>,
     limits: QueryLimits,
 ) -> bool {
-    graphql_operation(query, operation_name, limits).1
-}
-
-/// The permission and write flag of the operation the request selects: a
-/// document holding several operations runs the one `operationName` names.
-fn graphql_operation(
-    query: &str,
-    operation_name: Option<&str>,
-    limits: QueryLimits,
-) -> (NodePermission, bool) {
     match parse_request_with_limits(query, None, operation_name, limits) {
-        Ok(ParsedOperation::Mutation { mutations, .. }) => {
-            if mutations
-                .iter()
-                .any(|m| m.mutation_type == query::MutationType::Delete)
-            {
-                (NodePermission::DocumentDelete, true)
-            } else {
-                (NodePermission::DocumentUpdate, true)
-            }
-        }
-        Err(_) if query.trim_start().starts_with("mutation") => {
-            (NodePermission::DocumentRead, true)
-        }
-        _ => (NodePermission::DocumentRead, false),
+        Ok(ParsedOperation::Mutation { .. }) => true,
+        Ok(_) => false,
+        Err(_) => query.trim_start().starts_with("mutation"),
     }
 }
 
@@ -198,35 +186,23 @@ pub(crate) fn mark_write_error_outcome(response: &mut QueryResponse, is_write: b
 /// Accepts JSON body: { query, operationName?, variables? }
 /// Identity is extracted from the Authorization header and used for ACP checks.
 ///
-/// # NAC Permission Model
+/// # Node access
 ///
-/// Permission is determined by parsing the query:
-/// - Query operations require `DocumentRead` permission
-/// - Delete mutations require `DocumentDelete` permission
-/// - Other mutations require `DocumentUpdate` permission
-///
-/// This matches Go DefraDB's per-operation permission model where each
-/// operation type has its own permission requirement.
+/// The query engine decides node access for the operation, as Go's database
+/// does: a refusal is a GraphQL error in a `200` response, as Go answers.
 pub async fn graphql(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Json(mut request): Json<QueryRequest>,
-) -> crate::Result<Json<QueryResponse>> {
+) -> crate::Result<Response> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
-    // Enforce NAC permission before executing the query
-    let (permission, is_write) = graphql_operation(
+    let is_write = graphql_is_write(
         &request.query,
         request.operation_name.as_deref(),
         state.query_limits,
     );
-    require_permission(&state, &identity, permission)
-        .await
-        .map_err(|error| match is_write {
-            true => error.write_aborted(),
-            false => error,
-        })?;
 
     // Wire identity from Authorization header into the request
     request.identity = identity.did().cloned();
@@ -236,7 +212,7 @@ pub async fn graphql(
     if response.has_errors() {
         tracing::warn!(errors = ?response.errors, "GraphQL POST query returned errors");
     }
-    Ok(Json(response))
+    Ok(json_response(response))
 }
 
 /// GraphQL GET request query parameters.
@@ -253,24 +229,29 @@ pub struct GraphqlQueryParams {
 /// Accepts query parameters: ?query=...&operationName=...&variables=...
 /// Identity is extracted from the Authorization header and used for ACP checks.
 ///
-/// Requires `DocumentRead` permission when NAC is enabled (GET is read-only).
+/// GET runs reads only: a request that could run a mutation (a mutation the
+/// document holds, or the one `operationName` names) is refused with a 400
+/// before anything runs (`defra.http.graphql_get_read_only`). Go runs it;
+/// mutations go through `POST /graphql`. The query engine decides node
+/// access, as for [`graphql`].
 pub async fn graphql_get(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     Query(params): Query<GraphqlQueryParams>,
-) -> crate::Result<Json<QueryResponse>> {
+) -> crate::Result<Response> {
+    if selects_mutation(&params.query, params.operation_name.as_deref()) {
+        return Err(HttpError::BadRequest(GET_MUTATION_REFUSED.to_owned()).write_aborted());
+    }
+
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &params.query)?;
-
-    // GET is always a read operation
-    require_permission(&state, &identity, NodePermission::DocumentRead).await?;
 
     let variables: Option<JsonValue> = match params.variables {
         Some(v) => match serde_json::from_str(&v) {
             Ok(parsed) => Some(parsed),
             Err(e) => {
                 tracing::warn!(error = %e, "Invalid JSON in variables query parameter");
-                return Ok(Json(QueryResponse::error(format!(
+                return Ok(json_response(QueryResponse::error(format!(
                     "invalid JSON in 'variables' parameter: {}",
                     e
                 ))));
@@ -295,7 +276,7 @@ pub async fn graphql_get(
     if response.has_errors() {
         tracing::warn!(errors = ?response.errors, "GraphQL GET query returned errors");
     }
-    Ok(Json(response))
+    Ok(json_response(response))
 }
 
 /// Extended GraphQL request with optional transaction ID.
@@ -329,25 +310,21 @@ pub struct TransactionalQueryRequest {
 ///
 /// Header takes precedence if both are provided.
 ///
-/// # NAC Permission Model
+/// # Node access
 ///
-/// Permission is determined by parsing the query:
-/// - Query operations require `DocumentRead` permission
-/// - Delete mutations require `DocumentDelete` permission
-/// - Other mutations require `DocumentUpdate` permission
-///
-/// This matches Go DefraDB's per-operation permission model.
+/// The query engine decides node access, as for [`graphql`]. Opening an SSE
+/// subscription asks the core for `get-collection`, the permission Go's
+/// read checks, before the stream starts.
 pub async fn graphql_transactional(
     State(state): State<AppState>,
     identity: ExtractIdentity,
     headers: HeaderMap,
     Json(request): Json<TransactionalQueryRequest>,
-) -> crate::Result<axum::response::Response> {
+) -> crate::Result<Response> {
     // Validate encrypted field queries require P2P
     check_encrypted_fields(&state, &request.query)?;
 
-    // Enforce NAC permission before executing the query
-    let (permission, is_write) = graphql_operation(
+    let is_write = graphql_is_write(
         &request.query,
         request.operation_name.as_deref(),
         state.query_limits,
@@ -367,7 +344,11 @@ pub async fn graphql_transactional(
             state.query_limits,
         );
     if subscription && wants_sse(&headers) {
-        require_permission(&state, &identity, permission).await?;
+        state
+            .executor
+            .check_node_access_as(&identity.context(), NodePermission::CollectionGet)
+            .await
+            .map_err(|error| http_error_from_backend_message(error.to_string()))?;
         // Validate before opening the stream. The per-event path enforces the
         // same rules, but by then the only place left to report a failure is
         // the log -- the caller would hold a healthy stream that never fires.
@@ -402,12 +383,6 @@ pub async fn graphql_transactional(
 
     let mut response = match txn_id {
         Some(txn_id_str) => {
-            require_permission(&state, &identity, permission)
-                .await
-                .map_err(|error| match is_write {
-                    true => error.write_aborted(),
-                    false => error,
-                })?;
             let handle = match txn_id_str.parse() {
                 Ok(h) => h,
                 Err(_) => {
@@ -419,22 +394,19 @@ pub async fn graphql_transactional(
                         false => error,
                     };
                     let response = QueryResponse::error(error);
-                    return Ok(Json(response).into_response());
+                    return Ok(json_response(response));
                 }
             };
             execute_in_txn_with_context(&state, &identity, query_request, handle).await
         }
-        // The permission check and the query run as one task on the query's
-        // worker, its storage reads with it.
         None => {
             let target = query::pooled::request_target(&query_request);
             let pool = state.pool.clone();
             let ran = workers::run_on(pool.as_ref(), target, move || async move {
-                require_permission(&state, &identity, permission).await?;
-                Ok::<_, HttpError>(execute_with_context(&state, &identity, query_request).await)
+                execute_with_context(&state, &identity, query_request).await
             })
             .await;
-            ran.map_err(|error| pool_failure("graphql", error))??
+            ran.map_err(|error| pool_failure("graphql", error))?
         }
     };
     mark_write_error_outcome(&mut response, is_write);
@@ -454,7 +426,7 @@ pub async fn graphql_transactional(
     if response.has_errors() {
         tracing::warn!(errors = ?response.errors, "GraphQL query returned errors");
     }
-    Ok(Json(response).into_response())
+    Ok(json_response(response))
 }
 
 /// SSE subscription handler.
@@ -478,149 +450,66 @@ async fn graphql_sse(
         HttpError::ServiceUnavailable("event bus is not available for subscriptions".to_string())
     })?;
 
-    let mut subscription = event_bus.subscribe_closing_on_overflow(&[events::EventName::Update]);
-    let query_str = request.query;
-    let operation_name = request.operation_name;
-    let variables = request.variables;
+    let subscription = event_bus.subscribe_closing_on_overflow(&[events::EventName::Update]);
     let did = identity.did().cloned();
-    // Updates the subscriber's own tagged requests made are skipped.
-    let origin = identity.context().origin().map(str::to_owned);
     let acting_did = did.as_ref().map(|d| d.as_str().to_string());
-    // Every per-event query presents the subscriber's bearer.
-    let bearer = defra_core::RequestContext::default().with_bearer(
-        acting_did.clone(),
-        did.as_ref()
-            .and_then(|did| identity.context().bearer_token_for(did.as_str())),
-    );
-
-    // Signing configuration is fixed; authorization is resolved for each event.
-    let signing_config = crate::query_context::resolve_signing_config(&state, &identity);
-
-    let subscription_doc_ids_filter = subscription_doc_ids_with_limits(
-        &query_str,
-        variables.as_ref(),
-        operation_name.as_deref(),
-        state.query_limits,
-    );
-
-    let query_limits = state.query_limits;
-    let executor = state.executor.clone();
-    let closing = state.edge.closing();
-
-    let stream = async_stream::stream! {
-        let mut closing = std::pin::pin!(closing);
-        // Subscribed above; now the request runs once as a plain request,
-        // raced with closing. An invalid request the plain path refuses (a
-        // filter naming an unknown field) is this stream's only result, as
-        // Go's is.
-        let mut open = QueryRequest::new(query_str.clone()).with_context(bearer.clone());
-        if did.is_some() {
-            open = open.with_identity(did.clone());
-        }
-        if let Some(ref op_name) = operation_name {
-            open = open.with_operation_name(op_name.clone());
-        }
-        if let Some(ref vars) = variables {
-            open = open.with_variables(vars.clone());
-        }
-        let check = async {
-            let dac_bypass = crate::query_context::resolve_dac_bypass(&state, &identity).await;
-            Some(execute_with_resolved_context(
-                &state.edge, executor.clone(), open, signing_config.clone(), dac_bypass, acting_did.clone(),
-            ).await)
-        };
-        let refused = match next_unless_closing(closing.as_mut(), check).await {
-            None => true,
-            Some(response) => match query::subscription::open_failure(&response) {
-                None => false,
-                // A check that may pass later does not end the stream, unlike
-                // Go's: the next update runs the query again.
-                Some(query::subscription::OpenFailure::Transient(error)) => {
-                    tracing::warn!(%error, "GraphQL subscription open check failed transiently; keeping the stream");
-                    false
-                }
-                Some(query::subscription::OpenFailure::Invalid(_)) => {
-                    if let Ok(json) = serde_json::to_string(&QueryResponse { data: None, ..response }) {
-                        yield Ok(Event::default().event("next").data(json));
-                    }
-                    true
-                }
-            },
-        };
-        while let Some(message) = match refused {
-            true => None,
-            false => next_unless_closing(closing.as_mut(), subscription.recv()).await,
-        } {
-            let dropped = subscription.check_and_reset_dropped();
-            if dropped != 0 {
-                tracing::warn!(dropped, "GraphQL subscription lost updates; ending stream for resynchronization");
-                break;
-            }
-            if let Some(update) = message.as_update() {
-                if !subscription_accepts_origin(origin.as_deref(), update.origin.as_deref()) {
-                    continue;
-                }
-                let event_doc_id = update.doc_id.clone();
-
-                if !subscription_accepts_doc_id(
-                    subscription_doc_ids_filter.as_deref(),
-                    &event_doc_id,
-                ) {
-                    continue;
-                }
-
-                let cid_str = update.cid.to_string();
-                let query_text = match subscription_to_scoped_query_with_limits(
-                    &query_str,
-                    &event_doc_id,
-                    &cid_str,
-                    operation_name.as_deref(),
-                    query_limits,
-                ) {
-                    Ok(query) => query,
-                    Err(error) => {
-                        tracing::warn!(error = %error, "failed to scope subscription query");
-                        break;
-                    }
-                };
-
-                let mut req = QueryRequest::new(query_text).with_context(bearer.clone());
-                if did.is_some() {
-                    req = req.with_identity(did.clone());
-                }
-                if let Some(ref op_name) = operation_name {
-                    req = req.with_operation_name(op_name.clone());
-                }
-                if let Some(ref vars) = variables {
-                    req = req.with_variables(vars.clone());
-                }
-                let dac_bypass = crate::query_context::resolve_dac_bypass(&state, &identity).await;
-                let response = execute_with_resolved_context(
-                    &state.edge, executor.clone(), req, signing_config.clone(), dac_bypass, acting_did.clone(),
-                ).await;
-
-                // Empty successful results may be filtered by document authorization.
-                if !response.has_errors() && !response_has_data(&response) {
-                    continue;
-                }
-
-                let failed = response.has_errors();
-                match serde_json::to_string(&response) {
-                    Ok(json) => yield Ok(Event::default().event("next").data(json)),
-                    Err(error) => {
-                        tracing::warn!(%error, "failed to serialize subscription response");
-                        break;
-                    }
-                };
-                if failed { break; }
-            }
-        }
-
-        // Stream ended — send complete event
-        yield Ok(Event::default().event("complete").data("{}"));
+    // Every per-event query presents the subscriber's bearer; the delivery
+    // skips the updates the subscriber's own tagged requests made.
+    let context = defra_core::RequestContext::default()
+        .with_bearer(
+            acting_did.clone(),
+            did.as_ref()
+                .and_then(|did| identity.context().bearer_token_for(did.as_str())),
+        )
+        .with_origin(identity.context().origin().map(str::to_owned));
+    let subscriber = SubscriptionRequest {
+        query: request.query,
+        operation_name: request.operation_name,
+        variables: request.variables,
+        identity: did,
+        context,
+        limits: state.query_limits,
     };
+    let closing = state.edge.closing();
+    // Signing configuration is fixed; authorization is resolved for each event.
+    let queries = SubscriberQueries {
+        signing_config: crate::query_context::resolve_signing_config(&state, &identity),
+        acting_did,
+        state,
+        identity,
+    };
+    Ok(sse(delivery::graphql(
+        subscription,
+        subscriber,
+        closing,
+        queries,
+    )))
+}
 
-    Ok(Sse::new(stream))
+/// The queries a GraphQL subscription runs, in its subscriber's context.
+struct SubscriberQueries {
+    state: AppState,
+    identity: ExtractIdentity,
+    signing_config: Option<defra_core::signing::SigningConfig>,
+    acting_did: Option<String>,
+}
+
+impl DeliveryQuery for SubscriberQueries {
+    fn run(&self, request: QueryRequest) -> MaybeBoxFuture<'_, QueryResponse> {
+        Box::pin(async move {
+            let dac_bypass =
+                crate::query_context::resolve_dac_bypass(&self.state, &self.identity).await;
+            execute_with_resolved_context(
+                &self.state.edge,
+                self.state.executor.clone(),
+                request,
+                self.signing_config.clone(),
+                dac_bypass,
+                self.acting_did.clone(),
+            )
+            .await
+        })
+    }
 }
 
 /// GraphQL WebSocket handler for subscriptions.
@@ -757,23 +646,42 @@ mod tests {
 
     #[test]
     fn a_malformed_mutation_is_still_a_write() {
-        assert_eq!(
-            graphql_operation("mutation { add_User(", None, QueryLimits::default()),
-            (NodePermission::DocumentRead, true)
-        );
+        assert!(graphql_is_write(
+            "mutation { add_User(",
+            None,
+            QueryLimits::default()
+        ));
     }
 
     #[test]
-    fn the_operation_a_request_names_decides_its_permission() {
+    fn the_operation_a_request_names_decides_whether_it_writes() {
         let document =
             "query Read { User { name } } mutation Write { add_User(input: {}) { _docID } }";
-        assert_eq!(
-            graphql_operation(document, Some("Write"), QueryLimits::default()),
-            (NodePermission::DocumentUpdate, true)
-        );
-        assert_eq!(
-            graphql_operation(document, Some("Read"), QueryLimits::default()),
-            (NodePermission::DocumentRead, false)
-        );
+        assert!(graphql_is_write(
+            document,
+            Some("Write"),
+            QueryLimits::default()
+        ));
+        assert!(!graphql_is_write(
+            document,
+            Some("Read"),
+            QueryLimits::default()
+        ));
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.http.graphql_get_read_only")]
+    fn a_get_refuses_every_mutation_it_could_run() {
+        let document =
+            "query Read { User { name } } mutation Write($name: String!) { add_User(input: {name: $name}) { _docID } }";
+        assert!(selects_mutation(document, Some("Write")));
+        assert!(selects_mutation(document, None));
+        assert!(!selects_mutation(document, Some("Read")));
+        assert!(selects_mutation(
+            "mutation { add_User(input: {}) { _docID } }",
+            None
+        ));
+        assert!(!selects_mutation("{ User { name } }", None));
+        assert!(!selects_mutation("mutation { add_User(", None));
     }
 }

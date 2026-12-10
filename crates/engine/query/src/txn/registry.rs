@@ -227,6 +227,21 @@ pub trait TransactionRegistry: MaybeSendSync + 'static {
         .into())
     }
 
+    /// Go's `checkNodeAccess`: refuse unless the caller `context` names
+    /// holds `permission`, and each permission Go checks before it, with
+    /// `not authorized to perform operation. Permission: <first missing>`.
+    /// The grants are read in the transaction `context` carries if it
+    /// carries one, so the decision is validated at its commit. A registry
+    /// with no node access control, as this default, refuses nothing.
+    async fn check_node_access_as(
+        &self,
+        context: &RequestContext,
+        permission: acp::nac::NodePermission,
+    ) -> crate::Result<()> {
+        let _ = (context, permission);
+        Ok(())
+    }
+
     /// Apply the Go collection patch `patch`, with `migration` as the
     /// migration to the version it adds, for the caller `context` names.
     async fn patch_collection_as(

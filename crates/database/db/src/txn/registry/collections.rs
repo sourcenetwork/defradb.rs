@@ -1,6 +1,7 @@
 //! Collection listing, activation and deletion inside a transaction.
 
 use super::*;
+use crate::collection::ops::version::remaining_schema_head;
 use rapidhash::HashSetExt;
 use storage::corekv::OnCommit;
 
@@ -428,6 +429,45 @@ where
                     }
                 }
                 drop(blockstore);
+
+                let deleting_versions: rapidhash::RapidHashSet<&str> =
+                    deleting.iter().map(String::as_str).collect();
+                let deleting_collection_ids: rapidhash::RapidHashSet<&str> = versions
+                    .iter()
+                    .filter(|version| deleting.contains(&version.version_id))
+                    .map(|version| version.collection_id.as_str())
+                    .collect();
+                for collection_id in deleting_collection_ids {
+                    let current_head = txn
+                        .schema_head(collection_id)
+                        .map(|(heads, _)| heads.clone())
+                        .or_else(|| {
+                            db.schema_heads
+                                .get(collection_id)
+                                .map(|(heads, _)| heads.clone())
+                        });
+                    let (_, remaining_head) = remaining_schema_head(
+                        &versions,
+                        collection_id,
+                        &deleting_versions,
+                        current_head.as_deref(),
+                    );
+                    if let Some((cid, height)) = remaining_head {
+                        txn.stage_schema_head(collection_id, cid, height);
+                        let schema_heads = std::sync::Arc::clone(&db.schema_heads);
+                        let head_collection_id = collection_id.to_owned();
+                        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                            schema_heads.insert(head_collection_id, (vec![cid], height));
+                        })))?;
+                    } else {
+                        txn.clear_schema_head(collection_id);
+                        let schema_heads = std::sync::Arc::clone(&db.schema_heads);
+                        let head_collection_id = collection_id.to_owned();
+                        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                            schema_heads.remove(&head_collection_id);
+                        })))?;
+                    }
+                }
 
                 let db = db.clone();
                 txn.on_commit(OnCommit::Ordered(Box::new(move || {

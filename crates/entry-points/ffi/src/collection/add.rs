@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use crate::request::Request;
 use crate::target::go_string;
 use crate::types::DefraResult;
@@ -34,7 +32,7 @@ pub unsafe fn defra_collection_add_with(
     if_exists: schema::IfExists,
 ) -> DefraResult {
     ffi_entry! {
-        let request = try_ffi!(Request::begin(node_ptr, identity_ptr, NodePermission::CollectionPatch));
+        let request = try_ffi!(Request::resolve(node_ptr, identity_ptr));
         let sdl = go_string(sdl);
         let context = request.context();
         match request.target.txn_id() {

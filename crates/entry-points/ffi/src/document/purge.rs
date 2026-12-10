@@ -1,7 +1,5 @@
 use std::ffi::c_char;
 
-use acp::nac::NodePermission;
-
 use super::run::DocumentCall;
 use crate::state::NODES;
 use crate::target::go_string;
@@ -35,7 +33,7 @@ pub unsafe fn defra_document_purge(
             .map(|id| document::DocID::from_string(id))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| DefraResult::error(e.to_string())));
-        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr, NodePermission::CollectionTruncate));
+        let call = try_ffi!(DocumentCall::begin(node_ptr, &opts, identity_ptr));
         let target = call.target().clone();
         let registry = try_ffi!(NODES
             .get(target.node(), |state| state.node.txn_registry().clone())

@@ -34,13 +34,6 @@ where
     ) -> crate::Result<bool> {
         Ok(NacManager::check_permission(self, identity, permission).await?)
     }
-    async fn check_permissions(
-        &self,
-        identity: &Did,
-        permissions: &[NodePermission],
-    ) -> Vec<Result<bool>> {
-        NacManager::check_permissions(self, identity, permissions).await
-    }
     async fn check_permissions_in_memory(
         &self,
         identity: &Did,

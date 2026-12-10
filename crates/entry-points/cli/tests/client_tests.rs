@@ -212,7 +212,6 @@ fn test_client_context_with_identity() {
         identity_key_bytes: None,
         authorized_account: None,
         tx_id: None,
-        development: false,
         verbose: false,
         edge: edge::testing::edge(),
     };
