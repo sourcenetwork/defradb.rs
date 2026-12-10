@@ -7,9 +7,9 @@ use integration_test::test_case::TestCase;
 use serde_json::json;
 
 use super::fts_support::{
-    add_article_about, add_indexed_collection, indexed_schema, not_scoring, scoring,
-    unordered_chunks,
+    add_indexed_collection, indexed_schema, not_scoring, scoring, unordered_chunks,
 };
+use super::rank_support::add_article_about;
 use super::support::CHUNKS;
 
 #[test]

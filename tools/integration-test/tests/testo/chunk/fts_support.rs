@@ -1,7 +1,7 @@
 //! Shared helpers for searching an article's passages with BM25: the `@fulltext`
 //! a chunked field is given indexes the chunks' `text`.
 
-use integration_test::actions::{Actions, AddCollection, AddDoc, Request};
+use integration_test::actions::{Actions, AddCollection, Request};
 use integration_test::m;
 use integration_test::scenario::{Common, Text};
 use serde_json::{json, Value};
@@ -47,33 +47,6 @@ pub fn add_indexed_collection(sdl: Text, node: Option<&str>) -> Actions {
     AddCollection {
         sdl,
         common: on(node),
-        ..Default::default()
-    }
-    .into()
-}
-
-/// Adds an article titled `title` with a paragraph per topic, as `identity`.
-pub fn add_article_about(title: &str, topics: &[&str], identity: Option<u64>) -> Actions {
-    add_article_about_on(title, topics, identity, None)
-}
-
-pub fn add_article_about_on(
-    title: &str,
-    topics: &[&str],
-    identity: Option<u64>,
-    node: Option<&str>,
-) -> Actions {
-    let body: String = topics
-        .iter()
-        .enumerate()
-        .map(|(i, topic)| paragraph(i, topic, i + 1 == topics.len()))
-        .collect();
-    let mut common = on(node);
-    common.identity_seed = identity;
-    AddDoc {
-        collection: "Article".into(),
-        doc_map: Some(json!({ "title": title, "body": body })),
-        common,
         ..Default::default()
     }
     .into()
