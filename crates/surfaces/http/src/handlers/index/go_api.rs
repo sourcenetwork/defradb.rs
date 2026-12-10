@@ -190,7 +190,7 @@ pub async fn go_create_index(
         })?;
     }
 
-    let fields = request
+    let fields: Vec<schema::IndexedFieldDescription> = request
         .fields
         .into_iter()
         .map(|field| schema::IndexedFieldDescription {
