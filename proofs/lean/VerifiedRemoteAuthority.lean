@@ -172,6 +172,31 @@ inductive Evidence where
   | unreachable
   deriving DecidableEq
 
+/-- A permission can be reused only within the configured age of the root
+the light client has authenticated. The age includes elapsed monotonic time.
+This is the decision-state check in the Rust Vera provider. -/
+def reuseDecision (age period : Nat) (sameRoot : Bool) : Bool :=
+  -- Both the current root and the exclusive age limit must agree.
+  sameRoot && decide (age < period)
+
+/-- At or after expiry, the cache cannot answer even under the same root. -/
+theorem no_reuse_at_expiry (age period : Nat) (sameRoot : Bool)
+    (expired : period ≤ age) : reuseDecision age period sameRoot = false := by
+  -- At expiry the age check is false for either root comparison.
+  simp [reuseDecision, Nat.not_lt.mpr expired]
+
+/-- A changed root never supports an old decision, whatever its age. -/
+theorem no_reuse_at_changed_root (age period : Nat) :
+    reuseDecision age period false = false := by
+  -- A false root comparison makes the whole check false.
+  rfl
+
+/-- A current root inside the configured period can answer from cache. -/
+theorem reuse_inside_period (age period : Nat) (fresh : age < period) :
+    reuseDecision age period true = true := by
+  -- With the root matching, the fresh revision makes the check true.
+  simp [reuseDecision, fresh]
+
 /-- What this node still owes the provider about the document. -/
 structure OwedOnDocument where
   /-- A registration is owed: `some true` when its recorded creator is the

@@ -313,9 +313,13 @@ fn an_add_whose_kept_collections_keep_changing_stops() {
     .unwrap()
 }
 
+/// The plain add re-runs its attempt on a lost commit, so it answers the
+/// refusal a fresh caller would get instead of passing the engine's conflict
+/// text on: the same definition added beside it is refused as existing, and
+/// the caller never sees "transaction conflict".
 #[test]
 #[mantra_macros::req_test("defra.collection_version.define.if_missing.concurrent")]
-fn without_the_option_a_lost_commit_is_a_conflict() {
+fn without_the_option_a_lost_commit_reruns_and_refuses_the_existing_collection() {
     workers::block_on(async {
         let (db, script) = racing();
         script.while_staging.push(vec![Other::Add(USERS)]);
@@ -332,11 +336,14 @@ fn without_the_option_a_lost_commit_is_a_conflict() {
             ),
             "{error:?}"
         );
+        assert_eq!(error.to_string(), "collection already exists. Name: Users");
         assert!(
-            error.to_string().contains("transaction conflict"),
+            !error.to_string().contains("transaction conflict"),
             "{error}"
         );
-        assert_eq!(script.transactions.load(Ordering::SeqCst), 0);
+        // One engine-retried transaction: the outer call, whose second attempt
+        // is the one that refuses.
+        assert_eq!(script.transactions.load(Ordering::SeqCst), 1);
     })
     .unwrap()
 }

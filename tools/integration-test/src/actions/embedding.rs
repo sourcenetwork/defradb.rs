@@ -38,6 +38,22 @@ pub fn embedding_of(text: &str) -> Vec<f64> {
         .collect()
 }
 
+/// What the Ollama `prompt` endpoint answers for `text`: 2-dimensional vector
+/// counting `rivers` and `music`, so switches from OpenAI (3d) to Ollama (2d)
+/// exercise both provider and dimension changes.
+pub fn prompt_embedding_of(text: &str) -> Vec<f64> {
+    ["rivers", "music"]
+        .iter()
+        .map(|word| text.matches(word).count() as f64)
+        .collect()
+}
+
+/// The URL of the test model that answers each vector moved by `shift`, for
+/// a node whose `@embedding` gives no URL of its own.
+pub fn shifted_model_url(shift: u32) -> String {
+    format!("{}{SHIFT_PATH}{shift}", model().url)
+}
+
 /// An OpenAI-compatible model on a local port that records every text it
 /// embeds under the model name it was asked with.
 struct Model {
@@ -54,12 +70,6 @@ struct Model {
     /// The model names that answer each request only after this many ms.
     delays: Atom<Vec<(String, u64)>>,
     runs: AtomicU64,
-}
-
-/// The URL of the test model that answers each vector moved by `shift`, for
-/// a node whose `@embedding` gives no URL of its own.
-pub fn shifted_model_url(shift: u32) -> String {
-    format!("{}{SHIFT_PATH}{shift}", model().url)
 }
 
 fn model() -> &'static Model {
@@ -267,8 +277,17 @@ fn answer(mut stream: TcpStream) {
         std::thread::sleep(std::time::Duration::from_millis(*ms));
     }
     let body = match prompt {
-        // Ollama's answer is normalized, so it may not be all zeros.
-        Some(text) => json!({ "embedding": [1.0, text.len() as f64] }),
+        Some(text) => {
+            // Ollama's answer is normalized, so it may not be all zeros: a
+            // text naming neither word answers its length instead.
+            let counted = prompt_embedding_of(text);
+            let embedding: Vec<f64> = if counted.iter().all(|v| *v == 0.0) {
+                vec![1.0, text.len() as f64]
+            } else {
+                counted.iter().map(|v| v + shift).collect()
+            };
+            json!({ "embedding": embedding })
+        }
         None => json!({ "data": data }),
     }
     .to_string();

@@ -256,6 +256,14 @@ impl DeferredMerges {
             .any(|key| matches!(key, WaitKey::Document(_)))
     }
 
+    /// Whether any deferred composite awaits a linked block CID (such as a
+    /// parent commit's field block `sourceCID`).
+    pub(crate) fn awaits_blocks(&self) -> bool {
+        self.waiters
+            .keys()
+            .any(|key| matches!(key, WaitKey::Block(_)))
+    }
+
     pub(crate) fn has_ready(&self) -> bool {
         !self.ready.is_empty()
     }
