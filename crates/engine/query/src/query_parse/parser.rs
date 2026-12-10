@@ -18,6 +18,7 @@ use crate::mapper::{
 };
 
 use super::aggregates::{parse_aggregate_field, parse_group_by_value, parse_top_level_aggregate};
+use super::chunk_order::{parse_chunk_context_field, parse_chunk_page_field};
 use super::explain::{
     check_field_explain_directive, parse_exhaustive_directive, parse_explain_directive,
 };
@@ -871,7 +872,11 @@ fn apply_limits_to_requestable(requestable: &mut Requestable, limits: QueryLimit
                 }
             }
         }
-        Requestable::Field(_) | Requestable::Similarity(_) | Requestable::FullTextSearch(_) => {}
+        Requestable::Field(_)
+        | Requestable::Similarity(_)
+        | Requestable::FullTextSearch(_)
+        | Requestable::ChunkContext(_)
+        | Requestable::ChunkPage(_) => {}
     }
 
     Ok(())
@@ -1219,6 +1224,14 @@ fn push_unique(
             mapping.add(index, "BM25");
             mapping.add_render_key(index, fts.output_name());
         }
+        Requestable::ChunkContext(_) => {
+            mapping.add(index, "context");
+            mapping.add_render_key(index, "context");
+        }
+        Requestable::ChunkPage(_) => {
+            mapping.add(index, "page");
+            mapping.add_render_key(index, "page");
+        }
     }
     fields.push(requestable);
 }
@@ -1263,6 +1276,24 @@ pub(super) fn parse_selection_set<'source>(
                     };
 
                     push_unique(&mut fields, &mut mapping, Requestable::Similarity(sim));
+                    continue;
+                }
+
+                // The chunks around each place a chunk appears, and a page of
+                // its parent's text, both read the parent in order. A leaf of
+                // that name is an ordinary field of the collection.
+                if field_name == "context" && !field.selection_set.items.is_empty() {
+                    let context = parse_chunk_context_field(field, variables)?;
+                    push_unique(
+                        &mut fields,
+                        &mut mapping,
+                        Requestable::ChunkContext(context),
+                    );
+                    continue;
+                }
+                if field_name == "page" && !field.selection_set.items.is_empty() {
+                    let page = parse_chunk_page_field(field, variables)?;
+                    push_unique(&mut fields, &mut mapping, Requestable::ChunkPage(page));
                     continue;
                 }
 

@@ -1,6 +1,7 @@
 mod add;
 mod await_patch;
 mod delete;
+mod embedding_status;
 mod get;
 mod patch;
 mod prune_history;
@@ -12,6 +13,7 @@ mod truncate;
 pub use add::AddCollection;
 pub use await_patch::Await;
 pub use delete::DeleteCollection;
+pub use embedding_status::EmbeddingStatus;
 pub use get::GetCollections;
 pub use patch::PatchCollection;
 pub use prune_history::PruneHistory;

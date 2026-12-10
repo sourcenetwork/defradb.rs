@@ -8,7 +8,7 @@
 \* Every edit is a commit of the text that names the commits it was made on,
 \* so the edits form a history, and a peer merges an edit only after the ones
 \* it was made on. The commits no other commit names are the heads. The text
-\* that shows is the winner's: the highest commit, then the bigger text, then
+\* that shows is the LWW winner's: the highest commit, then the bigger text, then
 \* the bigger commit, the same way on every peer.
 \*
 \* An edit writes the text, deletes the chunk documents the new text does not
@@ -59,6 +59,9 @@
 \* by ID even when the winner's document is there (KeepWinner off): a third
 \* peer gets the winner's chunk early, merges the winning edit alone and
 \* deletes it, then merges the other edit and needs it again.
+\*
+\* This model follows LWW edits. ChunkMerge.tla checks source agreement
+\* for the bounded Text CRDT case where two heads leave a new combined value.
 \*
 \* Code it models:
 \*   crates/database/db/src/chunk/sync/mod.rs      ChunkWrites::sync_chunks (an edit's deletes and creates)

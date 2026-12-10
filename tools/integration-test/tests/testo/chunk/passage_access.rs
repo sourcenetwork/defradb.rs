@@ -13,7 +13,7 @@ use integration_test::USER_ACP_POLICY;
 use serde_json::{json, Value};
 
 use super::access_support::{ALICE, BOB};
-use super::embed_support::{model_embedded, paragraph};
+use super::embed_support::{model_embedded, paragraph, vectors_written};
 use super::passage_support::{add_exact_collection, explained_passages, passages_as};
 use super::rank_support::{
     add_article, add_article_about, body_about, score, CHUNK_FIELDS, CHUNK_VECTOR_INDEX,
@@ -87,6 +87,7 @@ fn nearest_to(vector: &str, expected: Value) -> Actions {
 #[mantra_macros::req_test("defra.chunk.passage.access")]
 fn a_page_holds_only_chunks_the_reader_may_read() {
     let mut actions = alice_secret_and_public();
+    actions.push(vectors_written(None));
     actions.extend([
         passages_as(", limit: 1", secret(), Some(ALICE)),
         passages_as(", limit: 1", public(), Some(BOB)),
@@ -131,6 +132,7 @@ fn a_deleted_article_and_a_replaced_paragraph_leave_the_page() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         nearest_to(
             "[1, 0, 0]",
             json!([{ "sim": 0.0, "source": { "title": m::nonempty_string() } }]),
@@ -170,10 +172,12 @@ fn shown(rows: u64) -> Value {
 #[mantra_macros::req_test("defra.chunk.passage.hidden_counts")]
 fn execute_explain_counts_only_the_passages_shown() {
     let mut actions = alice_secret();
+    actions.push(vectors_written(None));
     actions.extend([
         passages_as(", limit: 1", json!([]), Some(BOB)),
         explained_passages(", limit: 1", "text", shown(0), Some(BOB)),
         add_article_about("public", &["engines"], None),
+        vectors_written(None),
         explained_passages(", limit: 1", "text", shown(1), Some(ALICE)),
         explained_passages(", limit: 1", "text", shown(1), Some(BOB)),
         // Bob sees one chunk, so his page of two is short and every chunk is read.

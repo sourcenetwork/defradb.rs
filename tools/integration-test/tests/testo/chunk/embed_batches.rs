@@ -1,14 +1,17 @@
-use integration_test::actions::{EmbeddingModel, Request};
-use integration_test::scenario::{Common, Text};
+use integration_test::actions::{EmbeddingModel, Outcome};
+use integration_test::scenario::Common;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
 
-use super::embed_failure::MODEL_FAILED;
 use super::embed_support::{
-    add_embedded_collection, chunks_have_vectors, chunks_of, embedding_input, model_embedded,
+    add_embedded_collection, chunks_have_vectors, chunks_of, embedding_input,
+    embedding_status_within, model_embedded, vectors_written,
 };
-use super::support::{add_article, gql, update_article};
+use super::support::{add_article, update_article};
+
+/// Long enough for every page of the slow model to come back.
+const SLOW_EDIT_MILLIS: u64 = 300_000;
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.batches")]
@@ -20,8 +23,10 @@ fn a_large_edit_embeds_all_its_chunks_in_bounded_batches() {
         model_embedded(&[]),
         add_embedded_collection(None),
         add_article(&initial.concat(), "article"),
+        vectors_written(None),
         model_embedded(&[embedding_input(&initial[0])]),
         update_article("article", &edited.concat()),
+        vectors_written(None),
         EmbeddingModel {
             expected_max_batch: Some(256),
             expected_data: json!({ "embedded": expected }),
@@ -39,38 +44,36 @@ fn a_large_edit_embeds_all_its_chunks_in_bounded_batches() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.batches")]
-fn a_failed_batch_leaves_the_article_and_chunks_unchanged() {
+fn a_failed_call_of_a_write_embeds_no_text_twice() {
+    // The second page's call is asked three times, all three fail, so its
+    // texts stay owed on their own.
     let initial = chunks_of(1, "music");
-    let edited = chunks_of(257, "rivers");
+    let edited = chunks_of(512, "rivers");
+    let expected: Vec<_> = edited.iter().map(|chunk| embedding_input(chunk)).collect();
     TestCase::from_actions(vec![
         model_embedded(&[]),
         add_embedded_collection(None),
         add_article(&initial.concat(), "article"),
+        vectors_written(None),
+        model_embedded(&[embedding_input(&initial[0])]),
         EmbeddingModel {
-            reject_text: Some("Paragraph 256 ".into()),
+            outcomes: vec![Outcome::Ok, Outcome::Fail, Outcome::Fail, Outcome::Fail],
             ..Default::default()
         }
         .into(),
-        Request {
-            request: Text::concat([
-                Text::from(r#"mutation { update_Article(docID: ""#),
-                Text::reference("article"),
-                Text::from(format!(
-                    r#"", input: {{body: "{}"}}) {{ _docID }} }}"#,
-                    gql(&edited.concat())
-                )),
-            ]),
-            expected_error: Some(MODEL_FAILED.into()),
+        update_article("article", &edited.concat()),
+        vectors_written(None),
+        // Each text once: a failed call answered none of its texts.
+        EmbeddingModel {
+            expected_data: json!({ "embedded": expected }),
+            common: Common {
+                unordered: vec!["/embedded".into()],
+                ..Default::default()
+            },
             ..Default::default()
         }
         .into(),
-        Request {
-            request: "query { Article { body } }".into(),
-            expected_data: json!({ "Article": [{ "body": initial.concat() }] }),
-            ..Default::default()
-        }
-        .into(),
-        chunks_have_vectors(&initial, None),
+        chunks_have_vectors(&edited, None),
     ])
     .execute();
 }
@@ -78,8 +81,7 @@ fn a_failed_batch_leaves_the_article_and_chunks_unchanged() {
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.batches")]
 fn each_window_of_a_slow_edit_gets_its_own_deadline() {
-    // 13 batches of 256: four rounds of the endpoint's four requests at 25 s
-    // each, 100 s in all, past one 75 s deadline but 25 s per window.
+    // 13 requests of 256 at 25 s each: longer than one 75 s deadline in all.
     let initial = chunks_of(1, "music");
     let edited = chunks_of(3073, "rivers");
     TestCase {
@@ -94,13 +96,17 @@ fn each_window_of_a_slow_edit_gets_its_own_deadline() {
             }
             .into(),
             update_article("article", &edited.concat()),
+            embedding_status_within(
+                json!({ "pending": 0, "failing": 0 }),
+                SLOW_EDIT_MILLIS,
+                None,
+            ),
             chunks_have_vectors(&edited, None),
         ]
         .into_iter()
         .map(Into::into)
         .collect(),
-        // The HTTP and CLI clients give up on one request after 30 s, before
-        // the 100 s this write takes.
+        // Only the in-process client, so the test pays the slow model once.
         client_types: Some(&[ClientType::InProcess]),
         ..Default::default()
     }

@@ -1,7 +1,10 @@
 //! Checks on chunk writes that arrive from peers.
 
 use document::{Document, NormalValue};
-use schema::{CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD, CHUNK_TEXT_FIELD};
+use schema::{
+    CollectionVersion, CHUNK_HASH_FIELD, CHUNK_SOURCE_CID_FIELD, CHUNK_SOURCE_ID_FIELD,
+    CHUNK_TEXT_FIELD,
+};
 
 use super::hash::text_hash;
 
@@ -14,27 +17,84 @@ pub enum ChunkMergeError {
     HashMismatch,
     #[error("a chunk's text and hash must both be strings")]
     NotText,
-    #[error("a chunk must arrive with its vector. Field: {0}")]
-    NoVector(String),
+    #[error("a chunk's vector must be {numbers}. Field: {field}", numbers = numbers(*.dimensions))]
+    NotVector { field: String, dimensions: usize },
 }
 
-/// Refuses a change to any stored field of a chunk, its vector included, a
-/// chunk whose text and hash aren't a matching pair, or one without its vector.
-/// Only an `encrypted` merge may leave them out, as fields this node can't read.
-/// A `first_block` of a chunk stored here may carry another vector: another
-/// node's model made the same chunk, and the vector's register keeps one on every node.
+fn numbers(dimensions: usize) -> String {
+    match dimensions {
+        0 => "a list of numbers".to_string(),
+        n => format!("{n} numbers"),
+    }
+}
+
+/// Refuses a delta of a chunk's vector that is no vector of the length its
+/// index declares. The delta alone decides, so every node decides the same
+/// whatever its chunk holds.
+pub fn check_vector_delta(
+    chunks: &CollectionVersion,
+    field: &str,
+    value: &NormalValue,
+) -> Result<(), ChunkMergeError> {
+    if chunks.chunk_of.is_none()
+        || !chunks
+            .vector_embeddings
+            .iter()
+            .any(|embedding| embedding.field_name == field)
+    {
+        return Ok(());
+    }
+    let dimensions = chunks
+        .indexes
+        .iter()
+        .filter(|index| {
+            index
+                .fields
+                .first()
+                .is_some_and(|first| first.name == field)
+        })
+        .find_map(|index| index.vector().map(|vector| vector.dimensions as usize))
+        .unwrap_or(0);
+    let length = match value {
+        NormalValue::Float32Array(vector) | NormalValue::NillableFloat32Array(Some(vector)) => {
+            vector.iter().all(|v| v.is_finite()).then_some(vector.len())
+        }
+        NormalValue::Float64Array(vector) | NormalValue::NillableFloat64Array(Some(vector)) => {
+            vector.iter().all(|v| v.is_finite()).then_some(vector.len())
+        }
+        NormalValue::IntArray(vector) | NormalValue::NillableIntArray(Some(vector)) => {
+            Some(vector.len())
+        }
+        _ => None,
+    };
+    match length {
+        Some(length) if length > 0 && (dimensions == 0 || length == dimensions) => Ok(()),
+        _ => Err(ChunkMergeError::NotVector {
+            field: field.to_string(),
+            dimensions,
+        }),
+    }
+}
+
+/// Refuses a change to any field of a chunk but its vectors, and a chunk whose
+/// text and hash aren't a matching pair. Only an `encrypted` merge may leave
+/// them out, as fields this node can't read. A vector may come later than its
+/// chunk, and may change: every node that made the chunk embeds it, and the
+/// vector's register keeps one on every node, so the writer's own block need
+/// not be the first.
 pub fn check_chunk_merge(
     old: Option<&Document>,
     merged: &Document,
     encrypted: bool,
-    first_block: bool,
 ) -> crate::Result<()> {
-    let vectors = merged
-        .collection()
-        .vector_embeddings
-        .iter()
-        .map(|embedding| embedding.field_name.as_str());
     if let Some(old) = old {
+        let is_vector = |field: &str| {
+            merged
+                .collection()
+                .vector_embeddings
+                .iter()
+                .any(|embedding| embedding.field_name == field)
+        };
         // The fixed fields count even when unset, so a merge can't fill one in.
         // Other unset fields don't: a field outside the schema is dropped later.
         let fixed = [
@@ -43,12 +103,10 @@ pub fn check_chunk_merge(
             CHUNK_HASH_FIELD,
             CHUNK_SOURCE_CID_FIELD,
         ];
-        let is_vector = |field: &str| vectors.clone().any(|vector| vector == field);
         if let Some(field) = fixed
             .into_iter()
-            .chain(vectors.clone())
             .chain(old.field_names())
-            .filter(|field| !(first_block && is_vector(field)))
+            .filter(|field| !is_vector(field))
             .find(|field| old.get(field) != merged.get(field))
         {
             return Err(ChunkMergeError::Changed(field.to_string()).into());
@@ -59,18 +117,7 @@ pub fn check_chunk_merge(
             if text_hash(text) != *hash {
                 return Err(ChunkMergeError::HashMismatch.into());
             }
-            // A later write of the same text reuses this chunk, so its text would have no vector.
-            let mut missing = vectors.filter(|field| {
-                merged
-                    .get(field)
-                    .is_none_or(|value| matches!(value, NormalValue::Null))
-            });
-            match missing.next() {
-                Some(field) if !encrypted => {
-                    Err(ChunkMergeError::NoVector(field.to_string()).into())
-                }
-                _ => Ok(()),
-            }
+            Ok(())
         }
         // The read path checks the hash once this node can read the text.
         (None, None) if encrypted => Ok(()),

@@ -2,10 +2,17 @@
 EXTENDS Naturals, FiniteSets
 
 \* Readers see scored passages in any storage order. Smaller numbers rank higher.
+\* A passage's rank is whatever the select scored it with: a vector similarity or
+\* a `BM25` over the chunk text. The model never looks at which one, only at the
+\* numbers, so both feed the same retention rules.
 \* Keep only the best books and their best passages as each passage arrives.
 \* The retained set must match sorting everything seen so far.
 \* Code: crates/engine/query/src/plan/grouped_similarity.rs, GroupedSimilarityNode::leaders,
-\* GroupedSimilarityNode::collect, and insert_passage.
+\* GroupedSimilarityNode::collect, and insert_passage, whose ranked rows
+\* `crates/engine/query/src/planner/builder/grouped_similarity.rs` admits from a
+\* `SIMILARITY` or a `BM25` alias, and whose scores
+\* `crates/engine/query/src/runner/query/nested_fulltext.rs` computes for a grouped
+\* chunk select.
 CONSTANTS CapBooks, CapPassages, Revisit
 VARIABLES seen, held, winners, filling
 

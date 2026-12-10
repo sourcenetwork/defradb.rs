@@ -68,6 +68,19 @@ pub(super) fn validate_chunks_not_modified(
                 ));
             }
         }
+        // The SDL moves it onto the chunks for the same reason: there are the passages.
+        for fulltext in &new_col.fulltext_indexes {
+            if new_col
+                .chunked_fields
+                .iter()
+                .any(|chunked| chunked.field_name == fulltext.field_name)
+            {
+                errs.push(format!(
+                    "a full-text index over a chunked field belongs to its chunk collection. Field: {}.{}",
+                    new_col.name, fulltext.field_name
+                ));
+            }
+        }
         for chunked in &old_col.chunked_fields {
             if new_col.field_by_name(&chunked.field_name).is_none() {
                 errs.push(format!(

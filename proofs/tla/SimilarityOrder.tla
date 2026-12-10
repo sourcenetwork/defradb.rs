@@ -11,6 +11,14 @@
 \* be scored. The alias filter reads the score, so it must run after scoring,
 \* or it drops every row for want of a score.
 \*
+\* A score may also come from a `BM25` over a chunk's text. Its scores are read
+\* from the inverted index for every document ahead of the plan, so that read
+\* never learns whether the reader may see the document. In the plan the BM25
+\* node sits below the access filter, which wraps it: the score goes on the row
+\* first, and the filter above drops the hidden row. Nobody reads a dropped
+\* row's score, so no hidden document's score is returned, ordered by or
+\* filtered on.
+\*
 \* What must never happen:
 \*   - a document the reader may not read is scored (INV_HiddenNeverScored);
 \*   - a finished query returns other rows than the readable, matching
@@ -26,6 +34,10 @@
 \*                                          filter, maybe_wrap_with_acp_filter, the scoring nodes, then
 \*                                          the alias filter)
 \*   crates/engine/query/src/mapper/filter/split.rs Filter::split_for_scores (the row part and the alias part)
+\*   crates/engine/query/src/planner/aggregates.rs Planner::add_bm25_nodes (the score is set on the row below the
+\*                                          access filter, which drops the hidden row after the score is on it)
+\*   crates/engine/query/src/runner/query/nested_fulltext.rs precompute_fulltext_scores (the index is read for every
+\*                                          document, and only the kept rows carry a score)
 EXTENDS Naturals, Sequences, FiniteSets  \* numbers, the step order, and sets
 
 CONSTANTS

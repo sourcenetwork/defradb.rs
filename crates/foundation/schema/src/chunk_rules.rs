@@ -85,6 +85,8 @@ pub enum ChunkSettingsChange {
     ChunkOf,
     /// The name of a parent or a chunk collection.
     Name,
+    /// The `@fulltext` a `@chunk` field's chunks are indexed with.
+    FullText,
 }
 
 impl fmt::Display for ChunkSettingsChange {
@@ -94,6 +96,7 @@ impl fmt::Display for ChunkSettingsChange {
             Self::SplitterVersion => "the @chunk splitter version",
             Self::ChunkOf => "the chunk parent",
             Self::Name => "the collection name",
+            Self::FullText => "the @fulltext of a @chunk field",
         })
     }
 }
@@ -128,6 +131,8 @@ pub fn chunk_settings_change(
         Some(ChunkSettingsChange::SplitterVersion)
     } else if previous.chunk_of != next.chunk_of {
         Some(ChunkSettingsChange::ChunkOf)
+    } else if chunk_fulltext(previous) != chunk_fulltext(next) {
+        Some(ChunkSettingsChange::FullText)
     } else if previous.name != next.name && has_chunk_settings(previous) {
         Some(ChunkSettingsChange::Name)
     } else {
@@ -138,6 +143,18 @@ pub fn chunk_settings_change(
 /// Chunks find their parent by name, so a rename would orphan them.
 fn has_chunk_settings(version: &CollectionVersion) -> bool {
     !version.chunked_fields.is_empty() || version.chunk_of.is_some()
+}
+
+/// The `@fulltext` a chunk collection is indexed with. Passages are cut from a
+/// text already written, so the index that ranks them cannot change under them.
+fn chunk_fulltext(version: &CollectionVersion) -> Vec<&crate::FullTextIndexDescription> {
+    if version.chunk_of.is_none() {
+        return Vec::new();
+    }
+    let mut fulltext: Vec<&crate::FullTextIndexDescription> =
+        version.fulltext_indexes.iter().collect();
+    fulltext.sort_by(|a, b| a.field_name.cmp(&b.field_name));
+    fulltext
 }
 
 fn same_ignoring_version(left: &[&ChunkedField], right: &[&ChunkedField]) -> bool {

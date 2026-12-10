@@ -45,6 +45,7 @@ pub struct BasicTxn {
 struct AttemptScopedTxn {
     io: Option<Box<dyn RetryAttemptIO>>,
     callbacks: TxnCallbacks,
+    savepoints: Vec<CallbackMark>,
 }
 
 impl AttemptScopedTxn {
@@ -52,12 +53,17 @@ impl AttemptScopedTxn {
         Self {
             io: Some(io),
             callbacks: TxnCallbacks::default(),
+            savepoints: Vec::new(),
         }
     }
 
     fn take(&mut self) -> storage::corekv::Result<(Box<dyn RetryAttemptIO>, TxnCallbacks)> {
         let io = self.io.take().ok_or(storage::corekv::Error::DiscardedTxn)?;
         Ok((io, std::mem::take(&mut self.callbacks)))
+    }
+
+    fn io_mut(&mut self) -> storage::corekv::Result<&mut Box<dyn RetryAttemptIO>> {
+        self.io.as_mut().ok_or(storage::corekv::Error::DiscardedTxn)
     }
 
     fn io(&self) -> storage::corekv::Result<&dyn RetryAttemptIO> {
@@ -143,6 +149,26 @@ impl Txn for AttemptScopedTxn {
     }
 
     fn discard(self: Box<Self>) {}
+
+    fn set_savepoint(&mut self) -> storage::corekv::Result<()> {
+        self.io_mut()?.set_savepoint()?;
+        self.savepoints.push(self.callbacks.mark());
+        Ok(())
+    }
+
+    fn rollback_to_savepoint(&mut self) -> storage::corekv::Result<()> {
+        self.io_mut()?.rollback_to_savepoint()?;
+        if let Some(mark) = self.savepoints.pop() {
+            self.callbacks.truncate(mark);
+        }
+        Ok(())
+    }
+
+    fn release_savepoint(&mut self) -> storage::corekv::Result<()> {
+        self.io_mut()?.release_savepoint()?;
+        self.savepoints.pop();
+        Ok(())
+    }
 
     fn on_commit(&mut self, callback: OnCommit) -> storage::corekv::Result<()> {
         self.callbacks.on_commit(callback)

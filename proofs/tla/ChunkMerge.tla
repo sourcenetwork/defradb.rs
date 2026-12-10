@@ -66,7 +66,9 @@
 \*   - a peer waits for chunks of a text that is not encrypted (INV_OwedIsEncrypted);
 \*   - a reader sees one chunk as two documents (INV_EachChunkOnce);
 \*   - without encryption, a peer stores one chunk as two documents
-\*     (INV_PlainChunkStoredOnce).
+\*     (INV_PlainChunkStoredOnce);
+\*   - two peers that merged the same concurrent edits build the merged text's
+\*     chunk under different document IDs (INV_TextSourceAgreement).
 \*
 \* Code it models:
 \*   crates/engine/query/src/plan/chunk_parent.rs  parent_hashes (the read rule: cut the text)
@@ -81,7 +83,8 @@
 \*   crates/database/db/src/merge/merge_handler/composite.rs     process_composite_delta_locked (older blocks merge first)
 \*   crates/database/db/src/chunk/rebuild.rs          reconcile (a merge builds the chunks it lacks,
 \*                                                     but not those of an encrypted text)
-\*   crates/database/db/src/chunk/source.rs           set_source (a chunk made again names its new commit)
+\*   crates/database/db/src/chunk/source.rs           set_source (a chunk made again names its new commit);
+\*                                                     winning_commit (the head whose commit every peer names)
 \*   crates/database/db/src/chunk/rebuild.rs          remove_all (the merge of the article's delete
 \*                                                     deletes the chunks it stores)
 \*   crates/database/db/src/chunk/follow.rs           current_chunk_ids (a document sync sends the
@@ -171,15 +174,23 @@ TextRank(t) == CASE t = "t1" -> 1 [] t = "t2" -> 2 [] t = "t3" -> 3
 AllChunks == UNION {ChunksOf(t) : t \in TextValues}
 
 \* The ID of chunk c's document when peer p builds it. With the fix it depends
-\* only on the chunk; the bug makes it name the peer too.
-ChunkId(p, c) == IF SameIds THEN <<c, "any">> ELSE <<c, p>>
+\* only on the chunk; the bug makes it name the peer too. A merge-built chunk's
+\* ID names the commit its text was cut from as well (RebuiltId, below), so the
+\* third part is a writer chunk's own source: its writer's edit, rank zero here.
+ChunkId(p, c) == IF SameIds THEN <<c, "any", 0>> ELSE <<c, p, 0>>
 
 \* The ID of chunk c's document when peer p builds it for a text that is
 \* encrypted (x) or not. An encrypted chunk takes p's own key, so its ID is p's.
-DocId(p, c, x) == IF x THEN <<c, p>> ELSE ChunkId(p, c)
+DocId(p, c, x) == IF x THEN <<c, p, 0>> ELSE ChunkId(p, c)
+
+\* The source ranks a chunk ID's third part can take: zero for a writer's own
+\* text, or a merged head's rank. A head's edit is at height 2 * MaxEdits at
+\* most and ranks at 2 * height plus a peer bit, so its rank is 4 * MaxEdits + 1
+\* at most.
+SourceRanks == 0..(4 * MaxEdits + 1)
 
 \* Every chunk document ID there can be.
-AllIds == AllChunks \X (Peers \cup {"any"})
+AllIds == AllChunks \X (Peers \cup {"any"}) \X SourceRanks
 
 \* Whether an edit encrypts its text: never with encryption off.
 EncChoices == IF Encrypt THEN BOOLEAN ELSE {FALSE}
@@ -212,6 +223,22 @@ Winner(es) ==
     \/ f.height < e.height                                         \* f is lower,
     \/ (f.height = e.height /\ TextRank(f.text) <= TextRank(e.text)) \* or as high and not bigger
 
+\* Simulate the CID order of two edits with the same priority using their peer names.
+HeadRank(e) == 2 * e.height + (IF e.peer = "p1" THEN 0 ELSE 1)
+
+\* An unsigned merge chunk names the highest-ranked head, regardless of which edit arrived.
+MergedSource(es, arriving) == CHOOSE rank \in {HeadRank(e) : e \in es} :
+  \A e \in es : HeadRank(e) <= rank  \* this head ranks at least as high as every other head
+
+\* The broken rule names the arriving edit, which can differ on each peer.
+ArrivalSource(es, arriving) == HeadRank(arriving)
+
+\* A merge-generated chunk ID includes the source commit as well as the chunk.
+RebuiltId(p, c, es, arriving) ==
+  IF c = "m"  \* only this chunk is cut from the model's merged Text value
+  THEN <<c, "any", MergedSource(es, arriving)>>  \* peers build unsigned chunks
+  ELSE ChunkId(p, c)  \* use the existing abstraction for writer-produced text
+
 \* The text a set of edits leaves. A Text CRDT holding two concurrent edits
 \* merges them into MergedText; otherwise the LWW winner is the text.
 HasConcurrent(es) == \E a, b \in es : a # b /\ a.height = b.height
@@ -242,8 +269,11 @@ WriterRank(w) ==
   IF w = "any" THEN Cardinality(Peers) ELSE IF w = "p1" THEN 0 ELSE 1
 
 \* A numeric order for DocIDs. The code compares DocID strings; the order only
-\* has to be total and identical on every peer.
-DocRank(d) == ChunkRank(d[1]) * (Cardinality(Peers) + 1) + WriterRank(d[2])
+\* has to be total and identical on every peer. It reads the ID's parts in turn,
+\* each part scaled by the width of the next one, so two different IDs never tie.
+DocRank(d) ==
+  (ChunkRank(d[1]) * (Cardinality(Peers) + 1) + WriterRank(d[2]))
+    * Cardinality(SourceRanks) + d[3]   \* chunk, then writer, then source: the ID's own order
 
 \* The production comparison uses the same DocID order on every peer.
 PickRank(p, d) == DocRank(d)
@@ -339,7 +369,7 @@ MergeEdit(p) ==
                  ELSE {}
     IN /\ known' = [known EXCEPT ![p] = k]          \* the edit is merged on p
        /\ chunks' = [chunks EXCEPT ![p] = @ \cup build]                         \* p stores the built chunks
-       /\ ids' = [ids EXCEPT ![p] = @ \cup {ChunkId(p, c) : c \in build}]       \* under p's IDs for them
+       /\ ids' = [ids EXCEPT ![p] = @ \cup {RebuiltId(p, c, k, e) : c \in build}]       \* under p's IDs for them
        \* With the fix, an encrypted text that just won is owed to p by its writer.
        /\ owed' = [owed EXCEPT ![p] = IF Ship /\ w.enc /\ w = e THEN @ \cup {e} ELSE @]
        \* A deleted chunk the merge builds again is made again.
@@ -503,4 +533,11 @@ INV_SettledPeersShowSameDocument ==
       \A c \in Shown(p) :
         (Encrypt => Docs(p, c) = Docs(q, c)) =>
           ShownDocs(p, c) = ShownDocs(q, c)
+\* Two peers with the same concurrent edits already store the same merged chunk ID.
+\* This holds even before either peer sends its rebuilt chunk to the other.
+INV_TextSourceAgreement ==
+  \A p, q \in Peers :  \* compare any pair of live peers
+    (TextMerge /\ ~dead[p] /\ ~dead[q] /\ known[p] = known[q] /\ HasConcurrent(known[p])) =>
+      Docs(p, "m") = Docs(q, "m")  \* the IDs include the source rank
+
 ====

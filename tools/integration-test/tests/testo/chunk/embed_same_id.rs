@@ -8,7 +8,7 @@ use integration_test::m;
 use integration_test::scenario::Text;
 use serde_json::{json, Value};
 
-use super::embed_support::{chunks_of, embedding_input, model_embedded};
+use super::embed_support::{chunks_of, embedding_input, model_embedded, vectors_written};
 use super::replicate_concurrent::{connect, sync};
 use super::support::{add_article_on, body, eventually, on, without_default_node, CHUNKS};
 
@@ -101,6 +101,8 @@ fn nodes_whose_models_differ_give_a_chunk_the_same_id() {
     actions.extend([
         add_article_on(&text, "article", Some("db0")),
         add_article_on(&text, "copy", Some("db1")),
+        vectors_written(Some("db0")),
+        vectors_written(Some("db1")),
         chunks_on("db0", 0.0),
         chunks_on("db1", 1.0),
         connect(),

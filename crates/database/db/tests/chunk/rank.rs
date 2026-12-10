@@ -59,6 +59,7 @@ fn a_chunk_its_own_app_check_refuses_never_scores_its_article() {
             r#"mutation { add_Article(input: {body: "Rivers run."}) { _docID } }"#,
         )
         .await;
+        db.drain_chunk_embeddings().await.unwrap();
         let (articles, reasons) = ranked(&open).await;
         assert!(articles[0]["sim"].is_number(), "{articles}");
         assert!(reasons.is_empty(), "{reasons:?}");
@@ -132,7 +133,7 @@ fn one_index_read_answers_each_parent_and_hash_on_its_own() {
             vec![parent],
         ];
         let found = LensedAutoCommitFetcher::new(Arc::clone(&db))
-            .index_prefix_entries(CHUNKS, &index, &prefixes)
+            .index_prefix_entries(CHUNKS, &index, &prefixes, None)
             .await
             .unwrap()
             .unwrap();
