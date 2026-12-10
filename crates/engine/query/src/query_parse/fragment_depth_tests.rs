@@ -9,10 +9,7 @@ fn shared_fragment_bodies_are_summarized_once() {
     let depths = analyze(&document.definitions);
     assert_eq!(depths.completed.len(), 3);
     assert_eq!(depths.heights.len(), 3);
-    assert!(depths
-        .roots
-        .iter()
-        .all(|root| root.depth(&depths.heights) == 2));
+    assert_eq!(depths.maximum, 2);
 }
 
 #[test]
@@ -34,4 +31,13 @@ fn a_deeper_shared_path_is_not_hidden() {
         assert!(check(&document.definitions, 2).is_err());
         check(&document.definitions, 3).unwrap();
     }
+}
+
+#[test]
+fn every_operation_contributes_to_the_maximum() {
+    let document = graphql_parser::parse_query::<String>(
+        "query A { __typename } query B { ...F } fragment F on Query { ...G } fragment G on Query { __typename }",
+    ).unwrap();
+    assert!(check(&document.definitions, 1).is_err());
+    check(&document.definitions, 2).unwrap();
 }

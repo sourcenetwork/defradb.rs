@@ -24,7 +24,7 @@ impl Summary<'_> {
 
 struct Depths<'document> {
     heights: RapidHashMap<&'document str, usize>,
-    roots: Vec<Summary<'document>>,
+    maximum: usize,
     #[cfg(test)]
     completed: Vec<&'document str>,
 }
@@ -33,11 +33,7 @@ struct Depths<'document> {
 pub(crate) fn check(definitions: &[Definition<'_, String>], max_nesting: usize) -> Result<()> {
     super::check_fragment_cycles(definitions)?;
     let depths = analyze(definitions);
-    if depths
-        .roots
-        .iter()
-        .any(|root| root.depth(&depths.heights) > max_nesting)
-    {
+    if depths.maximum > max_nesting {
         return Err(QueryError::introspection(format!(
             "The recursion depth of the query cannot be greater than `{max_nesting}`"
         )));
@@ -71,28 +67,14 @@ fn analyze<'document>(definitions: &'document [Definition<'_, String>]) -> Depth
     let mut summaries = RapidHashMap::new();
     let mut depths = Depths {
         heights: RapidHashMap::new(),
-        roots: Vec::new(),
+        maximum: 0,
         #[cfg(test)]
         completed: Vec::new(),
     };
     for definition in definitions {
-        let root = match definition {
-            Definition::Fragment(fragment) => {
-                summaries.insert(fragment.name.as_str(), summarize(&fragment.selection_set));
-                continue;
-            }
-            Definition::Operation(OperationDefinition::Query(operation)) => {
-                &operation.selection_set
-            }
-            Definition::Operation(OperationDefinition::Mutation(operation)) => {
-                &operation.selection_set
-            }
-            Definition::Operation(OperationDefinition::Subscription(operation)) => {
-                &operation.selection_set
-            }
-            Definition::Operation(OperationDefinition::SelectionSet(selections)) => selections,
-        };
-        depths.roots.push(summarize(root));
+        if let Definition::Fragment(fragment) = definition {
+            summaries.insert(fragment.name.as_str(), summarize(&fragment.selection_set));
+        }
     }
     for &name in summaries.keys() {
         let mut pending = vec![(name, false)];
@@ -117,6 +99,22 @@ fn analyze<'document>(definitions: &'document [Definition<'_, String>]) -> Depth
                 );
             }
         }
+    }
+    for definition in definitions {
+        let root = match definition {
+            Definition::Fragment(_) => continue,
+            Definition::Operation(OperationDefinition::Query(operation)) => {
+                &operation.selection_set
+            }
+            Definition::Operation(OperationDefinition::Mutation(operation)) => {
+                &operation.selection_set
+            }
+            Definition::Operation(OperationDefinition::Subscription(operation)) => {
+                &operation.selection_set
+            }
+            Definition::Operation(OperationDefinition::SelectionSet(selections)) => selections,
+        };
+        depths.maximum = depths.maximum.max(summarize(root).depth(&depths.heights));
     }
     depths
 }
