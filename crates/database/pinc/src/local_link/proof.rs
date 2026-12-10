@@ -14,7 +14,8 @@
 //! Modeled in `proofs/tla/ProximityLinkHandshake.tla`.
 
 use pinc::NodeId;
-use pinc_crypto::{verify_node, CryptoError, IdentityAlg, Keypair};
+use pinc_crypto::identity::verify_node;
+use pinc_crypto::{CryptoError, IdentityAlg, Keypair};
 use rand::rngs::SysRng;
 use rand::TryRng;
 
