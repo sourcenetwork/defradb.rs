@@ -587,7 +587,7 @@ where
                         .await?;
                     let raw_fetches = branch_result.raw_fetches();
                     total_raw_fetches += raw_fetches;
-                    let work = raw_fetches.max(branch_result.doc_ids().len() as u64);
+                    let work = raw_fetches.max(branch_result.doc_ids().len() as u64).max(1);
                     budget.spend(u32::try_from(work).unwrap_or(u32::MAX)).await;
                     all_doc_ids.extend(branch_result.doc_ids().iter().cloned());
                 }

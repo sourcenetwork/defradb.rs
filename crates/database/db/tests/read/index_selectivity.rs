@@ -325,7 +325,7 @@ fn an_in_scan_yields_across_its_values() {
             index_name: "Events_hour_ASC".into(),
             scan_type: IndexScanType::InScan {
                 values: (0..HOURS)
-                    .map(|hour| NormalValue::String(format!("h{hour:03}")))
+                    .map(|hour| NormalValue::String(format!("missing{hour:03}")))
                     .collect(),
                 suffix_values: vec![],
             },
@@ -371,6 +371,48 @@ fn an_or_scan_yields_across_its_branches() {
             assert!(futures::poll!(scan.as_mut()).is_pending());
         }
         fetcher.take_txn().await.unwrap().discard().unwrap();
+    })
+    .unwrap()
+}
+
+/// Probing an empty branch still consumes work in every fetcher variant.
+#[test]
+fn empty_or_branches_yield_in_every_fetcher() {
+    workers::block_on(async {
+        use query::planner::index_selection::{IndexScanParams, IndexScanType};
+        let db = seeded_db().await;
+        let params = IndexScanParams {
+            index_name: "Events_hour_ASC".into(),
+            scan_type: IndexScanType::OrScan {
+                branches: (0..HOURS)
+                    .map(|hour| IndexScanType::InScan {
+                        values: vec![NormalValue::String(format!("missing{hour:03}"))],
+                        suffix_values: vec![],
+                    })
+                    .collect(),
+            },
+            limit: None,
+            offset: 0,
+            value_filter: None,
+            cursor_seek: None,
+        };
+        let fetchers: Vec<Box<dyn query::DocFetcher>> = vec![
+            Box::new(DbDocFetcher::new(db.new_txn(true).await.unwrap())),
+            Box::new(LensedAutoCommitFetcher::new(db.clone())),
+            Box::new(db::LensedDocFetcher::new(
+                db.clone(),
+                db.new_txn(true).await.unwrap(),
+                db.lens_store().clone(),
+            )),
+        ];
+        for fetcher in fetchers {
+            {
+                let mut scan = std::pin::pin!(fetcher.get_by_index_scan("Events", &params));
+                assert!(futures::poll!(scan.as_mut()).is_pending());
+            }
+            let result = fetcher.get_by_index_scan("Events", &params).await.unwrap();
+            assert!(result.doc_ids().is_empty());
+        }
     })
     .unwrap()
 }

@@ -9,6 +9,15 @@
 -- crates/engine/storage/src/index/iterator.rs.
 namespace CooperativeQueryTurns
 
+-- An index branch costs at least one unit, even when no document matches.
+def branchWork (fetched matched : Nat) : Nat := max (max fetched matched) 1
+
+-- Empty branches cannot leave a shared budget unchanged.
+theorem branch_work_is_positive (fetched matched : Nat) :
+    0 < branchWork fetched matched := by
+  -- The minimum charge is one regardless of the branch's result count.
+  exact Nat.lt_of_lt_of_le Nat.zero_lt_one (Nat.le_max_right _ _)
+
 -- The work already processed and the work still waiting form one line.
 def line (done waiting : List α) : List α :=
   done ++ waiting
