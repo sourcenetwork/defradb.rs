@@ -1,6 +1,7 @@
-//! Key handle backed by keyring
+//! Key handle backed by a keyring.
 //!
-//! Provides access to keys stored in a keyring with on-demand fetching.
+//! Supports on-demand private key access for byte stores and public key access
+//! and signing for devices.
 //! The key is fetched from the keyring on each request rather than
 //! being cached, minimizing the risk of key material being leaked via
 //! memory paging.
@@ -19,8 +20,8 @@ use crate::Keyring;
 /// the key material in memory. This minimizes the risk of key material being
 /// leaked through memory paging or other side channels.
 ///
-/// The handle stores a reference to the keyring and the key name, fetching
-/// the actual key bytes only when needed.
+/// The handle stores a reference to the keyring and the key name.
+/// Signing devices use the handle to sign without releasing private material.
 ///
 /// # Example
 ///
@@ -52,6 +53,8 @@ pub const ML_DSA_SEED_PREFIX: &str = "mldsa65:";
 pub enum KeyType {
     /// secp256k1 ECDSA key (32 bytes scalar)
     Secp256k1,
+    /// P-256 ECDSA key (32 bytes scalar).
+    Secp256r1,
     /// Ed25519 key (64 bytes: 32-byte seed + 32-byte public key)
     ///
     /// This matches Go's ed25519.PrivateKey type which stores the full keypair.
@@ -64,7 +67,7 @@ impl KeyType {
     /// Get the expected key length in bytes for this key type.
     pub fn expected_length(&self) -> usize {
         match self {
-            KeyType::Secp256k1 => 32,
+            KeyType::Secp256k1 | KeyType::Secp256r1 => 32,
             KeyType::Ed25519 => 64,
             KeyType::MlDsa65 => 32,
         }
@@ -112,13 +115,23 @@ impl KeyHandle {
     /// Returns an error if the key doesn't exist or has incorrect length
     /// for the specified key type.
     pub fn verify_key(&self) -> Result<()> {
-        let key_bytes = self.get_key_bytes()?;
-        let expected_len = self.key_type.expected_length();
-        if key_bytes.len() != expected_len {
+        let (key_bytes, expected_lengths): (Zeroizing<Vec<u8>>, &'static [usize]) =
+            match self.get_key_bytes() {
+                Ok(key_bytes) => (key_bytes, private_key_lengths(self.key_type)),
+                // A device keeps its private material: verify the public point it exports.
+                Err(Error::YubiKeyPrivateOperation) if self.key_type == KeyType::Secp256r1 => {
+                    (self.public_key_bytes()?, DEVICE_PUBLIC_KEY_LENGTHS)
+                }
+                Err(error) => return Err(error),
+            };
+        let expected = match expected_lengths {
+            [bytes] => format!("expected {bytes} bytes"),
+            lengths => format!("expected one of {lengths:?} bytes"),
+        };
+        if !expected_lengths.contains(&key_bytes.len()) {
             return Err(Error::Decryption(format!(
-                "invalid key length for {:?}: expected {} bytes, got {}",
+                "invalid key length for {:?}: {expected}, got {}",
                 self.key_type,
-                expected_len,
                 key_bytes.len()
             )));
         }
@@ -135,13 +148,23 @@ impl KeyHandle {
         self.key_type
     }
 
+    /// Read the public key of a signing device.
+    pub fn public_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
+        self.keyring.public_key(self.key_name.as_str())
+    }
+
+    /// Ask the device to sign the message.
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
+        self.keyring.sign(self.key_name.as_str(), message)
+    }
+
     /// Get the raw key bytes from the keyring, removing a stored ML-DSA-65 marker.
     ///
     /// Returns an error if the key doesn't exist or can't be decrypted.
     /// The key is fetched fresh from the keyring on each call, wrapped in Zeroizing
     /// to ensure the key material is securely cleared on drop.
     pub fn get_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>> {
-        let key_bytes = self.keyring.get(self.key_name.as_str())?;
+        let key_bytes = self.keyring.get_private_key(self.key_name.as_str())?;
         // A raw seed can itself begin with the marker bytes.
         if self.key_type == KeyType::MlDsa65 && key_bytes.len() != self.key_type.expected_length() {
             if let Some(seed) = key_bytes.strip_prefix(ML_DSA_SEED_PREFIX.as_bytes()) {
@@ -151,6 +174,23 @@ impl KeyHandle {
         Ok(key_bytes)
     }
 }
+
+fn private_key_lengths(key_type: KeyType) -> &'static [usize] {
+    const SECP256K1: &[usize] = &[32];
+    const SECP256R1: &[usize] = &[32];
+    const ED25519: &[usize] = &[64];
+    const ML_DSA65: &[usize] = &[32];
+
+    match key_type {
+        KeyType::Secp256k1 => SECP256K1,
+        KeyType::Secp256r1 => SECP256R1,
+        KeyType::Ed25519 => ED25519,
+        KeyType::MlDsa65 => ML_DSA65,
+    }
+}
+
+/// The lengths a device's exported public point may have: compressed and uncompressed.
+const DEVICE_PUBLIC_KEY_LENGTHS: &[usize] = &[33, 65];
 
 /// Type alias for backward compatibility
 #[deprecated(since = "0.2.0", note = "Renamed to KeyHandle")]

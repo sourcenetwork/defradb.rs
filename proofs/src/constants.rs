@@ -125,6 +125,18 @@ pub const CONSTANTS: &[Constant] = &[
         models: &[],
     },
     Constant {
+        file: "crates/foundation/keyring/src/yubikey.rs",
+        name: "DEVICE_LOCK_WAIT",
+        value: Secs(30),
+        models: &[Scaled("proofs/tla/YubiKeyIdentity.tla", "Deadline")],
+    },
+    Constant {
+        file: "crates/foundation/keyring/src/yubikey.rs",
+        name: "PIN_RETRY_FLOOR",
+        value: Count(2),
+        models: &[Scaled("proofs/tla/YubiKeyIdentity.tla", "Floor")],
+    },
+    Constant {
         file: "crates/engine/storage/src/stores/retry_info.rs",
         name: "RETRY_INTERVALS_SECS",
         value: List(&[30, 60, 120, 240, 480, 960, 1920]),

@@ -310,6 +310,14 @@ jobs:
               cargo clippy -p defra-node --features embedded-vera,p2p --all-targets -- -D warnings
               cargo clippy -p cli --features embedded-vera --all-targets -- -D warnings
               cargo clippy -p cli --features model-trace --all-targets -- -D warnings
+          - group: optional-yubikey
+            commands: |
+              cargo clippy -p keyring@0.5.0 --features yubikey --all-targets -- -D warnings
+              cargo clippy -p cli --features yubikey --all-targets -- -D warnings
+              # The backend's unit tests need no card: they cover the slot names
+              # the keyring accepts, the refusals an export or delete gets, and
+              # the claim one process takes on a device before another.
+              cargo nextest run --cargo-profile super-dev -p keyring@0.5.0 --features yubikey
           - group: minimal
             commands: |
               cargo clippy -p defra-node --no-default-features --features native --all-targets -- -D warnings
@@ -330,6 +338,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      # Only the optional-yubikey group runs nextest; every other group's
+      # `commands` are clippy and check invocations.
+      - uses: taiki-e/install-action@v2
+        if: matrix.group == 'optional-yubikey'
+        with:
+          tool: cargo-nextest
       - run: .github/scripts/install-linux-ci-deps.sh
       - uses: mozilla-actions/sccache-action@v0.0.11
       - run: if sccache --start-server; then echo RUSTC_WRAPPER=sccache >> "$GITHUB_ENV"; fi

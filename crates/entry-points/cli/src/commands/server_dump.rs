@@ -12,6 +12,7 @@ pub struct ServerDumpArgs {}
 
 impl ServerDumpArgs {
     pub async fn execute(&self, config: &Config) -> Result<()> {
+        let config = crate::commands::node_keyring_config(config);
         let lines = match config.datastore.store {
             DatastoreType::Memory => {
                 return Err(Error::InvalidDatastore(
@@ -21,10 +22,10 @@ impl ServerDumpArgs {
                 ));
             }
             DatastoreType::Regolith => {
-                let opts = crate::commands::start::regolith_options(config)?;
+                let opts = crate::commands::start::regolith_options(&config)?;
                 let backend = storage::RegolithStore::open_with_options(
                     config.data_path(),
-                    Node::encryption_options(config, opts, false)?,
+                    Node::encryption_options(&config, opts, false)?,
                 )?;
                 let store = Arc::new(storage::DynStore::new(Arc::new(backend)));
                 let database = db::DB::open_from_arc(store)

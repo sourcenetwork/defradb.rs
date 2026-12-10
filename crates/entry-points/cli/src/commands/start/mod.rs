@@ -159,8 +159,10 @@ pub struct StartArgs {
     /// Private key used to authenticate with ACP: hex, its type read by its
     /// length, or `<type>:<hex>` for any type (`secp256r1:<hex>`).
     ///
-    /// Hex is a bare key (64 bytes -> Ed25519, 32 bytes -> secp256k1) or a
-    /// typed key as `defradb keyring get` prints it.
+    /// With the YubiKey backend, specify a PIV slot for the node ACP owner.
+    /// Otherwise, the key type is auto-detected from the key length:
+    /// - 64 bytes (128 hex chars) -> Ed25519
+    /// - 32 bytes (64 hex chars) -> secp256k1
     #[arg(short = 'i', long)]
     pub identity: Option<String>,
 
@@ -390,8 +392,18 @@ impl StartArgs {
             eprintln!("{}", DEV_MODE_BANNER);
         }
 
-        // Parse user identity from --identity flag if provided
-        let user_identity = self.parse_user_identity()?;
+        let (user_identity, hardware_owner) =
+            if config.keyring.backend == crate::config::KeyringBackend::YubiKey {
+                let slot = yubikey_owner_slot(self.identity.as_deref())?;
+                let did = super::yubikey::owner_did(&config, slot)?;
+                tracing::debug!("YubiKey identity available as node ACP owner: {did}");
+                config.keyring.backend = crate::config::KeyringBackend::File;
+                (None, Some(did))
+            } else {
+                (self.parse_user_identity()?, None)
+            };
+
+        refuse_vera_for_a_card_owner(user_identity.is_none(), config.acp.document_type.is_vera())?;
 
         // Set up Orbis remote signer if configured, held across every run
         // of the node a purge starts.
@@ -424,9 +436,14 @@ impl StartArgs {
         config.api.address = listener.local_addr()?.to_string();
         let mut signals = run::Signals::new()?;
         loop {
-            let node = Node::new(config.clone(), user_identity.clone(), edge.clone())
-                .await?
-                .with_http_listener(listener.try_clone()?);
+            let node = Node::new_with_owner(
+                config.clone(),
+                user_identity.clone(),
+                hardware_owner.clone(),
+                edge.clone(),
+            )
+            .await?
+            .with_http_listener(listener.try_clone()?);
             match node.run_until(&mut signals).await? {
                 run::RunOutcome::Stopped => return Ok(()),
                 run::RunOutcome::Purged(target) => {
@@ -823,6 +840,29 @@ impl StartArgs {
     }
 }
 
+/// The PIV slot a YubiKey-backed `start` takes its node ACP owner from.
+///
+/// The owner is the card's identity, so the flag must name the slot: there is
+/// no default slot an operator could be surprised by.
+fn yubikey_owner_slot(identity: Option<&str>) -> Result<&str> {
+    identity.ok_or_else(|| {
+        Error::InvalidIdentity("YubiKey startup requires --identity 9a or --identity 9c".into())
+    })
+}
+
+/// Refuse a card-owned node that also selects Vera document ACP.
+///
+/// Vera signs its submissions with an inline secp256k1 key, which a card
+/// identity never supplies, so the combination has no meaning.
+fn refuse_vera_for_a_card_owner(card_owner: bool, vera: bool) -> Result<()> {
+    if card_owner && vera {
+        return Err(Error::InvalidConfig(
+            "YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -959,5 +999,24 @@ mod tests {
             message.contains("64-byte"),
             "the error must name the form to pass: {message}"
         );
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.identity.yubikey.owner")]
+    fn a_card_owner_needs_its_slot_and_cannot_also_select_vera() {
+        // The flag names the owner's slot; without it there is no identity to
+        // own the node, and the refusal comes before any keyring is opened.
+        assert_eq!(
+            yubikey_owner_slot(None).unwrap_err().to_string(),
+            "invalid identity: YubiKey startup requires --identity 9a or --identity 9c"
+        );
+        assert_eq!(yubikey_owner_slot(Some("9c")).unwrap(), "9c");
+        // Vera delegates with an inline secp256k1 key a card never supplies.
+        assert_eq!(
+            refuse_vera_for_a_card_owner(true, true).unwrap_err().to_string(),
+            "invalid config: YubiKey identities can own node ACP, but Vera document ACP requires an inline secp256k1 --identity"
+        );
+        refuse_vera_for_a_card_owner(true, false).unwrap();
+        refuse_vera_for_a_card_owner(false, true).unwrap();
     }
 }
