@@ -304,6 +304,29 @@ pub struct NodeInitOptions {
     /// those slots. A peer past the limit is refused; no open session is
     /// closed for it.
     pub pinc_max_connections: usize,
+    /// Comma-separated `Collection=field` pairs naming, per collection, the
+    /// field of a document's genesis that holds the DID the document grants
+    /// `reader`. The field must be declared `@immutable`, because the grant is
+    /// read from the document's genesis. For example
+    /// `"Notes=addressee,Records=reader"`; empty grants no genesis reader, and
+    /// any other malformed list is refused at startup.
+    ///
+    /// A node grants the reader when it first registers a replicated document
+    /// whose genesis names *its own* DID, so a document can carry its own
+    /// initial reader across the network. It never grants another node's DID,
+    /// and the creating node grants nothing: with the local document access
+    /// provider the grant happens on the receiving node, and only an external
+    /// provider, which cannot join the create's transaction, is owed the grant
+    /// from the create itself.
+    ///
+    /// The field name is configuration on every node, not data in the document:
+    /// the document carries the value, and each node that should grant the
+    /// reader has to know which field to read. A projector acts as the node's
+    /// identity, so the node needs an identity it keeps: set `identity_ptr`
+    /// (signing need not be enabled, and the identity's key may stay on the host
+    /// with a remote signer). Without one, default signing mints a new DID on
+    /// every start, which a document cannot name ahead of time.
+    pub genesis_readers: *const c_char,
 }
 
 // Deriving Copy repeats the C field types outside their lint expectations.
@@ -384,6 +407,7 @@ impl Default for NodeInitOptions {
             max_links: 0,
             _reserved6: 0,
             pinc_max_connections: 0,
+            genesis_readers: ptr::null(),
         }
     }
 }

@@ -33,6 +33,9 @@ pub(crate) struct NodeSetup {
     /// The local links the host's radio reports to, and the configuration
     /// the node starts them with, when `options` names a link host.
     pub(crate) links: Option<crate::p2p::link::Setup>,
+    /// The field of a document's genesis that names its initial reader, per
+    /// collection.
+    pub(crate) genesis_readers: defra_node::GenesisReaders,
 }
 
 /// Reads `options`.
@@ -96,8 +99,18 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
     };
 
     let links = crate::p2p::link::from_options(options)?;
+    let genesis_readers = defra_node::GenesisReaders::parse(&go_string(options.genesis_readers))
+        .map_err(|error| error.to_string())?;
+    if !genesis_readers.is_empty() && identity.is_none() && options.disable_signing != 0 {
+        return Err(
+            "genesis_readers needs a node identity this node keeps: signing is disabled and \
+             identity_ptr is unset, so no document can name this node"
+                .to_string(),
+        );
+    }
     Ok(NodeSetup {
         links,
+        genesis_readers,
         store,
         store_file_size: (options.store_file_size > 0).then_some(options.store_file_size as u64),
         store_encryption_key: key_bytes(
