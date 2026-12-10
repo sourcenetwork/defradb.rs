@@ -8,7 +8,7 @@ use query::txn::TxnTurn;
 use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
 use std::sync::atomic::Ordering;
-use storage::corekv::{IterOptions, Iterator as KvIterator, OnCommit};
+use storage::corekv::{IterOptions, Iterator as KvIterator, OnAbort, OnCommit};
 use storage::keys::systemstore::ViewAcpRegistrationKey;
 
 use crate::database::action::{ActionExecutionLease, ViewActionOutcome};
@@ -85,6 +85,7 @@ where
                     creator.clone(),
                     bootstrap.clone(),
                     registered.clone(),
+                    registered_objects.iter().cloned().collect(),
                     actions.clone(),
                 )
                 .await;
@@ -170,12 +171,13 @@ where
                 }
             }
             if let Some(creator) = &creator {
-                self.abandon_view_acp_registrations(
-                    context,
-                    creator,
-                    registered_objects.into_iter().collect(),
-                )
-                .await;
+                self.db
+                    .abandon_view_acp_registrations(
+                        context,
+                        creator,
+                        registered_objects.into_iter().collect(),
+                    )
+                    .await;
             }
             if let Some(actions) = actions.filter(|_| !actions_settled) {
                 let actions =
@@ -189,9 +191,14 @@ where
         }
         result
     }
+}
 
+impl<S> DB<S>
+where
+    S: Store + 'static,
+{
     async fn abandon_view_acp_registrations(
-        &self,
+        self: &Arc<Self>,
         context: &RequestContext,
         creator: &identity::Did,
         objects: Vec<RegisteredAcpObject>,
@@ -199,7 +206,7 @@ where
         if objects.is_empty() {
             return true;
         }
-        let Some(provider) = self.db.document_acp() else {
+        let Some(provider) = self.document_acp() else {
             return true;
         };
         let mut remaining = objects;
@@ -207,7 +214,7 @@ where
             if remaining.is_empty() {
                 return true;
             }
-            match self.db.claim_view_acp_cleanup(remaining.clone()).await {
+            match self.claim_view_acp_cleanup(remaining.clone()).await {
                 Ok(claimed) => {
                     let ClaimedViewAcpCleanup {
                         claimed: claimed_objects,
@@ -226,10 +233,7 @@ where
                     {
                         tracing::warn!(%error, "failed to undo an incomplete AddView's ACP registration");
                     }
-                    if let Err(error) = self
-                        .db
-                        .finish_view_acp_cleanup(&claimed_objects, token)
-                        .await
+                    if let Err(error) = self.finish_view_acp_cleanup(&claimed_objects, token).await
                     {
                         tracing::warn!(%error, "failed to clear an incomplete AddView's ACP cleanup claim");
                     }
@@ -247,10 +251,10 @@ where
                     if waiting.is_empty() {
                         return true;
                     }
-                    self.db.wait_for_view_acp_cleanup(&waiting).await;
+                    self.wait_for_view_acp_cleanup(&waiting).await;
                 }
                 Err(Error::ViewCollectionAcpCleanup(ids)) => {
-                    self.db.wait_for_view_acp_cleanup(&ids).await;
+                    self.wait_for_view_acp_cleanup(&ids).await;
                 }
                 Err(error) => {
                     tracing::warn!(%error, "kept an incomplete AddView's ACP registration: cleanup could not claim it");
@@ -259,7 +263,12 @@ where
             }
         }
     }
+}
 
+impl<S> DbTransactionRegistry<S>
+where
+    S: Store + 'static,
+{
     async fn add_view_attempt(
         &self,
         context: &RequestContext,
@@ -267,6 +276,7 @@ where
         creator: Option<identity::Did>,
         bootstrap: Option<BootstrapInputs>,
         registered: Vec<ViewAcpRegistrationInput>,
+        registered_objects: Vec<RegisteredAcpObject>,
         actions: Option<Arc<Vec<ActionExecutionLease>>>,
     ) -> Result<Vec<CollectionVersion>> {
         let db = self.db.clone();
@@ -280,7 +290,7 @@ where
                             .map_err(|error| Error::Other(error.to_string()))?;
                         let result = async {
                             let created = db
-                                .stage_view(owned.alone()?, &request, collections, creator)
+                                .stage_view(owned.alone()?, &request, collections, creator.clone())
                                 .await?;
                             let txn = owned.lend()?;
                             txn.prepare_view_collection_registrations(&registered)
@@ -294,6 +304,22 @@ where
                                 None,
                             )
                             .await?;
+                            if let Some(creator) =
+                                creator.filter(|_| !registered_objects.is_empty())
+                            {
+                                let db = db.clone();
+                                let request = request.clone();
+                                txn.on_abort(OnAbort::Async(Box::new(move || {
+                                    Box::pin(async move {
+                                        db.abandon_view_acp_registrations(
+                                            &request,
+                                            &creator,
+                                            registered_objects,
+                                        )
+                                        .await;
+                                    })
+                                })))?;
+                            }
                             Ok(created)
                         }
                         .await;
