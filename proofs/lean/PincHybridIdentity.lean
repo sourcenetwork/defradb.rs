@@ -6,7 +6,8 @@ names a hybrid identity with an Ed25519 half and an ML-DSA-65 seed derived
 from a domain-separated input. A hybrid peer proves that identity with two
 signatures and a public key bound to its tagged node id. An older peer has an
 untagged Ed25519 node id, whose bytes are the public key, and proves an origin
-with the Ed25519 half alone.
+with the Ed25519 half alone. If it carries a public key, that key must still
+bind to the claimed node id; only an absent key uses the node-id fallback.
 
 What must never happen: a hybrid proof is accepted when either signature half
 is invalid, when its source public key is missing, or when that key does not
@@ -40,7 +41,7 @@ structure OriginProof where
   ed25519 : Bool
   -- The ML-DSA-65 signature half verifies.
   mlDsa65 : Bool
-  -- A hybrid origin carries SourcePublicKey.
+  -- The origin carries SourcePublicKey (required only for hybrid origins).
   publicKeyPresent : Bool
   -- The carried public key binds to the claimed node id.
   keyMatchesNode : Bool
@@ -58,7 +59,8 @@ structure Checks where
 -- the claimed node id.
 def acceptsOrigin (checks : Checks) (proof : OriginProof) : Bool :=
   match proof.kind with
-  | .legacyEd25519 => checks.ed25519 && proof.ed25519
+  | .legacyEd25519 =>
+      checks.ed25519 && proof.ed25519 && (!proof.publicKeyPresent || proof.keyMatchesNode)
   | .hybrid =>
       checks.ed25519 && checks.mlDsa65 && proof.ed25519 && proof.mlDsa65
         && proof.publicKeyPresent && proof.keyMatchesNode
@@ -118,7 +120,22 @@ theorem legacy_origin_uses_ed25519_half (proof : OriginProof)
     (accepted : acceptsOrigin productionChecks proof = true)
     (kind : proof.kind = .legacyEd25519) : proof.ed25519 = true := by
   simp [acceptsOrigin, productionChecks, kind] at accepted
-  exact accepted
+  exact accepted.1
+
+-- A legacy origin cannot carry a key for a different node, even with a valid signature.
+theorem mismatched_legacy_public_key_is_refused (proof : OriginProof)
+    (kind : proof.kind = .legacyEd25519) (present : proof.publicKeyPresent = true)
+    (mismatch : proof.keyMatchesNode = false) :
+    acceptsOrigin productionChecks proof = false := by
+  -- The carried key prevents fallback and fails the binding check.
+  simp [acceptsOrigin, productionChecks, kind, present, mismatch]
+
+-- A legacy origin with no carried key still uses its own node-id bytes as the key.
+theorem legacy_origin_without_key_still_verifies (proof : OriginProof)
+    (kind : proof.kind = .legacyEd25519) (missing : proof.publicKeyPresent = false)
+    (valid : proof.ed25519 = true) : acceptsOrigin productionChecks proof = true := by
+  -- No carried key means no separate key binding is needed.
+  simp [acceptsOrigin, productionChecks, kind, missing, valid]
 
 -- Two starts with the same stored seed derive the same hybrid identity.
 theorem same_seed_same_identity (first second : Nat) (same : first = second) :

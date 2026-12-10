@@ -5,7 +5,8 @@
 A pinc node keeps accepting legacy Ed25519 origins while deriving a hybrid
 Ed25519 and ML-DSA-65 identity from one stored peer seed. A hybrid proof is
 accepted only when both signatures verify, the source public key is present,
-and that key binds to the claimed node id.
+and that key binds to the claimed node id. A legacy origin can omit its key
+and use its node-id bytes; if it carries a key, that key must bind to the ID.
 
 ## Source anchors
 
@@ -24,9 +25,9 @@ and that key binds to the claimed node id.
 
 `PincHybridIdentity.tla` models one origin proof, the two signature checks, the
 source-key presence and binding checks, and the two accepted origin forms. The
-RED configurations remove one hybrid signature check at a time. The GREEN
-configuration keeps both checks and accepts a legacy origin with its Ed25519
-half alone.
+RED configurations remove each signature, key-presence, hybrid-binding or
+legacy-binding check separately. The GREEN configuration keeps every check;
+a valid legacy origin needs no ML-DSA signature and may omit its public key.
 
 `proofs/lean/PincHybridIdentity.lean` proves the branch conditions and records
 the exact domain separator. It deliberately treats the SHA-256 digest as an

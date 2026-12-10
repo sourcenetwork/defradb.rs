@@ -9,7 +9,8 @@
 \*
 \* An older peer has only an untagged Ed25519 node id. Its public key is the
 \* node id itself, so a relayed origin from it is accepted with the Ed25519
-\* half alone. A hybrid origin cannot use that fallback: its tagged node id is
+\* half alone when no key is carried. A carried legacy key must still name
+\* that same node. A hybrid origin cannot use that fallback: its tagged node id is
 \* a digest, so the source public key must be present and bind to the id.
 \*
 \* What must never happen:
@@ -22,7 +23,10 @@
 \*
 \* Each verification guard has a RED configuration:
 \*   * MC_PincHybridIdentity_Red_NoEd disables the Ed25519 check;
-\*   * MC_PincHybridIdentity_Red_NoMlDsa disables the ML-DSA-65 check.
+\*   * MC_PincHybridIdentity_Red_NoMlDsa disables the ML-DSA-65 check;
+\*   * MC_PincHybridIdentity_Red_NoKeyPresent accepts a missing hybrid key;
+\*   * MC_PincHybridIdentity_Red_NoKeyBinding accepts a mismatched hybrid key;
+\*   * MC_PincHybridIdentity_Red_NoLegacyBinding accepts a mismatched legacy key.
 \*
 \* Rust: crates/database/pinc/src/identity.rs PincIdentity::from_ed_seed,
 \* hybrid_seed; crates/database/pinc/src/serve.rs verify_signed_sender;
@@ -35,7 +39,10 @@ CONSTANTS
   Identity1,        \* the hybrid identity Seed1 names
   Identity2,        \* the hybrid identity Seed2 names
   CheckEd,          \* TRUE: verify the Ed25519 half
-  CheckMlDsa        \* TRUE: verify the ML-DSA-65 half
+  CheckMlDsa,       \* TRUE: verify the ML-DSA-65 half
+  CheckKeyPresent,  \* TRUE: require a hybrid origin's carried public key
+  CheckKeyBinding,  \* TRUE: bind a hybrid public key to its claimed node id
+  CheckLegacyBinding \* TRUE: bind a carried legacy key to its claimed node id
 
 Seeds == {Seed1, Seed2}
 Identities == {Identity1, Identity2}
@@ -51,7 +58,7 @@ VARIABLES
   originKind,       \* the claimed origin: legacy Ed25519 or hybrid
   edValid,          \* whether the current proof's Ed25519 half verifies
   mlDsaValid,       \* whether the current proof's ML-DSA-65 half verifies
-  publicKeyPresent, \* whether a hybrid origin carries SourcePublicKey
+  publicKeyPresent, \* whether this origin carries SourcePublicKey
   keyMatches,       \* whether that public key binds to the claimed node id
   auth,             \* the current proof outcome: none, accepted or rejected
   seedsSeen         \* the seeds this node has started with
@@ -96,7 +103,8 @@ Start(s) ==
                  keyMatches, auth>>
 
 \* Check one origin proof. Legacy Ed25519 uses its node id as the key, so the
-\* Ed25519 half is enough. Hybrid requires the source key, its binding to the
+\* Ed25519 half is enough only with no carried key or a correctly bound one.
+\* Hybrid requires the source key, its binding to the
 \* tagged node id, and both signature halves. Each enabled check must pass;
 \* disabling a check lets that half's result pass.
 Authenticate(kind, edOk, mlOk, keyPresent, keyMatchesNode) ==
@@ -112,9 +120,12 @@ Authenticate(kind, edOk, mlOk, keyPresent, keyMatchesNode) ==
   /\ publicKeyPresent' = keyPresent
   /\ keyMatches' = keyMatchesNode
   /\ auth' = IF kind = "legacyEd25519"
-             THEN IF (CheckEd => edOk) THEN "accepted" ELSE "rejected"
+             THEN IF (CheckEd => edOk)
+                     /\ ((CheckLegacyBinding /\ keyPresent) => keyMatchesNode)
+                  THEN "accepted" ELSE "rejected"
              ELSE IF (CheckEd => edOk) /\ (CheckMlDsa => mlOk)
-                    /\ keyPresent /\ keyMatchesNode
+                    /\ (CheckKeyPresent => keyPresent)
+                    /\ (CheckKeyBinding => keyMatchesNode)
                   THEN "accepted" ELSE "rejected"
   /\ UNCHANGED <<started, seed, identity, seedsSeen>>
 
@@ -129,7 +140,8 @@ Spec == Init /\ [][Next]_vars
 \* origin has both valid halves and a source key bound to its node id.
 INV_NoSingleHalfAuthentication ==
   auth = "accepted" =>
-    \/ (originKind = "legacyEd25519" /\ edValid)
+    \/ (originKind = "legacyEd25519" /\ edValid
+        /\ (publicKeyPresent => keyMatches))
     \/ (originKind = "hybrid" /\ publicKeyPresent /\ keyMatches
         /\ edValid /\ mlDsaValid)
 
