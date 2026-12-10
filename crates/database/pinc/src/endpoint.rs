@@ -666,7 +666,10 @@ where
         let connection = p2p::rt::time::timeout(CONNECT_TIMEOUT, dial)
             .await
             .map_err(|_| Error::ConnectionTimeout(node_to_peer_id(peer).to_string()))?
-            .map_err(|error| pinc_error("dial", error))?;
+            .map_err(|error| match check {
+                AdmissionCheck::Serving => super::admission_probe::dial_error(error),
+                AdmissionCheck::Answered => pinc_error("dial", error),
+            })?;
         if matches!(check, AdmissionCheck::Serving) {
             if let Err(error) =
                 confirm_serving(&connection, node_to_peer_id(&self.ep.id()).as_str()).await
@@ -678,7 +681,7 @@ where
         self.connected(connection.clone()).await;
         if matches!(check, AdmissionCheck::Serving) {
             if let Some(reason) = connection.close_reason() {
-                return Err(pinc_error("dial", reason));
+                return Err(super::admission_probe::dial_error(reason));
             }
         }
         Ok(connection)

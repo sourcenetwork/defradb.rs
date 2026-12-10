@@ -16,6 +16,16 @@ pub(super) enum AdmissionCheck {
     Serving,
 }
 
+pub(super) fn dial_error(error: pinc::Error) -> Error {
+    match error.kind() {
+        pinc::ErrorKind::Closed {
+            code: pinc::DENIED,
+            by_peer: true,
+        } => Error::Unauthorized("dial: peer refused the connection".to_owned()),
+        _ => wire::pinc_error("dial", error),
+    }
+}
+
 /// A DID is not required: even an identity-unconfigured response proves that
 /// the remote reached its admitted service handler. This grants no ACP rights.
 pub(super) async fn confirm_serving<H>(connection: &Connection<H>, local: &str) -> Result<()>
@@ -48,13 +58,18 @@ where
     let result = p2p::rt::time::timeout(CONNECT_TIMEOUT, probe)
         .await
         .map_err(|_| Error::ConnectionTimeout(node_to_peer_id(&connection.remote()).to_string()))?;
-    result.map_err(
-        |error| match connection.close_reason().map(|reason| reason.kind()) {
-            Some(pinc::ErrorKind::Closed {
-                code: pinc::DENIED,
-                by_peer: true,
-            }) => Error::Unauthorized("dial: peer refused the connection".to_owned()),
-            _ => error,
-        },
-    )
+    result.map_err(|error| match connection.close_reason() {
+        Some(reason)
+            if matches!(
+                reason.kind(),
+                pinc::ErrorKind::Closed {
+                    code: pinc::DENIED,
+                    by_peer: true
+                }
+            ) =>
+        {
+            dial_error(reason)
+        }
+        _ => error,
+    })
 }

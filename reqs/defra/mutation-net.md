@@ -245,7 +245,7 @@ Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials th
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
 - **Scenarios:** ["net::pinc_sticky_disconnect::a_disconnected_peer_cannot_connect_back", "net::pinc_sticky_disconnect::a_peer_that_dialed_in_cannot_connect_back_after_being_disconnected"]
 
-Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. The refused connect reports `failed to connect:` followed by its access-check or connection-close reason, rather than replacing every close reason with a handshake error. A's active peers do not list B meanwhile. An explicit new dial is reported connected only after the remote application answers; elapsed time without a refusal is not admission.
+Over pinc, after node A runs `DisconnectPeers` for node B, A refuses every connection from B, B's `ConnectPeers` to A included, until A itself lifts the disconnect or, past 4096 later disconnects, B leaves A's set. A remote admission refusal reports `dial: peer refused the connection` as an authorization error whether it arrives during the transport handshake or the application probe. Other failures keep their actual cause, rather than being replaced with a handshake error. A's active peers do not list B meanwhile. An explicit new dial is reported connected only after the remote application answers; elapsed time without a refusal is not admission.
 
 # `defra.net.peers.sticky_disconnect.pinc_lift`: Over pinc, an explicit connect or a replicator lifts the disconnect
 

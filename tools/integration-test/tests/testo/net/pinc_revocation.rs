@@ -49,7 +49,7 @@ fn denied_connect(id: &'static str, deny_first: bool) {
     actions.extend([
         ConnectPeers {
             target: "db1".into(),
-            expected_error: Some("the access check refused the peer".into()),
+            expected_error: Some("the peer is revoked".into()),
             common: on("db0"),
             ..Default::default()
         }
