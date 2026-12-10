@@ -174,3 +174,18 @@ fn a_merged_chunk_takes_a_vector_and_no_other_change() {
         ));
     }
 }
+
+#[test]
+fn a_vector_delta_may_replace_the_chunks_whatever_its_writer() {
+    let vector = |v: f64| Some(NormalValue::Float64Array(vec![v]));
+    let old = embedded_chunk(vector(1.0));
+    assert!(check_chunk_merge(Some(&old), &embedded_chunk(vector(2.0)), false).is_ok());
+    let mut moved = embedded_chunk(vector(2.0));
+    moved
+        .set("_sourceID", NormalValue::String("bae-q".into()))
+        .unwrap();
+    assert!(matches!(
+        check_chunk_merge(Some(&old), &moved, false),
+        Err(db::Error::ChunkMerge(ChunkMergeError::Changed(field))) if field == "_sourceID"
+    ));
+}

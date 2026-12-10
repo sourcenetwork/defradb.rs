@@ -184,7 +184,7 @@ where
 
     /// Streams the epoch's nodes, holding one at a time rather than the graph.
     /// The prefix stops at this epoch's node discriminator.
-    async fn iterate_nodes<F>(&self, mut visit: F) -> Result<()>
+    async fn scan_nodes<F>(&self, mut limit: usize, mut visit: F) -> Result<bool>
     where
         F: IterateNodesCallback + MaybeSend,
     {
@@ -194,13 +194,17 @@ where
             .await?;
         while let Some(pair) = iter.next().await? {
             self.read();
+            if limit == 0 {
+                return Ok(false);
+            }
+            limit -= 1;
             let node = decode_node(&pair.value)?;
             if node.deleted {
                 continue;
             }
             visit(node)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Removes every key of this epoch, in batches, so the memory held is
@@ -315,6 +319,27 @@ where
             .txn
             .iterator(IterOptions::default().with_prefix(prefix))
             .await?;
+        while let Some(pair) = iter.next().await? {
+            self.read();
+            let key = pair.key.get(strip..).unwrap_or_default();
+            if visit(key, &pair.value)?.is_break() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn iterate_aux_from<F>(&self, kind: u8, start: &[u8], mut visit: F) -> Result<()>
+    where
+        F: IterateAuxWhileCallback + MaybeSend,
+    {
+        let prefix = self.aux_key(kind, &[]);
+        let strip = prefix.len() + 1;
+        let mut options = IterOptions::default().with_prefix(prefix);
+        if !start.is_empty() {
+            options = options.with_start(self.aux_key(kind, start));
+        }
+        let mut iter = self.txn.iterator(options).await?;
         while let Some(pair) = iter.next().await? {
             self.read();
             let key = pair.key.get(strip..).unwrap_or_default();

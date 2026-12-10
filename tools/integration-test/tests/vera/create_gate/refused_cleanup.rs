@@ -5,12 +5,15 @@ use acp::{
     DocumentACP as _, OwedState, PendingRegistration, PendingRegistrations, RemotePolicies as _,
 };
 use defra_core::RequestContext;
-use defra_node::{DocumentAcpProvider, Node, QueryResponse};
+use defra_node::{DocumentAcpProvider, Node, QueryResponse, SigningKey};
 use identity::Did;
 use query::QueryRequest;
 use vera::vera_rs::{caller_delegation, DelegationSigner, Ed25519Signer};
 
 use super::embedded;
+
+/// The seed of the node's signing identity, kept across its restart.
+const NODE_SEED: u64 = 40;
 
 const POLICY: &str = "
 name: library
@@ -109,9 +112,15 @@ async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
                 .await
                 .unwrap(),
         );
+        // A node in Vera mode signs its blocks, and a signed create's document
+        // ID follows its signer: the restarted node keeps its identity so the
+        // same content gets the same ID again.
+        let node_key = integration_test::scenario::identity::node_private_key(NODE_SEED);
         let builder = |provider| {
             Node::builder()
                 .data_path(root.path().join("documents"))
+                .with_signing_key(SigningKey::Secp256k1(node_key.to_vec()))
+                .with_requests_as_callers()
                 .with_document_acp_provider(DocumentAcpProvider::new(provider))
         };
         let node = builder(provider).build().await.unwrap();
@@ -132,18 +141,17 @@ async fn a_final_refusal_releases_the_doc_id_and_unique_value() {
         .unwrap();
 
         let author = created(
-            node.with_identity(owner.clone())
-                .execute(r#"mutation { add_Author(input: {name: "Mike"}) { _docID } }"#)
-                .await,
+            node.execute_request(publisher_request(
+                &owner,
+                None,
+                r#"mutation { add_Author(input: {name: "Mike"}) { _docID } }"#,
+            ))
+            .await,
             "Author",
         );
         let author_gate = node.document_acp();
         author_gate
             .redrive_registration(&policy, "author", &author)
-            .await
-            .unwrap();
-        author_gate
-            .register_doc_object(&owner, &policy, "author", &author, &[])
             .await
             .unwrap();
         assert!(vera

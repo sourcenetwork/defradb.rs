@@ -12,11 +12,10 @@ use axum::Json;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::error::{http_error_from_operation, HttpError};
+use crate::error::HttpError;
 use crate::identity_extractor::ExtractIdentity;
-use crate::nac_guard::require_permission;
-use crate::request_scope::bound;
-use crate::router::{AppState, NodePermission};
+use crate::query_context::check_node_access;
+use crate::router::{AppState, NodePermission, PurgeRefusal};
 
 /// Response for node identity endpoint (Go-compatible).
 #[derive(Debug, Clone, Serialize)]
@@ -30,11 +29,11 @@ pub struct NodeIdentityResponse {
 }
 
 /// GET /api/v0/node/options
+///
+/// As Go's `GetNodeOptions`, it checks no node permission.
 pub async fn get_node_options(
     State(state): State<AppState>,
-    identity: ExtractIdentity,
 ) -> crate::Result<Json<Map<String, Value>>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerInfo).await?;
     let options = state
         .node_options
         .as_ref()
@@ -44,16 +43,12 @@ pub async fn get_node_options(
 
 /// GET /api/v0/node/identity
 ///
-/// Returns the node's identity information including peer ID.
-///
-/// Requires `P2pPeerConnect` permission when NAC is enabled.
+/// Returns the node's identity information including peer ID. As Go's
+/// `GetNodeIdentity`, it checks no node permission.
 pub async fn get_node_identity(
     State(state): State<AppState>,
-    identity: ExtractIdentity,
 ) -> crate::Result<Json<NodeIdentityResponse>> {
-    require_permission(&state, &identity, NodePermission::P2pPeerConnect).await?;
-
-    let peer_id = if let Some(ref p2p) = state.p2p {
+    let peer_id = if let Some(p2p) = &state.p2p {
         p2p.local_peer_id().await.ok()
     } else {
         None
@@ -67,21 +62,12 @@ pub async fn get_node_identity(
 
 /// GET /api/v0/debug/dump
 ///
-/// Dumps all database key/value pairs for debugging.
-///
-/// Only available in development mode. Requires `DocumentRead` permission when NAC is enabled.
+/// Dumps all database key/value pairs for debugging. Only available in
+/// development mode; the core decides the caller's `read-document` access.
 pub async fn dump(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<Json<Vec<String>>> {
-    require_permission(&state, &identity, NodePermission::DocumentRead).await?;
-
-    if !state.dev_mode {
-        return Err(HttpError::Forbidden(
-            "dump is only available in development mode".into(),
-        ));
-    }
-
     let lines = state
         .require_dump()?
         .print_dump(&identity.context())
@@ -91,29 +77,47 @@ pub async fn dump(
 
 /// POST /api/v0/purge
 ///
-/// Purges all data from the database.
+/// Asks the embedding application to wipe the store and restart the node, as
+/// Go's `PurgeAndRestart` does. Answered at once: the wipe runs once the node
+/// has stopped serving, outside this request.
 ///
 /// WARNING: This is a destructive operation that cannot be undone.
 ///
-/// Requires `DocumentUpdate` permission when NAC is enabled.
+/// Requires `DocumentUpdate` permission when NAC is enabled, then the node's
+/// development mode (403), then collection management (503), then a purge
+/// handler (501).
 pub async fn purge(
     State(state): State<AppState>,
     identity: ExtractIdentity,
 ) -> crate::Result<StatusCode> {
-    require_permission(&state, &identity, NodePermission::DocumentUpdate).await?;
+    check_node_access(&state, &identity, NodePermission::DocumentUpdate).await?;
 
-    if !state.dev_mode {
-        return Err(HttpError::Forbidden(
-            "cannot purge database when development mode is disabled".into(),
-        ));
+    // The node's own option decides, whatever the route's settings: a
+    // server without a gate has no node to say it runs in development mode.
+    let development = state
+        .purge
+        .as_ref()
+        .is_some_and(|purge| purge.development());
+    if !development {
+        return Err(refused(PurgeRefusal::DevelopmentMode));
     }
+    state.require_collection_mgmt()?;
 
-    bound(state.require_collection_mgmt()?, &identity.context())
-        .purge()
-        .await
-        .map_err(http_error_from_operation)?;
+    state
+        .purge
+        .as_ref()
+        .ok_or(PurgeRefusal::NoHandler)
+        .and_then(|purge| purge.request_purge())
+        .map_err(refused)?;
 
     Ok(StatusCode::OK)
+}
+
+fn refused(refusal: PurgeRefusal) -> HttpError {
+    match refusal {
+        PurgeRefusal::DevelopmentMode => HttpError::Forbidden(refusal.to_string()),
+        PurgeRefusal::NoHandler => HttpError::NotImplemented(refusal.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -122,6 +126,7 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use serde_json::json;
+    use std::sync::Arc;
     use tower::ServiceExt;
 
     use crate::mock::MockQueryExecutor;
@@ -203,5 +208,114 @@ mod tests {
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
         assert_eq!(body["error"], "node options not available");
+    }
+
+    /// What `POST /purge` answers on a server built by `server`.
+    async fn purge_answer(server: Server) -> (StatusCode, Value) {
+        let response = server
+            .router()
+            .unwrap()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v0/purge")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    fn server(collection_mgmt: bool) -> Server {
+        let server = Server::new(MockQueryExecutor::new(), edge::testing::edge());
+        match collection_mgmt {
+            true => server.with_collection_mgmt_arc(Arc::new(
+                crate::mock::MockCollectionManagementOperations::new(),
+            )),
+            false => server,
+        }
+    }
+
+    struct Refusing(PurgeRefusal);
+
+    impl crate::PurgeOperations for Refusing {
+        fn request_purge(&self) -> Result<(), PurgeRefusal> {
+            Err(self.0)
+        }
+
+        fn development(&self) -> bool {
+            true
+        }
+    }
+
+    /// A node that accepts the purge, in development mode or not.
+    struct Accepting {
+        development: bool,
+    }
+
+    impl crate::PurgeOperations for Accepting {
+        fn request_purge(&self) -> Result<(), PurgeRefusal> {
+            Ok(())
+        }
+
+        fn development(&self) -> bool {
+            self.development
+        }
+    }
+
+    #[nuclei::test]
+    async fn the_route_asks_the_node_whether_it_is_in_development_mode() {
+        let node = Arc::new(Accepting { development: true });
+        let (status, _) = purge_answer(server(true).with_purge_arc(node)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let node = Arc::new(Accepting { development: false });
+        let (status, body) = purge_answer(server(true).with_purge_arc(node)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body["error"],
+            "operation not permitted whilst development mode is disabled. Operation: Purge"
+        );
+    }
+
+    #[nuclei::test]
+    async fn purge_checks_development_mode_then_collection_management_then_a_handler() {
+        // No gate means no node to say it runs in development mode.
+        let (status, body) = purge_answer(server(false)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            body["error"],
+            "operation not permitted whilst development mode is disabled. Operation: Purge"
+        );
+
+        // The route is collection management: a development node without it
+        // answers 503.
+        let node = Arc::new(Accepting { development: true });
+        let (status, body) = purge_answer(server(false).with_purge_arc(node)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["error"],
+            "Collection management operations are not enabled."
+        );
+
+        let node = Arc::new(Accepting { development: true });
+        let (status, _) = purge_answer(server(true).with_purge_arc(node)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[nuclei::test]
+    async fn a_node_refusing_the_purge_answers_with_its_refusal() {
+        for (refusal, expected) in [
+            (PurgeRefusal::DevelopmentMode, StatusCode::FORBIDDEN),
+            (PurgeRefusal::NoHandler, StatusCode::NOT_IMPLEMENTED),
+        ] {
+            let (status, body) =
+                purge_answer(server(true).with_purge_arc(Arc::new(Refusing(refusal)))).await;
+            assert_eq!(status, expected);
+            assert_eq!(body["error"], refusal.to_string());
+        }
     }
 }

@@ -144,7 +144,7 @@ fn revoked_source_invalidates_a_concurrent_claim() {
             .await
             .unwrap();
         let created = node.execute_request(
-            query::QueryRequest::new("mutation { create_ClaimMarker(input:{value:\"before\"}) {_docID} }")
+            query::QueryRequest::new("mutation { add_ClaimMarker(input:{value:\"before\"}) {_docID} }")
                 .with_identity(Some(Did::new(OWNER).unwrap())),
         ).await;
         assert!(!created.has_errors(), "{:?}", created.errors);
@@ -703,7 +703,7 @@ fn host_source_noop_validates_the_edge_and_does_not_borrow_node_authority() {
             .await
             .unwrap();
         let created = node.execute_request(query::QueryRequest::new(
-            "mutation { create_SourceNoopMarker(input:{value:\"before\"}) { _docID } }",
+            "mutation { add_SourceNoopMarker(input:{value:\"before\"}) { _docID } }",
         )).await;
         assert!(!created.has_errors(), "{:?}", created.errors);
         let marker = created.data.unwrap()["add_SourceNoopMarker"][0]["_docID"]

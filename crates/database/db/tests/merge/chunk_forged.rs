@@ -6,7 +6,7 @@ use std::sync::Arc;
 use blockstore::{Blockstore as _, DefraBlockstore};
 use db::chunk::hash::text_hash;
 use db::collection::Collection;
-use db::database::DB;
+use db::database::{DbOptions, DB};
 use db::merge::merge_handler::{DbMergeHandler, MergeError};
 use defra_core::block::Block;
 use defra_core::merge::{BlockMetadata, MergeHandler, MergeOutcome};
@@ -49,8 +49,17 @@ pub(super) async fn node_with_bus(bus: Option<Arc<dyn events::Bus>>) -> Node {
 }
 
 pub(super) async fn node_with(sdl: &str, bus: Option<Arc<dyn events::Bus>>) -> Node {
+    assemble(sdl, bus, DbOptions::default()).await
+}
+
+/// A node in development mode, the only one that imports a backup.
+pub(super) async fn development_node_with(sdl: &str) -> Node {
+    assemble(sdl, None, DbOptions::new().with_development(true)).await
+}
+
+async fn assemble(sdl: &str, bus: Option<Arc<dyn events::Bus>>, options: DbOptions) -> Node {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
-    let mut db = DB::from_arc(store.clone()).unwrap();
+    let mut db = DB::from_arc_with_options(store.clone(), options).unwrap();
     if let Some(bus) = bus {
         db.set_event_bus(bus);
     }

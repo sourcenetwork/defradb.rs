@@ -12,7 +12,9 @@
 //! are never exposed as materialized values. The store installs it when it
 //! opens, and its contract is checked beside it with regolith's
 //! `check_merge_operator` and `check_touches`.
-use crdt::stored::{Part, StoredDocument, StoredField, ValueKind};
+use std::collections::BTreeMap;
+
+use crdt::stored::{Part, StoredDocument, StoredField, StoredParts, ValueKind};
 use crdt::Crdts;
 use regolith::MergeOperator;
 
@@ -101,12 +103,12 @@ fn add_legacy(kind: ValueKind, value: Vec<u8>, delta: &[u8]) -> Option<Vec<u8>> 
     Some(sum.value)
 }
 
-/// Whether every part of `left` and `right` folds exactly, so the two
-/// operands may merge into one before their base is known.
-fn fold_exactly(crdts: &Crdts, left: &StoredDocument, right: &StoredDocument) -> bool {
-    left.fields
+/// Whether every part of `document` folds exactly, so the operand may merge
+/// with its neighbours before their base is known.
+fn folds_exactly(crdts: &Crdts, document: &StoredDocument) -> bool {
+    document
+        .fields
         .values()
-        .chain(right.fields.values())
         .all(|field| crdts.part(field.kind).folds_exactly(field.part()))
 }
 
@@ -120,6 +122,30 @@ pub struct DefraMergeOperator {
 impl DefraMergeOperator {
     pub fn new(crdts: Crdts) -> Self {
         Self { crdts }
+    }
+
+    /// Lands the run of exact operands waiting on `pending` on `document`:
+    /// folds them into one, earliest first, and applies the result once.
+    /// `pending` is the binary counter `full_merge` builds, each entry a fold
+    /// of `2^level` neighbouring operands, the earliest at the bottom. `None`
+    /// when two of them do not fold together (a name or kind clash, or a part
+    /// whose merge refuses) or the result does not apply. Every part folds
+    /// exactly, so any grouping gives the same result
+    /// (`proofs/lean/OperandFold.lean`). The stack holds at most `log2(K) + 1`
+    /// documents, so this folds `O(log K)` of them.
+    fn land(
+        &self,
+        document: &mut StoredDocument,
+        pending: &mut Vec<(u32, StoredDocument)>,
+    ) -> Option<()> {
+        let mut run = pending.drain(..);
+        let Some((_, mut chain)) = run.next() else {
+            return Some(());
+        };
+        for (_, later) in run {
+            chain.fold(later, &self.crdts)?;
+        }
+        document.apply(chain, &self.crdts)
     }
 }
 
@@ -143,17 +169,87 @@ impl MergeOperator for DefraMergeOperator {
             return owed::full(base, operands);
         }
         if kind == DOCUMENT {
-            let mut document = match base {
-                Some(bytes) => StoredDocument::decode(bytes)?,
-                None => StoredDocument::default(),
+            // The operands are often far smaller than the base they land on,
+            // and each fold of a part re-encodes its whole state. So fold a
+            // run of operands among themselves first, where every part's type
+            // folds exactly, and apply the result to the base once: O(K·d + S)
+            // rather than O(K·S). The operands are decoded one at a time and
+            // fold as a binary counter: an operand enters at level 0, and while
+            // the top of the stack holds a fold of the same level, the two fold,
+            // earlier on the left, one level up. A fold re-encodes its whole
+            // left side, so this copies O(K log K) operand bytes where a
+            // left-to-right fold copies O(K²), and it keeps at most
+            // log2(K) + 1 decoded operands alive. A tagged part keeps what it
+            // removes from a value in its operand, so an operand with a part
+            // that does not fold exactly lands the run before it and then
+            // applies on its own; `apply` settles the parts once a run lands.
+            // A fold refuses only what applying the operands in turn refuses:
+            // the document a run lands on holds every part the operands before
+            // it hold, under the same ID, name and kind, so a clash between
+            // operands is a clash with that document too. That argument leans
+            // on a base, so with none the operands apply one at a time.
+            //
+            // The base is read in place, and only the parts an operand touches
+            // are copied out of it; the rest are encoded from the base as they
+            // are. A native type's merge puts a new buffer in place of its
+            // state, so a native part is copied as it is. A custom type may
+            // grow its state in place, so its copy has room for every operand
+            // byte aimed at it. An operand part that takes the name of an
+            // untouched part under another ID is refused where the value
+            // encodes, as applying it to the whole base refuses it.
+            let base = match base {
+                Some(bytes) => Some(StoredParts::decode(bytes)?),
+                None => None,
             };
+            let mut touched: BTreeMap<u32, usize> = BTreeMap::new();
             for operand in operands {
                 let (DOCUMENT, bytes) = decode(operand)? else {
                     return None;
                 };
-                document.apply(StoredDocument::decode(bytes)?, &self.crdts)?;
+                for (id, part) in StoredParts::decode(bytes)?.fields {
+                    *touched.entry(id).or_default() += part.value.len();
+                }
             }
-            return document.encode();
+            let mut document = StoredDocument::default();
+            for (id, part) in base.iter().flat_map(|base| &base.fields) {
+                let Some(incoming) = touched.get(id) else {
+                    continue;
+                };
+                document.fields.insert(*id, part.to_merge_state(*incoming));
+            }
+            let mut pending: Vec<(u32, StoredDocument)> = Vec::new();
+            for operand in operands {
+                let (DOCUMENT, bytes) = decode(operand)? else {
+                    return None;
+                };
+                let mut operand = StoredDocument::decode(bytes)?;
+                if base.is_none() || !folds_exactly(&self.crdts, &operand) {
+                    self.land(&mut document, &mut pending)?;
+                    document.apply(operand, &self.crdts)?;
+                    continue;
+                }
+                let mut level = 0;
+                while let Some((_, mut earlier)) = pending.pop_if(move |(top, _)| *top == level) {
+                    earlier.fold(operand, &self.crdts)?;
+                    operand = earlier;
+                    level += 1;
+                }
+                pending.push((level, operand));
+            }
+            self.land(&mut document, &mut pending)?;
+            let untouched = base
+                .iter()
+                .flat_map(|base| &base.fields)
+                .filter(|(id, _)| !document.fields.contains_key(id))
+                .map(|(id, part)| (*id, *part));
+            let mut parts: Vec<(u32, Part<'_>)> = document
+                .fields
+                .iter()
+                .map(|(id, field)| (*id, field.part()))
+                .chain(untouched)
+                .collect();
+            parts.sort_unstable_by_key(|(id, _)| *id);
+            return crdt::stored::encode_parts(&[], parts.into_iter());
         }
 
         let mut value = base.map(<[u8]>::to_vec).unwrap_or_else(|| {
@@ -203,7 +299,7 @@ impl MergeOperator for DefraMergeOperator {
         let Some((DOCUMENT, bytes)) = decode(operand) else {
             return true;
         };
-        let Some(document) = StoredDocument::decode(bytes) else {
+        let Some(document) = StoredParts::decode(bytes) else {
             return true;
         };
         document.fields.keys().any(|id| parts.contains(id))
@@ -222,7 +318,7 @@ impl MergeOperator for DefraMergeOperator {
         if let (Some((DOCUMENT, left)), Some((DOCUMENT, right))) = (decode(left), decode(right)) {
             let mut left = StoredDocument::decode(left)?;
             let right = StoredDocument::decode(right)?;
-            if !fold_exactly(&self.crdts, &left, &right) {
+            if !folds_exactly(&self.crdts, &left) || !folds_exactly(&self.crdts, &right) {
                 return None;
             }
             left.fold(right, &self.crdts)?;

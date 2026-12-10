@@ -14,6 +14,26 @@ use crate::doc_stream::DocStream;
 use crate::error::Result;
 use crate::planner::index_selection::IndexScanParams;
 
+/// The document version whose application bounds a historical relation read.
+#[derive(Clone, Copy)]
+pub struct HistoricalAnchor<'query> {
+    pub cid: &'query str,
+    pub doc_id: &'query str,
+}
+
+/// What a historical relation read found at a parent version's cutoff.
+#[derive(Debug, Clone)]
+pub enum AnchoredDocument {
+    /// The related document as the cutoff saw it.
+    At(Box<Document>),
+    /// The related document was not written yet, or deleted, at the cutoff.
+    Absent,
+    /// The parent version has no recorded cutoff (a version written before
+    /// cutoffs were recorded, or one this fetcher cannot place), so the read
+    /// takes the current related document instead.
+    Unrecorded,
+}
+
 /// Result of fetching documents by ID, including information about missing documents.
 #[derive(Debug, Clone)]
 pub struct FetchByIdsResult {
@@ -139,6 +159,12 @@ impl IndexScanResult {
     /// Take ownership of the document IDs.
     pub fn into_doc_ids(self) -> Vec<String> {
         self.doc_ids
+    }
+
+    /// Take ownership of the document IDs and, when the fetcher has them,
+    /// their storage-local short IDs in the same order.
+    pub fn into_parts(self) -> (Vec<String>, Option<Vec<u64>>) {
+        (self.doc_ids, self.doc_short_ids)
     }
 
     /// Get the raw number of index entries fetched (before deduplication).
@@ -751,6 +777,17 @@ pub trait DocFetcher: MaybeSendSync {
         Err(crate::error::QueryError::execution(
             "CID-based time-travel queries are not supported by this fetcher".to_string(),
         ))
+    }
+
+    /// Read a related document at the parent version's local history position.
+    async fn get_document_at_anchor(
+        &self,
+        _collection: &std::sync::Arc<schema::CollectionVersion>,
+        _doc_id: &str,
+        _anchor: HistoricalAnchor<'_>,
+        _reader: Option<&Did>,
+    ) -> Result<AnchoredDocument> {
+        Ok(AnchoredDocument::Unrecorded)
     }
 
     /// Get all cached view items for a materialized view.

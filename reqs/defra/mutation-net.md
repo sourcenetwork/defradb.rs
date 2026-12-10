@@ -374,6 +374,56 @@ The wait is per document, not per head, and in that it differs from Go. Go's `Sy
 
 A sync that asks one peer over pinc for six documents, one of which the node already holds and has merged at the head the peer advertises, returns as soon as the other five merge, well before the sync's 3 second idle timeout: a peer's answer whose every head of a document is already merged on the node and belongs to that document counts as that document merged. A head paired with another document's ID does not count, so a peer cannot complete one document with another's head. Go answers the held case at once too, since its merge of a head it holds returns right away.
 
+# `defra.net.sync.branchable_answered`: A branchable collection sync succeeds only when a peer answered
+
+- **Parents:** ["go.net.sync.branchable_copy"]
+
+`SyncBranchableCollection` asks every connected peer for its heads of the collection and waits for each request to end. It returns `Ok` when at least one peer answered with its heads, none included. When some peer sent heads it then waits for the merges they start, as before, but only while they keep completing: the wait ends 3 seconds after the last matching merge completed (or after it began, if none has), and after 30 seconds in all, so the sync can return while a merge it started is still running and a read right after it can miss that merge's documents. A peer that answers with an error instead of its heads (a rate-limited request, for one) has not answered the sync. When no peer answered the sync fails with the first of these that applies: no peer is connected, `timeout while syncing branchable collection: no peer is connected`; the request could not be sent to any connected peer, `timeout while syncing branchable collection: the request could not be sent to any of the 2 connected peers`; some peer that answered refused, `branchable collection sync refused by every peer that answered: rate limited: too many requests, retry later`, naming the first refusal's reason; otherwise `timeout while syncing branchable collection: no peer answered (1 did not reply, 1 could not be asked)`. When the sync succeeds while some peer refused, did not reply or could not be asked, the node logs how many peers answered each way at info.
+
+Go returns `timeout while syncing branchable collection` when no peer is connected and when its wait ends before any peer sent heads, and a peer's error as it is; the texts here start with Go's and name the case. Go's sync also succeeds once every peer answered, with heads or without. Where one peer answered with no heads and another never answered, Go waits out its deadline and then fails, while this sync succeeds.
+
+# `defra.net.sync.branchable_answered.no_peer`: A branchable sync with no connected peer fails
+
+- **Parents:** ["defra.net.sync.branchable_answered"]
+- **Scenarios:** ["net::sync::branchable_answered::a_branchable_sync_with_no_connected_peer_fails"]
+
+A node with no connected peer that syncs an `@branchable` collection fails with `timeout while syncing branchable collection: no peer is connected`.
+
+# `defra.net.sync.branchable_answered.up_to_date`: A peer that answers with nothing new completes the sync
+
+- **Parents:** ["defra.net.sync.branchable_answered"]
+- **Scenarios:** ["net::sync::branchable_answered::a_branchable_sync_a_peer_answered_with_nothing_new_succeeds"]
+
+A node that synced a peer's one document syncs the collection again: the peer answers with the head the node already holds, the sync returns `Ok`, and a query returns the one document.
+
+# `defra.net.sync.branchable_answered.no_heads`: A peer that answers with no heads completes the sync
+
+- **Parents:** ["defra.net.sync.branchable_answered"]
+- **Scenarios:** ["net::sync::branchable_answered::a_branchable_sync_a_peer_answered_with_no_heads_succeeds"]
+
+A node whose only connected peer holds the collection but no document of it syncs the collection: the peer answers with an empty list of heads, the sync returns `Ok`, and a query returns no document.
+
+# `defra.net.sync.branchable_answered.not_sent`: A sync whose request reached no peer says so
+
+- **Parents:** ["defra.net.sync.branchable_answered"]
+- **Scenarios:** ["pinc::branchable_sync::tests::a_sync_no_request_reached_says_none_was_sent"]
+
+When the request could not be sent to any of the connected peers (2 here), the sync fails with `timeout while syncing branchable collection: the request could not be sent to any of the 2 connected peers`. In-process nodes cannot be made to fail every send to a connected peer, so the decision is checked on the answers the sync gathered.
+
+# `defra.net.sync.branchable_answered.no_reply`: A sync no peer answered counts who did not
+
+- **Parents:** ["defra.net.sync.branchable_answered"]
+- **Scenarios:** ["pinc::branchable_sync::tests::a_sync_no_peer_answered_counts_who_did_not"]
+
+When no connected peer answered, one taking the request and never replying and one that could not be asked, the sync fails with `timeout while syncing branchable collection: no peer answered (1 did not reply, 1 could not be asked)`. A connected peer that never answers cannot be made in in-process testo, so the decision is checked on the answers the sync gathered.
+
+# `defra.net.sync.branchable_answered.refused`: A sync every answering peer refused fails
+
+- **Parents:** ["defra.net.sync.branchable_answered"]
+- **Scenarios:** ["net::sync::branchable_answered::a_branchable_sync_every_peer_refused_fails"]
+
+A node whose only connected peer admits no request (its rate bucket is empty and does not refill) syncs an `@branchable` collection; the peer answers with its rate-limit error and the sync fails with `branchable collection sync refused by every peer that answered: rate limited: too many requests, retry later`.
+
 # `defra.net.replicator.list_shape`: Replicator list response shape
 
 - **Parents:** ["defra.net"]
@@ -393,7 +443,14 @@ When a replicator is added for a collection that already has documents and a new
 
 - **Parents:** ["defra"]
 
-A defradb.rs node's `p2p status` carries `pending_dag_fetch_slots`: the slot `limit` (`--p2p-max-concurrent-dag-fetches`, 4 by default), the number `held`, how many are `scheduled`, `claimed`, `running` and `merging`, and a `roots` list naming the root CID and state of each held slot. A Go node has no such status.
+A defradb.rs node's `p2p status` carries `pending_dag_fetch_slots`: the slot `limit` (`--p2p-max-concurrent-dag-fetches`, 4 by default), the number `held`, how many are `scheduled`, `claimed`, `running` and `merging`, and a `roots` list holding, for each held slot, the root CID, the state holding it, and the `peer` whose root it serves. The `peer` is the pushing peer's ID in the same form as `pending_dag_peer_occupancy[].peer`; a slot for a root no caller named a source for carries no `peer`. A Go node has no such status.
+
+# `defra.net.sync.fetch_slots.owner`: A held slot names the peer whose root it serves
+
+- **Parents:** ["defra.net.sync.fetch_slots"]
+- **Scenarios:** ["net::sync::fetch_slots::a_held_slot_names_the_peer_whose_root_it_serves"]
+
+A node fetching a document's DAG from the peer that pushed it has, while the fetch runs, `pending_dag_fetch_slots` slots whose `roots[]` entries name that pushing peer as `peer`, and none names any other peer.
 
 # `defra.net.sync.fetch_slots.released`: Fetch slots are free once a fetched DAG merges
 
@@ -456,3 +513,17 @@ With a peer subscribed to a branchable collection, a GraphQL mutation whose seco
 - **Scenarios:** ["net::simple::replicator::with_symmetric_restart::a_restarted_replicator_target_keeps_accepting_its_peers_updates"]
 
 Two nodes that each list the other as a replicator for a collection continue to converge after one of them, as the other's target, restarts. The restart does not add the replicated collection to the target's P2P collection subscriptions. A document pushed before the restart is present on both. After the restarted target returns and reconnects, an update made on the node that did not restart reaches the restarted node.
+
+# `defra.mutation.add.create_alias_key`: A `create_` mutation answers under the name it was asked by
+
+- **Parents:** ["go.mutation.add.basic"]
+- **Scenarios:** ["mutation::add::simple::a_create_mutation_answers_under_its_own_name"]
+
+`create_Users(input: {name: "John"}) { name }` returns `{"create_Users": [{"name": "John"}]}`, while the same mutation written `add_Users` answers under `add_Users`, and an alias answers under the alias.
+
+# `defra.mutation.field_kinds.float32_stored_narrow`: A generated embedding is stored as float32
+
+- **Parents:** ["go.mutation.field_kinds.numeric"]
+- **Scenarios:** ["collection_version::vector_embedding::a_generated_embedding_is_stored_as_float32"]
+
+A vector the node's embedder returns for a `[Float32!]` field is narrowed to float32 before it is stored, as a client-written `Float32` value is, so the field's commit holds float32 values and its CID is the one those float32 values give. Reads return the float32 values.

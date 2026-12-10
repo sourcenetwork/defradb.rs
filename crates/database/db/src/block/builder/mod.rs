@@ -10,6 +10,7 @@
 mod batch_signing;
 mod build;
 mod client_create;
+mod client_create_batch;
 mod client_delete;
 mod client_update;
 mod client_update_commits;
@@ -25,6 +26,7 @@ mod write;
 pub(crate) use batch_signing::collect_on_commit;
 pub use build::build_blocks_from_document;
 pub use client_create::{ClientCreateError, ClientCreateSignatures};
+pub use client_create_batch::ClientCreateBatchSignatures;
 pub use client_delete::{ClientDeleteError, ClientDeleteSignatures};
 pub use client_update::{ClientUpdateError, ClientUpdateSignatures};
 pub use client_update_snapshot::ClientUpdateSnapshot;
@@ -253,6 +255,14 @@ pub fn compute_signature(
                 private_key
                     .sign(&block_bytes)
                     .map_err(|e| format!("Failed to sign block: {}", e))?
+            }
+            defra_core::signing::SigningKeyType::MlDsa65 => {
+                let private_key =
+                    crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&signer.private_key_bytes)
+                        .map_err(|e| format!("Failed to load ML-DSA-65 private key: {e}"))?;
+                private_key
+                    .sign(&block_bytes)
+                    .map_err(|e| format!("Failed to sign block: {e}"))?
             }
             defra_core::signing::SigningKeyType::BlsAugV1 => {
                 return Err(crate::Error::Other(
@@ -632,6 +642,7 @@ mod prepared_signature_tests {
             Some(&config),
             None,
             Some(&memo),
+            false,
         )
         .unwrap_err();
         let BuildError::NeedsInput(request) = error else {

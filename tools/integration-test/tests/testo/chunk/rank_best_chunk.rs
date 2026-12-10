@@ -103,3 +103,23 @@ fn many_near_chunks_do_not_hide_the_next_article() {
     ]);
     TestCase::from_actions(actions).execute();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.rank.hnsw_breadth")]
+fn default_hnsw_finds_the_match_among_repeated_chunks() {
+    let mut topics = ["music"; 41];
+    topics[0] = "rivers";
+    TestCase::from_actions(vec![
+        model_embedded(&[]),
+        add_embedded_collection(None),
+        add_article_about("music", &["music"], None),
+        add_article_about("mixed", &topics, None),
+        vectors_written(None),
+        ranked(
+            ", limit: 1",
+            json!([{ "title": "mixed", "sim": score([1.0, 0.0, 0.0]) }]),
+        )
+        .into(),
+    ])
+    .execute();
+}

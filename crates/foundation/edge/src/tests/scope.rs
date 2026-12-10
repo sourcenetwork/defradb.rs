@@ -167,3 +167,27 @@ fn a_closed_scope_hands_the_work_back_unstarted() {
     assert!(dropped.load(Ordering::SeqCst));
     assert!(runtime.shutdown().unwrap().is_complete());
 }
+
+/// A pool's monitor rests on the edge while no worker polls. Closing the scope
+/// it was spawned through must end it there, or the scope's drain waits out
+/// its deadline for the admission the resting monitor still holds.
+#[test]
+fn a_resting_pool_monitor_ends_when_its_scope_closes() {
+    let runtime = runtime();
+    let edge = runtime.edge().clone();
+    let scope = edge.scope();
+    let pool = workers::Pool::start(workers::Config {
+        monitor: Some(scope.edge().pool_monitor()),
+        ..workers::Config::unplaced(2)
+    })
+    .unwrap();
+
+    let drained = edge.block_on(scope.drain(Duration::from_secs(2))).unwrap();
+
+    assert!(
+        drained.is_complete(),
+        "the resting monitor kept its admission past the drain: {drained:?}"
+    );
+    pool.shutdown_blocking().unwrap();
+    assert!(runtime.shutdown().unwrap().is_complete());
+}

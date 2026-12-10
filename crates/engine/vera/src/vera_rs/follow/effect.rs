@@ -1,8 +1,10 @@
 //! What a confirmed submission did, read back from the request as it was
 //! signed.
 //!
-//! Every policy command the provider sends is a `bearerPolicyCmd` call: the
-//! actor's delegation, the policy and the command as JSON. A registration or
+//! Every policy command the provider sends is a `bearerPolicyCmd` call (the
+//! actor's delegation, the policy and the command as JSON) or a
+//! `bearerPolicyCmds` list of them under one delegation, which Vera applies
+//! all or none, as `batchCalls` keeps its calls together. A registration or
 //! a relationship change read from one can be owed again through the outbox,
 //! under the actor that issued the delegation, and so can an archive (its
 //! document was deleted) or a transfer of a document's ownership, which the
@@ -88,8 +90,8 @@ pub(crate) enum Effect {
     /// A checked decision, or anything else that changes no document's
     /// access.
     Other,
-    /// The commands of one `batchCalls`, in order, and how many of them were
-    /// not changes the outbox can owe again.
+    /// The commands of one `batchCalls` or `bearerPolicyCmds` list, in
+    /// order, and how many of them were not changes the outbox can owe again.
     Batched(Vec<Lost>, usize),
 }
 
@@ -140,8 +142,25 @@ impl Effect {
     fn from_call(calldata: &[u8]) -> Option<Effect> {
         let call = IAcp::bearerPolicyCmdCall::abi_decode(calldata).ok()?;
         let command = serde_json::from_slice::<PolicyCmd>(&call.cmd).ok()?;
-        let policy_id = hex::encode(call.policyId);
-        let token = call.bearerToken;
+        Self::from_command(hex::encode(call.policyId), command, call.bearerToken)
+    }
+
+    /// What a `bearerPolicyCmds` list did: each of its commands, in order,
+    /// under the list's one delegation.
+    fn from_list(calldata: &[u8]) -> Option<Effect> {
+        let call = IAcp::bearerPolicyCmdsCall::abi_decode(calldata).ok()?;
+        let commands = serde_json::from_slice::<Vec<(String, PolicyCmd)>>(&call.commands).ok()?;
+        Some(Effect::join(commands.into_iter().map(
+            |(policy, command)| {
+                let policy_id = policy.trim_start_matches("0x").to_ascii_lowercase();
+                Self::from_command(policy_id, command, call.bearerToken.clone())
+                    .unwrap_or(Effect::Other)
+            },
+        )))
+    }
+
+    /// What `command` on `policy_id` did, sent under `token`.
+    fn from_command(policy_id: String, command: PolicyCmd, token: String) -> Option<Effect> {
         let (add, relationship) = match command {
             PolicyCmd::RegisterObject(object) => {
                 return Some(Effect::Owed(Lost::Registration {
@@ -198,7 +217,7 @@ impl Effect {
         }))
     }
 
-    /// What `batchCalls` did. Each command the provider sends stays owed;
+    /// What `batchCalls` or a list did. Each command the provider sends stays owed;
     /// anything else in the same batch contributes only to the batch's
     /// refused count, so it cannot hide a lost archive.
     fn join(effects: impl IntoIterator<Item = Effect>) -> Effect {
@@ -250,6 +269,13 @@ pub(crate) fn effect_of(wire: &[u8]) -> Effect {
             })
             .map(Effect::join)
             .unwrap_or(Effect::Other);
+    }
+    if tx
+        .calldata
+        .as_ref()
+        .starts_with(<IAcp::bearerPolicyCmdsCall as SolCall>::SELECTOR.as_slice())
+    {
+        return Effect::from_list(&tx.calldata).unwrap_or(Effect::Other);
     }
     Effect::from_call(&tx.calldata).unwrap_or(Effect::Other)
 }

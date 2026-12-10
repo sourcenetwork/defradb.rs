@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use futures::channel::oneshot;
 use schema::{IndexDescription, IndexKind, IndexedFieldDescription, OrderedIndexDescription};
 use storage::corekv::{
     Key, OnCommit, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue,
@@ -14,7 +13,7 @@ use storage::keys::systemstore::{CollectionKey, CollectionNameKey};
 
 use crate::collection::Collection;
 use crate::database::action::{stage_action_start, ActionExecutionLease};
-use crate::database::spawn::spawn_task;
+use crate::database::spawn::{spawn_reported, spawn_task};
 use crate::error::{Error, Result};
 use crate::index::backfill::BackfillPlan;
 use crate::index::duplicate::refuse_duplicate_index;
@@ -236,14 +235,12 @@ where
     where
         S: 'static,
     {
-        let (done, outcome) = oneshot::channel();
         let db = Arc::clone(self);
-        spawn_task(self.pool(), "db::index_backfill", async move {
-            let _ = done.send(db.backfill_index(lease, plan).await);
-        });
-        outcome
-            .await
-            .map_err(|_| Error::Other("the index backfill ended without reporting".into()))??;
+        spawn_reported(self.pool(), "db::index_backfill", async move {
+            db.backfill_index(lease, plan).await
+        })
+        .await
+        .map_err(|_| Error::Other("the index backfill ended without reporting".into()))??;
         Ok(index)
     }
 

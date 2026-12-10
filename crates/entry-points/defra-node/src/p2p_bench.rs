@@ -5,7 +5,7 @@
 //!
 //! They are written as `#[ignore]`d tests rather than as criterion benchmarks. Criterion
 //! is built around many short, repeatable iterations of a pure function, whereas a single
-//! iteration here has to build two nodes, establish a QUIC connection and wait for
+//! iteration here has to build two nodes, establish a pinc session and wait for
 //! network convergence. Criterion's sampling would spend most of its time on node
 //! construction, and its statistics would describe that rather than replication. A plain
 //! test that runs each size once and prints the spans it measured is both cheaper and

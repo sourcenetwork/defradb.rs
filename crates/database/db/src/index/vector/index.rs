@@ -29,6 +29,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 mod deferred;
+use deferred::Landing;
 
 /// The only epoch until something triggers a rebuild. The key layout carries
 /// the component so that day does not require migrating every entry.
@@ -56,6 +57,9 @@ pub struct VectorIndex {
     /// The pending writes this index made in the current attempt, added to
     /// the backlog once it commits.
     owed: Arc<AtomicU64>,
+    /// Whether this index takes a peer's writes: a replicated write always
+    /// lands, so a positive `pendingLimit` does not refuse it.
+    replicated: bool,
 }
 
 impl VectorIndex {
@@ -142,6 +146,7 @@ impl VectorIndex {
             shared: None,
             backlog: None,
             owed: Arc::default(),
+            replicated: false,
         })
     }
 
@@ -481,18 +486,22 @@ impl CollectionIndex for VectorIndex {
             return Ok(());
         };
         let id = NodeId(doc_short_id);
-        if self.defers_now() {
-            let vector = match indexable {
-                Indexable::Narrow(v) => self.metric.prepare(v),
-                Indexable::Wide(v) => self.metric.prepare(v),
-                Indexable::Integral(v) => self.metric.prepare(v),
-            };
-            let entry = PendingEntry {
-                id,
-                op: PendingOp::Upsert,
-                vector,
-            };
-            return self.defer(txn, entry).await.map_err(into_storage);
+        match self.landing(txn, id).await.map_err(into_storage)? {
+            Landing::Defer => {
+                let vector = match indexable {
+                    Indexable::Narrow(v) => self.metric.prepare(v),
+                    Indexable::Wide(v) => self.metric.prepare(v),
+                    Indexable::Integral(v) => self.metric.prepare(v),
+                };
+                let entry = PendingEntry {
+                    id,
+                    op: PendingOp::Upsert,
+                    vector,
+                };
+                return self.defer(txn, entry).await.map_err(into_storage);
+            }
+            Landing::Refuse(refusal) => return Err(into_storage(refusal)),
+            Landing::Inline => {}
         }
         self.supersede_pending(txn, id)
             .await
@@ -545,18 +554,32 @@ impl CollectionIndex for VectorIndex {
         T: Reader + Writer + MaybeSend,
     {
         let id = NodeId(doc_short_id);
-        if self.defers_now() {
-            // A document with no vector is not in the graph; a pending delete
-            // of it would only grow the set every search scores.
-            if !values.first().is_some_and(|value| !value.is_nil()) {
-                return Ok(());
+        // The rule `save` indexes by: a document whose value it would not
+        // index (no vector, or one the metric cannot rank, like a zero vector
+        // under cosine) is not in the graph. A pending delete of it would only
+        // grow the set every search scores, and it is never refused for the
+        // pending limit. A value it would refuse may still name a node, so
+        // it is deleted.
+        let has_vector = !matches!(self.vector_of(values), Ok(None));
+        if !has_vector && self.backlog().is_some() {
+            return Ok(());
+        }
+        let landing = if has_vector {
+            self.landing(txn, id).await.map_err(into_storage)?
+        } else {
+            Landing::Inline
+        };
+        match landing {
+            Landing::Defer => {
+                let entry = PendingEntry {
+                    id,
+                    op: PendingOp::Delete,
+                    vector: Vec::new(),
+                };
+                return self.defer(txn, entry).await.map_err(into_storage);
             }
-            let entry = PendingEntry {
-                id,
-                op: PendingOp::Delete,
-                vector: Vec::new(),
-            };
-            return self.defer(txn, entry).await.map_err(into_storage);
+            Landing::Refuse(refusal) => return Err(into_storage(refusal)),
+            Landing::Inline => {}
         }
         self.supersede_pending(txn, id)
             .await
@@ -584,6 +607,9 @@ impl CollectionIndex for VectorIndex {
 fn into_storage(error: Error) -> storage::corekv::Error {
     match error {
         Error::Storage(inner) => inner,
+        refusal @ Error::DeferredVectorPendingLimit { .. } => {
+            storage::corekv::Error::VectorPendingLimit(refusal.to_string())
+        }
         other => storage::corekv::Error::Other(crate::index::error::detail(&other).to_string()),
     }
 }
