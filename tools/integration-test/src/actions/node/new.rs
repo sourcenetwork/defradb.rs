@@ -15,6 +15,18 @@ use testo::prelude::*;
 /// first batch, so the corpus sizes its collections against this batch.
 const GO_BACKFILL_BATCH_DOCS: usize = 100;
 
+/// The host's genesis read access opt-in for one collection: the reader its
+/// genesis grants is the node an immutable field names, or everyone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenesisReadAccessSpec {
+    pub collection: String,
+    /// The immutable field naming the reader; `None` opts the collection
+    /// in as public.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addressed_by: Option<String>,
+}
+
 /// A Rust node's admission limits: its pending-DAG map, per-peer rate bucket
 /// (tokens, and tokens refilled per second), and CAR-serve lane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -154,6 +166,9 @@ pub struct NewNode {
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse_reads: Option<String>,
+    /// A Rust node whose host opts one collection into genesis read access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genesis_read_access: Option<Box<GenesisReadAccessSpec>>,
     /// A Rust node that embeds with the test's model when an `@embedding`
     /// gives no URL, every vector moved by this much in each dimension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,6 +295,11 @@ impl Op for NewNode {
 
     fn run_mut(&self, state: &mut State) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
+        if self.process.is_some() && self.genesis_read_access.is_some() {
+            return Err(Failure::unsupported(
+                "genesisReadAccess requires a Rust node hosted by the test harness",
+            ));
+        }
         if self.is_document_acp_test {
             return self.start_shared_vera(state);
         }
@@ -292,6 +312,7 @@ impl Op for NewNode {
         probe.admission = None;
         probe.replay_pacing = None;
         probe.refuse_reads = None;
+        probe.genesis_read_access = None;
         probe.embedding_shift = None;
         probe.accept_truncate = None;
         probe.expected_truncate_filters.clear();
@@ -447,9 +468,12 @@ impl Op for NewNode {
             Err(failure) => return Err(failure),
         };
         let local_links = self.local_links(state)?;
+        let store = start.store;
         let spec = NodeSpec {
             local_links,
             network: self.spec_network(&start),
+            store_tuning: store.0,
+            store_profile: store.1,
             dir,
             pinc_bind: start.pinc_bind,
             pinc_public_addrs: start.pinc_public_addrs,
@@ -472,6 +496,7 @@ impl Op for NewNode {
             admission: self.admission.as_deref().cloned(),
             replay_pacing: self.replay_pacing.clone(),
             refused_reads: self.refuse_reads.clone(),
+            genesis_read_access: self.genesis_read_access.as_deref().cloned(),
             embedding_url,
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
@@ -557,6 +582,8 @@ struct CliStart {
     development: Option<bool>,
     /// `--node-acp-owner`: node ACP on at start, owned by this DID.
     node_acp_owner: Option<String>,
+    /// The store sizing the node opens with: its tuning and its profile.
+    store: CliStore,
     /// Whether the flags or the config name pinc hubs.
     pinc_hubs_named: bool,
     /// Whether the flags or the config set P2P: `network` otherwise only
@@ -576,6 +603,10 @@ fn harness_cannot_parse(start_args: &[&str]) -> bool {
     let args = ["defradb", "start"].iter().chain(start_args).copied();
     cli::cli::Cli::try_parse_from(args).is_err()
 }
+
+/// The store sizing a CLI-configured node opens with: its tuning, and its
+/// profile.
+type CliStore = (storage::StoreTuning, storage::StoreProfile);
 
 /// Loads a Go-written `config.yaml` (when given) and `defradb start` flags
 /// (when given) through the CLI's loader, as `defradb --rootdir <dir> start
@@ -616,6 +647,8 @@ fn cli_config_start(
     if let cli::cli::Command::Start(start) = &args.command {
         start
             .apply_to_config(&mut config)
+            .and_then(|()| config.validate())
+            .and_then(|()| config.datastore.store_options().map(|_| ()))
             .map_err(|e| Failure::operation(format!("invalid start flags: {e}")))?;
     }
     let mut bind = config.net.pinc_bind();
@@ -637,6 +670,10 @@ fn cli_config_start(
         max_merge_depth: Some(config.datastore.max_merge_depth),
         development: Some(config.development),
         node_acp_owner: config.acp.node_owner.clone(),
+        store: (
+            config.datastore.store_tuning(),
+            config.datastore.store_profile.into(),
+        ),
         pinc_hubs_named: !config.net.pinc_hubs.is_empty(),
         log_level: match config.log.level {
             cli::config::LogLevel::Debug => "debug",
@@ -880,6 +917,7 @@ impl NewNode {
             development: None,
             node_acp_owner: None,
             max_merge_depth: None,
+            store: Default::default(),
             pinc_hubs_named: false,
             p2p_named: false,
             log_level: "info",
