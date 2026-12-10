@@ -27,7 +27,7 @@ use db::stream::delivery::{self, DeliveryQuery, SubscriptionRequest};
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::subscription::{
     is_subscription_operation_with_limits, subscription_collection_filter,
-    subscription_collection_name_with_limits, validate_subscription_with_limits,
+    subscription_collection_name_with_limits,
 };
 use query::{parse_request_with_limits, ParsedOperation, QueryLimits};
 
@@ -356,15 +356,6 @@ pub async fn graphql_transactional(
             .check_node_access_as(&identity.context(), NodePermission::CollectionGet)
             .await
             .map_err(|error| http_error_from_backend_message(error.to_string()))?;
-        // Validate before opening the stream. The per-event path enforces the
-        // same rules, but by then the only place left to report a failure is
-        // the log -- the caller would hold a healthy stream that never fires.
-        validate_subscription_with_limits(
-            &request.query,
-            request.operation_name.as_deref(),
-            state.query_limits,
-        )
-        .map_err(|error| HttpError::BadRequest(error.to_string()))?;
         return graphql_sse(state, identity, request)
             .await
             .map(|sse| sse.into_response());

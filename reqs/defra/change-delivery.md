@@ -15,9 +15,9 @@ A subscription's bounded queue drops an update it cannot hold and counts the los
 # `defra.events.subscription.roots`: A subscription opens only for a collection or `_commits`
 
 - **Parents:** ["defra.events"]
-- **Scenarios:** ["subscription::unsupported_shapes::top_level_aggregate_subscription_is_refused_on_open", "subscription::unsupported_shapes::document_updates_subscription_is_refused_on_open", "subscription::unsupported_shapes::cursor_subscription_is_refused_on_open"]
+- **Scenarios:** ["subscription::unsupported_shapes::top_level_aggregate_subscription_is_refused_on_open", "subscription::unsupported_shapes::document_updates_subscription_is_refused_on_open", "subscription::unsupported_shapes::cursor_subscription_is_refused_on_open", "subscription::unsupported_shapes::encrypted_query_subscription_is_refused_on_open", "subscription::unsupported_shapes::underscore_collection_subscription_delivers_updates"]
 
-A GraphQL subscription opens only when its single root field is a collection selection or `_commits`. A top-level aggregate (`COUNT`, `SUM`, `AVG`, `MIN` or `MAX`), `_cursor`, `_documentUpdates`, or any other system root except `_commits` is refused when the subscription opens with `Cannot query field "<field>" on type "Subscription".`; no update runs the request first and no parse or plan error is delivered for an update. Go's subscription type likewise exposes collection fields and `_commits`, not these other roots; `_documentUpdates` is Rust-only and takes the same refusal.
+A GraphQL subscription opens only when its single root field is a collection selection or `_commits`. Legal collection names beginning with `_` remain supported. A top-level aggregate (`COUNT`, `SUM`, `AVG`, `MIN` or `MAX`), encrypted query root, `_cursor`, `_documentUpdates`, or another query-only system root is refused at open with `Cannot query field "<field>" on type "Subscription".`. The refusal precedes query execution and update delivery. Over SSE it is a GraphQL error in a `next` event followed by completion, not an HTTP error envelope. Go's subscription type likewise exposes collection fields and `_commits`, not these other roots; `_documentUpdates` is Rust-only and takes the same refusal.
 
 # `defra.events.delivery`: The update journal's delivery guarantees
 

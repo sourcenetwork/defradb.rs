@@ -1,6 +1,7 @@
-use integration_test::actions::{AddCollection, SubscriptionRequest};
+use integration_test::actions::{AddCollection, AddDoc, SubscriptionRequest};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
+use serde_json::json;
 
 const CLIENTS: &[ClientType] = &[
     ClientType::InProcess,
@@ -8,9 +9,9 @@ const CLIENTS: &[ClientType] = &[
     ClientType::GoHttp,
 ];
 
-fn open_refusal(request: &str, error: &str) -> TestCase {
+fn open_refusal(id: &'static str, request: &str, error: &str) -> TestCase {
     TestCase {
-        id: integration_test::scenario_id!(),
+        id,
         actions: vec![
             AddCollection {
                 sdl: "type Doc { label: String }".into(),
@@ -34,6 +35,7 @@ fn open_refusal(request: &str, error: &str) -> TestCase {
 #[mantra_macros::req_test("defra.events.subscription.roots")]
 fn top_level_aggregate_subscription_is_refused_on_open() {
     open_refusal(
+        integration_test::scenario_id!(),
         "subscription { COUNT(Doc: {}) }",
         "Cannot query field \"COUNT\" on type \"Subscription\".",
     )
@@ -44,6 +46,7 @@ fn top_level_aggregate_subscription_is_refused_on_open() {
 #[mantra_macros::req_test("defra.events.subscription.roots")]
 fn document_updates_subscription_is_refused_on_open() {
     open_refusal(
+        integration_test::scenario_id!(),
         r#"subscription { _documentUpdates(collection: "Doc") { head entries { cursor } } }"#,
         "Cannot query field \"_documentUpdates\" on type \"Subscription\".",
     )
@@ -54,8 +57,57 @@ fn document_updates_subscription_is_refused_on_open() {
 #[mantra_macros::req_test("defra.events.subscription.roots")]
 fn cursor_subscription_is_refused_on_open() {
     open_refusal(
+        integration_test::scenario_id!(),
         "subscription { _cursor { Doc(order: {label: ASC}) { label } } }",
         "Cannot query field \"_cursor\" on type \"Subscription\".",
     )
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
+fn encrypted_query_subscription_is_refused_on_open() {
+    open_refusal(
+        integration_test::scenario_id!(),
+        "subscription { encrypted_Doc { docIDs } }",
+        "Cannot query field \"encrypted_Doc\" on type \"Subscription\".",
+    )
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
+fn underscore_collection_subscription_delivers_updates() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: "type _Doc { label: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            SubscriptionRequest {
+                subscription: "stream".into(),
+                request: Some("subscription { _Doc { label } }".into()),
+                expected_count: Some(1),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "_Doc".into(),
+                doc_map: Some(json!({"label": "here"})),
+                ..Default::default()
+            }
+            .into(),
+            SubscriptionRequest {
+                subscription: "stream".into(),
+                expected_data: json!({"events": [{"data": {"_Doc": [{"label": "here"}]}}]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(CLIENTS),
+        ..Default::default()
+    }
     .execute();
 }

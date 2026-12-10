@@ -496,11 +496,19 @@ fn root_shape(field: &Field<'static, String>) -> Result<SubscriptionRootShape> {
     if field.name == "_commits" {
         return Ok(SubscriptionRootShape::Commits);
     }
-    if field.name.starts_with('_') || AggregateType::parse(&field.name).is_some() {
-        return Err(QueryError::parse(format!(
-            "Cannot query field \"{}\" on type \"Subscription\".",
-            field.name
-        )));
+    if matches!(
+        field.name.as_str(),
+        "_cursor"
+            | "_documentUpdates"
+            | "_documentArrivals"
+            | "_jsonConflicts"
+            | "_join"
+            | "_explainType"
+    ) || field.name.starts_with("__")
+        || field.name.starts_with("encrypted_")
+        || AggregateType::parse(&field.name).is_some()
+    {
+        return Err(QueryError::undefined_field(&field.name, "Subscription"));
     }
     Ok(SubscriptionRootShape::Collection)
 }
@@ -888,7 +896,7 @@ mod tests {
             let error = validate_subscription(query, None).unwrap_err().to_string();
             assert_eq!(
                 error,
-                format!("parse error: Cannot query field \"{name}\" on type \"Subscription\"."),
+                format!("Cannot query field \"{name}\" on type \"Subscription\"."),
                 "for: {query}"
             );
             assert!(subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_err());
@@ -901,14 +909,14 @@ mod tests {
         let error = validate_subscription(query, None).unwrap_err().to_string();
         assert_eq!(
             error,
-            "parse error: Cannot query field \"COUNT\" on type \"Subscription\"."
+            "Cannot query field \"COUNT\" on type \"Subscription\"."
         );
         let error = subscription_to_scoped_query(query, "bae-1", "cid-1", None)
             .unwrap_err()
             .to_string();
         assert_eq!(
             error,
-            "parse error: Cannot query field \"COUNT\" on type \"Subscription\"."
+            "Cannot query field \"COUNT\" on type \"Subscription\"."
         );
     }
 
@@ -931,11 +939,17 @@ mod tests {
                 "_cursor",
                 "subscription { _cursor { User(order: {name: ASC}) { name } } }",
             ),
+            (
+                "encrypted_User",
+                "subscription { encrypted_User { docIDs } }",
+            ),
+            ("_join", "subscription { _join { name } }"),
+            ("__typename", "subscription { __typename }"),
         ] {
             let error = validate_subscription(query, None).unwrap_err().to_string();
             assert_eq!(
                 error,
-                format!("parse error: Cannot query field \"{name}\" on type \"Subscription\"."),
+                format!("Cannot query field \"{name}\" on type \"Subscription\"."),
                 "for: {query}"
             );
             assert!(subscription_to_scoped_query(query, "bae-1", "cid-1", None).is_err());
