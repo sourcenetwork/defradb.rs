@@ -1,9 +1,13 @@
-//! A rootdir whose `config.yaml` Go DefraDB wrote starts a node with the
-//! settings in it: the CLI's loader reads viper's lowercased keys into Rust's.
+//! Nodes started from config files written by Go or older Rust binaries.
 
-use integration_test::actions::{NewNode, PeerInfo, Request};
+use integration_test::actions::{
+    ActivePeers, AllowStreamPeer, ConnectPeers, NewNode, PeerInfo, Request,
+};
 use integration_test::m;
+use integration_test::nodes::ProcessBinary;
+use integration_test::scenario::{Common, Eventually, DEFAULT_NODE};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 /// The `config.yaml` Go DefraDB's `start --no-keyring` writes into a new
@@ -167,26 +171,169 @@ fn a_go_config_disables_p2p() {
     .execute();
 }
 
-/// A `net` key the node has no setting for fails the load, naming the key:
-/// a stale `iroh_allowed_peers` or a misspelt allowlist would otherwise
-/// leave the node accepting every peer.
+// Config::default() as serialized before #3415 with the default build features.
+const LEGACY_RUST_CONFIG: &str = r#"
+log:
+  level: info
+  output: stderr
+  format: text
+  stacktrace: false
+  source: false
+  color_disabled: false
+  overrides: ''
+api:
+  address: 127.0.0.1:9181
+  allowed_origins: []
+  pubkey_path: ''
+  privkey_path: ''
+  max_body_size: 0
+  max_schema_size: 0
+  max_backup_size: 104857600
+  request_timeout: 300
+  commit_timeout_ms: 0
+  max_concurrent_requests: 1000
+  query_timeout: 30
+  transaction_idle_timeout: 600
+  transaction_cleanup_interval: 60
+  query_max_depth: 20
+  query_max_width: 100
+  query_max_filter_depth: 50
+  query_max_fragment_nesting: 32
+  introspection_cache: true
+embedding:
+  url: ''
+  model: ''
+  api_key_env: OPENAI_API_KEY
+datastore:
+  store: regolith
+  path: data
+  max_txn_retries: 5
+  no_encryption: false
+  no_searchable_encryption: false
+  no_signing: false
+  default_key_type: secp256k1
+  durability: immediate
+  max_merge_depth: 8192
+  at_rest_encryption: false
+net:
+  p2p_disabled: false
+  p2p_addresses:
+  - /ip4/127.0.0.1/tcp/9171
+  peers: []
+  pubsub_enabled: true
+  relay_enabled: true
+  max_msg_size: 16777216
+  max_car_size: 67108864
+  stream_timeout: 30
+  max_p2p_tasks: 64
+  connection_manager_low_water: 100
+  connection_manager_high_water: 400
+  connection_manager_grace_period_ms: 20000
+  max_connections_per_peer: 4
+  resource_memory_mib: null
+  resource_file_descriptors: null
+  max_streams_per_peer: null
+  transport: libp2p
+  iroh_relay_url: null
+  iroh_relay_mode: null
+  iroh_relay_urls: []
+  iroh_discovery: true
+  iroh_discovery_origin_domain: null
+  iroh_pkarr_relay_url: null
+  iroh_bind_port: null
+  iroh_bind_addr: null
+  iroh_allowed_peers: []
+  pinc_hubs: []
+  iroh_relay_server: null
+  iroh_max_concurrent_multipath_paths: null
+  iroh_network_secret: null
+  iroh_public_collections: []
+  iroh_service_role: null
+  iroh_replicator: false
+  iroh_custom_services: []
+  p2p_rate_limit_burst: 500
+  p2p_rate_limit_rate: 50.0
+  p2p_max_doc_sync_request_doc_ids: 1000
+  p2p_max_pending_dags: 1000
+  p2p_max_concurrent_dag_fetches: 4
+  p2p_pending_dag_ttl_secs: 300
+  p2p_rebroadcast_on_merge: false
+  p2p_push_queue_capacity: 1024
+  p2p_push_queue_byte_capacity: 33554432
+  p2p_max_active_pushes_per_peer: 4
+keyring:
+  backend: file
+  path: keys
+  namespace: defradb
+  disabled: false
+acp:
+  node_enable: false
+  document_type: none
+  remote_address: ''
+  request_timeout: 5
+  receipt_timeout: 30
+development: false
+secret_file: .env
+telemetry_disabled: false
+replicator_retry_intervals:
+- 30
+- 60
+- 120
+- 240
+- 480
+- 960
+- 1920
+workers: {}
+"#;
+
 #[test]
-#[mantra_macros::req_test("defra.cli.config.unknown_net_key")]
-fn an_unknown_net_key_fails_the_load() {
-    for (key, value) in [
-        ("iroh_allowed_peers", "[abc]"),
-        ("iroh_allowed_peers", "null"),
-        ("pinc_allowed_peer", "[]"),
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn a_legacy_rust_config_starts() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                go_config: Some(LEGACY_RUST_CONFIG.into()),
+                expected_data: json!({}),
+                ..Default::default()
+            }
+            .into(),
+            PeerInfo {
+                expected_data: json!({ "addresses": [m::substring("@127.0.0.1:")] }),
+                ..Default::default()
+            }
+            .into(),
+            introspection().into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn a_legacy_allowlist_must_be_migratable() {
+    for (replacement, reason) in [
+        ("  iroh_allowed_peers: null", "expected a list"),
+        ("  iroh_allowed_peers: [42]", "entry 1 must be a string"),
+        (
+            "  iroh_allowed_peers: ['d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', abc]",
+            "entry 2 (\"abc\"): invalid peer ID: invalid pinc peer ID: a node id is 64 lowercase hex characters",
+        ),
+        (
+            "  iroh_allowed_peers: ['d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a']
+  pinc_allowed_peers: []",
+            "the lists differ",
+        ),
     ] {
-        let config = go_config("/ip4/127.0.0.1/tcp/9171", false).replace(
-            "    relay: false\n",
-            &format!("    relay: false\n    {key}: {value}\n"),
-        );
+        let config = LEGACY_RUST_CONFIG.replace("  iroh_allowed_peers: []", replacement);
         TestCase {
             id: integration_test::scenario_id!(),
             actions: vec![NewNode {
                 go_config: Some(config),
-                expected_error: Some(format!("unknown field `{key}`, expected one of")),
+                expected_error: Some(format!(
+                    "config.yaml: cannot migrate net.iroh_allowed_peers: {reason}; set net.pinc_allowed_peers to the intended pinc peer IDs and remove net.iroh_allowed_peers"
+                )),
                 ..Default::default()
             }
             .into()],
@@ -194,4 +341,500 @@ fn an_unknown_net_key_fails_the_load() {
         }
         .execute();
     }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn a_malformed_current_allowlist_fails_the_load() {
+    for (current, reason) in [
+        ("null", "expected a list"),
+        ("[42]", "entry 1 must be a string"),
+        (
+            "[abc]",
+            "entry 1 (\"abc\"): invalid peer ID: invalid pinc peer ID: a node id is 64 lowercase hex characters",
+        ),
+    ] {
+        let config = LEGACY_RUST_CONFIG.replace(
+            "  pinc_hubs: []",
+            &format!("  pinc_allowed_peers: {current}\n  pinc_hubs: []"),
+        );
+        TestCase {
+            id: integration_test::scenario_id!(),
+            actions: vec![NewNode {
+                go_config: Some(config),
+                expected_error: Some(format!(
+                    "config.yaml: invalid net.pinc_allowed_peers: {reason}"
+                )),
+                ..Default::default()
+            }
+            .into()],
+            ..Default::default()
+        }
+        .execute();
+    }
+}
+
+fn restricted_peer_scenario(id: &'static str, replacement: &str) {
+    let config = LEGACY_RUST_CONFIG.replace("  iroh_allowed_peers: []", replacement);
+    let dial = ConnectPeers {
+        target: DEFAULT_NODE.into(),
+        common: Common {
+            node: Some("db1".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    TestCase {
+        id,
+        client_types: Some(&[integration_test::ClientType::InProcess]),
+        actions: vec![
+            NewNode {
+                go_config: Some(config),
+                ..Default::default()
+            }
+            .into(),
+            NewNode {
+                network: true,
+                default_pinc_bind: true,
+                common: dial.common.clone(),
+                ..Default::default()
+            }
+            .into(),
+            ConnectPeers {
+                expected_error: Some("the peer closed during the handshake".into()),
+                ..dial.clone()
+            }
+            .into(),
+            ActivePeers {
+                expected_data: json!({"addresses": []}),
+                ..Default::default()
+            }
+            .into(),
+            AllowStreamPeer {
+                target: "db1".into(),
+                ..Default::default()
+            }
+            .into(),
+            dial.into(),
+            ActivePeers {
+                expected_data: json!({"addresses": [m::substring("@127.0.0.1:")]}),
+                common: Common {
+                    eventually: Some(Eventually::default()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn a_legacy_allowlist_restricts_inbound_peers() {
+    restricted_peer_scenario(integration_test::scenario_id!(),
+        "  iroh_allowed_peers: ['d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a']");
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn an_empty_legacy_allowlist_preserves_the_current_restriction() {
+    restricted_peer_scenario(
+        integration_test::scenario_id!(),
+        "  iroh_allowed_peers: []
+  pinc_allowed_peers: ['d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a']",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn an_equivalent_legacy_allowlist_preserves_the_current_restriction() {
+    let peer = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    let other = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511b";
+    restricted_peer_scenario(
+        integration_test::scenario_id!(),
+        &format!(
+            "  iroh_allowed_peers: ['{peer}', '{other}', '{peer}']\n  pinc_allowed_peers: ['{}', '{}']",
+            other.to_uppercase(),
+            peer.to_uppercase()
+        ),
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn legacy_net_migrations_warn() {
+    let peer = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    for (replacement, expected) in [
+        (
+            format!("  iroh_allowed_peers: ['{peer}']\n"),
+            "net.iroh_allowed_peers migrated to net.pinc_allowed_peers; move the setting there and remove net.iroh_allowed_peers",
+        ),
+        (
+            format!("  iroh_allowed_peers: []\n  pinc_allowed_peers: ['{peer}']\n"),
+            "net.iroh_allowed_peers is empty and ignored; net.pinc_allowed_peers is unchanged",
+        ),
+        (
+            format!(
+                "  iroh_allowed_peers: ['{peer}']\n  pinc_allowed_peers: ['{}']\n",
+                peer.to_uppercase()
+            ),
+            "net.iroh_allowed_peers matches net.pinc_allowed_peers and is ignored; remove net.iroh_allowed_peers",
+        ),
+    ] {
+        let config = LEGACY_RUST_CONFIG
+            .replace("  p2p_disabled: false", "  p2p_disabled: true")
+            .replace("  iroh_allowed_peers: []", &replacement);
+        TestCase {
+            id: integration_test::scenario_id!(),
+            actions: vec![NewNode {
+                go_config: Some(config),
+                expected_data: json!({
+                    "configWarnings": m::contains(json!([
+                        expected,
+                        "net.p2p_addresses is ignored: set net.pinc_bind_addr and net.pinc_bind_port instead",
+                        "net.iroh_bind_addr is null and ignored; net.pinc_bind_addr is unchanged",
+                        "net.iroh_bind_port is null and ignored; net.pinc_bind_port is unchanged",
+                        "net.max_msg_size is ignored: pinc has no equivalent setting",
+                        "net.transport is ignored: pinc is the only transport",
+                        "net.iroh_relay_server is ignored: run defradb hub and set net.pinc_hubs",
+                    ])),
+                }),
+                ..Default::default()
+            }
+            .into()],
+            ..Default::default()
+        }
+        .execute();
+    }
+}
+
+/// A flag is the effective value: a malformed current list in the file does
+/// not fail the start, and the flag's list is what admits peers. db0's file
+/// still names `iroh_allowed_peers`, as every pre-#3415 file does, so the
+/// migration runs over the malformed current list before the flag replaces it.
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn a_flag_replaces_a_malformed_current_allowlist() {
+    let config = LEGACY_RUST_CONFIG.replace(
+        "  pinc_hubs: []",
+        "  pinc_allowed_peers: [not-a-peer]\n  pinc_hubs: []",
+    );
+    let dial = ConnectPeers {
+        target: DEFAULT_NODE.into(),
+        common: Common {
+            node: Some("db1".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[integration_test::ClientType::InProcess]),
+        actions: vec![
+            NewNode {
+                go_config: Some(config),
+                start_args: vec![
+                    "--pinc-allowed-peers".into(),
+                    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".into(),
+                ],
+                ..Default::default()
+            }
+            .into(),
+            NewNode {
+                network: true,
+                default_pinc_bind: true,
+                common: dial.common.clone(),
+                ..Default::default()
+            }
+            .into(),
+            // The flag's list is in force, so a peer it does not name is
+            // refused: the file's malformed list neither failed the start nor
+            // left the endpoint open.
+            ConnectPeers {
+                expected_error: Some("the peer closed during the handshake".into()),
+                ..dial
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A `--pinc-bind-addr` and `--pinc-bind-port` flag replace a malformed
+/// `net.pinc_bind_*` in the file, and the node binds the flag's value.
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn a_flag_replaces_a_malformed_current_bind() {
+    let port = 39173;
+    let config = LEGACY_RUST_CONFIG
+        .replace(
+            "iroh_bind_addr: null",
+            "iroh_bind_addr: null\n  pinc_bind_addr: not-an-ip",
+        )
+        .replace(
+            "iroh_bind_port: null",
+            "iroh_bind_port: null\n  pinc_bind_port: not-a-port",
+        );
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                go_config: Some(config),
+                start_args: vec![
+                    "--pinc-bind-addr".into(),
+                    "127.0.0.1".into(),
+                    "--pinc-bind-port".into(),
+                    port.to_string().into(),
+                ],
+                ..Default::default()
+            }
+            .into(),
+            PeerInfo {
+                expected_data: json!({ "addresses": [m::substring(&format!("@127.0.0.1:{port}"))] }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A file the loader refuses and a `--pinc-allowed-peers` flag it refuses
+/// too: neither value is in effect, so the flag's own refusal is the one to
+/// report, with the endpoint's words rather than the loader's.
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn a_malformed_flag_allowlist_fails_the_start() {
+    let config = LEGACY_RUST_CONFIG.replace(
+        "  pinc_hubs: []",
+        "  pinc_allowed_peers: [not-a-peer]\n  pinc_hubs: []",
+    );
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![NewNode {
+            go_config: Some(config),
+            start_args: vec!["--pinc-allowed-peers".into(), "also-not-a-peer".into()],
+            process: Some(ProcessBinary::Rust),
+            expected_error: Some(
+                "invalid config: invalid pinc allowlist entry also-not-a-peer: ".into(),
+            ),
+            ..Default::default()
+        }
+        .into()],
+        client_types: Some(&[ClientType::RustHttp, ClientType::Cli]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn legacy_bind_settings_migrate() {
+    let port = 39171;
+    for (bind, addresses) in [
+        (
+            "0.0.0.0",
+            m::all(json!([
+                m::nonempty(),
+                m::not(json!([m::substring("@127.0.0.1:")])),
+            ])),
+        ),
+        (
+            "127.0.0.1",
+            json!([m::substring(&format!("@127.0.0.1:{port}"))]),
+        ),
+    ] {
+        let config = LEGACY_RUST_CONFIG
+            .replace("iroh_bind_addr: null", &format!("iroh_bind_addr: {bind}"))
+            .replace("iroh_bind_port: null", &format!("iroh_bind_port: {port}"));
+        TestCase {
+            id: integration_test::scenario_id!(),
+            actions: vec![
+                NewNode {
+                    go_config: Some(config),
+                    ..Default::default()
+                }
+                .into(),
+                PeerInfo {
+                    expected_data: json!({"addresses": addresses}),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+            ..Default::default()
+        }
+        .execute();
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn legacy_bind_values_preserve_current_settings() {
+    let port = 39172;
+    for (legacy_addr, legacy_port, current_addr, current_port, address) in [
+        (
+            "null",
+            "null".to_string(),
+            "0.0.0.0",
+            port,
+            json!(m::all(json!([
+                m::nonempty(),
+                m::not(json!([m::substring("@127.0.0.1:")])),
+            ]))),
+        ),
+        (
+            "null",
+            "null".to_string(),
+            "127.0.0.1",
+            port,
+            json!([m::substring(&format!("@127.0.0.1:{port}"))]),
+        ),
+        (
+            "127.0.0.1",
+            port.to_string(),
+            "127.0.0.1",
+            port,
+            json!([m::substring(&format!("@127.0.0.1:{port}"))]),
+        ),
+        (
+            "'0:0:0:0:0:0:0:0'",
+            port.to_string(),
+            "'::'",
+            port,
+            m::all(json!([
+                m::nonempty(),
+                m::not(json!([m::substring("@127.0.0.1:")])),
+            ])),
+        ),
+    ] {
+        let config = LEGACY_RUST_CONFIG
+            .replace(
+                "iroh_bind_addr: null",
+                &format!("iroh_bind_addr: {legacy_addr}\n  pinc_bind_addr: {current_addr}"),
+            )
+            .replace(
+                "iroh_bind_port: null",
+                &format!("iroh_bind_port: {legacy_port}\n  pinc_bind_port: {current_port}"),
+            );
+        TestCase {
+            id: integration_test::scenario_id!(),
+            actions: vec![
+                NewNode {
+                    go_config: Some(config),
+                    ..Default::default()
+                }
+                .into(),
+                PeerInfo {
+                    expected_data: json!({ "addresses": address }),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+            ..Default::default()
+        }
+        .execute();
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn conflicting_legacy_bind_settings_fail_the_load() {
+    for (key, legacy, current) in [
+        ("addr", "'::1'", "127.0.0.1"),
+        ("port", "9171", "0"),
+        ("port", "9171", "null"),
+    ] {
+        let config = LEGACY_RUST_CONFIG.replace(
+            &format!("iroh_bind_{key}: null"),
+            &format!("iroh_bind_{key}: {legacy}\n  pinc_bind_{key}: {current}"),
+        );
+        TestCase {
+            id: integration_test::scenario_id!(),
+            actions: vec![NewNode {
+                go_config: Some(config),
+                expected_error: Some(format!(
+                    "config.yaml: cannot migrate net.iroh_bind_{key}: conflicts with net.pinc_bind_{key}; set net.pinc_bind_{key} to the intended bind value and remove net.iroh_bind_{key}"
+                )),
+                ..Default::default()
+            }
+            .into()],
+            ..Default::default()
+        }
+        .execute();
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn malformed_legacy_bind_settings_fail_the_load() {
+    for (key, value) in [("addr", "not-an-ip"), ("port", "not-a-port")] {
+        let config = LEGACY_RUST_CONFIG.replace(
+            &format!("iroh_bind_{key}: null"),
+            &format!("iroh_bind_{key}: {value}"),
+        );
+        TestCase {
+            id: integration_test::scenario_id!(),
+            actions: vec![NewNode {
+                go_config: Some(config),
+                expected_error: Some(format!("config.yaml: invalid net.iroh_bind_{key}:")),
+                ..Default::default()
+            }
+            .into()],
+            ..Default::default()
+        }
+        .execute();
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.config.legacy_rust_net")]
+fn malformed_current_bind_settings_name_the_current_setting() {
+    for (key, current, valid_legacy) in [
+        ("addr", "not-an-ip", "127.0.0.1"),
+        ("port", "not-a-port", "9171"),
+    ] {
+        for legacy in ["null", valid_legacy] {
+            let config = LEGACY_RUST_CONFIG.replace(
+                &format!("iroh_bind_{key}: null"),
+                &format!("iroh_bind_{key}: {legacy}\n  pinc_bind_{key}: {current}"),
+            );
+            TestCase {
+                id: integration_test::scenario_id!(),
+                actions: vec![NewNode {
+                    go_config: Some(config),
+                    expected_error: Some(format!("config.yaml: invalid net.pinc_bind_{key}:")),
+                    ..Default::default()
+                }
+                .into()],
+                ..Default::default()
+            }
+            .execute();
+        }
+    }
+}
+
+/// A misspelt allowlist key fails the load, naming the key.
+#[test]
+#[mantra_macros::req_test("defra.cli.config.unknown_net_key")]
+fn an_unknown_net_key_fails_the_load() {
+    let config = go_config("/ip4/127.0.0.1/tcp/9171", false).replace(
+        "    relay: false\n",
+        "    relay: false\n    pinc_allowed_peer:\n        - abc\n",
+    );
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![NewNode {
+            go_config: Some(config),
+            expected_error: Some("unknown field `pinc_allowed_peer`, expected one of".into()),
+            ..Default::default()
+        }
+        .into()],
+        ..Default::default()
+    }
+    .execute();
 }
