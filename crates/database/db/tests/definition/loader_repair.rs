@@ -79,6 +79,7 @@ fn startup_repair_keeps_live_and_unreadable_entries_and_reload_is_read_only() {
             CollectionVersionKey::new("wrong-collection", &collection.version_id).bytes();
         let unreadable =
             CollectionVersionKey::new(&collection.collection_id, "unreadable-history").bytes();
+        let undecodable_key = b"/collection/version/unknown/\xff";
         let txn = db.new_txn(false).await.unwrap();
         txn.systemstore()
             .unwrap()
@@ -88,6 +89,11 @@ fn startup_repair_keeps_live_and_unreadable_entries_and_reload_is_read_only() {
         txn.systemstore()
             .unwrap()
             .set(&unreadable, b"1")
+            .await
+            .unwrap();
+        txn.systemstore()
+            .unwrap()
+            .set(undecodable_key, b"1")
             .await
             .unwrap();
         txn.systemstore()
@@ -111,7 +117,12 @@ fn startup_repair_keeps_live_and_unreadable_entries_and_reload_is_read_only() {
         let txn = reopened.new_txn(true).await.unwrap();
         let systemstore = txn.systemstore().unwrap();
         assert!(!systemstore.has(&mismatch).await.unwrap());
-        for preserved in [&real, &placeholder, &unreadable] {
+        for preserved in [
+            real.as_slice(),
+            placeholder.as_slice(),
+            unreadable.as_slice(),
+            undecodable_key,
+        ] {
             assert!(
                 systemstore.has(preserved).await.unwrap(),
                 "entry lost: {preserved:?}"

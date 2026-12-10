@@ -2,8 +2,9 @@
 A version index belongs to its decoded definition's collection. A missing
 definition or a different collection proves an orphan; unreadable bytes do
 not. Replacing a placeholder changes the definition and drops only its old
-collection's index. This models the decisions in db's definition/loader.rs,
-collection/ops/create.rs and merge/merge_handler/definition.rs.
+collection's index. This models the decisions in db's
+definition/version_index_repair.rs, collection/ops/create.rs,
+merge/merge_handler/definition.rs and definition/patch/store.rs.
 -/
 namespace CollectionVersionRepair
 -- The four possible outcomes of looking up the indexed definition.
@@ -43,4 +44,21 @@ theorem placeholder_removed (oldOwner newOwner : Nat) (different : oldOwner ≠ 
 -- An index already under the new collection is not deleted.
 theorem matching_index_kept (owner : Nat) : replaceIndex true owner owner = false := by
   simp [replaceIndex]
+end CollectionVersionRepair
+
+namespace CollectionVersionRepair
+-- A key must decode exactly before its looked-up definition can justify deletion.
+def removable (readableKey : Bool) (indexed : Nat) (definition : Definition) : Bool :=
+  -- Unknown key ownership is not evidence of an orphan.
+  readableKey && orphan indexed definition
+-- An undecodable key is retained whatever a lossy lookup would have returned.
+theorem unreadable_key_kept (indexed : Nat) (definition : Definition) :
+    removable false indexed definition = false := by
+  -- The key guard refuses deletion before the definition is consulted.
+  rfl
+-- Readable keys retain the existing definition ownership rules.
+theorem readable_key_uses_definition (indexed : Nat) (definition : Definition) :
+    removable true indexed definition = orphan indexed definition := by
+  -- The present key guard leaves the ownership decision unchanged.
+  rfl
 end CollectionVersionRepair
