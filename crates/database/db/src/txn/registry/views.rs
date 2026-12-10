@@ -118,6 +118,9 @@ where
                     }
                     registered.push(schemas);
                 }
+                Err(error @ Error::ViewCollectionAcpCleanup(_)) if context.txn().is_some() => {
+                    break Err(error);
+                }
                 Err(Error::ViewCollectionAcpCleanup(ids)) => {
                     self.db.wait_for_view_acp_cleanup(&ids).await;
                     registered.clear();

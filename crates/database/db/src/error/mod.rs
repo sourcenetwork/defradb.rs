@@ -385,7 +385,7 @@ pub enum Error {
     ViewRefreshActionInput(Vec<String>),
 
     #[doc(hidden)]
-    #[error("view ACP cleanup is in progress")]
+    #[error("view ACP cleanup is in progress; retry the transaction after cleanup completes")]
     ViewCollectionAcpCleanup(Vec<String>),
 
     #[error("invalid downsample definition: {0}")]
