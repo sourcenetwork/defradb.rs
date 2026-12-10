@@ -1,0 +1,118 @@
+use super::{Axis::*, Property, Tier::*};
+
+/// The crates this family's models cover.
+pub(super) const CRATES: &str = "db (view generations, #3647 stage 1)";
+
+pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        // A completed build becomes served in one validated write; a stale
+        // switch, an early switch or an abandoned build never serves.
+        family: "View generations",
+        name: "INV_ServingComplete / INV_AbandonedNeverServes / INV_ServesActive / PROP_ServesLastActivated: queries see only a complete generation of the active definition, and the last activated definition is eventually served",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::refresh_views, DB::build_view_cache; crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version",
+        model_ref: "MC_ViewGeneration_{Green,Green_Activate,Green_Fail,Red_SwitchNoCheck,Red_SwitchEarly}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // Build pages and the drain validate h/vg/, and the sweep spares the
+        // served and building generations and takes their counters with them.
+        family: "View generations",
+        name: "INV_SweepSafe / INV_DeadGenEmpty / INV_CountsScoped: the sweep never removes a served or building generation, nothing writes into a swept one, and its counts go with it",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/cache_replace.rs ReplaceViewCache; crates/database/db/src/view/ops.rs DB::build_view_cache",
+        model_ref: "MC_ViewGeneration_{Green,Green_Activate,Green_Storage,Red_PageNoCheck,Red_DrainNoCheck,Red_SweepBuilding,Red_SweepKeepsCounters,Red_SweepKeepsSplit}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A refresh joins a running build; an All-scope refresh queues one
+        // follow-up; every refresh returns however often refreshes come.
+        family: "View generations",
+        name: "INV_OneBuild / INV_RefreshFresh / PROP_RefreshReturns: one build at a time, an All-scope refresh never returns output older than its call, and refreshes return",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::refresh_views",
+        model_ref: "MC_ViewGeneration_{Green_All,Green_Refreshes,Green_RefreshesAll,Red_SecondBuild,Red_Restart,Red_AllJoins}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A refresh returns its own build's result; the action record cannot
+        // stand in for it, as the next build replaces the record.
+        family: "View generations",
+        name: "PROP_RefreshTold: a refresh reports success only when the build it waited for is served, and an error when that build failed, was abandoned or outlived the caller's deadline",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::refresh_views",
+        model_ref: "MC_ViewGeneration_{Green_All,Green_Fail,Green_FailQueued,Green_Truncate,Red_ToldFailedOk,Red_ToldAbandonedOk,Red_ToldTimeoutOk,Red_ToldEarly}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A view truncate serves a new empty generation with the truncated
+        // mark until the next build completes; the drain keeps feeding a
+        // running rebuild meanwhile.
+        family: "View generations",
+        name: "INV_TruncatedServesEmpty / INV_MarkMeansEmpty / INV_NoLostChange: a truncated view serves an empty generation until a build completes, and no drained change is missing from the served generation",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/ops/truncate/mod.rs; crates/database/db/src/view/ops.rs DB::refresh_views",
+        model_ref: "MC_ViewGeneration_{Green_Truncate,Red_MarkNever,Red_MarkAtStart,Red_TruncDiscard,Red_DrainServingOnly}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // The REFRESH_DATASTORE record lives exactly as long as its build, and
+        // a failed build's until the next build starts or none is needed.
+        family: "View generations",
+        name: "INV_RecordIffBuilding / INV_FailureListed: a build's action record is IN_PROGRESS exactly while h/vg/ names it as building, and ERRORED exactly while the view's last build is a failed one",
+        axis: Tla,
+        anchor: "crates/database/db/src/database/action.rs register_action_with_subject, complete_action, fail_action",
+        model_ref: "MC_ViewGeneration_{Green,Green_Fail,Green_FailCleared,Green_FailQueued,Red_KeepRecord,Red_FailKeepsOther,Red_FailNeverCleared}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A storage change starts a build or drops the persisted tree. Each
+        // version has its own setting; an activation goes by the new one's.
+        family: "View generations",
+        name: "INV_TreesLive: only a served or building generation has a live view-level tree root, and the active definition's have one exactly under Materialized",
+        axis: Tla,
+        anchor: "crates/database/db/src/definition/patch/mod.rs patch_collection",
+        model_ref: "MC_ViewGeneration_{Green_Storage,Green_ActivateStorage,Red_TreeEveryStorage}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // Versions of one view can differ in storage, so an activation can
+        // change both at once; patching an inactive version only saves it.
+        family: "View generations",
+        name: "INV_OnDemandLive / INV_ServesActive / INV_OnDemandMarkOwn: an activation goes by the storage of the version it activates, so an OnDemand one runs live at once and a stored one is served or being built, and a patch of a truncated stored view to OnDemand runs it live at once",
+        axis: Tla,
+        anchor: "crates/database/db/src/collection/ops/version.rs DB::set_active_collection_version; crates/database/db/src/definition/patch/mod.rs patch_collection",
+        model_ref: "MC_ViewGeneration_{Green_Storage,Green_ActivateStorage,Green_ActivateTruncated,Green_FailCleared,Red_ActivateOldStorage,Red_ActivateNoBuild,Red_InactivePatch,Red_PatchKeepsMark}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // An All-scope build reads its source in docID order through an index
+        // the node adds with the view, and adds again when it is missing.
+        family: "View generations",
+        name: "INV_OnePage / INV_AllOrNothing / INV_ValidAccepted / INV_OneIndex: an All-scope build never holds its whole input in memory, the view and its _docID index commit together, no valid view is refused over the index, and two adds at once leave one index",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/client/mod.rs DbTransactionRegistry::add_view; crates/database/db/src/index/create.rs DB::stage_index_definition; crates/database/db/src/chunk/user_writes.rs ensure_admin_changeable",
+        model_ref: "MC_ViewDocIdIndex_{Green,Red_SortOnFail,Red_SortOnMissing,Red_TwoTxns,Red_SourceRefuses,Red_AddUnchecked}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+    Property {
+        // A build waits for the index's fill, fails with it, and a later build
+        // replaces the failed index, whose entries writers stopped updating.
+        family: "View generations",
+        name: "INV_BuildComplete / INV_FreshTry / PROP_BuildEnds: a build through the _docID index misses no document, each build gets a new try at a failed fill, and none waits forever",
+        axis: Tla,
+        anchor: "crates/database/db/src/view/ops.rs DB::build_view_cache; crates/database/db/src/index/backfill.rs DB::backfill_index, record_backfill_failure; crates/database/db/src/collection/index_status.rs",
+        model_ref: "MC_ViewDocIdIndex_{Green,Green_Live,Red_ResumeFailed,Red_NeverRetry,Red_NoWait,Red_PageNoCheck,Red_WaitForever}.cfg",
+        tiers: &[Boundary],
+        bound_by: "",
+    },
+];
