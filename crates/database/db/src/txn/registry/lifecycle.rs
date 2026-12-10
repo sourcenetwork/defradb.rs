@@ -914,6 +914,11 @@ fn commit_error(handle: &str, error: crate::error::Error) -> query::QueryError {
                     .before_commit()
                     .with_context(format!("commit error for transaction '{handle}'")),
             )),
+            query::QueryError::Transaction(TransactionError::Storage(
+                storage::Error::WalLatched(cause),
+            )) => TransactionError::Storage(storage::Error::WalLatched(
+                cause.with_context(format!("commit error for transaction '{handle}'")),
+            )),
             query::QueryError::Transaction(
                 indeterminate @ TransactionError::Storage(storage::Error::CommitIndeterminate(_)),
             ) => indeterminate,

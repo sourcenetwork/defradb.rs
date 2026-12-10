@@ -1,8 +1,8 @@
 //! Every failed commit says whether it committed (`defra.txn.commit_outcome`).
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, ArmCommitFault, CommitFault, NewNode, Request, Restart,
-    TxnBegin, TxnCommit, TxnDiscard,
+    Actions, AddCollection, AddDoc, ArmCommitFault, CommitFault, DeleteCollection, GetCollections,
+    NewNode, Request, Restart, TxnBegin, TxnCommit, TxnDiscard,
 };
 use integration_test::m;
 use integration_test::test_case::TestCase;
@@ -201,6 +201,230 @@ fn an_injected_io_failure_at_commit_reports_indeterminate() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.not_committed")]
+#[mantra_macros::req_test("defra.txn.commit_outcome.cli_exit")]
+fn a_store_refused_by_its_write_latch_reports_aborted() {
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![
+            faulty_node(),
+            add_collection(),
+            TxnBegin::default().into(),
+            add_in(0, "Shahzad"),
+            arm_io(),
+            TxnCommit {
+                txn: 0,
+                expected_error: Some("Input/output error".into()),
+                expected_commit_outcome: Some("indeterminate".into()),
+                expected_exit_code: Some(4),
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin::default().into(),
+            add_in(1, "Later"),
+            TxnCommit {
+                txn: 1,
+                expected_error: Some("write-ahead log left in an unknown state".into()),
+                expected_commit_outcome: Some("aborted".into()),
+                expected_exit_code: Some(3),
+                ..Default::default()
+            }
+            .into(),
+            Restart::default().into(),
+            all_or_nothing("Shahzad"),
+        ])
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.not_committed")]
+fn an_autocommit_write_refused_by_the_write_latch_reports_aborted() {
+    TestCase {
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        ..TestCase::from_actions(vec![
+            faulty_node(),
+            add_collection(),
+            arm_io(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Shahzad"}) { name } }"#.into(),
+                expected_error: Some("Input/output error".into()),
+                expected_error_extensions: json!({ "outcome": "indeterminate" }),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Later"}) { name } }"#.into(),
+                expected_error: Some("write-ahead log left in an unknown state".into()),
+                expected_error_extensions: json!({ "outcome": "aborted" }),
+                ..Default::default()
+            }
+            .into(),
+            Restart::default().into(),
+            all_or_nothing("Shahzad"),
+        ])
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.not_committed")]
+#[mantra_macros::req_test("defra.txn.commit_outcome.cli_exit")]
+fn an_autocommit_graphql_write_refused_by_the_write_latch_exits_aborted() {
+    TestCase {
+        client_types: Some(&[ClientType::Cli]),
+        ..TestCase::from_actions(vec![
+            faulty_node(),
+            add_collection(),
+            arm_io(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Shahzad"}) { name } }"#.into(),
+                expected_error: Some("Input/output error".into()),
+                expected_exit_code: Some(4),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Later"}) { name } }"#.into(),
+                expected_error: Some("write-ahead log left in an unknown state".into()),
+                expected_exit_code: Some(3),
+                ..Default::default()
+            }
+            .into(),
+            Restart::default().into(),
+            all_or_nothing("Shahzad"),
+        ])
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.not_committed")]
+fn a_full_storage_latch_keeps_aborted_on_the_next_graphql_write() {
+    TestCase {
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp]),
+        ..TestCase::from_actions(vec![
+            faulty_node(),
+            add_collection(),
+            ArmCommitFault {
+                fault: CommitFault::StorageFull,
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Shahzad"}) { name } }"#.into(),
+                expected_error: Some("injected full storage".into()),
+                expected_error_code: Some("STORAGE_FULL".into()),
+                expected_error_extensions: json!({
+                    "code": "STORAGE_FULL",
+                    "outcome": "indeterminate",
+                }),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Later"}) { name } }"#.into(),
+                expected_error: Some("write-ahead log left in an unknown state".into()),
+                expected_error_code: Some("STORAGE_FULL".into()),
+                expected_error_extensions: json!({
+                    "code": "STORAGE_FULL",
+                    "outcome": "aborted",
+                }),
+                ..Default::default()
+            }
+            .into(),
+            Restart::default().into(),
+            all_or_nothing("Shahzad"),
+        ])
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.not_committed")]
+#[mantra_macros::req_test("defra.txn.commit_outcome.cli_exit")]
+fn a_full_storage_latch_keeps_cli_aborted_on_the_next_graphql_write() {
+    TestCase {
+        client_types: Some(&[ClientType::Cli]),
+        ..TestCase::from_actions(vec![
+            faulty_node(),
+            add_collection(),
+            ArmCommitFault {
+                fault: CommitFault::StorageFull,
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Shahzad"}) { name } }"#.into(),
+                expected_error: Some("injected full storage".into()),
+                expected_exit_code: Some(4),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Later"}) { name } }"#.into(),
+                expected_error: Some("write-ahead log left in an unknown state".into()),
+                expected_exit_code: Some(3),
+                ..Default::default()
+            }
+            .into(),
+            Restart::default().into(),
+            all_or_nothing("Shahzad"),
+        ])
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.txn.commit_outcome.not_committed")]
+fn a_collection_delete_refused_by_the_write_latch_reports_aborted() {
+    TestCase {
+        client_types: Some(&[ClientType::RustHttp]),
+        ..TestCase::from_actions(vec![
+            faulty_node(),
+            add_collection(),
+            ArmCommitFault {
+                fault: CommitFault::StorageFull,
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: r#"mutation { add_Users(input: {name: "Shahzad"}) { name } }"#.into(),
+                expected_error: Some("injected full storage".into()),
+                expected_error_code: Some("STORAGE_FULL".into()),
+                expected_error_extensions: json!({
+                    "code": "STORAGE_FULL",
+                    "outcome": "indeterminate",
+                }),
+                ..Default::default()
+            }
+            .into(),
+            DeleteCollection {
+                names: vec!["Users".into()],
+                expected_error: Some("write-ahead log left in an unknown state".into()),
+                expected_error_code: Some("STORAGE_FULL".into()),
+                expected_commit_outcome: Some("aborted".into()),
+                ..Default::default()
+            }
+            .into(),
+            // The refusal applies nothing, so the collection it would have
+            // dropped is still there, and it is still readable.
+            GetCollections {
+                expected_data: json!({ "collections": [{
+                    "name": "Users",
+                    "versionID": m::nonempty_string(),
+                    "fields": m::unordered(json!([{ "name": "name" }])),
+                }] }),
+                ..Default::default()
+            }
+            .into(),
+            users(m::any_of(json!([[], [{ "name": "Shahzad" }]]))),
+        ])
+    }
+    .execute();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.txn.commit_outcome.no_resend")]
 fn an_indeterminate_commit_is_not_resent() {
     TestCase {
@@ -268,6 +492,14 @@ fn an_autocommit_document_write_that_finds_the_store_full_keeps_its_code() {
                 collection: "Users".into(),
                 doc_map: Some(json!({ "name": "Shahzad" })),
                 expected_error: Some("injected full storage".into()),
+                expected_error_code: Some("STORAGE_FULL".into()),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({ "name": "Later" })),
+                expected_error: Some("write-ahead log left in an unknown state".into()),
                 expected_error_code: Some("STORAGE_FULL".into()),
                 ..Default::default()
             }

@@ -438,6 +438,12 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
             HttpError::NotFound(message())
         }
         QueryError::Storage(source) if source.is_not_found() => HttpError::NotFound(message()),
+        QueryError::Storage(source @ storage::Error::WalLatched(_)) if source.is_storage_full() => {
+            HttpError::StorageFull(message()).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
+        QueryError::Storage(storage::Error::WalLatched(_)) => {
+            HttpError::Internal(message()).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
         QueryError::Storage(source) if source.is_storage_full() => {
             HttpError::StorageFull(message())
         }
@@ -486,6 +492,12 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         | DbError::EncryptedIndexMissing(_)
         | DbError::TransactionNotFound(_) => HttpError::NotFound(message),
         DbError::Storage(source) if source.is_not_found() => HttpError::NotFound(message),
+        DbError::Storage(source @ storage::Error::WalLatched(_)) if source.is_storage_full() => {
+            HttpError::StorageFull(message).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
+        DbError::Storage(storage::Error::WalLatched(_)) => {
+            HttpError::Internal(message).with_commit_outcome(CommitOutcome::NotCommitted)
+        }
         error if error.is_storage_full() => HttpError::StorageFull(message),
         DbError::CollectionAlreadyExists(_)
         | DbError::IndexDefinitionExists(_)
@@ -1046,6 +1058,43 @@ mod storage_failure_tests {
                 .unwrap();
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(body["code"], query::executor::STORAGE_FULL_ERROR_CODE);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_latched_storage_full_commit_keeps_its_status_code_and_reports_aborted() {
+        workers::block_on(async {
+            let cause = || {
+                storage::Error::from(regolith::Error::WalLatched {
+                    source: std::io::Error::new(
+                        std::io::ErrorKind::StorageFull,
+                        "injected full storage",
+                    ),
+                })
+            };
+            for error in [
+                QueryError::from(TransactionError::Storage(cause())),
+                QueryError::Storage(cause()),
+            ] {
+                let response = HttpError::from(error).into_response();
+                assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+                let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["code"], query::executor::STORAGE_FULL_ERROR_CODE);
+                assert_eq!(body["outcome"], "aborted", "{body}");
+            }
+
+            let response = HttpError::from(DbError::Storage(cause())).into_response();
+            assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], query::executor::STORAGE_FULL_ERROR_CODE);
+            assert_eq!(body["outcome"], "aborted", "{body}");
         })
         .unwrap();
     }
