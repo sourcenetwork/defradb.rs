@@ -66,38 +66,53 @@ fn an_explicit_add_view_returns_when_its_snapshot_holds_a_cleanup_claim() {
 #[test]
 #[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
 fn discarding_an_explicit_add_view_undoes_its_registration() {
-    workers::block_on(async {
-        let store = Arc::new(RegolithStore::in_memory().unwrap());
-        let remote = RemoteAcp::new();
-        let node = node(store.clone(), gate(&remote, store), true).await;
-        let context = as_alice();
-        let handle = node.registry.begin_as(&context, false).await.unwrap();
-        let request = context
-            .clone()
-            .with_txn(Some(handle.as_str().parse().unwrap()));
-        node.registry
-            .add_view(
-                &request,
-                "Users { name }",
-                LIVE_VIEW,
-                None,
-                Default::default(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(remote.registered_objects(), 1);
-        node.registry.discard_as(&context, &handle).await.unwrap();
-        workers::timeout(std::time::Duration::from_secs(2), async {
-            while remote.registered_objects() != 0 {
-                workers::delay(std::time::Duration::from_millis(10))
-                    .unwrap()
-                    .await
-                    .unwrap();
-            }
-        })
+    workers::block_on(explicit_outcome(false)).unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
+fn committing_an_explicit_add_view_keeps_its_registration() {
+    workers::block_on(explicit_outcome(true)).unwrap();
+}
+
+async fn explicit_outcome(commit: bool) {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let remote = RemoteAcp::new();
+    let node = node(store.clone(), gate(&remote, store), true).await;
+    let context = as_alice();
+    let handle = node.registry.begin_as(&context, false).await.unwrap();
+    let request = context
+        .clone()
+        .with_txn(Some(handle.as_str().parse().unwrap()));
+    node.registry
+        .add_view(
+            &request,
+            "Users { name }",
+            LIVE_VIEW,
+            None,
+            Default::default(),
+        )
         .await
-        .expect("discard left the view's external ACP registration behind");
-        assert!(node.db.get_collection("UserView").unwrap().is_none());
+        .unwrap();
+    assert_eq!(remote.registered_objects(), 1);
+    if commit {
+        node.registry.commit_as(&context, &handle).await.unwrap();
+    } else {
+        node.registry.discard_as(&context, &handle).await.unwrap();
+    }
+    let retained = commit;
+    workers::timeout(std::time::Duration::from_secs(2), async {
+        while remote.registered_objects() != usize::from(retained) {
+            workers::delay(std::time::Duration::from_millis(10))
+                .unwrap()
+                .await
+                .unwrap();
+        }
     })
-    .unwrap();
+    .await
+    .expect("transaction cleanup left the wrong external ACP registration");
+    assert_eq!(
+        node.db.get_collection("UserView").unwrap().is_some(),
+        retained
+    );
 }

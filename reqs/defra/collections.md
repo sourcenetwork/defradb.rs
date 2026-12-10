@@ -478,7 +478,7 @@ A view's items are not indexed, so a unique index a view declares refuses nothin
 
 - **Parents:** ["defra.view.add_checks"]
 - **Scenarios:** ["access::external_view_cleanup::a_view_list_refused_part_way_undoes_the_registrations_before_it", "access::external_view_cleanup::a_lost_registration_answer_undoes_every_object_the_provider_holds", "access::external_view_cleanup::a_partial_twin_keeps_only_the_object_its_view_uses", "access::external_view_retry::an_owned_registration_survives_a_cleanup_wait_until_failure", "access::external_view_snapshot::discarding_an_explicit_add_view_undoes_its_registration"]
-- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs and external_view_retry.rs: no testo client configures an external ACP registration failure or seeds a cleanup claim between registration attempts"
+- **Scope:** "crate tests in crates/database/db/tests/access/external_view_cleanup.rs, external_view_retry.rs and external_view_snapshot.rs: no testo client configures these external ACP registration and transaction-cleanup faults"
 
 When `register_objects` fails, cleanup asks the provider for the owner of every object it tried, rather than trusting a failure index that an all-or-none provider may not be able to report. Objects owned by the AddView creator are unregistered unless a committed view now uses them, and cleanup decides object by object. A provider that registers the first view and refuses the second, a provider that registers the whole list and loses the answer, and a twin that commits only one view all leave no registration behind for a view no committed definition uses.
 
