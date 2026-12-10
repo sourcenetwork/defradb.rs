@@ -1,25 +1,30 @@
 //! How the fallback scores each parent once the routed search gave up.
 
-use chunk_split::split::ChunkConfig;
 use defra_core::vector::Metric;
 use document::{DocID, Document, NormalValue};
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{CType, ChunkedField, CollectionBuilder, FieldDescription, FieldKind, ScalarKind};
 
 use super::{scoring, Scoring};
+use chunk_split::split::Cutters;
+
+use crate::plan::chunk_parent::chunk_cutter;
 use crate::plan::chunk_similarity::listed::{Held, Rest};
 use crate::plan::chunk_similarity::search::Known;
 use crate::plan::chunk_similarity::target::ChunkTarget;
 
 fn target() -> ChunkTarget {
+    let chunked = ChunkedField {
+        field_name: "body".into(),
+        max_chars: 64,
+        overlap: 0,
+        splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
+        cutter: defra_core::DEFAULT_CUTTER.into(),
+    };
     ChunkTarget {
         parent: "Article".into(),
-        chunked: ChunkedField {
-            field_name: "body".into(),
-            max_chars: 64,
-            overlap: 0,
-            splitter_version: defra_core::DEFAULT_SPLITTER_VERSION,
-        },
+        cutter: chunk_cutter(&chunked, &Cutters::default()).ok(),
+        chunked,
         chunks: "Article__body_chunk".into(),
         source_index: None,
         vector_indexes: Vec::new(),
@@ -27,7 +32,6 @@ fn target() -> ChunkTarget {
         vector: vec![1.0],
         metric: Metric::Cosine,
         app: None,
-        splitter: ChunkConfig::new(defra_core::DEFAULT_SPLITTER_VERSION, 64, 0).ok(),
     }
 }
 

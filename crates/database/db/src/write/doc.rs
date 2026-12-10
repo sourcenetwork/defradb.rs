@@ -365,8 +365,13 @@ where
         self.ensure_collection_can_write(collection_name, &collection)
             .await?;
         crate::chunk::user_writes::ensure_user_writable(collection.schema())?;
-        let chunk_plans =
-            crate::chunk::sync::plan_chunks(collection.schema(), &doc, None, context.encryption())?;
+        let chunk_plans = crate::chunk::sync::plan_chunks(
+            collection.schema(),
+            &doc,
+            None,
+            context.encryption(),
+            self.db.options().cutters(),
+        )?;
 
         let inputs = Some(&self.prepared_inputs);
         pipeline::embed(&self.db, &collection, &mut doc, inputs).await?;
@@ -497,6 +502,7 @@ where
             &doc,
             Some(&modified_fields),
             context.encryption(),
+            self.db.options().cutters(),
         )?;
 
         let update_doc_id = doc

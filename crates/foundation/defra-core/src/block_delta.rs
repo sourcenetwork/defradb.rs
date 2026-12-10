@@ -441,6 +441,21 @@ fn default_splitter_version() -> u32 {
     DEFAULT_SPLITTER_VERSION
 }
 
+/// The cutter a `@chunk` setting that names none is cut with.
+///
+/// Fixed for good, like the version: deltas made before cutters were named
+/// state none, and those were cut by the built-in text splitter.
+pub const DEFAULT_CUTTER: &str = "text";
+
+/// Whether `cutter` is the one a delta leaves unstated.
+pub fn is_default_cutter(cutter: &str) -> bool {
+    cutter == DEFAULT_CUTTER
+}
+
+fn default_cutter() -> String {
+    DEFAULT_CUTTER.to_string()
+}
+
 /// One `@chunk` field's settings in its collection's delta.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkedFieldDelta {
@@ -458,6 +473,14 @@ pub struct ChunkedFieldDelta {
         skip_serializing_if = "is_default_splitter_version"
     )]
     pub splitter_version: u32,
+    /// The cutter's name. Another cutter cuts other chunks, so it belongs in the
+    /// identity; skipped at the default, so definitions that name none keep their IDs.
+    #[serde(
+        rename = "cutter",
+        default = "default_cutter",
+        skip_serializing_if = "is_default_cutter"
+    )]
+    pub cutter: String,
 }
 
 /// A generated chunk collection's parent field in its delta.

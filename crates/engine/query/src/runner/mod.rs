@@ -212,6 +212,8 @@ where
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
     /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
+    /// The `@chunk` cutters this node cuts with.
+    pub(crate) cutters: chunk_split::split::Cutters,
     /// Optional embedded `sagax` vectorized/JIT query runtime.
     pub(crate) sagax: Option<Arc<crate::sagax_bridge::SagaxRuntime>>,
     #[cfg(feature = "testing")]
@@ -249,6 +251,7 @@ where
             write_validator: self.write_validator.clone(),
             introspection_cache: self.introspection_cache.clone(),
             chunk_cuts: self.chunk_cuts.clone(),
+            cutters: self.cutters.clone(),
             sagax: self.sagax.clone(),
             context: self.context.clone(),
             #[cfg(feature = "testing")]
@@ -286,6 +289,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             sagax: None,
             context: None,
         }
@@ -316,6 +320,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             sagax: None,
             context: None,
         }
@@ -352,6 +357,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             sagax: None,
             context: None,
         }
@@ -387,6 +393,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             sagax: None,
             context: None,
         }
@@ -421,6 +428,7 @@ where
             se_transport: None,
             introspection_cache: Default::default(),
             chunk_cuts: Default::default(),
+            cutters: Default::default(),
             sagax: None,
             context: None,
         }
@@ -505,6 +513,17 @@ where
             mutator.set_document_acp(acp.clone());
         }
         self.acp = acp;
+        self
+    }
+
+    /// Cuts chunks with the `@chunk` cutters of this node, `cutters`. A runner
+    /// given other cutters starts with a fresh cut cache, so a cut cached under
+    /// the cutters it no longer has is never read back.
+    pub fn with_cutters(mut self, cutters: chunk_split::split::Cutters) -> Self {
+        if !self.cutters.same_as(&cutters) {
+            self.chunk_cuts = Default::default();
+        }
+        self.cutters = cutters;
         self
     }
 

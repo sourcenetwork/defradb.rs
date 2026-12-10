@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use defra_core::DEFAULT_SPLITTER_VERSION;
+use defra_core::{DEFAULT_CUTTER, DEFAULT_SPLITTER_VERSION};
 use rapidhash::{HashSetExt, RapidHashSet};
 use thiserror::Error;
 
@@ -81,6 +81,8 @@ pub enum ChunkSettingsChange {
     ChunkedFields,
     /// The splitting rules of a `@chunk` field.
     SplitterVersion,
+    /// The cutter a `@chunk` field's rules belong to.
+    Cutter,
     /// The parent field a chunk collection is made from.
     ChunkOf,
     /// The name of a parent or a chunk collection.
@@ -92,6 +94,7 @@ impl fmt::Display for ChunkSettingsChange {
         f.write_str(match self {
             Self::ChunkedFields => "the @chunk fields",
             Self::SplitterVersion => "the @chunk splitter version",
+            Self::Cutter => "the @chunk cutter",
             Self::ChunkOf => "the chunk parent",
             Self::Name => "the collection name",
         })
@@ -122,10 +125,12 @@ pub fn chunk_settings_change(
         sorted_by_name(&previous.chunked_fields),
         sorted_by_name(&next.chunked_fields),
     );
-    if !same_ignoring_version(&before, &after) {
+    if !same_ignoring_rules(&before, &after) {
         Some(ChunkSettingsChange::ChunkedFields)
-    } else if before != after {
+    } else if !same_by(&before, &after, |field| field.splitter_version) {
         Some(ChunkSettingsChange::SplitterVersion)
+    } else if !same_by(&before, &after, |field| field.cutter.clone()) {
+        Some(ChunkSettingsChange::Cutter)
     } else if previous.chunk_of != next.chunk_of {
         Some(ChunkSettingsChange::ChunkOf)
     } else if previous.name != next.name && has_chunk_settings(previous) {
@@ -140,14 +145,24 @@ fn has_chunk_settings(version: &CollectionVersion) -> bool {
     !version.chunked_fields.is_empty() || version.chunk_of.is_some()
 }
 
-fn same_ignoring_version(left: &[&ChunkedField], right: &[&ChunkedField]) -> bool {
-    let unversioned = |field: &&ChunkedField| ChunkedField {
+fn same_ignoring_rules(left: &[&ChunkedField], right: &[&ChunkedField]) -> bool {
+    let unruled = |field: &&ChunkedField| ChunkedField {
         splitter_version: DEFAULT_SPLITTER_VERSION,
+        cutter: DEFAULT_CUTTER.to_string(),
         ..(*field).clone()
     };
+    left.iter().map(unruled).eq(right.iter().map(unruled))
+}
+
+/// Whether both sides agree on `rule` for every field, in name order.
+fn same_by<Rule, Value>(left: &[&ChunkedField], right: &[&ChunkedField], rule: Rule) -> bool
+where
+    Rule: Fn(&ChunkedField) -> Value,
+    Value: PartialEq,
+{
     left.iter()
-        .map(unversioned)
-        .eq(right.iter().map(unversioned))
+        .map(|field| rule(field))
+        .eq(right.iter().map(|field| rule(field)))
 }
 
 /// Order doesn't count: versions stored before the parser sorted them keep SDL order.

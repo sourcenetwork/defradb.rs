@@ -68,6 +68,7 @@ hex.workspace = true
 keyring = { path = "../../foundation/keyring", default-features = false }
 zeroize = "1"
 crdt = { path = "../../building-blocks/crdt" }
+chunk-split = { path = "../../building-blocks/chunk-split" }
 db = { path = "../../database/db", default-features = false }
 storage = { path = "../../engine/storage" }
 query = { path = "../../engine/query" }

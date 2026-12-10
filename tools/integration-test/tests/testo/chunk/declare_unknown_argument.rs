@@ -10,7 +10,7 @@ fn chunk_is_refused_with_an_unknown_argument() {
         AddCollection {
             sdl: "type Note { body: String @chunk(size: 100) }".into(),
             expected_error: Some(
-                "@chunk has no argument size. It takes maxChars and overlap. Field: Note.body"
+                "@chunk has no argument size. It takes maxChars, overlap and cutter. Field: Note.body"
                     .into(),
             ),
             ..Default::default()

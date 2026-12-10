@@ -59,6 +59,7 @@ pub struct NodeBuilder {
     #[cfg(feature = "otel")]
     telemetry_handle: Option<TelemetryHandle>,
     crdts: Vec<crdt::Registration>,
+    cutters: Vec<chunk_split::split::Registration>,
     txn_ownership: db::TxnOwnership,
     document_projector: Option<Arc<dyn db::DocumentMutationProjector>>,
     replica_registration: Option<db::merge::ReplicaRegistration>,
@@ -620,6 +621,31 @@ impl NodeBuilder {
         self
     }
 
+    /// A `@chunk` cutter, which a field takes with `@chunk(cutter: "<name>")`,
+    /// in the crate the cutter is defined in. It implements
+    /// [`chunk_split::split::Cutter`] and reports the name it is registered
+    /// under.
+    ///
+    /// The cutter belongs to this node alone: another node in the process has
+    /// only the cutters its own builder registers, and the built-in `text` one
+    /// every node has. A node without a cutter keeps and replicates definitions
+    /// naming it, and refuses to write or check the chunks of the fields that
+    /// name it, naming the cutters it does provide; a later build with the
+    /// cutter writes and merges them. Registering two cutters under one name,
+    /// or one that reports another name, fails [`build`](Self::build).
+    pub fn with_cutter<C>(
+        mut self,
+        name: &'static str,
+        build: impl Fn(chunk_split::split::ChunkConfig) -> C + Send + Sync + 'static,
+    ) -> Self
+    where
+        C: chunk_split::split::Cutter + 'static,
+    {
+        self.cutters
+            .push(chunk_split::split::Registration::new(name, build));
+        self
+    }
+
     /// Start from `config`, replacing every setting a setter filled in before.
     pub fn with_config(mut self, config: NodeConfig) -> Self {
         self.config = config;
@@ -779,6 +805,7 @@ impl NodeBuilder {
     /// Build and start the embedded DefraDB node.
     pub async fn build(mut self) -> Result<Node> {
         let crdts = crdt::Crdts::new(std::mem::take(&mut self.crdts))?;
+        let cutters = chunk_split::split::Cutters::new(std::mem::take(&mut self.cutters))?;
         #[cfg(feature = "p2p")]
         check_access_hooks(&self.config, self.access_hooks.as_ref())?;
         #[cfg(feature = "p2p")]
@@ -857,6 +884,7 @@ impl NodeBuilder {
             #[cfg(not(target_arch = "wasm32"))]
             wipe_target,
             replica_registration: self.replica_registration.take(),
+            cutters,
             #[cfg(all(test, feature = "p2p"))]
             kms_transport_wrapper: self.kms_transport_wrapper.take(),
             #[cfg(not(target_arch = "wasm32"))]

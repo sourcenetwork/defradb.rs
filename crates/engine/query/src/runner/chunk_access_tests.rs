@@ -161,6 +161,26 @@ fn a_chunk_shows_when_its_parent_collection_resolves() {
 }
 
 #[test]
+fn a_runner_given_other_cutters_starts_with_a_fresh_cut_cache() {
+    workers::block_on(async {
+        let (runner, _) = runner(collections());
+        shown(&runner).await;
+        let cached = runner.chunk_cut_stats();
+        assert!(cached.misses > 0, "{cached:?}");
+
+        let others = runner
+            .clone()
+            .with_cutters(chunk_split::split::Cutters::default());
+        assert_eq!(
+            others.chunk_cut_stats(),
+            crate::plan::ChunkCutStats::default(),
+            "a cut cached under the cutters the runner no longer has is dropped"
+        );
+    })
+    .unwrap()
+}
+
+#[test]
 fn a_chunk_whose_parent_collection_does_not_resolve_is_hidden() {
     workers::block_on(async {
         let chunks_only = collections().into_iter().skip(1).collect();

@@ -61,7 +61,7 @@ impl ChunkSimilarityScanNode {
         similarity_index: usize,
         fetcher: Arc<dyn DocFetcher>,
     ) -> Self {
-        target.warn_without_splitter();
+        target.warn_without_cutter();
         Self {
             collection,
             mapping,

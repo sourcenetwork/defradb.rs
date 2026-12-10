@@ -1,6 +1,6 @@
 //! What a parent's `SIMILARITY` on a chunked embedding reads and scores.
 
-use chunk_split::split::ChunkConfig;
+use chunk_split::split::{Cut, Cutters};
 use defra_core::vector::Metric;
 use document::Document;
 use rapidhash::RapidHashSet;
@@ -11,7 +11,7 @@ use crate::access_hooks::AppReadCheck;
 use crate::error::{QueryError, Result};
 use crate::json_convert::normal_value_to_json;
 use crate::mapper::Similarity;
-use crate::plan::chunk_parent::{cut_hashes, splitter};
+use crate::plan::chunk_parent::{chunk_cutter, cut_hashes};
 use crate::plan::similarity::{score_vectors, SimilarityNode};
 
 /// A `SIMILARITY` on a parent whose target embedding lives on its chunks.
@@ -31,8 +31,8 @@ pub(crate) struct ChunkTarget {
     pub metric: Metric,
     /// The chunk collection's own app read check, as a chunk query runs it.
     pub app: Option<AppReadCheck>,
-    /// `None` when this node can't run the field's splitter, so nothing scores.
-    pub splitter: Option<ChunkConfig>,
+    /// `None` when this node can't run the field's cutter, so nothing scores.
+    pub cutter: Option<Cut>,
 }
 
 impl ChunkTarget {
@@ -41,6 +41,7 @@ impl ChunkTarget {
         parent: &CollectionVersion,
         chunks: &CollectionVersion,
         similarity: &Similarity,
+        cutters: &Cutters,
     ) -> Option<Self> {
         let chunked = parent.chunked_field(&chunks.chunk_of.as_ref()?.field_name)?;
         let source_index = chunks
@@ -78,7 +79,7 @@ impl ChunkTarget {
             )
             .engine_metric(),
             app: None,
-            splitter: splitter(chunked).ok(),
+            cutter: chunk_cutter(chunked, cutters).ok(),
         })
     }
 
@@ -88,12 +89,13 @@ impl ChunkTarget {
     }
 
     /// Warns that this field never scores here; a scoring node calls it once, not per row.
-    pub(crate) fn warn_without_splitter(&self) {
-        if self.splitter.is_none() {
+    pub(crate) fn warn_without_cutter(&self) {
+        if self.cutter.is_none() {
             tracing::warn!(
                 field = %self.chunked.field_name,
+                cutter = %self.chunked.cutter,
                 splitter_version = self.chunked.splitter_version,
-                "chunk splitter not supported on this node; this field's similarity scores are null"
+                "chunk cutter not supported on this node; this field's similarity scores are null"
             );
         }
     }
@@ -108,7 +110,7 @@ impl ChunkTarget {
 
     /// The chunk hashes `text` cuts into.
     pub(crate) fn listed_in(&self, text: &str) -> Option<RapidHashSet<String>> {
-        Some(cut_hashes(text, self.splitter.as_ref()?))
+        Some(cut_hashes(text, self.cutter.as_ref()?))
     }
 
     /// Whether the chunk collection's own app check lets the reader see `chunk`.
