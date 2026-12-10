@@ -7,16 +7,28 @@
 -- LensedAutoCommitDocStream, LensedDocStream and AutoCommitDocStream, and the
 -- per-entry collect_all_with_budget path in
 -- crates/engine/storage/src/index/iterator.rs.
+-- Recursive scans share that budget through get_by_index_scan in
+-- crates/database/db/src/read/doc.rs and get_by_index_scan_with_budget in
+-- crates/database/db/src/read/doc/index_scan.rs; get_by_index_scan_inner in
+-- crates/database/db/src/read/lensed/autocommit/scan.rs and
+-- crates/database/db/src/read/lensed/fetcher/scan.rs; and resolve_in_order in
+-- crates/database/db/src/read/index_order.rs. Probes, not result counts, cost work.
 namespace CooperativeQueryTurns
 
--- An index branch costs at least one unit, even when no document matches.
-def branchWork (fetched matched : Nat) : Nat := max (max fetched matched) 1
+-- An index branch charges setup, every probe (empty or not), and every resolution.
+def branchWork (probes resolved : Nat) : Nat := probes + 1 + resolved
 
 -- Empty branches cannot leave a shared budget unchanged.
-theorem branch_work_is_positive (fetched matched : Nat) :
-    0 < branchWork fetched matched := by
-  -- The minimum charge is one regardless of the branch's result count.
-  exact Nat.lt_of_lt_of_le Nat.zero_lt_one (Nat.le_max_right _ _)
+theorem branch_work_is_positive (probes resolved : Nat) :
+    0 < branchWork probes resolved := by
+  -- Setup is positive before any resolution work is added.
+  exact Nat.lt_of_lt_of_le (Nat.zero_lt_succ probes) (Nat.le_add_right _ _)
+
+-- A branch returning no rows still charges every probe it performed.
+theorem empty_results_charge_every_probe (probes : Nat) :
+    branchWork probes 0 = probes + 1 := by
+  -- No resolution work removes either the probe costs or the branch setup.
+  rfl
 
 -- The work already processed and the work still waiting form one line.
 def line (done waiting : List α) : List α :=

@@ -43,7 +43,7 @@ fn schema() -> CollectionVersion {
     parsed(&events_sdl(""))
 }
 
-async fn seeded_db() -> Arc<DB<CountingStore<RegolithStore>>> {
+pub(super) async fn seeded_db() -> Arc<DB<CountingStore<RegolithStore>>> {
     let db = Arc::new(DB::new(CountingStore::new(RegolithStore::in_memory().unwrap())).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), &events_sdl(""))
         .await
