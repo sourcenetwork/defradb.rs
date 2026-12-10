@@ -73,6 +73,7 @@ pub use error::{Error, Result};
 pub use hub::{spawn_hub, HubConfig};
 pub use hub_members::{hub_member_count, HubRefusals, MAX_COUNTED_PEERS};
 pub use hub_ticket::{check_hub_count, check_hub_tickets};
+pub use identity::peer_id_from_seed;
 pub use inbound_budget::peer_share_bytes;
 /// An in-memory radio for tests of local links.
 #[cfg(any(test, feature = "testing"))]

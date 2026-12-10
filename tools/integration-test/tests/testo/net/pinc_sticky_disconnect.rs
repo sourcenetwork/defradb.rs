@@ -199,7 +199,7 @@ fn a_disconnected_peer_cannot_connect_back() {
         ConnectPeers {
             target: "db1".into(),
             expected_error: Some(
-                "dial: connection closed: the peer closed during the handshake".into(),
+                "failed to connect: transport error: dial: connection closed: the peer closed during the handshake".into(),
             ),
             common: on("db0"),
             ..Default::default()
@@ -220,12 +220,14 @@ fn a_peer_that_dialed_in_cannot_connect_back_after_being_disconnected() {
     actions.extend(node("db0", "peer0"));
     actions.extend(node("db1", "peer1"));
     actions.extend([
+        watch("db0"),
         connect("db0", "db1"),
         peers("db1", &["peer0"]),
         disconnect("db1", &["db0"]),
+        disconnected("db0", &["db1"]),
         ConnectPeers {
             target: "db1".into(),
-            expected_error: Some("dial: peer refused the connection".into()),
+            expected_error: Some("failed to connect: dial: peer refused the connection".into()),
             common: on("db0"),
             ..Default::default()
         }

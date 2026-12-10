@@ -56,6 +56,12 @@ pub(super) fn pinc_identity(seed: &[u8; 32]) -> Result<pinc::Identity> {
         .map_err(|error| Error::Transport(format!("invalid pinc hybrid identity: {error}")))
 }
 
+/// Derive the transport's peer ID from its stored Ed25519 seed.
+pub fn peer_id_from_seed(seed: &[u8; 32]) -> crate::Result<PeerId> {
+    let identity = pinc_identity(seed)?;
+    Ok(super::addr::node_to_peer_id(&identity.node_id()))
+}
+
 pub(super) fn hybrid_seed(seed: &[u8; 32]) -> Zeroizing<[u8; 64]> {
     let mut hasher = Sha256::new();
     hasher.update(HYBRID_SEED_CONTEXT);
@@ -69,7 +75,7 @@ pub(super) fn hybrid_seed(seed: &[u8; 32]) -> Zeroizing<[u8; 64]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hybrid_seed, pinc_identity, PincIdentity};
+    use super::{hybrid_seed, peer_id_from_seed, pinc_identity, PincIdentity};
     use pinc_crypto::IdentityAlg;
 
     #[test]
@@ -98,5 +104,13 @@ mod tests {
             pinc_identity(&[9; 32]).unwrap().node_id().alg,
             IdentityAlg::Hybrid
         );
+    }
+
+    #[test]
+    fn the_public_peer_id_derivation_matches_the_transport_identity() {
+        for seed in [[0; 32], [1; 32], [255; 32]] {
+            let identity = PincIdentity::from_ed_seed(&seed).unwrap();
+            assert_eq!(peer_id_from_seed(&seed).unwrap(), *identity.peer_id());
+        }
     }
 }

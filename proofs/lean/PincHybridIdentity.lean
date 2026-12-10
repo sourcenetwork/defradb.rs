@@ -19,7 +19,7 @@ separator supplied to SHA-256; the proof establishes the branch structure and
 binding checks around that deterministic input.
 
 Rust anchors: `crates/database/pinc/src/identity.rs` `PincIdentity::from_ed_seed`,
-`hybrid_seed`; `crates/database/pinc/src/serve.rs` `verify_signed_sender`;
+`hybrid_seed`, `peer_id_from_seed`; `crates/database/pinc/src/serve.rs` `verify_signed_sender`;
 `crates/database/pinc/src/topics.rs` `authenticate_origin`, `verify_origin`.
 The same acceptance law applies to `local_link/proof.rs` `Handshake::check`:
 legacy proofs use the node ID as their key, while hybrid proofs carry the

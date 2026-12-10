@@ -143,9 +143,9 @@ pub fn peer_key_seed(seed: u64) -> [u8; 32] {
     key
 }
 
-/// The pinc peer id of peer key `seed`: the hex of its Ed25519 public key.
+/// The hybrid pinc peer ID of peer key `seed`, as the transport derives it.
 pub fn peer_id(seed: u64) -> String {
-    let pair = crypto::keys::ed25519::ed25519_key_from_seed(&peer_key_seed(seed))
-        .expect("a 32-byte seed is an Ed25519 key");
-    hex::encode(&pair[32..])
+    defra_pinc::peer_id_from_seed(&peer_key_seed(seed))
+        .expect("a 32-byte seed derives a pinc identity")
+        .to_string()
 }

@@ -28,7 +28,7 @@
 \*   * MC_PincHybridIdentity_Red_NoKeyBinding accepts a mismatched hybrid key;
 \*   * MC_PincHybridIdentity_Red_NoLegacyBinding accepts a mismatched legacy key.
 \*
-\* Rust: crates/database/pinc/src/identity.rs PincIdentity::from_ed_seed,
+\* Rust: crates/database/pinc/src/identity.rs peer_id_from_seed, PincIdentity::from_ed_seed,
 \* hybrid_seed; crates/database/pinc/src/serve.rs verify_signed_sender;
 \* crates/database/pinc/src/topics.rs authenticate_origin, verify_origin.
 \* The same guards apply to local_link/proof.rs Handshake::check: a legacy

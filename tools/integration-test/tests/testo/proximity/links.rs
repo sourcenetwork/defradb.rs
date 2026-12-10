@@ -239,7 +239,7 @@ fn a_link_reported_under_a_handle_already_open_is_refused_and_the_open_link_goes
         }
         .into(),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn a_link_closed_before_the_node_takes_it_is_asked_for_again() {
         .into(),
         path("db0", "db1", Some("link")),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn a_failed_open_is_asked_for_again() {
         .into(),
         path("db0", "db1", Some("link")),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn a_device_shut_for_a_lie_links_once_lost_and_seen_again_at_once() {
         .into(),
         path("db0", "db1", Some("link")),
     ]);
-    TestCase::from_actions(actions).execute();
+    execute(TestCase::from_actions(actions));
 }
 
 #[test]
