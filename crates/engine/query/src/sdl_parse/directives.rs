@@ -69,7 +69,7 @@ pub fn known_directive_arguments(directive_name: &str) -> &'static [&'static str
         "encryptedIndex" => &["type"],
         "fulltext" => &["language", "k1", "b"],
         "immutable" => &[],
-        "chunk" => &["maxChars", "overlap", "cutter"],
+        "chunk" => &["maxChars", "overlap", "cutter", "cutterVersion"],
         _ => &[],
     }
 }
@@ -222,6 +222,11 @@ pub struct ChunkDirective {
     pub overlap: u32,
     /// The cutter that cuts the field's text, by the name a definition writes.
     pub cutter: String,
+    /// The version of that cutter's rules.
+    pub cutter_version: u32,
+    /// Hex SHA-256 of the cutter's module, so a peer must hold the same bytes to cut
+    /// this text alike.
+    pub cutter_hash: Option<String>,
 }
 
 /// Full-text search configuration from @fulltext directive

@@ -28,8 +28,9 @@ Rust anchors:
   a peer reads the settings back from the delta. Modeled by `restore`.
 * `crates/foundation/defra-core/src/block_delta.rs` `ChunkedFieldDelta` (serde) and
   `crates/foundation/defra-core/src/ipld/to_ipld.rs`, `from_ipld.rs` for `ChunkedFieldDelta`:
-  the splitter version is left out of the bytes at `DEFAULT_SPLITTER_VERSION`, and
-  the cutter at `DEFAULT_CUTTER`, and each is read back as its default when
+  the splitter version is left out of the bytes at `DEFAULT_SPLITTER_VERSION`, the
+  cutter at `DEFAULT_CUTTER`, the cutter version at `DEFAULT_CUTTER_VERSION`, and the
+  cutter's module hash when there is none, and each is read back as its default when
   missing. Modeled by `encode` and `decode`.
 
 Verify: `cd proofs/lean && lake build ChunkSplit`
@@ -54,6 +55,13 @@ structure Setting where
   -- The cutter the rules belong to. `none` is the default text cutter, which is
   -- left out of the bytes: `some n` names another one.
   cutter : Option Nat
+  -- The version of the cutter's rules. Two versions of one cutter may cut a text
+  -- differently, so the version is part of the setting.
+  cutterVersion : Nat
+  -- The hash of the module the cutter runs, or nothing for a cutter built into
+  -- the node. Two modules under one name and version would cut differently, so a
+  -- registered module's hash is part of the setting too.
+  cutterHash : Option Nat
   -- Two settings can be compared for equality.
   deriving DecidableEq, Repr
 
@@ -227,13 +235,14 @@ def buggyId (base : Nat) (_settings : List Setting) : Delta :=
 theorem buggy_identity_ignores_settings :
     ∃ s s' : List Setting, s ≠ s' ∧ buggyId 0 s = buggyId 0 s' := by
   -- Two schemas that differ only in `maxChars`.
-  refine ⟨[⟨0, 64, 0, 1, none⟩], [⟨0, 1600, 0, 1, none⟩], ?_, rfl⟩
+  refine ⟨[⟨0, 64, 0, 1, none, 1, none⟩], [⟨0, 1600, 0, 1, none, 1, none⟩], ?_, rfl⟩
   -- They are different settings, yet `rfl` above shows the same ID.
   decide
 
 /-- The fixed code gives those two schemas different IDs. -/
 theorem fixed_identity_tells_them_apart :
-    build 0 [⟨0, 64, 0, 1, none⟩] none ≠ build 0 [⟨0, 1600, 0, 1, none⟩] none := by
+    build 0 [⟨0, 64, 0, 1, none, 1, none⟩] none ≠
+      build 0 [⟨0, 1600, 0, 1, none, 1, none⟩] none := by
   -- Equal IDs would mean equal sorted settings.
   intro h
   have hs := (same_identity_same_settings h).1
@@ -249,7 +258,10 @@ before it existed stay the same. -/
 -- The rules a setting that states no version was cut with. Fixed for good.
 def defaultSplitter : Nat := 1
 
--- One setting as the delta's bytes hold it. `none` means the version is left out.
+-- The cutter's rules a setting that states no version was cut with. Fixed for good.
+def defaultCutterVersion : Nat := 1
+
+-- One setting as the delta's bytes hold it. `none` means the value is left out.
 structure WireSetting where
   -- Which text field is chunked.
   field : Nat
@@ -261,52 +273,63 @@ structure WireSetting where
   splitter : Option Nat
   -- The cutter, or nothing at the default text cutter.
   cutter : Option Nat
+  -- The cutter's version, or nothing at the default one.
+  cutterVersion : Option Nat
+  -- The hash of the cutter's module, or nothing when the node builds the cutter itself.
+  cutterHash : Option Nat
   -- Two wire settings can be compared for equality.
   deriving DecidableEq, Repr
 
--- What the Rust writes: the version only when it is not the default.
+-- What the Rust writes: a version only when it is not the default.
 def encode (s : Setting) : WireSetting :=
-  -- Everything else is copied as it is, the cutter included: `none` already
-  -- stands for the default, which is what the Rust leaves out.
+  -- Everything else is copied as it is: `none` for the cutter and for a
+  -- built-in cutter's module already stands for the default, which is what the
+  -- Rust leaves out.
   { field := s.field, maxChars := s.maxChars, overlap := s.overlap,
     splitter := if s.splitter = defaultSplitter then none else some s.splitter,
-    cutter := s.cutter }
+    cutter := s.cutter,
+    cutterVersion := if s.cutterVersion = defaultCutterVersion then none
+                     else some s.cutterVersion,
+    cutterHash := s.cutterHash }
 
--- What the Rust reads: a missing version is the default and a missing cutter is
--- the default text cutter.
+-- What the Rust reads: a missing value is the default.
 def decode (w : WireSetting) : Setting :=
   -- Everything else is copied as it is.
   { field := w.field, maxChars := w.maxChars, overlap := w.overlap,
-    splitter := w.splitter.getD defaultSplitter, cutter := w.cutter }
+    splitter := w.splitter.getD defaultSplitter, cutter := w.cutter,
+    cutterVersion := w.cutterVersion.getD defaultCutterVersion,
+    cutterHash := w.cutterHash }
 
 -- A setting's bytes from before the version or the cutter existed: just the
 -- three numbers.
 def legacyWire (field maxChars overlap : Nat) : WireSetting :=
-  -- No version and no cutter at all.
+  -- No version, no cutter and no cutter version or hash at all.
   { field := field, maxChars := maxChars, overlap := overlap, splitter := none,
-    cutter := none }
+    cutter := none, cutterVersion := none, cutterHash := none }
 
 /-- Reading back what was written gives the same setting, whatever its version. -/
 theorem decode_encode (s : Setting) : decode (encode s) = s := by
   -- Look inside the setting.
   cases s with
-  | mk f m o v c =>
-    -- Either the version is the default, and the missing one reads as it,
-    -- or it is not, and it was written out. The cutter is copied through.
-    by_cases h : v = defaultSplitter <;> simp [encode, decode, h]
+  | mk f m o v c cv ch =>
+    -- Either a version is the default, and the missing one reads as it, or it
+    -- is not, and it was written out. The cutter and the module hash are
+    -- copied through.
+    by_cases hv : v = defaultSplitter <;>
+      by_cases hcv : cv = defaultCutterVersion <;>
+        simp [encode, decode, hv, hcv]
 
-/-- At the default version the bytes are the ones made before it existed, so the ID is too. -/
+/-- At the default versions the bytes are the ones made before they existed, so the ID is too. -/
 theorem default_splitter_keeps_the_old_bytes (f m o : Nat) :
-    encode ⟨f, m, o, defaultSplitter, none⟩ = legacyWire f m o := by
-  -- The version equals the default, so it is left out, and so is the default
-  -- cutter.
+    encode ⟨f, m, o, defaultSplitter, none, defaultCutterVersion, none⟩ = legacyWire f m o := by
+  -- Every version equals its default, so all of them are left out, and so are
+  -- the default cutter and its missing module hash.
   simp [encode, legacyWire]
 
 /-- A setting stored before the version existed reads as the default rules. -/
 theorem old_bytes_read_as_the_default (f m o : Nat) :
-    decode (legacyWire f m o) = ⟨f, m, o, defaultSplitter, none⟩ := by
-  -- A missing version is read as the default, and a missing cutter as the
-  -- default text cutter.
+    decode (legacyWire f m o) = ⟨f, m, o, defaultSplitter, none, defaultCutterVersion, none⟩ := by
+  -- Every missing value is read as its default.
   rfl
 
 /-- Two settings with the same bytes are the same setting, so other rules mean other bytes. -/
@@ -318,7 +341,9 @@ theorem encode_injective {s s' : Setting} (h : encode s = encode s') : s = s' :=
 
 /-- A schema on other splitting rules gets a different ID, even with the same numbers. -/
 theorem splitter_reaches_the_identity {b f m o v v' : Nat} {c : Option (Nat × Nat)}
-    (hv : v ≠ v') : build b [⟨f, m, o, v, none⟩] c ≠ build b [⟨f, m, o, v', none⟩] c := by
+    (hv : v ≠ v') :
+    build b [⟨f, m, o, v, none, defaultCutterVersion, none⟩] c ≠
+      build b [⟨f, m, o, v', none, defaultCutterVersion, none⟩] c := by
   -- Equal IDs would mean equal sorted settings.
   intro h
   have hs := (same_identity_same_settings h).1
@@ -331,17 +356,47 @@ theorem splitter_reaches_the_identity {b f m o v v' : Nat} {c : Option (Nat × N
 The cutter is part of each setting, like the version, so naming another one is
 other chunks and so another ID. A definition that names none is the default text
 cutter, whose name is left out of the bytes, so its ID is the one it had before
-cutters were named. -/
+cutters were named.
+
+Its version and the hash of its module are part of the setting too: two versions
+of one cutter, or two modules under one name and version, would cut a text
+differently. Both are left out at their default, so a definition cut by a cutter
+built into the node keeps the ID it had before they were recorded. -/
 
 /-- A schema on another cutter gets a different ID, even with the same numbers. -/
 theorem cutter_reaches_the_identity {b f m o v k k' : Nat} {c : Option (Nat × Nat)}
     (hk : k ≠ k') :
-    build b [⟨f, m, o, v, some k⟩] c ≠ build b [⟨f, m, o, v, some k'⟩] c := by
+    build b [⟨f, m, o, v, some k, defaultCutterVersion, none⟩] c ≠
+      build b [⟨f, m, o, v, some k', defaultCutterVersion, none⟩] c := by
   -- Equal IDs would mean equal sorted settings.
   intro h
   have hs := (same_identity_same_settings h).1
   -- Sorting one setting leaves it alone, and the cutters differ.
   simp [List.mergeSort_singleton] at hs
   exact hk hs
+
+/-- A schema on another version of one cutter gets a different ID. -/
+theorem cutter_version_reaches_the_identity {b f m o v k cv cv' : Nat}
+    {c : Option (Nat × Nat)} (hcv : cv ≠ cv') :
+    build b [⟨f, m, o, v, some k, cv, none⟩] c ≠
+      build b [⟨f, m, o, v, some k, cv', none⟩] c := by
+  -- Equal IDs would mean equal sorted settings.
+  intro h
+  have hs := (same_identity_same_settings h).1
+  -- Sorting one setting leaves it alone, and the versions differ.
+  simp [List.mergeSort_singleton] at hs
+  exact hcv hs
+
+/-- A schema on another module of one cutter and version gets a different ID. -/
+theorem cutter_hash_reaches_the_identity {b f m o v k cv mh mh' : Nat}
+    {c : Option (Nat × Nat)} (hh : mh ≠ mh') :
+    build b [⟨f, m, o, v, some k, cv, some mh⟩] c ≠
+      build b [⟨f, m, o, v, some k, cv, some mh'⟩] c := by
+  -- Equal IDs would mean equal sorted settings.
+  intro h
+  have hs := (same_identity_same_settings h).1
+  -- Sorting one setting leaves it alone, and the module hashes differ.
+  simp [List.mergeSort_singleton] at hs
+  exact hh hs
 
 end ChunkSplit.Identity

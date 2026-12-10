@@ -90,9 +90,9 @@ pub struct DbOptions {
     /// [`DEFAULT_MAX_MERGE_DEPTH`](crate::merge::DEFAULT_MAX_MERGE_DEPTH).
     pub max_merge_depth: Option<usize>,
     /// The `@chunk` cutters this node cuts with: the built-in text one, and
-    /// those registered on the node builder. Every path that cuts or checks a
-    /// field's chunks asks this set, so a node never cuts a field with another
-    /// cutter than the one its definition names.
+    /// those registered on the node builder or at runtime. Every path that cuts
+    /// or checks a field's chunks asks this set, so a node never cuts a field
+    /// with another cutter than the one its definition names.
     pub cutters: chunk_split::split::Cutters,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup import, or a lens read from a file on

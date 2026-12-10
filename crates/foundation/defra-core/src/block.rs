@@ -12,13 +12,15 @@ use crate::cid_encoding::CidText;
 use crate::{Error, Result};
 
 // Re-export delta payload types
-pub use crate::block_delta::{is_default_cutter, is_default_splitter_version};
+pub use crate::block_delta::{
+    is_default_cutter, is_default_cutter_version, is_default_splitter_version,
+};
 pub use crate::block_delta::{
     ChunkOfDelta, ChunkedFieldDelta, CollectionDefinitionDeltaPayload, CollectionDeltaPayload,
     CollectionSetDeltaPayload, CompositeDeltaPayload, CounterDeltaPayload, CustomDeltaPayload,
     FieldDefinitionDeltaPayload, ImmutableDeltaPayload, JsonDeltaPayload, LwwDeltaPayload,
     TextDeltaPayload, VectorEmbeddingDelta, VectorIndexDimensionsDelta, DEFAULT_CUTTER,
-    DEFAULT_SPLITTER_VERSION, IMMUTABLE_LINK_NAME,
+    DEFAULT_CUTTER_VERSION, DEFAULT_SPLITTER_VERSION, IMMUTABLE_LINK_NAME,
 };
 
 // Re-export signature/encryption types

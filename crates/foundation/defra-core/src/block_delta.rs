@@ -517,6 +517,19 @@ fn default_cutter() -> String {
     DEFAULT_CUTTER.to_string()
 }
 
+/// The version a `@chunk` setting that names a cutter but no version was cut with:
+/// fixed for good, since every named cutter was at its first version then.
+pub const DEFAULT_CUTTER_VERSION: u32 = 1;
+
+/// Whether `version` is the one a delta leaves unstated.
+pub fn is_default_cutter_version(version: &u32) -> bool {
+    *version == DEFAULT_CUTTER_VERSION
+}
+
+fn default_cutter_version() -> u32 {
+    DEFAULT_CUTTER_VERSION
+}
+
 /// One `@chunk` field's settings in its collection's delta.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkedFieldDelta {
@@ -542,6 +555,22 @@ pub struct ChunkedFieldDelta {
         skip_serializing_if = "is_default_cutter"
     )]
     pub cutter: String,
+    /// The version of the cutter's rules; skipped at the default, so older
+    /// definitions keep their IDs.
+    #[serde(
+        rename = "cutterVersion",
+        default = "default_cutter_version",
+        skip_serializing_if = "is_default_cutter_version"
+    )]
+    pub cutter_version: u32,
+    /// The hex SHA-256 of the cutter's module, absent for this build's own cutters:
+    /// two modules under one name and version would cut differently.
+    #[serde(
+        rename = "cutterHash",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cutter_hash: Option<String>,
 }
 
 /// A generated chunk collection's parent field in its delta.

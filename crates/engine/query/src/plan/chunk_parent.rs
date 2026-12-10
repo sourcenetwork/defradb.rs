@@ -187,13 +187,20 @@ pub(crate) fn chunk_cutter(chunked: &ChunkedField, cutters: &Cutters) -> chunk_s
         chunked.max_chars as usize,
         chunked.overlap as usize,
     )?;
-    cutters.cutter(&chunked.cutter, config)
+    cutters.resolve(
+        &chunked.cutter,
+        chunked.cutter_version,
+        config,
+        chunked.cutter_hash.as_deref(),
+    )
 }
 
 /// The hashes of the chunks `cutter` cuts `text` into.
 pub(crate) fn cut_hashes(text: &str, cutter: &Cut) -> RapidHashSet<String> {
+    // A cut this node's module lost hides the field's chunks, as a cutter it lacks does.
     cutter
         .cut(text)
+        .unwrap_or_default()
         .into_iter()
         .map(|chunk| chunk.hash)
         .collect()

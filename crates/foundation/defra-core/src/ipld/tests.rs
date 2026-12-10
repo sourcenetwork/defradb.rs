@@ -841,6 +841,8 @@ fn chunked_delta() -> CollectionDefinitionDeltaPayload {
             overlap: 1,
             splitter_version: crate::DEFAULT_SPLITTER_VERSION,
             cutter: crate::DEFAULT_CUTTER.to_string(),
+            cutter_version: crate::DEFAULT_CUTTER_VERSION,
+            cutter_hash: None,
         }])
 }
 
@@ -964,6 +966,30 @@ fn the_cutter_changes_the_delta_bytes() {
     let encode =
         |delta: &CollectionDefinitionDeltaPayload| serde_ipld_dagcbor::to_vec(delta).unwrap();
     assert_ne!(encode(&chunked_delta()), encode(&named));
+}
+
+/// Another version of the cutter cuts other chunks, so it is another identity.
+#[test]
+fn the_cutter_version_changes_the_delta_bytes() {
+    let encode =
+        |delta: &CollectionDefinitionDeltaPayload| serde_ipld_dagcbor::to_vec(delta).unwrap();
+    let mut versioned = chunked_delta();
+    versioned.chunked_fields[0].cutter_version = crate::DEFAULT_CUTTER_VERSION + 1;
+    assert_ne!(encode(&chunked_delta()), encode(&versioned));
+}
+
+/// Two modules under one name and version would cut differently, so the hash
+/// a node registered is part of the definition.
+#[test]
+fn the_cutter_hash_changes_the_delta_bytes() {
+    let encode =
+        |delta: &CollectionDefinitionDeltaPayload| serde_ipld_dagcbor::to_vec(delta).unwrap();
+    let mut hashed = chunked_delta();
+    hashed.chunked_fields[0].cutter_hash = Some(format!("{:064x}", 7));
+    assert_ne!(encode(&chunked_delta()), encode(&hashed));
+    let decoded: CollectionDefinitionDeltaPayload =
+        serde_ipld_dagcbor::from_slice(&serde_ipld_dagcbor::to_vec(&hashed).unwrap()).unwrap();
+    assert_eq!(decoded, hashed);
 }
 
 /// An explicit default is a valid encoding and still decodes.

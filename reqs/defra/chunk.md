@@ -34,6 +34,14 @@ A field that names no cutter cuts with the built-in text cutter, whose name is `
 
 A field's `@chunk` definition records the cutter that cuts it, beside its `maxChars`, `overlap` and splitter version. The default `text` is left out of the stored definition, so a definition written before cutters were named reads back as the text cutter with the same bytes, the same collection ID and the same chunks; only another cutter is written out, and it changes both the definition's bytes and its ID, since another cutter cuts other chunks. A patch that names another cutter fails with an error containing `Changed: the @chunk cutter`: a field's cutter and splitter version cannot change, so another cutter is a new field or a new collection. A definition naming a cutter this node does not provide is refused when its chunks are cut or checked: a local declaration is refused as `defra.chunk.declare.unknown_cutter` says, and a definition received from a peer is kept as written and its text writes and merges fail until the node provides that cutter.
 
+# `defra.chunk.cutter.module`: A cutter this node provides is a registered WASM module
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["cutters::tests::a_registered_module_is_held_under_its_name_and_version_with_the_hash_of_its_bytes", "cutters::tests::a_registered_cutter_is_listed_and_a_version_of_it_is_another_cutter", "cutters::tests::registering_the_same_bytes_again_is_no_change", "cutters::tests::another_module_under_a_taken_name_and_version_is_refused_with_both_hashes", "cutters::tests::a_module_that_cannot_cut_is_refused_and_leaves_the_registry_empty", "cutters::tests::an_unnamed_cutter_is_refused", "cutters::tests::a_cutter_is_reachable_by_its_id", "cutters::tests::a_registered_module_cuts_and_its_hash_pins_the_bytes_it_cut_with", "cutter::tests::a_module_is_identified_by_the_hash_of_its_bytes", "cutter::tests::a_cut_hands_the_module_its_record_and_reads_the_one_it_returns", "cutter::tests::a_module_that_imports_anything_is_refused_by_name", "cutter::tests::a_module_that_exports_no_cut_is_refused_by_name", "cutter::tests::a_record_past_the_modules_memory_is_refused", "cutter::tests::a_cut_past_its_fuel_is_stopped_and_named", "cutter::tests::a_cut_past_its_epoch_deadline_is_stopped_and_named", "chunk::cutter_module::a_registered_module_cuts_the_field_that_names_it", "chunk::cutter_module::a_field_naming_a_cutter_this_node_lacks_is_refused_until_its_module_is_registered"]
+- **Scope:** "the registry and the runtime are `lens`'s crate tests, `cutters::tests::` and `cutter::tests::`, which register and cut modules by hand; the testo tests `chunk::cutter_module::` drive a node through them, registering the sample module `tools/lenses/rust_wasm32_cutter` and cutting and refusing a field with it"
+
+A node provides a cutter beyond the built-in text one by registering a WASM module under the name and version a field definition writes, and the registry answers a definition's name and version with that module or with a refusal. Registering the same bytes again is no change; registering other bytes under a name and version the node already holds is refused, naming both module hashes, because two modules under one identity would cut one text two ways. A module that imports anything, or that does not export `memory`, `alloc` and `cut`, is refused when it is registered and takes no place in the registry, and a cutter with no name is refused because a definition writes its name. The module `alloc`s room for the text, is given it as a JSON record, and answers with character ranges into it, which the host turns into chunks and hashes itself, so a module can decide where a text is cut but never what a chunk hashes to.
+
 # `defra.chunk.declare`: Declaring a chunked field
 
 - **Parents:** ["defra.chunk"]
@@ -80,7 +88,7 @@ Adding `type Note { _x: String @chunk }` creates the collection `Note___x_chunk`
 - **Parents:** ["defra.chunk.declare"]
 - **Scenarios:** ["chunk::declare_unknown_argument::chunk_is_refused_with_an_unknown_argument"]
 
-Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no argument size. It takes maxChars, overlap and cutter. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
+Adding `type Note { body: String @chunk(size: 100) }` fails with `@chunk has no argument size. It takes maxChars, overlap, cutter and cutterVersion. Field: Note.body`. Nothing is stored: `type Note { body: String }` can be added afterwards.
 
 # `defra.chunk.declare.repeated_argument`: `@chunk` refuses an argument given twice
 
@@ -102,6 +110,21 @@ Adding `type Note { body: String @chunk(maxChars: 64, maxChars: 10) }` fails wit
 - **Scenarios:** ["chunk::declare_unknown_cutter::chunk_is_refused_with_a_cutter_this_node_lacks", "chunk::declare_unknown_cutter::chunk_is_refused_with_a_cutter_that_is_not_a_string"]
 
 Adding `type Note { body: String @chunk(cutter: "scenes") }` fails with `@chunk cutter 'scenes' is not provided by this node, which provides 'text'. Upgrade the node to write or check these chunks. Field: Note.body`. Adding `type Note { body: String @chunk(cutter: 5) }` fails with `@chunk cutter must be a string. Field: Note.body`. Nothing is stored either way: `type Note { body: String }` can be added afterwards.
+
+# `defra.chunk.cutter.version`: A cutter is versioned, and a version this node lacks is refused
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["chunk::declare_unknown_cutter::chunk_is_refused_with_a_version_of_a_cutter_this_node_lacks", "cutter::a_version_of_a_known_name_this_build_lacks_is_refused_rather_than_cut_as_the_known_one", "chunk_validation_tests::changing_the_cutter_version_is_refused"]
+- **Scope:** "resolution is a crate test, `cutter::` being `chunk-split`'s test binary, and the definition check is `schema`'s, which builds the version by hand; a client reaches the refusal through the testo test `chunk::declare_unknown_cutter::`"
+
+A cutter's rules are versioned, and every cutter has a version: there is no unversioned cutter. A definition records the version beside the name and cuts with that version, so two nodes on one name and different versions never cut one text two ways. The first version of a name is left out of the stored definition, so a definition written before cutters had versions keeps its bytes and ID. A version of a name this node does not have is refused rather than cut with the version it has, with an error naming both versions, and a definition whose cutter version changes is refused as a change to the cutter.
+
+# `defra.chunk.cutter.hash`: A cutter's module is identified by its content hash
+
+- **Parents:** ["defra.chunk.cutter"]
+- **Scenarios:** ["ipld::tests::the_cutter_hash_changes_the_delta_bytes", "chunk::cutter_module::a_registered_module_cuts_the_field_that_names_it", "chunk::cutter_module::second_bytes_under_a_taken_name_and_version_are_refused", "chunk_validation_tests::changing_the_cutter_hash_is_refused"]
+
+A node that registers a cutter records the hex SHA-256 of the module's bytes in the field's definition. Two modules under one name and version would cut one text differently, so the hash is what a registration is checked against and what a peer compares. It is left out of a definition cut by a built-in cutter, which lives in this build and needs no module, so the default definition keeps its bytes and ID. A node without the module the hash names refuses the field like one lacking the cutter: it never cuts with another module, and because the hash is in the definition a cut is reproduced from module bytes.
 
 # `defra.chunk.declare.once`: `@chunk` may appear once on a field
 

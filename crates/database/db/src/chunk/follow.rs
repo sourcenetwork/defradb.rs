@@ -53,7 +53,12 @@ pub(crate) async fn current_chunk_ids(db: &DB, txn: &DbTxn, doc_id: &str) -> Res
             continue;
         }
         let cutter = crate::chunk::chunk_cutter(parent.name(), chunked, db.options().cutters())?;
-        let chunks = cutter.cut(text);
+        let chunks = cutter
+            .cut(text)
+            .map_err(|error| crate::error::Error::UnknownCutter {
+                field: format!("{}.{}", parent.name(), chunked.field_name),
+                source: error,
+            })?;
         for chunk in distinct(&chunks) {
             let short_ids = target
                 .chunks_with(doc_id, &chunk.hash)

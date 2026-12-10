@@ -377,6 +377,13 @@ pub enum Error {
         source: chunk_split::Error,
     },
 
+    /// A cutter module this node refused to register.
+    #[error("cannot register the @chunk cutter '{name}': {source}")]
+    Cutter {
+        name: String,
+        source: Box<lens::Error>,
+    },
+
     /// A view names a lens transform CID with no committed lens config.
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),

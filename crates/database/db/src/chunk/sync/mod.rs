@@ -82,7 +82,9 @@ pub(crate) fn plan_chunks(
             Some(text) => {
                 let cutter = crate::chunk::chunk_cutter(&schema.name, chunked, cutters)
                     .map_err(|error| QueryError::execution(error.to_string()))?;
-                let cut = cutter.cut(text);
+                let cut = cutter
+                    .cut(text)
+                    .map_err(|error| QueryError::execution(error.to_string()))?;
                 let chunks = distinct(&cut);
                 // Peers refuse a chunk whose hash is not its text's, so a
                 // cutter that misreports one must not get it stored here.
@@ -400,13 +402,13 @@ mod tests {
             fn version(&self) -> u32 {
                 1
             }
-            fn cut(&self, source: &str) -> Vec<chunk_split::split::Chunk> {
-                vec![chunk_split::split::Chunk {
+            fn cut(&self, source: &str) -> chunk_split::Result<Vec<chunk_split::split::Chunk>> {
+                Ok(vec![chunk_split::split::Chunk {
                     start: 0,
                     end: source.chars().count(),
                     text: source.to_string(),
                     hash: "00".repeat(32),
-                }]
+                }])
             }
         }
         let cutters = chunk_split::split::Cutters::new([chunk_split::split::Registration::new(
@@ -443,13 +445,13 @@ mod tests {
             fn version(&self) -> u32 {
                 1
             }
-            fn cut(&self, source: &str) -> Vec<chunk_split::split::Chunk> {
-                vec![chunk_split::split::Chunk {
+            fn cut(&self, source: &str) -> chunk_split::Result<Vec<chunk_split::split::Chunk>> {
+                Ok(vec![chunk_split::split::Chunk {
                     start: 0,
                     end: source.chars().count(),
                     text: source.to_string(),
                     hash: "00".repeat(32),
-                }]
+                }])
             }
         }
         let cutters = chunk_split::split::Cutters::new([chunk_split::split::Registration::new(

@@ -139,7 +139,13 @@ pub(crate) async fn parent_state(
         Some(NormalValue::String(text)) => {
             let cutter =
                 crate::chunk::chunk_cutter(parent_col.name(), chunked, db.options().cutters())?;
-            Some(cutter.cut(text).iter().any(|chunk| chunk.hash == hash))
+            let chunks = cutter
+                .cut(text)
+                .map_err(|source| crate::error::Error::UnknownCutter {
+                    field: format!("{}.{}", parent_col.name(), chunked.field_name),
+                    source,
+                })?;
+            Some(chunks.iter().any(|chunk| chunk.hash == hash))
         }
         None | Some(NormalValue::Null) => Some(false),
         Some(_) => None,

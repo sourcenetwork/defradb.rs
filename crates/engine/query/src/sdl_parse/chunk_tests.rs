@@ -93,6 +93,14 @@ fn chunk_refuses_a_cutter_this_node_lacks() {
 }
 
 #[test]
+fn chunk_refuses_a_version_of_a_cutter_this_node_lacks() {
+    assert_eq!(
+        refusal(r#"type Note { body: String @chunk(cutter: "text", cutterVersion: 2) }"#),
+        "parse error: the @chunk cutter 'text' cuts by version 1, not the version 2 its definition records. Field: Note.body"
+    );
+}
+
+#[test]
 fn an_embedded_chunk_defaults_to_the_models_input_limit() {
     let collections = parse_sdl(
         r#"type Note {
@@ -309,7 +317,7 @@ fn a_field_whose_name_starts_with_an_underscore_can_be_chunked() {
 fn chunk_refuses_an_unknown_argument() {
     assert_eq!(
         refusal("type R { s: String @chunk(size: 100) }"),
-        "parse error: @chunk has no argument size. It takes maxChars, overlap and cutter. Field: R.s"
+        "parse error: @chunk has no argument size. It takes maxChars, overlap, cutter and cutterVersion. Field: R.s"
     );
 }
 

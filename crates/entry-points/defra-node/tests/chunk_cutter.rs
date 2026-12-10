@@ -24,7 +24,7 @@ impl Cutter for WordCutter {
         self.version
     }
 
-    fn cut(&self, source: &str) -> Vec<Chunk> {
+    fn cut(&self, source: &str) -> chunk_split::Result<Vec<Chunk>> {
         let mut chunks = Vec::new();
         let mut start = 0;
         for word in source.split(' ') {
@@ -37,7 +37,7 @@ impl Cutter for WordCutter {
             });
             start = end + 1;
         }
-        chunks
+        Ok(chunks)
     }
 }
 

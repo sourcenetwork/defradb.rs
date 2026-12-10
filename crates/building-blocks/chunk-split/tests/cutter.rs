@@ -8,6 +8,9 @@ use chunk_split::split::{
     UnknownCutter, TEXT_CUTTER,
 };
 
+/// The first version of a cutter, as a definition that names none records.
+const DEFAULT_CUTTER_VERSION: u32 = 1;
+
 fn chunk(start: usize, end: usize, text: &str, hash: &str) -> Chunk {
     Chunk {
         start,
@@ -103,7 +106,9 @@ fn config(max_chars: usize, overlap: usize) -> ChunkConfig {
 fn the_text_cutter_cuts_where_the_splitter_cuts() {
     for (text, max_chars, overlap, expected) in pinned() {
         assert_eq!(
-            TextCutter::new(config(max_chars, overlap)).cut(text),
+            TextCutter::new(config(max_chars, overlap))
+                .cut(text)
+                .unwrap(),
             expected,
             "text {text:?} at {max_chars}/{overlap}"
         );
@@ -113,11 +118,13 @@ fn the_text_cutter_cuts_where_the_splitter_cuts() {
 #[test]
 fn the_cutter_a_definition_names_is_the_text_one() {
     let config = config(64, 1);
-    let named = Cutters::default().cutter(TEXT_CUTTER, config).unwrap();
+    let named = Cutters::default()
+        .cutter(TEXT_CUTTER, DEFAULT_CUTTER_VERSION, config)
+        .unwrap();
     assert_eq!(named.name(), TEXT_CUTTER);
     assert_eq!(named.version(), SplitterVersion::CURRENT.number());
     assert_eq!(
-        named.cut("Some text."),
+        named.cut("Some text.").unwrap(),
         vec![chunk(
             0,
             10,
@@ -126,8 +133,8 @@ fn the_cutter_a_definition_names_is_the_text_one() {
         )]
     );
     assert_eq!(
-        TextCutter::new(config).cut("Some text."),
-        named.cut("Some text.")
+        TextCutter::new(config).cut("Some text.").unwrap(),
+        named.cut("Some text.").unwrap()
     );
 }
 
@@ -135,7 +142,9 @@ fn the_cutter_a_definition_names_is_the_text_one() {
 fn a_name_this_build_lacks_is_refused_rather_than_read_as_text() {
     let cutters = Cutters::default();
     for name in ["", "scene", "Text", "text-v2"] {
-        let error = cutters.cutter(name, config(64, 0)).unwrap_err();
+        let error = cutters
+            .cutter(name, DEFAULT_CUTTER_VERSION, config(64, 0))
+            .unwrap_err();
         assert_eq!(
             error,
             chunk_split::Error::UnknownCutter(UnknownCutter {
@@ -164,7 +173,7 @@ impl Cutter for WordCutter {
         self.version
     }
 
-    fn cut(&self, source: &str) -> Vec<Chunk> {
+    fn cut(&self, source: &str) -> chunk_split::Result<Vec<Chunk>> {
         let mut chunks = Vec::new();
         let mut start = 0;
         for word in source.split(' ') {
@@ -177,7 +186,7 @@ impl Cutter for WordCutter {
             });
             start = end + 1;
         }
-        chunks
+        Ok(chunks)
     }
 }
 
@@ -195,20 +204,28 @@ fn a_registered_cutter_cuts_a_field_that_names_it() {
         "the text cutter is always there, and the names are sorted"
     );
     assert_eq!(cutters.provided(), "'text' and 'words'");
-    let words = cutters.cutter("words", config(64, 0)).unwrap();
+    let words = cutters
+        .cutter("words", SplitterVersion::CURRENT.number(), config(64, 0))
+        .unwrap();
     assert_eq!(words.name(), "words");
     assert_eq!(words.version(), SplitterVersion::CURRENT.number());
     assert_eq!(
-        words.cut("two words"),
+        words.cut("two words").unwrap(),
         vec![
             chunk(0, 3, "two", &chunk_split::hash::text_hash("two")),
             chunk(4, 9, "words", &chunk_split::hash::text_hash("words")),
         ]
     );
-    let text = cutters.cutter(TEXT_CUTTER, config(64, 0)).unwrap();
+    let text = cutters
+        .cutter(
+            TEXT_CUTTER,
+            SplitterVersion::CURRENT.number(),
+            config(64, 0),
+        )
+        .unwrap();
     assert_eq!(
-        text.cut("two words"),
-        TextCutter::new(config(64, 0)).cut("two words")
+        text.cut("two words").unwrap(),
+        TextCutter::new(config(64, 0)).cut("two words").unwrap()
     );
 }
 
@@ -247,7 +264,9 @@ fn a_cutter_of_another_version_than_the_definition_records_is_refused() {
         version: 2,
     })])
     .unwrap();
-    let error = cutters.cutter("words", config(64, 0)).unwrap_err();
+    let error = cutters
+        .cutter("words", SplitterVersion::CURRENT.number(), config(64, 0))
+        .unwrap_err();
     assert_eq!(
         error,
         chunk_split::Error::Cutters(RegistryError::VersionMismatch {
@@ -276,8 +295,10 @@ fn a_registered_cutter_is_one_object_shared_by_every_thread() {
         .map(|_| {
             let cutters = Arc::clone(&cutters);
             std::thread::spawn(move || {
-                let words = cutters.cutter("words", config(64, 0)).unwrap();
-                words.cut("two words").len()
+                let words = cutters
+                    .cutter("words", SplitterVersion::CURRENT.number(), config(64, 0))
+                    .unwrap();
+                words.cut("two words").unwrap().len()
             })
         })
         .collect();
@@ -291,4 +312,106 @@ fn the_text_cutter_reports_the_definitions_version() {
     let config = config(64, 0);
     assert_eq!(TextCutter::new(config).version(), config.version.number());
     assert_eq!(TextCutter::new(config).config(), &config);
+}
+
+#[test]
+fn a_version_of_a_known_name_this_build_lacks_is_refused_rather_than_cut_as_the_known_one() {
+    let error = Cutters::default()
+        .cutter(TEXT_CUTTER, DEFAULT_CUTTER_VERSION + 1, config(64, 0))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        chunk_split::Error::Cutters(RegistryError::VersionMismatch {
+            name: TEXT_CUTTER.into(),
+            recorded: DEFAULT_CUTTER_VERSION + 1,
+            reported: DEFAULT_CUTTER_VERSION,
+        })
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!(
+            "version {DEFAULT_CUTTER_VERSION}, not the version {}",
+            DEFAULT_CUTTER_VERSION + 1
+        )),
+        "{message}"
+    );
+}
+
+/// The hash a definition records for the module a node registers as `scenes`.
+const SCENES_HASH: &str = "9f2c1b0e5d4a3c2b1a0f9e8d7c6b5a4938271605f4e3d2c1b0a9f8e7d6c5b4a39";
+
+#[test]
+fn a_module_registered_at_runtime_is_a_cutter_of_every_holder() {
+    let cutters = Cutters::default();
+    let held = cutters.clone();
+    cutters.register_module("scenes", 2, |name, config: ChunkConfig| SceneCutter {
+        name,
+        config,
+    });
+    assert_eq!(
+        cutters.names().collect::<Vec<_>>(),
+        vec!["scenes", "text"],
+        "the name a module registers under is one the node has"
+    );
+    let scenes = held
+        .cutter("scenes", 2, config(64, 0))
+        .expect("a module is held by every holder of the cutters");
+    assert_eq!(scenes.name(), "scenes");
+    assert_eq!(scenes.version(), 2);
+    assert_eq!(scenes.hash(), Some(SCENES_HASH));
+    assert_eq!(
+        held.resolve("scenes", 2, config(64, 0), Some(SCENES_HASH))
+            .unwrap()
+            .cut("Some text.")
+            .unwrap(),
+        TextCutter::new(config(64, 0)).cut("Some text.").unwrap()
+    );
+}
+
+#[test]
+fn a_definition_recording_another_module_than_the_node_holds_is_refused() {
+    let cutters = Cutters::default();
+    cutters.register_module("scenes", 2, |name, config: ChunkConfig| SceneCutter {
+        name,
+        config,
+    });
+    let error = cutters
+        .resolve("scenes", 2, config(64, 0), Some("other"))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        chunk_split::Error::CutterHash(Box::new(chunk_split::split::CutterHash {
+            name: "scenes".into(),
+            version: 2,
+            recorded: Some("other".into()),
+            held: Some(SCENES_HASH.into()),
+        }))
+    );
+    let message = error.to_string();
+    assert!(message.contains("Register the module"), "{message}");
+    assert!(message.contains(SCENES_HASH), "{message}");
+}
+
+/// A cutter a node registers at runtime through a module.
+struct SceneCutter {
+    name: &'static str,
+    config: ChunkConfig,
+}
+
+impl Cutter for SceneCutter {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn version(&self) -> u32 {
+        2
+    }
+
+    fn cut(&self, source: &str) -> chunk_split::Result<Vec<Chunk>> {
+        Ok(chunk_split::split::split(source, &self.config))
+    }
+
+    fn hash(&self) -> Option<&str> {
+        Some(SCENES_HASH)
+    }
 }

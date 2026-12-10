@@ -7,11 +7,13 @@
 pub use chunk_split::{hash, split};
 
 pub use config::{chunk_config, chunk_cutter};
+pub use cutters::NodeCutters;
 pub use owner::ChunkOwner;
 pub use user_writes::ensure_admin_changeable;
 
 pub mod access;
 mod config;
+mod cutters;
 pub(crate) mod follow;
 pub mod guard;
 pub mod id;

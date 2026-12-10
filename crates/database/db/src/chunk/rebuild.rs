@@ -94,7 +94,7 @@ pub(crate) async fn reconcile(
                 let cutter =
                     crate::chunk::chunk_cutter(&schema.name, chunked, db.options().cutters())
                         .map_err(failed)?;
-                let chunks = cutter.cut(text);
+                let chunks = cutter.cut(text).map_err(failed)?;
                 // Peers refuse a chunk whose hash is not its text's, so a
                 // cutter that misreports one must not get it stored here.
                 if let Some(chunk) = chunks
