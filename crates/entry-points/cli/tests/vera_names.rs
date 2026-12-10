@@ -195,3 +195,48 @@ fn the_environment_uses_only_the_vera_name() {
         );
     }
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.vera_trust_period")]
+fn cli_rejects_a_trust_period_below_the_floor() {
+    let root = tempfile::tempdir().unwrap();
+    let config_path = root.path().join("config.yaml");
+    let load = |flag: Option<&str>, env: Option<&str>| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_defradb"));
+        command
+            .args(["--rootdir", root.path().to_str().unwrap()])
+            .env_remove("DEFRA_VERA_TRUST_PERIOD");
+        if let Some(seconds) = env {
+            command.env("DEFRA_VERA_TRUST_PERIOD", seconds);
+        }
+        if let Some(seconds) = flag {
+            command.args(["--vera-trust-period", seconds]);
+        }
+        command.arg("version").output().unwrap()
+    };
+
+    let default = load(None, None);
+    assert!(default.status.success(), "{:?}", default);
+    assert_eq!(AcpConfig::default().vera_trust_period, 300);
+
+    std::fs::write(&config_path, "acp:\n  vera_trust_period: 45\n").unwrap();
+    let configured = load(None, None);
+    assert!(configured.status.success(), "{:?}", configured);
+    let parsed: Config =
+        serde_yaml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    assert_eq!(parsed.acp.vera_trust_period, 45);
+
+    let invalid_flag = load(Some("0"), None);
+    let invalid_env = load(None, Some("14"));
+    std::fs::write(&config_path, "acp:\n  vera_trust_period: 14\n").unwrap();
+    for invalid in [invalid_flag, invalid_env, load(None, None)] {
+        assert!(!invalid.status.success(), "{:?}", invalid);
+        assert!(String::from_utf8_lossy(&invalid.stderr)
+            .contains("Vera trust period must be at least 15 seconds"));
+    }
+
+    let env_minimum = load(None, Some("15"));
+    assert!(env_minimum.status.success(), "{:?}", env_minimum);
+    let minimum = load(Some("15"), Some("14"));
+    assert!(minimum.status.success(), "{:?}", minimum);
+}

@@ -1375,7 +1375,7 @@ mod vector_cache_tests {
     #[test]
     fn deleting_a_collection_evicts_its_vector_caches() {
         workers::block_on(async {
-            let db = DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap();
+            let db = Arc::new(DB::new(storage::RegolithStore::in_memory().unwrap()).unwrap());
             db.add_collection(
                 &defra_core::RequestContext::ambient(),
                 "type EvictProbe { value: String }",

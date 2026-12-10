@@ -33,10 +33,12 @@ fn materialized(name: &str) -> CollectionVersion {
 }
 
 /// A database holding `Orders` and the materialized view `name` over it.
-async fn with_view(name: &str) -> db::DB<storage::backends::RegolithStore> {
-    let db = db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
-        .await
-        .expect("open");
+async fn with_view(name: &str) -> std::sync::Arc<db::DB<storage::backends::RegolithStore>> {
+    let db = std::sync::Arc::new(
+        db::DB::open(storage::backends::RegolithStore::in_memory().unwrap())
+            .await
+            .expect("open"),
+    );
     db.add_collection(&defra_core::RequestContext::ambient(), ORDERS_SDL)
         .await
         .expect("store the source");

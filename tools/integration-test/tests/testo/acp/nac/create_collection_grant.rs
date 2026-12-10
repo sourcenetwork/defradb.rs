@@ -1,7 +1,6 @@
 //! `create-collection` is a grantable node permission: the owner and an
 //! `admin` grant and revoke it through the node relationship call, it does not
-//! itself allow granting relations, and it does not yet gate adding a
-//! collection.
+//! itself allow granting relations, and it lets its holder add a collection.
 //!
 //! Requirement: `defra.acp.nac_collection_scope.create_collection_grant`.
 
@@ -29,6 +28,7 @@ fn seed(identity_seed: u64) -> Common {
 
 #[test]
 #[mantra_macros::req_test("defra.acp.nac_collection_scope.create_collection_grant")]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.create")]
 fn the_owner_grants_and_revokes_create_collection() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -83,13 +83,9 @@ fn the_owner_grants_and_revokes_create_collection() {
                 ..Default::default()
             }
             .into(),
-            // Holding `create-collection` alone does not let it add a
-            // collection yet: the add is still checked as `patch-collection`.
+            // Holding `create-collection` alone lets it add a collection.
             AddCollection {
                 sdl: "type User { name: String }".into(),
-                expected_error: Some(
-                    "not authorized to perform operation. Permission: patch-collection".into(),
-                ),
                 common: seed(2),
                 ..Default::default()
             }

@@ -83,7 +83,7 @@ fn older_index_formats_are_upgraded() {
     workers::block_on(async {
         for format in [None, Some(1u32), Some(2), Some(3), Some(4)] {
             let store = RegolithStore::in_memory().unwrap();
-            let db = db::DB::open(store.clone()).await.unwrap();
+            let db = std::sync::Arc::new(db::DB::open(store.clone()).await.unwrap());
             db.add_collection(&defra_core::RequestContext::ambient(), SIMPLE_SDL)
                 .await
                 .unwrap();
@@ -125,7 +125,7 @@ fn a_format_six_store_is_stamped_without_rebuilding() {
 
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();
-        let db = db::DB::open(store.clone()).await.unwrap();
+        let db = std::sync::Arc::new(db::DB::open(store.clone()).await.unwrap());
         db.add_collection(
             &defra_core::RequestContext::ambient(),
             r#"type Tallies { count: Int @index(name: "counts") }"#,
@@ -269,7 +269,7 @@ fn upgrade_rebuilds_entries_without_deleting_legacy_keys() {
 fn a_collection_created_without_open_is_reopenable() {
     workers::block_on(async {
         let store = RegolithStore::in_memory().unwrap();
-        let db = db::DB::new(store.clone()).expect("construct");
+        let db = std::sync::Arc::new(db::DB::new(store.clone()).expect("construct"));
         db.add_collection(&defra_core::RequestContext::ambient(), SIMPLE_SDL)
             .await
             .expect("schema");

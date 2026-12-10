@@ -1,6 +1,7 @@
 //! Tests for the multi-collection delete orchestrator (Go #4688 parity).
 
 use db::database::DB;
+use std::sync::Arc;
 use storage::RegolithStore;
 
 const USERS: &str = "type Users { name: String }";
@@ -17,7 +18,7 @@ const RELATED: &str = r#"
 #[test]
 fn delete_collections_removes_single_name() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), USERS)
             .await
             .unwrap();
@@ -37,7 +38,7 @@ fn delete_collections_removes_single_name() {
 #[test]
 fn delete_collections_removes_multiple_names_atomically() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), USERS_AND_BOOKS)
             .await
             .unwrap();
@@ -61,7 +62,7 @@ fn delete_collections_removes_multiple_names_atomically() {
 #[test]
 fn delete_collections_errors_on_empty_names() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         let err = db
             .delete_collections(vec![], true)
             .await
@@ -79,7 +80,7 @@ fn delete_collections_errors_on_empty_names() {
 #[test]
 fn delete_collections_rejects_empty_name_without_deleting_valid_names() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), USERS)
             .await
             .unwrap();
@@ -98,7 +99,7 @@ fn delete_collections_rejects_empty_name_without_deleting_valid_names() {
 #[test]
 fn delete_collections_errors_on_unknown_name() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), USERS)
             .await
             .unwrap();
@@ -126,7 +127,7 @@ fn delete_collections_errors_on_unknown_name() {
 #[test]
 fn delete_collections_dedupes_repeated_names() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), USERS)
             .await
             .unwrap();
@@ -146,7 +147,7 @@ fn delete_collections_dedupes_repeated_names() {
 #[test]
 fn delete_collections_rejects_dangling_relation_targets() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), RELATED)
             .await
             .unwrap();
@@ -168,7 +169,7 @@ fn delete_collections_rejects_dangling_relation_targets() {
 #[test]
 fn delete_collections_allows_deleting_both_sides_of_relation() {
     workers::block_on(async {
-        let db = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
         db.add_collection(&defra_core::RequestContext::ambient(), RELATED)
             .await
             .unwrap();

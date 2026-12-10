@@ -386,6 +386,17 @@ impl ZanzibarStore for RecordingTransact {
             .delete_object_relationships(policy_id, resource, object_id)
             .await
     }
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &zanzibar::types::Subject,
+    ) -> zanzibar::error::Result<Vec<String>> {
+        self.inner
+            .objects_with_relation_subject(policy_id, resource, relation, subject)
+            .await
+    }
 }
 
 /// The attempt's own store, recording each body replacement and forwarding it.
@@ -506,6 +517,17 @@ impl ZanzibarStore for RecordingPolicy {
     ) -> zanzibar::error::Result<()> {
         self.inner
             .delete_object_relationships(policy_id, resource, object_id)
+            .await
+    }
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &zanzibar::types::Subject,
+    ) -> zanzibar::error::Result<Vec<String>> {
+        self.inner
+            .objects_with_relation_subject(policy_id, resource, relation, subject)
             .await
     }
 }

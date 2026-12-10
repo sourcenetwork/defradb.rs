@@ -43,10 +43,13 @@ impl TransactionZanzibarStore {
     async fn has_value(&self, key: &[u8]) -> Result<bool> {
         Ok(self.get_value(key).await?.is_some())
     }
-    /// A write to the node's access control policy: the transaction owes
-    /// what its [`datastore::NodeAccessWrites`] asks at commit.
-    fn written(&self, policy_id: &str) -> Result<()> {
-        if policy_id != crate::nac::NODE_POLICY_ID {
+    /// A write to a tuple of the node's own access control object: the
+    /// transaction owes what its [`datastore::NodeAccessWrites`] asks at
+    /// commit, which rebuilds the edge snapshot. A collection tuple is not in
+    /// that snapshot (it holds the node object's tuples only), so writing one
+    /// does not withdraw it.
+    fn written(&self, policy_id: &str, resource: &str) -> Result<()> {
+        if policy_id != crate::nac::NODE_POLICY_ID || resource != crate::nac::NODE_RESOURCE_NAME {
             return Ok(());
         }
         self.view
@@ -57,8 +60,21 @@ impl TransactionZanzibarStore {
         format!("{}{}", POLICY_PREFIX, policy_id)
     }
 
+    /// The two prefixes holding a policy's objects: its relationship tuples,
+    /// and the subject-first index entries written beside them.
+    fn policy_key_prefixes(policy_id: &str) -> [String; 2] {
+        [
+            format!("/zanzibar/{}/rel/", policy_id),
+            format!("/zanzibar/{}/subject-index/", policy_id),
+        ]
+    }
+
     fn relationship_key(policy_id: &str, rel: &Relationship) -> String {
         format!("/zanzibar/{}{}", policy_id, rel.storage_key())
+    }
+
+    fn index_key(policy_id: &str, rel: &Relationship) -> String {
+        format!("/zanzibar/{}{}", policy_id, rel.subject_index_key())
     }
 
     fn relationship_prefix(policy_id: &str, resource: &str, object_id: &str) -> String {
@@ -99,7 +115,7 @@ impl ZanzibarStore for TransactionZanzibarStore {
             .await
             .map_err(|e| Error::Serialization(format!("store_policy: set key {}: {}", key, e)))?;
 
-        self.written(&policy.id)
+        self.written(&policy.id, crate::nac::NODE_RESOURCE_NAME)
     }
 
     async fn replace_policy(&self, policy: &Policy) -> Result<bool> {
@@ -125,7 +141,7 @@ impl ZanzibarStore for TransactionZanzibarStore {
             .set(key.as_bytes(), &value)
             .await
             .map_err(|e| Error::Serialization(format!("replace_policy: set key: {}", e)))?;
-        self.written(&policy.id)?;
+        self.written(&policy.id, crate::nac::NODE_RESOURCE_NAME)?;
         Ok(true)
     }
 
@@ -186,18 +202,19 @@ impl ZanzibarStore for TransactionZanzibarStore {
                 .await
                 .map_err(|e| Error::Serialization(e.to_string()))?;
 
-            let rel_prefix = format!("/zanzibar/{}/rel/", policy_id);
-            let iter_opts = IterOptions::new()
-                .with_validation(self.validated)
-                .with_prefix(rel_prefix.into_bytes());
-
+            // The policy's relationship tuples (`/rel/`) and their
+            // subject-first index entries (`/subject-index/`) live under two
+            // prefixes. Deleting one family alone leaves the other orphaned,
+            // and a later `remove_admin` would read a stale entry.
             let mut keys_to_delete = Vec::new();
-            {
+            for prefix in Self::policy_key_prefixes(policy_id) {
+                let iter_opts = IterOptions::new()
+                    .with_validation(self.validated)
+                    .with_prefix(prefix.into_bytes());
                 let mut iter = txn
                     .iterator(iter_opts)
                     .await
                     .map_err(|e| Error::Serialization(e.to_string()))?;
-
                 while let Some(kv) = iter
                     .next()
                     .await
@@ -212,7 +229,7 @@ impl ZanzibarStore for TransactionZanzibarStore {
                     .await
                     .map_err(|e| Error::Serialization(e.to_string()))?;
             }
-            self.written(policy_id)?;
+            self.written(policy_id, crate::nac::NODE_RESOURCE_NAME)?;
         }
 
         Ok(exists)
@@ -227,8 +244,37 @@ impl ZanzibarStore for TransactionZanzibarStore {
         txn.set(key.as_bytes(), &value)
             .await
             .map_err(|e| Error::Serialization(e.to_string()))?;
+        self.store_relationship_index(policy_id, rel).await?;
 
-        self.written(policy_id)
+        self.written(policy_id, &rel.resource)
+    }
+
+    /// The subject-first index entry, written blind in the caller's
+    /// transaction: it conflicts with no tuple around it, only with a revoke
+    /// that scans the same subject. Only the tuples the deciding scan reads
+    /// carry an entry, as `super::indexed` decides.
+    async fn store_relationship_index(&self, policy_id: &str, rel: &Relationship) -> Result<()> {
+        if !super::indexed(policy_id, rel) {
+            return Ok(());
+        }
+        self.view
+            .set(
+                Self::index_key(policy_id, rel).as_bytes(),
+                rel.object_id.as_bytes(),
+            )
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))
+    }
+
+    /// Remove the subject-first index entry, in the caller's transaction.
+    async fn delete_relationship_index(&self, policy_id: &str, rel: &Relationship) -> Result<()> {
+        if !super::indexed(policy_id, rel) {
+            return Ok(());
+        }
+        self.view
+            .delete(Self::index_key(policy_id, rel).as_bytes())
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))
     }
 
     async fn delete_relationship(&self, policy_id: &str, rel: &Relationship) -> Result<bool> {
@@ -242,7 +288,8 @@ impl ZanzibarStore for TransactionZanzibarStore {
             txn.delete(key.as_bytes())
                 .await
                 .map_err(|e| Error::Serialization(e.to_string()))?;
-            self.written(policy_id)?;
+            self.delete_relationship_index(policy_id, rel).await?;
+            self.written(policy_id, &rel.resource)?;
         }
 
         Ok(exists)
@@ -381,7 +428,7 @@ impl ZanzibarStore for TransactionZanzibarStore {
             .with_validation(self.validated)
             .with_prefix(prefix.clone().into_bytes());
 
-        let mut keys_to_delete = Vec::new();
+        let mut tuples = Vec::new();
         {
             let mut iter = txn
                 .iterator(iter_opts)
@@ -393,21 +440,81 @@ impl ZanzibarStore for TransactionZanzibarStore {
                 .await
                 .map_err(|e| Error::Serialization(e.to_string()))?
             {
-                keys_to_delete.push(kv.key);
+                tuples.push(kv);
             }
         }
 
-        let deleted = !keys_to_delete.is_empty();
-        for key in keys_to_delete {
-            txn.delete(&key)
+        let deleted = !tuples.is_empty();
+        for tuple in tuples {
+            txn.delete(&tuple.key)
                 .await
                 .map_err(|e| Error::Serialization(e.to_string()))?;
+            // The stored relationship names its subject: take its
+            // subject-first index entry with it. A value this store wrote
+            // always parses; one that does not fails here instead of leaving
+            // an index entry pointing at a tuple that is gone.
+            let rel: Relationship = serde_json::from_slice(&tuple.value)?;
+            self.delete_relationship_index(policy_id, &rel).await?;
         }
         if deleted {
-            self.written(policy_id)?;
+            self.written(policy_id, resource)?;
         }
 
         Ok(())
+    }
+
+    /// Every object of `resource` whose `relation` names `subject`, read in
+    /// the caller's transaction. The scan decides the set, so it is always
+    /// validated there: a tuple landing in the scanned range that commits
+    /// first aborts the caller.
+    async fn objects_with_relation_subject(
+        &self,
+        policy_id: &str,
+        resource: &str,
+        relation: &str,
+        subject: &Subject,
+    ) -> Result<Vec<String>> {
+        // Only the tuples `indexed` names have a subject-first entry, and a
+        // collection's `owner` is the only one: any other shape would scan an
+        // empty range and answer "none", which a caller cannot tell from a
+        // real empty set. Refuse it instead, so a new query shape adds its
+        // index rather than reading a wrong answer.
+        let probe = Relationship::new(resource, "", relation, subject.clone());
+        if !super::indexed(policy_id, &probe) {
+            return Err(Error::UnsupportedRelationshipQuery(format!(
+                "no subject index for {resource}#{relation} in policy {policy_id}"
+            )));
+        }
+        // One subject's index entries for `relation` on `resource`:
+        // `/zanzibar/{policy}/subject-index/{resource}/{relation}/{subject}/{object}`.
+        // The range names only what this subject holds, so a revoke that
+        // decides this set conflicts with a write that could change it and
+        // with nothing else; validation makes a concurrent add by the same
+        // subject abort the revoke rather than land behind it.
+        let prefix = format!(
+            "/zanzibar/{}{}",
+            policy_id,
+            Relationship::subject_index_prefix(resource, relation, subject)
+        );
+        let iter_opts = IterOptions::new()
+            .with_validation(true)
+            .with_prefix(prefix.clone().into_bytes());
+        let mut iter = self
+            .view
+            .iterator(iter_opts)
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?;
+        let mut objects = Vec::new();
+        while let Some(kv) = iter
+            .next()
+            .await
+            .map_err(|e| Error::Serialization(e.to_string()))?
+        {
+            if let Ok(object_id) = std::str::from_utf8(&kv.value) {
+                objects.push(object_id.to_string());
+            }
+        }
+        Ok(objects)
     }
 }
 
