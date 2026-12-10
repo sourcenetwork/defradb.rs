@@ -767,6 +767,13 @@ impl Planner {
         plan = self.add_similarity_nodes(plan, select, &scan_mapping, &collection)?;
         if !routes_chunks {
             plan = self.add_chunk_similarity_nodes(plan, select, &scan_mapping, &collection)?;
+            plan = self.add_chunk_order_nodes(
+                plan,
+                select,
+                &scan_mapping,
+                &collection,
+                self.chunk_read_check(&collection),
+            )?;
         }
         plan = Self::apply_similarity_alias_filter(plan, select, &scan_mapping);
 

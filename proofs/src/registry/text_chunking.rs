@@ -323,4 +323,13 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "crates/database/db/src/write/prepare/embedding_batches/tests.rs every_window_of_a_wave_gets_its_own_deadline; crates/database/db/tests/chunk/embedding.rs a_failed_sibling_starts_no_further_embedding_windows; tools/integration-test/tests/testo/chunk/embed_batches.rs a_large_edit_embeds_all_its_chunks_in_bounded_batches, each_window_of_a_slow_edit_gets_its_own_deadline",
     },
+    Property {
+        family: "Text chunking",
+        name: "INV_ReadIsTheTextInOrder / INV_ReadOnlyNamedParent / INV_NoPageFromStaleToken / INV_ReadStopsAtEnd",
+        axis: Tla,
+        anchor: "crates/engine/query/src/plan/chunk_order/mod.rs ChunkOrderNode::page_value, ChunkOrderNode::page_start, single_source; crates/engine/query/src/plan/chunk_order/places.rs places, places_of; crates/engine/query/src/plan/chunk_order/token.rs PageToken::new, PageToken::encode, PageToken::decode",
+        model_ref: "MC_ChunkOrder_Green.cfg / MC_ChunkOrder_Green_Backward.cfg / MC_ChunkOrder_Red_SkipsPlaces.cfg / MC_ChunkOrder_Red_TrustStaleToken.cfg / MC_ChunkOrder_Red_UnscopedSource.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/chunk/order.rs a_hit_shows_the_chunks_around_it, a_paragraph_written_twice_has_one_context_per_place, a_page_reads_the_chunks_after_a_chunk, a_page_reads_the_chunks_before_a_chunk, a_token_reads_the_page_after_it, a_token_from_before_an_edit_fails, context_needs_one_source, page_refuses_an_unknown_direction",
+    },
 ];

@@ -285,6 +285,20 @@ pub enum QueryError {
     #[error("{0}")]
     InvalidArgument(String),
 
+    /// A `context` or `page` selection the chunk read cannot answer: an
+    /// argument it does not take, a value out of range, both `from` and
+    /// `token`, or a filter that names no single parent.
+    #[error("{0}")]
+    ChunkOrder(String),
+
+    /// A page token names a parent text that has changed since the token was
+    /// issued, so continuing from it could only return the wrong page.
+    #[error(
+        "chunk page token is stale: the text of {collection}.{field} has changed since the \
+         token was issued"
+    )]
+    ChunkPageTokenStale { collection: String, field: String },
+
     /// A create's document ID, derived from its genesis block, is already
     /// stored. Go's text; the ID is the create's own.
     #[error("a document with the given ID already exists. DocID: {0}")]
@@ -462,6 +476,8 @@ impl QueryError {
             | Self::InvalidDocId(_)
             | Self::RequiredFieldMissing(_)
             | Self::InvalidMutationInput(_)
+            | Self::ChunkOrder(_)
+            | Self::ChunkPageTokenStale { .. }
             | Self::HistoryPruned { .. }
             | Self::PermissionDenied(_)
             | Self::DelegationOutsideWindow { .. }
@@ -507,6 +523,9 @@ impl QueryError {
                 Some(crate::executor::DOCUMENT_ALREADY_EXISTS_ERROR_CODE)
             }
             Self::DocumentDeleted(_) => Some(crate::executor::DOCUMENT_DELETED_ERROR_CODE),
+            Self::ChunkPageTokenStale { .. } => {
+                Some(crate::executor::CHUNK_PAGE_TOKEN_STALE_ERROR_CODE)
+            }
             Self::VectorPendingLimit(_) => Some(crate::executor::VECTOR_PENDING_LIMIT_ERROR_CODE),
             _ => None,
         }
