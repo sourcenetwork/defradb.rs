@@ -202,18 +202,11 @@ async fn run(
                 let (queues, shared) = links.port.take().ok_or_else(|| {
                     Error::InvalidConfig("a local links port serves one endpoint".to_string())
                 })?;
-                let me = pinc::NodeId {
-                    alg: pinc_crypto::IdentityAlg::Ed25519,
-                    bytes: ed25519_dalek::SigningKey::from_bytes(&config.seed)
-                        .verifying_key()
-                        .to_bytes(),
-                };
                 let (bridge, io) = LinkBridge::new(
                     Arc::clone(&links.host),
                     links.max_links,
                     shared,
-                    &config.seed,
-                    me,
+                    super::identity::PincIdentity::from_ed_seed(&config.seed)?,
                     local.is_ipv6(),
                 );
                 Some((bridge, io, queues))

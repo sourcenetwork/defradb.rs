@@ -21,6 +21,11 @@ binding checks around that deterministic input.
 Rust anchors: `crates/database/pinc/src/identity.rs` `PincIdentity::from_ed_seed`,
 `hybrid_seed`; `crates/database/pinc/src/serve.rs` `verify_signed_sender`;
 `crates/database/pinc/src/topics.rs` `authenticate_origin`, `verify_origin`.
+The same acceptance law applies to `local_link/proof.rs` `Handshake::check`:
+legacy proofs use the node ID as their key, while hybrid proofs carry the
+full key and call `pinc_crypto::verify_node` for binding and both signatures.
+The temporal transcript law is `ProximityLinkHandshake.tla`; its nodes stand
+for complete algorithm-tagged IDs, not just the 32-byte digest.
 -/
 
 namespace PincHybridIdentity

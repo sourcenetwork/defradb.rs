@@ -192,6 +192,7 @@ fn a_device_that_advertises_one_node_and_proves_another_gets_no_link() {
 
 #[test]
 #[mantra_macros::req_test("defra.proximity.path.replicator")]
+#[mantra_macros::req_test("defra.proximity.identity")]
 fn a_replicator_to_a_peer_reached_only_over_a_link_replicates() {
     let mut actions = pair();
     actions.extend([

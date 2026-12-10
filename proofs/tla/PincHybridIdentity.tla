@@ -31,6 +31,10 @@
 \* Rust: crates/database/pinc/src/identity.rs PincIdentity::from_ed_seed,
 \* hybrid_seed; crates/database/pinc/src/serve.rs verify_signed_sender;
 \* crates/database/pinc/src/topics.rs authenticate_origin, verify_origin.
+\* The same guards apply to local_link/proof.rs Handshake::check: a legacy
+\* proof uses the node-id key; a hybrid proof carries its exact-length key
+\* and verifies both halves through pinc_crypto::verify_node. Here an origin
+\* is the complete claimed NodeId, including its algorithm, not its bytes alone.
 EXTENDS Naturals
 
 CONSTANTS
