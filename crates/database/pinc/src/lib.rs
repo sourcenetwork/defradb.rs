@@ -28,6 +28,7 @@
 mod addr;
 mod admission;
 mod admission_probe;
+mod carrier_stream;
 mod command;
 mod config;
 mod direct_push;
@@ -38,10 +39,13 @@ mod error;
 mod exchange;
 mod fetch_stats;
 mod hub;
+mod hub_carrier;
 mod hub_members;
+mod hub_ticket;
 mod identity;
 mod inbound_budget;
 mod local_link;
+mod node_carrier;
 mod protocol_stream;
 mod reply_table;
 mod requests;
@@ -66,8 +70,9 @@ pub use admission::{check_allowed_peer, AdmissionAuthority};
 pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use endpoint::spawn_endpoint;
 pub use error::{Error, Result};
-pub use hub::{check_hub_count, spawn_hub, HubConfig};
+pub use hub::{spawn_hub, HubConfig};
 pub use hub_members::{hub_member_count, HubRefusals, MAX_COUNTED_PEERS};
+pub use hub_ticket::{check_hub_count, check_hub_tickets};
 pub use inbound_budget::peer_share_bytes;
 /// An in-memory radio for tests of local links.
 #[cfg(any(test, feature = "testing"))]

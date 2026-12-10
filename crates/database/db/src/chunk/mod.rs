@@ -20,6 +20,7 @@ pub(crate) mod peer_create;
 pub(crate) mod peer_delete;
 pub(crate) mod purge;
 pub(crate) mod rebuild;
+pub(crate) mod replace_late;
 pub(crate) mod source;
 pub(crate) mod sync;
 pub(crate) mod user_writes;

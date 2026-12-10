@@ -45,7 +45,7 @@ async fn merge_patch(
         .await
         .unwrap();
     let patch = Block::new(
-        CrdtDelta::CollectionDefinition(CollectionDefinitionDeltaPayload::new(2)),
+        CrdtDelta::CollectionDefinition(Box::new(CollectionDefinitionDeltaPayload::new(2))),
         vec![previous],
         vec![DAGLink::new("did", field_cid)],
     );

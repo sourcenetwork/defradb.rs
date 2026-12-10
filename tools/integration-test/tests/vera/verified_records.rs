@@ -178,6 +178,7 @@ async fn native_permissions_honor_policy_exclusions_and_cross_object_rules() {
             vera::vera_rs::NativeWorker::open(&worker_dir.path().join("worker"), &keyring, 9001)
                 .unwrap();
         let owner = helpers::funded_identity();
+        let trust_period = std::time::Duration::from_secs(15);
         let provider = Arc::new(
             VeraRsProvider::new(
                 hub.node(0).rpc_url(),
@@ -185,7 +186,10 @@ async fn native_permissions_honor_policy_exclusions_and_cross_object_rules() {
                 vera::vera_rs::GenesisSource::Unnamed,
                 &hex::decode(&owner.private_key_hex).unwrap(),
                 worker,
-                &AcpTuning::default(),
+                &AcpTuning {
+                    trust_period,
+                    ..AcpTuning::default()
+                },
                 None,
                 &edge::testing::edge(),
             )
@@ -202,8 +206,7 @@ async fn native_permissions_honor_policy_exclusions_and_cross_object_rules() {
             owner_did,
         } = permissions(provider.clone()).await;
         hub.kill_node(0);
-        // Outlive the native client's default maximum revision age.
-        nuclei::time::sleep(std::time::Duration::from_secs(31)).await;
+        nuclei::time::sleep(trust_period + std::time::Duration::from_secs(2)).await;
         let error = document_acp
             .check_doc_access(
                 &identity,
