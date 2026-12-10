@@ -1,24 +1,34 @@
 //! A DAC policy records the DID that added it, and only that DID or a node
 //! `add-dac-policy` holder may attach it with `@policy`. Go checks only that
-//! the policy exists, so the refusal test is listed in
+//! the policy exists, so the refusals it does not make are listed in
 //! `.github/testo/divergences.txt`.
 //!
 //! Requirement: `defra.acp.dac.policy_author`.
 
 use integration_test::actions::{
-    AddCollection, AddDACPolicy, AddNACActorRelationship, Close, Start, TxnBegin, TxnCommit,
-    TxnDiscard,
+    AddCollection, AddDACPolicy, AddNACActorRelationship, AddView, Close, DisableNAC,
+    PatchCollection, ReEnableNAC, Start, TxnBegin, TxnCommit, TxnDiscard,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
+
+/// `if_missing` and the kept-collection skip are Rust-only, so a scenario
+/// that keeps a collection runs under the Rust clients alone.
+const RUST_CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
 
 const POLICY: &str = r#"
 description: A Policy
 name: Policy author
 resources:
 - name: users
+  permissions:
+  - name: delete
+  - name: read
+  - name: update
+- name: userView
   permissions:
   - name: delete
   - name: read
@@ -34,9 +44,48 @@ fn seed(identity: u64) -> Common {
     }
 }
 
-/// A node NAC owns, identity 3 an `admin` and identity 4 holding only
-/// `patch-collection`: enough to add a collection, so the refusal the last
-/// test meets is the policy's author, not the collection's permission.
+fn grant(relation: &str, target: u64) -> AddNACActorRelationship {
+    AddNACActorRelationship {
+        relation: relation.into(),
+        target_identity_seed: Some(target),
+        expected_data: json!({ "existedAlready": false }),
+        common: seed(1),
+        ..Default::default()
+    }
+}
+
+fn add_policy(identity: u64) -> AddDACPolicy {
+    AddDACPolicy {
+        policy: POLICY.into(),
+        expected_data: json!({ "policyID": m::nonempty_string() }),
+        common: Common {
+            identity_seed: Some(identity),
+            capture: captures([("policy", "/policyID")]),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn users_policy() -> Text {
+    Text::concat([
+        Text::from(r#"type Users @policy(id: ""#),
+        Text::reference("policy"),
+        Text::from(r#"", resource: "users") { name: String }"#),
+    ])
+}
+
+fn books_policy() -> Text {
+    Text::concat([
+        Text::from(r#"type Books @policy(id: ""#),
+        Text::reference("policy"),
+        Text::from(r#"", resource: "users") { title: String }"#),
+    ])
+}
+
+/// A node whose NAC owner is identity 1; identity 2 holds only
+/// `patch-collection` and identity 4 holds `patch-collection` and `add-view`,
+/// both enough to reach the add, patch and view checks that follow.
 fn nac_node() -> Vec<integration_test::actions::Actions> {
     vec![
         Close {
@@ -50,20 +99,24 @@ fn nac_node() -> Vec<integration_test::actions::Actions> {
             ..Default::default()
         }
         .into(),
-        // An admin holds `add-dac-policy` through that relation, and is the
-        // one grant Go has for it.
-        AddNACActorRelationship {
-            relation: "admin".into(),
-            target_identity_seed: Some(3),
-            expected_data: json!({ "existedAlready": false }),
+        grant("patch-collection", 2).into(),
+        grant("patch-collection", 4).into(),
+        grant("add-view", 4).into(),
+    ]
+}
+
+/// Identity 2 adds the policy while NAC is off, so the node records it under
+/// an identity that holds no `add-dac-policy` grant once NAC is back on: only
+/// the recorded author lets it attach.
+fn add_policy_as_author_then_restore_nac() -> Vec<integration_test::actions::Actions> {
+    vec![
+        DisableNAC {
             common: seed(1),
             ..Default::default()
         }
         .into(),
-        AddNACActorRelationship {
-            relation: "patch-collection".into(),
-            target_identity_seed: Some(4),
-            expected_data: json!({ "existedAlready": false }),
+        add_policy(2).into(),
+        ReEnableNAC {
             common: seed(1),
             ..Default::default()
         }
@@ -71,61 +124,34 @@ fn nac_node() -> Vec<integration_test::actions::Actions> {
     ]
 }
 
-/// The node owner adds the policy, which no other identity has authority to
-/// add, so its author is identity 1 alone.
-fn add_policy() -> AddDACPolicy {
-    AddDACPolicy {
-        policy: POLICY.into(),
-        expected_data: json!({ "policyID": m::nonempty_string() }),
-        common: Common {
-            identity_seed: Some(1),
-            capture: captures([("policy", "/policyID")]),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
-fn users_policy(policy: &'static str) -> Text {
-    Text::concat([
-        Text::from(r#"type Users @policy(id: ""#),
-        Text::reference(policy),
-        Text::from(r#"", resource: "users") { name: String }"#),
-    ])
-}
-
-fn books_policy(policy: &'static str) -> Text {
-    Text::concat([
-        Text::from(r#"type Books @policy(id: ""#),
-        Text::reference(policy),
-        Text::from(r#"", resource: "users") { title: String }"#),
-    ])
-}
-
+/// The author attaches its policy with no grant at all.
 #[test]
 #[mantra_macros::req_test("defra.acp.dac.policy_author")]
 fn an_identity_attaches_the_policy_it_added() {
     let mut actions = nac_node();
-    actions.extend([
-        add_policy().into(),
+    actions.extend(add_policy_as_author_then_restore_nac());
+    actions.push(
         AddCollection {
-            sdl: users_policy("policy"),
-            common: seed(1),
+            sdl: users_policy(),
+            common: seed(2),
             ..Default::default()
         }
         .into(),
-    ]);
+    );
     TestCase::from_actions(actions).execute();
 }
 
+/// A node admin holds `add-dac-policy` through the relation, so it attaches
+/// another identity's policy.
 #[test]
 #[mantra_macros::req_test("defra.acp.dac.policy_author")]
 fn a_node_admin_attaches_another_identitys_policy() {
     let mut actions = nac_node();
+    actions.extend(add_policy_as_author_then_restore_nac());
     actions.extend([
-        add_policy().into(),
+        grant("admin", 3).into(),
         AddCollection {
-            sdl: users_policy("policy"),
+            sdl: users_policy(),
             common: seed(3),
             ..Default::default()
         }
@@ -134,34 +160,33 @@ fn a_node_admin_attaches_another_identitys_policy() {
     TestCase::from_actions(actions).execute();
 }
 
-/// The author and the admin attach the policy in an explicit transaction as
-/// they do in autocommit.
+/// The author attaches in an explicit transaction as it does in autocommit,
+/// and an admin's attach is decided at the add, not at the commit.
 #[test]
 #[mantra_macros::req_test("defra.acp.dac.policy_author")]
 fn a_policy_is_attached_the_same_way_in_an_explicit_transaction() {
     let mut actions = nac_node();
+    actions.extend(add_policy_as_author_then_restore_nac());
     actions.extend([
-        add_policy().into(),
         TxnBegin {
-            common: seed(1),
+            common: seed(2),
             ..Default::default()
         }
         .into(),
         AddCollection {
             txn: Some(0),
-            sdl: users_policy("policy"),
-            common: seed(1),
+            sdl: users_policy(),
+            common: seed(2),
             ..Default::default()
         }
         .into(),
         TxnCommit {
             txn: 0,
-            common: seed(1),
+            common: seed(2),
             ..Default::default()
         }
         .into(),
-        // An admin, in a transaction of its own, which is discarded: the rule
-        // is decided at the add, not at the commit.
+        grant("admin", 3).into(),
         TxnBegin {
             common: seed(3),
             ..Default::default()
@@ -169,7 +194,7 @@ fn a_policy_is_attached_the_same_way_in_an_explicit_transaction() {
         .into(),
         AddCollection {
             txn: Some(1),
-            sdl: books_policy("policy"),
+            sdl: books_policy(),
             common: seed(3),
             ..Default::default()
         }
@@ -184,16 +209,16 @@ fn a_policy_is_attached_the_same_way_in_an_explicit_transaction() {
     TestCase::from_actions(actions).execute();
 }
 
-/// Identity 4 added nothing and holds no grant, so it may not attach identity
-/// 1's policy, in autocommit or in a transaction.
+/// Identity 4 added nothing and holds no `add-dac-policy` grant, so it may
+/// not attach identity 2's policy, in autocommit or in a transaction.
 #[test]
 #[mantra_macros::req_test("defra.acp.dac.policy_author")]
 fn an_identity_that_did_not_add_the_policy_cannot_attach_it() {
     let mut actions = nac_node();
+    actions.extend(add_policy_as_author_then_restore_nac());
     actions.extend([
-        add_policy().into(),
         AddCollection {
-            sdl: users_policy("policy"),
+            sdl: users_policy(),
             expected_error: Some(REFUSAL.into()),
             common: seed(4),
             ..Default::default()
@@ -206,7 +231,7 @@ fn an_identity_that_did_not_add_the_policy_cannot_attach_it() {
         .into(),
         AddCollection {
             txn: Some(0),
-            sdl: users_policy("policy"),
+            sdl: users_policy(),
             expected_error: Some(REFUSAL.into()),
             common: seed(4),
             ..Default::default()
@@ -214,6 +239,96 @@ fn an_identity_that_did_not_add_the_policy_cannot_attach_it() {
         .into(),
         TxnDiscard {
             txn: 0,
+            common: seed(4),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+/// Add-if-missing answers with the collection it keeps: identity 4 attaches
+/// nothing, so the policy's author does not stand in its way.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn an_identity_keeps_an_existing_policy_collection_it_did_not_add() {
+    let mut actions = nac_node();
+    actions.extend([
+        add_policy(1).into(),
+        AddCollection {
+            sdl: users_policy(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: users_policy(),
+            if_missing: true,
+            expected_results: json!({
+                "collections": [m::object(json!({ "Name": "Users", "IsActive": true }))],
+            }),
+            common: seed(4),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+/// A patch that binds a policy to an existing collection attaches it, so the
+/// author rule applies there too.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn a_patch_binding_a_policy_the_caller_did_not_add_is_refused() {
+    let mut actions = nac_node();
+    actions.extend([
+        add_policy(1).into(),
+        AddCollection {
+            sdl: r#"type Users @governed(root: "users-root") { name: String }"#.into(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        PatchCollection {
+            patch: Text::concat([
+                Text::from(r#"[{"op":"add","path":"/Users/Policy","value":{"ID":""#),
+                Text::reference("policy"),
+                Text::from(r#"","ResourceName":"users"}}]"#),
+            ]),
+            expected_error: Some(REFUSAL.into()),
+            common: seed(4),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+/// A view with `@policy` attaches the policy as an add does.
+#[test]
+#[mantra_macros::req_test("defra.acp.dac.policy_author")]
+fn a_view_binding_a_policy_the_caller_did_not_add_is_refused() {
+    let mut actions = nac_node();
+    actions.extend([
+        add_policy(1).into(),
+        AddCollection {
+            sdl: r#"type Users { name: String }"#.into(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: r#"Users { name }"#.into(),
+            sdl: Text::concat([
+                Text::from(r#"type UserView @policy(id: ""#),
+                Text::reference("policy"),
+                Text::from(r#"", resource: "userView") @materialized(if: false) { name: String }"#),
+            ]),
+            expected_error: Some(REFUSAL.into()),
             common: seed(4),
             ..Default::default()
         }

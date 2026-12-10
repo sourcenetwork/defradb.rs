@@ -8,9 +8,13 @@
 \*   2. parse     the SDL is well-formed;
 \*   3. validate  the collections it describes make a valid schema;
 \*   4. author    every @policy's author is the caller, or the caller holds the
-\*                node add-dac-policy grant (one of the @policy checks);
+\*                node add-dac-policy grant;
 \*   5. policy    every @policy names a real policy and resource (skipped on a
 \*                node with no policy lookup; the model has one installed).
+\* The code runs 4 and 5 per @policy, in the order the SDL names them: author
+\* A, interface A, author B, interface B. The model runs every author check
+\* before every interface check; with more than one @policy the first error
+\* answered then depends on source order, which no invariant here sees.
 \* Only when all five pass does it create the collections, and it creates them
 \* in one transaction: every collection of the SDL exists afterwards, or none.
 \*
