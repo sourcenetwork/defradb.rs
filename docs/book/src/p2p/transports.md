@@ -20,13 +20,15 @@ multiaddrs (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`).
   filter decides whether the topic reaches its engine. Publishing to connected
   non-subscribers is accepted for this version; hubless topic peer listings report
   connected peers rather than subscribers, so `wait_for_subscriber` can wake before a
-  subscriber joins and delivery recovers on the next publish. Mixed hubless and
+  subscriber joins. The KMS republishes during its five-second response window;
+  a key holder joining after that window does not rescue the attempt, which can
+  return `KeyUnavailable`. Mixed hubless and
   hub-backed pairs are unsupported and replies can flow only one way. A node takes a
   hub's message only while it holds a session with some peer. A topic message is at
   most 64 KiB: an update
   announcement over that goes to every connected peer as a direct PushLog request
   instead, a larger raw publish fails with `GossipTooLarge` before anything is sent, and
-  the KMS splits its key requests so that each request and its reply fit (470 keys a
+  the KMS splits its key requests so that each request and its reply fit (459 keys a
   request).
 - **Relay through a hub**: `defradb hub --relay` (off by default) also relays sessions
   between its members, so two nodes behind NATs reach each other by peer id alone,

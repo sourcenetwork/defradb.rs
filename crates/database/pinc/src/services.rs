@@ -12,7 +12,10 @@ pub const MAX_TOPIC_NAME: usize = 255;
 
 /// A direct topic message carries a topic name and the payload in one CBOR
 /// envelope. The fixed allowance covers the map and byte-string headers.
-pub const MAX_DIRECT_TOPIC_MESSAGE: usize = MAX_TOPIC_MESSAGE + MAX_TOPIC_NAME + 32;
+pub const DIRECT_TOPIC_ENVELOPE_ALLOWANCE: usize = 32;
+/// The largest topic envelope admitted on a direct stream.
+pub const MAX_DIRECT_TOPIC_MESSAGE: usize =
+    MAX_TOPIC_MESSAGE + MAX_TOPIC_NAME + DIRECT_TOPIC_ENVELOPE_ALLOWANCE;
 
 /// The one ALPN every Defra protocol is multiplexed over.
 pub const ALPN_MUX: &[u8] = b"/defra-pinc/mux/0.1";

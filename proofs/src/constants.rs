@@ -55,6 +55,27 @@ const DEPTH_CUT_CONFIGS: [&str; 3] = [
 
 pub const CONSTANTS: &[Constant] = &[
     Constant {
+        file: "crates/database/pinc/src/services.rs",
+        name: "MAX_TOPIC_NAME",
+        value: Count(255),
+        models: &[Exact("proofs/lean/DirectTopicEnvelope.lean", "maxTopic")],
+    },
+    Constant {
+        file: "crates/database/pinc/src/hub.rs",
+        name: "MAX_TOPIC_MESSAGE",
+        value: Count(65536),
+        models: &[Exact("proofs/lean/DirectTopicEnvelope.lean", "maxPayload")],
+    },
+    Constant {
+        file: "crates/database/pinc/src/services.rs",
+        name: "DIRECT_TOPIC_ENVELOPE_ALLOWANCE",
+        value: Count(32),
+        models: &[Exact(
+            "proofs/lean/DirectTopicEnvelope.lean",
+            "envelopeAllowance",
+        )],
+    },
+    Constant {
         file: PENDING,
         name: "PENDING_DAG_TTL",
         value: Secs(300),

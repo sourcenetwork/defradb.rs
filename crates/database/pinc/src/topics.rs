@@ -2,10 +2,10 @@
 //! a topic, and what the endpoint's topic events become.
 //!
 //! pinc carries topics through hubs (the relays the endpoint names), or
-//! directly between connected peers when the endpoint names none. The
-//! publisher signs every message, which pinc verifies before it hands it on.
-//! So the origin of a message is authenticated whichever path carried it, and
-//! it is the peer that holds the blocks a head hint names.
+//! directly between connected peers when the endpoint names none. A hub
+//! message is signed, and pinc verifies it before handing it on; a direct
+//! message is authenticated by the peer session. Either way the origin is the
+//! peer that holds the blocks a head hint names.
 //!
 //! What the sync engine expects of gossip (Go's gossipsub behaviour) that a hub
 //! does not do by itself, and how this file matches it:
@@ -616,9 +616,9 @@ fn topic_name(topic: &[u8]) -> String {
     String::from_utf8_lossy(topic).into_owned()
 }
 
-/// pinc verified `publisher`'s signature over the payload, so it is the
-/// provider. A payload that names another origin must carry that origin's
-/// signature.
+/// pinc verified `publisher`'s signature over the payload, or its direct peer
+/// session authenticated it, so it is the provider. A payload that names
+/// another origin must carry that origin's signature.
 fn authenticate_origin(broadcast: &mut PushLogBroadcast, publisher: &PeerId) -> Result<()> {
     let origin = match (
         broadcast.source_peer_id.clone(),

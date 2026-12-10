@@ -117,6 +117,39 @@ fn an_oversized_message_is_stopped_before_its_body_is_read() {
     });
 }
 
+#[test]
+fn a_direct_topic_payload_over_the_topic_limit_is_stopped() {
+    run(async {
+        let node = TestNode::spawn().await;
+        let body = crate::wire::encode(&crate::topics::DirectTopicMessage {
+            topic: "encryption".to_owned(),
+            payload: vec![7; crate::hub::MAX_TOPIC_MESSAGE + 1],
+        })
+        .unwrap();
+        assert!(body.len() <= services::MAX_DIRECT_TOPIC_MESSAGE);
+        let mut framed = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+        framed.extend_from_slice(&body);
+        assert_eq!(
+            stop_code_after(
+                &node.transport,
+                services::STREAM_GOSSIP,
+                framed,
+                Duration::ZERO
+            )
+            .await,
+            Some(RESET_MESSAGE_TOO_LARGE)
+        );
+        let snapshot = node.transport.inbound_budget().await.unwrap();
+        let priority = services::lookup(services::STREAM_GOSSIP).unwrap().priority;
+        let class = snapshot
+            .iter()
+            .find(|class| class.class == priority.name())
+            .unwrap();
+        assert_eq!(class.oversized_resets, 1);
+        node.shutdown().await;
+    });
+}
+
 /// A peer that names a service, sends one byte of the length and stops holds
 /// a task slot until the idle deadline stops the stream.
 #[test]

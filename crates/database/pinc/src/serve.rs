@@ -17,6 +17,7 @@ use p2p::transport::{PeerId, TransportEvent};
 use super::addr::node_to_peer_id;
 use super::command::ReplyBody;
 use super::endpoint::{Node, REPLY_DEADLINE};
+use super::hub::MAX_TOPIC_MESSAGE;
 use super::inbound_budget::{InboundLease, PeerShare};
 use super::protocol_stream::{bridge, HANDLER_SEND_AHEAD};
 use super::services::{self, Service};
@@ -266,17 +267,22 @@ where
             }
             services::STREAM_GOSSIP => {
                 let message: DirectTopicMessage = wire::decode(payload)?;
+                if message.payload.len() > MAX_TOPIC_MESSAGE {
+                    self.budget.record_oversized(service.priority);
+                    send.reset(RESET_MESSAGE_TOO_LARGE).await;
+                    return Ok(());
+                }
                 let event = self
                     .subscribed
                     .borrow()
                     .contains(message.topic.as_str())
                     .then(|| self.delivery(message.topic, *peer, peer, message.payload))
                     .flatten();
+                let _ = send.finish().await;
                 match event {
                     Some(event) => self.emit(event, lease).await,
                     None => drop(lease),
                 }
-                let _ = send.finish().await;
             }
             services::STREAM_TWOSTREAM => {
                 let request = wire::decode(payload)?;

@@ -78,13 +78,49 @@ fn broadcast(block: Vec<u8>) -> PushLogBroadcast {
 
 #[test]
 fn a_full_topic_payload_and_topic_fit_the_direct_envelope() {
-    let topic = "t".repeat(services::MAX_TOPIC_NAME);
-    let body = crate::wire::encode(&DirectTopicMessage {
-        topic,
-        payload: vec![7; crate::hub::MAX_TOPIC_MESSAGE],
-    })
-    .unwrap();
-    assert!(body.len() <= services::MAX_DIRECT_TOPIC_MESSAGE);
+    let topics = [
+        (String::new(), vec![0x60]),
+        ("t".repeat(23), vec![0x77]),
+        ("t".repeat(24), vec![0x78, 24]),
+        ("t".repeat(services::MAX_TOPIC_NAME), vec![0x78, 255]),
+        (format!("{}t", "\u{e9}".repeat(127)), vec![0x78, 255]),
+    ];
+    let payloads = [
+        (0, vec![0x40]),
+        (23, vec![0x57]),
+        (24, vec![0x58, 24]),
+        (255, vec![0x58, 255]),
+        (256, vec![0x59, 1, 0]),
+        (65535, vec![0x59, 255, 255]),
+        (crate::hub::MAX_TOPIC_MESSAGE, vec![0x5a, 0, 1, 0, 0]),
+    ];
+    for (topic, topic_header) in topics {
+        for (size, payload_header) in &payloads {
+            let payload = vec![7; *size];
+            let body = crate::wire::encode(&DirectTopicMessage {
+                topic: topic.clone(),
+                payload: payload.clone(),
+            })
+            .unwrap();
+            let mut expected = vec![0xa2, 0x65];
+            expected.extend_from_slice(b"topic");
+            expected.extend_from_slice(&topic_header);
+            expected.extend_from_slice(topic.as_bytes());
+            expected.push(0x67);
+            expected.extend_from_slice(b"payload");
+            expected.extend_from_slice(payload_header);
+            expected.extend_from_slice(&payload);
+            assert_eq!(body, expected);
+            assert_eq!(
+                body.len(),
+                15 + topic_header.len() + topic.len() + payload_header.len() + size
+            );
+            assert!(body.len() <= services::MAX_DIRECT_TOPIC_MESSAGE);
+            let decoded: DirectTopicMessage = crate::wire::decode(&body).unwrap();
+            assert_eq!(decoded.topic, topic);
+            assert_eq!(decoded.payload, payload);
+        }
+    }
 }
 
 #[test]

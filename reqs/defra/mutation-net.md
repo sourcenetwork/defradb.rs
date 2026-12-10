@@ -247,6 +247,8 @@ Over pinc, after node A runs `DisconnectPeers` for node B, neither node dials th
 
 Two pinc nodes that name no hub and hold a direct session carry their topic messages over that session. A publish goes to every connected peer and the receiver applies its subscription filter. A collection subscription receives the other node's writes, and the KMS request and response deliver the key for an encrypted document. A connected peer that did not subscribe to the topic receives neither the topic's head hints nor its raw messages.
 
+The hubless topic peer list contains connected peers, not confirmed subscribers. A KMS request can therefore start before its key holder subscribes. It republishes during its five-second response window; if the key holder joins after that window, the attempt can return `KeyUnavailable`.
+
 # `defra.net.peers.sticky_disconnect.pinc_inbound_refused`: Over pinc, the disconnected peer cannot connect back
 
 - **Parents:** ["defra.net.peers.sticky_disconnect"]
