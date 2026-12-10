@@ -10,6 +10,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 
 fn on(node: &str) -> Common {
@@ -60,7 +61,7 @@ fn race(
     meanwhile: Vec<Actions>,
     expected: Value,
     subscriptions: Option<Value>,
-) {
+) -> TestCase {
     let mut actions: Vec<Actions> = vec![
         NewNode {
             network: true,
@@ -140,7 +141,7 @@ fn race(
     let mut case = TestCase::from_actions(actions);
     case.id = id;
     case.without_db = true;
-    case.execute();
+    case
 }
 
 /// The removal is on disk first; the add commits and applies while the removal
@@ -160,7 +161,8 @@ fn an_add_committed_after_a_removal_stays_live_and_stored() {
             "Status": 0,
         }))]),
         None,
-    );
+    )
+    .execute();
 }
 
 /// The add is on disk first; the removal commits and applies while the add
@@ -179,7 +181,8 @@ fn a_removal_committed_after_an_add_leaves_no_replicator() {
         ],
         json!([]),
         None,
-    );
+    )
+    .execute();
 }
 
 fn capture_collection(name: &str, capture: &str) -> Actions {
@@ -219,7 +222,8 @@ fn a_partial_removal_preserves_the_other_collections_of_a_pending_add() {
             "Status": 0,
         }))]),
         None,
-    );
+    )
+    .execute();
 }
 
 #[test]
@@ -245,13 +249,14 @@ fn a_stale_partial_removal_still_cleans_up_its_orphaned_subscription() {
             "Status": 0,
         }))]),
         Some(json!({"collections": ["Notes"]})),
-    );
+    )
+    .execute();
 }
 
 #[test]
 #[mantra_macros::req_test("defra.net.replicator.remove_add_race.deny")]
 fn a_deny_during_a_partial_removal_leaves_no_replicator() {
-    race(
+    let mut case = race(
         integration_test::scenario_id!(),
         vec![add(&["Users", "Notes"])],
         HeldChange::Remove,
@@ -265,6 +270,8 @@ fn a_deny_during_a_partial_removal_leaves_no_replicator() {
         json!([]),
         None,
     );
+    case.client_types = Some(&[ClientType::InProcess]);
+    case.execute();
 }
 
 #[test]
@@ -292,5 +299,6 @@ fn a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions() {
         vec![remove("Posts".into())],
         json!([]),
         Some(json!({"collections": []})),
-    );
+    )
+    .execute();
 }

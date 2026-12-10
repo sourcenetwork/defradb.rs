@@ -456,6 +456,7 @@ A removal that commits after an add removes its requested collections and their 
 
 - **Parents:** ["defra.net.replicator.remove_add_race"]
 - **Scenarios:** ["net::simple::replicator::remove_race::a_deny_during_a_partial_removal_leaves_no_replicator", "pinc_peer::deny_removes_a_replicator_after_an_unreadable_stored_row"]
+- **Scope:** "In-process: denying a stream peer is an embedder operation with no HTTP or CLI surface"
 
 Denying a peer while a removal of another of its collections waits removes it from both the live and the restored state, and a delayed older change cannot restore it. A stored row that cannot be read no longer keeps the live entry alive through the deny.
 

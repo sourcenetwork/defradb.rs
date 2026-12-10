@@ -83,7 +83,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/surfaces/p2p-adapter/src/pinc.rs remove_replicator, add_replicator; crates/engine/storage/src/stores/peerstore.rs remove_replicator_collections; crates/database/p2p/src/access/registry.rs ReplicatorRegistry::set_replicator_info_at, remove_peer_at; crates/database/p2p/src/explicit_replay.rs ExplicitReplayCapabilityCache::replace_at, retain_at; crates/database/pinc/src/transport.rs set_replicator_info_at",
         model_ref: "MC_ReplicatorRemoveAdd_{Green,Red_MemoryFirst,Red_Unfenced,Red_NoWatermark,Red_CapsUnfenced,Red_LateAdd}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/remove_race.rs an_add_committed_after_a_removal_stays_live_and_stored, a_removal_committed_after_an_add_leaves_no_replicator, a_partial_removal_preserves_the_other_collections_of_a_pending_add; crates/database/p2p/src/explicit_replay.rs a_removal_older_than_an_add_leaves_the_capabilities_it_cached",
+        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/remove_race.rs an_add_committed_after_a_removal_stays_live_and_stored, a_removal_committed_after_an_add_leaves_no_replicator, a_partial_removal_preserves_the_other_collections_of_a_pending_add; tools/integration-test/tests/testo/net/simple/replicator/remove_race_capability.rs an_encrypted_push_keeps_its_capability_after_a_partial_removal; crates/database/p2p/src/explicit_replay.rs a_removal_older_than_an_add_leaves_the_capabilities_it_cached",
     },
     Property {
         family: "B3 filtered replication",
