@@ -47,6 +47,7 @@ fn ctype_name(ctype: &CType) -> Option<&'static str> {
         CType::PCounter => Some("pcounter"),
         CType::Text => Some("text"),
         CType::Json => Some("json"),
+        CType::Set => Some("set"),
         CType::Custom(_) | CType::Unknown(_) => None,
     }
 }

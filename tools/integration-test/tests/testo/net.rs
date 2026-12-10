@@ -85,6 +85,7 @@ mod simple {
         mod crdt {
             mod pcounter;
             mod pncounter;
+            mod set;
             mod text;
         }
         mod cross_version;

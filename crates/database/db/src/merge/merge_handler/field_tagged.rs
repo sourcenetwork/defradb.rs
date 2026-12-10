@@ -96,7 +96,7 @@ where
             });
         }
         let part = state.as_ref().map(|state| state.part());
-        let operand = if parents == heads {
+        let operand = if parents == heads || !tagged.needs_past() {
             tagged.effect(field, part, delta.data, &id, delta.priority, &|_| true)
         } else {
             let past = self
