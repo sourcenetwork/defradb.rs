@@ -105,7 +105,8 @@ Replace == /\ supported /\ replacement.stage = "read" /\ ~replaced
                          /\ oldIndex' = oldIndex /\ ~(RemoveOldIndex /\ replacement.observed)
                          /\ wrote' = TRUE
                          /\ replacement' = [replacement EXCEPT !.stage = "done"]
-                    ELSE /\ replacement' = [replacement EXCEPT !.stage = "start"]
+                    \* This replacement attempt returns its conflict without writing.
+                    ELSE /\ replacement' = [replacement EXCEPT !.stage = "failed"]
                          /\ UNCHANGED <<replaced, oldIndex, wrote>>
            /\ UNCHANGED <<supported, phase, definition, revision, observed,
                            readRevision, installed, unsafeRemoval, readableKey>>
