@@ -17,7 +17,7 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Mutex,
+    Arc,
 };
 use std::time::{Duration, Instant};
 
@@ -67,7 +67,7 @@ struct Following {
     current: Atom<EmbeddedTransport>,
     proof_gate: ArrayQueue<ProofGate>,
     drop_submission_reply: AtomicBool,
-    accepted_submission: Mutex<Option<B256>>,
+    accepted_submission: Atom<Option<B256>>,
     native_submissions: AtomicUsize,
     record_proofs: AtomicUsize,
 }
@@ -83,7 +83,7 @@ impl Following {
             current: Atom::new(EmbeddedTransport::new(node.rpc().clone(), timeout(), edge)),
             proof_gate: ArrayQueue::new(1),
             drop_submission_reply: AtomicBool::new(false),
-            accepted_submission: Mutex::new(None),
+            accepted_submission: Atom::new(None),
             native_submissions: AtomicUsize::new(0),
             record_proofs: AtomicUsize::new(0),
         }
@@ -111,8 +111,8 @@ impl RpcTransport for Following {
             if method == "vera_sendNativeTx"
                 && self.drop_submission_reply.swap(false, Ordering::Relaxed)
             {
-                *self.accepted_submission.lock().unwrap() =
-                    Some(serde_json::from_value(answer).unwrap());
+                self.accepted_submission
+                    .store(Some(serde_json::from_value(answer).unwrap()));
                 return Err(vera::ProviderError::Unavailable(
                     "submission reply lost".into(),
                 ));
@@ -507,7 +507,7 @@ async fn rotated_takeover(competing_rotation: bool) {
         .store(true, Ordering::Relaxed);
     assert!(matches!(named.rotate_hybrid_worker(&rotation).await,
         Err(vera::ProviderError::Unavailable(reason)) if reason.contains("submission reply lost")));
-    let accepted = transport.accepted_submission.lock().unwrap().unwrap();
+    let accepted = transport.accepted_submission.load_clone().unwrap();
     wait_success(
         &laptop,
         transport.clone(),
