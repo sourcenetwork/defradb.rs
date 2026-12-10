@@ -234,7 +234,9 @@ impl Node {
         if let Some(sharing) = self.compiled_query_sharing.take() {
             sharing.stopped().await;
         }
-        drop(self.compiled_queries.take());
+        if let Some(compiled_queries) = self.compiled_queries.take() {
+            compiled_queries.shutdown().await;
+        }
 
         if let Some(task) = self.downsample_task.take() {
             info!("Stopping downsample worker...");

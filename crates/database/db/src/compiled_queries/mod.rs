@@ -12,10 +12,12 @@
 mod sharing;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use futures::future::{select, Either};
 use query::sagax_bridge::{CompiledQueryStats, SagaxConfig, SagaxRuntime};
-use regolith::sync::Notify;
+use regolith::sync::{Event, Notify};
 use schema::CollectionVersion;
 pub use sharing::{PeerInbox, SharingEnds, SHARING_CAPACITY};
 use storage::corekv::Store;
@@ -126,10 +128,110 @@ impl std::fmt::Debug for CompiledQueryOptions {
     }
 }
 
-/// A database's compiled-query runtime and the task that runs its jobs; dropping it stops the task.
+/// Tracks compiled-query jobs currently handed to `Pool::spawn_blocking`,
+/// independently of whether the async `run_jobs` daemon survives.
+#[derive(Debug, Default)]
+struct InFlightBlocking {
+    active: AtomicUsize,
+    drained: Notify,
+}
+
+impl InFlightBlocking {
+    fn enter(self: &Arc<Self>) -> BlockingGuard {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        BlockingGuard {
+            tracker: Arc::clone(self),
+        }
+    }
+
+    async fn wait_drained(&self) {
+        loop {
+            let notified = self.drained.notified();
+            if self.active.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+struct BlockingGuard {
+    tracker: Arc<InFlightBlocking>,
+}
+
+impl Drop for BlockingGuard {
+    fn drop(&mut self) {
+        if self.tracker.active.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.tracker.drained.notify_waiters();
+        }
+    }
+}
+
+/// Runs one blocking round while holding an [`InFlightBlocking`] guard.
+///
+/// Field order (`round` before `_guard`) and local binding order inside [`Self::run`]
+/// (`_guard` before `round`) are both load-bearing: whether `run` returns
+/// normally, panics, or the job is dropped without running, `round` (and its
+/// `Arc<SagaxRuntime>`) always drops before `_guard` signals completion.
+struct BlockingRound {
+    round: PeerInbox,
+    stop: Arc<Event>,
+    _guard: BlockingGuard,
+}
+
+impl BlockingRound {
+    fn run(self) -> bool {
+        let Self {
+            _guard,
+            stop,
+            round,
+        } = self;
+        round.round_until(&stop)
+    }
+}
+
+/// The background job runner of a [`CompiledQueries`] instance.
+///
+/// Stopping it asks the runner to exit after at most the single blocking job already in flight;
+/// [`shutdown`](Self::shutdown) waits until that job has dropped its [`SagaxRuntime`] handle and
+/// the runner task has ended, even if the worker pool stopped first and dropped the async runner.
+/// Dropping it signals stop without waiting, so a drop on a worker thread never stalls.
+#[derive(Debug)]
+pub struct CompiledQueryTask {
+    stop: Arc<Event>,
+    in_flight: Arc<InFlightBlocking>,
+    runner: Option<crate::Background>,
+}
+
+impl CompiledQueryTask {
+    /// Signals the job runner to stop after at most the job already in flight, without waiting.
+    pub fn stop(&self) {
+        self.stop.set();
+    }
+
+    /// Signals stop and waits until both the job task has ended and any in-flight blocking job has
+    /// dropped its runtime handle (even if the worker pool stopped first).
+    pub async fn shutdown(mut self) {
+        self.stop.set();
+        if let Some(runner) = self.runner.take() {
+            let _ = runner.await;
+        }
+        self.in_flight.wait_drained().await;
+    }
+}
+
+impl Drop for CompiledQueryTask {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A database's compiled-query runtime and the task that runs its jobs; dropping it signals the
+/// task to stop without waiting, and [`shutdown`](Self::shutdown) waits for any in-flight job to
+/// release the runtime.
 pub struct CompiledQueries {
     runtime: Arc<SagaxRuntime>,
-    runner: Option<crate::Background>,
+    task: Option<CompiledQueryTask>,
     inbox: PeerInbox,
     sharing: bool,
 }
@@ -189,20 +291,35 @@ impl CompiledQueries {
                 }
             }),
         );
-        while run_round(&runtime, &inbox, pool.as_ref())
+        let stop = Arc::new(Event::new());
+        let in_flight = Arc::new(InFlightBlocking::default());
+        while run_round(&runtime, &inbox, pool.as_ref(), &stop, &in_flight)
             .await
             .map_err(Error::CompiledQueryRecovery)?
         {}
         let task_inbox = inbox.clone();
         let task_runtime = runtime.clone();
         let task_wake = wake.clone();
+        let task_stop = Arc::clone(&stop);
+        let task_in_flight = Arc::clone(&in_flight);
         let runner = spawn_background(database.pool(), "compiled-queries", move || {
-            run_jobs(task_runtime, task_inbox, task_wake, pool)
+            run_jobs(
+                task_runtime,
+                task_inbox,
+                task_wake,
+                task_stop,
+                task_in_flight,
+                pool,
+            )
         });
         wake.notify_one();
         Ok(Self {
             runtime,
-            runner: Some(runner.into()),
+            task: Some(CompiledQueryTask {
+                stop,
+                in_flight,
+                runner: Some(runner.into()),
+            }),
             inbox,
             sharing: options.sharing,
         })
@@ -224,9 +341,10 @@ impl CompiledQueries {
         })
     }
 
-    /// Hands the job task to the caller, which stops it, and keeps the runtime for its stats.
-    pub fn into_task(mut self) -> (Arc<SagaxRuntime>, Option<crate::Background>) {
-        (self.runtime.clone(), self.runner.take())
+    /// Hands the job task to the caller, which stops and awaits it, and keeps the runtime for its
+    /// stats.
+    pub fn into_task(mut self) -> (Arc<SagaxRuntime>, Option<CompiledQueryTask>) {
+        (self.runtime.clone(), self.task.take())
     }
 
     /// The runtime to hand to a query runner.
@@ -234,10 +352,18 @@ impl CompiledQueries {
         &self.runtime
     }
 
-    /// Stops the job task; a later call and the drop do nothing more.
+    /// Signals the job task to stop without waiting; a later call and the drop do nothing more.
     pub fn stop(&self) {
-        if let Some(runner) = &self.runner {
-            runner.abort();
+        if let Some(task) = &self.task {
+            task.stop();
+        }
+    }
+
+    /// Signals the job task to stop and waits until any in-flight blocking job has dropped its
+    /// runtime handle and the task has ended.
+    pub async fn shutdown(mut self) {
+        if let Some(task) = self.task.take() {
+            task.shutdown().await;
         }
     }
 
@@ -269,24 +395,48 @@ fn versions_of(map: &CollectionMap) -> Vec<Arc<CollectionVersion>> {
     versions
 }
 
-/// Runs every local job, then prepares at most one plan a peer told; `false` when none waited.
-/// On the pool's blocking threads when the database has a pool, so no database worker blocks.
+/// Runs local jobs until none wait or `stop` is set, then prepares at most one plan a peer told;
+/// `false` when stopped or when none waited. On the pool's blocking threads when the database has
+/// a pool, so no database worker blocks.
 async fn run_round(
     runtime: &SagaxRuntime,
     inbox: &PeerInbox,
     pool: Option<&Pool>,
+    stop: &Arc<Event>,
+    in_flight: &Arc<InFlightBlocking>,
 ) -> workers::Result<bool> {
+    if stop.is_set() {
+        return Ok(false);
+    }
     match pool {
         Some(pool) => {
-            let round = inbox.clone();
-            pool.spawn_blocking(move || round.round()).await?.await
+            let job = BlockingRound {
+                round: inbox.clone(),
+                stop: Arc::clone(stop),
+                _guard: in_flight.enter(),
+            };
+            let completion = {
+                let submit = std::pin::pin!(pool.spawn_blocking(move || job.run()));
+                let stopped = std::pin::pin!(stop.wait());
+                match select(stopped, submit).await {
+                    Either::Left(_) => return Ok(false),
+                    Either::Right((result, _)) => result?,
+                }
+            };
+            // The closure is queued or running on a blocking thread holding `BlockingRound`
+            // (`PeerInbox` -> `Arc<SagaxRuntime>`); always await it so the thread drops the
+            // runtime before this task ends.
+            completion.await
         }
         None => {
-            while runtime.run_job() {
+            while !stop.is_set() && runtime.run_job() {
                 workers::yield_now().await;
             }
+            if stop.is_set() {
+                return Ok(false);
+            }
             let more = inbox.accept_next();
-            if more {
+            if more && !stop.is_set() {
                 workers::yield_now().await;
             }
             Ok(more)
@@ -295,17 +445,27 @@ async fn run_round(
 }
 
 /// Runs the runtime's jobs each time it is woken, then the plans peers told, one at a time and
-/// only once no local job waits; a wake that lands mid-drain is kept as a permit.
+/// only once no local job waits; a wake that lands mid-drain is kept as a permit. Exits once
+/// `stop` is set, after any in-flight blocking job has dropped its runtime handle.
 async fn run_jobs(
     runtime: Arc<SagaxRuntime>,
     inbox: PeerInbox,
     wake: Arc<Notify>,
+    stop: Arc<Event>,
+    in_flight: Arc<InFlightBlocking>,
     pool: Option<Pool>,
 ) {
     loop {
-        wake.notified().await;
-        loop {
-            match run_round(&runtime, &inbox, pool.as_ref()).await {
+        if stop.is_set() {
+            return;
+        }
+        let stopped = std::pin::pin!(stop.wait());
+        let woken = std::pin::pin!(wake.notified());
+        if matches!(select(stopped, woken).await, Either::Left(_)) {
+            return;
+        }
+        while !stop.is_set() {
+            match run_round(&runtime, &inbox, pool.as_ref(), &stop, &in_flight).await {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => {

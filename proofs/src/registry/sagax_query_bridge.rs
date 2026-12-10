@@ -1,6 +1,6 @@
 use super::{Axis::*, Property, Tier::*};
 
-pub(super) const CRATES: &str = "db, query";
+pub(super) const CRATES: &str = "db, query, defra-node, cli";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
@@ -263,5 +263,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         model_ref: "RememberedQueryCache (lake build)",
         tiers: &[Contract],
         bound_by: "crates/database/db/tests/remembered_queries.rs the_same_text_gives_the_same_answer_and_is_counted",
+    },
+    Property {
+        // Cooperative shutdown of compiled queries sets a stop Event rather
+        // than aborting the background runner mid-blocking-call, and awaits
+        // an independent InFlightBlocking counter after runner.await so that
+        // even if the worker pool stops first and drops the async runner,
+        // uninterrupted shutdown returns only after at most the single
+        // in-flight blocking job has finished and dropped its SagaxRuntime
+        // handle (freeing the cache directory lock), while Drop signals stop
+        // without waiting.
+        family: "Sagax query bridge",
+        name: "INV_ShutdownReleasesRuntime / INV_RunnerOutlivesBlocking / INV_NoNewJobAfterStop / INV_DropNeverWaits / LIVE_ShutdownTerminates / LIVE_DropReleasesCacheLock",
+        axis: Tla,
+        anchor: "crates/database/db/src/compiled_queries/mod.rs CompiledQueryTask::stop, CompiledQueryTask::shutdown, CompiledQueries::shutdown, InFlightBlocking::wait_drained, BlockingGuard, BlockingRound, run_round, run_jobs; crates/database/db/src/compiled_queries/sharing.rs PeerInbox::round_until; crates/entry-points/defra-node/src/background_tasks.rs BackgroundTasks::shutdown",
+        model_ref: "MC_CompiledQueriesShutdown_{Green,Red_AbortCancelsBlocking,Red_PoolStopDropsRunner,Red_DrainIgnoresStop,Red_DropWaits}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/compiled_queries.rs shutdown_waits_for_an_inflight_blocking_job_and_releases_the_cache_dir, shutdown_waits_for_an_inflight_blocking_job_even_after_pool_stop; crates/entry-points/defra-node/tests/compiled_queries.rs rapid_reopen_after_queries_never_hits_a_locked_cache_directory",
     },
 ];

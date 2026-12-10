@@ -10,7 +10,7 @@ use std::sync::Arc;
 use p2p::rt::mpsc;
 use query::sagax_bridge::sharing::decode_shared_plan;
 use query::sagax_bridge::SagaxRuntime;
-use regolith::sync::{ArrayQueue, Notify};
+use regolith::sync::{ArrayQueue, Event, Notify};
 
 /// How many shape messages the outbox and the inbox each hold.
 pub const SHARING_CAPACITY: usize = 64;
@@ -81,6 +81,16 @@ impl PeerInbox {
     /// Runs every local job, then prepares at most one waiting plan; `false` when none waited.
     pub fn round(&self) -> bool {
         self.runtime.drain_all_jobs();
+        self.accept_next()
+    }
+
+    /// Runs local jobs until none wait or `stop` is set, then prepares at most one waiting plan if
+    /// `stop` is still clear; `false` when stopped or when none waited.
+    pub(super) fn round_until(&self, stop: &Event) -> bool {
+        while !stop.is_set() && self.runtime.run_job() {}
+        if stop.is_set() {
+            return false;
+        }
         self.accept_next()
     }
 }

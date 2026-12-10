@@ -1,4 +1,15 @@
+use std::time::Duration;
+
 use kovan_queue::seg_queue::SegQueue;
+
+/// How long shutdown waits for a worker or edge task to reach its next poll.
+const TASK_STOP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long node shutdown waits for an in-flight compiled-query blocking job to
+/// finish and release the cache directory lock. Bounded so a wedged job cannot
+/// stall teardown indefinitely; if it expires, shutdown logs that the
+/// `compiled-queries` cache directory may remain locked until the job exits.
+const COMPILED_QUERY_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The tasks a node owns, each holding the database open until stopped.
 pub struct BackgroundTasks {
@@ -27,19 +38,41 @@ impl BackgroundTasks {
     /// Stop and await all node-owned background tasks.
     ///
     /// Awaiting the stop is important for persistent stores: a stopped task
-    /// holds the final database handle until its worker next polls it, which
-    /// otherwise leaves the on-disk database lock held after close. Each wait
-    /// is bounded, so a task that never polls again cannot stall shutdown.
+    /// holds the final database or compiled-query handle until it exits, which
+    /// otherwise leaves the on-disk database or cache lock held after close.
+    /// Every task is signalled up front so blocking jobs stop starting new work
+    /// immediately; each wait is bounded, so a task that never polls again
+    /// cannot stall shutdown.
     pub async fn shutdown(&self) {
+        let mut tasks = Vec::new();
         while let Some(task) = self.tasks.pop() {
             task.abort();
-            let _ = workers::timeout(std::time::Duration::from_secs(1), task.ended()).await;
+            tasks.push(task);
+        }
+        for task in tasks {
+            let timeout = task.stop_timeout();
+            let is_compiled_queries = matches!(task, Background::CompiledQueries(_));
+            if workers::timeout(timeout, task.ended()).await.is_err() {
+                if is_compiled_queries {
+                    tracing::warn!(
+                        timeout_secs = timeout.as_secs(),
+                        "compiled-query background job did not finish before the shutdown timeout; \
+                         the compiled-queries cache directory may remain locked until it exits"
+                    );
+                } else {
+                    tracing::warn!(
+                        timeout_secs = timeout.as_secs(),
+                        "background task did not end before the shutdown timeout"
+                    );
+                }
+            }
         }
     }
 }
 
 pub(crate) enum Background {
     Database(db::Background),
+    CompiledQueries(db::compiled_queries::CompiledQueryTask),
     Worker(workers::Background),
     Edge(edge::Service),
 }
@@ -48,8 +81,16 @@ impl Background {
     fn abort(&self) {
         match self {
             Self::Database(task) => task.abort(),
+            Self::CompiledQueries(task) => task.stop(),
             Self::Worker(task) => task.abort(),
             Self::Edge(task) => task.stop(),
+        }
+    }
+
+    fn stop_timeout(&self) -> Duration {
+        match self {
+            Self::CompiledQueries(_) => COMPILED_QUERY_STOP_TIMEOUT,
+            Self::Database(_) | Self::Worker(_) | Self::Edge(_) => TASK_STOP_TIMEOUT,
         }
     }
 
@@ -58,6 +99,7 @@ impl Background {
             Self::Database(task) => {
                 let _ = task.await;
             }
+            Self::CompiledQueries(task) => task.shutdown().await,
             Self::Worker(task) => {
                 let _ = task.await;
             }
@@ -69,6 +111,12 @@ impl Background {
 impl From<db::Background> for Background {
     fn from(task: db::Background) -> Self {
         Self::Database(task)
+    }
+}
+
+impl From<db::compiled_queries::CompiledQueryTask> for Background {
+    fn from(task: db::compiled_queries::CompiledQueryTask) -> Self {
+        Self::CompiledQueries(task)
     }
 }
 

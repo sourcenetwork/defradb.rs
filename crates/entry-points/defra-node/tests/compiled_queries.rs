@@ -158,3 +158,47 @@ fn a_node_on_disk_releases_its_directory_on_shutdown() {
     })
     .unwrap();
 }
+
+#[test]
+fn rapid_reopen_after_queries_never_hits_a_locked_cache_directory() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::builder().data_path(dir.path()).build().await.unwrap();
+        node.add_collection("type Note { title: String rank: Int }")
+            .await
+            .unwrap();
+        let created = node
+            .execute(r#"mutation { add_Note(input: {title: "a", rank: 1}) { _docID } }"#)
+            .await;
+        assert!(!created.has_errors(), "{:?}", created.errors);
+        node.shutdown().await.unwrap();
+        drop(node);
+
+        for round in 0..8 {
+            let node = Node::builder()
+                .data_path(dir.path())
+                .build()
+                .await
+                .unwrap_or_else(|e| panic!("round {round}: reopen failed: {e}"));
+            let queries = [
+                format!("query {{ Note(filter: {{rank: {{_gt: {round}}}}}) {{ title rank }} }}"),
+                format!(
+                    "query {{ Note(order: {{rank: DESC}}, limit: {}) {{ title }} }}",
+                    round + 1
+                ),
+                "query { COUNT(Note: {}) }".to_owned(),
+            ];
+            for query in &queries {
+                let response = node.execute(query).await;
+                assert!(
+                    !response.has_errors(),
+                    "round {round}: {:?}",
+                    response.errors
+                );
+            }
+            node.shutdown().await.unwrap();
+            drop(node);
+        }
+    })
+    .unwrap();
+}

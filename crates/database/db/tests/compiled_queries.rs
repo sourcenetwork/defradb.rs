@@ -1,18 +1,21 @@
 //! The compiled-query store of a database: registration, recovery, keys and counters.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use db::compiled_queries::{
     CompiledQueries, CompiledQueryOptions, EMBEDDED_MEMORY_BYTES, MIN_CACHE_BYTES,
 };
-use db::DB;
+use db::{DbOptions, DB};
 use defra_core::RequestContext;
 use document::{Document, NormalValue};
 use query::mutator::DocMutator;
 use query::sagax_bridge::{SagaxConfig, SagaxRuntime};
 use query::{QueryExecutor, QueryRequest, QueryRunner};
+use regolith::sync::Event;
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use storage::RegolithStore;
@@ -443,4 +446,166 @@ fn an_embedded_store_gets_the_smallest_limits_unless_a_size_is_given() {
     let server = CompiledQueryOptions::for_store(Some(dir.path()), None, None, false);
     assert_eq!(server.cache_bytes, None);
     assert_eq!(server.memory_bytes, None);
+}
+
+#[test]
+fn shutdown_waits_for_an_inflight_blocking_job_and_releases_the_cache_dir() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = workers::Pool::start(workers::Config::default()).unwrap();
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(
+            DB::open_from_arc_with_options(store, DbOptions::default().with_pool(pool))
+                .await
+                .unwrap(),
+        );
+        let versions = db
+            .add_collection(&RequestContext::ambient(), SDL)
+            .await
+            .unwrap();
+
+        let handle = CompiledQueries::start(&db, options(dir.path(), None))
+            .await
+            .unwrap();
+        let entered = Arc::new(Event::new());
+        let release = Arc::new(Event::new());
+        let events_seen = Arc::new(AtomicUsize::new(0));
+        {
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            let events_seen = Arc::clone(&events_seen);
+            handle.runtime().disseminator().set_hook(Arc::new(move |_| {
+                if events_seen.fetch_add(1, Ordering::AcqRel) == 0 {
+                    entered.set();
+                    let _ = workers::block_on(release.wait());
+                }
+            }));
+        }
+
+        let runner = compiled(&db, &versions, handle.runtime());
+        run(&runner, QUERIES[0]).await;
+        workers::timeout(Duration::from_secs(5), entered.wait())
+            .await
+            .expect("the blocking job thread entered run_job");
+        // Queue a second shape while the blocking thread is paused in the first job so
+        // shutdown must also stop before draining the second queued job.
+        run(&runner, QUERIES[1]).await;
+        drop(runner);
+
+        let weak = Arc::downgrade(handle.runtime());
+        let mut shutdown = std::pin::pin!(handle.shutdown());
+        assert!(
+            matches!(futures::poll!(&mut shutdown), Poll::Pending),
+            "shutdown must wait while the blocking thread still holds the runtime"
+        );
+        assert!(
+            weak.strong_count() > 0,
+            "the paused blocking thread still holds the runtime"
+        );
+
+        release.set();
+        workers::timeout(Duration::from_secs(5), shutdown)
+            .await
+            .expect("shutdown finishes once the in-flight blocking job completes");
+
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "no background task or blocking thread may hold SagaxRuntime after shutdown returns"
+        );
+        assert_eq!(
+            events_seen.load(Ordering::Acquire),
+            1,
+            "the blocking thread must not start queued jobs after stop is set"
+        );
+
+        let reopened = CompiledQueries::start(&db, options(dir.path(), None))
+            .await
+            .expect("cache directory lock must be free immediately after shutdown returns");
+        reopened.shutdown().await;
+        db.close().await.unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn shutdown_waits_for_an_inflight_blocking_job_even_after_pool_stop() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = workers::Pool::start(workers::Config::default()).unwrap();
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(
+            DB::open_from_arc_with_options(store, DbOptions::default().with_pool(pool.clone()))
+                .await
+                .unwrap(),
+        );
+        let versions = db
+            .add_collection(&RequestContext::ambient(), SDL)
+            .await
+            .unwrap();
+
+        let handle = CompiledQueries::start(&db, options(dir.path(), None))
+            .await
+            .unwrap();
+        let entered = Arc::new(Event::new());
+        let release = Arc::new(Event::new());
+        {
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            handle.runtime().disseminator().set_hook(Arc::new(move |_| {
+                entered.set();
+                let _ = workers::block_on(release.wait());
+            }));
+        }
+
+        let runner = compiled(&db, &versions, handle.runtime());
+        run(&runner, QUERIES[0]).await;
+        workers::timeout(Duration::from_secs(5), entered.wait())
+            .await
+            .expect("the blocking job thread entered run_job");
+        drop(runner);
+
+        // Stop the worker pool BEFORE calling `handle.shutdown()`: workers drop
+        // the `run_jobs` daemon while the blocking thread is still running.
+        pool.shutdown();
+        pool.stop().await.unwrap();
+
+        let weak = Arc::downgrade(handle.runtime());
+        let mut shutdown = std::pin::pin!(handle.shutdown());
+        assert!(
+            matches!(futures::poll!(&mut shutdown), Poll::Pending),
+            "shutdown must still wait for the in-flight blocking thread after pool stop"
+        );
+        assert!(
+            weak.strong_count() > 0,
+            "the paused blocking thread still holds the runtime"
+        );
+
+        release.set();
+        workers::timeout(Duration::from_secs(5), shutdown)
+            .await
+            .expect("shutdown completes once the blocking thread drops its runtime");
+
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "no blocking thread may hold SagaxRuntime after shutdown returns"
+        );
+
+        // Reopen on a fresh database/pool against the same cache directory immediately.
+        let fresh_pool = workers::Pool::start(workers::Config::default()).unwrap();
+        let fresh_store = Arc::new(RegolithStore::in_memory().unwrap());
+        let fresh_db = Arc::new(
+            DB::open_from_arc_with_options(fresh_store, DbOptions::default().with_pool(fresh_pool))
+                .await
+                .unwrap(),
+        );
+        let reopened = CompiledQueries::start(&fresh_db, options(dir.path(), None))
+            .await
+            .expect("cache directory lock must be free immediately after shutdown returns");
+        reopened.shutdown().await;
+        fresh_db.close().await.unwrap();
+        db.close().await.unwrap();
+    })
+    .unwrap();
 }

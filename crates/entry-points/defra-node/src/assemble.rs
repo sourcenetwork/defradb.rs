@@ -370,6 +370,10 @@ where
         match setup {
             Ok(setup) => setup,
             Err(error) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(queries) = compiled_queries {
+                    queries.shutdown().await;
+                }
                 if let Err(close_error) = database.close().await {
                     tracing::warn!(%close_error, "failed to close database after P2P setup error");
                 }
