@@ -9,6 +9,9 @@ use storage::keys::systemstore::{ActionProgressKey, ActionReasonKey, ActionStatu
 
 use crate::error::{Error, Result};
 
+mod view_outcome;
+pub(crate) use view_outcome::ViewActionOutcome;
+
 /// The wait a collection action takes after committing its start record.
 pub type ActionStartWait<'gate> =
     std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'gate>>;

@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use storage::corekv::{IterOptions, Iterator as KvIterator, OnCommit};
 use storage::keys::systemstore::ViewAcpRegistrationKey;
 
-use crate::database::action::ActionExecutionLease;
+use crate::database::action::{ActionExecutionLease, ViewActionOutcome};
 use crate::downsample::BootstrapInputs;
 use crate::txn::{
     may_have_committed, view_acp_cleaned_value, view_acp_cleanup_token, view_acp_cleanup_value,
@@ -152,19 +152,18 @@ where
         };
         if let Err(error) = &result {
             let unknown = may_have_committed(error);
+            let reason = match error {
+                Error::ViewBuild(source) => source.to_string(),
+                error => error.to_string(),
+            };
+            let mut actions_settled = false;
             if unknown {
                 if let Some(actions) = actions.as_ref() {
-                    match self.db.any_action_record_exists(actions).await {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            tracing::warn!(%error, "AddView commit outcome unknown and its refresh action completed; keeping its registrations");
-                            for action in actions.iter() {
-                                self.db.publish_completed_action(action);
-                            }
-                            return result;
-                        }
+                    match self.db.reconcile_view_actions(actions, &reason).await {
+                        Ok(ViewActionOutcome::Failed) => actions_settled = true,
+                        Ok(ViewActionOutcome::Completed) => return result,
                         Err(action_error) => {
-                            tracing::warn!(%error, error = %action_error, "AddView commit outcome unknown and refresh action state could not be read; keeping its registrations");
+                            tracing::warn!(%error, error = %action_error, "AddView action outcome could not be reconciled; keeping its registrations");
                             return result;
                         }
                     }
@@ -178,13 +177,9 @@ where
                 )
                 .await;
             }
-            if let Some(actions) = actions {
+            if let Some(actions) = actions.filter(|_| !actions_settled) {
                 let actions =
                     Arc::into_inner(actions).expect("AddView attempt released its actions");
-                let reason = match error {
-                    Error::ViewBuild(source) => source.to_string(),
-                    error => error.to_string(),
-                };
                 for action in actions {
                     if let Err(action_error) = self.db.fail_action(action, &reason).await {
                         tracing::error!(error = %action_error, "Failed to record AddView refresh action error");

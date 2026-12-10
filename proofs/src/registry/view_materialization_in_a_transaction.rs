@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "db";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "View materialization in a transaction",
+        name: "INV_LandedIsKept / INV_UnlandedSettles / LIVE_OutcomeSettles: a transient failed outcome read neither fails landed work nor abandons unlanded work",
+        axis: Tla,
+        anchor: "crates/database/db/src/database/action/view_outcome.rs DB::reconcile_view_actions; crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections; crates/database/db/src/view/ops.rs DB::refresh_views_as",
+        model_ref: "MC_ViewActionOutcome_{Green_ReadError,Green_ReadOk,Red_AssumeFailure,Red_AbandonPending,Red_RecreateCompleted,Red_StaleDecision}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/db/tests/access/external_view_outcome.rs a_landed_add_view_is_not_failed_when_its_action_read_fails, an_unlanded_add_view_settles_when_its_action_read_fails, a_landed_refresh_is_not_failed_when_its_action_read_fails, an_unlanded_refresh_settles_when_its_action_read_fails",
+    },
+    Property {
+        family: "View materialization in a transaction",
+        name: "read_failure_requires_transaction / absent_record_stays_completed / present_record_is_settled / failure_requires_presence",
+        axis: Lean,
+        anchor: "crates/database/db/src/database/action/view_outcome.rs DB::reconcile_view_actions",
+        model_ref: "ViewActionOutcome.read_failure_requires_transaction / ViewActionOutcome.absent_record_stays_completed / ViewActionOutcome.present_record_is_settled / ViewActionOutcome.failure_requires_presence",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/access/external_view_outcome.rs a_landed_add_view_is_not_failed_when_its_action_read_fails, an_unlanded_add_view_settles_when_its_action_read_fails, a_landed_refresh_is_not_failed_when_its_action_read_fails, an_unlanded_refresh_settles_when_its_action_read_fails",
+    },
+    Property {
+        family: "View materialization in a transaction",
         name: "INV_CommittedObjectExists: cleanup between a provider check and commit invalidates that prepared answer",
         axis: Tla,
         anchor: "crates/database/db/src/txn/view_acp.rs DbTxn::prepare_view_collection_registrations, DbTxn::stage_view_acp_registration; crates/database/db/src/txn/registry/views.rs DbTransactionRegistry::add_view_collections",

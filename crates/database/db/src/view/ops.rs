@@ -12,7 +12,7 @@ use schema::CollectionSelector;
 use schema::CollectionVersion;
 use std::sync::Arc;
 use std::time::Duration;
-use storage::corekv::Store;
+use storage::corekv::{OnCommit, Store};
 #[cfg(not(target_arch = "wasm32"))]
 use web_time::Instant;
 
@@ -155,17 +155,25 @@ where
                         db.stage_action_completion(&txn.systemstore()?, action)
                             .await?;
                     }
+                    if !actions.is_empty() {
+                        txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
+                            for action in actions.iter() {
+                                db.publish_completed_action(action);
+                            }
+                        })))?;
+                    }
                     Ok(())
                 })
             })
             .await;
         let actions = Arc::into_inner(actions).expect("view refresh attempt released its actions");
         if let Err(error) = &result {
-            if may_have_committed(error)
-                && matches!(self.any_action_record_exists(&actions).await, Ok(false))
-            {
-                for action in &actions {
-                    self.publish_completed_action(action);
+            if may_have_committed(error) {
+                if let Err(action_error) = self
+                    .reconcile_view_actions(&actions, &error.to_string())
+                    .await
+                {
+                    tracing::error!(error = %action_error, "view refresh action outcome could not be reconciled");
                 }
                 return result;
             }
@@ -176,10 +184,6 @@ where
                         "Failed to record view refresh action error"
                     );
                 }
-            }
-        } else {
-            for action in actions {
-                self.publish_completed_action(&action);
             }
         }
         result
