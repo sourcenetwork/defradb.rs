@@ -107,6 +107,19 @@ impl<'a> Positions<'a> {
             "Query" => self.query_field(name),
             "Mutation" => self.mutation_field(name),
             "Subscription" => self.subscription_field(name),
+            "DocumentArrivalPage" | "DocumentUpdatePage" if name == "entries" => {
+                Some(FieldPosition {
+                    return_type: Some(
+                        if parent == "DocumentArrivalPage" {
+                            "DocumentArrival"
+                        } else {
+                            "DocumentUpdate"
+                        }
+                        .into(),
+                    ),
+                    args: vec![],
+                })
+            }
             "Commit" if matches!(name, "heads" | "links") => Some(FieldPosition {
                 return_type: Some("Commit".to_string()),
                 args: vec![

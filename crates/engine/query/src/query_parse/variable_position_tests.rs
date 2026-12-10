@@ -44,6 +44,7 @@ fn wrappers_follow_graphql_subtyping() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn inline_array_comparisons_keep_the_native_scalar_types() {
     let collections = [Arc::new(CollectionVersion::new(
         "User",
@@ -91,6 +92,23 @@ fn inline_array_comparisons_keep_the_native_scalar_types() {
                     result.unwrap_err().to_string(),
                     "Variable \"$n\" of type \"Int\" used in position expecting type \"String\"."
                 );
+            }
+        }
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn journal_entry_directives_keep_the_native_boolean_position() {
+    for root in ["_documentArrivals", "_documentUpdates"] {
+        for declared in ["Boolean!", "String"] {
+            let query = format!("query($skip: {declared}) {{ {root}(collection: \"User\") {{ entries {{ docID @skip(if: $skip) }} }} }}");
+            let document = graphql_parser::parse_query::<String>(&query).unwrap();
+            let result = check_document(&document, &[]);
+            if declared == "Boolean!" {
+                result.expect("matching directive position");
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), "Variable \"$skip\" of type \"String\" used in position expecting type \"Boolean!\".");
             }
         }
     }

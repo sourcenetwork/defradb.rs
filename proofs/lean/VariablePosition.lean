@@ -73,6 +73,8 @@ inductive NestedPosition where
   | commitNumeric
   -- A directive below a signature still needs a required Boolean.
   | signatureDirective
+  -- Journal pages expose entry objects whose directives keep the Boolean type.
+  | journalDirective
   -- Grouping preserves the type of nested commit links.
   | groupedCommitLink
 
@@ -85,7 +87,7 @@ def nestedExpected : NestedPosition → Ty
   -- All four numeric aggregates share this enum.
   | .commitNumeric => .named "commitNumericFieldArg"
   -- Descending into an object never weakens directive arguments.
-  | .signatureDirective => .required (.named "Boolean")
+  | .signatureDirective | .journalDirective => .required (.named "Boolean")
   -- Commit links take optional lists whose ID elements cannot be null.
   | .rootCommitLink | .versionCommitLink | .groupedCommitLink =>
       .list (.required (.named "ID"))
@@ -101,6 +103,12 @@ theorem commit_aggregate_refuses_string :
 theorem signature_directive_refuses_string :
     compatible (.named "String") (nestedExpected .signatureDirective) = false := by
   -- A nullable String cannot fill a required Boolean.
+  rfl
+
+-- A directive below a journal entry retains its required Boolean type.
+theorem journal_directive_refuses_string :
+    compatible (.named "String") (nestedExpected .journalDirective) = false := by
+  -- Traversing the entry object does not weaken a directive's argument.
   rfl
 
 -- Grouping does not let a scalar ID fill a nested list argument.

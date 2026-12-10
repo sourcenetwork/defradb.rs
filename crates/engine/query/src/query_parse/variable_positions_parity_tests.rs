@@ -1,5 +1,5 @@
 use super::*;
-use async_graphql::registry::MetaType;
+use async_graphql::registry::{MetaType, MetaTypeName};
 
 #[test]
 fn browser_operator_positions_match_every_native_operator_field() {
@@ -64,4 +64,61 @@ fn browser_operator_positions_match_every_native_operator_field() {
         graphql_parser::parse_query::<String>("query($n: Int = 1) { User(limit: $n) { _docID } }")
             .unwrap();
     check(&document, &collections, QueryLimits::default()).unwrap();
+}
+
+#[test]
+fn browser_object_positions_match_every_native_object_field() {
+    let collections = [Arc::new(
+        CollectionVersion::new(
+            "User",
+            "user",
+            "user",
+            vec![
+                schema::FieldDescription::new(
+                    "1",
+                    "friend",
+                    schema::FieldKind::self_ref("1", false),
+                    schema::CType::LwwRegister,
+                ),
+                schema::FieldDescription::new(
+                    "2",
+                    "friends",
+                    schema::FieldKind::self_ref("1", true),
+                    schema::CType::LwwRegister,
+                ),
+            ],
+        )
+        .with_collection_set(schema::CollectionSetDescription::new("set", 1)),
+    )];
+    let schema = crate::runner::introspection::build_introspection_schema(&collections).unwrap();
+    let positions = Positions::new(&collections);
+    let registry = schema.registry();
+    let mut compared = 0;
+    for (parent, ty) in &registry.types {
+        if parent.starts_with("__") {
+            continue;
+        }
+        let MetaType::Object { fields, .. } = ty else {
+            continue;
+        };
+        for (name, field) in fields {
+            if name.starts_with("__") {
+                continue;
+            }
+            let output = MetaTypeName::concrete_typename(&field.ty);
+            if !matches!(registry.types.get(output), Some(MetaType::Object { .. })) {
+                continue;
+            }
+            assert_eq!(
+                positions.output_type(parent, name).as_deref(),
+                Some(output),
+                "{parent}.{name}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(
+        compared >= 12,
+        "collection, commit and journal object fields are inspected"
+    );
 }
