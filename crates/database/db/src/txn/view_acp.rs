@@ -10,7 +10,7 @@ use crate::{Error, Result};
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RegistrationMarker {
     collection_id: String,
-    value: Option<Vec<u8>>,
+    value: Option<bytes::Bytes>,
 }
 
 /// A provider request tied to the marker values its transaction observed.
