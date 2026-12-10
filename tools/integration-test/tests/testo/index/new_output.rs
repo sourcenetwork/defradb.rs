@@ -55,10 +55,11 @@ fn client_index_new_preserves_descending_fields() {
             NewIndex {
                 collection: "Book".into(),
                 index: IndexSpec {
+                    name: "by_title_year".into(),
                     fields: vec![IndexField { name: "title".into(), descending: false }, IndexField { name: "year".into(), descending: true }],
                     ..Default::default()
                 },
-                expected_data: json!({"Name": "Book_title_ASC_year_DESC", "ID": 1,
+                expected_data: json!({"Name": "by_title_year", "ID": 1,
                     "Fields": fields, "Kind": 0, "KindDescription": {"Unique": false, "Fields": fields}, "Unique": false}),
                 ..Default::default()
             }.into(),
