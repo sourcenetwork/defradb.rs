@@ -193,6 +193,10 @@ where
             None => CollectionVersion::new(&collection_name, &version_id, &collection_id, fields),
         };
         schema.is_active = false;
+        // The bitmap is node-local and never replicated, so a synced version
+        // never takes the peer's setting: the overlay above carries this node's
+        // own value, because the bitmap is keyed by the root and every version
+        // of a root shares it. A new root starts without one.
         // This block is a definition, whatever stood in for it before.
         schema.is_placeholder = false;
         // Both are in the delta and in the identity, so a record rebuilt from

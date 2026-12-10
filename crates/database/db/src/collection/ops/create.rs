@@ -261,6 +261,14 @@ where
 
         crate::document_projection::project_document(&(txn.datastore()?), &name, "").await?;
 
+        // A collection created with `@docIDBitmap` has no document yet, so its
+        // bitmap is built here, deterministically empty, exactly as an open
+        // builds it for a collection that already exists
+        // (`docid::bitmap::rebuild`).
+        if schema.docid_bitmap {
+            crate::docid::bitmap::rebuild(&txn.datastore()?, schema.root_id, [], []).await?;
+        }
+
         if let Ok(cid) = cid::Cid::try_from(version_id.as_str()) {
             txn.stage_schema_head(collection_id.as_str(), cid, 1);
             let schema_heads = std::sync::Arc::clone(&self.schema_heads);

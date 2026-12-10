@@ -183,6 +183,17 @@ pub struct CollectionVersion {
     )]
     pub retention_max_depth: Option<u64>,
 
+    /// Whether this collection keeps a DocID bitmap that answers its unfiltered
+    /// `COUNT`. Node-local: it decides storage this node keeps, so it stays out
+    /// of the collection's identity (the CID), out of replication, and out of
+    /// the collection JSON a client reads (Go has no such field).
+    #[serde(
+        rename = "DocIDBitmap",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub docid_bitmap: bool,
+
     /// Whether the collection history is tracked as a single verifiable entity
     #[serde(rename = "IsBranchable", default)]
     pub is_branchable: bool,
@@ -281,6 +292,7 @@ impl CollectionVersion {
             downsample_retention: None,
             downsample_source: None,
             retention_max_depth: None,
+            docid_bitmap: false,
             is_branchable: false,
             is_embedded_only: false,
             is_placeholder: false,

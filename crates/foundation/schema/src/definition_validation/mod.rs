@@ -117,6 +117,7 @@ const UPDATE_VALIDATORS: &[Validator] = &[
     validate_source_belongs_to_host,
     validate_branchable_not_mutated,
     validate_chunks_not_modified,
+    validate_docid_bitmap_consistent,
 ];
 
 /// Validators that run on both create and update.

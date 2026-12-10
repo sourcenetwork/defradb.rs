@@ -29,6 +29,8 @@ const VECTOR_COUNTS: u8 = 7;
 const HEAD_SET: u8 = 8;
 const HEAD_SET_STATE: u8 = 9;
 const OWED: u8 = 10;
+const DOCID_BITMAP: u8 = 11;
+pub mod docid_bitmap;
 pub mod head_set;
 pub mod owed;
 pub mod vector;
@@ -168,6 +170,9 @@ impl MergeOperator for DefraMergeOperator {
         if kind == OWED {
             return owed::full(base, operands);
         }
+        if kind == DOCID_BITMAP {
+            return docid_bitmap::full(base, operands);
+        }
         if kind == DOCUMENT {
             // The operands are often far smaller than the base they land on,
             // and each fold of a part re-encodes its whole state. So fold a
@@ -296,6 +301,9 @@ impl MergeOperator for DefraMergeOperator {
         if let Some((OWED, _)) = decode(operand) {
             return owed::touches(operand, parts);
         }
+        if let Some((DOCID_BITMAP, _)) = decode(operand) {
+            return docid_bitmap::touches();
+        }
         let Some((DOCUMENT, bytes)) = decode(operand) else {
             return true;
         };
@@ -314,6 +322,9 @@ impl MergeOperator for DefraMergeOperator {
         }
         if matches!(decode(left), Some((OWED, _))) {
             return owed::fold(left, right);
+        }
+        if matches!(decode(left), Some((DOCID_BITMAP, _))) {
+            return docid_bitmap::fold(left, right);
         }
         if let (Some((DOCUMENT, left)), Some((DOCUMENT, right))) = (decode(left), decode(right)) {
             let mut left = StoredDocument::decode(left)?;

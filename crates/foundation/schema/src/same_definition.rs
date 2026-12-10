@@ -70,6 +70,8 @@ fn shape(version: &CollectionVersion, pool: &[CollectionVersion]) -> CollectionV
     shaped.previous_version = None;
     shaped.policy_cid = None;
     shaped.is_active = true;
+    // Node-local storage choice, not part of what the collection defines.
+    shaped.docid_bitmap = false;
     shaped.is_placeholder = false;
     shaped.root_id = 0;
     shaped

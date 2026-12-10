@@ -180,6 +180,7 @@ where
             ops.push(op[0].clone());
         }
 
+        let disabled_roots = apply_docid_bitmap_to_every_version(&mut patched, &versions, &ops)?;
         let explicitly_active = explicitly_activated(&ops);
         let explicitly_bound = explicitly_bound(&ops);
         let mut new_versions = Vec::with_capacity(patched.len());
@@ -210,6 +211,14 @@ where
                     new_versions.push(new_schema);
                 }
             }
+        }
+        // A patch that turns the bitmap off deletes the root's value and its
+        // built marker now, in the patch's transaction: a count from the next
+        // request on checks the flag and scans. Enabling only takes effect at
+        // the next open, which rebuilds the bitmap before any writer exists.
+        for collection_short_id in disabled_roots {
+            let datastore = txn.datastore()?;
+            let _ = crate::docid::bitmap::disable(&datastore, collection_short_id).await?;
         }
         let present: RapidHashSet<&str> = new_versions
             .iter()
@@ -519,6 +528,133 @@ fn explicitly_bound(ops: &[Value]) -> RapidHashSet<&str> {
         .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/Policy"))
         .filter(|version_id| !version_id.contains('/'))
         .collect()
+}
+
+/// Make every version of one collection root agree on `@docIDBitmap`.
+///
+/// The bitmap is keyed by the root's short ID, so a root keeps one for all its
+/// versions or none: activating a version that disagreed would change what an
+/// unfiltered `COUNT` means, and an open would rebuild or drop the root's
+/// bitmap depending on which version it read.
+///
+/// A patch that writes the flag on any version of a root sets that value on all
+/// of them. A patch that writes both values, on two versions of one root, has
+/// contradictory intent and is refused, naming the collection.
+///
+/// Returns the roots the patch turned the bitmap off for, whose value and
+/// marker the caller deletes in the patch's transaction.
+fn apply_docid_bitmap_to_every_version(
+    patched: &mut RapidHashMap<String, CollectionVersion>,
+    versions: &RapidHashMap<String, CollectionVersion>,
+    ops: &[Value],
+) -> Result<Vec<u32>> {
+    // The flag each root's patch writes, by collection ID. A version the patch
+    // adds and flags counts as a write; one it adds unflagged writes nothing,
+    // since an absent flag reads the same as an explicit `false`.
+    let mut written: RapidHashMap<String, bool> = RapidHashMap::default();
+    let mut write = |collection_id: &str, name: &str, flag: bool| -> Result<()> {
+        if written.get(collection_id).is_some_and(|held| *held != flag) {
+            return Err(Error::InvalidPatch(format!(
+                "a patch cannot give one collection's versions different @docIDBitmap values. Collection: {name}"
+            )));
+        }
+        written.insert(collection_id.to_string(), flag);
+        Ok(())
+    };
+    for op in ops {
+        let Some(kind) = op.get("op").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(path) = op.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(version_id) = path
+            .strip_prefix('/')
+            .and_then(|rest| rest.strip_suffix("/DocIDBitmap"))
+            .filter(|version_id| !version_id.contains('/'))
+        else {
+            continue;
+        };
+        let Some(version) = patched.get(version_id) else {
+            continue;
+        };
+        // Only a write of this path counts. A `test` asserts, and `copy` and
+        // `move` carry a value the patch already applied to `patched`.
+        if !matches!(kind, "add" | "replace" | "remove" | "copy" | "move") {
+            continue;
+        }
+        // A `move` also clears the flag at its source, which is as much a
+        // write as the one at its destination: the source root loses its
+        // bitmap unless the move is onto the same path.
+        if kind == "move" {
+            let from = op.get("from").and_then(Value::as_str).unwrap_or_default();
+            if from != path {
+                if let Some(source) = from
+                    .strip_prefix('/')
+                    .and_then(|rest| rest.strip_suffix("/DocIDBitmap"))
+                    .filter(|version_id| !version_id.contains('/'))
+                    .and_then(|version_id| patched.get(version_id))
+                {
+                    write(
+                        source.collection_id.as_str(),
+                        &source.name,
+                        source.docid_bitmap,
+                    )?;
+                }
+            }
+        }
+        let flag = if kind == "remove" {
+            // `remove` restores the default, which is off.
+            false
+        } else if let Some(value) = op.get("value") {
+            match value {
+                Value::Bool(flag) => *flag,
+                other => {
+                    return Err(Error::InvalidPatch(format!(
+                        "DocIDBitmap must be a boolean, not {other}. Collection: {}",
+                        version.name
+                    )));
+                }
+            }
+        } else {
+            // `copy` and `move` write no value of their own; the value the
+            // patch applied to `version` is the one to propagate.
+            version.docid_bitmap
+        };
+        write(version.collection_id.as_str(), &version.name, flag)?;
+    }
+    for (version_id, version) in patched.iter() {
+        if !versions.contains_key(version_id) && version.docid_bitmap {
+            write(version.collection_id.as_str(), &version.name, true)?;
+        }
+    }
+    if written.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // The short ID of each root the store holds, for the roots a patch may
+    // turn the bitmap off for.
+    let mut roots: RapidHashMap<&str, u32> = RapidHashMap::default();
+    for version in versions.values() {
+        roots
+            .entry(version.collection_id.as_str())
+            .or_insert(version.resolved_root_id());
+    }
+    let mut disabled = Vec::new();
+    for version in patched.values_mut() {
+        let Some(flag) = written.get(version.collection_id.as_str()).copied() else {
+            continue;
+        };
+        version.docid_bitmap = flag;
+        if !flag {
+            if let Some(short_id) = roots.get(version.collection_id.as_str()) {
+                if !disabled.contains(short_id) {
+                    disabled.push(*short_id);
+                }
+            }
+        }
+    }
+    Ok(disabled)
 }
 
 /// The collections the substituted operations name, in the order they first

@@ -51,6 +51,8 @@ pub struct CollectionJs<'a> {
     is_active: bool,
     #[serde(rename = "IsMaterialized")]
     is_materialized: bool,
+    #[serde(rename = "DocIDBitmap", skip_serializing_if = "std::ops::Not::not")]
+    docid_bitmap: bool,
     #[serde(rename = "IsBranchable")]
     is_branchable: bool,
     #[serde(rename = "IsEmbeddedOnly")]
@@ -175,6 +177,7 @@ impl<'a> From<&'a CollectionVersion> for CollectionJs<'a> {
             policy: collection.policy.as_ref().map(PolicyJs::from),
             is_active: collection.is_active,
             is_materialized: collection.is_materialized,
+            docid_bitmap: collection.docid_bitmap,
             is_branchable: collection.is_branchable,
             is_embedded_only: collection.is_embedded_only,
             is_placeholder: collection.is_placeholder,

@@ -13,6 +13,11 @@ use storage::keys::{
 
 use super::*;
 
+/// How many purged short IDs one bitmap merge operand carries. Scattered IDs
+/// each take their own range, so this keeps the operand far below regolith's
+/// `max_value_size` (256 KiB on the embedded profile).
+const PURGE_BITMAP_CHUNK: usize = 1000;
+
 impl<S> crate::database::DB<S>
 where
     S: Store,
@@ -184,6 +189,18 @@ where
         se_iter.close().await.map_err(Error::Storage)?;
         for key in se_keys {
             datastore.delete(&key).await.map_err(Error::from)?;
+        }
+
+        // One operand per chunk keeps every bitmap merge under the store's
+        // value-size limit when the purge names scattered documents (the
+        // truncate sweep chunks the same way).
+        for chunk in targets.chunks(PURGE_BITMAP_CHUNK) {
+            crate::docid::bitmap::remove_many(
+                &datastore,
+                collection.schema(),
+                chunk.iter().map(|(doc_short_id, _, _)| *doc_short_id),
+            )
+            .await?;
         }
 
         for (doc_short_id, canonical_doc_id, aliases) in &targets {

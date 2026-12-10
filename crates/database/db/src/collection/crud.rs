@@ -693,6 +693,8 @@ impl Collection {
         // Store schema version
         self.store_version(datastore, doc_short_id).await?;
 
+        crate::docid::bitmap::add(datastore, self.schema(), doc_short_id).await?;
+
         crate::document_projection::project_document(datastore, self.name(), &doc_id.to_string())
             .await?;
 
@@ -791,6 +793,8 @@ impl Collection {
         // Delete document
         datastore.delete(&key).await.map_err(Error::from)?;
 
+        crate::docid::bitmap::remove(datastore, self.schema(), doc_short_id).await?;
+
         // Delete schema version
         self.delete_version(datastore, doc_short_id).await?;
 
@@ -886,7 +890,10 @@ impl Collection {
             .cloned()
             .ok_or_else(|| Error::InvalidDocument("Document must have an ID".into()))?;
 
-        if !self.is_deleted(datastore, doc_short_id).await? {
+        // Nothing below writes the deletion marker, so this one read also
+        // decides the bitmap mark.
+        let is_deleted = self.is_deleted(datastore, doc_short_id).await?;
+        if !is_deleted {
             self.claim_series(datastore, doc).await?;
         }
 
@@ -920,6 +927,12 @@ impl Collection {
         let version = doc.collection_version_id().unwrap_or(&self.def.version_id);
         self.store_document_version(datastore, doc_short_id, version)
             .await?;
+
+        if is_deleted {
+            crate::docid::bitmap::remove(datastore, self.schema(), doc_short_id).await?;
+        } else {
+            crate::docid::bitmap::add(datastore, self.schema(), doc_short_id).await?;
+        }
 
         Ok(doc_id)
     }

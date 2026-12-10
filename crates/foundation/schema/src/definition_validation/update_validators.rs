@@ -461,3 +461,33 @@ pub(super) fn validate_branchable_not_mutated(
     }
     errs
 }
+
+/// Every version of one collection root agrees on `@docIDBitmap`.
+///
+/// The bitmap is keyed by the root's short ID, so a root keeps one for all its
+/// versions or none. Activating a version that disagreed would change what an
+/// unfiltered count means, and the open would rebuild or drop the root's bitmap
+/// depending on which version it read.
+pub(super) fn validate_docid_bitmap_consistent(
+    new_state: &DefinitionState,
+    _old_state: &DefinitionState,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    let mut by_collection: RapidHashMap<&str, (&str, bool)> = RapidHashMap::new();
+    for col in &new_state.collections {
+        match by_collection.get(col.collection_id.as_str()) {
+            Some((first_version, enabled)) if *enabled != col.docid_bitmap => errs.push(format!(
+                "versions of one collection must agree on @docIDBitmap. Collection: {}, version {} and version {}",
+                col.name, first_version, col.version_id
+            )),
+            Some(_) => {}
+            None => {
+                by_collection.insert(
+                    col.collection_id.as_str(),
+                    (col.version_id.as_str(), col.docid_bitmap),
+                );
+            }
+        }
+    }
+    errs
+}
