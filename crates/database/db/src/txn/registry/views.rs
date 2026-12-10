@@ -545,7 +545,7 @@ where
     async fn mark_stale_view_acp_cleanup_claims(self: &Arc<Self>, ids: &[String]) -> bool {
         let db = self.clone();
         let ids = ids.to_vec();
-        let result = self
+        let result: Result<bool> = self
             .transact_db_with_txn(move |txn| {
                 let db = db.clone();
                 let ids = ids.clone();
