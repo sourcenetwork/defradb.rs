@@ -278,34 +278,13 @@ where
             );
         }
 
-        // For patched versions, set previous_version to point to the head
-        // (previous version CID). A placeholder created by an earlier
-        // migration registration may name that same head and carry the
-        // transform between them; the incoming block does not, so keep the
-        // transform when the predecessor agrees.
         if let Some(head_cid) = block
             .heads
             .as_ref()
             .and_then(|heads| heads.first())
             .map(|head| head.to_string())
         {
-            let transform_for_head = |source: Option<&schema::CollectionSource>| {
-                source
-                    .filter(|source| source.source_collection_id == head_cid)
-                    .and_then(|source| source.transform.clone())
-            };
-            let placeholder_transform = self
-                .db
-                .get_collection_by_version_id_full(&version_id)
-                .await
-                .map_err(MergeError::Database)?
-                .filter(|existing| existing.schema().is_placeholder)
-                .and_then(|existing| {
-                    transform_for_head(existing.schema().previous_version.as_ref())
-                });
-            let mut source = CollectionSource::new(head_cid);
-            source.transform = placeholder_transform;
-            schema.previous_version = Some(source);
+            schema.previous_version = Some(CollectionSource::new(head_cid));
         }
 
         // Views (collections with a query_select) are non-materialized and carry query metadata.
@@ -369,30 +348,30 @@ where
             return Ok(MergeOutcome::rejected(error.to_string()));
         }
 
-        // A version this node already holds is not rebuilt. The local record
-        // commits to at least what the block carries, and holds what the
-        // block cannot: whether it is active, its indexes, its policy. The
-        // cache gate below would keep a rebuilt copy out of the cache, but
-        // the systemstore write is what a restart reads.
-        if self
-            .db
-            .get_collection_by_version_id_full(&version_id)
-            .await
-            .map_err(MergeError::Database)?
-            .is_some_and(|existing| !existing.schema().is_placeholder)
-        {
-            tracing::debug!(
-                collection_name = %collection_name,
-                version_id = %version_id,
-                "Synced collection definition already held; nothing rebuilt"
-            );
-            return Ok(MergeOutcome::Merged);
-        }
-
         // Store in systemstore
         let txn = self.db.new_txn(false).await.map_err(MergeError::Database)?;
         {
             let systemstore = txn.systemstore().map_err(MergeError::Database)?;
+            let existing =
+                crate::definition::loader::get_collection_by_version_id(&systemstore, &version_id)
+                    .await
+                    .map_err(MergeError::Database)?;
+            // A held definition carries local commitments the delta cannot rebuild.
+            if existing
+                .as_ref()
+                .is_some_and(|existing| !existing.is_placeholder)
+            {
+                return Ok(MergeOutcome::Merged);
+            }
+            if let (Some(placeholder), Some(source)) =
+                (existing.as_ref(), schema.previous_version.as_mut())
+            {
+                source.transform = placeholder
+                    .previous_version
+                    .as_ref()
+                    .filter(|previous| previous.source_collection_id == source.source_collection_id)
+                    .and_then(|previous| previous.transform.clone());
+            }
             if let Some(error) = self.chunk_parent_error(&systemstore, &schema).await? {
                 return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
             }
@@ -425,6 +404,19 @@ where
                 .map_err(|e| {
                     MergeError::Storage(format!("Failed to store version index: {}", e))
                 })?;
+
+            if let Some(replaced) =
+                existing.filter(|existing| existing.collection_id != collection_id)
+            {
+                let stale_index_key =
+                    CollectionVersionKey::new(&replaced.collection_id, &version_id);
+                systemstore
+                    .delete(&stale_index_key.bytes())
+                    .await
+                    .map_err(|e| {
+                        MergeError::Storage(format!("Failed to remove stale version index: {}", e))
+                    })?;
+            }
         }
         // Add to runtime cache so it's visible via list_collections/get_collection.
         // Synced collections are inactive but still need to be in the cache for
