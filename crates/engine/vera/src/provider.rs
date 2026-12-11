@@ -403,11 +403,15 @@ pub trait VeraProvider: MaybeSendSync {
         false
     }
 
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        None
+    }
+
     async fn register_bound_view_objects(
         &self,
         _token: &str,
         _objects: &[acp::AcpObject<'_>],
-        _id: acp::AppAttemptId,
+        _permit: acp::ViewRegistrationPermit,
     ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
         (
             Err(ProviderError::Unsupported("bound view registration".into())),

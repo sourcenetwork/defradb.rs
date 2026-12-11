@@ -14,6 +14,19 @@ fn id(byte: u8) -> AppAttemptId {
     AppAttemptId::from_bytes([byte; 16])
 }
 
+struct Dispatch;
+
+#[async_trait::async_trait]
+impl acp::ViewRegistrationDispatch for Dispatch {
+    async fn release(
+        &self,
+        attempt: AppAttemptId,
+        journal: acp::ViewJournalId,
+    ) -> acp::Result<acp::ViewRegistrationPermit> {
+        Ok(acp::ViewRegistrationPermit { attempt, journal })
+    }
+}
+
 async fn register(
     acp: &dyn DocumentACP,
     owner: &Did,
@@ -30,6 +43,7 @@ async fn register(
                 start: 0,
                 len: 1,
             }],
+            &Dispatch,
         )
         .await;
     answer.result.expect("registration");

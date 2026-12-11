@@ -2,6 +2,66 @@ use keyring::{FileKeyring, Keyring};
 
 use super::*;
 
+fn permit(worker: &NativeWorker, attempt: AppAttemptId) -> ViewRegistrationPermit {
+    ViewRegistrationPermit {
+        attempt,
+        journal: worker.journal_id(),
+    }
+}
+
+#[test]
+fn journal_identity_distinguishes_a_new_directory_using_the_same_signer() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();
+    let original = root.path().join("original");
+    let fresh = root.path().join("fresh");
+    let mut worker = NativeWorker::open(&original, &keyring, 9001).unwrap();
+    let did = worker.did().to_owned();
+    let journal = worker.journal_id();
+    std::fs::create_dir(&fresh).unwrap();
+    std::fs::copy(original.join("state.json"), fresh.join("state.json")).unwrap();
+    let attempt = AppAttemptId::from_bytes([11; 16]);
+    let permit = permit(&worker, attempt);
+    let prepared = worker
+        .prepare_bound(permit, Address::ZERO, Bytes::new())
+        .unwrap();
+    worker.validate_bound_send(&prepared).unwrap();
+    drop(worker);
+    let reopened = NativeWorker::open(&original, &keyring, 9001).unwrap();
+    assert_eq!(reopened.journal_id(), journal);
+    reopened.validate_bound_send(&prepared).unwrap();
+    let mut replacement = NativeWorker::open(&fresh, &keyring, 9001).unwrap();
+    assert_eq!(replacement.did(), did);
+    assert_ne!(replacement.journal_id(), journal);
+    assert!(replacement
+        .prepare_bound(permit, Address::ZERO, Bytes::new())
+        .is_err());
+    assert!(replacement.validate_bound_send(&prepared).is_err());
+    assert!(replacement.pending().is_none());
+}
+
+#[test]
+fn an_old_backup_keeps_its_journal_identity_but_can_miss_an_attempt() {
+    let root = tempfile::tempdir().unwrap();
+    let keyring = FileKeyring::open(root.path().join("keys"), b"password").unwrap();
+    let original = root.path().join("original");
+    let backup = root.path().join("backup");
+    let mut worker = NativeWorker::open(&original, &keyring, 9001).unwrap();
+    std::fs::create_dir(&backup).unwrap();
+    for name in ["state.json", "application-journal-identity.json"] {
+        std::fs::copy(original.join(name), backup.join(name)).unwrap();
+    }
+    let attempt = AppAttemptId::from_bytes([12; 16]);
+    let prepared = worker
+        .prepare_bound(permit(&worker, attempt), Address::ZERO, Bytes::new())
+        .unwrap();
+    drop(worker);
+    let restored = NativeWorker::open(&backup, &keyring, 9001).unwrap();
+    restored.require_journal(prepared.journal).unwrap();
+    assert!(restored.bound_preparation(attempt).unwrap().is_none());
+    assert!(restored.validate_bound_send(&prepared).is_err());
+}
+
 #[test]
 fn reservation_recovers_before_an_identical_caller_can_use_the_slot() {
     let root = tempfile::tempdir().unwrap();
@@ -20,9 +80,15 @@ fn reservation_recovers_before_an_identical_caller_can_use_the_slot() {
     let original = worker.bound_preparation(first).unwrap().unwrap();
     assert_eq!(original.sequence, 0);
     assert!(worker.prepare(target, data.clone()).is_err());
-    assert!(worker.prepare_bound(twin, target, data.clone()).is_err());
     assert!(worker
-        .prepare_bound(first, target, Bytes::from_static(b"different request"))
+        .prepare_bound(permit(&worker, twin), target, data.clone())
+        .is_err());
+    assert!(worker
+        .prepare_bound(
+            permit(&worker, first),
+            target,
+            Bytes::from_static(b"different request")
+        )
         .is_err());
     assert!(worker
         .acknowledge_app_handoff(first, original.submission)
@@ -30,7 +96,12 @@ fn reservation_recovers_before_an_identical_caller_can_use_the_slot() {
     drop(worker);
 
     let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
-    assert_eq!(worker.prepare_bound(first, target, data).unwrap(), original);
+    assert_eq!(
+        worker
+            .prepare_bound(permit(&worker, first), target, data)
+            .unwrap(),
+        original
+    );
     assert!(worker.bound_preparation(twin).unwrap().is_none());
 }
 
@@ -43,7 +114,9 @@ fn an_unbound_pending_wire_cannot_be_retagged() {
     let data = Bytes::from_static(b"same request");
     worker.prepare(Address::ZERO, data.clone()).unwrap();
     let id = AppAttemptId::from_bytes([3; 16]);
-    assert!(worker.prepare_bound(id, Address::ZERO, data).is_err());
+    assert!(worker
+        .prepare_bound(permit(&worker, id), Address::ZERO, data)
+        .is_err());
     assert!(worker.bound_preparation(id).unwrap().is_none());
 }
 
@@ -75,7 +148,7 @@ fn handoff_outlives_the_sdk_slot_and_replay_journal() {
     let calldata = Bytes::from_static(b"delegate:private-bearer-token");
     let mut worker = NativeWorker::open(&directory, &keyring, 9001).unwrap();
     let prepared = worker
-        .prepare_bound(id, Address::ZERO, calldata.clone())
+        .prepare_bound(permit(&worker, id), Address::ZERO, calldata.clone())
         .unwrap();
     let confirmation = BoundConfirmation {
         submission: prepared.submission,
@@ -109,16 +182,16 @@ fn handoff_outlives_the_sdk_slot_and_replay_journal() {
     assert!(stored["record"].get("calldata").is_none());
     assert_eq!(
         worker
-            .prepare_bound(id, Address::ZERO, calldata.clone())
+            .prepare_bound(permit(&worker, id), Address::ZERO, calldata.clone())
             .unwrap()
             .submission,
         prepared.submission
     );
     assert!(worker
-        .prepare_bound(id, Address::ZERO, Bytes::new())
+        .prepare_bound(permit(&worker, id), Address::ZERO, Bytes::new())
         .is_err());
     assert!(worker
-        .prepare_bound(id, Address::repeat_byte(1), calldata)
+        .prepare_bound(permit(&worker, id), Address::repeat_byte(1), calldata)
         .is_err());
     assert_eq!(
         worker.bound_preparation(id).unwrap().unwrap().confirmation,
@@ -126,7 +199,7 @@ fn handoff_outlives_the_sdk_slot_and_replay_journal() {
     );
     let next = AppAttemptId::from_bytes([7; 16]);
     let next_prepared = worker
-        .prepare_bound(next, Address::ZERO, Bytes::new())
+        .prepare_bound(permit(&worker, next), Address::ZERO, Bytes::new())
         .unwrap();
     assert_eq!(next_prepared.sequence, 1);
     assert_ne!(next_prepared.submission, prepared.submission);
@@ -158,7 +231,7 @@ fn uncertain_reservation_write_disables_the_worker_until_reopen() {
     worker.bindings.fail_after_replace = true;
     let id = AppAttemptId::from_bytes([6; 16]);
     assert!(worker
-        .prepare_bound(id, Address::ZERO, Bytes::new())
+        .prepare_bound(permit(&worker, id), Address::ZERO, Bytes::new())
         .is_err());
     assert!(worker.bound_preparation(id).is_err());
     assert!(worker.prepare(Address::ZERO, Bytes::new()).is_err());
@@ -167,7 +240,7 @@ fn uncertain_reservation_write_disables_the_worker_until_reopen() {
     assert!(worker.bound_preparation(id).unwrap().is_some());
     assert!(worker.prepare(Address::ZERO, Bytes::new()).is_err());
     assert!(worker
-        .prepare_bound(id, Address::ZERO, Bytes::new())
+        .prepare_bound(permit(&worker, id), Address::ZERO, Bytes::new())
         .is_ok());
 }
 
@@ -183,7 +256,7 @@ fn a_failed_reservation_rename_removes_only_its_staging_file() {
     let id = AppAttemptId::from_bytes([9; 16]);
     let payload = Bytes::from_static(b"bearer at reservation");
     let error = worker
-        .prepare_bound(id, Address::ZERO, payload)
+        .prepare_bound(permit(&worker, id), Address::ZERO, payload)
         .unwrap_err();
     assert!(matches!(error, ProviderError::Unavailable(reason)
         if reason.contains("injected Vera reservation failure before rename")));

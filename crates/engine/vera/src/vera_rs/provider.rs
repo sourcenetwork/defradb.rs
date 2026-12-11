@@ -71,6 +71,7 @@ pub struct VeraRsProvider {
     /// Where the provider stands with the deployment's terms.
     follower: Arc<Follower>,
     worker_did: String,
+    view_journal_id: acp::ViewJournalId,
     actor_did: String,
     deployment: u64,
     /// The deployment's genesis identity: configured, given by the hosted
@@ -344,6 +345,7 @@ impl VeraRsProvider {
         admission::actor_key(signer.as_ref())?;
         let actor_did = did_spelling::defra(signer.did()).into_owned();
         let worker_did = worker.did().to_owned();
+        let view_journal_id = worker.journal_id();
         let deployment = worker.deployment_id();
         let mut worker = worker;
         let follow = Follow::from_journal(worker.confirmed());
@@ -386,6 +388,7 @@ impl VeraRsProvider {
             worker,
             follower,
             worker_did,
+            view_journal_id,
             actor_did,
             deployment,
             genesis_id,
@@ -785,13 +788,17 @@ impl VeraProvider for VeraRsProvider {
         true
     }
 
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        Some(self.view_journal_id)
+    }
+
     async fn register_bound_view_objects(
         &self,
         token: &str,
         objects: &[acp::AcpObject<'_>],
-        id: acp::AppAttemptId,
+        permit: acp::ViewRegistrationPermit,
     ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
-        self.send_bound_registration(token, objects, id).await
+        self.send_bound_registration(token, objects, permit).await
     }
 
     async fn view_registration_outcome(

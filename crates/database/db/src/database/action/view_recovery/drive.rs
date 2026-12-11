@@ -73,7 +73,7 @@ where
         {
             return Err(Error::Other(error));
         }
-        Ok(())
+        self.resume_view_registrations().await
     }
 }
 

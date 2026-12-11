@@ -1,16 +1,18 @@
 //! Bounded receipt recovery for standalone and parked view registrations.
 
 use std::cell::Cell;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use futures::future::LocalBoxFuture;
 use rapidhash::RapidHashSet;
 use storage::corekv::{IterOptions, Store};
 
-use super::{cleanup_key, ViewCleanupCheckpoint, CLEANUP_PREFIX};
+use super::{cleanup_key, RegistrationEdit, CLEANUP_PREFIX};
 use crate::database::DB;
 use crate::error::{Error, Result};
 use crate::owed::{Drive, PageSize, Progress, Target, TurnReport};
+use crate::txn::ViewRegistrationCheckpointKey;
 
 const TARGET: Target = Target {
     kind: "view-registrations",
@@ -30,6 +32,37 @@ impl<S> DB<S>
 where
     S: Store + 'static,
 {
+    pub(super) async fn resume_view_registrations(self: &Arc<Self>) -> Result<()> {
+        let saved = &self.active_actions.view_registration_resume_after;
+        let start = saved.load(Ordering::Relaxed);
+        let drive = ViewRegistrationDrive {
+            db: Arc::downgrade(self),
+            after: Cell::new(start.checked_sub(1)),
+        };
+        let report = drive
+            .turn(
+                self,
+                TARGET.kind,
+                TARGET,
+                4,
+                RapidHashSet::default(),
+                PageSize::default(),
+            )
+            .await;
+        let end = drive
+            .after
+            .into_inner()
+            .and_then(|id| id.checked_add(1))
+            .unwrap_or(0);
+        let _ = saved.compare_exchange(start, end, Ordering::Relaxed, Ordering::Relaxed);
+        if let Some(error) = report
+            .broke
+            .or_else(|| report.failed.into_iter().next().map(|(_, error)| error))
+        {
+            return Err(Error::Other(error));
+        }
+        Ok(())
+    }
     pub(crate) fn view_registration_drive(self: &Arc<Self>) -> Box<dyn Drive<S>> {
         Box::new(ViewRegistrationDrive {
             db: Arc::downgrade(self),
@@ -43,18 +76,13 @@ where
             Err(Error::ActionInProgress { .. }) => return Ok(false),
             Err(error) => return Err(error),
         };
-        let txn = self.new_txn(true).await?;
-        let system = txn.systemstore()?;
-        let current = system.get(&cleanup_key(id)).await?;
-        drop(system);
-        txn.discard()?;
-        let Some(bytes) = current else {
-            return Ok(true);
-        };
-        let cleanup: ViewCleanupCheckpoint = serde_json::from_slice(&bytes)
-            .map_err(|error| Error::Serialization(error.to_string()))?;
-        self.recover_bound_view_registrations(None, Some(id), cleanup)
-            .await
+        let cleanup = self
+            .edit_registration_checkpoint(
+                ViewRegistrationCheckpointKey::Standalone(id),
+                RegistrationEdit::CancelPlanned,
+            )
+            .await?;
+        self.recover_bound_view_registrations(id, cleanup).await
     }
 }
 

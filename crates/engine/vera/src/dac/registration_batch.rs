@@ -13,7 +13,8 @@
 
 use acp::{
     AcpObject, AppAttemptId, RegistrationFailure, VeraRegistrationReceipt, ViewRegistrationAnswer,
-    ViewRegistrationAttempt, ViewRegistrationHandoff,
+    ViewRegistrationAttempt, ViewRegistrationDispatch, ViewRegistrationHandoff,
+    ViewRegistrationPermit,
 };
 use identity::Did;
 
@@ -27,7 +28,9 @@ impl VeraDocumentACP {
         identity: &Did,
         objects: &[AcpObject<'_>],
     ) -> ViewRegistrationAnswer {
-        self.register_view_attempts(identity, objects, &[]).await.0
+        self.register_view_attempts(identity, objects, &[], None)
+            .await
+            .0
     }
 
     pub(super) async fn register_view_attempts(
@@ -35,6 +38,7 @@ impl VeraDocumentACP {
         identity: &Did,
         objects: &[AcpObject<'_>],
         attempts: &[ViewRegistrationAttempt],
+        dispatch: Option<&dyn ViewRegistrationDispatch>,
     ) -> (ViewRegistrationAnswer, Vec<ViewRegistrationHandoff>) {
         let mut answer = ViewRegistrationAnswer {
             result: Ok(()),
@@ -44,7 +48,14 @@ impl VeraDocumentACP {
         };
         let mut handoffs = Vec::new();
         answer.result = self
-            .register_view_batches(identity, objects, &mut answer, attempts, &mut handoffs)
+            .register_view_batches(
+                identity,
+                objects,
+                &mut answer,
+                attempts,
+                dispatch,
+                &mut handoffs,
+            )
             .await;
         (answer, handoffs)
     }
@@ -55,6 +66,7 @@ impl VeraDocumentACP {
         objects: &[AcpObject<'_>],
         answer: &mut ViewRegistrationAnswer,
         attempts: &[ViewRegistrationAttempt],
+        dispatch: Option<&dyn ViewRegistrationDispatch>,
         handoffs: &mut Vec<ViewRegistrationHandoff>,
     ) -> acp::Result<()> {
         if objects.is_empty() {
@@ -72,11 +84,10 @@ impl VeraDocumentACP {
                         .is_ok()
                 })
             {
-                let attempt = attempt_for(attempts, offset, listed.len())?;
-                match self
-                    .send_view_batch(&token, listed, attempt, handoffs)
-                    .await
-                {
+                let permit = self
+                    .release_attempt(attempts, dispatch, offset, listed.len())
+                    .await?;
+                match self.send_view_batch(&token, listed, permit, handoffs).await {
                     Ok(receipt) => {
                         record_receipt(answer, offset..offset + listed.len(), receipt);
                         continue;
@@ -99,13 +110,9 @@ impl VeraDocumentACP {
                 };
                 self.admit_for(identity.as_str(), &token, &command(object))
                     .map_err(|error| RegistrationFailure::new(index, error))?;
+                let permit = self.release_attempt(attempts, dispatch, index, 1).await?;
                 match self
-                    .send_view_batch(
-                        &token,
-                        std::slice::from_ref(object),
-                        attempt_for(attempts, index, 1)?,
-                        handoffs,
-                    )
+                    .send_view_batch(&token, std::slice::from_ref(object), permit, handoffs)
                     .await
                 {
                     Ok(receipt) => record_receipt(answer, index..index + 1, receipt),
@@ -125,11 +132,51 @@ impl VeraDocumentACP {
         Ok(())
     }
 
+    async fn release_attempt(
+        &self,
+        attempts: &[ViewRegistrationAttempt],
+        dispatch: Option<&dyn ViewRegistrationDispatch>,
+        start: usize,
+        len: usize,
+    ) -> acp::Result<Option<ViewRegistrationPermit>> {
+        let Some(attempt) = attempt_for(attempts, start, len)? else {
+            if dispatch.is_some() && self.provider.binds_view_registrations() {
+                return Err(RegistrationFailure::new(
+                    start,
+                    acp::Error::Storage("a bound view registration has no planned attempt".into()),
+                )
+                .into());
+            }
+            return Ok(None);
+        };
+        let (Some(dispatch), Some(journal)) = (dispatch, self.provider.view_journal_id()) else {
+            return Err(RegistrationFailure::new(
+                start,
+                acp::Error::Storage(
+                    "a bound view registration has no dispatch checkpoint or journal".into(),
+                ),
+            )
+            .into());
+        };
+        let permit = dispatch
+            .release(attempt, journal)
+            .await
+            .map_err(|error| RegistrationFailure::new(start, error))?;
+        if permit.attempt != attempt || permit.journal != journal {
+            return Err(RegistrationFailure::new(
+                start,
+                acp::Error::ViewRegistrationDispatchClosed,
+            )
+            .into());
+        }
+        Ok(Some(permit))
+    }
+
     async fn send_view_batch(
         &self,
         token: &str,
         objects: &[AcpObject<'_>],
-        attempt: Option<AppAttemptId>,
+        permit: Option<ViewRegistrationPermit>,
         handoffs: &mut Vec<ViewRegistrationHandoff>,
     ) -> crate::Result<Option<VeraRegistrationReceipt>> {
         let owned: Vec<_> = objects
@@ -155,10 +202,10 @@ impl VeraDocumentACP {
                         },
                     )
                     .collect();
-                Ok(match attempt {
-                    Some(id) => {
+                Ok(match permit {
+                    Some(permit) => {
                         let (result, handoff) = provider
-                            .register_bound_view_objects(&token, &refs, id)
+                            .register_bound_view_objects(&token, &refs, permit)
                             .await;
                         (
                             result.map(|()| {

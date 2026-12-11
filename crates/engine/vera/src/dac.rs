@@ -657,16 +657,21 @@ impl DocumentACP for VeraDocumentACP {
             .flatten()
     }
 
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        self.provider.view_journal_id()
+    }
+
     async fn register_bound_view_objects(
         &self,
         identity: &Did,
         objects: &[acp::AcpObject<'_>],
         attempts: &[acp::ViewRegistrationAttempt],
+        dispatch: &dyn acp::ViewRegistrationDispatch,
     ) -> (
         acp::ViewRegistrationAnswer,
         Vec<acp::ViewRegistrationHandoff>,
     ) {
-        self.register_view_attempts(identity, objects, attempts)
+        self.register_view_attempts(identity, objects, attempts, Some(dispatch))
             .await
     }
 

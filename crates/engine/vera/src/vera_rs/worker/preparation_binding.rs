@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use acp::AppAttemptId;
+use acp::{AppAttemptId, ViewJournalId};
 use alloy_primitives::{Address, Bytes, Keccak256, B256};
 use serde::{Deserialize, Serialize};
 use vera_domain::NativeTx;
@@ -70,6 +70,7 @@ struct Stored<T> {
     version: u8,
     worker: String,
     deployment: u64,
+    journal: ViewJournalId,
     record: T,
 }
 
@@ -77,6 +78,7 @@ pub(super) struct Bindings {
     directory: PathBuf,
     worker: String,
     deployment: u64,
+    journal: ViewJournalId,
     active: Option<Reservation>,
     #[cfg(test)]
     pub(super) fail_after_replace: bool,
@@ -88,14 +90,13 @@ impl Bindings {
     pub(super) fn open(
         directory: &Path,
         journal: &vera_client::NativeWorker,
+        journal_id: ViewJournalId,
     ) -> crate::Result<Self> {
-        // A prior writer may have seen an error after rename. Make the
-        // directory entries for both the SDK and our files durable first.
-        sync_directory(directory)?;
         let mut bindings = Self {
             directory: directory.to_owned(),
             worker: journal.did().to_owned(),
             deployment: journal.deployment_id(),
+            journal: journal_id,
             active: None,
             #[cfg(test)]
             fail_after_replace: false,
@@ -231,6 +232,7 @@ impl Bindings {
         if stored.version != VERSION
             || stored.worker != self.worker
             || stored.deployment != self.deployment
+            || stored.journal != self.journal
         {
             return Err(failure(
                 "Vera application journal belongs to another worker",
@@ -247,6 +249,7 @@ impl Bindings {
             version: VERSION,
             worker: self.worker.clone(),
             deployment: self.deployment,
+            journal: self.journal,
             record: entry,
         })
         .map_err(failure)?;

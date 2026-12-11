@@ -27,6 +27,15 @@ use crate::outbox::{OwedAuthority, OwedState};
 use crate::pending::PendingRegistration;
 use crate::recovery::RecoveryFact;
 
+pub(super) enum RegistrationMode<'request> {
+    Legacy,
+    View,
+    Bound(
+        &'request [crate::ViewRegistrationAttempt],
+        &'request dyn crate::ViewRegistrationDispatch,
+    ),
+}
+
 impl<S> ExternalDocumentAcp<S>
 where
     S: Store + 'static,
@@ -35,7 +44,7 @@ where
         &self,
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
-        view: Option<&[crate::ViewRegistrationAttempt]>,
+        mode: RegistrationMode<'_>,
     ) -> (
         crate::ViewRegistrationAnswer,
         Vec<crate::ViewRegistrationHandoff>,
@@ -63,12 +72,18 @@ where
                 Vec::new(),
             );
         }
-        let (sent, handoffs) = if let Some(attempts) = view {
-            self.provider
-                .register_bound_view_objects(identity, objects, attempts)
-                .await
-        } else {
-            (
+        let view = !matches!(mode, RegistrationMode::Legacy);
+        let (sent, handoffs) = match mode {
+            RegistrationMode::Bound(attempts, dispatch) => {
+                self.provider
+                    .register_bound_view_objects(identity, objects, attempts, dispatch)
+                    .await
+            }
+            RegistrationMode::View => (
+                self.provider.register_view_objects(identity, objects).await,
+                Vec::new(),
+            ),
+            RegistrationMode::Legacy => (
                 crate::ViewRegistrationAnswer {
                     result: self.provider.register_objects(identity, objects).await,
                     created: Vec::new(),
@@ -76,9 +91,9 @@ where
                     receipts: Vec::new(),
                 },
                 Vec::new(),
-            )
+            ),
         };
-        if view.is_some() {
+        if view {
             let created: RapidHashSet<_> = sent.created.iter().copied().collect();
             let unattributed: RapidHashSet<_> = sent.unattributed.iter().copied().collect();
             let answers: Vec<_> = facts

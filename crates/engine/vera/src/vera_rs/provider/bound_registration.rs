@@ -2,7 +2,7 @@
 
 use acp::{
     AcpObject, AppAttemptId, VeraRegistrationReceipt, ViewRegistrationHandoff,
-    ViewRegistrationLookup,
+    ViewRegistrationLookup, ViewRegistrationPermit,
 };
 use alloy_primitives::{Bytes, B256};
 use regolith::sync::OwnedMutexGuard;
@@ -37,9 +37,12 @@ impl VeraRsProvider {
         &self,
         token: &str,
         objects: &[AcpObject<'_>],
-        id: AppAttemptId,
+        permit: ViewRegistrationPermit,
     ) -> (crate::Result<()>, Option<ViewRegistrationHandoff>) {
-        match self.confirm_bound_registration(token, objects, id).await {
+        match self
+            .confirm_bound_registration(token, objects, permit)
+            .await
+        {
             Ok((handoff, result)) => (result, Some(handoff)),
             Err(error) => (Err(error), None),
         }
@@ -49,10 +52,11 @@ impl VeraRsProvider {
         &self,
         token: &str,
         objects: &[AcpObject<'_>],
-        id: AppAttemptId,
+        permit: ViewRegistrationPermit,
     ) -> crate::Result<(ViewRegistrationHandoff, crate::Result<()>)> {
         let data = calldata(token, objects)?;
         let mut worker = self.locked_worker().await?;
+        worker.require_journal(permit.journal)?;
         if !worker.pending_is_bound() {
             if let Some(wire) = worker.pending().map(<[u8]>::to_vec) {
                 let (recovered, _) = self
@@ -64,12 +68,12 @@ impl VeraRsProvider {
         let (worker, prepared) = self
             .edge
             .spawn_blocking(move || {
-                let prepared = worker.prepare_bound(id, ACP_ADDRESS, data)?;
+                let prepared = worker.prepare_bound(permit, ACP_ADDRESS, data)?;
                 Ok::<_, ProviderError>((worker, prepared))
             })
             .await
             .map_err(unavailable)??;
-        self.resolve_bound_registration(worker, id, prepared)
+        self.resolve_bound_registration(worker, permit.attempt, prepared)
             .await?
             .ok_or_else(|| unavailable("the receipt is not known on the current term"))
     }
@@ -242,11 +246,15 @@ mod tests {
         let data = calldata("test-bearer", &objects).unwrap();
         let mut worker = provider.locked_worker().await.unwrap();
         let prepared_data = data.clone();
+        let permit = ViewRegistrationPermit {
+            attempt: owner,
+            journal: worker.journal_id(),
+        };
         provider
             .edge
             .spawn_blocking(move || {
                 worker
-                    .prepare_bound(owner, ACP_ADDRESS, prepared_data)
+                    .prepare_bound(permit, ACP_ADDRESS, prepared_data)
                     .unwrap();
             })
             .await
@@ -266,7 +274,26 @@ mod tests {
             Err(ProviderError::Unavailable(_))
         ));
         let (result, receipt) = provider
-            .send_bound_registration("test-bearer", &objects, twin)
+            .send_bound_registration(
+                "test-bearer",
+                &objects,
+                ViewRegistrationPermit {
+                    attempt: owner,
+                    journal: acp::ViewJournalId::from_bytes([99; 16]),
+                },
+            )
+            .await;
+        assert!(matches!(result, Err(ProviderError::Unavailable(_))));
+        assert!(receipt.is_none());
+        let (result, receipt) = provider
+            .send_bound_registration(
+                "test-bearer",
+                &objects,
+                ViewRegistrationPermit {
+                    attempt: twin,
+                    journal: provider.view_journal_id,
+                },
+            )
             .await;
         assert!(matches!(result, Err(ProviderError::Unavailable(_))));
         assert!(receipt.is_none());

@@ -67,6 +67,7 @@ pub struct ActionRegistry {
     pub active: HopscotchMap<ActionKey, (), RandomState>,
     view_delivered: HopscotchMap<ActionKey, u64, RandomState>,
     view_resume_after: AtomicU64,
+    view_registration_resume_after: AtomicU64,
 }
 
 impl Default for ActionRegistry {
@@ -75,6 +76,7 @@ impl Default for ActionRegistry {
             active: HopscotchMap::with_hasher(RandomState::default()),
             view_delivered: HopscotchMap::with_hasher(RandomState::default()),
             view_resume_after: AtomicU64::new(0),
+            view_registration_resume_after: AtomicU64::new(0),
         }
     }
 }

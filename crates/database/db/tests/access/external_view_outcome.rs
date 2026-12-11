@@ -423,6 +423,159 @@ async fn standalone_cleanup(store: &storage::RegolithStore) -> Option<serde_json
 }
 
 #[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
+fn a_replaced_or_older_journal_cannot_forget_a_released_view_attempt() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let original = RemoteAcp::new();
+        let origin = acp::ViewJournalId::from_bytes([3; 16]);
+        original.view_journal.set(origin).unwrap();
+        let (attempt, handoff) = {
+            let store = Arc::new(storage::RegolithStore::open(directory.path()).unwrap());
+            let node = super::external_registration::node(
+                store.clone(),
+                super::external_registration::gate(&original, store.clone()),
+                true,
+            )
+            .await;
+            let sdl = format!(
+                "{ONE_MATERIALIZED_VIEW}\n{}",
+                ONE_MATERIALIZED_VIEW.replace("UserView", "OtherView")
+            );
+            let error = add_view(&node.registry, &sdl).await.unwrap_err();
+            assert!(error.to_string().contains("bound answer lost"), "{error}");
+            assert_eq!(original.registered_objects(), 2);
+
+            let cleanup = standalone_cleanup(&store).await.unwrap();
+            let attempts = cleanup["AwaitingEvidence"]["attempts"].as_array().unwrap();
+            assert_eq!(attempts.len(), 1, "never-released singles must retire");
+            let attempt = serde_json::from_value(attempts[0]["id"].clone()).unwrap();
+            let handoff = original.view_handoffs.get(&attempt).unwrap();
+            let txn = store.new_txn(true).await.unwrap();
+            let mut owners = txn
+                .iterator(IterOptions::new().with_prefix(b"s/view-outcome/owner/".to_vec()))
+                .await
+                .unwrap();
+            assert!(
+                owners.next().await.unwrap().is_none(),
+                "terminal action keys must be released"
+            );
+            owners.close().await.unwrap();
+            txn.discard();
+            drop(node);
+            store.close().await.unwrap();
+            (attempt, handoff)
+        };
+        let store = Arc::new(storage::RegolithStore::open(directory.path()).unwrap());
+        for journal in [acp::ViewJournalId::from_bytes([4; 16]), origin] {
+            let missing = RemoteAcp::new();
+            missing.view_journal.set(journal).unwrap();
+            let node = super::external_registration::node(
+                store.clone(),
+                super::external_registration::gate(&missing, store.clone()),
+                false,
+            )
+            .await;
+            assert!(matches!(
+                missing.view_registration_outcome(attempt).await.unwrap(),
+                acp::ViewRegistrationLookup::Unbound
+            ));
+            node.db.resume_view_actions().await.unwrap();
+            let cleanup = standalone_cleanup(&store).await.unwrap();
+            assert_eq!(
+                cleanup["AwaitingEvidence"]["attempts"][0]["id"],
+                serde_json::to_value(attempt).unwrap()
+            );
+        }
+        let node = super::external_registration::node(
+            store.clone(),
+            super::external_registration::gate(&original, store.clone()),
+            false,
+        )
+        .await;
+        node.db.resume_view_actions().await.unwrap();
+        let cleanup = standalone_cleanup(&store).await.unwrap();
+        let receipts = cleanup["AwaitingAuthority"]["receipts"].as_array().unwrap();
+        assert_eq!(receipts.len(), 2);
+        for receipt in receipts {
+            assert_eq!(receipt[1], serde_json::to_value(handoff.receipt).unwrap());
+        }
+        assert!(!original.view_handoffs.contains_key(&attempt));
+        assert_eq!(
+            original.registered_objects(),
+            2,
+            "receipt recovery is not archive authority"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
+fn a_legacy_view_attempt_survives_a_miss_but_accepts_its_exact_handoff() {
+    workers::block_on(async {
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let provider = RemoteAcp::new();
+        let node = super::external_registration::node(
+            store.clone(),
+            super::external_registration::gate(&provider, store.clone()),
+            false,
+        )
+        .await;
+        let id = acp::AppAttemptId::from_bytes([5; 16]);
+        let object = serde_json::json!({
+            "policy_id": "remote-policy", "resource": "users", "object_id": "legacy-view"
+        });
+        let legacy = serde_json::json!({
+            "AwaitingEvidence": {
+                "creator": alice().to_string(),
+                "candidates": [&object],
+                "owned": [],
+                "attempts": [{"id": id, "objects": [&object], "handoff": null}],
+            }
+        });
+        let txn = node.db.new_txn(false).await.unwrap();
+        let key = [b"/view-outcome/cleanup/".as_slice(), &1_u64.to_be_bytes()].concat();
+        txn.systemstore()
+            .unwrap()
+            .set(&key, &serde_json::to_vec(&legacy).unwrap())
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        node.db.resume_view_actions().await.unwrap();
+        let cleanup = standalone_cleanup(&store).await.unwrap();
+        assert_eq!(
+            cleanup["AwaitingEvidence"]["attempts"][0]["id"],
+            serde_json::to_value(id).unwrap()
+        );
+        let receipt = acp::VeraRegistrationReceipt {
+            deployment: 7,
+            submission: [17; 32],
+            revision: 19,
+            execution_block: Some([23; 32]),
+            sequence: 3,
+        };
+        provider.view_handoffs.insert(
+            id,
+            acp::ViewRegistrationHandoff {
+                id,
+                receipt,
+                created: true,
+            },
+        );
+        node.db.resume_view_actions().await.unwrap();
+        let cleanup = standalone_cleanup(&store).await.unwrap();
+        assert_eq!(
+            cleanup["AwaitingAuthority"]["receipts"][0][1],
+            serde_json::to_value(receipt).unwrap()
+        );
+        assert!(!provider.view_handoffs.contains_key(&id));
+    })
+    .unwrap();
+}
+
+#[test]
 #[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
 fn a_live_view_keeps_unattributed_cleanup_owed_without_a_refresh_action() {
     workers::block_on(async {

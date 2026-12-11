@@ -994,7 +994,7 @@ where
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
     ) -> Result<()> {
-        self.register_batch_with_recovery(identity, objects, None)
+        self.register_batch_with_recovery(identity, objects, registration::RegistrationMode::Legacy)
             .await
             .0
             .result
@@ -1005,7 +1005,7 @@ where
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
     ) -> crate::ViewRegistrationAnswer {
-        self.register_batch_with_recovery(identity, objects, Some(&[]))
+        self.register_batch_with_recovery(identity, objects, registration::RegistrationMode::View)
             .await
             .0
     }
@@ -1014,17 +1014,26 @@ where
         self.provider.view_registration_batch_limit()
     }
 
+    fn view_journal_id(&self) -> Option<crate::ViewJournalId> {
+        self.provider.view_journal_id()
+    }
+
     async fn register_bound_view_objects(
         &self,
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
         attempts: &[crate::ViewRegistrationAttempt],
+        dispatch: &dyn crate::ViewRegistrationDispatch,
     ) -> (
         crate::ViewRegistrationAnswer,
         Vec<crate::ViewRegistrationHandoff>,
     ) {
-        self.register_batch_with_recovery(identity, objects, Some(attempts))
-            .await
+        self.register_batch_with_recovery(
+            identity,
+            objects,
+            registration::RegistrationMode::Bound(attempts, dispatch),
+        )
+        .await
     }
 
     async fn view_registration_outcome(

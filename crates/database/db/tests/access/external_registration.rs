@@ -109,6 +109,9 @@ pub(super) struct RemoteAcp {
     pub(super) lose_list_answer: AtomicBool,
     pub(super) omit_lost_view_receipt: AtomicBool,
     pub(super) single_view_receipt: regolith::sync::OnceCell<acp::VeraRegistrationReceipt>,
+    pub(super) view_journal: regolith::sync::OnceCell<acp::ViewJournalId>,
+    pub(super) view_handoffs:
+        HopscotchMap<acp::AppAttemptId, acp::ViewRegistrationHandoff, rapidhash::fast::RandomState>,
     /// Documents another settler registers to the caller just before the
     /// next registration request reaches the provider.
     raced: SegQueue<String>,
@@ -167,6 +170,8 @@ impl RemoteAcp {
             lose_list_answer: AtomicBool::new(false),
             omit_lost_view_receipt: AtomicBool::new(false),
             single_view_receipt: regolith::sync::OnceCell::new(),
+            view_journal: regolith::sync::OnceCell::new(),
+            view_handoffs: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
             raced: SegQueue::new(),
             refuse_held: AtomicBool::new(false),
             archives: AtomicBool::new(false),
@@ -515,6 +520,82 @@ impl DocumentACP for RemoteAcp {
     ) -> acp::Result<()> {
         self.unregister_doc_object(object.policy_id, object.resource, object.object_id)
             .await
+    }
+
+    fn view_registration_batch_limit(&self) -> Option<std::num::NonZeroUsize> {
+        self.view_journal.get()?;
+        std::num::NonZeroUsize::new(16)
+    }
+
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        self.view_journal.get().copied()
+    }
+
+    async fn register_bound_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[acp::AcpObject<'_>],
+        attempts: &[acp::ViewRegistrationAttempt],
+        dispatch: &dyn acp::ViewRegistrationDispatch,
+    ) -> (
+        acp::ViewRegistrationAnswer,
+        Vec<acp::ViewRegistrationHandoff>,
+    ) {
+        let Some(journal) = self.view_journal_id() else {
+            return (
+                self.register_view_objects(identity, objects).await,
+                Vec::new(),
+            );
+        };
+        let list = attempts
+            .iter()
+            .find(|attempt| attempt.start == 0 && attempt.len == objects.len())
+            .expect("one exact list is planned");
+        let permit = dispatch
+            .release(list.id, journal)
+            .await
+            .expect("the list is released");
+        let answer = self.register_view_objects(identity, objects).await;
+        assert!(answer.result.is_ok(), "fixture provider must execute");
+        let handoff = acp::ViewRegistrationHandoff {
+            id: permit.attempt,
+            created: true,
+            receipt: acp::VeraRegistrationReceipt {
+                deployment: 7,
+                submission: [17; 32],
+                revision: 19,
+                execution_block: Some([23; 32]),
+                sequence: 3,
+            },
+        };
+        self.view_handoffs.insert(handoff.id, handoff);
+        (
+            acp::ViewRegistrationAnswer {
+                result: Err(acp::Error::ProviderUnavailable("bound answer lost".into())),
+                created: Vec::new(),
+                unattributed: (0..objects.len()).collect(),
+                receipts: Vec::new(),
+            },
+            Vec::new(),
+        )
+    }
+
+    async fn view_registration_outcome(
+        &self,
+        id: acp::AppAttemptId,
+    ) -> acp::Result<acp::ViewRegistrationLookup> {
+        Ok(self.view_handoffs.get(&id).map_or(
+            acp::ViewRegistrationLookup::Unbound,
+            acp::ViewRegistrationLookup::Settled,
+        ))
+    }
+
+    async fn acknowledge_view_registration(
+        &self,
+        handoff: acp::ViewRegistrationHandoff,
+    ) -> acp::Result<()> {
+        assert_eq!(self.view_handoffs.remove(&handoff.id), Some(handoff));
+        Ok(())
     }
 
     async fn is_doc_registered(

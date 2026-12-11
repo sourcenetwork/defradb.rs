@@ -91,8 +91,9 @@ pub use external::{
 pub use identity::Identity;
 pub use local::{LocalDocumentACP, MemoryAcpStore};
 pub use object_registration::{
-    AcpObject, AppAttemptId, RegistrationFailure, VeraRegistrationReceipt, ViewRegistrationAnswer,
-    ViewRegistrationAttempt, ViewRegistrationHandoff, ViewRegistrationLookup,
+    AcpObject, AppAttemptId, RegistrationFailure, VeraRegistrationReceipt, ViewJournalId,
+    ViewRegistrationAnswer, ViewRegistrationAttempt, ViewRegistrationDispatch,
+    ViewRegistrationHandoff, ViewRegistrationLookup, ViewRegistrationPermit,
 };
 pub use outbox::{
     InFlight, NewOwedChange, OwedAuthority, OwedAuthorityKind, OwedChange, OwedChanges, OwedCount,

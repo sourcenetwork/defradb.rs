@@ -645,12 +645,17 @@ pub trait DocumentACP: MaybeSendSync {
         None
     }
 
+    fn view_journal_id(&self) -> Option<crate::ViewJournalId> {
+        None
+    }
+
     /// Register using the application IDs already durable for these exact groups.
     async fn register_bound_view_objects(
         &self,
         identity: &Did,
         objects: &[AcpObject<'_>],
         _attempts: &[crate::ViewRegistrationAttempt],
+        _dispatch: &dyn crate::ViewRegistrationDispatch,
     ) -> (
         crate::ViewRegistrationAnswer,
         Vec<crate::ViewRegistrationHandoff>,

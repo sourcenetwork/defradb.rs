@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use acp::AppAttemptId;
+use acp::{AppAttemptId, ViewJournalId, ViewRegistrationPermit};
 use alloy_primitives::{Address, Bytes, B256};
 use serde::{Deserialize, Serialize};
 use vera_domain::{ConsensusPublicKey, ExecutionReceipt, NativeTx, ReceiptResponse};
@@ -9,6 +9,7 @@ use super::follow::{Confirmation, Journal};
 use super::outcome_note::{Noted, OutcomeNote};
 use crate::provider::ProviderError;
 
+mod journal_identity;
 mod preparation_binding;
 use preparation_binding::{sync_directory, Bindings, Reservation};
 
@@ -21,6 +22,7 @@ const CONFIRMED: &str = "confirmed";
 /// (`follow::journal`).
 pub struct NativeWorker {
     journal: vera_client::NativeWorker,
+    journal_id: ViewJournalId,
     note: OutcomeNote,
     confirmed: Journal,
     bindings: Bindings,
@@ -36,6 +38,8 @@ pub(crate) struct BoundConfirmation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BoundPreparation {
+    pub(crate) attempt: AppAttemptId,
+    pub(crate) journal: ViewJournalId,
     pub(crate) deployment: u64,
     pub(crate) sequence: u64,
     pub(crate) submission: B256,
@@ -64,9 +68,13 @@ impl NativeWorker {
         let confirmed =
             Journal::open(&confirmed_directory, journal.next_sequence()).map_err(failure)?;
         sync_directory(&confirmed_directory)?;
-        let bindings = Bindings::open(directory, &journal)?;
+        // Stabilize any SDK or wrapper replacement that returned an uncertain error.
+        sync_directory(directory)?;
+        let journal_id = journal_identity::open(directory, &journal)?;
+        let bindings = Bindings::open(directory, &journal, journal_id)?;
         let mut worker = Self {
             journal,
+            journal_id,
             note,
             confirmed,
             bindings,
@@ -85,6 +93,21 @@ impl NativeWorker {
     pub fn next_sequence(&self) -> u64 {
         self.journal.next_sequence()
     }
+
+    pub(crate) fn journal_id(&self) -> ViewJournalId {
+        self.journal_id
+    }
+
+    pub(crate) fn require_journal(&self, expected: ViewJournalId) -> crate::Result<()> {
+        self.ready()?;
+        if expected != self.journal_id() {
+            return Err(failure(
+                "the released Vera attempt names a different worker journal",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn pending(&self) -> Option<&[u8]> {
         if self.uncertain {
             None
@@ -114,11 +137,12 @@ impl NativeWorker {
 
     pub(crate) fn prepare_bound(
         &mut self,
-        id: AppAttemptId,
+        permit: ViewRegistrationPermit,
         target: Address,
         calldata: Bytes,
     ) -> crate::Result<BoundPreparation> {
-        self.ready()?;
+        self.require_journal(permit.journal)?;
+        let id = permit.attempt;
         let active = self
             .bindings
             .active(self.next_sequence())
@@ -163,6 +187,8 @@ impl NativeWorker {
             let confirmation = handoff.map(|entry| entry.confirmation);
             check_confirmation(submission, confirmation)?;
             return Ok(Some(BoundPreparation {
+                attempt: id,
+                journal: self.journal_id(),
                 deployment,
                 sequence,
                 submission,
@@ -178,11 +204,34 @@ impl NativeWorker {
             ));
         }
         Ok(Some(BoundPreparation {
+            attempt: id,
+            journal: self.journal_id(),
             deployment,
             sequence: handoff.sequence,
             submission: handoff.confirmation.submission,
             confirmation: Some(handoff.confirmation),
         }))
+    }
+
+    /// Check the exact bound wire again before the provider can send it.
+    pub(crate) fn validate_bound_send(&self, prepared: &BoundPreparation) -> crate::Result<()> {
+        self.require_journal(prepared.journal)?;
+        let active = self
+            .bindings
+            .active(self.next_sequence())
+            .filter(|entry| entry.id == prepared.attempt && entry.sequence == prepared.sequence)
+            .ok_or_else(|| failure("released Vera attempt no longer owns the pending slot"))?;
+        let wire = self
+            .pending()
+            .ok_or_else(|| failure("missing released Vera pending wire"))?;
+        if active.submission(wire, self.deployment_id())? != prepared.submission
+            || prepared.deployment != self.deployment_id()
+        {
+            return Err(failure(
+                "pending Vera wire differs from the released request",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn acknowledge_app_handoff(

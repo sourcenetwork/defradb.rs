@@ -14,7 +14,10 @@ use storage::corekv::Store;
 use super::{ActionExecutionLease, ViewActionOutcome};
 use crate::database::DB;
 use crate::error::{Error, Result};
-use crate::txn::{RegisteredAcpObject, ViewRegistrationIntent};
+use crate::txn::{
+    RegisteredAcpObject, ViewRegistrationCheckpointKey, ViewRegistrationDispatch,
+    ViewRegistrationIntent, ViewRegistrationPhase,
+};
 use rapidhash::RapidHashSet;
 
 const BATCH_PREFIX: &[u8] = b"/view-outcome/batch/";
@@ -43,6 +46,13 @@ pub(crate) enum ViewCleanupCheckpoint {
 }
 
 impl ViewCleanupCheckpoint {
+    fn attempts(&self) -> &[ViewRegistrationIntent] {
+        match self {
+            Self::AwaitingEvidence { attempts, .. } => attempts,
+            _ => &[],
+        }
+    }
+
     fn parked_cause(&self) -> Option<&'static str> {
         match self {
             Self::None => None,
@@ -51,6 +61,61 @@ impl ViewCleanupCheckpoint {
                 Some("verified provider cleanup replay is unavailable")
             }
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RegistrationEdit {
+    Release(acp::ViewRegistrationPermit),
+    CancelPlanned,
+}
+
+impl ViewRegistrationCheckpointKey {
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Self::ActionBatch(id) => batch_key(id),
+            Self::Standalone(id) => cleanup_key(id),
+        }
+    }
+
+    fn decode(self, bytes: &[u8]) -> Result<(Option<Batch>, ViewCleanupCheckpoint)> {
+        match self {
+            Self::ActionBatch(_) => {
+                let mut batch = decode(bytes)?;
+                let cleanup = std::mem::replace(&mut batch.cleanup, ViewCleanupCheckpoint::None);
+                Ok((Some(batch), cleanup))
+            }
+            Self::Standalone(_) => serde_json::from_slice(bytes)
+                .map(|cleanup| (None, cleanup))
+                .map_err(|error| Error::Serialization(error.to_string())),
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+impl<S> acp::ViewRegistrationDispatch for ViewRegistrationDispatch<S>
+where
+    S: Store + 'static,
+{
+    async fn release(
+        &self,
+        attempt: acp::AppAttemptId,
+        journal: acp::ViewJournalId,
+    ) -> acp::Result<acp::ViewRegistrationPermit> {
+        let permit = acp::ViewRegistrationPermit { attempt, journal };
+        self.db
+            .edit_registration_checkpoint(self.key, RegistrationEdit::Release(permit))
+            .await
+            .map_err(|error| match error {
+                Error::DocumentAcp(error) => error,
+                Error::Storage(source) => acp::Error::ViewRegistrationDispatchStorage(source),
+                error => acp::Error::StorageTransaction {
+                    operation: "release a planned view registration".into(),
+                    details: error.to_string(),
+                },
+            })?;
+        Ok(permit)
     }
 }
 
@@ -107,6 +172,94 @@ impl<S> DB<S>
 where
     S: Store + 'static,
 {
+    pub(crate) fn view_registration_dispatch(
+        self: &Arc<Self>,
+        actions: Option<&[ActionExecutionLease]>,
+        standalone: Option<u64>,
+    ) -> Result<ViewRegistrationDispatch<S>> {
+        let key = actions
+            .and_then(|leases| leases.first())
+            .and_then(|lease| lease.view_batch)
+            .map(ViewRegistrationCheckpointKey::ActionBatch)
+            .or_else(|| standalone.map(ViewRegistrationCheckpointKey::Standalone))
+            .ok_or_else(|| Error::Other("view registration has no durable checkpoint".into()))?;
+        Ok(ViewRegistrationDispatch {
+            db: self.clone(),
+            key,
+        })
+    }
+
+    pub(crate) async fn cancel_view_registration_plan(
+        self: &Arc<Self>,
+        key: ViewRegistrationCheckpointKey,
+    ) -> Result<Vec<ViewRegistrationIntent>> {
+        Ok(self
+            .edit_registration_checkpoint(key, RegistrationEdit::CancelPlanned)
+            .await?
+            .attempts()
+            .to_vec())
+    }
+
+    async fn edit_registration_checkpoint(
+        self: &Arc<Self>,
+        location: ViewRegistrationCheckpointKey,
+        edit: RegistrationEdit,
+    ) -> Result<ViewCleanupCheckpoint> {
+        self.transact_db(move |txn| {
+            Box::pin(async move {
+                let system = txn.systemstore()?;
+                let key = location.bytes();
+                let closed = || Error::DocumentAcp(acp::Error::ViewRegistrationDispatchClosed);
+                let Some(bytes) = system.get(&key).await? else {
+                    return match edit {
+                        RegistrationEdit::Release(_) => Err(closed()),
+                        RegistrationEdit::CancelPlanned => Ok(ViewCleanupCheckpoint::None),
+                    };
+                };
+                let (batch, mut cleanup) = location.decode(&bytes)?;
+                let ViewCleanupCheckpoint::AwaitingEvidence { attempts, candidates, owned, .. } = &mut cleanup else {
+                    return match edit {
+                        RegistrationEdit::Release(_) => Err(closed()),
+                        RegistrationEdit::CancelPlanned => Ok(cleanup),
+                    };
+                };
+                match edit {
+                    RegistrationEdit::Release(permit) => {
+                        let planned = attempts.iter_mut().find(|attempt| {
+                            attempt.id == permit.attempt
+                                && matches!(attempt.dispatch, Some(ViewRegistrationPhase::Planned(journal)) if journal == permit.journal)
+                        }).ok_or_else(closed)?;
+                        planned.dispatch = Some(ViewRegistrationPhase::Released(permit.journal));
+                        for object in &planned.objects {
+                            if !candidates.contains(object) && !owned.contains(object) {
+                                candidates.push(object.clone());
+                            }
+                        }
+                    }
+                    RegistrationEdit::CancelPlanned => {
+                        let before = attempts.len();
+                        attempts.retain(|intent| !matches!(intent.dispatch, Some(ViewRegistrationPhase::Planned(_))));
+                        if attempts.is_empty() && candidates.is_empty() && owned.is_empty() {
+                            cleanup = ViewCleanupCheckpoint::None;
+                        } else if attempts.len() == before {
+                            return Ok(cleanup);
+                        }
+                    }
+                }
+                let bytes = if let Some(mut batch) = batch {
+                    batch.cleanup = cleanup.clone();
+                    encode(&batch)?
+                } else if matches!(cleanup, ViewCleanupCheckpoint::None) {
+                    system.delete(&key).await?;
+                    return Ok(cleanup);
+                } else {
+                    encode(&cleanup)?
+                };
+                system.set(&key, &bytes).await?;
+                Ok(cleanup)
+            })
+        }).await
+    }
     pub(crate) fn claim_view_registration_cleanup(&self, id: u64) -> Result<ActionExecutionLease> {
         // The reserved subject has no visible action status or events.
         self.resume_action(
@@ -323,13 +476,6 @@ where
             )
             .await?;
         let park_cleanup = outcome == ViewActionOutcome::Failed;
-        if park_cleanup
-            && !self
-                .recover_bound_view_registrations(Some(&actions), None, current.cleanup)
-                .await?
-        {
-            return Ok(false);
-        }
         self.acknowledge_view_action_batch(&actions, park_cleanup)
             .await?;
         Ok(true)
@@ -337,8 +483,7 @@ where
 
     async fn recover_bound_view_registrations(
         self: &Arc<Self>,
-        actions: Option<&[ActionExecutionLease]>,
-        standalone: Option<u64>,
+        standalone: u64,
         cleanup: ViewCleanupCheckpoint,
     ) -> Result<bool> {
         let ViewCleanupCheckpoint::AwaitingEvidence {
@@ -360,18 +505,15 @@ where
         let mut resolved = RapidHashSet::default();
         let mut verified = RapidHashSet::default();
         let mut examined = RapidHashSet::default();
-        let mut unbound = RapidHashSet::default();
         for attempt in &mut attempts {
             examined.extend(attempt.objects.iter().cloned());
+            if matches!(attempt.dispatch, Some(ViewRegistrationPhase::Released(journal))
+                if provider.view_journal_id() != Some(journal))
+            {
+                continue;
+            }
             match provider.view_registration_outcome(attempt.id).await? {
-                acp::ViewRegistrationLookup::Pending => {}
-                acp::ViewRegistrationLookup::Unbound => {
-                    resolved.insert(attempt.id);
-                    if attempt.handoff.is_none() {
-                        // Absence on the current worker does not prove an earlier worker did nothing.
-                        unbound.extend(attempt.objects.iter().cloned());
-                    }
-                }
+                acp::ViewRegistrationLookup::Pending | acp::ViewRegistrationLookup::Unbound => {}
                 acp::ViewRegistrationLookup::Settled(handoff) if handoff.id == attempt.id => {
                     verified.insert(attempt.id);
                     if attempt
@@ -400,9 +542,11 @@ where
                 }
             }
         }
+        if verified.is_empty() {
+            return Ok(false);
+        }
         attempts.retain(|attempt| !resolved.contains(&attempt.id));
-        self.checkpoint_view_registration(
-            actions,
+        self.checkpoint_standalone_view_cleanup(
             standalone,
             ViewCleanupCheckpoint::AwaitingEvidence {
                 creator: creator.clone(),
@@ -422,8 +566,7 @@ where
         attempts.retain(|attempt| !resolved.contains(&attempt.id));
         candidates.retain(|object| {
             !owned.contains(object)
-                && (unbound.contains(object)
-                    || !examined.contains(object)
+                && (!examined.contains(object)
                     || attempts
                         .iter()
                         .any(|attempt| attempt.objects.contains(object)))
@@ -446,7 +589,7 @@ where
         } else {
             ViewCleanupCheckpoint::None
         };
-        self.checkpoint_view_registration(actions, standalone, cleanup)
+        self.checkpoint_standalone_view_cleanup(standalone, cleanup)
             .await?;
         Ok(settled)
     }

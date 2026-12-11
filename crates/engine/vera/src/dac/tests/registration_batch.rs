@@ -132,17 +132,21 @@ impl VeraProvider for Lists {
         Ok(self.certificate)
     }
 
+    fn view_journal_id(&self) -> Option<acp::ViewJournalId> {
+        Some(acp::ViewJournalId::from_bytes([8; 16]))
+    }
+
     async fn register_bound_view_objects(
         &self,
         token: &str,
         objects: &[acp::AcpObject<'_>],
-        id: acp::AppAttemptId,
+        permit: acp::ViewRegistrationPermit,
     ) -> (crate::Result<()>, Option<acp::ViewRegistrationHandoff>) {
         let result = self.register_view_objects(token, objects).await.map(drop);
         let handoff = self
             .certificate
             .map(|receipt| acp::ViewRegistrationHandoff {
-                id,
+                id: permit.attempt,
                 receipt,
                 created: result.is_ok(),
             });
@@ -219,6 +223,21 @@ impl VeraProvider for Lists {
         _: &str,
     ) -> std::result::Result<Option<String>, ProviderError> {
         unreachable!("no decision is made here")
+    }
+}
+
+#[derive(Default)]
+struct Dispatch(SegQueue<acp::AppAttemptId>);
+
+#[async_trait]
+impl acp::ViewRegistrationDispatch for Dispatch {
+    async fn release(
+        &self,
+        attempt: acp::AppAttemptId,
+        journal: acp::ViewJournalId,
+    ) -> acp::Result<acp::ViewRegistrationPermit> {
+        self.0.push(attempt);
+        Ok(acp::ViewRegistrationPermit { attempt, journal })
     }
 }
 
@@ -406,11 +425,16 @@ async fn a_refused_bound_list_and_its_fallback_use_distinct_durable_ids() {
             len,
         })
         .collect();
+    let dispatch = Dispatch::default();
     let (answer, handoffs) = acp_of(&provider)
-        .register_bound_view_objects(&owner(), &objects(&docs), &attempts)
+        .register_bound_view_objects(&owner(), &objects(&docs), &attempts, &dispatch)
         .await;
     assert!(answer.result.is_err());
     assert_eq!(answer.created, vec![0]);
+    assert_eq!(
+        std::iter::from_fn(|| dispatch.0.pop()).collect::<Vec<_>>(),
+        vec![attempts[0].id, attempts[1].id, attempts[2].id],
+    );
     assert_eq!(
         handoffs
             .into_iter()

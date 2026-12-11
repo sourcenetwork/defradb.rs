@@ -17,7 +17,7 @@ use crate::txn::{
     may_have_committed, view_acp_cleaned_value, view_acp_cleanup_token, view_acp_cleanup_value,
     view_acp_durable_token, DbTxn, LentTxn, OwedAcpRegistration, RegisteredAcpObject,
     ViewAcpCleanupClaim, ViewAcpCleanupToken, ViewAcpRegistrationInput, ViewRegistrationEvidence,
-    ViewRegistrationIntent,
+    ViewRegistrationIntent, ViewRegistrationPhase,
 };
 
 #[derive(Clone, Default)]
@@ -211,27 +211,57 @@ where
                     }
                     let leases = actions.as_deref().map(Vec::as_slice);
                     let standalone = registered.standalone_cleanup;
-                    let provider_error = match registration.run_keeping_prefix(|objects: Vec<RegisteredAcpObject>, attempts: Vec<acp::ViewRegistrationAttempt>| {
-                        registered.attempts.extend(attempts.into_iter().map(|attempt| {
-                            ViewRegistrationIntent {
-                                id: attempt.id,
-                                objects: objects[attempt.start..attempt.start + attempt.len].to_vec(),
-                                handoff: None,
-                            }
-                        }));
-                        let cleanup = ViewCleanupCheckpoint::AwaitingEvidence {
-                            creator: creator.to_string(),
-                            candidates: registered.unattributed.iter().cloned()
-                                .chain(objects).collect(),
-                            owned: registered.owned.iter().cloned().collect(),
-                            receipts: registered.receipts(),
-                            attempts: registered.attempts.clone(),
-                        };
-                        async move {
-                            self.db.checkpoint_view_registration(leases, standalone, cleanup)
-                                .await.map_err(|error| Error::ViewBuild(Box::new(error)))
-                        }
-                    }).await {
+                    let dispatch = match self.db.view_registration_dispatch(leases, standalone) {
+                        Ok(dispatch) => dispatch,
+                        Err(error) => break Err(Error::ViewBuild(Box::new(error))),
+                    };
+                    let provider_result = registration
+                        .run_keeping_prefix(
+                            &dispatch,
+                            |objects: Vec<RegisteredAcpObject>,
+                             attempts: Vec<acp::ViewRegistrationAttempt>,
+                             journal: Option<acp::ViewJournalId>| {
+                                registered
+                                    .attempts
+                                    .extend(attempts.into_iter().map(|attempt| {
+                                        ViewRegistrationIntent {
+                                            id: attempt.id,
+                                            objects: objects
+                                                [attempt.start..attempt.start + attempt.len]
+                                                .to_vec(),
+                                            handoff: None,
+                                            dispatch: journal.map(ViewRegistrationPhase::Planned),
+                                        }
+                                    }));
+                                let cleanup = ViewCleanupCheckpoint::AwaitingEvidence {
+                                    creator: creator.to_string(),
+                                    candidates: registered
+                                        .unattributed
+                                        .iter()
+                                        .cloned()
+                                        .chain(objects.into_iter().filter(|_| journal.is_none()))
+                                        .collect(),
+                                    owned: registered.owned.iter().cloned().collect(),
+                                    receipts: registered.receipts(),
+                                    attempts: registered.attempts.clone(),
+                                };
+                                async move {
+                                    self.db
+                                        .checkpoint_view_registration(leases, standalone, cleanup)
+                                        .await
+                                        .map_err(|error| Error::ViewBuild(Box::new(error)))
+                                }
+                            },
+                        )
+                        .await;
+                    // A release can commit even when its caller loses the answer.
+                    // Do not replace the durable phases with the in-memory plan.
+                    registered.attempts = self
+                        .db
+                        .cancel_view_registration_plan(dispatch.key)
+                        .await
+                        .map_err(|error| Error::ViewBuild(Box::new(error)))?;
+                    let provider_error = match provider_result {
                         Ok(evidence) => {
                             registered.record(evidence);
                             None
@@ -241,13 +271,6 @@ where
                             Some(partial.error)
                         }
                     };
-                    registered.attempts.retain(|intent| {
-                        intent.handoff.is_some()
-                            || intent
-                                .objects
-                                .iter()
-                                .any(|object| registered.unattributed.contains(object))
-                    });
                     if let Err(error) = self
                         .db
                         .checkpoint_view_registration(
@@ -384,11 +407,9 @@ where
                         park_cleanup = true;
                     }
                 }
-                if registered.attempts.is_empty() {
-                    self.db
-                        .finish_view_action_batch(actions, park_cleanup)
-                        .await;
-                }
+                self.db
+                    .finish_view_action_batch(actions, park_cleanup)
+                    .await;
             } else if let (Some(id), Some(creator)) = (registered.standalone_cleanup, &creator) {
                 if let Err(error) = self
                     .db

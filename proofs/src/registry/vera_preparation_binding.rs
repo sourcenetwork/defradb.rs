@@ -5,6 +5,15 @@ pub(super) const CRATES: &str = "vera";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Vera preparation binding",
+        name: "PreservesLineage / DistinctDirectory / PersistBeforeExpose: a mounted copy keeps its journal identity, a new directory has a fresh identity despite the same signer, and callers see only a durably recorded identity",
+        axis: Tla,
+        anchor: "crates/engine/vera/src/vera_rs/worker/journal_identity.rs open; crates/engine/vera/src/vera_rs/worker.rs NativeWorker::open, NativeWorker::journal_id, NativeWorker::require_journal, NativeWorker::validate_bound_send",
+        model_ref: "MC_VeraWorkerJournalIdentity_{Green,Red_ExposeEarly,Red_ReuseDid,Red_Rotate}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/vera/src/vera_rs/worker/tests.rs journal_identity_distinguishes_a_new_directory_using_the_same_signer, an_old_backup_keeps_its_journal_identity_but_can_miss_an_attempt",
+    },
+    Property {
+        family: "Vera preparation binding",
         name: "FailureTriesCleanup / UsableHasNoStaging: a failed write tries to remove its staging file, and reopen does not expose a worker until its abandoned reservation staging file is gone",
         axis: Tla,
         anchor: "crates/engine/vera/src/vera_rs/outcome_note.rs persist_before_rename, remove_staging; crates/engine/vera/src/vera_rs/worker/preparation_binding.rs Bindings::open",

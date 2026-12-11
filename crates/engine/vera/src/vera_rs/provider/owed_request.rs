@@ -68,7 +68,7 @@ impl VeraRsProvider {
             .await
             .map_err(|_| unavailable("worker is busy"))?;
         self.follower.admit()?;
-        worker.ready()?;
+        worker.require_journal(self.view_journal_id)?;
         Ok(worker)
     }
 

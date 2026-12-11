@@ -49,6 +49,7 @@ pub(super) async fn provider(
     let client = Arc::new(VeraRsClient::with_transport(rpc));
     let follow = Follow::from_journal(worker.confirmed());
     let worker_did = worker.did().to_owned();
+    let view_journal_id = worker.journal_id();
     let deployment = worker.deployment_id();
     let worker = Arc::new(regolith::sync::Mutex::new(worker));
     let follower = Arc::new(Follower {
@@ -73,6 +74,7 @@ pub(super) async fn provider(
         client,
         follower,
         worker_did,
+        view_journal_id,
         deployment,
         genesis_id: Arc::new(regolith::sync::OnceCell::new()),
         worker,

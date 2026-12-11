@@ -166,15 +166,45 @@ pub(crate) struct ViewRegistrationIntent {
     pub(crate) id: acp::AppAttemptId,
     pub(crate) objects: Vec<RegisteredAcpObject>,
     pub(crate) handoff: Option<acp::ViewRegistrationHandoff>,
+    #[serde(default)]
+    pub(crate) dispatch: Option<ViewRegistrationPhase>,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ViewRegistrationPhase {
+    Planned(acp::ViewJournalId),
+    Released(acp::ViewJournalId),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ViewRegistrationCheckpointKey {
+    ActionBatch(u64),
+    Standalone(u64),
+}
+
+pub(crate) struct ViewRegistrationDispatch<S>
+where
+    S: Store,
+{
+    pub(crate) db: Arc<crate::database::DB<S>>,
+    pub(crate) key: ViewRegistrationCheckpointKey,
 }
 
 pub(crate) trait ViewRegistrationCheckpoint<Future>:
-    FnOnce(Vec<RegisteredAcpObject>, Vec<acp::ViewRegistrationAttempt>) -> Future
+    FnOnce(
+    Vec<RegisteredAcpObject>,
+    Vec<acp::ViewRegistrationAttempt>,
+    Option<acp::ViewJournalId>,
+) -> Future
 {
 }
 
 impl<Checkpoint, Future> ViewRegistrationCheckpoint<Future> for Checkpoint where
-    Checkpoint: FnOnce(Vec<RegisteredAcpObject>, Vec<acp::ViewRegistrationAttempt>) -> Future
+    Checkpoint: FnOnce(
+        Vec<RegisteredAcpObject>,
+        Vec<acp::ViewRegistrationAttempt>,
+        Option<acp::ViewJournalId>,
+    ) -> Future
 {
 }
 
@@ -223,7 +253,7 @@ impl OwedAcpRegistration {
     }
 
     pub(crate) async fn run(self) -> Result<()> {
-        self.run_registration(false, |_, _| std::future::ready(Ok(())))
+        self.run_registration(None, |_, _, _| std::future::ready(Ok(())))
             .await
             .map(|_| ())
             .map_err(|partial| partial.error)
@@ -232,18 +262,19 @@ impl OwedAcpRegistration {
     /// [`Self::run`], preserving the provider's attribution on either outcome.
     pub(crate) async fn run_keeping_prefix<Checkpoint, Future>(
         self,
+        dispatch: &dyn acp::ViewRegistrationDispatch,
         checkpoint: Checkpoint,
     ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>>
     where
         Checkpoint: ViewRegistrationCheckpoint<Future>,
         Future: std::future::Future<Output = Result<()>>,
     {
-        self.run_registration(true, checkpoint).await
+        self.run_registration(Some(dispatch), checkpoint).await
     }
 
     async fn run_registration<Checkpoint, Future>(
         self,
-        view: bool,
+        dispatch: Option<&dyn acp::ViewRegistrationDispatch>,
         checkpoint: Checkpoint,
     ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>>
     where
@@ -308,14 +339,16 @@ impl OwedAcpRegistration {
                 }
                 if owed.is_empty() {
                     Ok(ViewRegistrationEvidence::default())
-                } else if !view {
-                    acp.register_objects(&creator, &owed)
-                        .await
-                        .map(|()| ViewRegistrationEvidence::default())
-                        .map_err(|error| (Error::from(error), ViewRegistrationEvidence::default()))
-                } else {
+                } else if let Some(dispatch) = dispatch {
+                    let journal = acp.view_journal_id();
                     let mut attempts = Vec::new();
                     if let Some(limit) = acp.view_registration_batch_limit() {
+                        if journal.is_none() {
+                            return Err((
+                                Error::DocumentAcp(acp::Error::ViewRegistrationDispatchClosed),
+                                ViewRegistrationEvidence::default(),
+                            ));
+                        }
                         for start in (0..owed.len()).step_by(limit.get()) {
                             let len = (owed.len() - start).min(limit.get());
                             if len > 1 {
@@ -326,11 +359,11 @@ impl OwedAcpRegistration {
                             );
                         }
                     }
-                    checkpoint(registered.clone(), attempts.clone())
+                    checkpoint(registered.clone(), attempts.clone(), journal)
                         .await
                         .map_err(|error| (error, ViewRegistrationEvidence::default()))?;
                     let (answer, handoffs) = acp
-                        .register_bound_view_objects(&creator, &owed, &attempts)
+                        .register_bound_view_objects(&creator, &owed, &attempts, dispatch)
                         .await;
                     let resolve = |indices: Vec<usize>| {
                         indices
@@ -357,9 +390,21 @@ impl OwedAcpRegistration {
                                 acp::Error::Registration(failure) => failure.error,
                                 error => error,
                             };
-                            Err((Error::from(error), evidence))
+                            let error = match error {
+                                acp::Error::ViewRegistrationDispatchClosed
+                                | acp::Error::ViewRegistrationDispatchStorage(_) => {
+                                    Error::DocumentAcp(error)
+                                }
+                                error => Error::from(error),
+                            };
+                            Err((error, evidence))
                         }
                     }
+                } else {
+                    acp.register_objects(&creator, &owed)
+                        .await
+                        .map(|()| ViewRegistrationEvidence::default())
+                        .map_err(|error| (Error::from(error), ViewRegistrationEvidence::default()))
                 }
             },
         )

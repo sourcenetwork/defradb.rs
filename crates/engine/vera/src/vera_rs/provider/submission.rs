@@ -191,17 +191,14 @@ impl VeraRsProvider {
         let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
         let hash = tx.tx_id().0;
         let bound = match note {
-            Note::Bound(prepared)
-                if worker.pending_is_bound()
-                    && prepared.sequence == worker.next_sequence()
-                    && prepared.submission == hash =>
-            {
+            Note::Bound(prepared) => {
+                worker.validate_bound_send(&prepared)?;
+                if prepared.submission != hash {
+                    return Err(unavailable(
+                        "the pending wire does not match the prepared attempt",
+                    ));
+                }
                 true
-            }
-            Note::Bound(_) => {
-                return Err(unavailable(
-                    "the pending wire does not match the prepared attempt",
-                ))
             }
             _ if worker.pending_is_bound() => {
                 return Err(unavailable("the pending request belongs to another caller"));
