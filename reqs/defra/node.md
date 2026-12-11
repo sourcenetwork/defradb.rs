@@ -131,3 +131,43 @@ An admin's node access control purge (`defra_acp_nac_purge`, Go's `PurgeNACState
 - **Scenarios:** ["node::node_acp_owner::a_restart_naming_another_owner_keeps_the_first", "commands::start::server_acp::nac_tests::the_owner_flag_owns_nac_from_its_first_setup_on"]
 
 The owner is recorded only when node ACP is first set up on the store. A later start naming another owner still starts, keeps the first owner and logs the warning `node ACP keeps the owner it was first set up with; the owner given at startup is ignored`: the first owner still adds a node ACP relationship, and the newly named one adding one fails with `not authorized to perform operation. Permission: add-nac-relation`.
+
+# `defra.node_options.compiled_queries`: A node compiles the queries it runs
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["node::compiled_queries::a_query_answers_the_same_with_compiled_queries_off", "node::compiled_queries::a_node_reports_the_queries_it_compiled"]
+
+A node compiles the queries it runs and keeps the compiled form, so a query of a shape it has already seen costs less. Compiling changes no answer: the rows, their order, their field values and every error are the same on a node with compiled queries on and on one with them off, for every query, including one the node does not compile. Compiled queries are on unless the node is started without them: `NodeBuilder::with_compiled_queries(false)`, `api.compiled_queries: false` in the config file, or `defradb start --no-compiled-queries`. Queries that differ only in the values they compare against share one compiled form. `Node::compiled_query_stats` reports how many queries a compiled form answered, how many of those it answered from a remembered request, how many query shapes the node prepared for the first time, how many it compiled to machine code, and how many it read back from disk; on a node started without compiled queries it reports `None`.
+
+# `defra.node_options.compiled_queries.cache`: Compiled queries are kept on disk, within a size limit
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["node::compiled_queries::a_node_on_disk_keeps_its_compiled_queries_across_a_restart", "node::compiled_queries::the_compiled_query_directory_stays_within_its_limit", "node::compiled_queries::a_node_in_memory_writes_no_compiled_query_file", "node::compiled_queries::a_compiled_query_limit_under_the_minimum_fails_startup", "node::compiled_queries::a_purge_removes_the_compiled_query_files"]
+
+A node whose store is on disk keeps the compiled queries it writes in the directory `compiled-queries` inside the store's directory, in files ending in `.sgax`, and reads them back at its next start, before it answers its first query, so a query it compiled before the restart is not compiled again. Adding or changing a collection ends every compiled query written before the change, on disk and in memory: each is compiled again when it next earns it. A query is written only once it is compiled to machine code. The files in that directory never add up to more than the limit, 512 MiB unless the node is started with another: `NodeBuilder::with_compiled_query_cache_bytes(<bytes>)`, `api.compiled_query_cache_bytes` in the config file, or `defradb start --compiled-query-cache-bytes <bytes>`; when the limit is reached the node removes the files it used least recently. A limit under 16 MiB fails the startup of a node whose store is on disk with `compiled query cache size must be at least 16777216 bytes; turn compiled queries off instead`. A node whose store is in memory keeps its compiled queries in memory only and writes no file. The directory holds nothing the node cannot make again: removing it while the node is stopped loses no data, and the node compiles its queries again. A node whose store is encrypted at rest encrypts the query shapes it keeps and signs its files with keys derived from the at-rest key; files written under another key are ignored and replaced. Wiping a node removes the directory with its store. A node on the embedded storage profile keeps smaller limits unless it is given one: 16 MiB on disk and 4 MiB in memory.
+
+# `defra.node_options.compiled_queries.repeated`: A node answers a repeated query from its text
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["node::compiled_queries::a_repeated_query_gives_the_same_answer_and_is_counted", "node::compiled_queries::a_repeated_query_follows_a_schema_change"]
+
+A node remembers each query it answered by the exact text of the request, and answers the same text again without parsing, checking or planning it. A remembered query is used only for a request with no variables, no operation name and no selected collection version, on a collection that is exactly as it was when the query was remembered and that has no policy, is not a view and is not chunked. A schema or index change therefore ends what was remembered for that collection: the next request runs the usual way and is remembered again. Node access control is checked on every request, so a caller refused on a fresh text is refused the same way on a remembered one. Remembering changes no answer and no error. Remembered queries use at most one sixteenth of the compiled queries memory limit, and when that is full the oldest are forgotten. `Node::compiled_query_stats` counts each such answer as `repeated`. A node with compiled queries off remembers nothing.
+
+# `defra.node_options.compiled_queries.sharing`: A node tells its peers the query shapes it compiled
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["node::compiled_queries::a_peer_compiles_a_query_shape_another_node_ran", "node::compiled_queries::a_node_with_sharing_off_tells_its_peers_nothing"]
+
+A node with P2P on tells its admitted peers each query shape it compiled to machine code after running it for its own clients, on the application topic `defradb/compiled-queries/1`. A peer that hears a shape it does not have prepares and compiles it in the background, so its first query of that shape finds it ready. A shape names collections, fields, operators, order and limits; it never carries a compared value, a document, or a query on a collection under an access policy. A node tells only the shapes it ran for its own clients, so a shape it only heard is never passed on, and a shape it heard never changes an answer: the node checks the shape against its own collections and refuses one that does not fit. Sharing is on unless the node is started with it off (`NodeBuilder::with_compiled_query_sharing(false)`, `api.compiled_query_sharing: false`, or `defradb start --no-compiled-query-sharing`), and a node with compiled queries off shares and accepts nothing. `Node::compiled_query_stats` reports the shapes a node shared, the shapes it received and prepared, the messages it refused, and the compiled shapes that did not reach its peers.
+
+# `defra.node_options.compiled_queries.uncommitted_schema`: A compiled query never outlives or predates its collection's committed definition
+
+- **Parents:** ["defra.node_options.compiled_queries"]
+- **Scenarios:** ["acp::dac::query_fast_path::a_transaction_that_adds_a_collection_registers_nothing_until_it_commits", "acp::dac::query_fast_path::a_read_only_transaction_answers_without_remembering_the_query"]
+- **Scope:** "in-process only: the compiled-query report, and a transaction's uncommitted definition, are Rust surfaces with no HTTP, CLI or Go counterpart"
+
+A node's compiled queries and remembered queries describe committed definitions only. Adding or patching a collection, or creating or dropping an index, inside an explicit transaction changes nothing the node has compiled or remembered until that transaction commits; a transaction that discards leaves no trace, and another caller is answered from the committed definition throughout. A read whose compiled plan names an index that has since been dropped is answered by the ordinary path, not refused with an error, and the request may still succeed.
+
+A remembered query whose execution fails or times out reports that error once. It is never re-run from scratch, so a caller sees one error and one attempt, not two, and a timeout is not doubled. A collection's lens history that cannot be read fails the read rather than being served without its migrations.
+
+Query compilation never changes an answer or an error: the rows, their order, their field values and every error are the same on a node with compiled queries on and on one with them off.

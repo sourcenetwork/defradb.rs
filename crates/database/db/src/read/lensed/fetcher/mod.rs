@@ -243,33 +243,33 @@ where
             .map_err(query::error::QueryError::from)
     }
 
-    async fn check_verified_node_permission(
+    async fn check_verified_node_permissions(
         &self,
         identity: &identity::Did,
-        permission: acp::nac::NodePermission,
-    ) -> query::error::Result<Option<bool>> {
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
         let Some(nac) = self.db.nac_manager() else {
-            return Ok(Some(true));
+            return Ok(Some(acp::nac::NodeDecision::Granted));
         };
         let txn = &*self.shared_txn()?;
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         let bound = nac
-            .check_bound_permission_in_txn(view, identity, permission, false)
+            .decide_bound_in_txn(view, identity, permissions, false)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         if bound.is_none() && !nac.is_enabled().await {
-            return Ok(Some(true));
+            return Ok(Some(acp::nac::NodeDecision::Granted));
         }
         Ok(bound)
     }
 
-    async fn check_node_permission(
+    async fn check_node_permissions(
         &self,
         identity: &identity::Did,
-        permission: acp::nac::NodePermission,
-    ) -> query::error::Result<Option<bool>> {
+        permissions: &[acp::nac::NodePermission],
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
         if self.db.nac_manager().is_none() {
             return Ok(None);
         }
@@ -278,17 +278,17 @@ where
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         self.db
-            .holds_node_permission_in_txn(view, Some(identity), permission)
+            .decide_node_permissions_in_txn(view, Some(identity), permissions)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
-    async fn check_bound_node_permission(
+    async fn check_bound_node_permissions(
         &self,
         identity: &identity::Did,
-        permission: acp::nac::NodePermission,
+        permissions: &[acp::nac::NodePermission],
         require_active: bool,
-    ) -> query::error::Result<Option<bool>> {
+    ) -> query::error::Result<Option<acp::nac::NodeDecision>> {
         let Some(nac) = self.db.nac_manager() else {
             return Ok(None);
         };
@@ -296,7 +296,7 @@ where
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        nac.check_bound_permission_in_txn(view, identity, permission, require_active)
+        nac.decide_bound_in_txn(view, identity, permissions, require_active)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
@@ -408,8 +408,9 @@ where
         let view = txn
             .acpstore()
             .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
-        nac.check_permission_in_txn(view, identity, acp::nac::NodePermission::DacBypass)
+        nac.decide_in_txn(view, identity, &[acp::nac::NodePermission::DacBypass])
             .await
+            .map(acp::nac::NodeDecision::is_granted)
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
     }
 
@@ -879,5 +880,182 @@ where
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
         self.get_view_cache_items_impl(collection_id).await
+    }
+
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        if self.projection.is_some() {
+            return Ok(None);
+        }
+        let txn = self.shared_txn()?;
+        let (collection, _, _) =
+            crate::collection::loader::get_collection_with_lazy_load_query(&*txn, collection_name)
+                .await?;
+        if !crate::read::sagax_raw::raw_stream_matches(&collection, expected_version_id) {
+            return Ok(None);
+        }
+        let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
+        if has_migrations {
+            return Ok(None);
+        }
+        crate::read::sagax_raw::open_txn_raw_collection_stream(
+            &txn,
+            collection_name,
+            expected_version_id,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        )
+        .await
+    }
+
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        params: &query::planner::index_selection::IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        if self.projection.is_some() {
+            return Ok(None);
+        }
+        let txn = self.shared_txn()?;
+        let (collection, _, _) =
+            crate::collection::loader::get_collection_with_lazy_load_query(&*txn, collection_name)
+                .await?;
+        if !crate::read::sagax_raw::raw_stream_matches(&collection, expected_version_id) {
+            return Ok(None);
+        }
+        let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
+        if has_migrations {
+            return Ok(None);
+        }
+        crate::read::sagax_raw::open_txn_raw_index_stream(
+            &txn,
+            collection_name,
+            expected_version_id,
+            params,
+            crate::read::sagax_raw::RawIndexStreamOpts {
+                show_deleted,
+                need_doc_id,
+                limit_hint,
+                lens_store: Some(&self.lens_store),
+                check_owed: true,
+                dedup_limit: crate::read::sagax_raw::MAX_INDEX_DEDUP_IDS,
+            },
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projected_fetcher_declines_raw_streams() {
+        workers::block_on(async {
+            let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+            let db = Arc::new(DB::open_from_arc(store).await.unwrap());
+            let version = db
+                .add_collection(
+                    &defra_core::RequestContext::ambient(),
+                    r#"type ProjectedProbe { key: String @index n: Int }"#,
+                )
+                .await
+                .unwrap()
+                .remove(0);
+
+            let params = query::planner::index_selection::IndexScanParams {
+                index_name: "ProjectedProbe_key_ASC".to_owned(),
+                scan_type: query::planner::index_selection::IndexScanType::ExactMatch {
+                    values: vec![document::NormalValue::String("a".to_owned())],
+                },
+                limit: None,
+                offset: 0,
+                value_filter: None,
+                cursor_seek: None,
+            };
+
+            let unprojected = LensedDocFetcher::new(
+                Arc::clone(&db),
+                db.new_txn(false).await.unwrap(),
+                db.lens_store().clone(),
+            );
+            let mut col_stream = unprojected
+                .open_raw_collection_stream(
+                    "ProjectedProbe",
+                    &version.version_id,
+                    false,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap()
+                .expect("unprojected fetcher should open raw collection stream");
+            col_stream.close().await.unwrap();
+            drop(col_stream);
+            let mut idx_stream = unprojected
+                .open_raw_index_stream(
+                    "ProjectedProbe",
+                    &version.version_id,
+                    &params,
+                    false,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap()
+                .expect("unprojected fetcher should open raw index stream");
+            idx_stream.close().await.unwrap();
+            drop(idx_stream);
+            unprojected.take_txn().await.unwrap().discard().unwrap();
+
+            let projected = LensedDocFetcher::new_projected(
+                Arc::clone(&db),
+                db.new_txn(false).await.unwrap(),
+                db.lens_store().clone(),
+                RapidHashSet::from_iter(["key".to_owned()]),
+            );
+            assert!(
+                projected
+                    .open_raw_collection_stream(
+                        "ProjectedProbe",
+                        &version.version_id,
+                        false,
+                        false,
+                        None,
+                    )
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "projected fetcher must decline raw collection stream"
+            );
+            assert!(
+                projected
+                    .open_raw_index_stream(
+                        "ProjectedProbe",
+                        &version.version_id,
+                        &params,
+                        false,
+                        false,
+                        None,
+                    )
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "projected fetcher must decline raw index stream"
+            );
+            projected.take_txn().await.unwrap().discard().unwrap();
+        })
+        .unwrap();
     }
 }

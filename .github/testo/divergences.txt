@@ -102,10 +102,6 @@ testo index::composite_in_order::in_on_descending_first_field_ordered_descending
 testo index::range_filter::a_closed_range_limits_index_fetches
 testo index::range_filter::an_open_descending_range_limits_index_fetches
 testo index::range_filter::an_empty_range_limits_index_fetches
-# Rust re-runs an encrypted index change that loses a race, so concurrent changes on different fields all land; Go answers
-# the loser with "transaction conflict. Please retry".
-testo txn::new_encrypted_index_concurrent::a_concurrent_encrypted_index_delete_and_adds_all_land
-testo txn::new_encrypted_index_concurrent::concurrent_encrypted_index_adds_all_land
 # Rust nodes speak pinc and list peers as `<peer id>@<ip>:<port>`; Go nodes speak libp2p and list multiaddrs
 # (`/ip4/<ip>/tcp/<port>/p2p/<peer id>`). The two transports do not reach each other, so Go and Rust nodes never replicate.
 testo net::info::pinc_address::peer_info_and_active_peers_list_pinc_addresses
@@ -173,6 +169,9 @@ testo explain::simple::with_invalid_request::execute_explain_reports_a_run_time_
 testo explain::execute::acp::execute_explain_counts_only_documents_the_caller_may_read
 # Go does not count the field of a document its request filter rejects in execute explain; Rust keeps the scan's counters.
 testo explain::execute::acp::execute_explain_filtered_empty_keeps_the_scan_counters
+# Go's execute explain has no permission filter node and counts the unreadable children of the indexed join; Rust reports the
+# `permissionFilterNode` that drops them and counts only the readable reads (#3339).
+testo acp::dac::relation_filters::an_indexed_one_to_many_filter_explains_only_readable_child_reads
 # Go's parity pin refuses a filtered truncate of a branchable collection.
 testo collection::truncate::branchable_filter::filtered_truncate_of_a_branchable_collection_removes_only_the_matches
 # Go's parity pin refuses a filtered truncate of a branchable collection.

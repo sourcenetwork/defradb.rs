@@ -48,18 +48,16 @@ fn config(hub: &str, rebroadcast_on_merge: bool) -> PincConfig {
     }
 }
 
-/// A hub on loopback, running until the task is dropped.
+/// An open hub on loopback, running until the task is dropped.
 async fn hub() -> (String, edge::Task<()>) {
     let seed = defra_pinc::generate_seed().expect("hub seed");
-    crate::spawn_pinc_hub(
-        crate::PincHubConfig::new(
-            seed,
-            std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
-        ),
-        edge::testing::edge(),
-    )
-    .await
-    .expect("hub")
+    let bind = std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
+    let mut config = crate::PincHubConfig::new(seed, bind);
+    config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
+    let (ticket, _, task) = crate::spawn_pinc_hub(config, edge::testing::edge())
+        .await
+        .expect("hub");
+    (ticket, task)
 }
 
 /// A node with the Wide collection, subscribed to it when `subscribe`.

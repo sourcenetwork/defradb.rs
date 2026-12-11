@@ -12,7 +12,7 @@ use query::{
 use storage::backends::DurabilityMode;
 
 use super::types::{
-    AcpDocumentType, DatastoreType, KeyringBackend, LogFormat, LogLevel, LogOutput,
+    AcpDocumentType, DatastoreType, KeyringBackend, LogFormat, LogLevel, LogOutput, StoreProfile,
 };
 use crate::error::{Error, Result};
 
@@ -106,6 +106,16 @@ pub struct ApiConfig {
     /// set, instead of rebuilding it per query. Default: true.
     #[serde(default = "default_introspection_cache")]
     pub introspection_cache: bool,
+    /// Compile the queries the node runs and keep the compiled form. Default: true.
+    #[serde(default = "default_compiled_queries")]
+    pub compiled_queries: bool,
+    /// Tell peers the query shapes this node compiled and prepare the ones they tell. It takes
+    /// effect with P2P and compiled queries on. Default: true.
+    #[serde(default = "default_compiled_query_sharing")]
+    pub compiled_query_sharing: bool,
+    /// On-disk limit of the compiled queries in bytes. Default: 536870912 (512 MiB).
+    #[serde(default = "default_compiled_query_cache_bytes")]
+    pub compiled_query_cache_bytes: u64,
     /// Postgres wire protocol address (empty = disabled). Default: "" (disabled).
     #[cfg(feature = "postgres")]
     #[serde(default)]
@@ -160,6 +170,18 @@ fn default_introspection_cache() -> bool {
     true
 }
 
+fn default_compiled_queries() -> bool {
+    true
+}
+
+fn default_compiled_query_sharing() -> bool {
+    true
+}
+
+fn default_compiled_query_cache_bytes() -> u64 {
+    db::compiled_queries::DEFAULT_CACHE_BYTES
+}
+
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
@@ -182,6 +204,9 @@ impl Default for ApiConfig {
             query_max_fragment_nesting: default_query_max_fragment_nesting(),
             query_max_join_rows: default_query_max_join_rows(),
             introspection_cache: default_introspection_cache(),
+            compiled_queries: default_compiled_queries(),
+            compiled_query_sharing: default_compiled_query_sharing(),
+            compiled_query_cache_bytes: default_compiled_query_cache_bytes(),
             #[cfg(feature = "postgres")]
             pg_address: String::new(),
         }
@@ -255,6 +280,8 @@ impl Default for EmbeddingConfig {
 #[serde(default)]
 pub struct DatastoreConfig {
     pub store: DatastoreType,
+    /// Store sizing profile when no explicit tuning replaces a value.
+    pub store_profile: StoreProfile,
     pub path: String,
     pub max_txn_retries: u32,
     /// Datastore value log file size in bytes. Set only by `--valuelogfilesize`.
@@ -272,6 +299,14 @@ pub struct DatastoreConfig {
     /// key being written again, so the ambiguity cannot recur.
     #[serde(skip)]
     pub valuelogfilesize: Option<u64>,
+    /// Total bytes for the store's block cache and memtables.
+    /// `None` keeps the selected profile's own sizing.
+    pub memory_budget: Option<u64>,
+    /// Block-cache size in bytes, applied after the profile and memory budget.
+    pub block_cache_size: Option<u64>,
+    /// One write buffer's size in bytes, applied after the profile and memory
+    /// budget.
+    pub write_buffer_size: Option<u64>,
     pub no_encryption: bool,
     pub no_searchable_encryption: bool,
     pub no_signing: bool,
@@ -316,9 +351,13 @@ impl Default for DatastoreConfig {
     fn default() -> Self {
         Self {
             store: DatastoreType::Regolith,
+            store_profile: StoreProfile::Server,
             path: "data".to_string(),
             max_txn_retries: 5,
             valuelogfilesize: None,
+            memory_budget: None,
+            block_cache_size: None,
+            write_buffer_size: None,
             no_encryption: false,
             no_searchable_encryption: false,
             no_signing: false,
@@ -332,6 +371,38 @@ impl Default for DatastoreConfig {
 }
 
 impl DatastoreConfig {
+    /// The engine-neutral store tuning named by this config section.
+    pub fn store_tuning(&self) -> storage::StoreTuning {
+        storage::StoreTuning {
+            memory_budget_bytes: self.memory_budget,
+            block_cache_bytes: self.block_cache_size,
+            write_buffer_bytes: self.write_buffer_size,
+        }
+    }
+
+    /// The store options this section describes before durability and
+    /// placement: the profile's sizing with the tuning over it for an
+    /// on-disk store, the memory preset with the tuning over it for
+    /// `store: memory`. A profile sizes an on-disk store only, so naming one
+    /// other than `server` for a memory store is refused rather than ignored.
+    pub fn store_options(&self) -> Result<storage::RegolithStoreOptions> {
+        let invalid = |error: storage::corekv::Error| Error::InvalidConfig(error.to_string());
+        match self.store {
+            DatastoreType::Memory if self.store_profile != StoreProfile::Server => {
+                Err(Error::InvalidConfig(format!(
+                    "store profile {} sizes an on-disk store; a memory store keeps the memory \
+                     preset, so leave datastore.store_profile (--store-profile) at server",
+                    self.store_profile
+                )))
+            }
+            DatastoreType::Memory => self.store_tuning().memory_options().map_err(invalid),
+            _ => self
+                .store_tuning()
+                .options_for_profile(self.store_profile.into())
+                .map_err(invalid),
+        }
+    }
+
     /// Validate the datastore configuration.
     pub fn validate(&self) -> Result<()> {
         // A merge takes at least the collection root, so 0 fails every one.
@@ -370,9 +441,9 @@ mod tests {
     }
 }
 
-/// Network configuration. An unknown key fails the load, naming it: a stale
-/// `net.iroh_allowed_peers` or a misspelt `net.pinc_allowed_peers` would
-/// otherwise leave the node accepting every peer without a word.
+/// Network configuration. After legacy-key migration, an unknown key fails the
+/// load, naming it: a misspelt `net.pinc_allowed_peers` would otherwise leave
+/// the node accepting every peer without a word.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NetConfig {
@@ -407,12 +478,28 @@ pub struct NetConfig {
     /// a collection.
     #[serde(default)]
     pub pinc_allowed_peers: Vec<String>,
-    /// The pinc hubs topics run through, as `<peer id>@<udp address>`, at
-    /// most four. Topic broadcasts and the KMS key exchange reach peers only
-    /// through a hub, so a node that names none syncs only over direct
-    /// requests.
+    /// The pinc hubs topics run through, at most four, each `<peer
+    /// id>@<address>` with one address: `<ip>:<port>` for the hub's UDP
+    /// socket, `tcp://<ip>:<port>` for a plain TCP carrier, `ws://<ip>:<port>`
+    /// or `wss://<ip>:<port>` for a WebSocket one. Topic broadcasts and the
+    /// KMS key exchange reach peers only through a hub, so a node that names
+    /// none syncs only over direct requests.
     #[serde(default)]
     pub pinc_hubs: Vec<String>,
+    /// The most established sessions with peers the node holds, 1 to 65,536
+    /// (default 64). pinc's session table, which the node's hubs share, holds
+    /// the power of two at or above it, and pinc reserves about 360 KiB per
+    /// slot of it when the node starts: at a power of two the hubs count
+    /// against the limit. A peer that would go past either is refused, and no
+    /// open session is closed to make room. A dial is checked against it only
+    /// as it starts, so racing dials can go past it, up to the table
+    /// (sourcenetwork/pinc#786). With P2P off it is not checked.
+    #[serde(default = "default_pinc_max_connections")]
+    pub pinc_max_connections: usize,
+    /// A PEM certificate the node trusts besides the system's roots when it
+    /// dials a `wss://` hub carrier, such as a self-signed hub's own.
+    #[serde(default)]
+    pub pinc_hub_ca: Option<std::path::PathBuf>,
     /// Per-peer rate limit burst capacity (max tokens in bucket). Default: 500.
     #[serde(default = "default_rate_limit_burst")]
     pub p2p_rate_limit_burst: u32,
@@ -457,6 +544,9 @@ pub struct NetConfig {
     pub p2p_max_active_pushes_per_peer: usize,
 }
 
+fn default_pinc_max_connections() -> usize {
+    defra_pinc::PincEndpointConfig::DEFAULT_MAX_CONNECTIONS
+}
 fn default_rate_limit_burst() -> u32 {
     500
 }
@@ -497,6 +587,8 @@ impl Default for NetConfig {
             pinc_public_addrs: Vec::new(),
             pinc_allowed_peers: Vec::new(),
             pinc_hubs: Vec::new(),
+            pinc_max_connections: default_pinc_max_connections(),
+            pinc_hub_ca: None,
             p2p_rate_limit_burst: default_rate_limit_burst(),
             p2p_rate_limit_rate: default_rate_limit_rate(),
             p2p_max_doc_sync_request_doc_ids: default_max_doc_sync_request_doc_ids(),
@@ -537,11 +629,17 @@ impl NetConfig {
             defra_pinc::parse_public_peer_addr(addr)
                 .map_err(|e| Error::InvalidConfig(format!("invalid pinc address {addr}: {e}")))?;
         }
+        // A hub ticket is checked for what the endpoint would refuse, so a
+        // scheme it does not speak fails here with the endpoint's words.
+        defra_pinc::check_hub_tickets(&self.pinc_hubs)
+            .map_err(|e| Error::InvalidConfig(e.to_string()))?;
         defra_pinc::check_hub_count(self.pinc_hubs.len())
             .map_err(|e| Error::InvalidConfig(e.to_string()))?;
         for id in &self.pinc_allowed_peers {
             defra_pinc::check_allowed_peer(id).map_err(|e| Error::InvalidConfig(e.to_string()))?;
         }
+        defra_pinc::PincEndpointConfig::check_max_connections(self.pinc_max_connections)
+            .map_err(|e| Error::InvalidConfig(e.to_string()))?;
         Ok(())
     }
 }
@@ -600,6 +698,11 @@ pub struct AcpConfig {
     #[serde(default)]
     pub vera_address: String,
 
+    /// Maximum age in seconds of a verified Vera ACP revision.
+    #[cfg(feature = "vera")]
+    #[serde(default = "default_vera_trust_period")]
+    pub vera_trust_period: u64,
+
     /// Trusted Vera consensus public key from operator configuration (hex).
     #[cfg(feature = "vera")]
     #[serde(default)]
@@ -652,6 +755,11 @@ pub struct AcpConfig {
     pub receipt_timeout: u64,
 }
 
+#[cfg(feature = "vera")]
+fn default_vera_trust_period() -> u64 {
+    vera::AcpTuning::default().trust_period.as_secs()
+}
+
 fn default_acp_request_timeout() -> u64 {
     5
 }
@@ -671,6 +779,8 @@ impl Default for AcpConfig {
             document_type: AcpDocumentType::None,
             #[cfg(feature = "vera")]
             vera_address: String::new(),
+            #[cfg(feature = "vera")]
+            vera_trust_period: default_vera_trust_period(),
             #[cfg(feature = "vera")]
             vera_consensus_key: String::new(),
             #[cfg(feature = "vera")]
@@ -693,6 +803,11 @@ impl Default for AcpConfig {
 impl AcpConfig {
     /// Validate ACP tuning parameters.
     pub fn validate(&self) -> Result<()> {
+        #[cfg(feature = "vera")]
+        vera::AcpTuning::validate_trust_period(std::time::Duration::from_secs(
+            self.vera_trust_period,
+        ))
+        .map_err(|error| Error::InvalidConfig(error.to_string()))?;
         if self.request_timeout == 0 {
             return Err(Error::InvalidConfig(
                 "acp_request_timeout must be > 0: \

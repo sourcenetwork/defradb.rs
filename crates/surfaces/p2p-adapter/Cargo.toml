@@ -59,6 +59,7 @@ nuclei.workspace = true
 defra-pinc = { path = "../../database/pinc", optional = true }
 
 [dev-dependencies]
+db = { path = "../../database/db", default-features = false, features = ["machine-code"] }
 edge = { path = "../../foundation/edge", features = ["testing"] }
 crypto = { path = "../../foundation/crypto" }
 identity = { path = "../../building-blocks/identity", features = ["testing"] }

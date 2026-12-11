@@ -24,7 +24,7 @@ use storage::corekv::Store;
 
 use crate::database::DB;
 
-use migration_cache::MigrationCache;
+use migration_cache::{MigrationCache, MigrationsPresent};
 
 /// Document fetcher that auto-commits and applies lens migrations.
 ///
@@ -38,6 +38,11 @@ where
     /// Migration contexts keyed by `"{collection_id}:{version_id}"`, as one
     /// snapshot per committed migration-graph generation.
     migration_cache: MigrationCache,
+    /// Whether a collection has any lens migration, keyed by
+    /// `"{collection_id}:{version_id}"`, as one snapshot per committed schema
+    /// version: the check a raw stream makes on its own snapshot.
+    migrations_present: MigrationsPresent,
+    index_dedup_limit: usize,
 }
 
 impl<S> LensedAutoCommitFetcher<S>
@@ -49,7 +54,16 @@ where
         Self {
             db,
             migration_cache: MigrationCache::default(),
+            migrations_present: MigrationsPresent::default(),
+            index_dedup_limit: crate::read::sagax_raw::MAX_INDEX_DEDUP_IDS,
         }
+    }
+
+    /// Cap the distinct documents a raw index scan tracks before the query
+    /// is handed to the general engine.
+    pub fn with_index_dedup_limit(mut self, limit: usize) -> Self {
+        self.index_dedup_limit = limit;
+        self
     }
 
     /// Build a lightweight fetcher for use by a `DocStream` that outlives a
@@ -60,6 +74,8 @@ where
         Self {
             db: self.db.clone(),
             migration_cache: MigrationCache::default(),
+            migrations_present: MigrationsPresent::default(),
+            index_dedup_limit: self.index_dedup_limit,
         }
     }
 }
@@ -418,5 +434,102 @@ where
         nac.check_permission(identity, acp::nac::NodePermission::DacBypass)
             .await
             .map_err(|error| query::error::QueryError::execution(error.to_string()))
+    }
+
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        let Some(scope) = crate::read::sagax_raw::AutocommitScope::begin(
+            &self.db,
+            collection_name,
+            expected_version_id,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        let schema_version = match scope.schema_version().await {
+            Ok(version) => version,
+            Err(err) => {
+                scope.discard();
+                return Err(err);
+            }
+        };
+        match self
+            .has_migrations_in_systemstore(scope.systemstore(), scope.collection(), schema_version)
+            .await
+        {
+            Ok(false) => {}
+            Ok(true) => {
+                scope.discard();
+                return Ok(None);
+            }
+            Err(err) => {
+                scope.discard();
+                return Err(err);
+            }
+        }
+        scope
+            .collection_stream(show_deleted, need_doc_id, limit_hint)
+            .await
+    }
+
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        params: &IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        let Some(scope) = crate::read::sagax_raw::AutocommitScope::begin(
+            &self.db,
+            collection_name,
+            expected_version_id,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        let schema_version = match scope.schema_version().await {
+            Ok(version) => version,
+            Err(err) => {
+                scope.discard();
+                return Err(err);
+            }
+        };
+        match self
+            .has_migrations_in_systemstore(scope.systemstore(), scope.collection(), schema_version)
+            .await
+        {
+            Ok(false) => {}
+            Ok(true) => {
+                scope.discard();
+                return Ok(None);
+            }
+            Err(err) => {
+                scope.discard();
+                return Err(err);
+            }
+        }
+        scope
+            .index_stream(
+                params,
+                crate::read::sagax_raw::RawIndexStreamOpts {
+                    show_deleted,
+                    need_doc_id,
+                    limit_hint,
+                    lens_store: Some(self.db.lens_store()),
+                    check_owed: true,
+                    dedup_limit: self.index_dedup_limit,
+                },
+            )
+            .await
     }
 }

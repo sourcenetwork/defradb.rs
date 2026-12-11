@@ -11,7 +11,7 @@ repository.workspace = true
 ignored = ["futures", "hyper"]
 
 [features]
-default = ["server"]
+default = ["server", "http2"]
 # The axum server, its handlers, and middleware. Without it only the operation
 # traits and their wire types remain, which is what a browser peer's P2P
 # adapter implements; none of the server stack builds for wasm32.
@@ -21,15 +21,18 @@ server = [
     "dep:axum",
     "dep:edge",
     "dep:net",
+    "net/connect",
+    "net/server",
     "net/hybrid-tls",
     "dep:nuclei",
     "dep:hyper",
-    "dep:rustls",
     "dep:telemetry",
     "dep:tower",
     "dep:tower-http",
     "dep:workers",
 ]
+# HTTP/2 serving on the HTTP server (pulls `h2` and `tokio-util` via `net`).
+http2 = ["net?/http2"]
 test-utils = ["server"]
 
 [lib]
@@ -86,8 +89,7 @@ kovan-queue.workspace = true
 
 # HTTP server
 axum = { workspace = true, optional = true }
-rustls = { workspace = true, optional = true }
-tower = { workspace = true, optional = true }
+tower = { workspace = true, features = ["util"], optional = true }
 tower-http = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 
@@ -103,7 +105,7 @@ telemetry = { path = "../../building-blocks/telemetry", optional = true }
 # db's native runtime is the only one it builds with off-wasm, server or not.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The server's sockets, accept loop and TLS.
-net = { path = "../../building-blocks/net", optional = true }
+net = { path = "../../building-blocks/net", default-features = false, optional = true }
 nuclei = { workspace = true, optional = true }
 db = { path = "../../database/db", default-features = false, features = ["native"] }
 

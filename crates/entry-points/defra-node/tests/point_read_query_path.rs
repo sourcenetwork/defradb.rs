@@ -45,12 +45,21 @@ fn exact_id_reads_seek_and_keep_filters_and_deleted_visibility() {
     }
     for selection in [
         format!(r#"filter: {{_docID: {{_eq: "{id}"}}}}"#),
+        format!(r#"filter: {{_docID: {{_eq: "{id}"}}}}, limit: 1"#),
         format!(r#"docID: "{id}""#),
+        format!(r#"docIDs: ["{id}"]"#),
         format!(r#"filter: {{_docID: {{_eq: "{id}"}}, owner: {{_eq: "shared"}}}}"#),
+        format!(r#"filter: {{_and: [{{_docID: {{_eq: "{id}"}}}}, {{owner: {{_eq: "shared"}}}}]}}, limit: 1"#),
         format!(r#"docID: "{id}", filter: {{owner: {{_eq: "shared"}}}}"#),
     ] {
         let query = format!(r#"{{ Note({selection}) {{ _docID title }} }}"#);
+        let answered_before = node.compiled_query_stats().unwrap().answered;
         assert_eq!(data(&node, &query).await["Note"][0]["title"], "note-63");
+        assert_eq!(
+            node.compiled_query_stats().unwrap().answered,
+            answered_before,
+            "exact-ID query `{query}` should not fall into a compiled scan"
+        );
         let explain = data(&node, &format!("query @explain(type: execute) {query}")).await;
         assert_eq!(fetches(&explain), 1, "{explain}");
     }

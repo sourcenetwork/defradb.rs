@@ -301,7 +301,8 @@ impl Node {
             p2p_setup.mutator.clone(),
             p2p_setup.txn_broadcaster.clone(),
             p2p_setup.se_transport.take(),
-        );
+        )
+        .await?;
 
         let txn_cleanup_task = if config.api.transaction_idle_timeout > 0 {
             if config.api.transaction_cleanup_interval == 0 {
@@ -361,25 +362,23 @@ impl Node {
             .map(|gate| database.start_refused_create_cleanup(gate));
         let owed_drainer = acp_setup.owed_gate.map(|gate| {
             workers::spawn_background(Some(pool), "acp::redrive_owed", move || async move {
-                match gate.redrive_owed().await {
-                    Ok(report) if report.settled > 0 => info!(
-                        settled = report.settled,
-                        failed = report.failed,
-                        "Settled ACP registrations owed from a previous run"
-                    ),
-                    Ok(_) => {}
-                    Err(error) => tracing::warn!(
-                        %error,
-                        "Could not read owed ACP registrations; their documents stay readable only by their creators"
-                    ),
-                }
                 acp::drain_owed_changes(gate).await;
             })
         });
 
+        let compiled_query_sharing =
+            match (&p2p_setup.application_topics, &query_setup.compiled_queries) {
+                (Some(topics), Some(queries)) => queries.share().map(|ends| {
+                    defra_p2p_adapter::spawn_compiled_query_sharing(topics.clone(), ends, edge)
+                }),
+                _ => None,
+            };
+
         Ok(ServerSetup {
             database,
             p2p_tasks: p2p_setup.p2p_tasks,
+            compiled_queries: query_setup.compiled_queries,
+            compiled_query_sharing,
             downsample_task,
             vector_rebuild_task,
             deferred_index_task,

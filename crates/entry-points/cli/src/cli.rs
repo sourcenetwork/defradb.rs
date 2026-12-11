@@ -84,6 +84,11 @@ pub struct Cli {
     #[arg(long, global = true, env = "DEFRA_VERA_ADDRESS")]
     pub vera_address: Option<String>,
 
+    /// Maximum age in seconds of a verified Vera ACP revision (default 300, minimum 15).
+    #[cfg(feature = "vera")]
+    #[arg(long, global = true, env = "DEFRA_VERA_TRUST_PERIOD")]
+    pub vera_trust_period: Option<u64>,
+
     /// Trusted Vera consensus public key from operator configuration (hex)
     #[cfg(feature = "vera")]
     #[arg(long, global = true, env = "DEFRA_VERA_CONSENSUS_KEY")]
@@ -183,6 +188,11 @@ pub enum Command {
     Start(StartCommand),
 
     /// Run a pinc hub, which nodes' topics and KMS key exchange run through
+    ///
+    /// The hub is closed: it admits only the nodes listed with `--member`,
+    /// and with none listed it admits no one. Hubs used to admit every node;
+    /// to keep that, list your nodes with `--member <peer-id>`, or pass
+    /// `--open`.
     Hub(HubArgs),
 
     /// Display the version information of DefraDB and its components

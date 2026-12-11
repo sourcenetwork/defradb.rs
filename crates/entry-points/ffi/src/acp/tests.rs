@@ -135,7 +135,12 @@ fn node_access_control_enabled_at_startup_admits_only_its_owner_and_grantees() {
     assert_eq!(status["status"], "enabled", "{status}");
 
     let sdl = cstr("type User { name: String }");
-    err(unsafe { crate::collection::defra_collection_add(node, sdl.as_ptr(), stranger) });
+    assert_eq!(
+        err(unsafe { crate::collection::defra_collection_add(node, sdl.as_ptr(), stranger) }),
+        "not authorized to perform operation. Permission: patch-collection",
+        "an add is refused as patch-collection, the permission it was checked \
+         against, even though it also accepts create-collection"
+    );
     ok(unsafe { crate::collection::defra_collection_add(node, sdl.as_ptr(), owner) });
 
     let relation = cstr("admin");
@@ -156,9 +161,21 @@ fn node_access_control_enabled_at_startup_admits_only_its_owner_and_grantees() {
     let fourth = cstr("type Note { text: String }");
     err(unsafe { crate::collection::defra_collection_add(node, fourth.as_ptr(), stranger) });
 
+    // `create-collection` alone lets its holder add a collection: the add
+    // accepts it beside `patch-collection`.
+    let creator = identity();
+    let create = cstr("create-collection");
+    let creator_did = cstr(&ok(defra_identity_did(creator)));
+    err(unsafe { crate::collection::defra_collection_add(node, fourth.as_ptr(), creator) });
+    ok(unsafe {
+        defra_acp_nac_relationship_add(node, owner, create.as_ptr(), creator_did.as_ptr())
+    });
+    ok(unsafe { crate::collection::defra_collection_add(node, fourth.as_ptr(), creator) });
+
     close(node);
     defra_identity_free(owner);
     defra_identity_free(stranger);
+    defra_identity_free(creator);
 }
 
 #[test]

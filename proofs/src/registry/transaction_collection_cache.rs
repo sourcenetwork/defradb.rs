@@ -21,10 +21,10 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "Transaction collection cache",
         name: "INV_RenameLookup: staging and publishing a renamed definition use the registered key",
         axis: Tla,
-        anchor: "crates/database/db/src/definition/patch/store.rs store_new_version; crates/database/db/src/txn/mod.rs DbTxn::cache_collection_named",
+        anchor: "crates/database/db/src/definition/patch/store.rs store_new_version; crates/database/db/src/txn/mod.rs DbTxn::cache_collection_named; crates/database/db/src/collection/views.rs SchemaView::get, SchemaView::names",
         model_ref: "MC_TxnSchemaHeads_Green.cfg / MC_TxnSchemaHeads_Red_RegisteredLookup.cfg",
         tiers: &[Contract],
-        bound_by: "tools/integration-test/tests/testo/collection_version/updates/transaction_branch_ids.rs rename_patch_keeps_the_registered_lookup_name",
+        bound_by: "tools/integration-test/tests/testo/collection_version/updates/transaction_branch_ids.rs rename_patch_keeps_the_registered_lookup_name, a_read_only_transaction_answers_a_renamed_collection_by_its_registered_name",
     },
     Property {
         family: "Transaction collection cache",

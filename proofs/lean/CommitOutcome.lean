@@ -65,6 +65,7 @@ def exitCode : Outcome → Nat
 inductive EngineFailure where
   | conflict     -- another commit won: nothing applied
   | refusal      -- a stall, a closed handle, a content mismatch: nothing applied
+  | latch        -- a store latched by an earlier WAL failure: nothing applied
   | io           -- an I/O error while syncing the log: may have landed
   | corruption   -- a torn or unreadable record: may have landed
   deriving DecidableEq, Repr
@@ -74,6 +75,7 @@ inductive EngineFailure where
 def classify : EngineFailure → Outcome
   | .conflict => .notCommitted
   | .refusal => .notCommitted
+  | .latch => .notCommitted
   | .io => .indeterminate
   | .corruption => .indeterminate
 
@@ -123,5 +125,8 @@ theorem landed_is_never_aborted (f : EngineFailure) (h : mayHaveLanded f = true)
 theorem refusal_is_aborted (f : EngineFailure) (h : mayHaveLanded f = false) :
     classify f = .notCommitted := by
   cases f <;> simp [mayHaveLanded, classify] at h ⊢
+
+-- A typed latch refusal applies nothing, so the caller may run it again.
+theorem latch_is_aborted : classify .latch = .notCommitted := rfl
 
 end CommitOutcome

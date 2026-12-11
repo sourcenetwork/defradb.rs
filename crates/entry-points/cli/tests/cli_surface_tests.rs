@@ -35,6 +35,46 @@ fn new_cli_rename_surface_parses() {
     assert!(parse(&["keyring", "new"]).is_ok());
     assert!(parse(&["--development", "keyring", "add", "test-key", "deadbeef"]).is_ok());
     assert!(parse(&["--development", "keyring", "get", "test-key"]).is_ok());
+    assert!(parse(&[
+        "client",
+        "acp",
+        "collection",
+        "relationship",
+        "add",
+        "--collection",
+        "Users",
+        "--relation",
+        "reader",
+        "--actor",
+        "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+    ])
+    .is_ok());
+    assert!(parse(&[
+        "client",
+        "acp",
+        "collection",
+        "relationship",
+        "delete",
+        "-c",
+        "Users",
+        "-r",
+        "reader",
+        "-a",
+        "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+    ])
+    .is_ok());
+    assert!(parse(&[
+        "client",
+        "acp",
+        "node",
+        "relationship",
+        "add",
+        "-r",
+        "admin",
+        "-a",
+        "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK",
+    ])
+    .is_ok());
 }
 
 #[test]

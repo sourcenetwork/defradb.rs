@@ -4,9 +4,9 @@
 //! carries what DefraDB needs: identity from the shared Ed25519 seed, dial by
 //! address or by a peer id seen before, every request service with its reply
 //! on the request's own stream, CAR sync, urgency by service class, admission
-//! and revocation, the service-record pointer, path info, `network_change`,
-//! peer exchange (peers of a peer connect), and topic pubsub (gossip head
-//! hints and the raw topics KMS uses) through the hubs the node names.
+//! and revocation, path info, `network_change`, peer exchange (peers of a peer
+//! connect), and topic pubsub (gossip head hints and the raw topics KMS uses)
+//! through the hubs the node names.
 //!
 //! # Shape
 //!
@@ -27,6 +27,7 @@
 
 mod addr;
 mod admission;
+mod carrier_stream;
 mod command;
 mod config;
 mod direct_push;
@@ -37,7 +38,12 @@ mod error;
 mod exchange;
 mod fetch_stats;
 mod hub;
+mod hub_carrier;
+mod hub_members;
+mod hub_ticket;
 mod inbound_budget;
+mod local_link;
+mod node_carrier;
 mod protocol_stream;
 mod reply_table;
 mod requests;
@@ -62,12 +68,21 @@ pub use admission::{check_allowed_peer, AdmissionAuthority};
 pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use endpoint::spawn_endpoint;
 pub use error::{Error, Result};
-pub use hub::{check_hub_count, spawn_hub, HubConfig};
+pub use hub::{spawn_hub, HubConfig};
+pub use hub_members::{hub_member_count, HubRefusals, MAX_COUNTED_PEERS};
+pub use hub_ticket::{check_hub_count, check_hub_tickets};
 pub use inbound_budget::peer_share_bytes;
+/// An in-memory radio for tests of local links.
+#[cfg(any(test, feature = "testing"))]
+pub use local_link::memory::{MemoryHost, MemoryRadio, RADIO_NODES};
+pub use local_link::{
+    DeviceToken, LinkAddr, LinkConfig, LinkHost, LinkId, LinkPort, LinkRequest, LocalLinks,
+    Received,
+};
 pub use protocol_stream::{ProtocolRecvStream, ProtocolSendStream, RESET_CANCELLED, STOP_HANDLED};
 pub use seed::{generate_seed, load_or_generate_seed};
 pub use serve::{RESET_BUSY, RESET_MESSAGE_TOO_LARGE, RESET_STALLED, RESET_UNKNOWN_SERVICE};
-pub use services::{Priority, ALPN_MUX, SERVICE_POINTER_LEN};
+pub use services::{Priority, ALPN_MUX};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
     MAX_STREAM_DEADLINE, RESERVED_TAG_PREFIX,

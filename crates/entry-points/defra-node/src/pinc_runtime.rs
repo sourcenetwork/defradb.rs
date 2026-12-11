@@ -21,6 +21,7 @@ pub(crate) async fn setup_pinc<S>(
     start_peer_key: Option<&crate::StartPeerKey>,
     scope: edge::Scope,
     stream_protocols: Vec<defra_pinc::StreamRegistration>,
+    local_links: Option<defra_pinc::LinkConfig>,
     persistent: bool,
 ) -> Result<P2PSetup>
 where
@@ -55,7 +56,9 @@ where
     endpoint.max_connections = config.max_connections;
     endpoint.block_sync_timeout = config.block_sync_timeout;
     endpoint.hubs = config.hubs.clone();
+    endpoint.hub_ca = config.hub_ca.clone();
     endpoint.stream_protocols = stream_protocols;
+    endpoint.links = local_links;
     let mut peer_config = PincPeerConfig::new(endpoint, document_acp, scope.edge().clone());
     peer_config.strict_replicated_doc_access = strict_replicated_doc_access;
     peer_config.sync = config.sync.sync_config();

@@ -100,17 +100,17 @@ fn a_documents_owed_registration_is_settled_before_its_changes() {
         staging.remote.down.store(false, Ordering::SeqCst);
         assert_eq!(staging.remote.owner(&fresh), None);
 
-        // While the registration cannot be settled, the document's changes
-        // wait and the others go on.
+        // While the registration cannot be settled transiently, the document's
+        // changes wait and the others go on.
         staging
             .remote
-            .refuse_registration
+            .garble_registration
             .store(true, Ordering::SeqCst);
         assert_eq!(
             staging.pass().await,
             OwedSettlement {
                 settled: 1,
-                left: 1,
+                failed: 1,
                 ..OwedSettlement::default()
             }
         );
@@ -122,7 +122,7 @@ fn a_documents_owed_registration_is_settled_before_its_changes() {
 
         staging
             .remote
-            .refuse_registration
+            .garble_registration
             .store(false, Ordering::SeqCst);
         assert_eq!(staging.pass().await, settled(1));
         assert_eq!(staging.remote.owner(&fresh), Some(alice()));

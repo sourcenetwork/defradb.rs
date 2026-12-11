@@ -1,11 +1,11 @@
 //! Purge by DocID (`defra.purge`): what the purge leaves in the block
 //! store and the ownership records, which the scenario suite cannot see.
 
+use crate::common::competing_store::{namespaced, CompetingStore};
 use crate::common::schema::parsed;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use cid::Cid;
 use db::{AutoCommitMutator, DB};
 use document::{DocID, Document, NormalValue};
@@ -13,10 +13,7 @@ use query::txn::TransactionRegistry;
 use query::DocMutator;
 use rapidhash::RapidHashSet;
 use schema::CollectionVersion;
-use storage::corekv::{
-    private::Sealed, Result as KvResult, RetryAttempt, RetryAttemptError, RetryAttemptFn,
-    RetryAttemptFuture, RetryAttemptValue, RetryOptions, RetryTxn, Store, Txn,
-};
+use storage::corekv::Store;
 use storage::keys::doc_id_index::BlockCIDToDocIDKey;
 use storage::namespace::Namespace;
 use storage::RegolithStore;
@@ -349,105 +346,8 @@ fn the_count_names_each_stored_document_once() {
     .unwrap()
 }
 
-/// The raw key and value a competitor commits.
-type CompetingWrite = Arc<regolith::sync::Atom<Option<(Vec<u8>, Vec<u8>)>>>;
-
-/// A store whose next `owed` retry attempts each see a competitor commit
-/// `write` after the attempt ran and before it commits.
-struct CompetingStore {
-    inner: Arc<RegolithStore>,
-    write: CompetingWrite,
-    owed: Arc<AtomicUsize>,
-    attempts: Arc<AtomicUsize>,
-}
-
-impl Sealed for CompetingStore {}
-
-#[async_trait]
-impl Store for CompetingStore {
-    fn crdts(&self) -> &storage::Crdts {
-        self.inner.crdts()
-    }
-
-    async fn allocate(&self, key: &[u8], count: u64) -> storage::Result<std::ops::Range<u64>> {
-        self.inner.allocate(key, count).await
-    }
-
-    async fn new_txn(&self, readonly: bool) -> KvResult<Box<dyn Txn>> {
-        self.inner.new_txn(readonly).await
-    }
-
-    async fn transact_retry(
-        &self,
-        options: RetryOptions,
-        attempt: RetryAttempt,
-    ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
-        let wrapped = Box::new(Competing {
-            inner: attempt,
-            store: Arc::clone(&self.inner),
-            write: Arc::clone(&self.write),
-            owed: Arc::clone(&self.owed),
-            attempts: Arc::clone(&self.attempts),
-        });
-        self.inner.transact_retry(options, wrapped).await
-    }
-
-    async fn close(&self) -> KvResult<()> {
-        self.inner.close().await
-    }
-}
-
-struct Competing {
-    inner: RetryAttempt,
-    store: Arc<RegolithStore>,
-    write: CompetingWrite,
-    owed: Arc<AtomicUsize>,
-    attempts: Arc<AtomicUsize>,
-}
-
-impl RetryAttemptFn for Competing {
-    fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
-        Box::pin(async move {
-            self.attempts.fetch_add(1, Ordering::SeqCst);
-            let output = self.inner.run(retry).await?;
-            let owed = self
-                .owed
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                    left.checked_sub(1)
-                })
-                .is_ok();
-            let write = (*self.write.load()).clone();
-            if let (true, Some((key, value))) = (owed, write) {
-                let mut competitor = self.store.new_txn(false).await?;
-                competitor.set(&key, &value).await?;
-                competitor.commit().await?;
-            }
-            Ok(output)
-        })
-    }
-}
-
-fn namespaced(namespace: Namespace, key: &[u8]) -> Vec<u8> {
-    let mut raw = vec![namespace.prefix()];
-    raw.extend_from_slice(key);
-    raw
-}
-
 async fn competing() -> (Arc<DB<CompetingStore>>, CompetingStore) {
-    let inner = Arc::new(RegolithStore::in_memory().unwrap());
-    let handles = || CompetingStore {
-        inner: Arc::clone(&inner),
-        write: Arc::new(regolith::sync::Atom::new(None)),
-        owed: Arc::new(AtomicUsize::new(0)),
-        attempts: Arc::new(AtomicUsize::new(0)),
-    };
-    let control = handles();
-    let store = CompetingStore {
-        inner: Arc::clone(&inner),
-        write: Arc::clone(&control.write),
-        owed: Arc::clone(&control.owed),
-        attempts: Arc::clone(&control.attempts),
-    };
+    let (store, control) = CompetingStore::over(Arc::new(RegolithStore::in_memory().unwrap()));
     let db = Arc::new(DB::new(store).unwrap());
     db.add_collection(&defra_core::RequestContext::ambient(), USERS_SDL)
         .await

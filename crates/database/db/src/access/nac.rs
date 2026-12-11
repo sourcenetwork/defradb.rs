@@ -1,6 +1,6 @@
 use crate::database::DB;
 use crate::error::{Error, Result};
-use acp::nac::NodePermission;
+use acp::nac::{NodeDecision, NodePermission};
 use defra_core::RequestContext;
 use identity::Did;
 use storage::corekv::Store;
@@ -26,43 +26,50 @@ where
     S: Store,
 {
     /// [`Self::check_node_access_as`] read in the transaction `view` belongs
-    /// to, each of [`NodePermission::go_order`] in turn.
+    /// to: [`NodePermission::go_order`] decided in one call.
     pub(crate) async fn check_node_access_in_txn(
         &self,
         context: &RequestContext,
         view: datastore::NamespaceView,
         permission: NodePermission,
     ) -> Result<()> {
-        let identity = acting_did(context);
-        for permission in permission.go_order() {
-            if self
-                .holds_node_permission_in_txn(view.clone(), identity.as_ref(), permission)
-                .await?
-                == Some(false)
-            {
-                return Err(Error::NotAuthorized {
-                    permission: permission.as_str().to_string(),
-                });
-            }
-        }
-        Ok(())
+        self.check_node_permissions_in_txn(context, view, &permission.go_order())
+            .await
     }
 
-    /// Whether `identity` (the wildcard when `None`) holds `permission`
-    /// alone, read in the transaction `view` belongs to; `None` when the
-    /// database has no node access control. The node's own identity holds
-    /// every permission (Go's `checkNodeAccess`).
-    pub(crate) async fn holds_node_permission_in_txn(
+    /// `permissions` read in the transaction `view` belongs to, decided in
+    /// order in one call: refused names the first one missing.
+    pub(crate) async fn check_node_permissions_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        permissions: &[NodePermission],
+    ) -> Result<()> {
+        let identity = acting_did(context);
+        match self
+            .decide_node_permissions_in_txn(view, identity.as_ref(), permissions)
+            .await?
+        {
+            Some(decided) => authorized(decided),
+            None => Ok(()),
+        }
+    }
+
+    /// What `identity` (the wildcard when `None`) holds of `permissions`,
+    /// decided in order in one call, read in the transaction `view` belongs
+    /// to; `None` when the database has no node access control. The node's
+    /// own identity holds every permission (Go's `checkNodeAccess`).
+    pub(crate) async fn decide_node_permissions_in_txn(
         &self,
         view: datastore::NamespaceView,
         identity: Option<&Did>,
-        permission: NodePermission,
-    ) -> Result<Option<bool>> {
+        permissions: &[NodePermission],
+    ) -> Result<Option<NodeDecision>> {
         let Some(nac) = self.nac_manager() else {
             return Ok(None);
         };
         if identity.is_some_and(|identity| self.node_did().as_ref() == Some(identity)) {
-            return Ok(Some(true));
+            return Ok(Some(NodeDecision::Granted));
         }
         let wildcard;
         let identity = match identity {
@@ -72,7 +79,7 @@ where
                 &wildcard
             }
         };
-        nac.check_permission_in_txn(view, identity, permission)
+        nac.decide_in_txn(view, identity, permissions)
             .await
             .map(Some)
             .map_err(|error| Error::Acp(error.to_string()))
@@ -87,6 +94,125 @@ where
     ) -> Result<()> {
         self.check_node_access_as(&ambient_as(identity), permission)
             .await
+    }
+
+    /// Whether the identity acting in `context` holds any one of
+    /// `permissions` on the node, in one evaluation: the node's own identity
+    /// always holds them all.
+    pub async fn check_any_node_access_as(
+        &self,
+        context: &RequestContext,
+        permissions: &[NodePermission],
+    ) -> Result<bool> {
+        let Some(nac) = self.nac_manager() else {
+            return Ok(true);
+        };
+        if !nac.is_enabled().await {
+            return Ok(true);
+        }
+        let identity = acting_did(context);
+        if self
+            .node_did()
+            .is_some_and(|owner| identity.as_ref() == Some(&owner))
+        {
+            return Ok(true);
+        }
+        let identity = identity.unwrap_or_else(Did::wildcard);
+        nac.check_any_permission(&identity, permissions).await
+    }
+
+    /// Whether the identity acting in `context` holds any one of
+    /// `permissions` on the node, read in the transaction `view` belongs to
+    /// in one evaluation. The node's own identity always holds them all.
+    pub(crate) async fn check_any_node_permission_in_txn(
+        &self,
+        context: &RequestContext,
+        view: datastore::NamespaceView,
+        permissions: &[NodePermission],
+    ) -> Result<bool> {
+        let Some(nac) = self.nac_manager() else {
+            return Ok(true);
+        };
+        let identity = acting_did(context);
+        if self
+            .node_did()
+            .is_some_and(|owner| identity.as_ref() == Some(&owner))
+        {
+            return Ok(true);
+        }
+        let identity = identity.unwrap_or_else(Did::wildcard);
+        if let Some(granted) = nac.decide_any_in_txn(view, &identity, permissions).await? {
+            return Ok(granted);
+        }
+        // A manager that cannot bind the deciding transaction (its store is
+        // separate from the database's) decides nothing here. A grant or
+        // revoke committed after a read outside the transaction would not
+        // abort this add, so an anonymous add could commit past its revoked
+        // grant. With NAC not enabled there is nothing to decide: the add is
+        // allowed, as it is without a manager.
+        if nac.is_enabled().await {
+            return Err(Error::Nac(crate::nac::error::Error::UnboundTransaction {
+                operation: "decides a collection add",
+            }));
+        }
+        Ok(true)
+    }
+
+    /// Record `owner` as the collection `object_id`'s `owner` in the
+    /// transaction `view` belongs to, when NAC is enabled there. An owner
+    /// write through this node occurs only for a named, non-node identity
+    /// when NAC is on, so a node that enables NAC later keeps its older
+    /// collections ownerless.
+    pub(crate) async fn record_collection_owners_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        object_ids: &[String],
+        owner: &Did,
+    ) -> Result<()> {
+        let Some(nac) = self.nac_manager() else {
+            return Ok(());
+        };
+        if object_ids.is_empty() {
+            return Ok(());
+        }
+        // NAC's write runs in the creating transaction or not at all: a
+        // manager that cannot bind one (a store the node did not build bound)
+        // fails here when NAC is enabled instead of committing an owner
+        // outside it. With NAC not enabled there is no owner to record.
+        if nac
+            .record_collection_owners_in_txn(view, object_ids, owner)
+            .await?
+            .is_none()
+            && nac.is_enabled().await
+        {
+            return Err(Error::Nac(crate::nac::error::Error::UnboundTransaction {
+                operation: "adds a collection",
+            }));
+        }
+        Ok(())
+    }
+
+    /// Remove every relationship on each of `object_ids` in the transaction
+    /// `view` belongs to, whether or not NAC is enabled, so a collection added
+    /// again under the same ID starts with no relation.
+    pub(crate) async fn clear_collection_relations_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        object_ids: &[String],
+    ) -> Result<()> {
+        let Some(nac) = self.nac_manager() else {
+            return Ok(());
+        };
+        if object_ids.is_empty() {
+            return Ok(());
+        }
+        // A manager that cannot bind the deleting transaction answers `None`.
+        // It holds no collection relation: the only collection write through
+        // this node is the owner write above, which an unbound manager
+        // refuses, so there is nothing to clear.
+        nac.clear_collection_relations_in_txn(view, object_ids)
+            .await?;
+        Ok(())
     }
 
     /// Check NAC permission for the identity acting in `context` before
@@ -117,17 +243,20 @@ where
             }
         }
         let did = resolved.unwrap_or_else(Did::wildcard);
-        for permission in permission.go_order() {
-            if !nac
-                .check_permission(&did, permission)
-                .await
-                .map_err(|e| Error::Acp(e.to_string()))?
-            {
-                return Err(Error::NotAuthorized {
-                    permission: permission.as_str().to_string(),
-                });
-            }
-        }
-        Ok(())
+        let decided = nac
+            .decide(&did, &permission.go_order())
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        authorized(decided)
+    }
+}
+
+/// `decided` as the access it allows: refused names the permission missing.
+fn authorized(decided: NodeDecision) -> Result<()> {
+    match decided {
+        NodeDecision::Granted => Ok(()),
+        NodeDecision::Refused(permission) => Err(Error::NotAuthorized {
+            permission: permission.as_str().to_string(),
+        }),
     }
 }

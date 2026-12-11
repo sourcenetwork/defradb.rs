@@ -85,6 +85,20 @@ pub(super) async fn earlier_on_object(
     Ok(earlier)
 }
 
+/// The change on `change`'s object that the order around a transfer puts
+/// before it inside the caller's snapshot `changes`, outside `members`.
+pub(super) async fn holder_on_object_in(
+    changes: &OwedChanges,
+    change: &OwedChange,
+    members: &RapidHashSet<u64>,
+) -> Result<Option<OwedChange>> {
+    let earlier = earlier_on_object(changes, change).await?;
+    match first_holder(change.op == OwedOp::Transfer, &earlier, members) {
+        Some(seq) => changes.get(seq).await,
+        None => Ok(None),
+    }
+}
+
 impl<S> ExternalDocumentAcp<S>
 where
     S: Store + 'static,
@@ -99,13 +113,7 @@ where
     ) -> Result<Option<OwedChange>> {
         let txn = self.begin(true).await?;
         let changes = self.owed_changes(&txn.acpstore(), crate::outbox::StagedCount::new());
-        let holder = match earlier_on_object(&changes, change).await {
-            Ok(earlier) => match first_holder(change.op == OwedOp::Transfer, &earlier, members) {
-                Some(seq) => changes.get(seq).await,
-                None => Ok(None),
-            },
-            Err(error) => Err(error),
-        };
+        let holder = holder_on_object_in(&changes, change, members).await;
         drop(changes);
         txn.discard()
             .map_err(|error| crate::Error::Storage(error.to_string()))?;

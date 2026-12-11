@@ -96,14 +96,16 @@ async fn storage_stats_reads_engine_encryption_without_replacing_key() {
         serde_yaml::to_string(&config).unwrap(),
     )
     .unwrap();
-    let database = db::DB::new(
-        storage::RegolithStore::open_with_options(
-            config.data_path(),
-            storage::RegolithStoreOptions::default().with_encryption_key([42; 32]),
+    let database = std::sync::Arc::new(
+        db::DB::new(
+            storage::RegolithStore::open_with_options(
+                config.data_path(),
+                storage::RegolithStoreOptions::default().with_encryption_key([42; 32]),
+            )
+            .unwrap(),
         )
         .unwrap(),
-    )
-    .unwrap();
+    );
     database
         .add_collection(
             &defra_core::RequestContext::ambient(),
@@ -183,14 +185,16 @@ async fn storage_stats_reads_a_store_sealed_under_a_previous_key() {
         serde_yaml::to_string(&config).unwrap(),
     )
     .unwrap();
-    let database = db::DB::new(
-        storage::RegolithStore::open_with_options(
-            config.data_path(),
-            storage::RegolithStoreOptions::default().with_encryption_key([42; 32]),
+    let database = std::sync::Arc::new(
+        db::DB::new(
+            storage::RegolithStore::open_with_options(
+                config.data_path(),
+                storage::RegolithStoreOptions::default().with_encryption_key([42; 32]),
+            )
+            .unwrap(),
         )
         .unwrap(),
-    )
-    .unwrap();
+    );
     database
         .add_collection(
             &defra_core::RequestContext::ambient(),

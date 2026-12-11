@@ -519,13 +519,39 @@ impl Pool {
             return Err(Error::OnWorker);
         }
         self.shutdown();
-        match crate::timeout(self.handle.shutdown_deadline, self.stopped()).await {
+        match self.wait_for_stop().await {
             Ok(()) => Ok(()),
             Err(error) => {
                 self.abandon();
                 Err(error)
             }
         }
+    }
+
+    /// Waits for `stopped` from a plain thread: a pool must never start
+    /// another pool merely to bound its own shutdown.
+    #[cfg(not(target_family = "wasm"))]
+    async fn wait_for_stop(&self) -> Result<(), Error> {
+        let (sender, completion) = crate::completion::channel();
+        let shared = Arc::clone(&self.handle.shared);
+        let deadline = self.handle.shutdown_deadline;
+        std::thread::Builder::new()
+            .name("workers::stop-deadline".to_owned())
+            .spawn(move || {
+                sender.send(crate::completion::block_on_timeout(
+                    shared.stopped.wait(),
+                    deadline,
+                ));
+            })
+            .map_err(|error| Error::Spawn(error.to_string()))?;
+        completion.await?
+    }
+
+    /// A browser has no thread to run the timer on, so it asks the default
+    /// pool for one and returns `NotOnWorker` when none can answer.
+    #[cfg(target_family = "wasm")]
+    async fn wait_for_stop(&self) -> Result<(), Error> {
+        crate::timeout(self.handle.shutdown_deadline, self.stopped()).await
     }
 
     /// [`shutdown`](Self::shutdown), then waits on a plain thread up to the

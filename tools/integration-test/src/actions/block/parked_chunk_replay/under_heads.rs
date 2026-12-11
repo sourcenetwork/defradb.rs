@@ -26,16 +26,16 @@ impl Node {
             options
         };
         let store = Arc::new(RegolithStore::open_with_options(path, options).unwrap());
-        let database = Arc::new(if fresh {
-            let database = db::DB::from_arc(store.clone()).unwrap();
+        let database = if fresh {
+            let database = Arc::new(db::DB::from_arc(store.clone()).unwrap());
             database
                 .add_collection(&defra_core::RequestContext::ambient(), SDL)
                 .await
                 .unwrap();
             database
         } else {
-            db::DB::open_from_arc(store.clone()).await.unwrap()
-        });
+            Arc::new(db::DB::open_from_arc(store.clone()).await.unwrap())
+        };
         install_custom_vector_fixture(&database).await;
         let blocks = Arc::new(DefraBlockstore::new(store, false));
         let handler = DbMergeHandler::new(database.clone(), blocks.clone());

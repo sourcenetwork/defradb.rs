@@ -551,6 +551,51 @@ where
 
         Ok(items)
     }
+
+    async fn open_raw_collection_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        crate::read::sagax_raw::open_autocommit_raw_collection_stream(
+            &self.db,
+            collection_name,
+            expected_version_id,
+            show_deleted,
+            need_doc_id,
+            limit_hint,
+        )
+        .await
+    }
+
+    async fn open_raw_index_stream(
+        &self,
+        collection_name: &str,
+        expected_version_id: &str,
+        params: &query::planner::index_selection::IndexScanParams,
+        show_deleted: bool,
+        need_doc_id: bool,
+        limit_hint: Option<usize>,
+    ) -> query::error::Result<Option<Box<dyn query::fetcher::RawDocStream>>> {
+        crate::read::sagax_raw::open_autocommit_raw_index_stream(
+            &self.db,
+            collection_name,
+            expected_version_id,
+            params,
+            crate::read::sagax_raw::RawIndexStreamOpts {
+                show_deleted,
+                need_doc_id,
+                limit_hint,
+                lens_store: None,
+                check_owed: false,
+                dedup_limit: crate::read::sagax_raw::MAX_INDEX_DEDUP_IDS,
+            },
+        )
+        .await
+    }
 }
 
 /// Pulls documents from storage, owning the read-only transaction opened for

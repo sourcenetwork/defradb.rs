@@ -105,34 +105,45 @@ fn parse_term(input: &str) -> Result<RelationExpression> {
         return Ok(RelationExpression::This);
     }
 
-    if let Some(arrow_pos) = input.find("->") {
-        let tuple_relation = input[..arrow_pos].trim();
-        let computed_relation = input[arrow_pos + 2..].trim();
+    // Only a stored-parent arrow has a text form. A fixed-target arrow is
+    // built in code (it names an object ID no policy text can spell) and the
+    // policy is stored as JSON, so `a->b->c` stays the refusal it always was:
+    // existing DAC YAML and `collection.create` expressions never accepted it.
+    let arrows: Vec<&str> = input.split("->").collect();
+    match arrows.as_slice() {
+        [tuple_relation, computed_relation] => {
+            let tuple_relation = tuple_relation.trim();
+            let computed_relation = computed_relation.trim();
 
-        if tuple_relation.is_empty() {
-            return Err(Error::InvalidExpression(
-                "empty tuple relation in TupleToUserset".into(),
-            ));
+            if tuple_relation.is_empty() {
+                return Err(Error::InvalidExpression(
+                    "empty tuple relation in TupleToUserset".into(),
+                ));
+            }
+            if computed_relation.is_empty() {
+                return Err(Error::InvalidExpression(
+                    "empty computed relation in TupleToUserset".into(),
+                ));
+            }
+
+            validate_identifier(tuple_relation)?;
+            validate_identifier(computed_relation)?;
+
+            Ok(RelationExpression::TupleToUserset {
+                tuple_relation: tuple_relation.into(),
+                computed_relation: computed_relation.into(),
+            })
         }
-        if computed_relation.is_empty() {
-            return Err(Error::InvalidExpression(
-                "empty computed relation in TupleToUserset".into(),
-            ));
+        [_, _, ..] => Err(Error::InvalidExpression(
+            "too many '->' in expression".into(),
+        )),
+        _ => {
+            validate_identifier(input)?;
+            Ok(RelationExpression::ComputedUserset {
+                relation: input.into(),
+            })
         }
-
-        validate_identifier(tuple_relation)?;
-        validate_identifier(computed_relation)?;
-
-        return Ok(RelationExpression::TupleToUserset {
-            tuple_relation: tuple_relation.into(),
-            computed_relation: computed_relation.into(),
-        });
     }
-
-    validate_identifier(input)?;
-    Ok(RelationExpression::ComputedUserset {
-        relation: input.into(),
-    })
 }
 
 fn validate_identifier(s: &str) -> Result<()> {

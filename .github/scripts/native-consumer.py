@@ -170,6 +170,7 @@ UNIT_NAMES = (
     "provider::tests::root_bound_cache_survives_empty_blocks_and_invalidates_on_root_or_height_regression",
     "provider::tests::trusted_consensus_key_is_required_before_connecting",
     "provider::transport_tests::a_node_that_serves_no_header_fails_as_an_unreachable_url_does",
+    "provider::transport_tests::a_trust_period_below_the_floor_is_refused_before_contacting_vera",
     "provider::transport_tests::an_invalid_trusted_key_is_refused_before_a_transport_is_used",
     "provider::verified::tests::a_decision_the_chain_overtook_is_asked_again",
     "provider::verified::tests::a_late_read_is_told_from_a_wrong_one",
@@ -214,7 +215,7 @@ LIVE_CASES = (
     ("policy-administration", "policy_lifecycle::rust_vera_policy_lifecycle"),
     ("compartments", "compartments::rust_vera_compartments"),
 )
-CARGO = ["cargo", "+1.99.1"]
+CARGO = ["cargo", "+1.100.0"]
 BUILD = ["--release", "--frozen"]
 PROFILES = ("release", "release-fast")
 PUBLIC_FIELDS = ("phase", "exit_code", "seconds", "passed", "panic_site", "error")
@@ -466,7 +467,7 @@ class Runner:
         self.save()
 
     def runtime_identity(self):
-        return {"version": 1, "source": self.sources["vera"], "rust": "1.99.1",
+        return {"version": 1, "source": self.sources["vera"], "rust": "1.100.0",
                 "profile": "release", "driver_sha256": digest(Path(__file__))}
 
     def restore_runtime(self):

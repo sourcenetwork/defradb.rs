@@ -106,6 +106,30 @@ pub trait Iterator: MaybeSend + super::traits::private::Sealed {
     /// The iterator should be consumed until it returns None or an error.
     async fn next(&mut self) -> Result<Option<KvPair>>;
 
+    /// Appends the next entries to `out`, stopping once `max_entries` were appended or
+    /// the appended keys and values reach `max_bytes` (at least one entry is appended
+    /// when any is left). Returns `false` once the iterator is exhausted. One call
+    /// crosses each layer once.
+    async fn next_page(
+        &mut self,
+        max_entries: usize,
+        max_bytes: usize,
+        out: &mut Vec<KvPair>,
+    ) -> Result<bool> {
+        let mut bytes = 0usize;
+        for _ in 0..max_entries {
+            let Some(pair) = self.next().await? else {
+                return Ok(false);
+            };
+            bytes = bytes.saturating_add(pair.key.len() + pair.value.len());
+            out.push(pair);
+            if bytes >= max_bytes {
+                break;
+            }
+        }
+        Ok(true)
+    }
+
     /// Close the iterator and release resources.
     ///
     /// This should be called when iteration is complete. Failing to close
@@ -186,6 +210,15 @@ pub trait Iterator: MaybeSend + super::traits::private::Sealed {
 impl Iterator for Box<dyn Iterator> {
     async fn next(&mut self) -> Result<Option<KvPair>> {
         (**self).next().await
+    }
+
+    async fn next_page(
+        &mut self,
+        max_entries: usize,
+        max_bytes: usize,
+        out: &mut Vec<KvPair>,
+    ) -> Result<bool> {
+        (**self).next_page(max_entries, max_bytes, out).await
     }
 
     async fn close(&mut self) -> Result<()> {
