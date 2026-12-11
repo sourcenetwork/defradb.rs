@@ -53,6 +53,8 @@ pub struct NodeSpec {
     /// The collection whose reads the node's app read validator refuses; the
     /// node runs its transport so it can install the read hooks.
     pub refused_reads: Option<String>,
+    /// The collection the node's host opts into genesis read access.
+    pub genesis_read_access: Option<crate::actions::GenesisReadAccessSpec>,
     /// The most blocks of one history a merge takes in one go; `None` keeps the default.
     pub max_merge_depth: Option<usize>,
     /// The model URL the node embeds with when an `@embedding` gives none.
@@ -63,6 +65,9 @@ pub struct NodeSpec {
     /// Go-written `config.yaml` or `defradb start` flags, so it is a Rust
     /// node under every client.
     pub go_config: bool,
+    /// The store sizing the CLI's loader resolved for a node it configured.
+    pub store_tuning: storage::StoreTuning,
+    pub store_profile: storage::StoreProfile,
     /// The node starts on a directory holding Go DefraDB's Badger store,
     /// which only a Rust node's refusal is checked against.
     pub go_datastore: bool,
@@ -74,6 +79,8 @@ pub struct NodeSpec {
     /// The addresses a node started from a Go config lists first, from its
     /// `net.pinc_public_addrs`.
     pub pinc_public_addrs: Vec<std::net::SocketAddr>,
+    /// Inbound peer IDs from `net.pinc_allowed_peers`.
+    pub pinc_allowed_peers: Vec<String>,
     /// A node configured through the CLI's loader keeps `defradb start`'s
     /// default pinc port, and binds `pinc_bind` on every start as the CLI
     /// does, not the address it had.
@@ -84,6 +91,9 @@ pub struct NodeSpec {
     /// The hubs the node names in place of the process's shared ones: a
     /// Rust node under every client.
     pub pinc_hubs: Vec<String>,
+    /// The certificate the node trusts besides the system's roots for a
+    /// `wss://` hub carrier, as a PEM path.
+    pub pinc_hub_ca: Option<std::path::PathBuf>,
     /// The node's pinc key seed for every start, so its peer id is known
     /// before it starts: a Rust node under every client.
     pub peer_key: Option<[u8; 32]>,
@@ -270,9 +280,9 @@ impl Started {
 impl NodeSpec {
     /// Admission limits, replay pacing, a loaded Go config, a refused-reads
     /// hook, a write validator, a replication filter, a Badger datastore, a
-    /// relaying hub, a pinc bind and bootstrap peers are a Rust node's
-    /// options: under go-http such a node is a Rust node reached over HTTP,
-    /// as rust-http does.
+    /// relaying hub, a pinc bind, bootstrap peers and an inbound allowlist are
+    /// a Rust node's options: under go-http such a node is a Rust node reached
+    /// over HTTP, as rust-http does.
     pub fn needs_rust_node(&self) -> bool {
         self.admission.is_some()
             || self.replay_pacing.is_some()
@@ -280,12 +290,16 @@ impl NodeSpec {
             || self.max_join_rows.is_some()
             || self.go_datastore
             || self.refused_reads.is_some()
+            || self.embedding_url.is_some()
+            || self.genesis_read_access.is_some()
             || self.accept_truncate.is_some()
             || self.write_validator.is_some()
             || self.replication_filter.is_some()
             || self.merge_hold.is_some()
             || self.relay_hub
             || self.pinc_bind.is_some()
+            || self.cli_default_port
+            || !self.pinc_allowed_peers.is_empty()
             || !self.bootstrap_peers.is_empty()
             || !self.pinc_hubs.is_empty()
             || self.peer_key.is_some()
@@ -713,11 +727,21 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     if let Some(links) = &spec.local_links {
         builder = builder.with_local_links(links.config.clone());
     }
+    if let Some(access) = &spec.genesis_read_access {
+        builder = builder
+            .with_document_projector(Arc::new(crate::genesis_read_access::OptIn::new(access)));
+    }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
     }
+    builder = builder
+        .with_store_tuning(spec.store_tuning)
+        .with_store_profile(spec.store_profile);
     if let Some(url) = &spec.embedding_url {
         builder = builder.with_embedding_url(url.clone());
+    }
+    if let Some(retries) = spec.max_txn_retries {
+        builder = builder.with_max_txn_retries(retries);
     }
     if let Some(every) = spec.deferred_index_sweep {
         builder = builder.with_deferred_index_sweep(every);
@@ -855,12 +879,20 @@ fn pinc_transport(
     let mut config = defra_node::PincConfig {
         bind,
         public_addrs: spec.pinc_public_addrs.clone(),
+        allowlist: if spec.pinc_allowed_peers.is_empty() {
+            defra_pinc::PincAllowlistConfig::AcceptAll
+        } else {
+            defra_pinc::PincAllowlistConfig::Explicit(
+                spec.pinc_allowed_peers.iter().cloned().collect(),
+            )
+        },
         peer_key: defra_node::PeerKeySource::Store,
         max_connections: 16,
         hubs: match spec.local_links {
             Some(_) => Vec::new(),
             None => hubs,
         },
+        hub_ca: spec.pinc_hub_ca.clone(),
         bootstrap_peers: spec.bootstrap_peers.clone(),
         ..Default::default()
     };
@@ -905,7 +937,7 @@ fn spawn_hub(seed: u8, relay: bool) -> String {
     let mut config = defra_node::PincHubConfig::new(defra_node::Zeroizing::new([seed; 32]), bind);
     config.relay = relay;
     config.members = defra_node::defra_pinc::PincAllowlistConfig::AcceptAll;
-    let (ticket, task) = workers::block_on(
+    let (ticket, _, task) = workers::block_on(
         edge.clone()
             .spawn(async move { defra_node::spawn_pinc_hub(config, edge).await }),
     )

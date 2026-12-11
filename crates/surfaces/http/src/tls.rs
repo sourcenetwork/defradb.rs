@@ -1,12 +1,10 @@
 //! HTTPS configuration.
 
-use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
 use edge::Edge;
 use net::tls::{ServerConfig, TlsAcceptor};
-use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 
 /// A validated TLS certificate chain and matching private key.
 pub struct TlsConfig(Arc<ServerConfig>);
@@ -20,28 +18,25 @@ impl TlsConfig {
         key: impl AsRef<Path>,
         edge: &Edge,
     ) -> crate::Result<Self> {
-        let cert = cert.as_ref().to_path_buf();
-        let key = key.as_ref().to_path_buf();
-        Ok(edge
-            .spawn_blocking(move || {
-                let certificates = CertificateDer::pem_file_iter(&cert)
-                    .and_then(Iterator::collect::<std::result::Result<Vec<_>, _>>)
-                    .map_err(|e| {
-                        io::Error::other(format!("certificate {}: {e}", cert.display()))
-                    })?;
-                let key = PrivateKeyDer::from_pem_file(&key)
-                    .map_err(|e| io::Error::other(format!("private key {}: {e}", key.display())))?;
-                let mut config = ServerConfig::builder_with_provider(net::tls::provider())
-                    .with_safe_default_protocol_versions()
-                    .map_err(io::Error::other)?
-                    .with_no_client_auth()
-                    .with_single_cert(certificates, key)
-                    .map_err(io::Error::other)?;
-                config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-                Ok::<Self, io::Error>(Self(Arc::new(config)))
-            })
-            .await
-            .map_err(io::Error::other)??)
+        let mut config = Arc::unwrap_or_clone(
+            net::tls::server_config_from_pem(cert, key, edge)
+                .await
+                .map_err(|error| {
+                    crate::HttpError::Operation(format!("TLS configuration: {error}"))
+                })?,
+        );
+        // The HTTP API speaks HTTP/2 or HTTP/1.1 by ALPN when built with
+        // `http2`, otherwise HTTP/1.1; the hub's carriers have no ALPN, since
+        // pinc frames the stream after the upgrade.
+        #[cfg(feature = "http2")]
+        {
+            config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        }
+        #[cfg(not(feature = "http2"))]
+        {
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        }
+        Ok(Self(Arc::new(config)))
     }
 
     pub(crate) fn acceptor(self) -> TlsAcceptor {

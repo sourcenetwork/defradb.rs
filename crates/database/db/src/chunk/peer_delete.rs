@@ -51,6 +51,23 @@ where
     else {
         return Ok(DeleteVerdict::Drop("the chunk is not stored here"));
     };
+    // A chunk stored under an older, superseded embedding generation may be
+    // deleted even while its parent is live, because the active generation owns
+    // the parent's current chunks.
+    if chunks_col.schema().embedding_generation.is_some() {
+        if let Some(stored_version) = chunks_col.load_version(datastore, chunk_short_id).await? {
+            if crate::chunk::replace_late::classify_chunk_version(
+                systemstore,
+                chunks_col.schema(),
+                &stored_version,
+            )
+            .await?
+                == crate::chunk::replace_late::ChunkVersionRelation::OlderGeneration
+            {
+                return Ok(DeleteVerdict::Merge);
+            }
+        }
+    }
     // A chunk this node can't read shows nothing, so its delete hides nothing.
     let (Some(NormalValue::String(parent_id)), Some(NormalValue::String(hash))) = (
         chunk.get(CHUNK_SOURCE_ID_FIELD),

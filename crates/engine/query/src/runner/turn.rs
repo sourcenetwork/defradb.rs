@@ -445,7 +445,23 @@ where
             if let ParsedOperation::Mutation { mutations, .. } = &parsed {
                 for mutation in mutations {
                     match txn_provider.get_collection(&mutation.collection_name).await {
-                        Ok(Some(collection)) => enforcing |= collection.policy.is_some(),
+                        // The governing policy, not the record's own: a
+                        // mutation through a policy-less version of a bound
+                        // collection is still gated, as its read is
+                        // (`defra.acp.bind_existing`).
+                        Ok(Some(collection)) => {
+                            enforcing |= match txn_provider
+                                .effective_policy_for_version(&collection)
+                                .await
+                            {
+                                Ok(policy) => policy.is_some(),
+                                Err(error) => {
+                                    return Ok(Turned::Done(QueryResponse::error(
+                                        error.to_string(),
+                                    )))
+                                }
+                            };
+                        }
                         Ok(None) => {
                             return Ok(Turned::Done(QueryResponse::error(
                                 "transaction-bound collection is unavailable",
@@ -517,6 +533,9 @@ where
             };
         let mut scoped_runner = this.scoped_runner(scoped_acp);
         scoped_runner.collection_provider = txn_provider.clone();
+        if !txn_ctx.is_readonly() {
+            scoped_runner.committed_collection_provider = Some(self.collection_provider.clone());
+        }
         if !scoped_runner.acp.supports_transactions() {
             // Even transaction-context implementations without an ACP
             // projection must never fall back to mutating an external
@@ -597,7 +616,19 @@ where
                             )
                             .await
                     } else {
-                        if !require_bound_nac && !require_authority {
+                        let result = scoped_runner
+                            .execute_selects_internal(
+                                &selects,
+                                fetcher.as_ref(),
+                                identity,
+                                &mut warnings,
+                            )
+                            .await?;
+                        if !self.in_explicit_txn
+                            && txn_ctx.is_readonly()
+                            && !require_bound_nac
+                            && !require_authority
+                        {
                             scoped_runner
                                 .remember(
                                     &request,
@@ -608,14 +639,7 @@ where
                                 )
                                 .await;
                         }
-                        scoped_runner
-                            .execute_selects_internal(
-                                selects,
-                                fetcher.as_ref(),
-                                identity,
-                                &mut warnings,
-                            )
-                            .await
+                        Ok(result)
                     }
                 }
                 ParsedOperation::Mutation {

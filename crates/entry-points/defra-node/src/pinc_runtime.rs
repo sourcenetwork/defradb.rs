@@ -56,6 +56,7 @@ where
     endpoint.max_connections = config.max_connections;
     endpoint.block_sync_timeout = config.block_sync_timeout;
     endpoint.hubs = config.hubs.clone();
+    endpoint.hub_ca = config.hub_ca.clone();
     endpoint.stream_protocols = stream_protocols;
     endpoint.links = local_links;
     let mut peer_config = PincPeerConfig::new(endpoint, document_acp, scope.edge().clone());

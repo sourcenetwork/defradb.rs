@@ -21,7 +21,7 @@ path = "tests/vera/main.rs"
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 commonware-codec = "=2026.10.0"
-defra-harness = { git = "https://github.com/sourcenetwork/backbone.git", rev = "d70cd07361992136520608fd29f8cef07380185f" }
+defra-harness = { path = "../defra-harness" }
 crypto = { path = "../../crates/foundation/crypto" }
 document = { path = "../../crates/building-blocks/document" }
 blockstore = { path = "../../crates/engine/blockstore" }
@@ -69,6 +69,8 @@ kovan.workspace = true
 kovan-channel.workspace = true
 regolith.workspace = true
 rapidhash.workspace = true
+# A self-signed certificate for a hub started with `--ws-tls-cert`.
+rcgen = "0.14"
 cid = { workspace = true }
 base64 = "0.23"
 hex = "0.4"
@@ -102,17 +104,16 @@ required-features = ["generator"]
 
 [dev-dependencies]
 ffi = { path = "../../crates/entry-points/ffi", default-features = false }
-rcgen = "0.14"
 rustls.workspace = true
 defra-node = { path = "../../crates/entry-points/defra-node", features = ["embedded-vera"] }
 vera-embedded = { path = "../../crates/engine/vera-embedded", features = ["node", "testing"] }
 query = { path = "../../crates/engine/query", features = ["testing"] }
 chunk-split = { path = "../../crates/building-blocks/chunk-split" }
-vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "05d33c8f5746359111bf7a2a31d9b1cf6288e901" }
+vera-harness = { git = "https://github.com/sourcenetwork/vera.rs", rev = "5c7d1100616bee561feef6482f3f89922522a959" }
 mantra-macros = "0.9"
-vera-client = "0.2.0"
-vera-domain = "0.2.0"
-vera-modules = "0.2.0"
+vera-client = "0.2.1"
+vera-domain = "0.2.1"
+vera-modules = "0.2.1"
 alloy-sol-types.workspace = true
 libc = "0.2"
 serial_test = "4"

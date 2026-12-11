@@ -257,6 +257,13 @@ pub(crate) fn create_router_with_state_and_body_limits(
         .route("/disable", post(handlers::nac::disable))
         .route("/re-enable", post(handlers::nac::re_enable));
 
+    // ACP collection routes (collection-level NAC relationships)
+    let acp_collection_routes = Router::new().route(
+        "/relationship",
+        post(handlers::nac::add_collection_relationship)
+            .delete(handlers::nac::remove_collection_relationship),
+    );
+
     let view_routes = Router::new()
         // A view is defined by an SDL block, which Go parses with the same
         // `ParseSDL` as a schema add (`internal/db/view.go:47` vs
@@ -292,6 +299,8 @@ pub(crate) fn create_router_with_state_and_body_limits(
         .nest("/acp", acp_routes)
         // Node access control
         .nest("/acp/node", acp_node_routes)
+        // Collection-level node access control
+        .nest("/acp/collection", acp_collection_routes)
         // Backup endpoints
         .nest("/backup", backup_routes)
         // View endpoints

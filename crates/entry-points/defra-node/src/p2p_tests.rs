@@ -40,9 +40,10 @@ async fn hub() -> (String, edge::Task<()>) {
     let bind = std::net::SocketAddr::from((IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
     let mut config = crate::PincHubConfig::new(seed, bind);
     config.members = defra_pinc::PincAllowlistConfig::AcceptAll;
-    crate::spawn_pinc_hub(config, edge::testing::edge())
+    let (ticket, _, task) = crate::spawn_pinc_hub(config, edge::testing::edge())
         .await
-        .expect("hub")
+        .expect("hub");
+    (ticket, task)
 }
 
 /// `test_p2p_config` on `hub`.
@@ -2507,6 +2508,19 @@ async fn wait_for_projector_peer(node: &Node, context: &defra_core::RequestConte
 
 #[async_trait::async_trait]
 impl db::DocumentMutationProjector for ReplicatedDocumentProjector {
+    /// The projector reads the replica's registered owner, which a Local ACP
+    /// receiver records only for a collection opted into genesis read
+    /// access; the genesis names no reader in a field the collection lacks.
+    fn genesis_read_access(
+        &self,
+        collection: &str,
+        _policy: &str,
+        _resource: &str,
+    ) -> Option<db::GenesisReadAccess> {
+        (collection == "ProjectedPeerDoc")
+            .then_some(db::GenesisReadAccess::AddressedBy("addressee"))
+    }
+
     async fn reconcile(&self, _context: &db::DocumentMutationContext<'_>) -> db::Result<()> {
         Ok(())
     }

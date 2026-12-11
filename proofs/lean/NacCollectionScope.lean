@@ -68,9 +68,16 @@ policy to be added beside it; `crates/engine/acp/src/nac/permission.rs`
 its order); `crates/building-blocks/zanzibar/src/engine/evaluate.rs`
 `PermissionEngine::evaluate_expr_inner` (`RelationExpression::Union` and
 `RelationExpression::TupleToUserset`). `mayGrant` models the collection
-relationship call to be added beside the node one, whose refusal order it
-follows: `crates/database/db/src/nac/write.rs`
-`NacManager::decide_relationship`.
+relationship call (`crates/database/db/src/access/nac_ops/mod.rs`
+`add_nac_collection_relationship_as`, `delete_nac_collection_relationship_as`,
+`crates/database/db/src/nac/write.rs`
+`NacManager::decide_collection_relationship` for the decision and
+`crates/engine/acp/src/nac/node_acp/operations.rs`
+`NodeACP::store_collection_reader_in_write` / `delete_collection_reader_in_write`
+for the write), whose refusal order follows `NacManager::decide_relationship`.
+The target check is `collection_target` in `crates/database/db/src/nac/write.rs`,
+which refuses `*` and a `did:key:` whose key portion is empty or only
+whitespace.
 
 The code this table describes lands in phase 2, with its
 `acp::nac::collection_scope::*` tests; this file fixes the table it must meet.

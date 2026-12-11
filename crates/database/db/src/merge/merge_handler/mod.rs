@@ -38,6 +38,10 @@ mod replica_plan;
 pub mod se_merge;
 mod signature;
 mod stale_version;
+pub(crate) use batch::{
+    drain_post_commit_actions, OrderedBroadcast, PendingFieldBlockFinalization, PendingMergeEvent,
+    PendingPostCommitAction,
+};
 pub(crate) use signature::verify_signature_data;
 
 pub use error::{HistoryRejection, MergeError};
@@ -147,6 +151,9 @@ where
     /// `None` means this handler is on the legacy non-retry path.
     retry_decryption_keys: Option<RetryDecryptionKeys>,
     retry_prefetch_requested: Option<Arc<AtomicBool>>,
+    /// Request-scoped prepared external inputs (e.g. replacement embeddings for
+    /// late old-generation chunks), resolved outside regolith retry attempts.
+    retry_inputs: Option<Arc<query::prepared::PreparedInputMemo>>,
     /// Keys fetched before this merge's own transaction (see
     /// `merge_keys`): consulted before any request to the KMS.
     prepared_keys: Option<merge_keys::PreparedMergeKeys>,
@@ -193,6 +200,7 @@ where
             kms: Arc::clone(&self.kms),
             retry_decryption_keys: self.retry_decryption_keys.clone(),
             retry_prefetch_requested: self.retry_prefetch_requested.clone(),
+            retry_inputs: self.retry_inputs.clone(),
             prepared_keys: self.prepared_keys.clone(),
             local_keys_only: self.local_keys_only,
             prefetched_dek_cids: Arc::clone(&self.prefetched_dek_cids),
@@ -226,6 +234,19 @@ where
         handler.retry_decryption_keys = Some(keys);
         handler.retry_prefetch_requested = Some(prefetch_requested);
         handler
+    }
+
+    pub(super) fn with_retry_inputs(
+        &self,
+        inputs: Arc<query::prepared::PreparedInputMemo>,
+    ) -> Self {
+        let mut handler = self.clone();
+        handler.retry_inputs = Some(inputs);
+        handler
+    }
+
+    pub(crate) fn retry_inputs(&self) -> Option<&query::prepared::PreparedInputMemo> {
+        self.retry_inputs.as_deref()
     }
 
     pub(super) fn retry_decryption_keys(&self) -> Option<&RetryDecryptionKeys> {
@@ -327,6 +348,7 @@ where
             kms: Arc::new(regolith::sync::OnceCell::new()),
             retry_decryption_keys: None,
             retry_prefetch_requested: None,
+            retry_inputs: None,
             prepared_keys: None,
             local_keys_only: false,
             prefetched_dek_cids: Arc::new(cid_set()),

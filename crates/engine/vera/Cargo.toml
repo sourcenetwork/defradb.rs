@@ -38,9 +38,9 @@ crypto = { path = "../../foundation/crypto" }
 # Delegation minting, the signers and the typed policy commands it digests.
 vera-delegation = { path = "../../engine/vera-delegation" }
 events = { path = "../../foundation/events" }
-vera-modules = "0.2.0"
+vera-modules = "0.2.1"
 # vera.rs's own token verifier: for a caller's delegation, and for the tokens built here in tests.
-vera-crypto = "0.2.0"
+vera-crypto = { version = "0.2.1", default-features = false }
 
 # Lock-free shared state
 kovan.workspace = true
@@ -69,13 +69,13 @@ alloy-primitives.workspace = true
 # Verified RPC requires Vera's native consensus SDK.
 net = { path = "../../building-blocks/net" }
 # The verified ACP provider and durable worker use native Vera clients.
-acp-light-client = { package = "vera-light-client", version = "0.2.0" }
+acp-light-client = { package = "vera-light-client", version = "0.2.1" }
 commonware-codec = "=2026.10.0"
 keyring = { path = "../../foundation/keyring", default-features = false }
 tempfile = "3"
-vera-client = "0.2.0"
-vera-domain = "0.2.0"
-vera-permission = "0.2.0"
+vera-client = "0.2.1"
+vera-domain = "0.2.1"
+vera-permission = "0.2.1"
 nuclei.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

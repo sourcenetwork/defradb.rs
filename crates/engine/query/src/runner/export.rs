@@ -66,7 +66,7 @@ where
                 }
             }
             let data = self
-                .execute_selects_internal(selects, fetcher, identity.clone(), warnings)
+                .execute_selects_internal(&selects, fetcher, identity.clone(), warnings)
                 .await?;
             step.capture(&data, &mut variables)?;
             result.extend(take_fields(data)?);

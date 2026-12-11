@@ -14,6 +14,9 @@
             // Node tests of requirements testo cannot reach: testo cannot
             // install `AccessHooks` such as a write validator.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
+            // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
+            // The embedded node's tests are already covered by crates/engine/vera-embedded/.
+            { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,
             // and a P2P management actor token.
@@ -35,6 +38,10 @@
             { path: "crates/foundation/crypto/", source: "content", pattern: "*.rs" },
             { path: "crates/database/kms/", source: "content", pattern: "*.rs" },
             { path: "crates/database/p2p/", source: "content", pattern: "*.rs" },
+            // The paged diff against a peer's prolly tree: no client reaches
+            // it until filtered sync's p2p service (#4044) calls it, so its
+            // tests drive the walk in the `prolly` crate.
+            { path: "crates/foundation/prolly/", source: "content", pattern: "*.rs" },
         ],
     }],
 }

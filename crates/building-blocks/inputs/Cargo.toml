@@ -45,7 +45,7 @@ thiserror.workspace = true
 # request deadlines.
 nuclei.workspace = true
 # Embedding requests on nuclei sockets.
-net = { path = "../../building-blocks/net", optional = true }
+net = { path = "../../building-blocks/net", default-features = false, features = ["client"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The browser's clock, and embedding request deadlines.
