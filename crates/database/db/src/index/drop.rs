@@ -10,8 +10,9 @@
 
 use std::sync::Arc;
 
+use acp::nac::NodePermission;
 use async_trait::async_trait;
-use defra_core::Action;
+use defra_core::{Action, RequestContext};
 use schema::IndexDescription;
 use serde::{Deserialize, Serialize};
 use storage::corekv::{
@@ -82,10 +83,37 @@ where
     where
         S: 'static,
     {
+        self.drop_index_inner(None, collection_name, index_name)
+            .await
+    }
+
+    pub(super) async fn drop_index_with_context(
+        self: &Arc<Self>,
+        context: &RequestContext,
+        collection_name: &str,
+        index_name: &str,
+    ) -> Result<()>
+    where
+        S: 'static,
+    {
+        self.drop_index_inner(Some(context), collection_name, index_name)
+            .await
+    }
+
+    async fn drop_index_inner(
+        self: &Arc<Self>,
+        context: Option<&RequestContext>,
+        collection_name: &str,
+        index_name: &str,
+    ) -> Result<()>
+    where
+        S: 'static,
+    {
         let attempt = DropIndexAttempt {
             db: Arc::clone(self),
             collection_name: collection_name.to_string(),
             index_name: index_name.to_string(),
+            context: context.cloned(),
         };
         let dropped = match self
             .store()
@@ -128,11 +156,32 @@ where
         collection_name: &str,
         index_name: &str,
     ) -> Result<DroppedIndex> {
-        let systemstore = txn.systemstore()?;
-        let collection = load_collection_from_systemstore_query(&systemstore, collection_name)
+        self.stage_index_drop_inner(txn, None, collection_name, index_name)
             .await
-            .map_err(|error| Error::Other(error.to_string()))?
-            .ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
+    }
+
+    async fn stage_index_drop_inner(
+        &self,
+        txn: &DbTxn<S>,
+        context: Option<&RequestContext>,
+        collection_name: &str,
+        index_name: &str,
+    ) -> Result<DroppedIndex> {
+        let systemstore = txn.systemstore()?;
+        let loaded = load_collection_from_systemstore_query(&systemstore, collection_name)
+            .await
+            .map_err(|error| Error::Other(error.to_string()))?;
+        if let Some(context) = context {
+            self.check_collection_or_node_permissions_in_txn(
+                context,
+                txn.acpstore()?,
+                loaded.as_ref().map(|col| col.collection_id()),
+                &[NodePermission::CollectionGet, NodePermission::IndexDelete],
+            )
+            .await?;
+        }
+        let collection =
+            loaded.ok_or_else(|| Error::CollectionNotFound(collection_name.to_string()))?;
         crate::chunk::ensure_admin_changeable(collection.schema())?;
         let mut schema = collection.schema().clone();
         let index = match schema
@@ -333,6 +382,7 @@ where
     db: Arc<DB<S>>,
     collection_name: String,
     index_name: String,
+    context: Option<RequestContext>,
 }
 
 impl<S> RetryAttemptFn for DropIndexAttempt<S>
@@ -351,7 +401,12 @@ where
                 ));
             let dropped = self
                 .db
-                .stage_index_drop(&txn, &self.collection_name, &self.index_name)
+                .stage_index_drop_inner(
+                    &txn,
+                    self.context.as_ref(),
+                    &self.collection_name,
+                    &self.index_name,
+                )
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let (io, callbacks) = txn

@@ -6,7 +6,7 @@
 
 use integration_test::actions::{
     Actions, AddCollection, AddNACActorRelationship, AddNACCollectionRelationship, Close,
-    DeleteNACCollectionRelationship, DisableNAC, ReEnableNAC, Start, TxnBegin, TxnCommit,
+    DeleteNACCollectionRelationship, DisableNAC, ReEnableNAC, Request, Start, TxnBegin, TxnCommit,
     TxnDiscard,
 };
 use integration_test::scenario::Common;
@@ -633,6 +633,91 @@ fn collection_relationship_stages_in_explicit_transaction() {
             target_identity_seed: Some(3),
             expected_data: json!({ "recordFound": false }),
             common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A revoked reader's next request is denied. The grant lets Bob read `Notes`
+/// through the collection check this PR adds; the revoke takes the relation
+/// away, and Bob's next read is decided on his node-wide grants alone, so it
+/// is refused with `get-collection`. This is the `revoke` requirement's
+/// "once the revoke returns, the revoked relation no longer grants access"
+/// (`reqs/defra/acp.md`), which is only reachable once reads consult the
+/// collection's relations.
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.revoke")]
+fn a_revoked_reader_cannot_read_the_collection_on_its_next_request() {
+    let mut actions = nac_on();
+    actions.extend(vec![
+        // Alice (2) may create a collection and becomes `Notes`'s owner.
+        AddNACActorRelationship {
+            relation: "create-collection".into(),
+            target_identity_seed: Some(2),
+            expected_data: json!({ "existedAlready": false }),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        AddCollection {
+            sdl: "type Notes { body: String }".into(),
+            common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+        // Bob (3) holds nothing: he cannot even reach `Notes`'s schema.
+        Request {
+            request: "query { Notes { body } }".into(),
+            expected_error: Some(
+                "not authorized to perform operation. Permission: get-collection".into(),
+            ),
+            common: seed(3),
+            ..Default::default()
+        }
+        .into(),
+        // Alice grants him `reader` on `Notes`; the read now succeeds.
+        AddNACCollectionRelationship {
+            collection: "Notes".into(),
+            relation: "reader".into(),
+            target_identity_seed: Some(3),
+            expected_data: json!({ "existedAlready": false }),
+            common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Notes { body } }".into(),
+            expected_data: json!({ "Notes": [] }),
+            common: seed(3),
+            ..Default::default()
+        }
+        .into(),
+        // Alice revokes it. Bob's next request is denied again, in the same
+        // process and with no restart, so the revoke applied to the next
+        // decision rather than at the next boundary.
+        DeleteNACCollectionRelationship {
+            collection: "Notes".into(),
+            relation: "reader".into(),
+            target_identity_seed: Some(3),
+            expected_data: json!({ "recordFound": true }),
+            common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Notes { body } }".into(),
+            expected_error: Some(
+                "not authorized to perform operation. Permission: get-collection".into(),
+            ),
+            common: seed(3),
             ..Default::default()
         }
         .into(),

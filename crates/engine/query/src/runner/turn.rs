@@ -12,7 +12,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use acp::nac::NodePermission;
 use chrono::{DateTime, FixedOffset, Utc};
 use identity::Did;
 
@@ -24,7 +23,8 @@ use crate::query_parse::{validate_operation, ParsedOperation};
 use crate::sagax_bridge::remembered::RememberedQuery;
 use crate::txn::{txn_job, TransactionRegistry, TxnJob, TxnTurn, WriteOutcome};
 
-use super::executor::{check_nac_permission, convert_variables, permission_for_operation};
+use super::executor::{check_nac_scoped, convert_variables};
+use super::nac_scope::{checks_for_operation, CheckScope, ScopedCheck};
 use super::remote_authority::remote_write_authority;
 use super::{DocFetcher, QueryRunner};
 
@@ -75,22 +75,42 @@ pub(super) async fn turn_node_permission(
     }
 }
 
-/// Node authorization for `permissions` as a lent turn decides it: through
-/// the verified check when the request requires transactional authority,
-/// otherwise as [`turn_node_permission`] does.
-async fn lent_node_permission(
+/// Node authorization for `permissions` on `scope` as a lent turn decides it:
+/// through the verified check when the request requires transactional
+/// authority, otherwise through the bound or ordinary transaction check.
+async fn lent_scoped_permission(
     fetcher: &dyn DocFetcher,
+    scope: &CheckScope,
     identity: &Did,
     permissions: &[acp::nac::NodePermission],
     require_authority: bool,
     require_bound: bool,
 ) -> crate::error::Result<Option<acp::nac::NodeDecision>> {
-    if require_authority {
-        fetcher
-            .check_verified_node_permissions(identity, permissions)
-            .await
-    } else {
-        turn_node_permission(fetcher, identity, permissions, require_bound).await
+    match scope {
+        CheckScope::Collection(collection_id) => {
+            if require_authority {
+                fetcher
+                    .check_verified_collection_permissions(collection_id, identity, permissions)
+                    .await
+            } else if require_bound {
+                fetcher
+                    .check_bound_collection_permissions(collection_id, identity, permissions, false)
+                    .await
+            } else {
+                fetcher
+                    .check_collection_permissions(collection_id, identity, permissions)
+                    .await
+            }
+        }
+        CheckScope::Node => {
+            if require_authority {
+                fetcher
+                    .check_verified_node_permissions(identity, permissions)
+                    .await
+            } else {
+                turn_node_permission(fetcher, identity, permissions, require_bound).await
+            }
+        }
     }
 }
 
@@ -333,43 +353,54 @@ where
         Ok(true)
     }
 
-    /// The refusal node access control gives `actor` for `permission`, or
-    /// `None` when it lets the request through.
+    /// The refusal node access control gives `actor` for `checks`, or `None`
+    /// when every check lets the request through.
     pub(super) async fn refused_by_node_access(
         &self,
         fetcher: &dyn DocFetcher,
         actor: &Option<Did>,
-        permission: Option<NodePermission>,
+        checks: &[ScopedCheck],
         require_authority: bool,
         require_bound_nac: bool,
     ) -> Option<QueryResponse> {
-        // An operation that needs no permission is not checked.
-        let permission = permission?;
-        let nac_identity = actor.clone().unwrap_or_else(Did::wildcard);
-        // Go's order, decided in one evaluation, so a refused write names the
-        // first permission it lacks, as the same write outside a transaction
-        // does.
-        let nac_check = lent_node_permission(
-            fetcher,
-            &nac_identity,
-            &permission.go_order(),
-            require_authority,
-            require_bound_nac,
-        )
-        .await;
-        match nac_check {
-            // A refusal, read or write, is Go's error naming the first
-            // missing permission, as in autocommit.
-            Ok(Some(acp::nac::NodeDecision::Refused(denied))) => {
-                Some(super::executor::not_authorized(denied))
-            }
-            Ok(Some(acp::nac::NodeDecision::Granted)) => None,
-            Ok(None) if require_bound_nac || require_authority => Some(QueryResponse::error(
-                "transaction-bound node authorization is unavailable",
-            )),
-            Ok(None) => check_nac_permission(self, actor, permission).await,
-            Err(error) => Some(QueryResponse::error(error.to_string())),
+        if checks.is_empty() {
+            return None;
         }
+        let nac_identity = actor.clone().unwrap_or_else(Did::wildcard);
+        // Go's order, decided in one evaluation per scoped check, so a refused
+        // write names the first permission it lacks, as the same write outside
+        // a transaction does.
+        for check in checks {
+            let nac_check = lent_scoped_permission(
+                fetcher,
+                &check.scope,
+                &nac_identity,
+                &check.permission.go_order(),
+                require_authority,
+                require_bound_nac,
+            )
+            .await;
+            match nac_check {
+                // A refusal, read or write, is Go's error naming the first
+                // missing permission, as in autocommit.
+                Ok(Some(acp::nac::NodeDecision::Refused(denied))) => {
+                    return Some(super::executor::not_authorized(denied));
+                }
+                Ok(Some(acp::nac::NodeDecision::Granted)) => {}
+                Ok(None) if require_bound_nac || require_authority => {
+                    return Some(QueryResponse::error(
+                        "transaction-bound node authorization is unavailable",
+                    ));
+                }
+                Ok(None) => {
+                    if let Some(refusal) = check_nac_scoped(self, actor, check).await {
+                        return Some(refusal);
+                    }
+                }
+                Err(error) => return Some(QueryResponse::error(error.to_string())),
+            }
+        }
+        None
     }
 
     /// The part of a run that holds the transaction: every handle it makes
@@ -427,17 +458,29 @@ where
             None => (request_actor(&request), None),
         };
         let fetcher = txn_ctx.doc_fetcher();
-        if let Some(refusal) = self
-            .refused_by_node_access(
-                fetcher.as_ref(),
-                &nac_actor,
-                permission_for_operation(&parsed),
-                require_authority,
-                require_bound_nac,
-            )
-            .await
-        {
-            return Ok(Turned::Done(refusal));
+        if require_authority || require_bound_nac || fetcher.nac_enabled() {
+            let checks = match checks_for_operation(&parsed, txn_provider.as_ref()).await {
+                Ok(checks) => checks,
+                // A collection the provider could not be asked about fails the
+                // request with the provider's error, never as a refusal.
+                Err(error) => {
+                    return Ok(Turned::Done(QueryResponse::error(
+                        QueryResponseError::from_query_error(error),
+                    )))
+                }
+            };
+            if let Some(refusal) = self
+                .refused_by_node_access(
+                    fetcher.as_ref(),
+                    &nac_actor,
+                    &checks,
+                    require_authority,
+                    require_bound_nac,
+                )
+                .await
+            {
+                return Ok(Turned::Done(refusal));
+            }
         }
 
         let bound_acp = if require_authority {

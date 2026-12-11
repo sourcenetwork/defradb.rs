@@ -69,6 +69,16 @@ where
         Some(SchemaEpoch::Process(self.db.schema_epoch()))
     }
 
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> QueryResult<Option<Arc<CollectionVersion>>> {
+        Ok(self
+            .db
+            .collections
+            .peek(|map| map.by_id(collection_id).map(|c| c.schema_for_queries())))
+    }
+
     async fn get_collection_by_version_id(
         &self,
         version_id: &str,
@@ -290,6 +300,64 @@ where
         }
 
         Ok(names.into_iter().collect())
+    }
+
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> QueryResult<Option<Arc<CollectionVersion>>> {
+        let txn = self.txn()?;
+        if txn.is_readonly().map_err(snapshot_error)? {
+            if let Some(view) = self.committed_view(&txn).await? {
+                for name in view.names() {
+                    if let Some(schema) = view.get(&name) {
+                        if schema.collection_id == collection_id {
+                            return Ok(Some(schema));
+                        }
+                    }
+                }
+                return Ok(None);
+            }
+        }
+        let systemstore = txn.systemstore().map_err(snapshot_error)?;
+        let prefix =
+            storage::keys::systemstore::CollectionVersionKey::collection_prefix(collection_id);
+        let opts = storage::corekv::IterOptions::new().with_prefix(prefix);
+        let mut iter = systemstore.iterator(opts).await.map_err(snapshot_error)?;
+        let mut fallback: Option<Arc<CollectionVersion>> = None;
+        while let Some(pair) = iter.next().await.map_err(snapshot_error)? {
+            let key_str = String::from_utf8_lossy(&pair.key);
+            let Some(version_id) = key_str.rsplit('/').next() else {
+                continue;
+            };
+            let shared = txn.shared_collection_by_version_id(version_id);
+            if let Some(schema) = collection::loader::load_query_schema_by_version_id(
+                &systemstore,
+                version_id,
+                shared.as_ref(),
+            )
+            .await?
+            {
+                if schema.is_active {
+                    iter.close().await.map_err(snapshot_error)?;
+                    return Ok(Some(schema));
+                }
+                if fallback.is_none() {
+                    fallback = Some(schema);
+                }
+            }
+        }
+        iter.close().await.map_err(snapshot_error)?;
+        if fallback.is_some() {
+            return Ok(fallback);
+        }
+        if !txn.is_readonly().map_err(snapshot_error)? {
+            return Ok(self
+                .db
+                .collections
+                .peek(|map| map.by_id(collection_id).map(|c| c.schema_for_queries())));
+        }
+        Ok(None)
     }
 
     async fn get_collection_by_version_id(

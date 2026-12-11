@@ -7,7 +7,8 @@ use acp::nac::NodePermission;
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
-use super::executor::{await_with_timeout, check_nac_permission};
+use super::executor::{await_with_timeout, check_nac_scoped};
+use super::nac_scope::ScopedCheck;
 use super::turn::request_actor;
 use super::{CollectionProvider, DocFetcher, QueryRunner};
 use crate::executor::{QueryRequest, QueryResponse, QueryResponseError};
@@ -56,11 +57,15 @@ where
         ) {
             return None;
         }
+        let check = ScopedCheck::collection(
+            collection.collection_id.clone(),
+            NodePermission::CollectionGet,
+        );
         if let Some(refusal) = self
             .refused_by_node_access(
                 fetcher.as_ref(),
                 &request_actor(request),
-                Some(NodePermission::CollectionGet),
+                std::slice::from_ref(&check),
                 false,
                 false,
             )
@@ -99,9 +104,11 @@ where
         ) {
             return None;
         }
-        if let Some(denial) =
-            check_nac_permission(self, &request.identity, NodePermission::CollectionGet).await
-        {
+        let check = ScopedCheck::collection(
+            collection.collection_id.clone(),
+            NodePermission::CollectionGet,
+        );
+        if let Some(denial) = check_nac_scoped(self, &request.identity, &check).await {
             return Some(denial);
         }
         let value = match self.run_remembered(remembered, self.fetcher.as_ref()).await {

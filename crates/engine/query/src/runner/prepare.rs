@@ -183,33 +183,44 @@ where
                 .acting_identity(identity.as_ref())
                 .and_then(|value| Did::new(value).ok())
                 .unwrap_or_else(Did::wildcard);
-            let mut permissions = rapidhash::RapidHashSet::default();
+            let provider = self.effective_provider();
+            let mut targets = rapidhash::RapidHashSet::default();
             for mutation in mutations {
-                match mutation.mutation_type {
+                let permission = match mutation.mutation_type {
                     MutationType::Add | MutationType::Update | MutationType::Upsert => {
-                        permissions.insert(acp::nac::NodePermission::DocumentUpdate);
+                        acp::nac::NodePermission::DocumentUpdate
                     }
-                    MutationType::Delete => {
-                        permissions.insert(acp::nac::NodePermission::DocumentDelete);
-                    }
-                    MutationType::Truncate => {
-                        permissions.insert(acp::nac::NodePermission::CollectionTruncate);
-                    }
-                }
+                    MutationType::Delete => acp::nac::NodePermission::DocumentDelete,
+                    MutationType::Truncate => acp::nac::NodePermission::CollectionTruncate,
+                };
+                let collection_id = provider
+                    .get_collection(&mutation.collection_name)
+                    .await?
+                    .filter(|col| !col.collection_id.is_empty())
+                    .map(|col| col.collection_id.clone());
+                targets.insert((collection_id, permission));
             }
             // The core's autocommit decision for the identity the attempts
             // act as (the wildcard when none), recorded for the batch: one
-            // request per operation, its Go order decided in one call and
-            // answered with the permission refused, if any.
+            // request per (collection, operation), its Go order decided in
+            // one call and answered with the permission refused, if any.
             let context = self.context().into_owned().with_txn(None).with_identity(
                 (!effective_identity.is_wildcard()).then(|| effective_identity.to_string()),
             );
-            for permission in permissions {
-                let refused = match self
-                    .registry
-                    .check_node_access_as(&context, permission)
-                    .await
-                {
+            for (collection_id, permission) in targets {
+                let checked = match collection_id.as_deref() {
+                    Some(collection_id) => {
+                        self.registry
+                            .check_collection_access_as(&context, collection_id, permission)
+                            .await
+                    }
+                    None => {
+                        self.registry
+                            .check_node_access_as(&context, permission)
+                            .await
+                    }
+                };
+                let refused = match checked {
                     Ok(()) => None,
                     Err(refusal) => match refusal
                         .to_string()
@@ -219,9 +230,12 @@ where
                         None => return Err(QueryError::execution(refusal.to_string())),
                     },
                 };
-                let exact_request =
-                    serde_json::to_vec(&(effective_identity.to_string(), permission.as_str()))
-                        .map_err(|error| QueryError::execution(error.to_string()))?;
+                let exact_request = serde_json::to_vec(&(
+                    effective_identity.to_string(),
+                    collection_id,
+                    permission.as_str(),
+                ))
+                .map_err(|error| QueryError::execution(error.to_string()))?;
                 let request = crate::prepared::PreparedInputRequest::new(
                     crate::prepared::PreparedInputKind::NodePermission,
                     exact_request,

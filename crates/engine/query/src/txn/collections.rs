@@ -88,6 +88,21 @@ where
             .await
     }
 
+    async fn get_collection_by_collection_id(
+        &self,
+        collection_id: &str,
+    ) -> Result<Option<Arc<CollectionVersion>>> {
+        let collection_id = collection_id.to_owned();
+        self.lookup(move |provider| {
+            Box::pin(async move {
+                provider
+                    .get_collection_by_collection_id(&collection_id)
+                    .await
+            })
+        })
+        .await
+    }
+
     async fn get_collection_by_version_id(
         &self,
         version_id: &str,

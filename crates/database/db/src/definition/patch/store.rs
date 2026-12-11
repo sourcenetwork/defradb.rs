@@ -238,11 +238,6 @@ where
             transform: placeholder_transform.clone(),
         });
 
-        if policy_bound {
-            self.register_retained_documents_for_binding(txn, old_schema, &new_schema, context)
-                .await?;
-        }
-
         if placeholder_transform.is_some() {
             tracing::debug!(
                 new_version = %new_version_id,
@@ -266,6 +261,32 @@ where
                     }
                 }
             }
+        }
+
+        // Attaching a lens to this collection's edge — either inline on the
+        // patch or by adopting a pre-registered placeholder / pending
+        // migration — is a migration decision and requires `set-migration` on
+        // this collection before any version or lens is written
+        // (`defra.acp.nac_collection_scope.set_migration`).
+        let attaches_lens = migration.is_some()
+            || new_schema
+                .previous_version
+                .as_ref()
+                .and_then(|pv| pv.transform.as_ref())
+                .is_some();
+        if attaches_lens {
+            self.check_collection_access_in_txn(
+                context,
+                txn.acpstore()?,
+                collection_id,
+                acp::nac::NodePermission::MigrationSet,
+            )
+            .await?;
+        }
+
+        if policy_bound {
+            self.register_retained_documents_for_binding(txn, old_schema, &new_schema, context)
+                .await?;
         }
 
         {
@@ -577,7 +598,7 @@ where
         // non-array relation that targets this collection and now forms a one-to-one,
         // and add the missing unique index.
         if new_schema.is_active {
-            self.create_cross_collection_one_to_one_indexes(txn, &new_schema)
+            self.create_cross_collection_one_to_one_indexes(context, txn, &new_schema)
                 .await?;
         }
 
@@ -693,6 +714,7 @@ where
     /// `just_patched` and now form one-to-one relations needing unique indexes.
     async fn create_cross_collection_one_to_one_indexes(
         &self,
+        context: &defra_core::RequestContext,
         txn: &mut DbTxn<S>,
         just_patched: &CollectionVersion,
     ) -> Result<()> {
@@ -767,6 +789,15 @@ where
             }
 
             if !index_changes.is_empty() {
+                // Adding an automatic unique index mutates `updated_schema`'s
+                // collection, so the caller must hold `patch-collection` on it.
+                self.check_collection_access_in_txn(
+                    context,
+                    txn.acpstore()?,
+                    &updated_schema.collection_id,
+                    acp::nac::NodePermission::CollectionPatch,
+                )
+                .await?;
                 // Store updated schema with new indexes
                 let key = CollectionKey::new(&updated_schema.version_id);
                 let data = serde_json::to_vec(&updated_schema).map_err(|e| {
