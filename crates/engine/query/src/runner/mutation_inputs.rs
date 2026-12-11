@@ -165,6 +165,37 @@ where
         } else {
             None
         };
+        // A condition on a function field decides on a value computed for the
+        // document it reads. A policy-gated collection computes above its
+        // permission filter, so such a filter resolves through the select
+        // path (below) instead of here: the documents this scan hands back
+        // carry stored fields only. Another collection computes at the read,
+        // so the documents this scan decides on carry the fields it names.
+        let names = crate::function_fields::FunctionFields::of_filter(Some(filter));
+        let gated = collection.policy.is_some()
+            && crate::plan::declared_function_fields(&collection, &names)
+                .names()
+                .next()
+                .is_some();
+        if gated {
+            // The write decides on every document these scans read, related
+            // ones included, so a concurrent change to any of them aborts it.
+            fetcher.set_scans_validated(true);
+            let found = self
+                .selected_doc_ids(
+                    &mutation.collection_name,
+                    filter.clone(),
+                    None,
+                    false,
+                    caller_identity,
+                    fetcher,
+                )
+                .await;
+            fetcher.set_scans_validated(false);
+            return found.map(Some);
+        }
+        let scoped = fetcher.computing(&names);
+        let fetcher = scoped.as_deref().unwrap_or(fetcher);
         let all_docs = match self
             .index_filter_candidates(&collection, filter, decided_on.as_ref(), fetcher)
             .await?

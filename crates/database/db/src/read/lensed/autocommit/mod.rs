@@ -17,6 +17,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
+use query::function_fields::FunctionFields;
 use query::planner::index_selection::IndexScanParams;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use rapidhash::RapidHashSet;
@@ -37,12 +38,15 @@ where
     db: Arc<DB<S>>,
     /// Migration contexts keyed by `"{collection_id}:{version_id}"`, as one
     /// snapshot per committed migration-graph generation.
-    migration_cache: MigrationCache,
+    migration_cache: Arc<MigrationCache>,
     /// Whether a collection has any lens migration, keyed by
     /// `"{collection_id}:{version_id}"`, as one snapshot per committed schema
     /// version: the check a raw stream makes on its own snapshot.
-    migrations_present: MigrationsPresent,
+    migrations_present: Arc<MigrationsPresent>,
     index_dedup_limit: usize,
+    /// The function fields the documents it returns carry: those of the
+    /// request it reads for, none for a fetcher no request scoped.
+    function_fields: FunctionFields,
 }
 
 impl<S> LensedAutoCommitFetcher<S>
@@ -53,9 +57,10 @@ where
     pub fn new(db: Arc<DB<S>>) -> Self {
         Self {
             db,
-            migration_cache: MigrationCache::default(),
-            migrations_present: MigrationsPresent::default(),
+            migration_cache: Arc::default(),
+            migrations_present: Arc::default(),
             index_dedup_limit: crate::read::sagax_raw::MAX_INDEX_DEDUP_IDS,
+            function_fields: FunctionFields::None,
         }
     }
 
@@ -73,9 +78,10 @@ where
     pub(super) fn clone_for_stream(&self) -> Self {
         Self {
             db: self.db.clone(),
-            migration_cache: MigrationCache::default(),
-            migrations_present: MigrationsPresent::default(),
+            migration_cache: Arc::default(),
+            migrations_present: Arc::default(),
             index_dedup_limit: self.index_dedup_limit,
+            function_fields: self.function_fields.clone(),
         }
     }
 }
@@ -86,6 +92,35 @@ impl<S> DocFetcher for LensedAutoCommitFetcher<S>
 where
     S: Store + 'static,
 {
+    fn computing<'a>(&'a self, fields: &FunctionFields) -> Option<Box<dyn DocFetcher + 'a>> {
+        Some(Box::new(Self {
+            db: self.db.clone(),
+            migration_cache: self.migration_cache.clone(),
+            migrations_present: self.migrations_present.clone(),
+            index_dedup_limit: self.index_dedup_limit,
+            function_fields: fields.clone(),
+        }))
+    }
+
+    async fn compute_function_fields(
+        &self,
+        collection_name: &str,
+        document: Document,
+    ) -> query::error::Result<Document> {
+        let collection = self
+            .db
+            .get_collection(collection_name)
+            .map_err(|error| query::error::QueryError::execution(format!("db error: {error}")))?
+            .ok_or_else(|| query::error::QueryError::collection_not_found(collection_name))?;
+        crate::read::lensed::functions::apply_function_fields_authorized(
+            document,
+            collection.schema(),
+            self.db.lens_store(),
+            &self.function_fields,
+        )
+        .await
+    }
+
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,
@@ -333,7 +368,8 @@ where
         reader: Option<&identity::Did>,
     ) -> query::error::Result<query::fetcher::AnchoredDocument> {
         let kms = self.db.kms();
-        self.db
+        let anchored = self
+            .db
             .read_lent(|txn| async move {
                 crate::read::versioned::VersionedFetcher::with_kms(Some(txn), kms, reader.cloned())
                     .get_document_at_anchor(collection, doc_id, anchor)
@@ -341,7 +377,23 @@ where
             })
             .await
             .map_err(crate::event::updates::query_error)?
-            .map_err(crate::event::updates::query_error)
+            .map_err(crate::event::updates::query_error)?;
+        // The document at an anchor is read from history, which stores only
+        // stored fields: a request that selects a function field of it needs
+        // it computed here, as `get_document_at_cid` does.
+        match anchored {
+            query::fetcher::AnchoredDocument::At(document) => {
+                let document = crate::read::lensed::functions::apply_function_fields_authorized(
+                    *document,
+                    collection,
+                    self.db.lens_store(),
+                    &self.function_fields,
+                )
+                .await?;
+                Ok(query::fetcher::AnchoredDocument::At(Box::new(document)))
+            }
+            other => Ok(other),
+        }
     }
 
     async fn get_documents_at_cid(
@@ -453,6 +505,10 @@ where
         else {
             return Ok(None);
         };
+        if crate::read::lensed::functions::declares_function_field(scope.collection().schema()) {
+            scope.discard();
+            return Ok(None);
+        }
         let schema_version = match scope.schema_version().await {
             Ok(version) => version,
             Err(err) => {
@@ -497,6 +553,10 @@ where
         else {
             return Ok(None);
         };
+        if crate::read::lensed::functions::declares_function_field(scope.collection().schema()) {
+            scope.discard();
+            return Ok(None);
+        }
         let schema_version = match scope.schema_version().await {
             Ok(version) => version,
             Err(err) => {

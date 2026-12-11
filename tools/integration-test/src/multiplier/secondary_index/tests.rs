@@ -111,6 +111,17 @@ fn simple_field() {
 }
 
 #[test]
+fn a_function_field_is_not_indexed() {
+    // A function field stores nothing, so the server refuses an index on it.
+    assert_eq!(
+        add_indexes(
+            "type User {\n\tname: String\n\tdisplayName: String @function(transform: \"cid\")\n}"
+        ),
+        "type User {\n\tname: String @index\n\tdisplayName: String @function(transform: \"cid\")\n}"
+    );
+}
+
+#[test]
 fn multiple_fields() {
     assert_eq!(
         add_indexes("type User {\n\tname: String\n\tage: Int\n\tactive: Boolean\n}"),

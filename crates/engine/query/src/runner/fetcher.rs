@@ -100,6 +100,28 @@ unsafe impl Sync for FetcherWrapper {}
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for FetcherWrapper {
+    /// The wrapped fetcher computing `fields`. A wrapper that hides indexes
+    /// is made from a fetcher already scoped, so it scopes nothing again.
+    fn computing<'a>(
+        &'a self,
+        fields: &crate::function_fields::FunctionFields,
+    ) -> Option<Box<dyn DocFetcher + 'a>> {
+        if !self.indexes {
+            return None;
+        }
+        self.get_fetcher().computing(fields)
+    }
+
+    async fn compute_function_fields(
+        &self,
+        collection_name: &str,
+        document: Document,
+    ) -> Result<Document> {
+        self.get_fetcher()
+            .compute_function_fields(collection_name, document)
+            .await
+    }
+
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>> {
         self.get_fetcher()
             .get_all(collection_name)

@@ -312,3 +312,63 @@ fn relation_id_of_wrong_length_is_rejected_like_go() {
         .validate_relation_ids(&invalid, Some(&invalid))
         .unwrap();
 }
+
+#[test]
+fn a_dirty_function_value_is_refused_but_a_clean_one_is_kept() {
+    let collection = Collection::new(
+        CollectionVersion::new(
+            "Agent",
+            "agent_version",
+            "agent_collection",
+            vec![
+                FieldDescription::new(
+                    "1",
+                    "_docID",
+                    FieldKind::doc_id(),
+                    schema::CType::LwwRegister,
+                ),
+                FieldDescription::new("2", "name", FieldKind::string(), schema::CType::LwwRegister),
+                FieldDescription::new(
+                    "3",
+                    "displayName",
+                    FieldKind::string(),
+                    schema::CType::LwwRegister,
+                )
+                .with_function("lens"),
+            ],
+        ),
+        crdt::Crdts::default(),
+    );
+
+    // A computed value is read-only, not a write: an ordinary field may change
+    // next to it.
+    let mut clean = Document::from_json_str(r#"{"name":"Ada"}"#, collection.schema_arc()).unwrap();
+    clean.set_virtual(
+        "displayName".into(),
+        document::NormalValue::String("Ada".into()),
+    );
+    clean
+        .set("name", document::NormalValue::String("Grace".into()))
+        .unwrap();
+    collection.validate_document(&clean).unwrap();
+
+    // A caller can bypass `Document::set` with `get_mut`, which stages the
+    // write; that one is refused, as `set` would refuse it.
+    let mut dirty = Document::from_json_str(r#"{"name":"Ada"}"#, collection.schema_arc()).unwrap();
+    dirty.set_virtual(
+        "displayName".into(),
+        document::NormalValue::String("Ada".into()),
+    );
+    dirty
+        .get_mut("displayName")
+        .unwrap()
+        .set_value(document::NormalValue::String("Hopper".into()));
+    let error = collection
+        .validate_document(&dirty)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("cannot write function field. Name: displayName"),
+        "{error}"
+    );
+}

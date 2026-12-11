@@ -11,6 +11,7 @@ use defra_core::block::{
     Block, CollectionDefinitionDeltaPayload, CrdtDelta, DAGLink, FieldDefinitionDeltaPayload,
 };
 use defra_core::merge::{BlockMetadata, MergeHandler};
+use lens::{LensConfig, LensModule};
 use schema::CType;
 use storage::RegolithStore;
 
@@ -104,6 +105,51 @@ fn a_partial_field_block_keeps_the_name_and_crdt_the_field_holds() {
             Some(serde_json::json!("x")),
             "a member the block omits keeps the value the field holds"
         );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_partial_field_block_clears_a_removed_function_link() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, false));
+        let transform = db
+            .add_lens(LensConfig::new(
+                "",
+                "",
+                LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
+            ))
+            .await
+            .unwrap();
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            &format!(r#"type Agent {{ did: String @function(transform: "{transform}") }}"#),
+        )
+        .await
+        .unwrap();
+
+        let patch_cid = merge_patch(
+            &db,
+            &blockstore,
+            FieldDefinitionDeltaPayload::new(1).with_scalar_kind(STRING_KIND),
+        )
+        .await;
+
+        let received = db
+            .get_all_collection_versions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|version| version.version_id == patch_cid.to_string())
+            .expect("the synced version");
+        let did = received
+            .fields
+            .iter()
+            .find(|field| field.name == "did")
+            .expect("the changed field");
+        assert_eq!(did.function, None);
     })
     .unwrap();
 }

@@ -187,8 +187,15 @@ where
         field: &str,
     ) -> Result<()> {
         self.rewrite_definition_in(txn, collection, |schema| {
-            if !schema.fields.iter().any(|f| f.name == field) {
+            let Some(definition) = schema.fields.iter().find(|f| f.name == field) else {
                 return Err(Error::EncryptedIndexFieldMissing(field.to_owned()));
+            };
+            // A function field stores nothing, so an encrypted index over it
+            // would answer every filter from an empty value.
+            if definition.function.is_some() {
+                return Err(Error::Other(format!(
+                    "cannot index function field. Name: {field}"
+                )));
             }
             if schema
                 .encrypted_indexes

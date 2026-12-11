@@ -104,6 +104,10 @@ pub struct Planner {
     pub(crate) query_limits: QueryLimits,
     /// Pre-computed index entry counts for the root select's filter.
     pub(crate) index_estimates: Option<SelectEstimates>,
+    /// The function fields the request computes. On a policy-gated collection
+    /// a condition on one is applied above the permission filter, once the
+    /// field is computed for a document the caller may read.
+    pub(crate) function_fields: crate::function_fields::FunctionFields,
 }
 
 impl Planner {
@@ -150,6 +154,7 @@ impl Planner {
             fts_scores: RapidHashMap::new(),
             query_limits: QueryLimits::default(),
             index_estimates: None,
+            function_fields: crate::function_fields::FunctionFields::None,
         }
     }
 
@@ -159,6 +164,12 @@ impl Planner {
     /// from the fetcher if no docs are pre-loaded.
     pub fn with_fetcher(mut self, fetcher: Arc<dyn DocFetcher>) -> Self {
         self.fetcher = Some(fetcher);
+        self
+    }
+
+    /// Set the function fields the request computes.
+    pub fn with_function_fields(mut self, fields: crate::function_fields::FunctionFields) -> Self {
+        self.function_fields = fields;
         self
     }
 
@@ -280,17 +291,29 @@ impl Planner {
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
     ) -> Box<dyn PlanNode> {
+        self.maybe_wrap_with_acp_filter_computing(plan, collection, None)
+    }
+
+    /// [`Self::maybe_wrap_with_acp_filter`], computing `fields` on each
+    /// document the filter admits.
+    pub(super) fn maybe_wrap_with_acp_filter_computing(
+        &self,
+        plan: Box<dyn PlanNode>,
+        collection: &CollectionVersion,
+        fields: Option<std::sync::Arc<crate::plan::AuthorizedFunctionFields>>,
+    ) -> Box<dyn PlanNode> {
         if let Some(check) = self.chunk_read_check(collection) {
             return Box::new(PermissionFilterNode::inherited(plan, check));
         }
         let acp = self.acp_read(collection);
         let app = self.app_read(collection);
-        PermissionFilterNode::wrap_with_projection_and_inputs(
+        PermissionFilterNode::wrap_computing(
             plan,
             acp,
             app,
             self.acp_registration_projection.clone(),
             self.retry_inputs.clone(),
+            fields,
         )
     }
 
@@ -343,9 +366,44 @@ impl Planner {
             return Ok(plan);
         }
 
-        // Build scan setup: mappings, join flags, ordering-only fields
+        // On a policy-gated collection a condition on a function field decides
+        // on a value computed from a document nobody may read yet, so the
+        // planner works from the conditions on stored fields alone and the
+        // rest is applied above the permission filter, which computes the
+        // field. Only a request that computes a field the collection declares
+        // defers anything: another collection keeps its plan as it was.
+        let gated_fields =
+            crate::plan::declared_function_fields(&collection, &self.function_fields);
+        let gated = collection.policy.is_some()
+            && self.fetcher.is_some()
+            && gated_fields.names().next().is_some();
+        let (plan_select, deferred_function_filter) = if gated {
+            let aliases = crate::runner::plan::selected_aliases(select);
+            let (stored, computed) =
+                crate::runner::plan::split_function_field_filter_parts_with_aliases(
+                    select.filter.as_ref(),
+                    &gated_fields,
+                    Some(&aliases),
+                );
+            let mut scoped = select.clone();
+            scoped.filter = stored;
+            (scoped, computed)
+        } else {
+            (select.clone(), None)
+        };
+        // Joins and mappings are planned from the whole filter: a condition
+        // that waits for the computation still needs the relation it reads,
+        // and the row it decides on still needs its column. Only the scan's
+        // own predicate is narrowed to the stored fields.
         let scan_setup = self.build_scan_setup(select, &collection)?;
         let mut scan_mapping = scan_setup.scan_mapping;
+        // The scan must carry every stored field the transform reads, and a
+        // field added without a render key never reaches the response.
+        if gated {
+            crate::plan::extend_function_field_mapping(&mut scan_mapping, &collection, None);
+        }
+        let function_field_mapping = scan_mapping.clone();
+        let select = &plan_select;
         let needs_joins = scan_setup.needs_joins;
         let filter_relation_fields = scan_setup.filter_relation_fields;
         let filter_has_relations = scan_setup.filter_has_relations;
@@ -369,7 +427,25 @@ impl Planner {
 
         // Prepare filter components: scalar, relation, plan-level, complexity flag
         let filter_parts = self.prepare_filter(select, &collection, &computed_field_names)?;
-        let scalar_filter = filter_parts.scalar_filter;
+        // A function-field condition decides on a value computed above the
+        // permission filter, so the scan, and the index it picks, work from
+        // the stored conditions alone.
+        let scalar_filter = match (
+            deferred_function_filter.as_ref(),
+            filter_parts.scalar_filter,
+        ) {
+            (Some(_), Some(prepared)) => {
+                let aliases = crate::runner::plan::selected_aliases(select);
+                crate::runner::plan::split_function_field_filter_parts_with_aliases(
+                    Some(&prepared),
+                    &gated_fields,
+                    Some(&aliases),
+                )
+                .0
+            }
+            (Some(_), None) => None,
+            (None, prepared) => prepared,
+        };
         let relation_filter = filter_parts.relation_filter;
         let filter_for_relation_paths = filter_parts.filter_for_relation_paths;
         let filter_for_plan = filter_parts.filter_for_plan;
@@ -767,7 +843,21 @@ impl Planner {
         // Check access before scoring, so a hidden document is never scored, then
         // apply the alias filter on the scores. Before GroupBy/Aggregates/OrderBy/Limit.
         if !routes_passages {
-            plan = self.maybe_wrap_with_acp_filter(plan, &collection);
+            // The permission filter computes the function fields of every
+            // document it admits, and only of those, so the conditions they
+            // decide are applied directly above it.
+            let computing = self.fetcher.clone().filter(|_| gated).map(|fetcher| {
+                std::sync::Arc::new(crate::plan::AuthorizedFunctionFields::new(
+                    fetcher,
+                    gated_fields.clone(),
+                    (*collection).clone(),
+                    function_field_mapping,
+                ))
+            });
+            plan = self.maybe_wrap_with_acp_filter_computing(plan, &collection, computing);
+            if let (true, Some(filter)) = (gated, deferred_function_filter) {
+                plan = Box::new(SelectNode::new(plan, scan_mapping.clone()).with_filter(filter));
+            }
         }
         plan = self.add_similarity_nodes(plan, select, &scan_mapping, &collection)?;
         if !routes_chunks {

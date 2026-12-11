@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use acp::{DocumentACP, Identity};
+use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 use serde_json::{Map, Value as JsonValue};
 
@@ -12,8 +13,8 @@ use crate::fetcher::DocFetcher;
 use crate::limits::QueryLimits;
 use crate::mapper::{AggregateType, Filter, Requestable, Select};
 use crate::plan::{
-    AcpRead, AllDocsNode, ChildSelectMeta, GroupAlias, GroupByNode, LimitNode, OrderByNode,
-    PermissionFilterNode, ScanNode, SelectNode,
+    AcpRead, AllDocsNode, AuthorizedFunctionFields, ChildSelectMeta, GroupAlias, GroupByNode,
+    LimitNode, OrderByNode, PermissionFilterNode, ScanNode, SelectNode,
 };
 use crate::planner::{Doc, PlanNode};
 
@@ -211,6 +212,265 @@ pub(crate) enum ScanSource {
     Fetcher(Arc<dyn DocFetcher>),
 }
 
+/// `mapping` extended to every stored field of `collection` when the plan will
+/// compute `function_fields` for rows materialized through it: a transform
+/// reads the whole stored document, and the row is converted with this
+/// mapping, so it carries the transform's inputs from the one snapshot the
+/// read took. A collection whose fields are not computed here keeps its
+/// mapping as it is.
+pub(crate) fn materialized_mapping(
+    mapping: &mut DocumentMapping,
+    collection: &CollectionVersion,
+    function_fields: &crate::function_fields::FunctionFields,
+) {
+    let gated = crate::plan::declared_function_fields(collection, function_fields);
+    if collection.policy.is_some() && gated.names().next().is_some() {
+        crate::plan::extend_function_field_mapping(mapping, collection, None);
+    }
+}
+
+/// The field each selected alias renames: an `_alias` condition reads the
+/// value rendered under the alias, which is the value of the field it names.
+pub(crate) fn selected_aliases(select: &Select) -> RapidHashMap<String, String> {
+    let mut aliases = RapidHashMap::default();
+    for requestable in &select.fields {
+        if let Requestable::Field(field) = requestable {
+            if let Some(alias) = &field.alias {
+                aliases.insert(alias.clone(), field.name.clone());
+            }
+        }
+    }
+    aliases
+}
+
+/// Split a filter into the conditions the scan may apply and the conditions on
+/// a function field, which must wait until the field is computed for a
+/// document the caller may read. `None` stands for an empty part.
+pub(crate) fn split_function_field_filter(
+    filter: &Filter,
+    function_fields: &crate::function_fields::FunctionFields,
+) -> (Option<Filter>, Option<Filter>) {
+    split_function_field_filter_parts(Some(filter), function_fields)
+}
+
+/// [`split_function_field_filter`] over an optional filter: the scan part, and
+/// the part that waits for the field to be computed. `aliases` resolves the
+/// names an `_alias` condition reads to the fields they rename, so a condition
+/// on an alias of a function field waits like a condition on the field.
+pub(crate) fn split_function_field_filter_parts(
+    filter: Option<&Filter>,
+    function_fields: &crate::function_fields::FunctionFields,
+) -> (Option<Filter>, Option<Filter>) {
+    split_function_field_filter_parts_with_aliases(filter, function_fields, None)
+}
+
+/// [`split_function_field_filter_parts`], resolving `_alias` names through
+/// `aliases`.
+pub(crate) fn split_function_field_filter_parts_with_aliases(
+    filter: Option<&Filter>,
+    function_fields: &crate::function_fields::FunctionFields,
+    aliases: Option<&RapidHashMap<String, String>>,
+) -> (Option<Filter>, Option<Filter>) {
+    let Some(filter) = filter else {
+        return (None, None);
+    };
+    if !filter_references_function_field(filter, function_fields, aliases) {
+        return (Some(filter.clone()), None);
+    }
+    let (computed, stored) = partition_conditions(filter.conditions(), function_fields, aliases);
+    let max_depth = filter.max_depth();
+    let to_filter = |conditions: Map<String, JsonValue>| {
+        (!conditions.is_empty())
+            .then(|| Filter::from_conditions_with_max_depth(conditions, max_depth))
+    };
+    (to_filter(stored), to_filter(computed))
+}
+
+/// Whether `filter` reads a function field, an alias naming one included.
+fn filter_references_function_field(
+    filter: &Filter,
+    function_fields: &crate::function_fields::FunctionFields,
+    aliases: Option<&RapidHashMap<String, String>>,
+) -> bool {
+    filter
+        .referenced_fields()
+        .iter()
+        .any(|name| condition_reads_function_field(name, function_fields, aliases))
+        || filter
+            .conditions()
+            .get("_alias")
+            .is_some_and(|value| alias_value_reads_function_field(value, function_fields, aliases))
+}
+
+/// Whether a condition on `name` reads a function field. `_alias` is the
+/// condition on the aliases themselves, so it reads whatever they rename.
+fn condition_reads_function_field(
+    name: &str,
+    function_fields: &crate::function_fields::FunctionFields,
+    aliases: Option<&RapidHashMap<String, String>>,
+) -> bool {
+    if name != "_alias" {
+        return function_fields.computes(name);
+    }
+    aliases.is_some_and(|aliases| {
+        aliases
+            .iter()
+            .any(|(_, field)| function_fields.computes(field))
+    })
+}
+
+/// Whether the names an `_alias` condition reads, at any depth under
+/// `_and`/`_or`/`_not`, include an alias of a function field.
+fn alias_value_reads_function_field(
+    value: &JsonValue,
+    function_fields: &crate::function_fields::FunctionFields,
+    aliases: Option<&RapidHashMap<String, String>>,
+) -> bool {
+    let Some(aliases) = aliases else {
+        return false;
+    };
+    match value {
+        JsonValue::Object(object) => object.iter().any(|(key, value)| {
+            if matches!(key.as_str(), "_and" | "_or" | "_not") {
+                return alias_value_reads_function_field(value, function_fields, Some(aliases));
+            }
+            aliases
+                .get(key)
+                .is_some_and(|field| function_fields.computes(field))
+        }),
+        JsonValue::Array(items) => items
+            .iter()
+            .any(|item| alias_value_reads_function_field(item, function_fields, Some(aliases))),
+        _ => false,
+    }
+}
+
+/// The conditions reading at least one function field, and the rest.
+///
+/// Only a top-level `_and` splits, member by member: every member has to hold,
+/// so evaluating some of them at the scan and the rest after computing the
+/// field decides the same documents. An `_or` is never split — a member that
+/// reads no function field would otherwise have to hold as well, turning the
+/// disjunction into a conjunction — and is kept whole on the side that reads a
+/// function field, as is any other operator or nested condition, so a
+/// condition is never half applied.
+fn partition_conditions(
+    conditions: &Map<String, JsonValue>,
+    function_fields: &crate::function_fields::FunctionFields,
+    aliases: Option<&RapidHashMap<String, String>>,
+) -> (Map<String, JsonValue>, Map<String, JsonValue>) {
+    let mut computed = Map::new();
+    let mut stored = Map::new();
+    let reads_function_field = |key: &str, value: &JsonValue| {
+        Filter::from_conditions(Map::from_iter([(key.to_owned(), value.clone())]))
+            .referenced_fields()
+            .iter()
+            .any(|name| condition_reads_function_field(name, function_fields, aliases))
+            || (key == "_alias"
+                && alias_value_reads_function_field(value, function_fields, aliases))
+    };
+    for (key, value) in conditions {
+        let splittable = key == "_and"
+            && value
+                .as_array()
+                .is_some_and(|members| members.iter().all(JsonValue::is_object));
+        if !splittable {
+            let target = if reads_function_field(key, value) {
+                &mut computed
+            } else {
+                &mut stored
+            };
+            target.insert(key.clone(), value.clone());
+            continue;
+        }
+        let (computed_members, stored_members): (Vec<_>, Vec<_>) = value
+            .as_array()
+            .expect("checked above")
+            .iter()
+            .map(|member| {
+                let member = member.as_object().expect("checked above").clone();
+                let (c, s) = partition_conditions(&member, function_fields, aliases);
+                (
+                    (!c.is_empty()).then_some(JsonValue::Object(c)),
+                    (!s.is_empty()).then_some(JsonValue::Object(s)),
+                )
+            })
+            .unzip();
+        let push = |key: &str, members: Vec<JsonValue>, target: &mut Map<String, JsonValue>| {
+            if members.is_empty() {
+                return;
+            }
+            match target.get_mut(key) {
+                Some(JsonValue::Array(existing)) => existing.extend(members),
+                _ => {
+                    target.insert(key.to_owned(), JsonValue::Array(members));
+                }
+            }
+        };
+        push(
+            key,
+            computed_members.into_iter().flatten().collect(),
+            &mut computed,
+        );
+        push(
+            key,
+            stored_members.into_iter().flatten().collect(),
+            &mut stored,
+        );
+    }
+    (computed, stored)
+}
+
+/// The part of `filter` a write rechecks against a stored document. A
+/// selection that resolved the write's targets through `filter` decided the
+/// conditions on a function field there, on the computed values of the
+/// documents the caller may read, so `decided` drops them; a write that named
+/// its documents by ID resolved nothing, so the whole predicate is checked
+/// again, on an authorized document whose fields are computed for it.
+/// `None` when nothing is left to check.
+pub(crate) fn recheck_filter(
+    filter: &Filter,
+    collection: &CollectionVersion,
+    decided: bool,
+) -> Option<Filter> {
+    let gated = crate::plan::declared_function_fields(
+        collection,
+        &crate::function_fields::FunctionFields::of_filter(Some(filter)),
+    );
+    if !decided || gated.names().next().is_none() {
+        return Some(filter.clone());
+    }
+    split_function_field_filter(filter, &gated).0
+}
+
+/// Whether `filter` reads a function field `collection` declares, so a check
+/// of it needs a document computed for the caller.
+pub(crate) fn reads_function_field(filter: &Filter, collection: &CollectionVersion) -> bool {
+    crate::plan::declared_function_fields(
+        collection,
+        &crate::function_fields::FunctionFields::of_filter(Some(filter)),
+    )
+    .names()
+    .next()
+    .is_some()
+}
+
+/// Who reads, and under what limits: what a plan needs of the request besides
+/// its selection and its documents.
+pub(crate) struct PlanAccess<'a> {
+    /// The ACP read check the collection's policy asks for, when it has one.
+    pub(crate) acp_filter: Option<AcpFilter>,
+    /// The app read validator, applied after ACP.
+    pub(crate) app_read: Option<crate::access_hooks::AppReadCheck>,
+    pub(crate) query_limits: QueryLimits,
+    /// The function fields the request computes.
+    pub(crate) function_fields: &'a crate::function_fields::FunctionFields,
+    /// The caller's fetcher, which computes function fields for a source that
+    /// carries its rows already (a docID lookup, an index scan): the scan has
+    /// no fetcher of its own to compute through.
+    pub(crate) computing: Option<&'a dyn DocFetcher>,
+}
+
 /// Build a plan tree from a Select operation and a document source.
 ///
 /// If `acp_filter` is provided, a PermissionFilterNode is inserted after SelectNode
@@ -219,12 +479,17 @@ pub(crate) enum ScanSource {
 pub(crate) fn build_plan(
     select: &Select,
     source: ScanSource,
-    mapping: DocumentMapping,
+    mut mapping: DocumentMapping,
     collection: &CollectionVersion,
-    acp_filter: Option<AcpFilter>,
-    app_read: Option<crate::access_hooks::AppReadCheck>,
-    query_limits: QueryLimits,
+    access: PlanAccess<'_>,
 ) -> Result<Box<dyn PlanNode>> {
+    let PlanAccess {
+        acp_filter,
+        app_read,
+        query_limits,
+        function_fields,
+        computing,
+    } = access;
     // This path has no chunk gate, so a chunk read here would skip its parent's checks.
     if collection.chunk_of.is_some() {
         return Err(QueryError::internal(format!(
@@ -243,11 +508,34 @@ pub(crate) fn build_plan(
         _ => select.doc_ids.clone(),
     };
 
+    // A policy-gated collection reads its documents before the caller's read
+    // is decided, so its function fields are computed inside the permission
+    // filter: a document the caller may not read is never transformed, and a
+    // condition on a function field sees the readable documents alone. Only a
+    // field the collection declares counts, and a materialized source (a
+    // docID lookup, an index scan) needs the caller's fetcher to compute at
+    // all, so it waits to be computed above the permission filter too.
+    let gated_fields = crate::plan::declared_function_fields(collection, function_fields);
+    let streams = matches!(source, ScanSource::Fetcher(_));
+    let deferred_for_scan = collection.policy.is_some()
+        && gated_fields.names().next().is_some()
+        && (streams || computing.is_some());
+    if deferred_for_scan {
+        // A scan fills the extended mapping itself; a materialized source was
+        // converted with the mapping its caller extended (see
+        // [`materialized_mapping`]), so this adds nothing for it. Either way
+        // the row the permission filter admits carries every stored field.
+        crate::plan::extend_function_field_mapping(&mut mapping, collection, None);
+    }
+    // The scan fills the extended mapping, so the node reads the transform's
+    // stored inputs from the row the permission filter admitted.
+    let function_field_mapping = mapping.clone();
+
     // Create ScanNode with a document source, filter, and docIDs
     let scan = ScanNode::new(collection.clone(), mapping.clone());
-    let mut scan = match source {
-        ScanSource::Docs(docs) => scan.with_docs(docs),
-        ScanSource::Fetcher(fetcher) => scan.with_fetcher(fetcher),
+    let mut scan = match &source {
+        ScanSource::Docs(docs) => scan.with_docs(docs.clone()),
+        ScanSource::Fetcher(fetcher) => scan.with_fetcher(Arc::clone(fetcher)),
     }
     .with_show_deleted(select.show_deleted);
 
@@ -301,8 +589,25 @@ pub(crate) fn build_plan(
             }
         }
     }
-    if let Some(ref filter) = filter_for_scan {
-        scan = scan.with_filter(filter.clone());
+    // A condition on a function field decides on a computed value, so it is
+    // applied after the permission filter, once the field is computed for a
+    // document the caller may read; the scan applies the rest.
+    let mut deferred_filter = None;
+    if let Some(filter) = &filter_for_scan {
+        if deferred_for_scan {
+            let aliases = selected_aliases(select);
+            let (scan_filter, computed_filter) = split_function_field_filter_parts_with_aliases(
+                Some(filter),
+                &gated_fields,
+                Some(&aliases),
+            );
+            if let Some(scan_filter) = scan_filter {
+                scan = scan.with_filter(scan_filter);
+            }
+            deferred_filter = computed_filter;
+        } else {
+            scan = scan.with_filter(filter.clone());
+        }
     }
     if let Some(doc_ids) = scan_doc_ids {
         scan = scan.with_doc_ids(doc_ids);
@@ -327,7 +632,32 @@ pub(crate) fn build_plan(
     let projection = acp_filter
         .as_ref()
         .and_then(|filter| filter.projection.clone());
-    plan = PermissionFilterNode::wrap_with_projection_and_inputs(
+    // A policy-gated collection's function fields are computed here, on the
+    // documents the check admitted: a document the caller may not read is
+    // never transformed, and the conditions deferred from the scan see the
+    // readable documents alone. A materialized source carries its rows
+    // already, in the extended mapping its caller converted them with.
+    let computing = deferred_for_scan.then(|| {
+        std::sync::Arc::new(match &source {
+            ScanSource::Fetcher(fetcher) => AuthorizedFunctionFields::new(
+                Arc::clone(fetcher),
+                gated_fields.clone(),
+                collection.clone(),
+                function_field_mapping,
+            ),
+            // The rows are materialized already, so the caller's fetcher
+            // computes through a wrapper it can hand the node as an Arc.
+            ScanSource::Docs(_) => AuthorizedFunctionFields::new(
+                Arc::new(super::fetcher::FetcherWrapper::new(
+                    computing.expect("checked above"),
+                )),
+                gated_fields.clone(),
+                collection.clone(),
+                function_field_mapping,
+            ),
+        })
+    });
+    plan = PermissionFilterNode::wrap_computing(
         plan,
         acp_filter.map(|acf| AcpRead {
             acp: acf.acp,
@@ -342,7 +672,12 @@ pub(crate) fn build_plan(
         app_read,
         projection,
         retry_inputs,
+        computing,
     );
+
+    if let Some(filter) = deferred_filter {
+        plan = Box::new(SelectNode::new(plan, mapping.clone()).with_filter(filter));
+    }
 
     // Check if we have GROUP BY
     let has_group_by = select.group_by.is_some();

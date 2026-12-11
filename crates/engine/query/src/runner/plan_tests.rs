@@ -2,7 +2,7 @@ use crate::document::DocumentMapping;
 use crate::limits::QueryLimits;
 use crate::mapper::Select;
 
-use super::{build_plan, ScanSource};
+use super::{build_plan, PlanAccess, ScanSource};
 
 #[test]
 fn a_chunk_collection_is_refused_off_the_planner() {
@@ -18,9 +18,13 @@ fn a_chunk_collection_is_refused_off_the_planner() {
         ScanSource::Docs(Vec::new()),
         DocumentMapping::default(),
         chunks_col,
-        None,
-        None,
-        QueryLimits::default(),
+        PlanAccess {
+            acp_filter: None,
+            app_read: None,
+            query_limits: QueryLimits::default(),
+            function_fields: &crate::function_fields::FunctionFields::None,
+            computing: None,
+        },
     );
 
     let Err(error) = refused else {

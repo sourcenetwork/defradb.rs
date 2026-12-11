@@ -18,6 +18,7 @@ use tracing;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
+use crate::fetcher::DocFetcher;
 use crate::mutator::DocMutator;
 use crate::planner::{Doc, PlanNode};
 
@@ -131,6 +132,8 @@ pub struct UpsertNode {
     document_mapping: DocumentMapping,
     /// Collection schema for schema-aware type coercion (e.g., DateTime/UTC_NOW)
     collection: Option<Arc<CollectionVersion>>,
+    /// The fetcher a response's function fields are computed through.
+    fetcher: Option<Arc<dyn DocFetcher>>,
     /// Pre-computed request time for UTC_NOW resolution (ensures consistency within a request)
     request_time: Option<DateTime<FixedOffset>>,
     /// Input documents to upsert (for batch operations without docIDs)
@@ -174,6 +177,7 @@ impl UpsertNode {
             context: RequestContext::ambient(),
             document_mapping,
             collection: None,
+            fetcher: None,
             request_time: None,
             inputs: Vec::new(),
             doc_ids: None,
@@ -208,6 +212,12 @@ impl UpsertNode {
     /// Set the collection schema for schema-aware type coercion.
     pub fn with_collection(mut self, collection: Arc<CollectionVersion>) -> Self {
         self.collection = Some(collection);
+        self
+    }
+
+    /// Set the fetcher a response's function fields are computed through.
+    pub fn with_fetcher(mut self, fetcher: Arc<dyn DocFetcher>) -> Self {
+        self.fetcher = Some(fetcher);
         self
     }
 
@@ -346,7 +356,7 @@ impl UpsertNode {
                 .update_as(&self.context, &self.collection_name, doc, modified_fields)
                 .await?;
 
-            let plan_doc = self.result_to_doc(&result.document)?;
+            let plan_doc = self.result_to_doc(&result.document).await?;
             self.upserted_docs.push(plan_doc);
             self.actions.push(UpsertAction::Updated);
         } else {
@@ -383,7 +393,7 @@ impl UpsertNode {
                 .create_as(&self.context, &self.collection_name, doc)
                 .await?;
 
-            let plan_doc = self.result_to_doc(&result.document)?;
+            let plan_doc = self.result_to_doc(&result.document).await?;
             self.upserted_docs.push(plan_doc);
             self.actions.push(UpsertAction::Created);
         }
@@ -419,15 +429,17 @@ impl UpsertNode {
             .create_as(&self.context, &self.collection_name, doc)
             .await?;
 
-        let plan_doc = self.result_to_doc(&result.document)?;
+        let plan_doc = self.result_to_doc(&result.document).await?;
         self.upserted_docs.push(plan_doc);
         self.actions.push(UpsertAction::Created);
 
         Ok(())
     }
 
-    /// Convert a Document to a plan Doc using our document mapping.
-    fn result_to_doc(&self, document: &Document) -> Result<Doc> {
+    /// Convert a Document to a plan Doc using our document mapping, and fill
+    /// in the function fields the response selects: the written document holds
+    /// stored fields only.
+    async fn result_to_doc(&self, document: &Document) -> Result<Doc> {
         let num_fields = self.document_mapping.next_index();
         let mut doc = Doc::new(num_fields);
 
@@ -442,6 +454,17 @@ impl UpsertNode {
                 let json_value = normal_value_to_json(field_value.value());
                 doc.set(index, json_value);
             }
+        }
+        if let Some(doc_id) = document.id() {
+            super::response_fields::fill_response_function_fields(
+                self.fetcher.as_ref(),
+                self.collection.as_ref(),
+                &self.document_mapping,
+                &self.collection_name,
+                &doc_id.to_string(),
+                &mut doc,
+            )
+            .await?;
         }
 
         Ok(doc)

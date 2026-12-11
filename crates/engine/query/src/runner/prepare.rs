@@ -275,8 +275,20 @@ where
             ) {
                 continue;
             }
+            // The documents a mutation decides on carry the function fields
+            // its filter names.
+            let scoped =
+                self.fetcher
+                    .computing(&crate::function_fields::FunctionFields::of_filter(
+                        mutation.filter.as_ref(),
+                    ));
+            // A base fetcher the recheck below can borrow for as long as it
+            // runs, independent of `documents`, which the loop extends.
+            let base_fetcher = scoped
+                .as_deref()
+                .unwrap_or(self.fetcher.as_ref() as &dyn DocFetcher);
             let fetcher = super::prepare_fetcher::PreparationFetcher {
-                base: self.fetcher.as_ref(),
+                base: base_fetcher,
                 documents: &documents,
             };
             let authorized = this
@@ -290,6 +302,9 @@ where
                 )
                 .await?;
             let collection = &authorized.collection;
+            // A selection that resolved its target documents decided its
+            // function-field conditions; a write naming them by ID did not.
+            let decided = authorized.resolved_doc_ids.is_some();
             let mut entry = PreparedMutation {
                 doc_ids: authorized
                     .acp_filtered_doc_ids
@@ -415,15 +430,47 @@ where
                         if mutation.mutation_type == MutationType::Update {
                             // A relation filter already chose these IDs
                             // through the planner; a stored document cannot
-                            // answer it again.
+                            // answer it again. A filter that chose them also
+                            // decided its conditions on a function field, so
+                            // only the stored ones are checked again; a write
+                            // naming its documents by ID decided nothing, and
+                            // its whole predicate is checked here.
                             if let Some(filter) = mutation
                                 .filter
                                 .as_ref()
                                 .filter(|filter| !filter.has_relation_filters())
+                                .and_then(|filter| {
+                                    crate::runner::plan::recheck_filter(filter, collection, decided)
+                                })
                             {
-                                if !crate::document::matches_document_filter(
-                                    doc, collection, filter,
-                                )? {
+                                // A predicate that reads a function field is
+                                // decided on the document the transform
+                                // computes from, which the scan that reads it
+                                // does too: matching the stored document would
+                                // see no value and drop a target execution
+                                // still updates.
+                                let matched = if crate::runner::plan::reads_function_field(
+                                    &filter, collection,
+                                ) {
+                                    let computed =
+                                        crate::plan::mutation::response_fields::computed_document(
+                                            base_fetcher,
+                                            &crate::function_fields::FunctionFields::of_filter(
+                                                Some(&filter),
+                                            ),
+                                            &mutation.collection_name,
+                                            doc.clone(),
+                                        )
+                                        .await?;
+                                    crate::document::matches_document_filter(
+                                        &computed, collection, &filter,
+                                    )?
+                                } else {
+                                    crate::document::matches_document_filter(
+                                        doc, collection, &filter,
+                                    )?
+                                };
+                                if !matched {
                                     continue;
                                 }
                             }

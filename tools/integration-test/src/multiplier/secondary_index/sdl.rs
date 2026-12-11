@@ -32,7 +32,9 @@ pub fn add_indexes(sdl: &str) -> String {
     let mut inserts: Vec<usize> = Vec::new();
     for object in &objects {
         for field in &object.fields {
-            let indexed = if SCALARS.contains(&field.base) {
+            let indexed = if field.function {
+                false
+            } else if SCALARS.contains(&field.base) {
                 !one_to_one_ids.contains(&(object.name, field.name.to_owned()))
             } else {
                 !field.list
@@ -63,6 +65,9 @@ struct Field<'a> {
     /// The named type under any list and non-null wrappers.
     base: &'a str,
     list: bool,
+    /// The field is declared `@function`, so it stores no value: it can carry
+    /// no index, which the server refuses.
+    function: bool,
     /// The byte offset just past the field's type.
     type_end: usize,
 }
@@ -305,7 +310,13 @@ impl<'a> Parser<'a> {
         self.at += 1;
         let (base, list) = self.field_type()?;
         let type_end = self.tokens[self.at - 1].end;
+        let mut function = false;
         while self.is(Kind::Punct('@')) {
+            if self.tokens.get(self.at + 1).is_some_and(|directive| {
+                directive.kind == Kind::Name && self.text(*directive) == "function"
+            }) {
+                function = true;
+            }
             self.at += 2;
             if self.is(Kind::Punct('(')) {
                 self.skip_balanced('(', ')');
@@ -315,6 +326,7 @@ impl<'a> Parser<'a> {
             name: self.text(name),
             base,
             list,
+            function,
             type_end,
         })
     }
