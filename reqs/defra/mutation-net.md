@@ -459,6 +459,42 @@ A node fetching a document's DAG from the peer that pushed it has, while the fet
 
 A node holding none of a document with 11 updates, told of its next head, fetches the whole DAG from its peer (the peer's `car_served_cids` is at least one) and converges on it. Its `pending_dag_fetch_slots.limit` is then 4, and `pending_dag_fetch_slots.held` comes back to zero.
 
+# `defra.net.sync.quarantine`: Retained P2P merge rejection evidence
+
+- **Parents:** ["defra.net"]
+
+# `defra.net.sync.quarantine.admission`: Quarantine keeps the root's admission
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::a_quarantined_root_still_uses_its_peers_share", "p2p::sync::pending_store::tests::quarantine_moves_the_root_and_counts_it_once"]
+
+When a pushed root admitted for recovery is rejected for good, it stops counting as live in `p2p status`. If the receiver retains evidence, `quarantined_pending_dags` counts it and the root still uses one slot and one place in the pushing peer's share. If that is the peer's last place, a push of another root needing recovery is refused with `at capacity: receiver is saturated, back off`, even with no live pending roots.
+
+# `defra.net.sync.quarantine.bounds`: Retained evidence has count and byte limits
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::installation_keeps_the_newest_evidence_within_both_bounds", "quarantine::installation_discards_oversized_legacy_evidence_between_eligible_rows", "p2p::sync::pending_store::tests::quarantine_is_bounded_and_drops_the_oldest", "p2p::sync::pending_store::tests::a_replacement_evicts_another_record_not_itself", "p2p::sync::pending_store::tests::legacy_eviction_keeps_newest_by_stamp_then_key", "p2p::sync::pending_store::tests::retention_discards_oversized_middle_row_without_evicting_valid_evidence"]
+
+The receiver retains at most 1,024 quarantine records and 4 MiB for their keys and values together. To fit new evidence it discards the oldest eligible evidence first, excluding the record it is replacing. Evidence too large to fit by itself does not displace other evidence. On startup and resync an already stored oversized row is excluded before counting or sizing the surviving records.
+
+# `defra.net.sync.quarantine.expiry`: Outdated evidence is removed on start and resync
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::expiry_preserves_recent_evidence_and_returns_the_expired_admission", "p2p::sync::pending_store::tests::expired_quarantine_returns_capacity", "p2p::sync::pending_store::tests::expiry_preserves_unreadable_live_capacity", "p2p::sync::manager::process::pending_dag::tests::resync_expires_quarantined_leftover_without_redriving"]
+
+At startup and during resync the receiver discards evidence older than seven days. `quarantined_pending_dags` counts only the evidence still retained. If the removed evidence was the root's last claim, the receiver returns its admission.
+
+# `defra.net.sync.quarantine.repush`: A re-push and retained evidence share one admission
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::a_repush_holds_its_admission_until_both_claims_are_removed", "p2p::sync::pending_store::tests::quarantine_repush_reuses_its_charge", "p2p::sync::pending_store::tests::expiry_preserves_admitted_repush", "p2p::sync::pending_store::tests::repush_restores_a_missing_evidence_slot_marker", "p2p::sync::pending_store::tests::repush_does_not_restore_the_marker_of_an_unused_slot", "p2p::sync::pending_store::tests::repush_refuses_evidence_naming_another_roots_slot", "p2p::sync::manager::process::pending_dag::tests::pushlog_repush_of_legacy_leftover_remains_recoverable"]
+
+A re-push of the same root can reuse the admission held by the evidence. Removing either retained evidence or an acknowledged re-push does not return capacity while the other still holds it. The receiver returns the admission once when the last claim is removed.
+
+A re-push using a slot held by retained evidence can restore that root's missing ownership marker. If the evidence names a slot now owned by another root, registration fails without changing either root's records, slot or peer charge.
+
+The ownership-marker cases are checked with local storage fixtures: ordinary replication, resync, and restart actions do not create a missing marker or a reference to another root's slot.
+
 # `defra.net.sync.missing_link_walks`: A node's P2P status reports its local DAG walks
 
 - **Parents:** ["defra"]

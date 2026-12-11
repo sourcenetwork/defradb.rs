@@ -21,6 +21,7 @@ mod mutation;
 mod net;
 mod node;
 mod proximity;
+mod quarantine;
 mod query;
 mod searchable_encryption;
 mod signature;

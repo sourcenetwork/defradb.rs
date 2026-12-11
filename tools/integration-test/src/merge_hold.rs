@@ -16,6 +16,7 @@ pub struct MergeHold {
     /// Set once a merge waits here.
     pub held: Event,
     released: Event,
+    verdict: OnceCell<MergeVerdict>,
     /// Held weakly: the database holds the validator.
     database: OnceCell<Weak<Database>>,
     /// Set when a held merge ended with its database open.
@@ -30,6 +31,7 @@ impl MergeHold {
             collection,
             held: Event::new(),
             released: Event::new(),
+            verdict: OnceCell::new(),
             database: OnceCell::new(),
             ended_open: Event::new(),
             ended_closing: Event::new(),
@@ -47,9 +49,18 @@ impl MergeHold {
         let _ = self.database.set(Arc::downgrade(database));
     }
 
-    /// Every merge waiting here, and every later one, merges.
-    pub fn release(&self) {
+    /// Set the final verdict for every held and later merge. Repeating that
+    /// verdict is harmless; a different verdict cannot replace it.
+    pub fn release(&self, verdict: MergeVerdict) -> crate::Result<()> {
+        if let Err(attempted) = self.verdict.set(verdict) {
+            if self.verdict.get() != Some(&attempted) {
+                return Err(crate::Error::operation(
+                    "merge hold was already released with a different verdict".to_owned(),
+                ));
+            }
+        }
         self.released.set();
+        Ok(())
     }
 }
 
@@ -91,6 +102,10 @@ impl MergeValidator for MergeHold {
         self.held.set();
         self.released.wait().await;
         pending.answered = true;
-        Ok(MergeVerdict::Accept)
+        Ok(self
+            .verdict
+            .get()
+            .expect("release sets the verdict")
+            .clone())
     }
 }

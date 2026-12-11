@@ -19,9 +19,7 @@ use crate::sync::manager::pending::{
     retry_backoff, PendingDag, PendingDagRegistry, PendingOrigin, SharedPendingDags,
     PENDING_ROTATE_AFTER_DISPATCHES,
 };
-use crate::sync::pending_store::{
-    PersistedPendingDag, PersistedQuarantinedDag, PersistedView, Registration,
-};
+use crate::sync::pending_store::{PersistedPendingDag, PersistedQuarantinedDag, PersistedView};
 
 use super::SyncManager;
 
@@ -1231,6 +1229,23 @@ where
         let Some(store) = self.pending_store() else {
             return 0;
         };
+        if self
+            .pending_resync_in_flight
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return 0;
+        }
+        let _in_flight = PendingResyncInFlight(&self.pending_resync_in_flight);
+        // Retention runs even when there is nothing live to reconcile.
+        // Expiry returns the root's capacity and takes any legacy leftover
+        // with its evidence before the sweep can read it.
+        if let Err(error) = store
+            .expire_quarantined(PersistedQuarantinedDag::now_unix_secs(), &self.persisted)
+            .await
+        {
+            tracing::debug!(error = %error, "Quarantine retention did not commit");
+        }
+
         // Cheap steady-state exit: nothing to reconcile while every durable
         // root still has a live, unexpired in-memory entry. An expired entry
         // must not mask its record, eviction is lazy, and the record is the
@@ -1258,13 +1273,7 @@ where
                 return 0;
             }
         }
-        if self
-            .pending_resync_in_flight
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-        {
-            return 0;
-        }
-        let _in_flight = PendingResyncInFlight(&self.pending_resync_in_flight);
+
         self.resync_persisted_pending_dags_inner(store).await
     }
 
@@ -1301,7 +1310,7 @@ where
         let mut waiting = 0usize;
         let mut last_admitted = None;
         let ttl = self.pending_dag_ttl;
-        for (place, root_cid, mut record) in records {
+        for (place, root_cid, _) in records {
             let now = Instant::now();
             let live = self
                 .pending_dags
@@ -1328,18 +1337,17 @@ where
                 continue;
             }
 
-            // A quarantined root's live record is a leftover, not a
-            // recovery obligation. Steady state never reaches this branch
-            // (quarantine_pending_dag's own delete already removed the live
-            // record before this sweep ran); it only fires for the crash
-            // window between that write and delete (steps (2)->(3)). Either
-            // way the quarantine record is authoritative, so clean up the
-            // leftover instead of re-registering a root that will only be
-            // rejected again.
-            if matches!(store.is_quarantined(&root_cid).await, Ok(true)) {
-                self.remove_persisted_pending(&root_cid).await;
+            // Re-drive only the record as it is now, while it is still held
+            // and recoverable: the sweep read may since have gone, merged or
+            // evicted with its root's quarantine record, been replaced by a
+            // re-push from another provider, or be a leftover of a rejection
+            // that a sweep could not retire. Nothing here deletes a record on
+            // what an earlier read saw; a failed check skips the root until a
+            // later sweep.
+            let Ok(Some(current)) = store.restorable(&root_cid).await else {
                 continue;
-            }
+            };
+            let mut record = current;
 
             // A root the map has no place for keeps its record for a later
             // sweep without its block being read or its DAG walked: past the
@@ -1382,22 +1390,23 @@ where
             // One-way upgrade for records written before scope-current
             // coalescing: once the root block is locally decodable, persist
             // its monotonic priority so restart/TTL admission remains able to
-            // retire obsolete heads without retaining payload/CID ledgers.
-            if record.head_priority.is_none() && head_priority.is_some() {
-                record.head_priority = head_priority;
-                let upgrade = Registration {
-                    root: root_cid,
-                    parents: &[],
-                    record: &record,
-                    capacity: Some(self.persisted_pending_capacity()),
-                    peer_capacity: self.max_persisted_pending_per_peer(),
-                };
-                if let Err(error) = store.register(upgrade, &self.persisted).await {
-                    tracing::warn!(
+            // retire obsolete heads without retaining payload/CID ledgers. The
+            // store applies it only to the record as it is then, never writing
+            // one back, and says whether the record is still the root's to
+            // restore: a root quarantined since is not taken into memory.
+            if let (None, Some(priority)) = (record.head_priority, head_priority) {
+                record.head_priority = Some(priority);
+                match store
+                    .upgrade_head_priority(&root_cid, priority, &self.persisted)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => tracing::warn!(
                         root_cid = %root_cid,
                         error = %error,
                         "Failed to upgrade legacy pending DAG scope metadata; obligation remains independently replayable"
-                    );
+                    ),
                 }
             }
 
@@ -1612,17 +1621,15 @@ where
     /// but local re-drive (retry clock, resync sweep) must stop.
     ///
     /// The quarantine record and the deletion of the live `/p2p/pending_dag/`
-    /// record commit together. A store written by an earlier build, which
-    /// wrote them one after the other, may hold both after a crash; the
-    /// resync sweep consults `is_quarantined` before re-registering such a
-    /// leftover, so it is deleted instead of re-driving a merge that is
-    /// known to fail forever.
+    /// record commit together. An earlier build may have left both after a
+    /// crash. The sweep retires those unmarked leftovers, not a new recovery
+    /// obligation that a later PushLog registered beside the evidence.
     pub async fn quarantine_pending_dag(&self, root_cid: &Cid, reason: &str) {
         let entry = self.build_quarantine_entry(root_cid, reason).await;
 
-        // The quarantine record, the deletion of the live record and its
-        // slot, and the gauge's count move in one transaction; a repeat
-        // rejection of a root already quarantined does not count again.
+        // The live record becomes quarantine evidence in one transaction.
+        // Retained evidence keeps the slot and peer charge. Replacing it
+        // does not count the root twice.
         match self.pending_store() {
             Some(store) => {
                 if let Err(error) = store.quarantine(root_cid, &entry, &self.persisted).await {
@@ -1693,6 +1700,7 @@ where
         };
 
         PersistedQuarantinedDag {
+            slot: None,
             record,
             reason: reason.to_string(),
             quarantined_at_unix_secs: PersistedQuarantinedDag::now_unix_secs(),

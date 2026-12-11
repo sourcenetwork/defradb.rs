@@ -396,11 +396,21 @@ where
     /// Install the durable pending-DAG store. First-call-wins; later calls
     /// are discarded.
     ///
-    /// Sweeps the store before returning, so the view of what is durable is
-    /// whole from the first PushLog on.
+    /// Runs quarantine retention, then sweeps the store, before returning, so
+    /// the view of what is durable is whole from the first PushLog on and a
+    /// store written before quarantine was bounded is trimmed to its bounds.
     pub async fn install_pending_dag_store(&self, store: Arc<dyn PendingDagStorage>) {
         if self.pending_store.set(Arc::clone(&store)).is_err() {
             return;
+        }
+        if let Err(error) = store
+            .expire_quarantined(
+                crate::sync::pending_store::PersistedQuarantinedDag::now_unix_secs(),
+                &self.persisted,
+            )
+            .await
+        {
+            tracing::warn!(error = %error, "Quarantine retention did not commit at installation");
         }
         match store.sweep(&self.persisted).await {
             Ok(_) => self
@@ -413,8 +423,8 @@ where
                 );
             }
         }
-        match store.load_quarantined().await {
-            Ok(records) => self.persisted.set_quarantined(records.len()),
+        match store.quarantined_count().await {
+            Ok(count) => self.persisted.set_quarantined(count),
             Err(error) => {
                 tracing::warn!(
                     error = %error,

@@ -498,8 +498,38 @@ impl crate::sync::pending_store::PendingDagStorage for BlockingRemoveStore {
         self.inner.load_all().await
     }
 
+    async fn expire_quarantined(
+        &self,
+        now_unix_secs: u64,
+        view: &Arc<PersistedView>,
+    ) -> crate::error::Result<usize> {
+        self.inner.expire_quarantined(now_unix_secs, view).await
+    }
+
     async fn is_quarantined(&self, root_cid: &Cid) -> crate::error::Result<bool> {
         self.inner.is_quarantined(root_cid).await
+    }
+
+    async fn restorable(
+        &self,
+        root_cid: &Cid,
+    ) -> crate::error::Result<Option<crate::sync::pending_store::PersistedPendingDag>> {
+        self.inner.restorable(root_cid).await
+    }
+
+    async fn upgrade_head_priority(
+        &self,
+        root_cid: &Cid,
+        head_priority: u64,
+        view: &Arc<PersistedView>,
+    ) -> crate::error::Result<bool> {
+        self.inner
+            .upgrade_head_priority(root_cid, head_priority, view)
+            .await
+    }
+
+    async fn quarantined_count(&self) -> crate::error::Result<usize> {
+        self.inner.quarantined_count().await
     }
 
     async fn load_quarantined(
@@ -508,8 +538,12 @@ impl crate::sync::pending_store::PendingDagStorage for BlockingRemoveStore {
         self.inner.load_quarantined().await
     }
 
-    async fn remove_quarantined(&self, root_cid: &Cid) -> crate::error::Result<()> {
-        self.inner.remove_quarantined(root_cid).await
+    async fn remove_quarantined(
+        &self,
+        root_cid: &Cid,
+        _view: &Arc<crate::sync::pending_store::PersistedView>,
+    ) -> crate::error::Result<()> {
+        self.inner.remove_quarantined(root_cid, _view).await
     }
 }
 
@@ -1329,6 +1363,7 @@ async fn resync_deletes_live_leftover_of_quarantined_root_without_redriving() {
         .quarantine(
             &root,
             &PersistedQuarantinedDag {
+                slot: None,
                 record: record.clone(),
                 reason: "unique constraint violation".to_string(),
                 quarantined_at_unix_secs: PersistedQuarantinedDag::now_unix_secs(),
@@ -1375,6 +1410,984 @@ async fn resync_deletes_live_leftover_of_quarantined_root_without_redriving() {
         events.try_recv().is_err(),
         "no DagNeedsFetch/DagReady must be emitted for a quarantined root"
     );
+}
+
+/// An ordinary resync tick expires evidence even when all known durable
+/// roots already have live entries. The rejected root's legacy leftover
+/// goes with the evidence rather than being re-driven.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.expiry")]
+async fn resync_expires_quarantined_leftover_without_redriving() {
+    use crate::sync::pending_store::{PendingDagStorage, PendingDagStore, PersistedQuarantinedDag};
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, mut events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+
+    let root = test_cid(1);
+    let pending_store = Arc::new(PendingDagStore::new(Arc::new(
+        RegolithStore::in_memory().unwrap(),
+    )));
+    manager
+        .install_pending_dag_store(pending_store.clone())
+        .await;
+
+    let (leaf, _) = lww_leaf("name");
+    let (live_root, bytes) = composite_node("name", leaf, 1);
+    manager
+        .process_pushlog(
+            &broadcast("live", live_root, bytes),
+            Some("peer"),
+            false,
+            None,
+        )
+        .await
+        .expect("ack the unrelated live registration");
+    // Consume the initial forced tick before there is evidence to expire.
+    assert_eq!(manager.resync_persisted_pending_dags().await, 0);
+
+    let record = leftover_record();
+    pending_store
+        .quarantine(
+            &root,
+            &PersistedQuarantinedDag {
+                slot: None,
+                record: record.clone(),
+                reason: "unique constraint violation".to_string(),
+                // Long past the retention window.
+                quarantined_at_unix_secs: 1,
+            },
+            &manager.persisted,
+        )
+        .await
+        .expect("persist quarantine record");
+    pending_store
+        .put(&root, &record)
+        .await
+        .expect("persist live leftover record");
+
+    assert_eq!(manager.quarantined_pending_count(), 1);
+    let restored = manager.resync_persisted_pending_dags().await;
+
+    assert_eq!(restored, 0, "a rejected root must not be re-registered");
+    assert_eq!(manager.pending_dag_cids(), vec![live_root]);
+    assert_eq!(
+        pending_store
+            .load_all()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(root, _)| root)
+            .collect::<Vec<_>>(),
+        vec![live_root],
+        "only the unrelated live registration survives"
+    );
+    assert!(
+        pending_store.load_quarantined().await.unwrap().is_empty(),
+        "the expired evidence goes"
+    );
+    assert_eq!(manager.quarantined_pending_count(), 0);
+    assert!(
+        events.try_recv().is_err(),
+        "no DagNeedsFetch/DagReady must be emitted for a rejected root"
+    );
+}
+
+fn leftover_record() -> crate::sync::pending_store::PersistedPendingDag {
+    crate::sync::pending_store::PersistedPendingDag {
+        doc_id: "doc".to_string(),
+        collection_id: "collection".to_string(),
+        head_priority: None,
+        creator: "creator".to_string(),
+        source_peer: Some("peer".to_string()),
+        alternate_providers: Vec::new(),
+        is_explicit_replicator: false,
+        explicit_replay_authorization: None,
+    }
+}
+
+/// Evidence evicted under the byte bound takes a leftover of its root with
+/// it, so a sweep after the eviction does not re-drive a root whose only
+/// rejection marker is gone.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.bounds")]
+async fn resync_does_not_restore_evicted_quarantine_leftover() {
+    use crate::sync::pending_store::{
+        PendingDagStorage, PendingDagStore, PersistedQuarantinedDag, PersistedView,
+        MAX_QUARANTINED_BYTES,
+    };
+    use storage::corekv::Key;
+    use storage::keys::systemstore::P2PQuarantinedDagKey;
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, mut events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    let pending_store = Arc::new(PendingDagStore::new(Arc::new(
+        RegolithStore::in_memory().unwrap(),
+    )));
+    let view = Arc::new(PersistedView::default());
+    let now = PersistedQuarantinedDag::now_unix_secs();
+
+    // An earlier build's crash leftover: the oldest evidence, and the live
+    // record it had not deleted yet.
+    let root = test_cid(1);
+    let evidence = PersistedQuarantinedDag {
+        slot: None,
+        record: leftover_record(),
+        reason: "unique constraint violation".to_string(),
+        quarantined_at_unix_secs: now - 10,
+    };
+    pending_store
+        .quarantine(&root, &evidence, &view)
+        .await
+        .unwrap();
+    pending_store.put(&root, &leftover_record()).await.unwrap();
+
+    // A newer record one byte too large to fit beside it evicts it.
+    let other = test_cid(2);
+    let footprint = |root: &Cid, entry: &PersistedQuarantinedDag| {
+        P2PQuarantinedDagKey::new(root.to_string()).bytes().len() + entry.to_bytes().unwrap().len()
+    };
+    let target = MAX_QUARANTINED_BYTES - footprint(&root, &evidence) + 1;
+    let mut newer = PersistedQuarantinedDag {
+        slot: None,
+        record: leftover_record(),
+        reason: "x".repeat(MAX_QUARANTINED_BYTES / 2),
+        quarantined_at_unix_secs: now,
+    };
+    let short = target - footprint(&other, &newer);
+    newer.reason.push_str(&"x".repeat(short));
+    assert_eq!(footprint(&other, &newer), target);
+    pending_store
+        .quarantine(&other, &newer, &view)
+        .await
+        .unwrap();
+    assert!(
+        !pending_store.is_quarantined(&root).await.unwrap(),
+        "the leftover's evidence was evicted"
+    );
+
+    manager
+        .install_pending_dag_store(pending_store.clone())
+        .await;
+    let restored = manager.resync_persisted_pending_dags().await;
+
+    assert_eq!(restored, 0, "a rejected root must not be re-registered");
+    assert!(
+        pending_store.load_all().await.unwrap().is_empty(),
+        "the leftover went with its evidence"
+    );
+    assert!(
+        events.try_recv().is_err(),
+        "no DagNeedsFetch/DagReady must be emitted for a rejected root"
+    );
+}
+
+/// A re-push the store admitted after its root was quarantined is
+/// acknowledged work, not a leftover of the rejection: a sweep keeps it.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.repush")]
+async fn resync_keeps_admitted_repush_of_quarantined_root() {
+    use crate::sync::pending_store::{
+        Admission, PendingDagStorage, PendingDagStore, PersistedQuarantinedDag, PersistedView,
+        Registration,
+    };
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    let pending_store = Arc::new(PendingDagStore::new(Arc::new(
+        RegolithStore::in_memory().unwrap(),
+    )));
+    let view = Arc::new(PersistedView::default());
+
+    let root = test_cid(1);
+    pending_store
+        .quarantine(
+            &root,
+            &PersistedQuarantinedDag {
+                slot: None,
+                record: leftover_record(),
+                reason: "unique constraint violation".to_string(),
+                quarantined_at_unix_secs: PersistedQuarantinedDag::now_unix_secs(),
+            },
+            &view,
+        )
+        .await
+        .unwrap();
+    let record = leftover_record();
+    assert_eq!(
+        pending_store
+            .register(
+                Registration {
+                    root,
+                    parents: &[],
+                    record: &record,
+                    capacity: Some(4),
+                    peer_capacity: 4,
+                },
+                &view,
+            )
+            .await
+            .unwrap(),
+        Admission::Registered { retired: None }
+    );
+
+    manager
+        .install_pending_dag_store(pending_store.clone())
+        .await;
+    manager.resync_persisted_pending_dags().await;
+
+    assert!(
+        pending_store
+            .load_all()
+            .await
+            .unwrap()
+            .iter()
+            .any(|(kept, _)| *kept == root),
+        "an admitted re-push is not deleted as a leftover"
+    );
+}
+
+/// What a [`FallbackStore`] changes in the store, once.
+enum AfterSnapshot {
+    /// Quarantines this root with this record.
+    Quarantine(Cid, crate::sync::pending_store::PersistedQuarantinedDag),
+    /// Registers this root again, as a re-push.
+    Repush(Cid, crate::sync::pending_store::PersistedPendingDag),
+}
+
+/// When a [`FallbackStore`] makes its change.
+#[derive(PartialEq)]
+enum Hook {
+    /// Right after the snapshot a resync re-drives; its sweep never commits,
+    /// so a resync re-drives that snapshot.
+    Snapshot,
+    /// Right after a resync has found a root restorable; its sweep commits.
+    Restorable,
+}
+
+/// A store that changes itself once, at a chosen point of a resync.
+struct FallbackStore {
+    inner: crate::sync::pending_store::PendingDagStore<RegolithStore>,
+    after: AfterSnapshot,
+    hook: Hook,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl FallbackStore {
+    async fn change_once(&self) -> crate::error::Result<()> {
+        use crate::sync::pending_store::{PendingDagStorage, Registration};
+        if self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        let view = Arc::new(PersistedView::default());
+        match &self.after {
+            AfterSnapshot::Quarantine(root, entry) => {
+                self.inner.quarantine(root, entry, &view).await?;
+            }
+            AfterSnapshot::Repush(root, record) => {
+                self.inner
+                    .register(
+                        Registration {
+                            root: *root,
+                            parents: &[],
+                            record,
+                            capacity: Some(4),
+                            peer_capacity: 4,
+                        },
+                        &view,
+                    )
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::sync::pending_store::PendingDagStorage for FallbackStore {
+    async fn register(
+        &self,
+        registration: crate::sync::pending_store::Registration<'_>,
+        view: &Arc<PersistedView>,
+    ) -> crate::error::Result<crate::sync::pending_store::Admission> {
+        self.inner.register(registration, view).await
+    }
+
+    async fn remove(
+        &self,
+        root_cid: &Cid,
+        view: &Arc<PersistedView>,
+    ) -> crate::error::Result<bool> {
+        self.inner.remove(root_cid, view).await
+    }
+
+    async fn quarantine(
+        &self,
+        root_cid: &Cid,
+        entry: &crate::sync::pending_store::PersistedQuarantinedDag,
+        view: &Arc<PersistedView>,
+    ) -> crate::error::Result<bool> {
+        self.inner.quarantine(root_cid, entry, view).await
+    }
+
+    async fn sweep(
+        &self,
+        view: &Arc<PersistedView>,
+    ) -> crate::error::Result<Vec<(Cid, crate::sync::pending_store::PersistedPendingDag)>> {
+        if self.hook == Hook::Snapshot {
+            return Err(crate::error::Error::Storage(
+                "the store is busy".to_string(),
+            ));
+        }
+        self.inner.sweep(view).await
+    }
+
+    async fn put(
+        &self,
+        root_cid: &Cid,
+        record: &crate::sync::pending_store::PersistedPendingDag,
+    ) -> crate::error::Result<()> {
+        self.inner.put(root_cid, record).await
+    }
+
+    async fn load_all(
+        &self,
+    ) -> crate::error::Result<Vec<(Cid, crate::sync::pending_store::PersistedPendingDag)>> {
+        let snapshot = self.inner.load_all().await?;
+        if self.hook == Hook::Snapshot {
+            self.change_once().await?;
+        }
+        Ok(snapshot)
+    }
+
+    async fn expire_quarantined(
+        &self,
+        now_unix_secs: u64,
+        view: &Arc<PersistedView>,
+    ) -> crate::error::Result<usize> {
+        self.inner.expire_quarantined(now_unix_secs, view).await
+    }
+
+    async fn is_quarantined(&self, root_cid: &Cid) -> crate::error::Result<bool> {
+        self.inner.is_quarantined(root_cid).await
+    }
+
+    async fn restorable(
+        &self,
+        root_cid: &Cid,
+    ) -> crate::error::Result<Option<crate::sync::pending_store::PersistedPendingDag>> {
+        let current = self.inner.restorable(root_cid).await?;
+        if self.hook == Hook::Restorable {
+            self.change_once().await?;
+        }
+        Ok(current)
+    }
+
+    async fn upgrade_head_priority(
+        &self,
+        root_cid: &Cid,
+        head_priority: u64,
+        view: &Arc<PersistedView>,
+    ) -> crate::error::Result<bool> {
+        self.inner
+            .upgrade_head_priority(root_cid, head_priority, view)
+            .await
+    }
+
+    async fn quarantined_count(&self) -> crate::error::Result<usize> {
+        self.inner.quarantined_count().await
+    }
+
+    async fn load_quarantined(
+        &self,
+    ) -> crate::error::Result<Vec<(Cid, crate::sync::pending_store::PersistedQuarantinedDag)>> {
+        self.inner.load_quarantined().await
+    }
+
+    async fn remove_quarantined(
+        &self,
+        root_cid: &Cid,
+        view: &Arc<PersistedView>,
+    ) -> crate::error::Result<()> {
+        self.inner.remove_quarantined(root_cid, view).await
+    }
+}
+
+/// A store holding `root`'s quarantine record, stamped `age` seconds ago,
+/// and the live record an earlier build left beside it.
+async fn store_with_leftover(
+    root: Cid,
+    age: u64,
+) -> (
+    crate::sync::pending_store::PendingDagStore<RegolithStore>,
+    crate::sync::pending_store::PersistedQuarantinedDag,
+) {
+    use crate::sync::pending_store::{PendingDagStorage, PendingDagStore, PersistedQuarantinedDag};
+    let store = PendingDagStore::new(Arc::new(RegolithStore::in_memory().unwrap()));
+    let evidence = PersistedQuarantinedDag {
+        slot: None,
+        record: leftover_record(),
+        reason: "unique constraint violation".to_string(),
+        quarantined_at_unix_secs: PersistedQuarantinedDag::now_unix_secs() - age,
+    };
+    store
+        .quarantine(&root, &evidence, &Arc::new(PersistedView::default()))
+        .await
+        .unwrap();
+    store.put(&root, &leftover_record()).await.unwrap();
+    (store, evidence)
+}
+
+/// A quarantine record one byte too large to fit beside `beside`, `root`'s.
+fn evicting(
+    root: &Cid,
+    beside: &crate::sync::pending_store::PersistedQuarantinedDag,
+    other: &Cid,
+) -> crate::sync::pending_store::PersistedQuarantinedDag {
+    use crate::sync::pending_store::{PersistedQuarantinedDag, MAX_QUARANTINED_BYTES};
+    use storage::corekv::Key;
+    use storage::keys::systemstore::P2PQuarantinedDagKey;
+    let footprint = |root: &Cid, entry: &PersistedQuarantinedDag| {
+        P2PQuarantinedDagKey::new(root.to_string()).bytes().len() + entry.to_bytes().unwrap().len()
+    };
+    let target = MAX_QUARANTINED_BYTES - footprint(root, beside) + 1;
+    let mut entry = PersistedQuarantinedDag {
+        slot: None,
+        record: leftover_record(),
+        reason: "x".repeat(MAX_QUARANTINED_BYTES / 2),
+        quarantined_at_unix_secs: PersistedQuarantinedDag::now_unix_secs(),
+    };
+    let short = target - footprint(other, &entry);
+    entry.reason.push_str(&"x".repeat(short));
+    assert_eq!(footprint(other, &entry), target);
+    entry
+}
+
+/// A resync whose sweep did not commit re-drives a snapshot. A leftover in
+/// that snapshot whose quarantine record is evicted, taking the leftover with
+/// it, before the re-drive is not restored from the stale copy.
+#[nuclei::test]
+async fn resync_skips_leftover_evicted_after_sweep() {
+    use crate::sync::pending_store::PendingDagStorage;
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, mut events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    let root = test_cid(1);
+    let (inner, evidence) = store_with_leftover(root, 10).await;
+    let other = test_cid(2);
+    let store = Arc::new(FallbackStore {
+        inner,
+        after: AfterSnapshot::Quarantine(other, evicting(&root, &evidence, &other)),
+        hook: Hook::Snapshot,
+        done: std::sync::atomic::AtomicBool::new(false),
+    });
+
+    manager.install_pending_dag_store(store.clone()).await;
+    let restored = manager.resync_persisted_pending_dags().await;
+
+    assert!(
+        !store.is_quarantined(&root).await.unwrap(),
+        "the leftover's evidence was evicted after the snapshot"
+    );
+    assert_eq!(restored, 0, "the stale copy is not restored");
+    assert_eq!(manager.pending_dag_count(), 0);
+    assert!(store.load_all().await.unwrap().is_empty());
+    assert!(
+        events.try_recv().is_err(),
+        "no DagNeedsFetch/DagReady must be emitted for a rejected root"
+    );
+}
+
+/// A re-push that commits after a resync read a leftover is not deleted on
+/// what that read saw: the record is the re-push's now, and it stays.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.repush")]
+async fn resync_cleanup_preserves_concurrent_repush() {
+    use crate::sync::pending_store::PendingDagStorage;
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    let root = test_cid(1);
+    let (inner, _) = store_with_leftover(root, 10).await;
+    let store = Arc::new(FallbackStore {
+        inner,
+        after: AfterSnapshot::Repush(root, leftover_record()),
+        hook: Hook::Snapshot,
+        done: std::sync::atomic::AtomicBool::new(false),
+    });
+
+    manager.install_pending_dag_store(store.clone()).await;
+    manager.resync_persisted_pending_dags().await;
+
+    assert!(
+        store.restorable(&root).await.unwrap().is_some(),
+        "the record is the admitted re-push's"
+    );
+    assert!(
+        store
+            .load_all()
+            .await
+            .unwrap()
+            .iter()
+            .any(|(kept, _)| *kept == root),
+        "the re-push is not deleted on an earlier read"
+    );
+}
+
+/// Installing a store that holds a leftover retires it in the sweep that
+/// builds the view, so the view never holds it and a PushLog re-push of the
+/// root is registered, not answered as already covered; the re-push then
+/// survives a resync.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.repush")]
+async fn pushlog_repush_of_legacy_leftover_remains_recoverable() {
+    use crate::sync::pending_store::PendingDagStorage;
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    let (leaf, _) = lww_leaf("name");
+    let (root, bytes) = composite_node("name", leaf, 1);
+    let (store, _) = store_with_leftover(root, 10).await;
+    let store = Arc::new(store);
+
+    manager.install_pending_dag_store(store.clone()).await;
+    assert_eq!(
+        manager.persisted_pending_count(),
+        0,
+        "the view holds no leftover a re-push could be covered by"
+    );
+
+    manager
+        .process_pushlog(
+            &broadcast("doc", root, bytes),
+            Some("repush-peer"),
+            false,
+            None,
+        )
+        .await
+        .expect("ack the ordinary PushLog re-push");
+    let record = store
+        .restorable(&root)
+        .await
+        .unwrap()
+        .expect("the ack leaves a durable recovery obligation");
+    assert_eq!(record.source_peer.as_deref(), Some("repush-peer"));
+    assert!(store.is_quarantined(&root).await.unwrap());
+    assert!(manager.clear_pending_dag(&root));
+    assert_eq!(manager.resync_persisted_pending_dags().await, 1);
+    assert_eq!(store.load_all().await.unwrap(), vec![(root, record)]);
+    let restored = manager
+        .pending_dag_snapshot(&root)
+        .expect("re-push restored");
+    assert!(restored.is_recovery_registered);
+    assert_eq!(restored.missing, RapidHashSet::from_iter([leaf]));
+    assert!(store.is_quarantined(&root).await.unwrap());
+}
+
+/// A store written before quarantine was bounded may hold more evidence than
+/// either bound allows. Installation trims it to the newest records within
+/// both bounds, before any quarantine write could.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.bounds")]
+async fn install_bounds_legacy_quarantine() {
+    use crate::sync::pending_store::{
+        PendingDagStorage, PendingDagStore, PersistedQuarantinedDag, MAX_QUARANTINED_BYTES,
+        MAX_QUARANTINED_DAGS,
+    };
+    use storage::corekv::{Key, Store};
+    use storage::keys::systemstore::P2PQuarantinedDagKey;
+    use storage::stores::Systemstore;
+
+    let inner = Arc::new(RegolithStore::in_memory().unwrap());
+    // More than one page of retention over the count bound.
+    let over = MAX_QUARANTINED_DAGS + 300;
+    let now = PersistedQuarantinedDag::now_unix_secs();
+    let mut txn = Systemstore::new(Arc::clone(&inner))
+        .new_txn(false)
+        .await
+        .unwrap();
+    for index in 0..over {
+        let root = test_cid(10_000 + index);
+        let evidence = PersistedQuarantinedDag {
+            slot: None,
+            record: leftover_record(),
+            reason: "unique constraint violation".to_string(),
+            // Older first, all within retention.
+            quarantined_at_unix_secs: now - (over - index) as u64,
+        };
+        txn.set(
+            &P2PQuarantinedDagKey::new(root.to_string()).bytes(),
+            &evidence.to_bytes().unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    txn.commit().await.unwrap();
+    let store = Arc::new(PendingDagStore::new(Arc::clone(&inner)));
+    assert_eq!(store.load_quarantined().await.unwrap().len(), over);
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    manager.install_pending_dag_store(store.clone()).await;
+
+    let kept = store.load_quarantined().await.unwrap();
+    assert_eq!(kept.len(), MAX_QUARANTINED_DAGS, "the count bound holds");
+    for index in 0..300 {
+        let oldest = test_cid(10_000 + index);
+        assert!(
+            kept.iter().all(|(root, _)| *root != oldest),
+            "the oldest go first"
+        );
+    }
+    let (count, bytes) = raw_quarantine(&inner).await;
+    assert_eq!(count, MAX_QUARANTINED_DAGS);
+    assert!(
+        bytes <= MAX_QUARANTINED_BYTES,
+        "the byte bound holds, as stored"
+    );
+    assert_eq!(manager.quarantined_pending_count(), MAX_QUARANTINED_DAGS);
+}
+
+/// The quarantine keyspace as stored: how many records, and their keys and
+/// values in bytes, whether or not they decode.
+async fn raw_quarantine(inner: &Arc<RegolithStore>) -> (usize, usize) {
+    use storage::corekv::{IterOptions, Reader, Store};
+    use storage::keys::systemstore::P2PQuarantinedDagKey;
+    use storage::stores::Systemstore;
+    let txn = Systemstore::new(Arc::clone(inner))
+        .new_txn(true)
+        .await
+        .unwrap();
+    let mut iter = txn
+        .iterator(
+            IterOptions::new().with_prefix(P2PQuarantinedDagKey::p2p_quarantined_dag_prefix()),
+        )
+        .await
+        .unwrap();
+    let (mut count, mut bytes) = (0, 0);
+    while let Some(pair) = iter.next().await.unwrap() {
+        count += 1;
+        bytes += pair.key.len() + pair.value.len();
+    }
+    iter.close().await.unwrap();
+    txn.discard();
+    (count, bytes)
+}
+
+/// Evidence this build cannot decode still takes its stored bytes. Installed
+/// with such a value larger than the whole byte bound, the store trims the
+/// raw keyspace within its bounds and keeps the readable evidence.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.bounds")]
+async fn install_bounds_raw_quarantine_bytes() {
+    use crate::sync::pending_store::{
+        PendingDagStorage, PendingDagStore, PersistedQuarantinedDag, MAX_QUARANTINED_BYTES,
+    };
+    use storage::corekv::{Key, Store};
+    use storage::keys::systemstore::P2PQuarantinedDagKey;
+    use storage::stores::Systemstore;
+
+    let inner = Arc::new(RegolithStore::in_memory().unwrap());
+    let mut txn = Systemstore::new(Arc::clone(&inner))
+        .new_txn(false)
+        .await
+        .unwrap();
+    let unreadable = test_cid(20_000);
+    txn.set(
+        &P2PQuarantinedDagKey::new(unreadable.to_string()).bytes(),
+        &vec![0xff; MAX_QUARANTINED_BYTES + 4096],
+    )
+    .await
+    .unwrap();
+    let readable = [test_cid(20_001), test_cid(20_002)];
+    for root in &readable {
+        let evidence = PersistedQuarantinedDag {
+            slot: None,
+            record: leftover_record(),
+            reason: "unique constraint violation".to_string(),
+            quarantined_at_unix_secs: PersistedQuarantinedDag::now_unix_secs(),
+        };
+        txn.set(
+            &P2PQuarantinedDagKey::new(root.to_string()).bytes(),
+            &evidence.to_bytes().unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    txn.commit().await.unwrap();
+    let store = Arc::new(PendingDagStore::new(Arc::clone(&inner)));
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    manager.install_pending_dag_store(store.clone()).await;
+
+    let (count, bytes) = raw_quarantine(&inner).await;
+    assert!(
+        bytes <= MAX_QUARANTINED_BYTES,
+        "the stored keyspace fits: {bytes}"
+    );
+    assert_eq!(count, readable.len());
+    for root in &readable {
+        assert!(store.is_quarantined(root).await.unwrap());
+    }
+}
+
+/// The gauge starts from every retained quarantine record, as every drop
+/// counts each record it deletes: dropping one root's record-less evidence
+/// leaves the readable root beside it counted.
+#[nuclei::test]
+async fn dropping_undecodable_evidence_preserves_other_root_count() {
+    use crate::sync::pending_store::{
+        PendingDagStorage, PendingDagStore, PersistedQuarantinedDag, Registration,
+    };
+    use storage::corekv::{Key, Store};
+    use storage::keys::systemstore::P2PQuarantinedDagKey;
+    use storage::stores::Systemstore;
+
+    #[derive(serde::Serialize)]
+    struct NoRecord {
+        reason: String,
+        quarantined_at_unix_secs: u64,
+        slot: Option<u64>,
+    }
+    let now = PersistedQuarantinedDag::now_unix_secs();
+    let (readable, recordless) = (test_cid(40_000), test_cid(40_001));
+    let inner = Arc::new(RegolithStore::in_memory().unwrap());
+    let mut txn = Systemstore::new(Arc::clone(&inner))
+        .new_txn(false)
+        .await
+        .unwrap();
+    let evidence = PersistedQuarantinedDag {
+        slot: None,
+        record: leftover_record(),
+        reason: "unique constraint violation".to_string(),
+        quarantined_at_unix_secs: now,
+    };
+    txn.set(
+        &P2PQuarantinedDagKey::new(readable.to_string()).bytes(),
+        &evidence.to_bytes().unwrap(),
+    )
+    .await
+    .unwrap();
+    let value = defra_core::cbor::to_vec(&NoRecord {
+        reason: "terminal".to_string(),
+        quarantined_at_unix_secs: now,
+        slot: None,
+    })
+    .unwrap();
+    assert!(PersistedQuarantinedDag::from_bytes(&value).is_err());
+    txn.set(
+        &P2PQuarantinedDagKey::new(recordless.to_string()).bytes(),
+        &value,
+    )
+    .await
+    .unwrap();
+    txn.commit().await.unwrap();
+    let store = Arc::new(PendingDagStore::new(Arc::clone(&inner)));
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    manager.install_pending_dag_store(store.clone()).await;
+    assert_eq!(
+        manager.quarantined_pending_count(),
+        2,
+        "every record counts"
+    );
+
+    // The record-less root's re-push, removed: its evidence goes with it.
+    store
+        .register(
+            Registration {
+                root: recordless,
+                parents: &[],
+                record: &leftover_record(),
+                capacity: Some(4),
+                peer_capacity: 4,
+            },
+            &manager.persisted,
+        )
+        .await
+        .unwrap();
+    assert!(store.remove(&recordless, &manager.persisted).await.unwrap());
+
+    assert!(!store.is_quarantined(&recordless).await.unwrap());
+    assert!(store.is_quarantined(&readable).await.unwrap());
+    assert_eq!(
+        manager.quarantined_pending_count(),
+        1,
+        "the readable root still counts"
+    );
+}
+
+/// A quarantine that commits after a resync found a legacy record restorable,
+/// and before its head-priority upgrade, wins: the upgrade neither writes the
+/// record back nor makes it a re-push, and the root stays rejected.
+#[nuclei::test]
+async fn resync_priority_upgrade_does_not_revive_quarantined_root() {
+    use crate::sync::pending_store::{PendingDagStorage, PendingDagStore, PersistedQuarantinedDag};
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    // The root block is local, so its priority decodes and the record, written
+    // before records carried one, is due the upgrade.
+    let (leaf, _) = lww_leaf("name");
+    let (root, bytes) = composite_node("name", leaf, 5);
+    manager
+        .blockstore
+        .put(&root, &bytes)
+        .await
+        .expect("store root");
+    let inner = PendingDagStore::new(Arc::new(RegolithStore::in_memory().unwrap()));
+    inner.put(&root, &leftover_record()).await.unwrap();
+    let store = Arc::new(FallbackStore {
+        inner,
+        after: AfterSnapshot::Quarantine(
+            root,
+            PersistedQuarantinedDag {
+                slot: None,
+                record: leftover_record(),
+                reason: "unique constraint violation".to_string(),
+                quarantined_at_unix_secs: PersistedQuarantinedDag::now_unix_secs(),
+            },
+        ),
+        hook: Hook::Restorable,
+        done: std::sync::atomic::AtomicBool::new(false),
+    });
+
+    manager.install_pending_dag_store(store.clone()).await;
+    let restored = manager.resync_persisted_pending_dags().await;
+
+    assert_eq!(restored, 0, "a root quarantined since is not restored");
+    assert!(
+        manager.pending_dag_snapshot(&root).is_none(),
+        "nor taken into memory"
+    );
+
+    assert!(
+        store.is_quarantined(&root).await.unwrap(),
+        "the quarantine won the race"
+    );
+    assert!(
+        store.load_all().await.unwrap().is_empty(),
+        "no live record came back"
+    );
+}
+
+/// Slotless evidence for `root` stamped at `stamp`, padded so its stored key
+/// and value take exactly `bytes`.
+fn sized_evidence(
+    root: &Cid,
+    stamp: u64,
+    bytes: usize,
+) -> crate::sync::pending_store::PersistedQuarantinedDag {
+    use storage::corekv::Key;
+    use storage::keys::systemstore::P2PQuarantinedDagKey;
+    let key = P2PQuarantinedDagKey::new(root.to_string()).bytes().len();
+    // Half the target keeps the reason's length header one size throughout.
+    let mut entry = crate::sync::pending_store::PersistedQuarantinedDag {
+        slot: None,
+        record: leftover_record(),
+        reason: "x".repeat(bytes / 2),
+        quarantined_at_unix_secs: stamp,
+    };
+    let short = bytes - key - entry.to_bytes().unwrap().len();
+    entry.reason.push_str(&"x".repeat(short));
+    assert_eq!(key + entry.to_bytes().unwrap().len(), bytes);
+    entry
+}
+
+/// Fresh, readable evidence well under the count bound whose stored size
+/// alone exceeds the byte bound is trimmed at installation: the newest
+/// records that fit are kept, the older ones go.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.quarantine.bounds")]
+async fn install_trims_fresh_quarantine_by_bytes_alone() {
+    use crate::sync::pending_store::{
+        PendingDagStorage, PendingDagStore, PersistedQuarantinedDag, MAX_QUARANTINED_BYTES,
+    };
+    use storage::corekv::{Key, Store};
+    use storage::keys::systemstore::P2PQuarantinedDagKey;
+    use storage::stores::Systemstore;
+
+    let inner = Arc::new(RegolithStore::in_memory().unwrap());
+    let mut txn = Systemstore::new(Arc::clone(&inner))
+        .new_txn(false)
+        .await
+        .unwrap();
+    // Two of these fit the byte bound together; three do not.
+    let size = MAX_QUARANTINED_BYTES / 3 + 64;
+    let now = PersistedQuarantinedDag::now_unix_secs();
+    let roots: Vec<Cid> = (0..4).map(|index| test_cid(30_000 + index)).collect();
+    for (age, root) in roots.iter().rev().enumerate() {
+        let evidence = sized_evidence(root, now - 1 - age as u64, size);
+        txn.set(
+            &P2PQuarantinedDagKey::new(root.to_string()).bytes(),
+            &evidence.to_bytes().unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    txn.commit().await.unwrap();
+    let store = Arc::new(PendingDagStore::new(Arc::clone(&inner)));
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    manager.install_pending_dag_store(store.clone()).await;
+
+    let (count, bytes) = raw_quarantine(&inner).await;
+    assert_eq!(count, 2, "the newest two fit");
+    assert!(bytes <= MAX_QUARANTINED_BYTES);
+    // The last root is the newest.
+    for (index, root) in roots.iter().enumerate() {
+        assert_eq!(
+            store.is_quarantined(root).await.unwrap(),
+            index >= 2,
+            "root {index}: the newest are kept, the oldest go"
+        );
+    }
 }
 
 #[nuclei::test(start_paused = true)]

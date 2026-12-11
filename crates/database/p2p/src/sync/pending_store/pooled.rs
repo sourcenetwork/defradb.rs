@@ -103,6 +103,18 @@ impl PendingDagStorage for PooledPendingStore {
             .await
     }
 
+    async fn expire_quarantined(
+        &self,
+        now_unix_secs: u64,
+        view: &Arc<PersistedView>,
+    ) -> Result<usize> {
+        let view = Arc::clone(view);
+        self.on_pool(
+            move |inner| async move { inner.expire_quarantined(now_unix_secs, &view).await },
+        )
+        .await
+    }
+
     async fn sweep(&self, view: &Arc<PersistedView>) -> Result<Vec<(Cid, PersistedPendingDag)>> {
         let view = Arc::clone(view);
         self.on_pool(move |inner| async move { inner.sweep(&view).await })
@@ -126,14 +138,40 @@ impl PendingDagStorage for PooledPendingStore {
             .await
     }
 
+    async fn restorable(&self, root_cid: &Cid) -> Result<Option<PersistedPendingDag>> {
+        let root = *root_cid;
+        self.on_pool(move |inner| async move { inner.restorable(&root).await })
+            .await
+    }
+
+    async fn upgrade_head_priority(
+        &self,
+        root_cid: &Cid,
+        head_priority: u64,
+        view: &Arc<PersistedView>,
+    ) -> Result<bool> {
+        let (root, view) = (*root_cid, Arc::clone(view));
+        self.on_pool(move |inner| async move {
+            inner
+                .upgrade_head_priority(&root, head_priority, &view)
+                .await
+        })
+        .await
+    }
+
+    async fn quarantined_count(&self) -> Result<usize> {
+        self.on_pool(|inner| async move { inner.quarantined_count().await })
+            .await
+    }
+
     async fn load_quarantined(&self) -> Result<Vec<(Cid, PersistedQuarantinedDag)>> {
         self.on_pool(|inner| async move { inner.load_quarantined().await })
             .await
     }
 
-    async fn remove_quarantined(&self, root_cid: &Cid) -> Result<()> {
-        let root = *root_cid;
-        self.on_pool(move |inner| async move { inner.remove_quarantined(&root).await })
+    async fn remove_quarantined(&self, root_cid: &Cid, view: &Arc<PersistedView>) -> Result<()> {
+        let (root, view) = (*root_cid, Arc::clone(view));
+        self.on_pool(move |inner| async move { inner.remove_quarantined(&root, &view).await })
             .await
     }
 }
@@ -185,15 +223,23 @@ mod tests {
             self.note();
             Ok(Vec::new())
         }
+        async fn expire_quarantined(&self, _: u64, _: &Arc<PersistedView>) -> Result<usize> {
+            Ok(0)
+        }
+
         async fn is_quarantined(&self, _: &Cid) -> Result<bool> {
             self.note();
             Ok(false)
+        }
+        async fn quarantined_count(&self) -> Result<usize> {
+            self.note();
+            Ok(0)
         }
         async fn load_quarantined(&self) -> Result<Vec<(Cid, PersistedQuarantinedDag)>> {
             self.note();
             Ok(Vec::new())
         }
-        async fn remove_quarantined(&self, _: &Cid) -> Result<()> {
+        async fn remove_quarantined(&self, _: &Cid, _: &Arc<PersistedView>) -> Result<()> {
             self.note();
             Ok(())
         }
@@ -211,7 +257,10 @@ mod tests {
         .unwrap();
         assert!(inner.0.load(Ordering::SeqCst), "the sweep ran on a worker");
         workers::block_on(async {
-            store.remove_quarantined(&Cid::default()).await.unwrap();
+            store
+                .remove_quarantined(&Cid::default(), &view)
+                .await
+                .unwrap();
         })
         .unwrap();
         assert!(

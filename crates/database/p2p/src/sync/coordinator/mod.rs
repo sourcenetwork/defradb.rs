@@ -1377,9 +1377,10 @@ where
     /// Periodic bounded drain for durable pending-DAG registrations: sweeps
     /// at `interval` until shutdown, so records skipped at capacity (or whose
     /// in-memory entries TTL-expired) are re-driven even when no peer
-    /// reconnects and the node never restarts. The steady-state early-exit
-    /// inside the sweep makes idle ticks free. A durable-only record (a
-    /// refused gossip head, #2489) also wakes it as soon as a slot frees.
+    /// reconnects and the node never restarts. A steady-state tick checks
+    /// quarantine retention but skips scanning live records between full
+    /// sweeps. A durable-only record (a refused gossip head, #2489) also
+    /// wakes it as soon as a slot frees.
     /// Run from a spawned task.
     pub async fn run_pending_dag_resync(&self, interval: Duration) {
         loop {
@@ -2044,8 +2045,20 @@ mod shutdown_tests {
             unreachable!()
         }
 
+        async fn expire_quarantined(
+            &self,
+            _now_unix_secs: u64,
+            _view: &Arc<crate::sync::pending_store::PersistedView>,
+        ) -> crate::error::Result<usize> {
+            Ok(0)
+        }
+
         async fn is_quarantined(&self, _root_cid: &Cid) -> crate::Result<bool> {
             unreachable!()
+        }
+
+        async fn quarantined_count(&self) -> crate::Result<usize> {
+            Ok(0)
         }
 
         async fn load_quarantined(
@@ -2055,7 +2068,11 @@ mod shutdown_tests {
             Ok(Vec::new())
         }
 
-        async fn remove_quarantined(&self, _root_cid: &Cid) -> crate::Result<()> {
+        async fn remove_quarantined(
+            &self,
+            _root_cid: &Cid,
+            _view: &Arc<crate::sync::pending_store::PersistedView>,
+        ) -> crate::Result<()> {
             unreachable!()
         }
     }

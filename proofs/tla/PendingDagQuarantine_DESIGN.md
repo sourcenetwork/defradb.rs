@@ -18,8 +18,7 @@ asks what happens to it once a retry comes back with a verdict that will never c
 > from — today, the degenerate arms #1126's merge-path resolution can't heal (internal
 > index-state inconsistency, e.g. a corrupted index entry with no identifiable holder),
 > and any future deterministic-rejection producer this classification seam is extended to
-> cover. The GREEN config quarantines it durably instead — write-first ordering so a crash
-> mid-disposition self-heals instead of losing the quarantine. RED 2 is the fix's own
+> cover. The GREEN config quarantines it durably instead. RED 2 is the fix's own
 > failure mode to avoid: over-eager quarantine of a doc that only failed *transiently*.
 
 ## Mechanism
@@ -39,12 +38,13 @@ attempt —
 transient hiccup first (network blip, lock contention — not a function of content).
 
 `quarantine_pending_dag` (`crates/database/p2p/src/sync/manager/process/pending_dag.rs`)
-writes the durable quarantine record **before** deleting the live
-`/p2p/pending_dag/` record, so a crash in that window leaves both records on disk
-rather than losing the live one; the resync sweep's `is_quarantined` check
-(`resync_persisted_pending_dags_inner`) treats a leftover live record for an
-already-quarantined root as cleanup, not a recovery obligation — the crash window
-self-heals instead of re-driving a merge now known to fail forever.
+hands the root to `pending_store/store.rs::quarantine`, which writes the evidence and
+removes the live row in the same transaction. The store's `sweep` retires live leftovers
+from older builds. The original obligation is not re-driven; an acknowledged re-push of
+the same root is a new obligation, not a leftover.
+
+`PendingDagQuarantineRetention.tla` covers the separate lifetime of the evidence and the
+paid admission, including eviction, expiry and removal alongside an acknowledged re-push.
 
 One knob, three settings — each isolates one way to get the disposition wrong:
 
@@ -62,12 +62,11 @@ One knob, three settings — each isolates one way to get the disposition wrong:
 - `LIVE_SoundEventuallyMerged` (GREEN, under `FairSpec`) — every sound doc eventually
   merges and stays merged. Violated by `QuarantineTransient` (RED 2, 3 steps: transient
   failure quarantines the doc before it ever gets a chance to retry).
-- `LIVE_PoisonQuiesces` (GREEN, under `FairSpec`) — every poison doc eventually
-  quarantines and stays quarantined — the #1128 fix's headline promise: a
-  deterministically failing merge is disposed of, not retried indefinitely. Violated by
-  `RetryForever` (RED 1): the counterexample is a genuine infinite sweep loop, not a
-  starvation artifact — `attempts` saturating at `MaxAttempts` keeps the state space
-  finite while the loop (never reaching `"quarantined"`) still witnesses the bug.
+- `LIVE_PoisonQuiesces` (GREEN, under `FairSpec`) — every poison doc's original
+  obligation eventually quarantines and is not retried automatically. Later pushes
+  and evidence removal are outside this model. `RetryForever` (RED 1) is a genuine
+  infinite sweep loop, not starvation: the attempts counter saturates so the
+  indefinitely registered root stays on the loop.
 
 Each RED checks `INV_TypeOK` + `INV_NoSilentDrop` (both hold everywhere) plus only the
 one liveness property it violates, so failures stay attributable.
@@ -116,11 +115,11 @@ vacuously true from `Init`, and `FairSpec`'s two `WF` clauses are load-bearing.
 The Rust-side fence: `pending_dag.rs`'s
 `quarantine_pending_dag_moves_live_record_and_clears_in_memory_entry` and
 `quarantine_pending_dag_synthesizes_record_when_no_durable_record_exists` cover the
-write-then-delete ordering and the never-fails-for-lack-of-provenance guarantee this
-model assumes as `SweepPoisonReject`'s single atomic transition;
-`resync_deletes_live_leftover_of_quarantined_root_without_redriving` exercises the
-crash-window leftover the `is_quarantined` check exists to clean up without
-re-registering. `crates/database/p2p/src/sync/replication/mod.rs`'s `Rejected`-in-a-batch
+atomic disposition and the never-fails-for-lack-of-provenance guarantee this model
+assumes as `SweepPoisonReject`'s single transition;
+`resync_deletes_live_leftover_of_quarantined_root_without_redriving` exercises
+the cleanup of an older build's leftover without re-registering it.
+`crates/database/p2p/src/sync/replication/mod.rs`'s `Rejected`-in-a-batch
 regression test is the sibling fence for the batch-merge path feeding the same
 disposition.
 
