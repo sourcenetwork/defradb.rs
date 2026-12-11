@@ -527,3 +527,12 @@ Two nodes that each list the other as a replicator for a collection continue to 
 - **Scenarios:** ["collection_version::vector_embedding::a_generated_embedding_is_stored_as_float32"]
 
 A vector the node's embedder returns for a `[Float32!]` field is narrowed to float32 before it is stored, as a client-written `Float32` value is, so the field's commit holds float32 values and its CID is the one those float32 values give. Reads return the float32 values.
+
+# `defra.mutation.json_depth`: JSON nesting counts active containers
+
+- **Parents:** ["go.mutation.field_kinds"]
+- **Scenarios:** ["json_depth::nested_json_round_trips_and_accepts_a_local_patch"]
+
+A JSON value may have up to 128 objects or lists along its deepest branch, including the root container and any empty container at the end. Scalars add no depth, and siblings do not add to one another's depth. For a JSON CRDT path edit, count one per path segment plus the depth of the replacement value, or one extra for a map edit; a delete counts only its path segments.
+
+Ordinary nested values round-trip, and a named `set` on a JSON CRDT object leaves keys outside the patch unchanged. The local depth check reports `JSON value nests {depth} containers; maximum is 128`, with `{depth}` replaced by the measured depth (a GraphQL named `set` prefixes the field name, e.g. `` `meta`: ``). A refused write leaves the previously stored value unchanged. An older JSON CRDT value beyond the limit is retained, but is not returned as a JSON value or treated as absent when preparing a patch.

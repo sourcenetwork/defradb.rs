@@ -12,6 +12,164 @@ fn test_new_document() {
     assert!(doc.is_dirty());
 }
 
+/// A JSON field's value is bounded where it is written: a document copies its
+/// values, so a value that nests past the limit must be refused before any
+/// later stage could copy it.
+#[test]
+fn test_set_refuses_a_json_value_past_the_depth_limit() {
+    use schema::{CType, CollectionBuilder, FieldDescription, FieldKind};
+    let collection = CollectionBuilder::new("Test", "bafytest")
+        .field(FieldDescription::new(
+            "1",
+            "meta",
+            FieldKind::json(),
+            CType::Json,
+        ))
+        .build();
+    let mut doc = Document::new(collection.clone());
+    let value = |depth: usize| {
+        (0..depth).rev().fold(
+            serde_json::json!(1),
+            |inner, key| serde_json::json!({key.to_string(): inner}),
+        )
+    };
+    doc.set("meta", NormalValue::Json(value(125))).unwrap();
+    // 127 segments plus an object is exactly the limit.
+    doc.edit(
+        "meta",
+        document::FieldOp::Paths(vec![defra_core::json_crdt::JsonOp {
+            path: (0..127).map(|index| index.to_string()).collect(),
+            edit: defra_core::json_crdt::JsonEdit::Set(serde_json::json!({"a": 1})),
+        }]),
+    )
+    .unwrap();
+    let error = doc
+        .set("meta", NormalValue::Json(value(129)))
+        .expect_err("129 containers is one past the limit");
+    assert!(matches!(
+        error,
+        document::Error::JsonDepthTooDeep {
+            depth: 129,
+            limit: 128
+        }
+    ));
+    // A null nillable array is no container; a byte array of one element is
+    // two, since each byte string is its own array.
+    use document::encoding::normal_value_depth;
+    let mut doc = Document::new(collection.clone());
+    doc.set("meta", NormalValue::NillableIntArray(None))
+        .unwrap();
+    assert_eq!(normal_value_depth(&NormalValue::NillableIntArray(None)), 0);
+    doc.set("meta", NormalValue::NillableIntArray(Some(vec![1])))
+        .unwrap();
+    assert_eq!(
+        normal_value_depth(&NormalValue::NillableIntArray(Some(vec![1]))),
+        1
+    );
+    doc.set("meta", NormalValue::BytesArray(vec![vec![1, 2]]))
+        .unwrap();
+    assert_eq!(
+        normal_value_depth(&NormalValue::BytesArray(vec![vec![1, 2]])),
+        2
+    );
+
+    // A path edit is bounded where it is taken: its stored value is copied by
+    // every later write, so a deep one is refused now.
+    // A segment count the answer must report exactly: 200 segments plus the
+    // value's one container is 201, and the limit is 128.
+    let deep_path = (0..200).map(|index| index.to_string()).collect::<Vec<_>>();
+    let error = doc
+        .edit(
+            "meta",
+            document::FieldOp::Paths(vec![defra_core::json_crdt::JsonOp {
+                path: deep_path,
+                edit: defra_core::json_crdt::JsonEdit::Set(serde_json::json!({"a": 1})),
+            }]),
+        )
+        .expect_err("the path plus the value builds too many containers");
+    match error {
+        document::Error::JsonDepthTooDeep { depth, limit } => {
+            assert_eq!(
+                (depth, limit),
+                (201, 128),
+                "the refusal names the depth that was sent"
+            );
+        }
+        other => panic!("expected a depth refusal, got {other:?}"),
+    }
+
+    // A document counts its own containers: the object, `values`, and the
+    // wrapper of the field that carries the value.
+    let mut nested = Document::new(collection);
+    // It fits on its own: 2 + the wrapper + 126 is 129 only once it is
+    // wrapped in another document.
+    nested.set("meta", NormalValue::Json(value(126))).unwrap();
+    let error = doc
+        .set("meta", NormalValue::Document(Box::new(nested)))
+        .expect_err("a document counts its own containers");
+    assert!(matches!(error, document::Error::JsonDepthTooDeep { .. }));
+}
+
+/// What a value encodes as is what it counts as: a natively built document and
+/// its serialization agree on the number of containers.
+#[test]
+fn test_native_depth_matches_serialized_depth() {
+    use document::encoding::normal_value_depth;
+    use document::{JsonLeafValue, JsonPath, JsonPathPart, JsonScalarValue};
+    use schema::{CType, CollectionBuilder, CrdtName, FieldDescription, FieldKind};
+
+    fn serialized_depth(value: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(map) => {
+                1 + map.values().map(serialized_depth).max().unwrap_or(0)
+            }
+            serde_json::Value::Array(items) => {
+                1 + items.iter().map(serialized_depth).max().unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+
+    let custom = CrdtName::new("scalar").unwrap();
+    let collection = CollectionBuilder::new("Test", "bafytest")
+        .field(FieldDescription::new(
+            "1",
+            "meta",
+            FieldKind::json(),
+            CType::Json,
+        ))
+        .field(FieldDescription::new(
+            "2",
+            "tag",
+            FieldKind::json(),
+            CType::Custom(custom),
+        ))
+        .build();
+    let mut doc = Document::new(collection);
+
+    // A leaf with a named part is its struct, its path array and the part's
+    // own object; an index-only path has no third container.
+    let named = JsonLeafValue::new(
+        JsonPath(vec![JsonPathPart::Property("key".to_string())]),
+        JsonScalarValue::Null,
+    );
+    let indexed = JsonLeafValue::new(JsonPath(vec![JsonPathPart::Index]), JsonScalarValue::Null);
+    assert_eq!(
+        normal_value_depth(&NormalValue::JsonLeaf(named.clone())),
+        serialized_depth(&serde_json::to_value(named).unwrap())
+    );
+    assert_eq!(
+        normal_value_depth(&NormalValue::JsonLeaf(indexed.clone())),
+        serialized_depth(&serde_json::to_value(indexed).unwrap())
+    );
+
+    // A custom CRDT names itself as an object in the field's wrapper.
+    doc.set_unchecked("tag".to_string(), NormalValue::Int(7));
+    let native = normal_value_depth(&NormalValue::Document(Box::new(doc.clone())));
+    let encoded = serialized_depth(&serde_json::to_value(&doc).unwrap());
+    assert_eq!(native, encoded, "{native} vs {encoded}");
+}
+
 #[test]
 fn test_set_and_get() {
     let mut doc = common::doc(&["active", "age", "name"]);

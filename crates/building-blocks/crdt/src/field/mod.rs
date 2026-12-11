@@ -194,8 +194,16 @@ pub trait FieldCrdt: Send + Sync {
     }
 
     /// The value a stored state reads as, or `None` when its bytes are not a
-    /// state of this type.
+    /// state of this type, or name a value this type cannot read (see
+    /// [`FieldCrdt::state_is_valid`]).
     fn materialize(&self, state: Part<'_>) -> Option<NormalValue>;
+
+    /// Whether the stored bytes are a state of this type, without reading the
+    /// value they hold. Storage uses this to keep a state it can fold but not
+    /// render; the default asks for the value.
+    fn state_is_valid(&self, state: Part<'_>) -> bool {
+        self.materialize(state).is_some()
+    }
 
     /// Merge `incoming` into `state`, both of this type. A state with empty
     /// bytes is the type's starting state. `None` when either is malformed.

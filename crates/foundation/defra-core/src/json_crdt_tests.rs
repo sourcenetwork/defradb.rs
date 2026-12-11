@@ -542,3 +542,73 @@ impl<CallbackImplementation> DeltaPerOpCallback for CallbackImplementation where
     CallbackImplementation: Fn(&[u8]) -> bool + ?Sized
 {
 }
+
+fn path_of(depth: usize) -> Path {
+    (0..depth).map(|index| format!("k{index}")).collect()
+}
+
+/// A block's bytes written without the checked encoder, as a peer could send
+/// them.
+fn raw_ops(ops: &[JsonOp]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    ciborium::into_writer(ops, &mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn a_path_of_the_limit_decodes() {
+    // The limit is 128 nested containers: a path of 128 segments holds a
+    // scalar at its end, and a map there would be a 129th.
+    let ops = vec![JsonOp {
+        path: path_of(MAX_JSON_PATH_DEPTH),
+        edit: JsonEdit::Set(json!(7)),
+    }];
+    assert_eq!(decode_ops(&raw_ops(&ops)).unwrap(), ops);
+
+    for edit in [JsonEdit::Map, JsonEdit::Set(json!([]))] {
+        let bytes = raw_ops(&[JsonOp {
+            path: path_of(MAX_JSON_PATH_DEPTH),
+            edit,
+        }]);
+        let error = decode_ops(&bytes).expect_err("it builds one container too many");
+        assert!(
+            matches!(error, Error::JsonPathTooDeep { depth, limit }
+                if depth == MAX_JSON_PATH_DEPTH + 1 && limit == MAX_JSON_PATH_DEPTH),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_path_one_past_the_limit_is_refused() {
+    let depth = MAX_JSON_PATH_DEPTH + 1;
+    let bytes = raw_ops(&[
+        JsonOp {
+            path: vec!["a".to_string()],
+            edit: JsonEdit::Map,
+        },
+        JsonOp {
+            path: path_of(depth),
+            edit: JsonEdit::Set(json!(1)),
+        },
+    ]);
+    let error = decode_ops(&bytes).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("JSON value nests {depth} containers; maximum is {MAX_JSON_PATH_DEPTH}")
+    );
+    assert!(matches!(
+        error,
+        Error::JsonPathTooDeep { depth: actual, limit } if actual == MAX_JSON_PATH_DEPTH + 1 && limit == MAX_JSON_PATH_DEPTH
+    ));
+}
+
+#[test]
+fn a_local_write_one_past_the_limit_is_refused() {
+    let ops = vec![JsonOp {
+        path: path_of(MAX_JSON_PATH_DEPTH + 1),
+        edit: JsonEdit::Map,
+    }];
+    assert!(encode_ops(&ops).is_err());
+    assert!(encode_write(1, &ops).is_err());
+}
