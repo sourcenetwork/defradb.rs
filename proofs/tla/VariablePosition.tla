@@ -34,4 +34,35 @@ Next == Validate
 NoMistypedExecution == phase = "executed" => fits
 \* The only protocol step is validation, with stuttering afterward.
 Spec == Init /\ [][Next]_vars
+\* Position lookup must return the registered type, or no position for an unknown field.
+\* Rust: variable_positions_disabled.rs Positions::input_field.
+\* These switches preserve the fixed commit and scalar input rules.
+RestrictCommit == TRUE
+PreferScalar == TRUE
+\* Red configurations turn a single rule off.
+Off == FALSE
+\* Reuse the request path as either a commit operator or a colliding scalar position.
+OperatorInit == /\ entry = "browser"
+                /\ path \in {"commitEq", "commitIn", "commitLike", "scalarCollision"}
+                /\ fits = TRUE
+                /\ phase = "received"
+\* The native schema describes the expected position independently of the switch.
+NativeOperator == CASE path = "commitEq" -> "String"
+                    [] path = "commitIn" -> "[String]"
+                    [] path = "commitLike" -> "absent"
+                    [] OTHER -> "Int"
+\* The old commit table invents a position; the old collision resolver loses one.
+BrowserOperator == CASE path = "commitLike" /\ ~RestrictCommit -> "String"
+                     [] path = "scalarCollision" /\ ~PreferScalar -> "absent"
+                     [] OTHER -> NativeOperator
+\* Lookup happens before validating the declaration at that position.
+Lookup == /\ phase = "received"
+          /\ phase' = BrowserOperator
+          /\ UNCHANGED <<entry, path, fits>>
+\* A request can wait before or after lookup.
+OperatorSpec == OperatorInit /\ [][Lookup]_vars
+\* Commit field names have exactly their native positions.
+CommitOperatorParity == phase /= "received" /\ path /= "scalarCollision" => phase = NativeOperator
+\* A collection name cannot erase a registered scalar operator position.
+ScalarOperatorParity == phase /= "received" /\ path = "scalarCollision" => phase = NativeOperator
 ===================================================================

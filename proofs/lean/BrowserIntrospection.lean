@@ -191,4 +191,69 @@ def schemaFragmentKnown (ordinary introspectionType : Bool) : Bool :=
 theorem schema_fragment_type_is_known : schemaFragmentKnown false true = true := by
   rfl
 
+-- Declaration names are unique and every reference belongs to this operation.
+def validVariableNames (declared references : List String) : Prop :=
+  declared.Nodup ∧ ∀ name ∈ references, name ∈ declared
+
+-- A reference cannot come from supplied values or another operation alone.
+theorem accepted_reference_is_declared (declared references : List String)
+    (valid : validVariableNames declared references) (name : String)
+    (used : name ∈ references) : name ∈ declared := by
+  exact valid.2 name used
+
+-- Two declarations cannot supply conflicting defaults for one name.
+theorem repeated_variable_refused (name : String) (rest references : List String)
+    (repeated : name ∈ rest) : ¬ validVariableNames (name :: rest) references := by
+  intro valid
+  exact (List.nodup_cons.mp valid.1).1 repeated
+
+-- The root classifier sees the fields of reachable fragments before inclusion.
+def rootHasSchema (direct : Bool) (fragments : List Bool) (_included : Bool) : Bool :=
+  direct || fragments.any id
+
+-- A schema field in a reached fragment still gates a skipped occurrence.
+theorem skipped_schema_root_still_gates (direct : Bool) (fragments : List Bool) :
+    rootHasSchema direct (true :: fragments) false = true := by
+  simp [rootHasSchema]
+
+-- An inclusion directive has one if argument. A variable is checked later.
+def inclusionShape (args : List (String × Bool)) : Bool :=
+  match args with
+  | [(name, validValueShape)] => name == "if" && validValueShape
+  | _ => false
+
+-- A second argument cannot be ignored to make a malformed directive valid.
+theorem repeated_inclusion_argument_refused (a b : String × Bool) :
+    inclusionShape [a, b] = false := by
+  rfl
+
+-- The root meta field names the object that contains scalar name.
+def introspectionTypeNameLeaf (parent field : String) : Bool :=
+  parent == "__Type" && field == "name"
+
+-- Resolving the type object prevents selection under its scalar name.
+theorem introspection_name_rejects_children (children : Nat) :
+    childShapeValid (introspectionTypeNameLeaf "__Type" "name") (children + 1) = false := by
+  simp [childShapeValid, introspectionTypeNameLeaf]
+
+-- A width of zero is unlimited, otherwise exactly limit fields are allowed.
+def rootWidthAllowed (limit width : Nat) : Prop := limit = 0 ∨ width ≤ limit
+
+-- Filling the last slot is still a valid result.
+theorem root_width_exactly_at_limit (limit : Nat) : rootWidthAllowed limit limit := by
+  exact Or.inr (Nat.le_refl limit)
+
+-- No included field breaches an unlimited root.
+theorem zero_root_width_is_unlimited (width : Nat) : rootWidthAllowed 0 width := by
+  exact Or.inl rfl
+
+-- Only introspection uses the other operations' depth when deciding to run.
+def depthFails (introspection selectedDeep otherDeep : Bool) : Bool :=
+  selectedDeep || (introspection && otherDeep)
+
+-- The browser's ordinary selected operation has the same scope as native.
+theorem ordinary_depth_is_selected (selectedDeep otherDeep : Bool) :
+    depthFails false selectedDeep otherDeep = selectedDeep := by
+  simp [depthFails]
+
 end BrowserIntrospection

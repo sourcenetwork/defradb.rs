@@ -168,4 +168,23 @@ theorem inline_order_ignores_wire_collision (wireName collection : String) :
     numericOrder true wireName collection ≠ numericOrder false wireName collection := by
   simp [numericOrder]
 
+-- Rust: Positions::input_field maps only registered commit field-name operators.
+def commitFieldNamePosition (op : String) : Option Ty :=
+  if op == "_eq" || op == "_neq" then some (.named "String")
+  else if op == "_in" || op == "_nin" then some (.list (.named "String"))
+  else none
+
+-- A pattern comparison is not a position, regardless of the declaration.
+theorem commit_field_name_has_no_pattern_position : commitFieldNamePosition "_like" = none := by
+  rfl
+
+-- A built-in filter input owns its name, even for a field it does not supply.
+def preferBuiltin (builtin : Option (Option Ty)) (collection : Option Ty) : Option Ty :=
+  builtin.getD collection
+
+-- A colliding collection cannot add or replace a built-in filter position.
+theorem builtin_filter_position_wins (position collection : Option Ty) :
+    preferBuiltin (some position) collection = position := by
+  rfl
+
 end VariablePosition

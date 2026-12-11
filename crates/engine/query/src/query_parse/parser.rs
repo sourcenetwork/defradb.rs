@@ -505,22 +505,90 @@ pub fn parse_request(query: &str) -> Result<ParsedOperation> {
 /// probe) has no collection, so without this it would be treated as a document
 /// query and fail with `collection not found: __typename`. Routing it to the
 /// introspection engine returns the query root type name per the GraphQL spec.
-fn is_introspection_query(doc: &Document<'_, String>) -> bool {
-    for def in &doc.definitions {
-        if let Definition::Operation(op) = def {
-            let selections = match op {
-                OperationDefinition::Query(q) => &q.selection_set.items,
-                OperationDefinition::SelectionSet(ss) => &ss.items,
-                _ => continue,
-            };
+fn is_introspection_query(doc: &Document<'_, String>, operation_name: Option<&str>) -> bool {
+    // An unknown name still goes to the introspection engine's selection
+    // error if this document would otherwise use that engine.
+    let operation_name = operation_name.filter(|target| {
+        doc.definitions.iter().any(|definition| match definition {
+            Definition::Operation(operation) => operation_name_of(operation) == Some(*target),
+            Definition::Fragment(_) => false,
+        })
+    });
+    let roots = doc
+        .definitions
+        .iter()
+        .filter_map(|definition| match definition {
+            Definition::Operation(OperationDefinition::Query(query))
+                if operation_name.is_none() || query.name.as_deref() == operation_name =>
+            {
+                Some(&query.selection_set)
+            }
+            Definition::Operation(OperationDefinition::SelectionSet(selections))
+                if operation_name.is_none() =>
+            {
+                Some(selections)
+            }
+            _ => None,
+        });
+    let is_meta = |name: &str| matches!(name, "__schema" | "__type" | "__typename");
+    let mut has_root_fragment = false;
+    for selection in roots.clone().flat_map(|root| &root.items) {
+        match selection {
+            Selection::Field(field) if is_meta(&field.name) => return true,
+            Selection::Field(_) => {}
+            _ => has_root_fragment = true,
+        }
+    }
+    if !has_root_fragment {
+        return false;
+    }
+    let fragments: RapidHashMap<_, _> = doc
+        .definitions
+        .iter()
+        .filter_map(|definition| match definition {
+            Definition::Fragment(fragment) => Some((fragment.name.as_str(), fragment)),
+            _ => None,
+        })
+        .collect();
+    root_fields_match(roots, |name| fragments.get(name).copied(), is_meta)
+}
 
-            for selection in selections {
-                if let Selection::Field(field) = selection {
-                    if field.name == "__schema"
-                        || field.name == "__type"
-                        || field.name == "__typename"
-                    {
-                        return true;
+fn operation_name_of<'operation>(
+    operation: &'operation OperationDefinition<'_, String>,
+) -> Option<&'operation str> {
+    match operation {
+        OperationDefinition::Query(query) => query.name.as_deref(),
+        OperationDefinition::Mutation(mutation) => mutation.name.as_deref(),
+        OperationDefinition::Subscription(subscription) => subscription.name.as_deref(),
+        OperationDefinition::SelectionSet(_) => None,
+    }
+}
+
+/// Match root fields without descending into a field's own selection set.
+pub(crate) fn root_fields_match<'document, 'source, Roots, Fragment, Predicate>(
+    roots: Roots,
+    fragment: Fragment,
+    predicate: Predicate,
+) -> bool
+where
+    Roots: IntoIterator<Item = &'document SelectionSet<'source, String>>,
+    Fragment: Fn(&str) -> Option<&'document FragmentDefinition<'source, String>>,
+    Predicate: Fn(&str) -> bool,
+    'source: 'document,
+{
+    let mut pending: Vec<_> = roots.into_iter().collect();
+    let mut seen = RapidHashSet::new();
+    while let Some(root) = pending.pop() {
+        for selection in &root.items {
+            match selection {
+                Selection::Field(field) if predicate(&field.name) => return true,
+                Selection::Field(_) => {}
+                Selection::InlineFragment(inline) => pending.push(&inline.selection_set),
+                Selection::FragmentSpread(spread) => {
+                    if seen.insert(spread.fragment_name.as_str()) {
+                        if let Some(fragment) = fragment(&spread.fragment_name) {
+                            pending.push(&fragment.selection_set);
+                        }
                     }
                 }
             }
@@ -594,7 +662,7 @@ pub(super) fn parse_operation_document(
     // Check for introspection queries (__schema, __type, __typename) before
     // normal parsing. These are handled separately by executing against the
     // GraphQL schema.
-    if is_introspection_query(&doc) {
+    if is_introspection_query(&doc, operation_name) {
         return Ok(ParsedOperation::Introspection {
             query: query.to_string(),
             variables: variables.cloned(),
@@ -640,13 +708,7 @@ pub(super) fn parse_operation_document(
             Definition::Operation(op) => {
                 // If operation_name is specified, skip operations that don't match
                 if let Some(target_name) = operation_name {
-                    let op_name = match op {
-                        OperationDefinition::Query(q) => q.name.as_deref(),
-                        OperationDefinition::Mutation(m) => m.name.as_deref(),
-                        OperationDefinition::Subscription(s) => s.name.as_deref(),
-                        OperationDefinition::SelectionSet(_) => None,
-                    };
-                    if op_name != Some(target_name) {
+                    if operation_name_of(op) != Some(target_name) {
                         continue;
                     }
                 }

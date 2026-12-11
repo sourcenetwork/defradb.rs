@@ -2,8 +2,6 @@
 use super::variable_positions::{check, compatible};
 #[cfg(not(feature = "introspection"))]
 use super::variable_positions_disabled::{check, compatible};
-#[cfg(not(feature = "introspection"))]
-use crate::limits::QueryLimits;
 use schema::CollectionVersion;
 use std::sync::Arc;
 
@@ -167,7 +165,7 @@ fn check_document(
     }
     #[cfg(not(feature = "introspection"))]
     {
-        check(document, collections, QueryLimits::default())
+        check(document, collections)
     }
 }
 
@@ -194,7 +192,7 @@ fn wrappers_follow_graphql_subtyping() {
 #[test]
 #[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn inline_array_comparisons_keep_the_native_scalar_types() {
-    let collections = [Arc::new(CollectionVersion::new(
+    let user = Arc::new(CollectionVersion::new(
         "User",
         "user",
         "user",
@@ -212,7 +210,14 @@ fn inline_array_comparisons_keep_the_native_scalar_types() {
                 schema::CType::LwwRegister,
             ),
         ],
-    ))];
+    ));
+    let collision = Arc::new(CollectionVersion::new(
+        "NotNullInt",
+        "not-null-int",
+        "not-null-int",
+        vec![],
+    ));
+    let collections = [user, collision];
     for operator in ["_gt", "_geq", "_lt", "_leq"] {
         for declared in ["Int", "String"] {
             let query = format!("query($n: {declared}) {{ User {{ COUNT(tags: {{filter: {{{operator}: $n}}}}) }} }}");
@@ -263,6 +268,7 @@ fn journal_entry_directives_keep_the_native_boolean_position() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn commit_positions_match_the_native_schema() {
     let collections = [Arc::new(CollectionVersion::new(
         "User",
@@ -270,6 +276,30 @@ fn commit_positions_match_the_native_schema() {
         "user",
         vec![],
     ))];
+    for operator in ["_like", "_nlike", "_ilike", "_nilike"] {
+        let query = format!(
+            "query($value: ID) {{ _commits(filter: {{fieldName: {{{operator}: $value}}}}) {{ cid }} }}"
+        );
+        let document = graphql_parser::parse_query::<String>(&query).unwrap();
+        check_document(&document, &collections).expect("unknown operator has no variable position");
+    }
+    for field in ["limit", "offset"] {
+        for declared in ["Int", "String"] {
+            let query = format!(
+                "query($value: {declared}) {{ User {{ COUNT(_version: {{{field}: $value}}) }} }}"
+            );
+            let document = graphql_parser::parse_query::<String>(&query).unwrap();
+            let result = check_document(&document, &collections);
+            if declared == "Int" {
+                result.expect("matching version count position");
+            } else {
+                assert_eq!(
+                    result.expect_err("wrong position").to_string(),
+                    "Variable \"$value\" of type \"String\" used in position expecting type \"Int\"."
+                );
+            }
+        }
+    }
     for parent in ["_commits", "User { _version"] {
         let closing = if parent == "_commits" { "" } else { "}" };
         for (selection, variable, expected) in [

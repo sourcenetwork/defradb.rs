@@ -8,20 +8,28 @@ use crate::error::{QueryError, Result};
 pub(super) fn check(document: &Document<'_, '_>) -> Result<()> {
     for &operation in &document.operations {
         let (variables, selections) = match operation {
-            OperationDefinition::Query(node) => (&node.variable_definitions, &node.selection_set),
+            OperationDefinition::Query(node) => {
+                (node.variable_definitions.as_slice(), &node.selection_set)
+            }
             OperationDefinition::Mutation(node) => {
-                (&node.variable_definitions, &node.selection_set)
+                (node.variable_definitions.as_slice(), &node.selection_set)
             }
             OperationDefinition::Subscription(node) => {
-                (&node.variable_definitions, &node.selection_set)
+                (node.variable_definitions.as_slice(), &node.selection_set)
             }
-            OperationDefinition::SelectionSet(_) => continue,
+            OperationDefinition::SelectionSet(selections) => (&[][..], selections),
         };
-        if variables.is_empty() {
-            continue;
+        let mut unused = RapidHashSet::with_capacity(variables.len());
+        for variable in variables {
+            if !unused.insert(variable.name.as_str()) {
+                return Err(QueryError::introspection(format!(
+                    "There can only be one variable named \"${}\"",
+                    variable.name,
+                )));
+            }
         }
         // Reachability is per operation, regardless of execution-time directives.
-        let mut unused: RapidHashSet<_> = variables.iter().map(|var| var.name.as_str()).collect();
+        let declared = unused.clone();
         let mut seen = RapidHashSet::new();
         let mut pending: Vec<_> = selections.items.iter().collect();
         let mut values = Vec::new();
@@ -53,15 +61,20 @@ pub(super) fn check(document: &Document<'_, '_>) -> Result<()> {
             while let Some(value) = values.pop() {
                 match value {
                     Value::Variable(name) => {
+                        if !declared.contains(name.as_str()) {
+                            let operation = operation_name_of(operation)
+                                .map(|name| format!(" by operation \"{name}\""))
+                                .unwrap_or_default();
+                            return Err(QueryError::introspection(format!(
+                                "Variable \"${name}\" is not defined{operation}"
+                            )));
+                        }
                         unused.remove(name.as_str());
                     }
                     Value::List(items) => values.extend(items),
                     Value::Object(fields) => values.extend(fields.values()),
                     _ => {}
                 }
-            }
-            if unused.is_empty() {
-                break;
             }
         }
         if let Some(variable) = variables

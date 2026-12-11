@@ -88,6 +88,9 @@ fn schema_fragments_keep_the_exact_disabled_response() {
         for request in [
             QueryRequest::new(document).with_operation_name("Schema"),
             QueryRequest::new(r#"{ __type(name: "Query") { ...T } } fragment T on __Type { name }"#),
+            QueryRequest::new(r#"{ ...Root } fragment Root on Query { __type(name: "Query") { ...T } } fragment T on __Type { name }"#),
+            QueryRequest::new("{ __typename ... on Query @skip(if: true) { __schema { queryType { name } } } }"),
+            QueryRequest::new("{ __typename ...Schema @include(if: false) } fragment Schema on Query { __schema { queryType { name } } }"),
         ] {
             let response = runner.execute(request).await;
             assert_eq!(response.errors.len(), 1, "{response:?}");
@@ -99,6 +102,123 @@ fn schema_fragments_keep_the_exact_disabled_response() {
         let response = runner.execute(QueryRequest::new(document).with_operation_name("Kind")).await;
         assert!(response.errors.is_empty(), "{response:?}");
         assert_eq!(response.data, Some(json!({"kind": "Query"})));
+        let response = runner.execute(QueryRequest::new(document).with_operation_name("Missing")).await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        assert!(response.errors[0].message.contains("Unknown operation named \"Missing\""));
+    })
+    .unwrap();
+}
+
+#[cfg(feature = "introspection")]
+#[test]
+fn native_schema_introspection_routes_root_fragments() {
+    workers::block_on(async {
+        let response = runner()
+            .execute(QueryRequest::new(
+                r#"{ ...Root } fragment Root on Query { __type(name: "Query") { ...T } } fragment T on __Type { name }"#,
+            ))
+            .await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(response.data, Some(json!({"__type": {"name": "Query"}})));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn only_selected_ordinary_operation_consumes_fragment_depth() {
+    let mut document =
+        "query Read($n: Int = 1) { User(limit: $n) { _docID } } query Deep { User { ...F0 } }"
+            .to_string();
+    for index in 0..32 {
+        document.push_str(&format!(
+            " fragment F{index} on User {{ ...F{} }}",
+            index + 1
+        ));
+    }
+    document.push_str(" fragment F32 on User { _docID }");
+    workers::block_on(async {
+        let runner = runner();
+        let read = QueryRequest::new(&document).with_operation_name("Read");
+        assert!(runner.checked_operation(&read, None).await.is_ok());
+        let deep = QueryRequest::new(&document).with_operation_name("Deep");
+        let Err(error) = runner.checked_operation(&deep, None).await else {
+            panic!("selected operation must obey the fragment depth limit");
+        };
+        assert!(error.to_string().contains("32"), "{error}");
+
+        let data_with_other_schema = r#"query Read { User { _docID } } query Schema { ...Root } fragment Root on Query { __type(name: "Query") { name } }"#;
+        let read = QueryRequest::new(data_with_other_schema).with_operation_name("Read");
+        assert!(matches!(
+            runner.checked_operation(&read, None).await,
+            Ok(crate::query_parse::ParsedOperation::Query { .. })
+        ));
+
+        #[cfg(not(feature = "introspection"))]
+        {
+            document.push_str(" query Kind { __typename }");
+            let request = QueryRequest::new(document).with_operation_name("Kind");
+            let response = runner.execute(request).await;
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            assert!(response.errors[0].message.contains("32"), "{response:?}");
+        }
+    })
+    .unwrap();
+}
+
+#[cfg(not(feature = "introspection"))]
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn browser_root_width_counts_included_fragment_fields() {
+    workers::block_on(async {
+        let bounded = runner().with_query_limits(QueryLimits {
+            max_query_width: 1,
+            ..QueryLimits::default()
+        });
+        let unlimited = runner().with_query_limits(QueryLimits {
+            max_query_width: 0,
+            ..QueryLimits::default()
+        });
+        for query in [
+            "{ a: __typename b: __typename }",
+            "{ a: __typename ...More } fragment More on Query { b: __typename }",
+        ] {
+            let response = bounded.execute(QueryRequest::new(query)).await;
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            assert!(response.errors[0].message.ends_with("query exceeds maximum field width of 1 at depth 1"));
+            let response = unlimited.execute(QueryRequest::new(query)).await;
+            assert!(response.errors.is_empty(), "{response:?}");
+            assert_eq!(response.data, Some(json!({"a": "Query", "b": "Query"})));
+        }
+        let response = bounded
+            .execute(QueryRequest::new("{ a: __typename ...More @skip(if: true) } fragment More on Query { b: __typename }"))
+            .await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(response.data, Some(json!({"a": "Query"})));
+    })
+    .unwrap();
+}
+
+#[cfg(not(feature = "introspection"))]
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn unselected_operations_still_validate_directive_arguments_and_meta_field_shapes() {
+    workers::block_on(async {
+        let runner = runner();
+        for directive in ["@skip", "@skip(if: 123)", "@skip(wrong: true)", "@skip(if: true, if: false)"] {
+            let query = format!("query A {{ __typename }} query B {{ __typename {directive} }}");
+            let response = runner.execute(QueryRequest::new(&query).with_operation_name("A")).await;
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            assert!(response.errors[0].message.ends_with("@skip requires a boolean if argument"));
+        }
+        let invalid = r#"query A { __typename } query B { __type(name: "Query") { name { __typename } } }"#;
+        let response = runner.execute(QueryRequest::new(invalid).with_operation_name("A")).await;
+        assert_eq!(response.errors.len(), 1, "{response:?}");
+        assert_eq!(response.errors[0].message, "introspection error: Field \"name\" must not have a selection because it has no subfields.");
+        let valid = r#"query A { __typename } query B($show: Boolean!) { __type(name: "Query") @include(if: $show) { name } }"#;
+        let response = runner.execute(QueryRequest::new(valid).with_operation_name("A")).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(response.data, Some(json!({"__typename": "Query"})));
     })
     .unwrap();
 }
@@ -287,6 +407,44 @@ fn each_operation_must_use_its_own_variables() {
     .unwrap();
 }
 
+#[cfg(not(feature = "introspection"))]
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn variable_references_require_unique_local_declarations() {
+    workers::block_on(async {
+        let runner = runner();
+        for (query, message) in [
+            (
+                "{ kind: __typename @include(if: $show) }",
+                "Variable \"$show\" is not defined",
+            ),
+            (
+                "query($x: Boolean!) { kind: __typename @include(if: $show) yes: __typename @include(if: $x) }",
+                "Variable \"$show\" is not defined",
+            ),
+            (
+                "query($show: Boolean! = true, $show: Boolean! = false) { kind: __typename @include(if: $show) }",
+                "There can only be one variable named \"$show\"",
+            ),
+        ] {
+            let result = runner
+                .execute(QueryRequest::new(query).with_variables(json!({"show": true, "x": true})))
+                .await;
+            assert_eq!(result.errors.len(), 1, "{result:?}");
+            assert_eq!(result.errors[0].message, format!("introspection error: {message}"));
+        }
+        let request = QueryRequest::new(
+            "query A($show: Boolean!) { kind: __typename @include(if: $show) } query B($show: Boolean!) { other: __typename @include(if: $show) }",
+        )
+        .with_operation_name("A")
+        .with_variables(json!({"show": true}));
+        let result = runner.execute(request).await;
+        assert!(result.errors.is_empty(), "{result:?}");
+        assert_eq!(result.data, Some(json!({"kind": "Query"})));
+    })
+    .unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn directive_defaults_do_not_replace_supplied_invalid_values() {
@@ -343,6 +501,7 @@ fn skipped_fragments_do_not_hide_included_occurrences() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn fragment_depth_is_independent_of_commit_field_nesting() {
     let mut query = "query($skip: Boolean! = false) { _commits {".to_string();
     for _ in 0..15 {
@@ -361,12 +520,12 @@ fn fragment_depth_is_independent_of_commit_field_nesting() {
     query.push_str(" fragment F18 on Commit { cid @skip(if: $skip) }");
     let document = graphql_parser::parse_query::<String>(&query).unwrap();
     let collections = [];
-    crate::query_parse::variable_positions_disabled::check(
-        &document,
-        &collections,
-        QueryLimits::default(),
+    crate::query_parse::fragment_depth::check(
+        &document.definitions,
+        QueryLimits::default().max_fragment_nesting,
     )
     .unwrap();
+    crate::query_parse::variable_positions_disabled::check(&document, &collections).unwrap();
     #[cfg(feature = "introspection")]
     {
         let schema = super::introspection::build_introspection_schema(&collections).unwrap();

@@ -3,12 +3,15 @@ use async_graphql::registry::{MetaType, MetaTypeName};
 
 #[test]
 fn browser_operator_positions_match_every_native_operator_field() {
-    let collections = [Arc::new(CollectionVersion::new(
-        "User",
-        "user",
-        "user",
-        vec![],
-    ))];
+    let collections = [
+        Arc::new(CollectionVersion::new("User", "user", "user", vec![])),
+        Arc::new(CollectionVersion::new(
+            "NotNullInt",
+            "not-null-int",
+            "not-null-int",
+            vec![],
+        )),
+    ];
     let schema = crate::runner::introspection::build_introspection_schema(&collections).unwrap();
     let positions = Positions::new(&collections);
     let mut names = rapidhash::RapidHashSet::new();
@@ -20,7 +23,8 @@ fn browser_operator_positions_match_every_native_operator_field() {
             let scalar = name
                 .strip_suffix("FilterArg")
                 .map(|name| name.strip_prefix("NotNull").unwrap_or(name));
-            if !name.ends_with("OperatorBlock")
+            if name != "CommitsFieldNameFilterArg"
+                && !name.ends_with("OperatorBlock")
                 && !scalar.is_some_and(|name| {
                     matches!(
                         name,
@@ -63,7 +67,7 @@ fn browser_operator_positions_match_every_native_operator_field() {
     let document =
         graphql_parser::parse_query::<String>("query($n: Int = 1) { User(limit: $n) { _docID } }")
             .unwrap();
-    check(&document, &collections, QueryLimits::default()).unwrap();
+    check(&document, &collections).unwrap();
 }
 
 #[test]

@@ -93,6 +93,16 @@ fn validate_directives(directives: &[Directive<'_, String>], location: &str) -> 
             "skip" | "include"
                 if matches!(location, "FIELD" | "FRAGMENT_SPREAD" | "INLINE_FRAGMENT") =>
             {
+                if !matches!(
+                    directive.arguments.as_slice(),
+                    [(name, graphql_parser::query::Value::Boolean(_) | graphql_parser::query::Value::Variable(_))]
+                        if name == "if"
+                ) {
+                    return Err(QueryError::parse(format!(
+                        "@{} requires a boolean if argument",
+                        directive.name,
+                    )));
+                }
                 continue;
             }
             "skip" | "include" | "deprecated" | "specifiedBy" | "oneOf" => {

@@ -7,15 +7,13 @@ use schema::{CollectionVersion, FieldKind, ScalarArrayKind, ScalarKind};
 use std::sync::Arc;
 
 use crate::error::{QueryError, Result};
-use crate::limits::QueryLimits;
 use crate::schema_targets::{similarity_targets, RelationNames};
 
 pub(crate) fn check<'document, 'source>(
     document: &'document Document<'source, String>,
     collections: &[Arc<CollectionVersion>],
-    limits: QueryLimits,
 ) -> Result<()> {
-    super::fragment_depth::check(&document.definitions, limits.max_fragment_nesting)?;
+    super::fragment_depth::check_graph(&document.definitions)?;
     let fragments = document
         .definitions
         .iter()
@@ -58,18 +56,11 @@ pub(crate) fn check<'document, 'source>(
             positions: &positions,
             variables,
             fragments: &fragments,
-            max_fragment_nesting: limits.max_fragment_nesting,
         };
         walk.directives(directives)?;
         walk.selections(selections, root)?;
     }
     Ok(())
-}
-
-fn fragment_depth_error(max_nesting: usize) -> QueryError {
-    QueryError::introspection(format!(
-        "The recursion depth of the query cannot be greater than `{max_nesting}`"
-    ))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -178,6 +169,21 @@ impl<'a> Positions<'a> {
     }
 
     pub(crate) fn output_shape(&self, parent: &str, field: &str) -> OutputShape {
+        let object = match (parent, field) {
+            ("Query", "__schema") => Some("__Schema"),
+            ("Query", "__type")
+            | ("__Schema", "types" | "queryType" | "mutationType" | "subscriptionType")
+            | ("__Type", "interfaces" | "possibleTypes" | "ofType")
+            | ("__Field" | "__InputValue", "type") => Some("__Type"),
+            ("__Schema", "directives") => Some("__Directive"),
+            ("__Type", "fields") => Some("__Field"),
+            ("__Type", "enumValues") => Some("__EnumValue"),
+            ("__Type", "inputFields") | ("__Field" | "__Directive", "args") => Some("__InputValue"),
+            _ => None,
+        };
+        if let Some(name) = object {
+            return OutputShape::Object(name.to_string());
+        }
         if matches!(
             (parent, field),
             (
@@ -190,6 +196,20 @@ impl<'a> Positions<'a> {
                     | "fieldName"
                     | "height"
             ) | ("Signature", "identity" | "type" | "value")
+                | ("__Schema", "description")
+                | (
+                    "__Type",
+                    "kind" | "name" | "description" | "specifiedByURL" | "isOneOf"
+                )
+                | (
+                    "__Field" | "__InputValue" | "__EnumValue",
+                    "name" | "description" | "isDeprecated" | "deprecationReason"
+                )
+                | ("__InputValue", "defaultValue")
+                | (
+                    "__Directive",
+                    "name" | "description" | "locations" | "isRepeatable"
+                )
                 | (
                     "DocumentArrivalPage" | "DocumentUpdatePage",
                     "head" | "next"
@@ -468,7 +488,11 @@ impl<'a> Positions<'a> {
                 };
             }
             "CommitsFieldNameFilterArg" => {
-                return operator_for_scalar("String", false, field);
+                return match field {
+                    "_eq" | "_neq" => Some("String".to_string()),
+                    "_in" | "_nin" => Some("[String]".to_string()),
+                    _ => None,
+                };
             }
             "CommitsHeightFilterArg" => {
                 return operator_for_scalar("Int", false, field);
@@ -479,6 +503,12 @@ impl<'a> Positions<'a> {
             _ => {}
         }
         if let Some(collection_name) = input.strip_suffix("FilterArg") {
+            let scalar = collection_name
+                .strip_prefix("NotNull")
+                .unwrap_or(collection_name);
+            if matches!(scalar, "Int" | "Float32" | "Float64" | "Boolean" | "String") {
+                return operator_field(input, field);
+            }
             if self.collections.contains_key(collection_name) {
                 return self.filter_field(collection_name, field);
             }
@@ -597,7 +627,6 @@ struct Walk<'a, 'document, 'source> {
     positions: &'a Positions<'document>,
     variables: &'a [VariableDefinition<'source, String>],
     fragments: &'a RapidHashMap<&'document str, &'document FragmentDefinition<'source, String>>,
-    max_fragment_nesting: usize,
 }
 
 impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
@@ -691,9 +720,9 @@ impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
             .items
             .iter()
             .rev()
-            .map(|selection| (selection, root.to_string(), 0usize))
+            .map(|selection| (selection, root.to_string()))
             .collect::<Vec<_>>();
-        while let Some((selection, parent, depth)) = pending.pop() {
+        while let Some((selection, parent)) = pending.pop() {
             match selection {
                 Selection::Field(field) => {
                     self.directives(&field.directives)?;
@@ -726,17 +755,13 @@ impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
                                     .items
                                     .iter()
                                     .rev()
-                                    .map(|selection| (selection, return_type.clone(), depth)),
+                                    .map(|selection| (selection, return_type.clone())),
                             );
                         }
                     }
                 }
                 Selection::InlineFragment(fragment) => {
                     self.directives(&fragment.directives)?;
-                    let next = depth + 1;
-                    if next > self.max_fragment_nesting {
-                        return Err(fragment_depth_error(self.max_fragment_nesting));
-                    }
                     let parent = match &fragment.type_condition {
                         Some(TypeCondition::On(name)) => name.clone(),
                         None => parent,
@@ -747,17 +772,13 @@ impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
                             .items
                             .iter()
                             .rev()
-                            .map(|selection| (selection, parent.clone(), next)),
+                            .map(|selection| (selection, parent.clone())),
                     );
                 }
                 Selection::FragmentSpread(spread) => {
                     self.directives(&spread.directives)?;
                     if !visited.insert(spread.fragment_name.as_str()) {
                         continue;
-                    }
-                    let next = depth + 1;
-                    if next > self.max_fragment_nesting {
-                        return Err(fragment_depth_error(self.max_fragment_nesting));
                     }
                     if let Some(fragment) = self.fragments.get(spread.fragment_name.as_str()) {
                         let TypeCondition::On(parent) = &fragment.type_condition;
@@ -768,7 +789,7 @@ impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
                                 .items
                                 .iter()
                                 .rev()
-                                .map(|selection| (selection, parent.clone(), next)),
+                                .map(|selection| (selection, parent.clone())),
                         );
                     }
                 }

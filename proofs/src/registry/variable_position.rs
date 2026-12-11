@@ -5,6 +5,24 @@ pub(super) const CRATES: &str = "query";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Variable positions",
+        name: "CommitOperatorParity / ScalarOperatorParity",
+        axis: Tla,
+        anchor: "crates/engine/query/src/query_parse/variable_positions_disabled.rs Positions::input_field",
+        model_ref: "MC_VariablePosition_Operator_*.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/query/src/query_parse/variable_position_tests.rs commit_positions_match_the_native_schema, inline_array_comparisons_keep_the_native_scalar_types; crates/engine/query/src/query_parse/variable_positions_parity_tests.rs browser_operator_positions_match_every_native_operator_field",
+    },
+    Property {
+        family: "Variable positions",
+        name: "VariablePosition.commit_field_name_has_no_pattern_position / builtin_filter_position_wins",
+        axis: Lean,
+        anchor: "crates/engine/query/src/query_parse/variable_positions_disabled.rs Positions::input_field",
+        model_ref: "VariablePosition (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/query/src/query_parse/variable_position_tests.rs commit_positions_match_the_native_schema, inline_array_comparisons_keep_the_native_scalar_types",
+    },
+    Property {
+        family: "Variable positions",
         name: "VariablePosition.relative_keys_separate_sets / chunk_does_not_shadow_parent / unrelated_chunk_excluded / inline_order_ignores_wire_collision",
         axis: Lean,
         anchor: "crates/engine/query/src/schema_targets.rs RelationNames::lookup, similarity_targets; crates/engine/query/src/query_parse/variable_positions_disabled.rs Positions::selector_input, Walk::argument",

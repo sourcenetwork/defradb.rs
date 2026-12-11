@@ -39,6 +39,8 @@ pub use export::ExportOperation;
 pub use filters::parse_filter_string;
 pub(crate) use limits::fragment_nesting_error;
 pub use limits::{MAX_FRAGMENT_NESTING, MAX_QUERY_DEPTH, MAX_QUERY_WIDTH};
+#[cfg(not(feature = "introspection"))]
+pub(crate) use parser::root_fields_match;
 pub(crate) use parser::{parse_document, parse_request_document};
 pub use parser::{
     parse_mutations, parse_mutations_with_limits, parse_mutations_with_variables, parse_query,

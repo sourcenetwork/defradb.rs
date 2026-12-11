@@ -126,7 +126,17 @@ fn execute_inner(
     };
 
     validate_conditions(selections, fragments, variables, &defaults)?;
+    if crate::query_parse::root_fields_match(
+        [selections],
+        |name| fragments.get(name).copied(),
+        |field| field != "__typename",
+    ) {
+        return Err(QueryError::introspection(
+            "GraphQL schema introspection is not available in the browser build",
+        ));
+    }
     let mut data = serde_json::Map::new();
+    let mut width = 0;
     let mut expanded = RapidHashSet::new();
     #[cfg(test)]
     let mut expansions = 0;
@@ -135,12 +145,16 @@ fn execute_inner(
         for selection in &selections.items {
             match selection {
                 Selection::Field(field) => {
-                    if field.name != "__typename" {
-                        return Err(QueryError::introspection(
-                            "GraphQL schema introspection is not available in the browser build",
-                        ));
-                    }
                     if included(&field.directives, variables, &defaults)? {
+                        if limits.max_query_width > 0 {
+                            if width == limits.max_query_width {
+                                return Err(QueryError::parse(format!(
+                                    "query exceeds maximum field width of {} at depth 1",
+                                    limits.max_query_width
+                                )));
+                            }
+                            width += 1;
+                        }
                         data.insert(
                             field.alias.clone().unwrap_or_else(|| field.name.clone()),
                             JsonValue::String("Query".into()),

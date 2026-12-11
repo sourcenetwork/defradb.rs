@@ -31,6 +31,17 @@ struct Depths<'document> {
 
 /// Validates the longest fragment chain independently of field depth or execution skips.
 pub(crate) fn check(definitions: &[Definition<'_, String>], max_nesting: usize) -> Result<()> {
+    check_graph(definitions)?;
+    let depths = analyze(definitions);
+    if depths.maximum > max_nesting {
+        return Err(QueryError::introspection(format!(
+            "The recursion depth of the query cannot be greater than `{max_nesting}`"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn check_graph(definitions: &[Definition<'_, String>]) -> Result<()> {
     let mut seen = RapidHashSet::new();
     for definition in definitions {
         if let Definition::Fragment(fragment) = definition {
@@ -42,14 +53,7 @@ pub(crate) fn check(definitions: &[Definition<'_, String>], max_nesting: usize) 
             }
         }
     }
-    super::check_fragment_cycles(definitions)?;
-    let depths = analyze(definitions);
-    if depths.maximum > max_nesting {
-        return Err(QueryError::introspection(format!(
-            "The recursion depth of the query cannot be greater than `{max_nesting}`"
-        )));
-    }
-    Ok(())
+    super::check_fragment_cycles(definitions)
 }
 
 fn summarize<'document>(selections: &'document SelectionSet<'_, String>) -> Summary<'document> {

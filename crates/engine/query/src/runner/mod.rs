@@ -926,11 +926,7 @@ where
                         collections.push(collection);
                     }
                 }
-                crate::query_parse::variable_positions_disabled::check(
-                    &document,
-                    &collections,
-                    self.query_limits,
-                )?;
+                crate::query_parse::variable_positions_disabled::check(&document, &collections)?;
             }
         }
         crate::query_parse::parse_request_document(
@@ -1071,7 +1067,7 @@ mod browser_introspection_tests {
             ).unwrap();
             let user = runner.collection_provider.get_collection("User").await.unwrap().unwrap();
             crate::query_parse::variable_positions_disabled::check(
-                &count, &[user], QueryLimits::default(),
+                &count, &[user],
             ).unwrap();
 
             for (query, expected) in [
