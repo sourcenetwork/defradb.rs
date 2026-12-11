@@ -7,8 +7,8 @@
 \* and the count never falls below one.
 \*
 \* What must never happen: the count is zero, it exceeds what the quota leaves
-\* after the set-aside, a hybrid chip starts more workers than it has
-\* performance cores, efficiency cores fail to absorb a set-aside they can
+\* after the set-aside (or one if nothing is left), a hybrid chip starts more
+\* workers than it has performance cores, efficiency cores fail to absorb a set-aside they can
 \* hold, or a chip with no performance core is sized differently from the
 \* homogeneous path.
 \*
@@ -53,7 +53,11 @@ KeptFromPerformance ==
   IF Bug # "efficiency" THEN Sub(setAside, KeptFromEfficiency) ELSE setAside
 \* The worker candidate before the quota cap and the minimum-one floor.
 Candidate ==
-  IF performance > 0 THEN Sub(performance, KeptFromPerformance) ELSE Sub(All, setAside)
+  IF performance > 0 /\ Bug # "hybrid"
+    \* A hybrid starts from performance cores unless the bug ignores the core kind.
+    THEN Sub(performance, KeptFromPerformance)
+    \* The homogeneous base starts from all cores.
+    ELSE Sub(All, setAside)
 \* The candidate the quota caps, unless that guard is broken.
 QuotaBound == IF Bug # "quota" THEN Sub(Usable, setAside) ELSE Sub(All, setAside)
 \* The count the code chose before this change: a hybrid chip took every performance core.
@@ -81,7 +85,7 @@ Spec == Init /\ [][Next]_vars
 
 \* Promise: no topology, quota and set-aside chooses zero workers.
 INV_AtLeastOne == count >= 1
-\* Promise: no topology chooses more workers than the quota leaves after the set-aside.
+\* Promise: choose at most what the quota leaves after the set-aside, or one if nothing is left.
 INV_WithinUsable == count <= Max(1, Sub(Usable, setAside))
 \* Promise: a hybrid chip never starts more workers than it has performance cores.
 INV_AtMostPerformance == performance = 0 \/ count <= performance
@@ -90,6 +94,6 @@ INV_AtMostPerformance == performance = 0 \/ count <= performance
 INV_EfficiencyAbsorbs ==
   ~(performance > 0 /\ setAside <= efficiency /\ Sub(Usable, setAside) >= performance)
     \/ count = performance
-\* Promise: a chip with no performance core is sized by the usable CPUs less the set-aside.
+\* Promise: without performance cores, use the usable CPUs less the set-aside, with a floor of one.
 INV_PerformanceOnly == performance # 0 \/ count = Max(1, Sub(Usable, setAside))
 ====

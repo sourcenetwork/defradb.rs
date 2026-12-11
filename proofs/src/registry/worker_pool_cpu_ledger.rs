@@ -24,10 +24,10 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Worker pool CPU ledger",
-        name: "INV_AtLeastOne / INV_WithinUsable / INV_AtMostPerformance / INV_EfficiencyAbsorbs / INV_PerformanceOnly: over every small topology, quota and set-aside, hybrid auto sizing never starts zero workers, never exceeds what the quota leaves after the set-aside, never exceeds the performance cores, lets efficiency cores absorb a set-aside they can hold, and sizes a chip with no performance core from the usable CPUs",
+        name: "INV_AtLeastOne / INV_WithinUsable / INV_AtMostPerformance / INV_EfficiencyAbsorbs / INV_PerformanceOnly: over every small topology, quota and set-aside, hybrid auto sizing never starts zero workers, never exceeds what the quota leaves after the set-aside (or one if none remain), never exceeds the performance cores when there are any, lets efficiency cores absorb a set-aside they can hold, and sizes a chip with no performance core from the usable CPUs less the set-aside, with a floor of one",
         axis: Tla,
         anchor: "crates/foundation/workers/src/placement/mod.rs auto_count, set_aside; crates/foundation/workers/src/config/mod.rs Workers::Auto",
-        model_ref: "MC_WorkerAutoCount_{Green,Red_NoQuota,Red_NoEfficiencySetAside,Red_NoMinimum,Red_EarlyReturn}.cfg",
+        model_ref: "MC_WorkerAutoCount_{Green,Red_NoQuota,Red_NoEfficiencySetAside,Red_NoMinimum,Red_EarlyReturn,Red_NoHybridBase}.cfg",
         tiers: &[Boundary],
         bound_by: "crates/foundation/workers/src/placement/tests.rs auto_on_a_heterogeneous_chip_gives_performance_cores_the_set_aside_the_efficiency_cores_cannot_hold, auto_on_a_heterogeneous_chip_keeps_every_performance_core_when_efficiency_cores_cover_the_set_aside, auto_on_a_heterogeneous_chip_applies_the_quota_after_the_set_aside, auto_on_a_heterogeneous_chip_respects_a_lower_quota, auto_on_a_performance_only_chip_leaves_its_set_aside_within_the_quota, auto_is_cores_minus_the_edge_and_compaction_within_the_quota",
     },
