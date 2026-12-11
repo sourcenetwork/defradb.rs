@@ -93,7 +93,9 @@ impl From<QueryError> for RestError {
                 Self::InvalidInput(format!("invalid aggregate target: {}", msg))
             }
             // Permission errors (should be 403 Forbidden)
-            QueryError::PermissionDenied(msg) => Self::PermissionDenied(msg),
+            QueryError::PermissionDenied(msg) | QueryError::AccessRefused(msg) => {
+                Self::PermissionDenied(msg)
+            }
             QueryError::AcpRegistrationFailed { doc_id, message } => Self::PermissionDenied(
                 format!("ACP registration failed for '{}': {}", doc_id, message),
             ),

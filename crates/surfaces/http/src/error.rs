@@ -457,7 +457,11 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         | QueryError::AcpRegistrationFailed { .. }
         | QueryError::AcpCheckFailed { .. }
         | QueryError::AcpRegistrationCheckFailed { .. } => HttpError::Unauthorized(message()),
-        QueryError::Execution(message) => http_error_from_backend_message(message.clone()),
+        // The walk's words and the backstop's are one refusal: the same
+        // status, from the same classifier.
+        QueryError::AccessRefused(message) | QueryError::Execution(message) => {
+            http_error_from_backend_message(message.clone())
+        }
         QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
         QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message()),
         QueryError::VectorPendingLimit(_) => HttpError::Refused {
@@ -808,6 +812,18 @@ mod tests {
             http_error_from_backend_message("ACP provider unavailable: timed out".into()),
             HttpError::ServiceUnavailable(_)
         ));
+    }
+
+    /// The walk's refusal and the backstop's are one answer: the same status
+    /// for the same words, so a client sees the refusal it would see over any
+    /// surface, and a subscription closes the same way.
+    #[test]
+    fn the_backstops_refusal_is_classified_as_the_walks() {
+        let words = "not authorized to perform operation. Permission: get-collection";
+        let walk = http_error_from_query_error(&QueryError::Execution(words.to_owned()));
+        let backstop = http_error_from_query_error(&QueryError::access_refused(words));
+        assert_eq!(status(walk.clone()), StatusCode::UNAUTHORIZED);
+        assert_eq!(status(walk), status(backstop));
     }
 
     #[test]

@@ -87,6 +87,12 @@ where
                                 Err(error @ QueryError::FullTextAnalyzerUnavailable(_)) => {
                                     return Err(error);
                                 }
+                                // The backstop's refusal is the request's, as
+                                // the walk's would be: it fails the whole
+                                // batch, not just this query's scores.
+                                Err(error @ QueryError::AccessRefused(_)) => {
+                                    return Err(error);
+                                }
                                 Err(_) => {}
                             }
                         }

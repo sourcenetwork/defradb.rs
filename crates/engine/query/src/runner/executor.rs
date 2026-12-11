@@ -1,4 +1,5 @@
 //! QueryExecutor trait implementation for QueryRunner.
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use rapidhash::RapidHashMap;
@@ -133,6 +134,50 @@ pub(super) fn not_authorized(permission: NodePermission) -> QueryResponse {
     )
 }
 
+/// What node access control decided for one request: its refusal when it has
+/// one, and the walk's decided set, when the backstop can add anything to it
+/// ([`super::scoped_fetcher::ScopedFetcher`]).
+pub(super) struct ScopedDecision {
+    pub refusal: Option<QueryResponse>,
+    /// The walk's decided set, installed only when node access control is on,
+    /// the walk decided at least one collection, it refused nothing and the
+    /// caller holds no node-wide `get-collection`, so no read the node arm
+    /// allows can be refused here.
+    pub backstop: Option<Arc<super::scoped_fetcher::DecidedCollections>>,
+}
+
+impl ScopedDecision {
+    fn refused(response: QueryResponse) -> Self {
+        Self {
+            refusal: Some(response),
+            backstop: None,
+        }
+    }
+
+    /// The walk could not finish: the provider's error is the request's
+    /// answer, not a refusal the node arm decided.
+    fn failed(error: crate::error::QueryError) -> Self {
+        Self::refused(QueryResponse::error(QueryResponseError::from_query_error(
+            error,
+        )))
+    }
+
+    fn allowed(backstop: Option<Arc<super::scoped_fetcher::DecidedCollections>>) -> Self {
+        Self {
+            refusal: None,
+            backstop,
+        }
+    }
+
+    /// A decision with no backstop, from a node-only check.
+    pub(super) fn of(refusal: Option<QueryResponse>) -> Self {
+        Self {
+            refusal,
+            backstop: None,
+        }
+    }
+}
+
 /// The core's node access decision for `parsed`, outside any transaction,
 /// as `identity`: Go's refusal, a GraphQL error naming the first permission,
 /// in Go's order, the caller lacks (HTTP answers it with `200`, as Go's
@@ -142,33 +187,61 @@ pub(super) async fn check_nac<F, R>(
     runner: &QueryRunner<F, R>,
     identity: &Option<Did>,
     parsed: &ParsedOperation,
-) -> Option<QueryResponse>
+) -> ScopedDecision
 where
     F: DocFetcher + 'static,
     R: TransactionRegistry,
 {
+    // With node access control off there is nothing to decide, and no need to
+    // resolve the collections a request reads through.
     if !runner.registry.nac_enabled() {
-        return None;
+        return ScopedDecision::of(None);
     }
-    let checks =
+    let walked =
         match super::nac_scope::checks_for_operation(parsed, runner.effective_provider().as_ref())
             .await
         {
-            Ok(checks) => checks,
+            Ok(walked) => walked,
             // A collection the provider could not be asked about fails the
-            // request with the provider's error, never as a refusal.
-            Err(error) => {
-                return Some(QueryResponse::error(QueryResponseError::from_query_error(
-                    error,
-                )))
-            }
+            // request with the provider's error, never as a refusal, and
+            // never with a backstop built from a walk that did not finish.
+            Err(error) => return ScopedDecision::failed(error),
         };
-    for check in &checks {
+    for check in walked.checks() {
         if let Some(refusal) = check_nac_scoped(runner, identity, check).await {
-            return Some(refusal);
+            return ScopedDecision::refused(refusal);
         }
     }
-    None
+    // The node arm's `get-collection` allows every collection, so a caller
+    // holding it needs no backstop. Nothing is probed when the walk left no
+    // set to enforce. It is read in the same context as the checks above.
+    let backstop = runner.installable_backstop(&walked);
+    let backstop = match backstop {
+        Some(decided) if !node_wide_get_collection(runner, identity).await => Some(decided),
+        _ => None,
+    };
+    ScopedDecision::allowed(backstop)
+}
+
+/// Whether the request's caller holds `get-collection` node-wide, which allows
+/// every collection; the backstop then has nothing to enforce. A refused node
+/// arm leaves it on: the scoped checks already union that arm, so a provider
+/// that cannot decide failed there first.
+async fn node_wide_get_collection<F, R>(runner: &QueryRunner<F, R>, identity: &Option<Did>) -> bool
+where
+    F: DocFetcher + 'static,
+    R: TransactionRegistry,
+{
+    let context = runner
+        .context()
+        .into_owned()
+        .with_txn(None)
+        .with_identity(runner.acting_identity(identity.as_ref()));
+    runner
+        .registry
+        .check_node_access_as(&context, NodePermission::CollectionGet)
+        .await
+        .is_ok()
 }
 
 /// [`check_nac`] for one [`ScopedCheck`](super::nac_scope::ScopedCheck).
@@ -589,6 +662,8 @@ where
             Ok(parsed) => {
                 super::nac_scope::checks_for_operation(&parsed, self.effective_provider().as_ref())
                     .await?
+                    .checks()
+                    .to_vec()
             }
             Err(_) => vec![super::nac_scope::ScopedCheck::node(
                 NodePermission::CollectionGet,
@@ -871,13 +946,21 @@ where
             );
         }
 
-        if let Some(denial) = check_nac(self, &request.identity, &parsed).await {
+        let decision = check_nac(self, &request.identity, &parsed).await;
+        if let Some(denial) = decision.refusal {
             return denial;
         }
 
         let identity = request.identity.clone();
         // What this request writes is created by its caller.
         let runner = self.for_caller(identity.as_ref());
+        // The walk's decided set, installed on the runner every read below
+        // goes through: a document, index, full-text or estimate read of a
+        // collection it did not decide is refused instead of reaching storage.
+        let runner = match decision.backstop {
+            Some(decided) => runner.with_backstop(decided),
+            None => runner,
+        };
 
         let mut warnings: Vec<GqlWarning> = Vec::new();
 
@@ -900,7 +983,7 @@ where
                         .execute_export_query(
                             plan,
                             &request,
-                            runner.fetcher.as_ref(),
+                            runner.read_fetcher(),
                             identity,
                             &mut warnings,
                         )
@@ -930,7 +1013,7 @@ where
                         let result = runner
                             .execute_selects_internal(
                                 &selects,
-                                runner.fetcher.as_ref(),
+                                runner.read_fetcher().as_ref(),
                                 identity,
                                 &mut warnings,
                             )
