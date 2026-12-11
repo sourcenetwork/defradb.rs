@@ -4,8 +4,10 @@ kind configuration. Ordered fields retain direction; vectors retain names.
 The CLI forwards the wire response without projecting away ID or kind.
 Full-text creation is outside this CLI path. Its separate HTTP response
 shape is checked by the dynamic full-text create scenario.
-This models the HTTP go_description serializer, the CLI's index_fields
-parser and IndexNewArgs::execute in crates/entry-points/cli.
+Rust: `crates/surfaces/http/src/handlers/index/go_description.rs`
+`GoIndexDescription::serialize`,
+`crates/entry-points/cli/src/commands/client/index_fields.rs` `parse`, and
+`crates/entry-points/cli/src/commands/client/index.rs` `IndexNewArgs::execute`.
 The HTTP go_create_index handler and IndexAdapter preserve stored fields;
 serialize_listed_description keeps the existing listing configuration shape.
 -/

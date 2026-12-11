@@ -16,7 +16,7 @@
 \* handlers/index/go_description.rs serialize_listed_description.
 EXTENDS Naturals, Sequences
 \* Each flag is a guard removed by one RED configuration.
-CONSTANTS KeepId, KeepKind, KeepKindFields, KeepDirection, KeepListingShape
+CONSTANTS KeepId, KeepKind, KeepKindFields, KeepDirection, KeepListingShape, KeepTopFields
 \* The request and the response are kept separately to detect lossy adapters.
 VARIABLES phase, kind, requested, stored, response, listing
 \* All changing state, for stuttering and unchanged clauses.
@@ -68,7 +68,9 @@ Print == /\ phase = "served"
          \* A lossy normalization can erase the ID even though the server returned it.
          /\ response' = [response EXCEPT !.id = IF KeepId THEN @ ELSE 0,
                                         \* Or it can lose the top-level kind tag.
-                                        !.kind = IF KeepKind THEN @ ELSE "none"]
+                                        !.kind = IF KeepKind THEN @ ELSE "none",
+                                        \* Dropping the legacy top-level list must also be observable.
+                                        !.fields = IF KeepTopFields THEN @ ELSE <<>>]
          \* The printed JSON is the caller's final response.
          /\ phase' = "printed"
          \* Printing must not affect the request or database definition.
@@ -92,6 +94,8 @@ INV_Directions == phase # "request" => stored = requested
 INV_Identity == phase \in {"printed", "listed"} => response.id = 7 /\ response.kind = kind
 \* The non-deprecated kind fields describe the same index as the legacy fields.
 INV_KindFields == phase \in {"served", "printed", "listed"} => response.kindFields = KindFields(stored)
+\* Printing retains the complete top-level field list in its stored order.
+INV_TopFields == phase \in {"printed", "listed"} => response.fields = stored
 \* Listing retains stored fields without adopting create-only configuration fields.
 INV_Listing == phase = "listed" => listing.fields = requested /\ listing.kindFields = <<>>
 =============================================================================
