@@ -8,7 +8,8 @@
 //!
 //! ## Cargo features
 //!
-//! - `native` — native host (event channel). Default-on.
+//! - `native` — native host (event channel and provider-backed embeddings).
+//!   Default-on.
 //! - `vera` — on-chain document ACP. Default-on. Omit for local-only ACP.
 //! - `wasmtime-runtime` — Lens WASM execution. Default-on. Without it,
 //!   [`Node::set_migration`] returns an explicit error.

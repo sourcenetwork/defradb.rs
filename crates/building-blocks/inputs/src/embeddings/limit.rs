@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use super::{normalized_embedding_url, with_deadline, Client};
+use super::Client;
+#[cfg(feature = "embedding-http")]
+use super::{normalized_embedding_url, with_deadline};
 
 /// The input limit published for a supported model.
 ///
@@ -77,74 +79,84 @@ pub async fn reported_embedding_input_limit(
     api_key: &str,
     timeout: Duration,
 ) -> ReportedLimit {
-    let base = normalized_embedding_url(url);
-    let candidates = match provider {
-        "openai" => vec![
-            (format!("{base}/models/{model}"), None),
-            (format!("{base}/models"), None),
-        ],
-        "ollama" => vec![(
-            format!("{base}/show"),
-            Some(serde_json::json!({ "model": model })),
-        )],
-        _ => return ReportedLimit::None,
-    };
-    let exchange = async {
-        let mut unreachable = false;
-        for (endpoint, body) in candidates {
-            // Ollama serves `/show` only on POST.
-            let mut request = match provider {
-                "ollama" => client.post(&endpoint),
-                _ => client.get(&endpoint),
-            };
-            if provider == "openai" && !api_key.is_empty() {
-                request = request.bearer_auth(api_key);
-            }
-            let response = match body {
-                Some(body) => request.json(&body).send().await,
-                None => request.send().await,
-            };
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => {
-                    tracing::debug!(%endpoint, %error, "embedding input limit probe failed");
-                    unreachable = true;
+    #[cfg(not(feature = "embedding-http"))]
+    {
+        let _ = (client, provider, url, model, api_key, timeout);
+        ReportedLimit::Unreachable
+    }
+    #[cfg(feature = "embedding-http")]
+    {
+        let base = normalized_embedding_url(url);
+        let candidates = match provider {
+            "openai" => vec![
+                (format!("{base}/models/{model}"), None),
+                (format!("{base}/models"), None),
+            ],
+            "ollama" => vec![(
+                format!("{base}/show"),
+                Some(serde_json::json!({ "model": model })),
+            )],
+            _ => return ReportedLimit::None,
+        };
+        let exchange = async {
+            let mut unreachable = false;
+            for (endpoint, body) in candidates {
+                // Ollama serves `/show` only on POST.
+                let mut request = match provider {
+                    "ollama" => client.post(&endpoint),
+                    _ => client.get(&endpoint),
+                };
+                if provider == "openai" && !api_key.is_empty() {
+                    request = request.bearer_auth(api_key);
+                }
+                let response = match body {
+                    Some(body) => request.json(&body).send().await,
+                    None => request.send().await,
+                };
+                let response = match response {
+                    Ok(response) => response,
+                    Err(error) => {
+                        tracing::debug!(%endpoint, %error, "embedding input limit probe failed");
+                        unreachable = true;
+                        continue;
+                    }
+                };
+                let status = response.status();
+                if !status.is_success() {
+                    tracing::debug!(%endpoint, %status, "embedding input limit probe refused");
+                    unreachable |= transient(status.as_u16());
                     continue;
                 }
-            };
-            let status = response.status();
-            if !status.is_success() {
-                tracing::debug!(%endpoint, %status, "embedding input limit probe refused");
-                unreachable |= transient(status.as_u16());
-                continue;
+                let Ok(answer) = response.json::<serde_json::Value>().await else {
+                    tracing::debug!(%endpoint, "embedding input limit probe answered no JSON");
+                    unreachable = true;
+                    continue;
+                };
+                if let Some(limit) = reported_limit_for_model(&answer, model) {
+                    return ReportedLimit::Limit(limit);
+                }
             }
-            let Ok(answer) = response.json::<serde_json::Value>().await else {
-                tracing::debug!(%endpoint, "embedding input limit probe answered no JSON");
-                unreachable = true;
-                continue;
-            };
-            if let Some(limit) = reported_limit_for_model(&answer, model) {
-                return ReportedLimit::Limit(limit);
+            if unreachable {
+                ReportedLimit::Unreachable
+            } else {
+                ReportedLimit::None
             }
-        }
-        if unreachable {
+        };
+        with_deadline(timeout, exchange).await.unwrap_or_else(|_| {
+            tracing::debug!(%url, "embedding input limit probe ran out of time");
             ReportedLimit::Unreachable
-        } else {
-            ReportedLimit::None
-        }
-    };
-    with_deadline(timeout, exchange).await.unwrap_or_else(|_| {
-        tracing::debug!(%url, "embedding input limit probe ran out of time");
-        ReportedLimit::Unreachable
-    })
+        })
+    }
 }
 
 /// A status the embedding request itself would send again: a request
 /// timeout, rate limiting or a server error.
+#[cfg(any(feature = "embedding-http", test))]
 fn transient(status: u16) -> bool {
     matches!(status, 408 | 429) || (500..600).contains(&status)
 }
 
+#[cfg(any(feature = "embedding-http", test))]
 fn reported_limit_for_model(answer: &serde_json::Value, model: &str) -> Option<u32> {
     if let Some(entries) = answer.get("data").and_then(serde_json::Value::as_array) {
         return entries
@@ -162,6 +174,7 @@ fn reported_limit_for_model(answer: &serde_json::Value, model: &str) -> Option<u
     reported_limit(answer)
 }
 
+#[cfg(any(feature = "embedding-http", test))]
 fn reported_limit(answer: &serde_json::Value) -> Option<u32> {
     const NAMES: &[&str] = &[
         "max_input_tokens",

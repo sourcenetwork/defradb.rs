@@ -57,6 +57,7 @@ pub fn cut_to_chars(text: &str, chars: u32) -> &str {
 /// longer than the model takes: a client error, or the server error Ollama
 /// answers with, whose text names the context length, the input length or
 /// too many tokens.
+#[cfg(any(feature = "embedding-http", test))]
 pub(super) fn is_too_long(status: u16, body: &str) -> bool {
     const SIGNS: &[&str] = &[
         "context length",

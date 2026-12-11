@@ -7,7 +7,8 @@
 set -euo pipefail
 
 # Always one package: `-p defra-node`, `-p cli`, `-p db`, `-p ffi`,
-# `-p vera-delegation` or `-p defra-pinc`. Workspace trees are forbidden.
+# `-p defra-wasm`, `-p vera-delegation` or `-p defra-pinc`. Workspace trees
+# are forbidden.
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 assert_present() {
@@ -118,6 +119,9 @@ for target in all x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
     vera-client vera-domain vera-permission acp-light-client keyring edge cosmrs reqwest \
     ark-bls12-381 ark-ec ark-ff ark-serialize ark-poly jubjub borsh orbis-reporting imbl prost
 done
+
+# The browser build must not regain the provider HTTP client.
+assert_graph_free_of defra-wasm wasm32-unknown-unknown reqwest url idna
 
 # Unique crate names. Log only — not a gate and not binary size. Main may move.
 echo "defra-node default unique crate names: $(unique_crate_names)"
