@@ -189,6 +189,13 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 
 `order: [{Name: ASC}, {Age: DESC}]` sorts by the first entry and breaks ties with the next, in every ASC/DESC combination.
 
+# `defra.query.numeric.exact_comparison`: Adjacent large Int values filter and sort separately
+
+- **Parents:** ["go.query.simple"]
+- **Scenarios:** ["query::numeric_comparison::adjacent_large_ints_filter_and_sort_separately"]
+
+For documents with `Age` values `9007199254740992` and `9007199254740993`, `_eq` on either value matches only that document, `_gt` on the lower value matches only the higher one, and `_lt` on the higher value matches only the lower one. Ordering by `Age` puts the lower value first in ASC and the higher value first in DESC, even if a secondary sort would put them in the opposite order.
+
 # `go.query.simple.order.validation`: Invalid order arguments are rejected
 
 - **Parents:** ["go.query.simple.order"]
@@ -209,6 +216,15 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 - **Scenarios:** ["query.simple.with-average-with-order-succeeds", "query.simple.with-max-with-order-succeeds", "query.simple.with-min-with-order-succeeds", "query.simple.with-sum-with-order-succeeds"]
 
 Inside a document, `total: AVG(HeightM: {}, Age: {})` (and `MAX`, `MIN`, `SUM`) aggregates over the listed scalar fields of that document, and `order: {_alias: {total: DESC}}` / `ASC` sorts documents by that computed value.
+
+# `defra.query.numeric.empty_max_alias`: An empty relation's MAX is null, not zero
+
+- **Parents:** ["go.query.one_to_many.aggregate"]
+- **Scenarios:** ["query::numeric_comparison::an_empty_relation_max_is_not_zero"]
+
+For an author with no published books, `maxRating: MAX(published: {field: rating})` returns `null`. Filtering on `_alias: {maxRating: ...}` with a numeric bound never matches that null under `_lt`, `_leq`, `_gt`, or `_geq`, and `_eq: 0` does not match it either. Ordering by `_alias: {maxRating: ASC}` puts the empty author's row before authors with numeric maxima, including a maximum of zero.
+
+When the aggregate values tie, a secondary string key compares the strings themselves: `"Z\nEmpty"` sorts before `"Z Empty"`, not after it as the escaped JSON spelling would.
 
 # `go.query.simple.limit-offset`: `limit` and `offset`
 
