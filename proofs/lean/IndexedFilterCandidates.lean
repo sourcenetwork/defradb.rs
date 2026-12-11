@@ -3,7 +3,9 @@
    upsert adding after no match decides on every candidate instead.
    Models QueryRunner::decide_no_match and resolve_filter_to_doc_ids in
    crates/engine/query/src/runner/{filter_index,mutation_inputs}.rs.
-   Deletion markers and stored versions remain separate validated reads. -/
+   Deletion markers and stored versions remain separate validated reads.
+   The field-hint theorems assume no migration writeback; ACP can later
+   remove the raw matches without re-running the no-match decision. -/
 namespace IndexedFilterCandidates
 
 -- The policy for one candidate, after the entire filter result is known.
@@ -63,6 +65,19 @@ theorem matched_change_conflicts (anyMatched adds : Bool) :
 theorem empty_upsert_change_conflicts :
     conflicts ⟨false, false, true⟩ true = true := by
   -- The no-match decision validates the candidate before adding.
+  rfl
+
+-- The resolver requests the extra read only for an upsert with no raw match,
+-- before ACP filters the IDs handed to the mutation.
+def needsNoMatchRead (upsert rawMatch : Bool) : Bool :=
+  upsert && !rawMatch
+
+-- Removing the raw match from the visible targets does not add a decision read.
+theorem hidden_match_skips_no_match_read : needsNoMatchRead true true = false := by
+  rfl
+
+-- A genuine no-match upsert still validates the candidate fields it compares.
+theorem genuine_no_match_requires_read : needsNoMatchRead true false = true := by
   rfl
 
 end IndexedFilterCandidates

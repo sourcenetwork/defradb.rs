@@ -191,6 +191,8 @@ where
             }
         }
 
+        // ACP may later hide all matches and take the add branch. That does
+        // not turn the raw filter result into a decision that none matched.
         if undecided
             && matching_ids.is_empty()
             && mutation.mutation_type == crate::mapper::MutationType::Upsert

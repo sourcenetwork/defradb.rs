@@ -6,6 +6,10 @@
 # - an entry a pull request adds is printed as a warning naming that pull request.
 # A test belongs here or in known-failures/go-http.txt, never both.
 
+# Rust does not validate compared fields of other candidates when an indexed
+# upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
+testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
+
 # Go refuses indexes on accumulated counter fields, so it cannot create the
 # schema for the indexed truncate case. The unindexed case still runs on Go.
 testo collection::truncate::under_writers::truncate_finishes_while_writers_update_the_collection

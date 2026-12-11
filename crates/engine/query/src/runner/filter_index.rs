@@ -33,17 +33,16 @@ where
     ///
     /// The index narrows the candidates; the caller still matches `filter`
     /// against each document. The scan is a query read and decides nothing.
-    /// A fetcher with a candidate read reads the documents as the collection
-    /// scan this replaces reads them: a candidate's fields are not
-    /// validated, so a concurrent write of the fields of a document the
-    /// rest of the filter rejects is no conflict. Its deletion marker and
-    /// stored version still are, so a concurrent delete of any candidate
-    /// fails the commit, and in a writable transaction a candidate stored at
-    /// an older version is migrated and stored back. The caller owes the
-    /// decision: an update or delete reads each document it keeps again
-    /// before writing it, and [`Self::decide_no_match`] covers an upsert
-    /// that keeps none. A fetcher with no candidate read validates each
-    /// document, over `decided_on` alone when it can narrow the check.
+    /// The candidate read validates the deletion marker and stored version,
+    /// not the candidate fields. A concurrent delete of any candidate fails
+    /// the commit, but a field write to a rejected candidate normally does
+    /// not. An older candidate migrated and written back in a writable
+    /// transaction is an exception: the writeback validates the stored value.
+    /// The caller owes the decision: update, delete and matching upsert
+    /// reread each document they keep, and [`Self::decide_no_match`] covers
+    /// an upsert with no match before ACP filtering. A fetcher with no
+    /// candidate read validates each document, over `decided_on` alone
+    /// when it can narrow the check.
     pub(super) async fn index_filter_candidates(
         &self,
         collection: &CollectionVersion,

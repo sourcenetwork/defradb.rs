@@ -22,26 +22,29 @@
 \*     which may now match the filter, so two matching documents are stored.
 \*
 \* Three guards keep these promises:
-\*   - the candidate read is unvalidated (`get_parts(key, &[])`);
+\*   - the candidate field read is unvalidated (`get_parts(key, &[])`);
 \*   - T reads each matched document again, validated, before writing it;
 \*   - an upsert that matched nothing reads every candidate again, validated.
 \*
 \* The model leaves out the deletion marker and stored version of a
 \* candidate, which the candidate read validates as the collection scan
 \* does, and fields the filter does not compare, which no read here
-\* validates.
+\* validates. It covers current-version candidates without migration
+\* writeback. IndexedFilterHiddenMatch models the later ACP filtering.
 \*
 \* Rust:
 \*   crates/engine/query/src/runner/filter_index.rs
 \*     QueryRunner::index_filter_candidates (the candidate read) and
 \*     QueryRunner::decide_no_match (the upsert's decision on no match);
 \*   crates/database/db/src/read/lensed/fetcher/candidates.rs
-\*     LensedDocFetcher::get_candidates_by_ids_impl (the unvalidated read);
+\*     LensedDocFetcher::get_candidates_by_ids_impl (the field hint);
 \*   crates/engine/query/src/runner/mutation_inputs.rs
 \*     QueryRunner::resolve_filter_to_doc_ids (matching, and the call of
 \*     decide_no_match);
-\*   crates/engine/query/src/plan/mutation/update.rs UpdateNode::next
-\*     (the validated read of each matched document before its write).
+\*   crates/engine/query/src/plan/mutation/update.rs UpdateNode::next,
+\*   crates/engine/query/src/plan/mutation/delete.rs DeleteNode::next, and
+\*   crates/engine/query/src/plan/mutation/upsert.rs UpsertNode::upsert_by_id
+\*     (the validated read of each retained document before its write).
 
 \* ValidateCandidates: TRUE plants the bug where the candidate read counts.
 \* ValidateMatched: FALSE plants the bug where a matched document is written

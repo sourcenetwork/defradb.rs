@@ -12,6 +12,8 @@ use integration_test::m;
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
+mod acp;
+
 const CONFLICT: &str = "transaction conflict. Please retry";
 const RUNS: &str = "type Run { owner: String @index runId: String state: String note: String }";
 const WRITERS: usize = 16;
@@ -136,17 +138,27 @@ fn indexed_filter_updates_of_different_documents_all_commit() {
 #[test]
 #[mantra_macros::req_test("defra.index.update.filter-through-index")]
 fn a_matched_document_that_stops_matching_fails_an_indexed_filter_update() {
+    let filter = own_running(0);
+    matched_run_changes_before_commit(
+        format!(
+            r#"mutation {{ update_Run(filter: {filter}, input: {{note: "seen"}}) {{ runId }} }}"#
+        ),
+        "update_Run",
+    );
+}
+
+fn matched_run_changes_before_commit(mutation: String, field: &str) {
     TestCase::from_actions(vec![
         collection(),
         runs(2, "running"),
         TxnBegin::default().into(),
-        in_txn(
-            0,
-            &format!(
-                r#"mutation {{ update_Run(filter: {}, input: {{note: "seen"}}) {{ runId }} }}"#,
-                own_running(0)
-            ),
-        ),
+        Request {
+            request: mutation.into(),
+            txn: Some(0),
+            expected_data: json!({ (field): [{ "runId": "r00" }] }),
+            ..Default::default()
+        }
+        .into(),
         request(
             r#"mutation { update_Run(filter: {runId: {_eq: "r00"}}, input: {state: "cancelled"}) { runId } }"#,
             json!({ "update_Run": [{ "runId": "r00" }] }),
@@ -158,6 +170,28 @@ fn a_matched_document_that_stops_matching_fails_an_indexed_filter_update() {
         ])),
     ])
     .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.update.filter-through-index")]
+fn a_matched_document_that_stops_matching_fails_an_indexed_filter_delete() {
+    let filter = own_running(0);
+    matched_run_changes_before_commit(
+        format!("mutation {{ delete_Run(filter: {filter}) {{ runId }} }}"),
+        "delete_Run",
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.update.filter-through-index")]
+fn a_matched_document_that_stops_matching_fails_an_indexed_filter_upsert() {
+    let filter = own_running(0);
+    matched_run_changes_before_commit(
+        format!(
+            r#"mutation {{ upsert_Run(filter: {filter}, add: {{owner: "o", runId: "r00", state: "running"}}, update: {{note: "seen"}}) {{ runId }} }}"#,
+        ),
+        "upsert_Run",
+    );
 }
 
 /// A concurrent delete of the matched run fails the update's commit too.
