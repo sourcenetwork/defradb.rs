@@ -314,10 +314,10 @@ def sdk_versions(text):
     """Return the version of every published SDK crate a manifest depends on.
 
     A crate must be declared as `name = "x.y.z"` or, under any name, as `{ version = "x.y.z" }`
-    with optional `features`: a dev-dependency may need the same crate with a test-only feature.
-    Any other form, a crate under another name without a version, and one crate declared at two
-    versions are refused, not skipped. A crate's versions are returned once, however many times
-    it is declared.
+    with optional `features` and `default-features`: a crate may disable unneeded default features
+    or enable a test-only feature on a dev-dependency. Any other form, a crate under another name
+    without a version, and one crate declared at two versions are refused, not skipped. A crate's
+    versions are returned once, however many times it is declared.
     """
     versions = {}
     for name, spec in dependencies(text):
@@ -326,10 +326,15 @@ def sdk_versions(text):
             continue
         if isinstance(spec, str):
             version = spec
-        elif isinstance(spec, dict) and not set(spec) - {"package", "version", "features"}:
+        elif isinstance(spec, dict) and not set(spec) - {"package", "version", "features", "default-features"}:
             version = spec.get("version")
             features = spec.get("features", [])
-            if not isinstance(features, list) or not all(isinstance(feature, str) for feature in features):
+            default_features = spec.get("default-features", True)
+            if (
+                not isinstance(features, list)
+                or not all(isinstance(feature, str) for feature in features)
+                or not isinstance(default_features, bool)
+            ):
                 version = None
         else:
             version = None
