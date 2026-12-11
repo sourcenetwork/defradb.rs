@@ -425,3 +425,60 @@ fn a_template_embedding_that_reads_a_chunked_field_on_the_parent_is_refused() {
         "{err}"
     );
 }
+
+fn fulltext_on(field: &str) -> schema::FullTextIndexDescription {
+    schema::FullTextIndexDescription::new(field)
+}
+
+#[test]
+fn a_fulltext_of_a_chunked_field_on_the_parent_is_refused() {
+    let mut patched = article();
+    patched.fulltext_indexes.push(fulltext_on("body"));
+    let err = check(vec![article(), chunk()], vec![patched, chunk()]).unwrap_err();
+    assert!(
+        err.contains(
+            "a full-text index over a chunked field belongs to its chunk collection. Field: Article.body"
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unchanged_chunk_fulltext_passes() {
+    let mut indexed = chunk();
+    indexed.fulltext_indexes.push(fulltext_on("text"));
+    assert!(check(vec![article(), indexed.clone()], vec![article(), indexed]).is_ok());
+}
+
+#[test]
+fn changing_a_chunk_collections_fulltext_is_refused() {
+    let mut indexed = chunk();
+    indexed.fulltext_indexes.push(fulltext_on("text"));
+    let mut spanish = fulltext_on("text");
+    spanish.language = "spanish".into();
+    for patched in [vec![], vec![spanish]] {
+        let mut changed = indexed.clone();
+        changed.fulltext_indexes = patched;
+        let err = check(vec![article(), indexed.clone()], vec![article(), changed]).unwrap_err();
+        assert!(
+            err.contains(
+                "collection chunk settings cannot be mutated. Collection: Article__body_chunk, Changed: the @fulltext of a @chunk field"
+            ),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn the_chunk_fulltext_is_named_as_the_change() {
+    let mut indexed = chunk();
+    indexed.fulltext_indexes.push(fulltext_on("text"));
+    assert_eq!(
+        schema::chunk_settings_change(&chunk(), &indexed),
+        Some(ChunkSettingsChange::FullText)
+    );
+    assert_eq!(
+        schema::chunk_settings_change(&indexed, &chunk()),
+        Some(ChunkSettingsChange::FullText)
+    );
+}

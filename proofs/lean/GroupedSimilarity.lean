@@ -1,9 +1,20 @@
 /-!
 A reader asks for at most a fixed number of passages from each book. Each new
 passage is placed after the passages that rank at least as high. Keeping the
-front of that list must preserve rank order and fit the reader's limit.
+front of that list must preserve rank order and fit the reader's limit. A
+passage's rank comes from whichever scoring the reader selected, a vector
+similarity or a `BM25` over the chunk text; the ordering laws read only the
+number, so they hold for both.
 
-Code: crates/engine/query/src/plan/grouped_similarity.rs, insert_passage.
+A `BM25` adds one thing to that rank: it answers zero for a passage holding none
+of the query's terms, and a zero score then means the passage was not scored at
+all. The admission guard drops such a passage before any ranking looks at it, so
+the laws below never see one. `admitted_keeps_exactly` says the guard keeps
+exactly the rows it calls scored, `scored_kept` that a positive score survives
+it, and `unscored_dropped` that an unscored passage never reaches the page.
+
+Code: crates/engine/query/src/plan/grouped_similarity.rs, GroupedSimilarityNode::rank
+(the admission guard, `ZeroScore::NotScored`) and insert_passage.
 -/
 
 namespace GroupedSimilarity
@@ -35,6 +46,52 @@ theorem precedes_of_not {a b : Passage} (h : ¬ precedes a b) : precedes b a := 
   -- Either the other score is higher or the other ID is smaller at the same score.
   unfold precedes at *
   omega
+
+-- The admission guard `GroupedSimilarityNode::rank` runs before any ranking.
+-- Under `ZeroScore::NotScored`, which is what a `BM25` alias uses, a passage
+-- whose score is not positive holds none of the query's terms: the select never
+-- scored it, so it may not compete for a place on the page. Under
+-- `ZeroScore::Ranked`, which is what a vector similarity uses, a zero is a score
+-- like any other, so every row competes.
+def admits (notScored : Bool) (p : Passage) : Bool :=
+  !notScored || decide (0 < p.score)
+
+-- The guard's answer is yes exactly when the switch is off or the select scored the row.
+theorem admits_iff (notScored : Bool) (p : Passage) :
+    admits notScored p = true ↔ notScored = false ∨ 0 < p.score := by
+  -- Check the switch and the score, the guard's two keys, in that order.
+  unfold admits
+  simp
+
+-- The rows the guard lets through: the page is ranked from these alone.
+def admitted (notScored : Bool) (rows : List Passage) : List Passage :=
+  rows.filter (admits notScored)
+
+-- The guard keeps exactly the rows it calls scored: a row is on the page's list
+-- only if it was a row of the result and the guard answered yes for it.
+theorem admitted_keeps_exactly (notScored : Bool) (rows : List Passage) (p : Passage) :
+    p ∈ admitted notScored rows ↔ p ∈ rows ∧ admits notScored p = true := by
+  -- Filtering keeps a row exactly when the predicate holds of it.
+  unfold admitted
+  exact List.mem_filter
+
+-- A row the select scored survives the guard.
+theorem scored_kept (rows : List Passage) (p : Passage) (member : p ∈ rows)
+    (scored : 0 < p.score) : p ∈ admitted true rows := by
+  -- A positive score is the second half of the guard's question.
+  rw [admitted_keeps_exactly]
+  exact ⟨member, (admits_iff true p).mpr (Or.inr scored)⟩
+
+-- Under `NotScored`, a row without a positive score never reaches the ranking.
+theorem unscored_dropped (rows : List Passage) (p : Passage) (unscored : ¬ 0 < p.score) :
+    p ∉ admitted true rows := by
+  -- The guard's first key is the switch itself, so a row it refuses is dropped
+  -- whatever its score, and a row it keeps needs a score the passage has not got.
+  intro member
+  obtain ⟨-, kept⟩ := (admitted_keeps_exactly true rows p).mp member
+  rcases (admits_iff true p).mp kept with switchOff | positive
+  · exact absurd switchOff (by decide)
+  · exact unscored positive
 
 -- Walk past every passage Rust's partition predicate accepts.
 def insertRanked (incoming : Passage) : List Passage → List Passage
