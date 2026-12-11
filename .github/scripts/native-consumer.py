@@ -144,7 +144,32 @@ UNIT_NAMES = (
     "provider::exact_relationship::tests::real_light_client_reconciles_synchronously_and_maps_overtaken_errors",
     "provider::exact_relationship::tests::stale_cached_policy_root_evicts_and_succeeds_on_next_attempt",
     "provider::exact_relationship::tests::unauthorized_target_returns_denied_despite_concurrent_object_error",
+    "provider::foreign::tests::a_decision_at_another_state_is_not_kept_under_the_requested_key",
+    "provider::foreign::tests::a_home_is_read_only_once_its_genesis_is_proven",
+    "provider::foreign::home_tests::the_observer_keeps_an_unread_home_provable",
+    "provider::foreign::home_tests::the_observer_keeps_the_anchor_a_read_recorded_while_it_proved",
+    "provider::foreign::home_tests::an_answer_in_another_term_is_asked_again_and_never_counts",
+    "provider::foreign::home_tests::an_answer_at_another_historys_revision_never_counts",
+    "provider::foreign::home_tests::a_home_that_changes_history_during_a_read_refuses_the_answer",
+    "provider::foreign::home_tests::an_answer_at_a_stale_revision_is_unavailable",
+    "provider::foreign::home_tests::an_owner_answer_is_reused_within_its_verified_state",
+    "provider::foreign::home_tests::a_newer_answer_keeps_the_held_revision_readable",
+    "provider::foreign::home_tests::a_newer_owner_answer_is_not_cached_under_the_requested_state",
+    "provider::foreign::home_tests::an_answer_at_a_superseded_root_is_asked_again",
+    "provider::foreign::home_tests::an_answer_at_a_newer_proven_revision_counts",
+    "provider::foreign::home_tests::a_record_of_the_home_stays_cached_while_its_root_is_unchanged",
+    "provider::foreign::home_tests::a_cached_record_at_an_unchanged_root_is_read_at_the_fresh_height",
+    "provider::foreign::home_tests::a_home_that_changes_to_another_history_is_refused_for_good",
+    "provider::foreign::home_tests::a_home_on_the_configured_history_is_read_at_each_new_revision",
+    "provider::foreign::home_tests::a_home_serving_another_history_is_refused_before_any_evidence",
     "provider::genesis::tests::a_genesis_identity_is_taken_only_from_a_proven_first_block",
+    "provider::lineage::tests::a_revision_beyond_the_genesis_span_is_proven_from_an_anchor",
+    "provider::lineage::tests::a_proof_that_verifies_neither_genesis_is_retryable",
+    "provider::lineage::tests::a_read_that_started_earlier_does_not_drop_a_kept_anchor",
+    "provider::lineage::tests::a_pruned_home_proves_from_an_anchor_it_retains",
+    "provider::lineage::tests::a_revision_is_proven_from_the_newest_anchor_below_it",
+    "provider::lineage::tests::an_anchor_a_later_term_voided_refuses_nothing",
+    "provider::lineage::tests::another_history_under_the_same_key_is_refused",
     "provider::owed_request::tests::a_recorded_hash_names_the_request_and_bytes_alone_do_not",
     "provider::owed_request::tests::without_a_hash_the_bytes_name_the_request",
     "provider::reach::tests::a_transport_failure_is_told_from_an_answer",
@@ -161,6 +186,7 @@ UNIT_NAMES = (
     "provider::terms::tests::a_check_that_failed_closed_says_why_even_with_nothing_replayed",
     "provider::terms::tests::a_lost_policy_creation_is_named_with_its_creator",
     "provider::terms::tests::the_event_keeps_what_is_owed_again_and_the_cut_of_its_term",
+    "provider::signer_tests::a_create_left_in_the_journal_is_reported_for_its_policy",
     "provider::signer_tests::a_signature_vera_rs_would_refuse_is_never_sent",
     "provider::signer_tests::the_drainer_sends_nothing_while_the_provider_is_not_admitted",
     "provider::signer_tests::the_provider_signs_its_delegations_through_its_signer",
@@ -287,18 +313,31 @@ def git_pins(text):
 def sdk_versions(text):
     """Return the version of every published SDK crate a manifest depends on.
 
-    A crate must be declared as `name = "x.y.z"`. Any other form, and the crate under another name
-    (`package = "..."`), is refused, not skipped.
+    A crate must be declared as `name = "x.y.z"` or, under any name, as `{ version = "x.y.z" }`
+    with optional `features`: a dev-dependency may need the same crate with a test-only feature.
+    Any other form, a crate under another name without a version, and one crate declared at two
+    versions are refused, not skipped. A crate's versions are returned once, however many times
+    it is declared.
     """
-    versions = []
+    versions = {}
     for name, spec in dependencies(text):
         crate = spec.get("package", name) if isinstance(spec, dict) else name
         if crate not in SDK_CRATES:
             continue
-        if not isinstance(spec, str) or re.fullmatch(r"\d+\.\d+\.\d+", spec) is None:
+        if isinstance(spec, str):
+            version = spec
+        elif isinstance(spec, dict) and not set(spec) - {"package", "version", "features"}:
+            version = spec.get("version")
+            features = spec.get("features", [])
+            if not isinstance(features, list) or not all(isinstance(feature, str) for feature in features):
+                version = None
+        else:
+            version = None
+        if not isinstance(version, str) or re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
             raise Guard("published native SDK declarations must be plain versions")
-        versions.append(spec)
-    return versions
+        if versions.setdefault(crate, version) != version:
+            raise Guard("a published native SDK crate is declared at two versions")
+    return list(versions.values())
 
 
 def light_client_versions(text):

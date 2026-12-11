@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cid::Cid;
@@ -46,7 +46,7 @@ pub(crate) struct DeferredMerges {
     /// The composites awaiting each input.
     waiters: HopscotchMap<WaitKey, Arc<CidSet>, RandomState>,
     /// Released composites awaiting re-drive, in release order.
-    ready: SegQueue<MergeBlock>,
+    ready: SegQueue<Ready>,
     /// Composites in `ready` or being re-driven: the gate arrival re-drive and
     /// the sweep share, so neither merges a composite the other has taken.
     queued: CidSet,
@@ -56,6 +56,20 @@ pub(crate) struct DeferredMerges {
     /// indexing [`MAX_DEFERRED_COMPOSITES`] composites first. Zero means the
     /// production value.
     capacity: AtomicUsize,
+}
+
+pub(crate) struct Ready {
+    pub(crate) block: MergeBlock,
+    /// Only a home-state release is tied to a foreign route.
+    route_removed: Option<Arc<AtomicBool>>,
+}
+
+impl Ready {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.route_removed
+            .as_ref()
+            .is_some_and(|removed| removed.load(Ordering::Acquire))
+    }
 }
 
 #[derive(Clone)]
@@ -108,7 +122,10 @@ impl DeferredMerges {
             Some(entry) => entry.block,
             None => block,
         };
-        self.ready.push(queued);
+        self.ready.push(Ready {
+            block: queued,
+            route_removed: None,
+        });
         true
     }
 
@@ -195,6 +212,14 @@ impl DeferredMerges {
     }
 
     pub(crate) fn release(&self, merged: impl IntoIterator<Item = WaitKey>) {
+        self.release_with_route(merged, None);
+    }
+
+    fn release_with_route(
+        &self,
+        merged: impl IntoIterator<Item = WaitKey>,
+        route_removed: Option<&Arc<AtomicBool>>,
+    ) {
         for dependency in merged {
             let Some(waiters) = self.waiters.remove(&dependency) else {
                 continue;
@@ -206,7 +231,10 @@ impl DeferredMerges {
                     continue;
                 };
                 if self.queued.insert_if_absent(waiter, ()).is_none() {
-                    self.ready.push(entry.block);
+                    self.ready.push(Ready {
+                        block: entry.block,
+                        route_removed: route_removed.cloned(),
+                    });
                 }
             }
         }
@@ -228,10 +256,61 @@ impl DeferredMerges {
         released
     }
 
-    pub(crate) fn take_ready(&self) -> Option<MergeBlock> {
-        let block = self.ready.pop()?;
-        self.queued.remove(&block.cid);
-        Some(block)
+    /// Release every composite parked under an object of `policy`, as a
+    /// change of each object's relationships would: the home that owns the
+    /// policy has a new state, and any of its objects may have changed.
+    /// The policy matches however its hex identifier is spelled. Returns
+    /// how many objects were released.
+    pub(crate) fn release_policy(&self, policy: &str, route_removed: &Arc<AtomicBool>) -> usize {
+        if route_removed.load(Ordering::Acquire) {
+            return 0;
+        }
+        let keys = self.parked_under(policy);
+        let released = keys.len();
+        self.release_with_route(keys, Some(route_removed));
+        released
+    }
+
+    /// Forget every composite parked under an object of `policy`, which no
+    /// longer has a home whose state could let it in. It stays unmerged, so
+    /// the replication layer tries it again on its own retry clock, as it
+    /// does every change this index does not hold. Returns how many
+    /// composites were forgotten.
+    pub(crate) fn forget_policy(&self, policy: &str) -> usize {
+        let mut forgotten = 0;
+        for key in self.parked_under(policy) {
+            let Some(waiters) = self.waiters.get(&key) else {
+                continue;
+            };
+            for (waiter, ()) in waiters.iter() {
+                if self.take_entry(&waiter).is_some() {
+                    forgotten += 1;
+                }
+            }
+            self.waiters.remove(&key);
+        }
+        forgotten
+    }
+
+    /// How many objects of `policy` hold a parked composite.
+    pub(crate) fn objects_parked_under(&self, policy: &str) -> usize {
+        self.parked_under(policy).len()
+    }
+
+    /// The ACP objects of `policy` something is parked under.
+    fn parked_under(&self, policy: &str) -> Vec<WaitKey> {
+        self.waiters
+            .keys()
+            .filter(|key| {
+                matches!(key, WaitKey::AcpObject { policy: parked, .. } if same_policy(parked, policy))
+            })
+            .collect()
+    }
+
+    pub(crate) fn take_ready(&self) -> Option<Ready> {
+        let ready = self.ready.pop()?;
+        self.queued.remove(&ready.block.cid);
+        Some(ready)
     }
 
     /// Whether anything is waiting at all, so a path that could release a
@@ -302,6 +381,17 @@ impl DeferredMerges {
     }
 }
 
+/// Whether two spellings name one policy: policy identifiers are hex, which
+/// a caller may write with a `0x` prefix and in either case.
+fn same_policy(a: &str, b: &str) -> bool {
+    fn bare(id: &str) -> &str {
+        id.strip_prefix("0x")
+            .or_else(|| id.strip_prefix("0X"))
+            .unwrap_or(id)
+    }
+    bare(a).eq_ignore_ascii_case(bare(b))
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::sync::Arc;
@@ -358,10 +448,75 @@ mod tests {
             thread.join().unwrap();
         }
         let mut seen = rapidhash::RapidHashSet::default();
-        while let Some(block) = index.take_ready() {
+        while let Some(Ready { block, .. }) = index.take_ready() {
             assert!(seen.insert(block.cid), "{} was queued twice", block.cid);
         }
         assert_eq!(index.held.load(Ordering::Acquire), index.len());
+    }
+
+    /// A new state of a policy's home releases what is parked under that
+    /// policy's objects, and nothing parked under another policy or
+    /// deferred by governance.
+    #[test]
+    fn a_policys_new_state_releases_only_what_is_parked_under_it() {
+        let index = DeferredMerges::default();
+        index.park(block(1), WaitKey::acp_object("p", "r", "doc-1"), cid(1));
+        index.park(block(2), WaitKey::acp_object("p", "r", "doc-2"), cid(2));
+        index.park(block(3), WaitKey::acp_object("q", "r", "doc-3"), cid(3));
+        index.defer(block(4), vec![key(4)]);
+        assert_eq!(index.release_policy("p", &Arc::default()), 2);
+        assert_eq!(index.release_policy("p", &Arc::default()), 0);
+        let mut ready = Vec::new();
+        while let Some(Ready { block, .. }) = index.take_ready() {
+            ready.push(block.cid);
+        }
+        ready.sort();
+        let mut expected = vec![cid(1), cid(2)];
+        expected.sort();
+        assert_eq!(ready, expected);
+        assert_eq!(index.len(), 2);
+    }
+
+    /// A policy's new state releases what is parked under it however
+    /// either side spells its identifier.
+    #[test]
+    fn a_policys_new_state_releases_it_under_any_spelling() {
+        let index = DeferredMerges::default();
+        index.park(
+            block(1),
+            WaitKey::acp_object("0xABCD", "r", "doc-1"),
+            cid(1),
+        );
+        index.park(block(2), WaitKey::acp_object("abcd", "r", "doc-2"), cid(2));
+        assert_eq!(index.objects_parked_under("abcd"), 2);
+        assert_eq!(index.release_policy("0Xabcd", &Arc::default()), 2);
+        assert_eq!(index.objects_parked_under("ABCD"), 0);
+    }
+
+    /// Forgetting a policy drops what is parked under it, frees its slots
+    /// and releases nothing; what waits under another policy stays.
+    #[test]
+    fn forgetting_a_policy_drops_only_what_is_parked_under_it() {
+        let index = DeferredMerges::default();
+        index.park(block(1), WaitKey::acp_object("p", "r", "doc-1"), cid(1));
+        index.park(block(2), WaitKey::acp_object("P", "r", "doc-2"), cid(2));
+        index.park(block(3), WaitKey::acp_object("q", "r", "doc-3"), cid(3));
+        let removed = Arc::new(AtomicBool::new(false));
+        assert_eq!(index.release_policy("p", &removed), 2);
+        index.park(block(4), WaitKey::acp_object("p", "r", "doc-4"), cid(4));
+
+        removed.store(true, Ordering::Release);
+        assert_eq!(index.forget_policy("p"), 1);
+        assert_eq!(index.objects_parked_under("q"), 1);
+        assert_eq!(index.release_policy("q", &Arc::default()), 1);
+        assert_eq!(index.len(), 0);
+        let mut ready = Vec::new();
+        while let Some(entry) = index.take_ready() {
+            if !entry.is_cancelled() {
+                ready.push(entry.block.cid);
+            }
+        }
+        assert_eq!(ready, vec![cid(3)]);
     }
 
     /// The sweep releases what is parked under ACP objects, and nothing
@@ -376,7 +531,7 @@ mod tests {
         assert_eq!(index.release_parked(8), 1);
         assert_eq!(index.release_parked(8), 0);
         let mut ready = Vec::new();
-        while let Some(block) = index.take_ready() {
+        while let Some(Ready { block, .. }) = index.take_ready() {
             ready.push(block.cid);
         }
         ready.sort();
@@ -415,7 +570,7 @@ mod tests {
         assert_eq!(index.len(), MAX_WAITERS_PER_DEPENDENCY + 1);
         index.release([WaitKey::Composite(refused)]);
         assert_eq!(
-            index.take_ready().map(|block| block.cid),
+            index.take_ready().map(|ready| ready.block.cid),
             Some(cid(past + 1))
         );
         assert!(index
