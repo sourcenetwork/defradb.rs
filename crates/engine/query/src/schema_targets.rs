@@ -71,7 +71,7 @@ pub(crate) fn similarity_targets<'schema>(
     collection
         .fields
         .iter()
-        .chain(chunks.iter().map(Arc::as_ref).flat_map(|chunks| {
+        .chain(chunks.iter().map(Arc::as_ref).flat_map(move |chunks| {
             chunks
                 .vector_embeddings
                 .iter()

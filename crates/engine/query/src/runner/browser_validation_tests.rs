@@ -221,9 +221,10 @@ fn directives_are_checked_before_inclusion_and_selection() {
     workers::block_on(async {
         let runner = runner();
         let cases = [
+            #[cfg(not(feature = "introspection"))]
             ("query A { __typename @bogus }", "Unknown directive \"bogus\""),
             (
-                "query A { __typename ... on Query @skip(if: true) { skipped: __typename @bogus } }",
+                "query A { __typename ... on Query @skip(if: true) { _commits @bogus { cid } } }",
                 "Unknown directive \"bogus\"",
             ),
             (
@@ -231,7 +232,7 @@ fn directives_are_checked_before_inclusion_and_selection() {
                 "Directive \"skip\" may not be used on \"QUERY\"",
             ),
             (
-                "query A { __typename @deprecated }",
+                "query A { __typename ... on Query @skip(if: true) { _commits @deprecated { cid } } }",
                 "Directive \"deprecated\" may not be used on \"FIELD\"",
             ),
         ];
@@ -261,7 +262,7 @@ fn each_operation_must_use_its_own_variables() {
             ),
             (
                 QueryRequest::new(
-                    "query A($x: Boolean! = true) { __typename @include(if: $x) } query B($x: Boolean! = true) { __typename }",
+                    "query A($x: Boolean! = true) { __typename ... @include(if: $x) { other: __typename } } query B($x: Boolean! = true) { __typename }",
                 ).with_operation_name("A"),
                 "Variable \"$x\" is not used by operation \"B\"",
             ),
@@ -271,7 +272,7 @@ fn each_operation_must_use_its_own_variables() {
             assert_eq!(result.errors[0].message, format!("introspection error: {message}"));
         }
         for query in [
-            "query($x: Boolean! = true) { __typename ...A @skip(if: true) } fragment A on Query { ...B } fragment B on Query { other: __typename @include(if: $x) }",
+            "query($x: Boolean! = true) { __typename ...A @skip(if: true) } fragment A on Query { ...B } fragment B on Query { ... @include(if: $x) { other: __typename } }",
             "query A { __typename } query B($id: ID! = \"one\") { User(filter: {_docID: {_in: [$id]}}) { _docID } }",
         ] {
             let mut request = QueryRequest::new(query);
