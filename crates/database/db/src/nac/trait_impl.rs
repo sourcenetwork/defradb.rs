@@ -7,7 +7,10 @@ use identity::Did;
 
 use crate::nac::error::Result;
 
-use super::{NacCaller, NacInfo, NacManager, NacManagerApi, NacRelationshipRequest};
+use super::{
+    NacCaller, NacCollectionRelationshipRequest, NacInfo, NacManager, NacManagerApi,
+    NacRelationshipRequest,
+};
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -271,6 +274,30 @@ where
         request: &NacRelationshipRequest,
     ) -> crate::Result<bool> {
         Ok(NacManager::change_relationship_as(self, caller, request).await?)
+    }
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    async fn change_collection_relationship_in_txn(
+        &self,
+        view: datastore::NamespaceView,
+        caller: &NacCaller,
+        request: &NacCollectionRelationshipRequest,
+        collection_lookup: crate::Result<Option<String>>,
+    ) -> crate::Result<Option<(bool, String)>> {
+        if !self.transaction_store_bound || !self.nac.supports_transactions() {
+            return Ok(None);
+        }
+        let scoped = self.scoped(std::sync::Arc::new(
+            acp::zanzibar::store::TransactionZanzibarStore::new(view),
+        ));
+        scoped
+            .nac
+            .load()
+            .await
+            .map_err(|error| super::error::Error::Acp(error.to_string()))?;
+        scoped
+            .decide_collection_relationship(caller, request, collection_lookup)
+            .await
+            .map(Some)
     }
     async fn purge(&self, requestor: &Did) -> crate::Result<()> {
         Ok(NacManager::purge(self, requestor).await?)

@@ -5,7 +5,7 @@
 //! actor relationships. `enable` and the batch relationship route are Rust
 //! only.
 
-use axum::{extract::State, http::HeaderMap, response::IntoResponse, Json};
+use axum::{body::Bytes, extract::State, http::HeaderMap, response::IntoResponse, Json};
 
 use crate::error::{http_error_from_operation, HttpError};
 use crate::identity_extractor::ExtractIdentity;
@@ -20,6 +20,25 @@ pub struct GoNacRelationshipRequest {
     pub relation: String,
     /// Target actor DID.
     #[serde(rename = "TargetActor")]
+    pub target_actor: String,
+}
+
+/// Request body for collection-level NAC relationship operations.
+/// Uses PascalCase like [`GoNacRelationshipRequest`]:
+/// `{"Collection": "<name>", "Relation": "reader", "TargetActor": "<did>"}`.
+/// Omitted fields default to empty strings (matching Go's JSON unmarshaling)
+/// so the core enforces the documented refusal order without leaking collection
+/// existence.
+#[derive(Debug, serde::Deserialize)]
+pub struct CollectionNacRelationshipRequest {
+    /// Collection name.
+    #[serde(default, rename = "Collection")]
+    pub collection: String,
+    /// Relation name (`reader` only).
+    #[serde(default, rename = "Relation")]
+    pub relation: String,
+    /// Target actor DID (named DID only, never `*`).
+    #[serde(default, rename = "TargetActor")]
     pub target_actor: String,
 }
 
@@ -227,6 +246,70 @@ pub async fn go_remove_relationship(
     Ok(Json(DeleteActorRelationshipResult { record_found }))
 }
 
+/// Parse a required JSON object body without axum's `Json` extractor, so bodies
+/// sent without `Content-Type: application/json` are still decoded and
+/// malformed or non-object JSON (including `[]`, which derived `Deserialize`
+/// with `#[serde(default)]` would otherwise accept as a sequence) answers 400
+/// (Go's status) rather than 415 or 422.
+fn required_object_body<T>(body: &Bytes) -> crate::Result<T>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| HttpError::BadRequest(format!("invalid request body: {e}")))?;
+    if !value.is_object() {
+        return Err(HttpError::BadRequest(
+            "invalid request body: expected JSON object".to_string(),
+        ));
+    }
+    serde_json::from_value(value)
+        .map_err(|e| HttpError::BadRequest(format!("invalid request body: {e}")))
+}
+
+/// POST /api/v0/acp/collection/relationship. Grant `reader` on a collection to
+/// a named DID (`defra.acp.nac_collection_scope.grants`).
+pub async fn add_collection_relationship(
+    State(state): State<AppState>,
+    identity: ExtractIdentity,
+    headers: HeaderMap,
+    body: Bytes,
+) -> crate::Result<Json<AddActorRelationshipResult>> {
+    let body: CollectionNacRelationshipRequest = required_object_body(&body)?;
+    let context = super::txn_header::call_context(&identity, &headers)?;
+    let existed_already = state
+        .executor
+        .add_nac_collection_relationship_as(
+            &context,
+            &body.collection,
+            &body.relation,
+            &body.target_actor,
+        )
+        .await?;
+    Ok(Json(AddActorRelationshipResult { existed_already }))
+}
+
+/// DELETE /api/v0/acp/collection/relationship. Revoke `reader` on a collection
+/// from a named DID (`defra.acp.nac_collection_scope.revoke`).
+pub async fn remove_collection_relationship(
+    State(state): State<AppState>,
+    identity: ExtractIdentity,
+    headers: HeaderMap,
+    body: Bytes,
+) -> crate::Result<Json<DeleteActorRelationshipResult>> {
+    let body: CollectionNacRelationshipRequest = required_object_body(&body)?;
+    let context = super::txn_header::call_context(&identity, &headers)?;
+    let record_found = state
+        .executor
+        .delete_nac_collection_relationship_as(
+            &context,
+            &body.collection,
+            &body.relation,
+            &body.target_actor,
+        )
+        .await?;
+    Ok(Json(DeleteActorRelationshipResult { record_found }))
+}
+
 /// POST /api/v0/acp/node/disable. Go's `acpHandler.DisableNAC`.
 pub async fn disable(
     State(state): State<AppState>,
@@ -338,5 +421,198 @@ mod tests {
             executor.nac_relationships().is_empty(),
             "nothing is written"
         );
+    }
+
+    #[nuclei::test]
+    async fn collection_relationship_handlers_wire_pascal_case_body_and_results() {
+        let requestor = identity::Did::new("did:key:requestor").unwrap();
+        let target = identity::Did::new("did:key:target").unwrap();
+        let executor = Arc::new(MockQueryExecutor::new());
+        let state = AppStateBuilder::new(
+            Arc::clone(&executor) as Arc<dyn QueryExecutor>,
+            edge::testing::edge(),
+        )
+        .build();
+        let identity = ExtractIdentity::from_did(Some(requestor));
+        let payload = Bytes::from(
+            serde_json::to_vec(&serde_json::json!({
+                "Collection": "Notes",
+                "Relation": "reader",
+                "TargetActor": target.as_str(),
+            }))
+            .unwrap(),
+        );
+
+        let Json(first) = add_collection_relationship(
+            State(state.clone()),
+            identity.clone(),
+            HeaderMap::new(),
+            payload.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!first.existed_already);
+        assert_eq!(
+            executor.nac_collection_relationships(),
+            vec![("Notes".into(), "reader".into(), target.to_string())]
+        );
+
+        let Json(second) = add_collection_relationship(
+            State(state.clone()),
+            identity.clone(),
+            HeaderMap::new(),
+            payload.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(second.existed_already);
+
+        let Json(removed) = remove_collection_relationship(
+            State(state.clone()),
+            identity.clone(),
+            HeaderMap::new(),
+            payload.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(removed.record_found);
+        assert!(executor.nac_collection_relationships().is_empty());
+
+        let Json(missing) =
+            remove_collection_relationship(State(state), identity, HeaderMap::new(), payload)
+                .await
+                .unwrap();
+        assert!(!missing.record_found);
+
+        // Omitted JSON fields default to empty strings so the core enforces
+        // the documented refusal order instead of rejecting early.
+        let omitted: CollectionNacRelationshipRequest =
+            serde_json::from_value(serde_json::json!({})).expect("omitted fields default to empty");
+        assert_eq!(omitted.collection, "");
+        assert_eq!(omitted.relation, "");
+        assert_eq!(omitted.target_actor, "");
+    }
+
+    #[nuclei::test]
+    async fn collection_relationship_routes_decode_without_content_type_and_return_400_on_bad_json()
+    {
+        use axum::body::Body;
+        use axum::http::{Method, Request, StatusCode};
+        use tower::ServiceExt;
+
+        let executor = Arc::new(MockQueryExecutor::new());
+        let state = AppStateBuilder::new(
+            Arc::clone(&executor) as Arc<dyn QueryExecutor>,
+            edge::testing::edge(),
+        )
+        .build();
+        let router = crate::router::create_router_with_state(state);
+
+        let valid_body =
+            r#"{"Collection":"Notes","Relation":"reader","TargetActor":"did:key:target"}"#;
+
+        // Valid JSON sent without `Content-Type: application/json` (e.g. raw
+        // `curl -d`) is accepted rather than rejected with 415.
+        for method in [Method::POST, Method::DELETE] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri("/api/v0/acp/collection/relationship")
+                        .body(Body::from(valid_body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{method} without content-type should decode valid JSON"
+            );
+        }
+
+        // Malformed, empty, non-object, or wrong-typed bodies answer 400 (never
+        // axum `Json`'s 415 or 422), with or without `Content-Type`.
+        for method in [Method::POST, Method::DELETE] {
+            for (content_type, body) in [
+                (None, ""),
+                (None, "{not json"),
+                (None, "[]"),
+                (Some("application/json"), "{not json"),
+                (Some("application/json"), "[]"),
+                (Some("application/json"), r#"{"Collection":5}"#),
+            ] {
+                let mut builder = Request::builder()
+                    .method(method.clone())
+                    .uri("/api/v0/acp/collection/relationship");
+                if let Some(ct) = content_type {
+                    builder = builder.header("content-type", ct);
+                }
+                let response = router
+                    .clone()
+                    .oneshot(builder.body(Body::from(body)).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::BAD_REQUEST,
+                    "{method} content_type={content_type:?} body={body:?}"
+                );
+            }
+        }
+    }
+
+    #[nuclei::test]
+    async fn collection_relationship_routes_forward_and_validate_txn_header() {
+        use axum::body::Body;
+        use axum::http::{Method, Request, StatusCode};
+        use tower::ServiceExt;
+
+        let executor = Arc::new(MockQueryExecutor::new());
+        let state = AppStateBuilder::new(
+            Arc::clone(&executor) as Arc<dyn QueryExecutor>,
+            edge::testing::edge(),
+        )
+        .build();
+        let router = crate::router::create_router_with_state(state);
+
+        let valid_body =
+            r#"{"Collection":"Notes","Relation":"reader","TargetActor":"did:key:target"}"#;
+
+        for (method, txn) in [(Method::POST, "42"), (Method::DELETE, "42")] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri("/api/v0/acp/collection/relationship")
+                        .header("content-type", "application/json")
+                        .header("x-defradb-tx", txn)
+                        .body(Body::from(valid_body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{method} with valid tx");
+        }
+        assert_eq!(
+            executor.nac_collection_txns(),
+            vec![Some("42".to_string()), Some("42".to_string())]
+        );
+
+        let bad_tx = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v0/acp/collection/relationship")
+                    .header("content-type", "application/json")
+                    .header("x-defradb-tx", "not-a-number")
+                    .body(Body::from(valid_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_tx.status(), StatusCode::BAD_REQUEST);
     }
 }

@@ -1093,6 +1093,36 @@ pub trait QueryExecutor: MaybeSendSync {
         .into())
     }
 
+    /// [`TransactionRegistry::add_nac_collection_relationship_as`](crate::txn::TransactionRegistry::add_nac_collection_relationship_as).
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported by this executor",
+        )
+        .into())
+    }
+
+    /// [`TransactionRegistry::delete_nac_collection_relationship_as`](crate::txn::TransactionRegistry::delete_nac_collection_relationship_as).
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        let _ = (context, collection, relation, target_actor);
+        Err(TransactionError::not_supported(
+            "node access control is not supported by this executor",
+        )
+        .into())
+    }
+
     /// [`TransactionRegistry::set_migration_as`](crate::txn::TransactionRegistry::set_migration_as).
     async fn set_migration_as(
         &self,

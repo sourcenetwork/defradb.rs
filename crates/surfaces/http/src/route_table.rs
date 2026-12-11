@@ -174,6 +174,10 @@ pub const ROUTES: &[Route] = &[
     row_caller("/api/v0/acp/node/source-permission", POST, Dynamic),
     row("/api/v0/acp/node/disable", POST, Dynamic),
     row("/api/v0/acp/node/re-enable", POST, Dynamic),
+    // ACP Collection (collection-level NAC relationships; an unidentified
+    // caller is rejected in every node state, including under wildcard admin).
+    row_caller("/api/v0/acp/collection/relationship", POST, Dynamic),
+    row_caller("/api/v0/acp/collection/relationship", DELETE, Dynamic),
     // Backup
     row("/api/v0/backup/export", POST, Dynamic),
     row("/api/v0/backup/import", POST, Dynamic),
