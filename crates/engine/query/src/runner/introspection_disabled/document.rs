@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
 use graphql_parser::query::{
-    Definition, Document as ParsedDocument, FragmentDefinition, OperationDefinition, Selection,
-    SelectionSet, TypeCondition,
+    Definition, Directive, Document as ParsedDocument, FragmentDefinition, OperationDefinition,
+    Selection, SelectionSet, TypeCondition,
 };
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
 
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
-use crate::query_parse::variable_positions_disabled::Positions;
+use crate::query_parse::variable_positions_disabled::{OutputShape, Positions};
 
 pub(super) struct Document<'document, 'source> {
     pub fragments: RapidHashMap<String, &'document FragmentDefinition<'source, String>>,
@@ -26,31 +26,22 @@ pub(super) fn validate<'document, 'source>(
         fragments: RapidHashMap::new(),
         operations: Vec::new(),
     };
+    let mut operation_names = RapidHashSet::new();
     for definition in &document.definitions {
         match definition {
             Definition::Fragment(fragment) => {
-                if validated
-                    .fragments
-                    .insert(fragment.name.clone(), fragment)
-                    .is_some()
-                {
-                    return Err(QueryError::introspection(format!(
-                        "fragment {} is defined twice",
-                        fragment.name,
-                    )));
-                }
-                if let Some(directive) = fragment
-                    .directives
-                    .iter()
-                    .find(|directive| matches!(directive.name.as_str(), "skip" | "include"))
-                {
-                    return Err(QueryError::introspection(format!(
-                        "Directive \"{}\" may not be used on \"FRAGMENT_DEFINITION\"",
-                        directive.name,
-                    )));
-                }
+                validated.fragments.insert(fragment.name.clone(), fragment);
             }
-            Definition::Operation(operation) => validated.operations.push(operation),
+            Definition::Operation(operation) => {
+                if let Some(name) = super::operation_name_of(operation) {
+                    if !operation_names.insert(name) {
+                        return Err(QueryError::introspection(format!(
+                            "operation {name} is defined twice"
+                        )));
+                    }
+                }
+                validated.operations.push(operation);
+            }
         }
     }
     let mut types = built_in_types();
@@ -60,14 +51,22 @@ pub(super) fn validate<'document, 'source>(
     for definition in &document.definitions {
         let (selections, parent) = match definition {
             Definition::Fragment(fragment) => {
+                validate_directives(&fragment.directives, "FRAGMENT_DEFINITION")?;
                 let TypeCondition::On(condition) = &fragment.type_condition;
                 known_type(condition, &types)?;
                 (&fragment.selection_set, condition.as_str())
             }
             Definition::Operation(operation) => match operation {
-                OperationDefinition::Query(operation) => (&operation.selection_set, "Query"),
-                OperationDefinition::Mutation(operation) => (&operation.selection_set, "Mutation"),
+                OperationDefinition::Query(operation) => {
+                    validate_directives(&operation.directives, "QUERY")?;
+                    (&operation.selection_set, "Query")
+                }
+                OperationDefinition::Mutation(operation) => {
+                    validate_directives(&operation.directives, "MUTATION")?;
+                    (&operation.selection_set, "Mutation")
+                }
                 OperationDefinition::Subscription(operation) => {
+                    validate_directives(&operation.directives, "SUBSCRIPTION")?;
                     (&operation.selection_set, "Subscription")
                 }
                 OperationDefinition::SelectionSet(selections) => (selections, "Query"),
@@ -86,6 +85,30 @@ pub(super) fn validate<'document, 'source>(
         )));
     }
     Ok(validated)
+}
+
+fn validate_directives(directives: &[Directive<'_, String>], location: &str) -> Result<()> {
+    for directive in directives {
+        match directive.name.as_str() {
+            "skip" | "include"
+                if matches!(location, "FIELD" | "FRAGMENT_SPREAD" | "INLINE_FRAGMENT") =>
+            {
+                continue;
+            }
+            "skip" | "include" | "deprecated" | "specifiedBy" | "oneOf" => {
+                return Err(QueryError::introspection(format!(
+                    "Directive \"{}\" may not be used on \"{location}\"",
+                    directive.name,
+                )));
+            }
+            name => {
+                return Err(QueryError::introspection(format!(
+                    "Unknown directive \"{name}\""
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn known_type(name: &str, types: &RapidHashSet<String>) -> Result<()> {
@@ -119,6 +142,7 @@ fn validate_selections(
         for selection in &selections.items {
             match selection {
                 Selection::Field(field) => {
+                    validate_directives(&field.directives, "FIELD")?;
                     if field.name == "__typename" {
                         if let Some((argument, _)) = field.arguments.first() {
                             return Err(QueryError::introspection(format!(
@@ -132,12 +156,26 @@ fn validate_selections(
                             ));
                         }
                     }
-                    let output = parent
-                        .as_deref()
-                        .and_then(|parent| positions.output_type(parent, &field.name));
-                    pending.push((&field.selection_set, output));
+                    if !field.selection_set.items.is_empty() {
+                        let output = parent.as_deref().map_or(OutputShape::Unknown, |parent| {
+                            positions.output_shape(parent, &field.name)
+                        });
+                        match output {
+                            OutputShape::Leaf => {
+                                return Err(QueryError::introspection(format!(
+                                    "Field \"{}\" must not have a selection because it has no subfields.",
+                                    field.name,
+                                )));
+                            }
+                            OutputShape::Object(name) => {
+                                pending.push((&field.selection_set, Some(name)));
+                            }
+                            OutputShape::Unknown => pending.push((&field.selection_set, None)),
+                        }
+                    }
                 }
                 Selection::FragmentSpread(spread) => {
+                    validate_directives(&spread.directives, "FRAGMENT_SPREAD")?;
                     let fragment =
                         document
                             .fragments
@@ -152,6 +190,7 @@ fn validate_selections(
                     compatible(parent.as_deref(), condition, Some(&spread.fragment_name))?;
                 }
                 Selection::InlineFragment(fragment) => {
+                    validate_directives(&fragment.directives, "INLINE_FRAGMENT")?;
                     let output = match &fragment.type_condition {
                         Some(TypeCondition::On(condition)) => {
                             known_type(condition, types)?;
@@ -219,6 +258,14 @@ fn built_in_types() -> RapidHashSet<String> {
         "DocumentUpdate",
         "DocumentUpdatePage",
         "JsonConflict",
+        "__Schema",
+        "__Type",
+        "__Field",
+        "__InputValue",
+        "__EnumValue",
+        "__Directive",
+        "__TypeKind",
+        "__DirectiveLocation",
     ]
     .into_iter()
     .map(str::to_string)

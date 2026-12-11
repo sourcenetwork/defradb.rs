@@ -788,9 +788,10 @@ where
         variables: Option<&RapidHashMap<String, JsonValue>>,
         operation_name: Option<&str>,
     ) -> Result<JsonValue> {
-        let provider = self.effective_provider();
+        let document = crate::query_parse::parse_document(query)?;
         let mut collections = Vec::new();
-        if query.contains("fragment") || query.contains("...") {
+        if introspection::needs_collections(&document) {
+            let provider = self.effective_provider();
             for name in provider.list_collections().await? {
                 if let Some(collection) = provider.get_collection(&name).await? {
                     collections.push(collection);
@@ -798,7 +799,7 @@ where
             }
         }
         introspection::execute(
-            query,
+            &document,
             variables,
             operation_name,
             &collections,

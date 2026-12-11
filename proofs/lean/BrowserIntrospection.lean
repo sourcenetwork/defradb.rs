@@ -117,4 +117,78 @@ theorem unknown_operation_refused (names : List String) (target : String)
     (absent : target ∉ names) : choose names target = none := by
   -- The lookup's refusal branch follows from the absence proof.
   simp [choose, absent]
+-- A name already seen in this document cannot be inserted again.
+def insertFragment (seen : List String) (name : String) : Option (List String) :=
+  if name ∈ seen then none else some (name :: seen)
+
+-- Rejecting a repeated name prevents it from replacing the first body.
+theorem repeated_fragment_refused (seen : List String) (name : String)
+    (repeated : name ∈ seen) : insertFragment seen name = none := by
+  simp [insertFragment, repeated]
+
+-- Inserting a fresh name preserves uniqueness.
+theorem fresh_fragment_preserves_uniqueness (seen : List String) (name : String)
+    (unique : seen.Nodup) (fresh : name ∉ seen) :
+    insertFragment seen name = some (name :: seen) ∧ (name :: seen).Nodup := by
+  constructor
+  · simp [insertFragment, fresh]
+  · exact List.nodup_cons.mpr ⟨fresh, unique⟩
+
+-- A field known to be a leaf accepts only an empty child selection.
+-- An object or a field with no metadata does not fail this particular check.
+def childShapeValid (knownLeaf : Bool) (children : Nat) : Bool :=
+  !knownLeaf || children == 0
+
+-- A nonempty selection cannot be attached to a known leaf.
+theorem leaf_rejects_children (children : Nat) (nonempty : children ≠ 0) :
+    childShapeValid true children = false := by
+  simp [childShapeValid, nonempty]
+
+-- This guard does not reject a leaf without children or an object with children.
+theorem valid_child_shapes (children : Nat) :
+    childShapeValid true 0 = true ∧ childShapeValid false children = true := by
+  simp [childShapeValid]
+
+-- Operation names use the same insertion contract as fragment names.
+-- An already declared name cannot be added to the selection table.
+theorem repeated_operation_refused (seen : List String) (name : String)
+    (repeated : name ∈ seen) : insertFragment seen name = none :=
+  repeated_fragment_refused seen name repeated
+
+-- Only inclusion directives on selections pass executable placement validation.
+def directivePlacementValid (inclusion selection : Bool) : Bool :=
+  inclusion && selection
+
+-- A directive passes exactly when it is an inclusion directive on a selection.
+theorem legal_directive_placement (inclusion selection : Bool) :
+    directivePlacementValid inclusion selection = true ↔
+      inclusion = true ∧ selection = true := by
+  simp [directivePlacementValid]
+
+-- An operation's references are its own direct references and those in the
+-- fragment bodies transitively reached from that operation.
+def operationUses (direct : List String) (reachable : List (List String)) (name : String) : Prop :=
+  name ∈ direct ++ reachable.flatten
+
+-- A reachable fragment's reference counts for the operation that reaches it.
+theorem reachable_reference_counts (direct : List String) (reachable : List (List String))
+    (body : List String) (name : String) (reaches : body ∈ reachable) (uses : name ∈ body) :
+    operationUses direct reachable name := by
+  -- The flattened summaries contain every reference in a reachable body.
+  exact List.mem_append_right _ (List.mem_flatten.mpr ⟨body, reaches, uses⟩)
+
+-- No declaration is marked used when its operation never references a variable.
+theorem empty_operation_does_not_use_variables (name : String) :
+    ¬ operationUses [] [] name := by
+  simp [operationUses]
+
+-- Built-in introspection type names participate in document validation even
+-- though selecting an introspection field cannot deliver schema data.
+def schemaFragmentKnown (ordinary introspectionType : Bool) : Bool :=
+  ordinary || introspectionType
+
+-- A built-in introspection fragment is recognized without collection metadata.
+theorem schema_fragment_type_is_known : schemaFragmentKnown false true = true := by
+  rfl
+
 end BrowserIntrospection

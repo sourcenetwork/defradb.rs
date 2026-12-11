@@ -1,5 +1,5 @@
 use graphql_parser::query::{Definition, OperationDefinition, Selection, SelectionSet};
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
 use crate::error::{QueryError, Result};
 
@@ -31,6 +31,17 @@ struct Depths<'document> {
 
 /// Validates the longest fragment chain independently of field depth or execution skips.
 pub(crate) fn check(definitions: &[Definition<'_, String>], max_nesting: usize) -> Result<()> {
+    let mut seen = RapidHashSet::new();
+    for definition in definitions {
+        if let Definition::Fragment(fragment) = definition {
+            if !seen.insert(fragment.name.as_str()) {
+                return Err(QueryError::introspection(format!(
+                    "fragment {} is defined twice",
+                    fragment.name
+                )));
+            }
+        }
+    }
     super::check_fragment_cycles(definitions)?;
     let depths = analyze(definitions);
     if depths.maximum > max_nesting {

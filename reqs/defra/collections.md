@@ -506,6 +506,27 @@ The browser build executes ordinary GraphQL queries and returns `Query` for a ro
 
 Fragment references and type compatibility are validated throughout an introspection document before selecting an operation or applying `@skip` and `@include`. Skipped and unselected selections cannot hide an undefined or incompatible fragment. `Signature` remains a valid fragment type. A `__typename` field accepts neither arguments nor child selections. A Boolean directive variable uses its default only when absent; a supplied null or non-Boolean value is refused. Fragment nesting counts spreads and inline fragments, not fields. Each depth-checking pass summarizes each shared fragment body once; execution expands an included body at most once per operation. A skipped occurrence does not suppress a later included one. Ordinary variable positions, including array filters and directives below journal entries, keep native types.
 
+Before analyzing fragment depth, the browser rejects duplicate fragment definitions with `introspection error: fragment <name> is defined twice`, even if the duplicate introduces a cycle. This applies to both introspection and ordinary queries that validate variable positions. The feature-off regression is `runner::browser_validation_tests::duplicate_fragments_are_rejected_before_depth_analysis`.
+
+In a browser introspection document, a scalar or scalar-list field cannot have child selections, even in a skipped selection or an unselected operation. Apart from the existing `__typename` diagnostic, the error is `introspection error: Field "<field>" must not have a selection because it has no subfields.` A scalar without children and an object with children remain valid. Duplicate operation names fail with `introspection error: operation <name> is defined twice`, even when a different operation is selected. Distinct named operations remain selectable. The regressions are `runner::browser_validation_tests::scalar_children_cannot_hide_in_skipped_or_unselected_selections` and `runner::browser_validation_tests::operation_names_are_unique_before_selection`.
+
+Executable directives are checked throughout a browser introspection document, before operation selection or inclusion. Unknown names fail with `introspection error: Unknown directive "<name>"`. A known directive at the wrong location fails with `introspection error: Directive "<name>" may not be used on "<LOCATION>"`. The `skip` and `include` directives remain valid on fields, inline fragments and fragment spreads.
+
+Every variable declared in a browser introspection document must be used by its own operation, including references in nested arguments, directives, and transitively spread fragments. A skipped selection still counts; a reference only in another operation does not. An unused declaration fails with `introspection error: Variable "$<variable>" is not used`, with ` by operation "<name>"` appended for a named operation.
+
+Browser variable validation uses the native argument type for a relation into the current collection set, a parent collection's chunk embedding, and inline array selectors even when the collection or field name contains `__`. A mismatch reports `Variable "$<variable>" of type "<actual>" used in position expecting type "<expected>".` For example, a String cannot fill an inline count limit (Int), and a list of Strings cannot fill a Float32 embedding vector (`[Float32!]!`).
+
+Browser inline selector members are typed by the collection, aggregation field and argument actually selected, even when the selector's generated name is also used by another collection or field. For example, with `A.b: [Int!]` and a collection `A__b`, the inline `A { SUM(b: {order: $o}) }` expects `Ordering`, while the root `SUM(A__b: {order: $o})` expects `[A__bOrderArg]`. Native introspection type names are unchanged.
+
+A valid schema introspection selection using fragments on GraphQL introspection types (for example, `__Type`) gets the same disabled-feature error as an equivalent selection written without fragments. Selecting a separate operation with only root `__typename` still returns `Query`.
+
+# `defra.request.collection_set_introspection`: Relative relation IDs resolve within their collection set
+
+- **Parents:** ["defra.request"]
+- **Scenarios:** ["query::aggregate_introspection::relative_relation_ids_are_local_to_each_set"]
+
+In native introspection, independent cyclic collection sets can reuse relative member IDs. The relation's output and its filter and order inputs name the collection from the source's own set, never the member of another set with the same ID.
+
 # `defra.collection_version.merge_reindex_settlement`: Off-version merges settle their indexes after commit
 
 - **Scenarios:** ["index::owed_reindex::off_version_merge_settles_indexes", "index::owed_reindex::maintenance_retries_a_failed_rebuild_without_another_schema_change"]

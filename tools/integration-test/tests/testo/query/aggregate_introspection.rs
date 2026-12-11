@@ -5,10 +5,59 @@
 use integration_test::actions::{AddCollection, Request};
 use integration_test::m;
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::{json, Value};
 
 fn arg(name: &str, ty: &str) -> Value {
     json!({ "name": name, "type": { "name": ty } })
+}
+
+#[test]
+#[mantra_macros::req_test("defra.request.collection_set_introspection")]
+fn relative_relation_ids_are_local_to_each_set() {
+    let relation = |target: &str| {
+        json!({"fields": m::all(json!([
+            m::first_where("name", "peer", json!({
+                "name": "peer",
+                "type": {"name": target},
+                "args": m::contains(json!([arg("filter", &format!("{target}FilterArg"))]))
+            }))
+        ]))})
+    };
+    let input = |name: &str| {
+        json!({"inputFields": m::all(json!([
+            m::first_where("name", "peer", arg("peer", name))
+        ]))})
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
+        ..TestCase::from_actions(vec![
+            AddCollection {
+                sdl: r#"type A { name: String peer: B @relation(name: "ab") }
+                        type B { name: String peer: A @relation(name: "ba") }
+                        type X { name: String peer: Y @relation(name: "xy") }
+                        type Y { name: String peer: X @relation(name: "yx") }"#.into(),
+                ..Default::default()
+            }.into(),
+            Request {
+                request: r#"{
+                    a: __type(name: "A") { fields { name type { name } args { name type { name } } } }
+                    x: __type(name: "X") { fields { name type { name } args { name type { name } } } }
+                    af: __type(name: "AFilterArg") { inputFields { name type { name } } }
+                    xf: __type(name: "XFilterArg") { inputFields { name type { name } } }
+                    ao: __type(name: "AOrderArg") { inputFields { name type { name } } }
+                    xo: __type(name: "XOrderArg") { inputFields { name type { name } } }
+                }"#.into(),
+                expected_data: json!({
+                    "a": relation("B"), "x": relation("Y"),
+                    "af": input("BFilterArg"), "xf": input("YFilterArg"),
+                    "ao": input("BOrderArg"), "xo": input("YOrderArg"),
+                }),
+                ..Default::default()
+            }.into(),
+        ])
+    }.execute();
 }
 
 #[test]

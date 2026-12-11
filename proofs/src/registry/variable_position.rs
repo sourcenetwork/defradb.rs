@@ -5,6 +5,15 @@ pub(super) const CRATES: &str = "query";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Variable positions",
+        name: "VariablePosition.relative_keys_separate_sets / chunk_does_not_shadow_parent / unrelated_chunk_excluded / inline_order_ignores_wire_collision",
+        axis: Lean,
+        anchor: "crates/engine/query/src/schema_targets.rs RelationNames::lookup, similarity_targets; crates/engine/query/src/query_parse/variable_positions_disabled.rs Positions::selector_input, Walk::argument",
+        model_ref: "VariablePosition (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/query/src/query_parse/variable_position_tests.rs cyclic_sets_keep_their_own_variable_positions, chunk_and_delimited_selectors_keep_native_variable_positions, colliding_selector_names_keep_their_argument_context; tools/integration-test/tests/testo/query/aggregate_introspection.rs relative_relation_ids_are_local_to_each_set",
+    },
+    Property {
+        family: "Variable positions",
         name: "Declared types respect wrappers, defaults, nested commit links, aggregate enums and signature/journal directives",
         axis: Lean,
         anchor: "crates/engine/query/src/query_parse/variable_positions.rs compatible, Walk::value; crates/engine/query/src/query_parse/variable_positions_disabled.rs compatible, Walk::value",

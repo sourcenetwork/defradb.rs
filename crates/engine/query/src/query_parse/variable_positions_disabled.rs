@@ -8,12 +8,14 @@ use std::sync::Arc;
 
 use crate::error::{QueryError, Result};
 use crate::limits::QueryLimits;
+use crate::schema_targets::{similarity_targets, RelationNames};
 
 pub(crate) fn check<'document, 'source>(
     document: &'document Document<'source, String>,
     collections: &[Arc<CollectionVersion>],
     limits: QueryLimits,
 ) -> Result<()> {
+    super::fragment_depth::check(&document.definitions, limits.max_fragment_nesting)?;
     let fragments = document
         .definitions
         .iter()
@@ -22,7 +24,6 @@ pub(crate) fn check<'document, 'source>(
             Definition::Operation(_) => None,
         })
         .collect::<RapidHashMap<_, _>>();
-    super::fragment_depth::check(&document.definitions, limits.max_fragment_nesting)?;
 
     let positions = Positions::new(collections);
     for definition in &document.definitions {
@@ -71,34 +72,54 @@ fn fragment_depth_error(max_nesting: usize) -> QueryError {
     ))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OutputShape {
+    Unknown,
+    Leaf,
+    Object(String),
+}
+
+enum SelectorInput<'field> {
+    InlineCount(&'field ScalarArrayKind),
+    InlineNumeric(&'field ScalarArrayKind),
+    Similarity(&'field ScalarArrayKind),
+    VersionCount,
+}
+
+impl SelectorInput<'_> {
+    fn input_field(&self, field: &str) -> Option<String> {
+        match self {
+            Self::InlineCount(array) | Self::InlineNumeric(array) => match field {
+                "filter" => Some(filter_arg_for_array(array)),
+                "limit" | "offset" => Some("Int".to_string()),
+                "order" if matches!(self, Self::InlineNumeric(_)) => Some("Ordering".to_string()),
+                _ => None,
+            },
+            Self::Similarity(array) => match field {
+                "vector" => Some(format!("[{}!]!", scalar_name(&array.element_kind()))),
+                "metric" => Some("VectorDistanceMetric".to_string()),
+                _ => None,
+            },
+            Self::VersionCount => matches!(field, "limit" | "offset").then(|| "Int".to_string()),
+        }
+    }
+}
+
 pub(crate) struct Positions<'a> {
     collections: RapidHashMap<&'a str, &'a CollectionVersion>,
-    id_to_name: RapidHashMap<String, String>,
+    all_collections: &'a [Arc<CollectionVersion>],
+    relation_names: RelationNames<'a>,
 }
 
 impl<'a> Positions<'a> {
     pub(crate) fn new(collections: &'a [Arc<CollectionVersion>]) -> Self {
-        let collections = collections
-            .iter()
-            .map(|collection| (collection.name.as_str(), collection.as_ref()))
-            .collect::<RapidHashMap<_, _>>();
-        let mut id_to_name = collections
-            .values()
-            .map(|collection| (collection.collection_id.clone(), collection.name.clone()))
-            .collect::<RapidHashMap<_, _>>();
-        for collection in collections.values() {
-            if !collection.version_id.is_empty() {
-                id_to_name
-                    .entry(collection.version_id.clone())
-                    .or_insert_with(|| collection.name.clone());
-            }
-            if let Some(set) = &collection.collection_set {
-                id_to_name.insert(set.relative_id.to_string(), collection.name.clone());
-            }
-        }
         Self {
-            collections,
-            id_to_name,
+            collections: collections
+                .iter()
+                .map(|collection| (collection.name.as_str(), collection.as_ref()))
+                .collect(),
+            all_collections: collections,
+            relation_names: RelationNames::new(collections),
         }
     }
 
@@ -156,9 +177,40 @@ impl<'a> Positions<'a> {
         }
     }
 
-    pub(crate) fn output_type(&self, parent: &str, field: &str) -> Option<String> {
-        self.field(parent, field)
-            .and_then(|position| position.return_type)
+    pub(crate) fn output_shape(&self, parent: &str, field: &str) -> OutputShape {
+        if matches!(
+            (parent, field),
+            (
+                "Commit",
+                "cid"
+                    | "collectionID"
+                    | "collectionVersionId"
+                    | "delta"
+                    | "docID"
+                    | "fieldName"
+                    | "height"
+            ) | ("Signature", "identity" | "type" | "value")
+                | (
+                    "DocumentArrivalPage" | "DocumentUpdatePage",
+                    "head" | "next"
+                )
+                | ("DocumentArrival", "cursor" | "docID")
+                | ("DocumentUpdate", "cursor" | "docID" | "cid")
+                | (
+                    "JsonConflict",
+                    "path" | "cid" | "height" | "value" | "deleted"
+                )
+        ) {
+            return OutputShape::Leaf;
+        }
+        match self.field(parent, field) {
+            Some(FieldPosition {
+                return_type: Some(name),
+                ..
+            }) => OutputShape::Object(name),
+            Some(_) => OutputShape::Leaf,
+            None => OutputShape::Unknown,
+        }
     }
 
     fn query_field(&self, name: &str) -> Option<FieldPosition> {
@@ -307,7 +359,7 @@ impl<'a> Positions<'a> {
                             format!("{}__{}__CountSelector", coll_name, field.name),
                         )),
                         _ => self
-                            .relation_target(&field.kind, coll_name)
+                            .relation_target(&field.kind, collection)
                             .filter(|(_, is_array)| *is_array)
                             .map(|(target, _)| {
                                 (field.name.clone(), format!("{target}__CountSelector"))
@@ -336,7 +388,7 @@ impl<'a> Positions<'a> {
                             format!("{}__{}__NumericSelector", coll_name, field.name),
                         )),
                         _ => self
-                            .relation_target(&field.kind, coll_name)
+                            .relation_target(&field.kind, collection)
                             .filter(|(_, is_array)| *is_array)
                             .map(|(target, _)| {
                                 (field.name.clone(), format!("{target}__NumericSelector"))
@@ -350,9 +402,7 @@ impl<'a> Positions<'a> {
                 });
             }
             "SIMILARITY" => {
-                let args = collection
-                    .fields
-                    .iter()
+                let args = similarity_targets(collection, self.all_collections)
                     .filter_map(|field| match &field.kind {
                         FieldKind::ScalarArray(array) if is_numeric_array(array) => Some((
                             field.name.clone(),
@@ -382,11 +432,11 @@ impl<'a> Positions<'a> {
         }
 
         let field = collection.field_by_name(name)?;
-        if let Some((target, is_array)) = self.relation_target(&field.kind, coll_name) {
+        if let Some((target, is_array)) = self.relation_target(&field.kind, collection) {
             Some(FieldPosition {
-                return_type: Some(target.clone()),
+                return_type: Some(target.to_string()),
                 args: if is_array {
-                    list_join_args(&target)
+                    list_join_args(target)
                 } else {
                     vec![("filter".into(), format!("{target}FilterArg"))]
                 },
@@ -399,33 +449,12 @@ impl<'a> Positions<'a> {
         }
     }
 
-    fn relation_target(&self, kind: &FieldKind, current_name: &str) -> Option<(String, bool)> {
-        let (target, is_array) = match kind {
-            FieldKind::Relation {
-                collection_id,
-                is_array,
-            } => (collection_id.as_str(), *is_array),
-            FieldKind::SelfRef {
-                relative_id,
-                is_array,
-            } => (
-                if relative_id.is_empty() {
-                    current_name
-                } else {
-                    relative_id.as_str()
-                },
-                *is_array,
-            ),
-            FieldKind::Named { name, is_array } => (name.as_str(), *is_array),
-            _ => return None,
-        };
-        Some((
-            self.id_to_name
-                .get(target)
-                .cloned()
-                .unwrap_or_else(|| target.to_string()),
-            is_array,
-        ))
+    fn relation_target<'collection>(
+        &'collection self,
+        kind: &'collection FieldKind,
+        collection: &'collection CollectionVersion,
+    ) -> Option<(&'collection str, bool)> {
+        self.relation_names.target(collection, kind)
     }
 
     fn input_field(&self, input: &str, field: &str) -> Option<String> {
@@ -459,20 +488,6 @@ impl<'a> Positions<'a> {
         }
         if let Some(collection_name) = input.strip_suffix("MutationInputArg") {
             return self.mutation_input_field(collection_name, field);
-        }
-        if input.ends_with("___version__CountSelector") {
-            return matches!(field, "limit" | "offset").then(|| "Int".to_string());
-        }
-        if let Some((collection_name, suffix)) = input.split_once("__") {
-            if let Some(field_name) = suffix.strip_suffix("__CountSelector") {
-                return self.inline_count_field(collection_name, field_name, field);
-            }
-            if let Some(field_name) = suffix.strip_suffix("__NumericSelector") {
-                return self.inline_numeric_field(collection_name, field_name, field);
-            }
-            if let Some(field_name) = suffix.strip_suffix("__SimilaritySelector") {
-                return self.similarity_field(collection_name, field_name, field);
-            }
         }
         if let Some(collection_name) = input.strip_suffix("__CountSelector") {
             return match field {
@@ -514,7 +529,7 @@ impl<'a> Positions<'a> {
             return Some("IDOperatorBlock".to_string());
         }
         let description = collection.field_by_name(field)?;
-        filter_type_for_kind(&description.kind, &self.id_to_name, collection_name)
+        filter_type_for_kind(&description.kind, &self.relation_names, collection)
     }
 
     fn order_field(&self, collection_name: &str, field: &str) -> Option<String> {
@@ -523,7 +538,7 @@ impl<'a> Positions<'a> {
         }
         let collection = self.collections.get(collection_name)?;
         let description = collection.field_by_name(field)?;
-        if let Some((target, is_array)) = self.relation_target(&description.kind, collection_name) {
+        if let Some((target, is_array)) = self.relation_target(&description.kind, collection) {
             return (!is_array).then(|| format!("{target}OrderArg"));
         }
         Some("Ordering".to_string())
@@ -535,57 +550,39 @@ impl<'a> Positions<'a> {
         (field != "_docID").then(|| mutation_input_type(&description.kind))
     }
 
-    fn inline_count_field(
+    fn selector_input(
         &self,
-        collection_name: &str,
-        field_name: &str,
+        parent: &str,
         field: &str,
-    ) -> Option<String> {
-        let collection = self.collections.get(collection_name)?;
-        let description = collection.field_by_name(field_name)?;
-        let FieldKind::ScalarArray(array) = &description.kind else {
+        argument: &str,
+    ) -> Option<SelectorInput<'_>> {
+        if matches!(parent, "Query" | "Mutation" | "Subscription")
+            || !matches!(
+                field,
+                "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" | "SIMILARITY"
+            )
+        {
             return None;
-        };
-        match field {
-            "filter" => Some(filter_arg_for_array(array)),
-            "limit" | "offset" => Some("Int".to_string()),
-            _ => None,
         }
-    }
-
-    fn inline_numeric_field(
-        &self,
-        collection_name: &str,
-        field_name: &str,
-        field: &str,
-    ) -> Option<String> {
-        let collection = self.collections.get(collection_name)?;
-        let description = collection.field_by_name(field_name)?;
-        let FieldKind::ScalarArray(array) = &description.kind else {
-            return None;
-        };
-        match field {
-            "filter" => Some(filter_arg_for_array(array)),
-            "limit" | "offset" => Some("Int".to_string()),
-            "order" => Some("Ordering".to_string()),
-            _ => None,
+        let collection = self.collections.get(parent)?;
+        if field == "COUNT" && argument == "_version" && collection.query.is_none() {
+            return Some(SelectorInput::VersionCount);
         }
-    }
-
-    fn similarity_field(
-        &self,
-        collection_name: &str,
-        field_name: &str,
-        field: &str,
-    ) -> Option<String> {
-        let collection = self.collections.get(collection_name)?;
-        let description = collection.field_by_name(field_name)?;
+        let description = collection.field_by_name(argument).or_else(|| {
+            if field != "SIMILARITY" || collection.chunked_fields.is_empty() {
+                return None;
+            }
+            collection
+                .chunk_embedding(argument, self.all_collections.iter().map(Arc::as_ref))?
+                .field_by_name(argument)
+        })?;
         let FieldKind::ScalarArray(array) = &description.kind else {
             return None;
         };
         match field {
-            "vector" => Some(format!("[{}!]!", scalar_name(&array.element_kind()))),
-            "metric" => Some("VectorDistanceMetric".to_string()),
+            "COUNT" => Some(SelectorInput::InlineCount(array)),
+            "SIMILARITY" if is_numeric_array(array) => Some(SelectorInput::Similarity(array)),
+            _ if is_numeric_array(array) => Some(SelectorInput::InlineNumeric(array)),
             _ => None,
         }
     }
@@ -604,6 +601,29 @@ struct Walk<'a, 'document, 'source> {
 }
 
 impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
+    fn argument(
+        &self,
+        parent: &str,
+        field: &str,
+        argument: &str,
+        value: &Value<'source, String>,
+        expected: &str,
+    ) -> Result<()> {
+        // A whole selector variable still uses the public GraphQL type name.
+        if let (Value::Object(fields), Some(selector)) = (
+            value,
+            self.positions.selector_input(parent, field, argument),
+        ) {
+            for (name, value) in fields {
+                if let Some(expected) = selector.input_field(name) {
+                    self.value(value, &expected)?;
+                }
+            }
+            return Ok(());
+        }
+        self.value(value, expected)
+    }
+
     fn value(&self, value: &Value<'source, String>, expected: &str) -> Result<()> {
         let mut pending = vec![(value, expected.to_string())];
         while let Some((value, expected)) = pending.pop() {
@@ -696,7 +716,7 @@ impl<'a, 'document, 'source> Walk<'a, 'document, 'source> {
                                         .flatten()
                                 });
                             if let Some(expected) = expected {
-                                self.value(value, expected)?;
+                                self.argument(&parent, &field.name, name, value, expected)?;
                             }
                         }
                         if let Some(return_type) = position.return_type {
@@ -810,44 +830,31 @@ fn mutation_input_type(kind: &FieldKind) -> String {
 
 fn filter_type_for_kind(
     kind: &FieldKind,
-    id_to_name: &RapidHashMap<String, String>,
-    current_name: &str,
+    relation_names: &RelationNames<'_>,
+    collection: &CollectionVersion,
 ) -> Option<String> {
-    let target = match kind {
-        FieldKind::Scalar(scalar) => {
-            return Some(
-                match scalar.base_kind() {
-                    ScalarKind::DocID => "IDOperatorBlock",
-                    ScalarKind::NillableString | ScalarKind::NillableBlob | ScalarKind::None => {
-                        "StringOperatorBlock"
-                    }
-                    ScalarKind::NillableInt => "IntOperatorBlock",
-                    ScalarKind::NillableFloat64 => "Float64OperatorBlock",
-                    ScalarKind::NillableFloat32 => "Float32OperatorBlock",
-                    ScalarKind::NillableBool => "BooleanOperatorBlock",
-                    ScalarKind::NillableDateTime => "DateTimeOperatorBlock",
-                    ScalarKind::NillableJson => "JSON",
-                    _ => "StringOperatorBlock",
+    match kind {
+        FieldKind::Scalar(scalar) => Some(
+            match scalar.base_kind() {
+                ScalarKind::DocID => "IDOperatorBlock",
+                ScalarKind::NillableString | ScalarKind::NillableBlob | ScalarKind::None => {
+                    "StringOperatorBlock"
                 }
-                .to_string(),
-            );
-        }
-        FieldKind::ScalarArray(array) => return Some(list_filter_name(array).to_string()),
-        FieldKind::Relation { collection_id, .. } => collection_id.as_str(),
-        FieldKind::SelfRef { relative_id, .. } => {
-            if relative_id.is_empty() {
-                current_name
-            } else {
-                relative_id.as_str()
+                ScalarKind::NillableInt => "IntOperatorBlock",
+                ScalarKind::NillableFloat64 => "Float64OperatorBlock",
+                ScalarKind::NillableFloat32 => "Float32OperatorBlock",
+                ScalarKind::NillableBool => "BooleanOperatorBlock",
+                ScalarKind::NillableDateTime => "DateTimeOperatorBlock",
+                ScalarKind::NillableJson => "JSON",
+                _ => "StringOperatorBlock",
             }
-        }
-        FieldKind::Named { name, .. } => name.as_str(),
-        _ => return None,
-    };
-    Some(format!(
-        "{}FilterArg",
-        id_to_name.get(target).map_or(target, String::as_str)
-    ))
+            .to_string(),
+        ),
+        FieldKind::ScalarArray(array) => Some(list_filter_name(array).to_string()),
+        _ => relation_names
+            .target(collection, kind)
+            .map(|(target, _)| format!("{target}FilterArg")),
+    }
 }
 
 fn list_filter_name(array: &ScalarArrayKind) -> &'static str {

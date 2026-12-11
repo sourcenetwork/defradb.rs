@@ -135,4 +135,37 @@ theorem version_count_refuses_string :
   -- The schema names Int at the position, so String is a mismatch.
   decide
 
+-- Rust: schema_targets.rs RelationNames::lookup keys relative IDs by their set.
+-- Two sets can reuse the same member number without sharing a lookup key.
+theorem relative_keys_separate_sets (first second : String) (id : Int) (different : first ≠ second) :
+    (first, id) ≠ (second, id) := by
+  -- Equal keys would have equal first components, contrary to the premise.
+  intro equal
+  exact different (congrArg Prod.fst equal)
+
+-- Rust: schema_targets.rs similarity_targets acquires only missing targets.
+-- An owning collection's own field wins even when a chunk has a candidate.
+def chunkTargetAllowed (ownField belongsToParent embedsField : Bool) : Bool :=
+  !ownField && belongsToParent && embedsField
+
+-- A chunk target can never shadow a field already on the parent.
+theorem chunk_does_not_shadow_parent (belongsToParent embedsField : Bool) :
+    chunkTargetAllowed true belongsToParent embedsField = false := by
+  rfl
+
+-- A chunk from another parent can never supply the selector's field.
+theorem unrelated_chunk_excluded (embedsField : Bool) :
+    chunkTargetAllowed false false embedsField = false := by
+  rfl
+
+-- Rust: variable_positions_disabled.rs Positions::selector_input uses the
+-- argument's selected location, not the spelling of its generated type name.
+def numericOrder (inline : Bool) (_wireName : String) (collection : String) : Ty :=
+  if inline then .named "Ordering" else .list (.named (collection ++ "OrderArg"))
+
+-- Identical wire names do not make collection and inline order types equal.
+theorem inline_order_ignores_wire_collision (wireName collection : String) :
+    numericOrder true wireName collection ≠ numericOrder false wireName collection := by
+  simp [numericOrder]
+
 end VariablePosition

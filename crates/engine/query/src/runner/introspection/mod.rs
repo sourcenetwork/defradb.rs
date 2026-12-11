@@ -15,11 +15,12 @@ mod operators;
 
 use async_graphql::{dynamic::*, Value as GqlValue};
 use rapidhash::RapidHashMap;
-use schema::{CollectionVersion, FieldDescription};
+use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
 use crate::error::{QueryError, Result};
+use crate::schema_targets::{similarity_targets, RelationNames};
 
 use descriptions as d;
 
@@ -49,52 +50,11 @@ use operators::{
     build_string_filter_arg, build_string_list_operator_block, build_string_operator_block,
 };
 
-/// The fields a `SIMILARITY` on `collection` may target: its own, and the
-/// embeddings over its `@chunk` fields, which live on its chunk collections.
-fn similarity_targets<'a>(
-    collection: &'a CollectionVersion,
-    collections: &'a [Arc<CollectionVersion>],
-) -> Vec<&'a FieldDescription> {
-    let mut targets: Vec<&FieldDescription> = collection.fields.iter().collect();
-    for chunks in collections.iter().map(Arc::as_ref) {
-        for embedding in &chunks.vector_embeddings {
-            let name = &embedding.field_name;
-            if collection.chunk_embedding(name, [chunks]).is_some() {
-                targets.extend(chunks.field_by_name(name));
-            }
-        }
-    }
-    targets
-}
-
 /// Build an async-graphql schema from collections for introspection.
 pub fn build_introspection_schema(
     collections: &[Arc<CollectionVersion>],
 ) -> std::result::Result<Schema, SchemaError> {
-    // Build a mapping from collection ID to collection name for relation resolution
-    let mut id_to_name: RapidHashMap<String, String> = collections
-        .iter()
-        .map(|c| (c.collection_id.clone(), c.name.clone()))
-        .collect();
-
-    // Add version_id → name entries so that CID-based relation references
-    // (common in views with embedded schemas) can resolve to collection names.
-    for c in collections {
-        if !c.version_id.is_empty() {
-            id_to_name
-                .entry(c.version_id.clone())
-                .or_insert_with(|| c.name.clone());
-        }
-    }
-
-    // Add relative_id → name entries for collections in collection sets.
-    // This allows SelfRef fields (which use relative_id as their identifier)
-    // to resolve to the correct collection name during introspection.
-    for c in collections {
-        if let Some(ref set) = c.collection_set {
-            id_to_name.insert(set.relative_id.to_string(), c.name.clone());
-        }
-    }
+    let relation_names = RelationNames::new(collections);
 
     // Start with basic scalar types
     // Register Mutation root when collections exist so MutationInputArg types are reachable
@@ -113,16 +73,16 @@ pub fn build_introspection_schema(
     // Create object types for each collection and add query fields
     for collection in collections {
         // Create object type for this collection (always register for type system)
-        let targets = similarity_targets(collection, collections);
-        let obj_type = build_collection_type(collection, &id_to_name, &targets);
+        let targets: Vec<_> = similarity_targets(collection, collections).collect();
+        let obj_type = build_collection_type(collection, &relation_names, &targets);
         schema_builder = schema_builder.register(obj_type);
 
         // Create filter input type
-        let filter_type = build_filter_input_type(collection, &id_to_name);
+        let filter_type = build_filter_input_type(collection, &relation_names);
         schema_builder = schema_builder.register(filter_type);
 
         // Create order input type
-        let order_type = build_order_input_type(collection, &id_to_name);
+        let order_type = build_order_input_type(collection, &relation_names);
         schema_builder = schema_builder.register(order_type);
 
         // Create Field enum for this collection (e.g., UserField)

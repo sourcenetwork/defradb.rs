@@ -16,6 +16,39 @@ fn runner() -> QueryRunner<MockFetcher> {
     )
 }
 
+#[cfg(not(feature = "introspection"))]
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn duplicate_fragments_are_rejected_before_depth_analysis() {
+    let (send, receive) = regolith::sync::bounded(1);
+    let task = std::thread::spawn(move || {
+        workers::block_on(async {
+            let runner = runner();
+            for query in [
+                "{ __typename ...A } fragment A on Query { __typename } fragment A on Query { ...A }",
+                "query($x: Int) { User(limit: $x) { ...A } } fragment A on User { _docID } fragment A on User { ...A }",
+            ] {
+                let result = runner.execute(QueryRequest::new(query)).await;
+                assert_eq!(result.errors.len(), 1, "{query}: {result:?}");
+                assert_eq!(
+                    result.errors[0].message,
+                    "introspection error: fragment A is defined twice"
+                );
+            }
+            send.try_send(()).unwrap();
+        })
+        .unwrap();
+    });
+    let finished = workers::block_on(workers::timeout(
+        std::time::Duration::from_secs(2),
+        receive.recv_async(),
+    ))
+    .unwrap()
+    .expect("fragment validation did not finish before the deadline");
+    task.join().unwrap();
+    assert_eq!(finished, Some(()));
+}
+
 #[test]
 #[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn documents_are_validated_before_inclusion_or_selection() {
@@ -45,6 +78,31 @@ fn documents_are_validated_before_inclusion_or_selection() {
     .unwrap();
 }
 
+#[cfg(not(feature = "introspection"))]
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn schema_fragments_keep_the_exact_disabled_response() {
+    workers::block_on(async {
+        let runner = runner();
+        let document = "query Kind { kind: __typename } query Schema { __schema { types { ...T } } } fragment T on __Type { name fields { ...F } } fragment F on __Field { name }";
+        for request in [
+            QueryRequest::new(document).with_operation_name("Schema"),
+            QueryRequest::new(r#"{ __type(name: "Query") { ...T } } fragment T on __Type { name }"#),
+        ] {
+            let response = runner.execute(request).await;
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            assert_eq!(
+                response.errors[0].message,
+                "introspection error: GraphQL schema introspection is not available in the browser build",
+            );
+        }
+        let response = runner.execute(QueryRequest::new(document).with_operation_name("Kind")).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(response.data, Some(json!({"kind": "Query"})));
+    })
+    .unwrap();
+}
+
 #[test]
 #[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn known_fragment_types_in_unselected_operations_remain_valid() {
@@ -63,6 +121,169 @@ fn known_fragment_types_in_unselected_operations_remain_valid() {
         assert_eq!(result.data, Some(json!({"__typename": "Query"})));
         }
     }).unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn scalar_children_cannot_hide_in_skipped_or_unselected_selections() {
+    workers::block_on(async {
+        let runner = runner();
+        let cases = [
+            (
+                "{ __typename ... on Query @skip(if: true) { _commits { cid { ...Wrong } } } } fragment Wrong on User { _docID }",
+                None,
+                "cid",
+            ),
+            (
+                "query A { __typename } query B { _commits { cid { ...Wrong } } } fragment Wrong on User { _docID }",
+                Some("A"),
+                "cid",
+            ),
+            (
+                "query A { __typename } query B { User { _docID { __typename } } }",
+                Some("A"),
+                "_docID",
+            ),
+            (
+                "query A { __typename } query B { _jsonConflicts(collection: \"User\", docID: \"123\", field: \"data\") { path { __typename } } }",
+                Some("A"),
+                "path",
+            ),
+        ];
+        for (query, operation, field) in cases {
+            let mut request = QueryRequest::new(query);
+            if let Some(operation) = operation {
+                request = request.with_operation_name(operation);
+            }
+            let result = runner.execute(request).await;
+            let diagnostic = format!("Field \"{field}\" must not have a selection");
+            assert!(
+                result.errors.iter().any(|error| error.message.contains(&diagnostic)),
+                "{query}: {result:?}"
+            );
+            #[cfg(not(feature = "introspection"))]
+            assert_eq!(
+                result.errors[0].message,
+                format!("introspection error: {diagnostic} because it has no subfields.")
+            );
+        }
+        let valid = runner
+            .execute(
+                QueryRequest::new("query A { __typename } query B { User { _docID } _commits { signature { identity } } }")
+                    .with_operation_name("A"),
+            )
+            .await;
+        assert!(valid.errors.is_empty(), "{valid:?}");
+        assert_eq!(valid.data, Some(json!({"__typename": "Query"})));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn operation_names_are_unique_before_selection() {
+    workers::block_on(async {
+        let runner = runner();
+        for (query, duplicate) in [
+            (
+                "query A { first: __typename } query A { second: __typename }",
+                "A",
+            ),
+            (
+                "query A { kind: __typename } query B { __typename } query B { __typename }",
+                "B",
+            ),
+        ] {
+            let result = runner
+                .execute(QueryRequest::new(query).with_operation_name("A"))
+                .await;
+            assert_eq!(result.errors.len(), 1, "{result:?}");
+            assert_eq!(
+                result.errors[0].message,
+                format!("introspection error: operation {duplicate} is defined twice")
+            );
+        }
+        let result = runner
+            .execute(
+                QueryRequest::new("query A { first: __typename } query B { second: __typename }")
+                    .with_operation_name("B"),
+            )
+            .await;
+        assert!(result.errors.is_empty(), "{result:?}");
+        assert_eq!(result.data, Some(json!({"second": "Query"})));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn directives_are_checked_before_inclusion_and_selection() {
+    workers::block_on(async {
+        let runner = runner();
+        let cases = [
+            ("query A { __typename @bogus }", "Unknown directive \"bogus\""),
+            (
+                "query A { __typename ... on Query @skip(if: true) { skipped: __typename @bogus } }",
+                "Unknown directive \"bogus\"",
+            ),
+            (
+                "query A { __typename } query B @skip(if: true) { __typename }",
+                "Directive \"skip\" may not be used on \"QUERY\"",
+            ),
+            (
+                "query A { __typename @deprecated }",
+                "Directive \"deprecated\" may not be used on \"FIELD\"",
+            ),
+        ];
+        for (query, message) in cases {
+            let result = runner.execute(QueryRequest::new(query).with_operation_name("A")).await;
+            assert_eq!(result.errors.len(), 1, "{query}: {result:?}");
+            assert_eq!(result.errors[0].message, format!("introspection error: {message}"));
+        }
+        let result = runner.execute(QueryRequest::new(
+            "{ kind: __typename @include(if: true) hidden: __typename @skip(if: true) }",
+        )).await;
+        assert!(result.errors.is_empty(), "{result:?}");
+        assert_eq!(result.data, Some(json!({"kind": "Query"})));
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn each_operation_must_use_its_own_variables() {
+    workers::block_on(async {
+        let runner = runner();
+        for (request, message) in [
+            (
+                QueryRequest::new("query($x: Int = 1) { __typename }"),
+                "Variable \"$x\" is not used",
+            ),
+            (
+                QueryRequest::new(
+                    "query A($x: Boolean! = true) { __typename @include(if: $x) } query B($x: Boolean! = true) { __typename }",
+                ).with_operation_name("A"),
+                "Variable \"$x\" is not used by operation \"B\"",
+            ),
+        ] {
+            let result = runner.execute(request).await;
+            assert_eq!(result.errors.len(), 1, "{result:?}");
+            assert_eq!(result.errors[0].message, format!("introspection error: {message}"));
+        }
+        for query in [
+            "query($x: Boolean! = true) { __typename ...A @skip(if: true) } fragment A on Query { ...B } fragment B on Query { other: __typename @include(if: $x) }",
+            "query A { __typename } query B($id: ID! = \"one\") { User(filter: {_docID: {_in: [$id]}}) { _docID } }",
+        ] {
+            let mut request = QueryRequest::new(query);
+            if query.starts_with("query A") {
+                request = request.with_operation_name("A");
+            }
+            let result = runner.execute(request).await;
+            assert!(result.errors.is_empty(), "{result:?}");
+            assert_eq!(result.data, Some(json!({"__typename": "Query"})));
+        }
+    })
+    .unwrap();
 }
 
 #[test]

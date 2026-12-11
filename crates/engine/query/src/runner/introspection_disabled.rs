@@ -1,7 +1,9 @@
 //! The browser build keeps query execution but omits GraphQL schema
 //! introspection and the async-graphql dependency that implements it.
 
-use graphql_parser::query::{Directive, OperationDefinition, Selection, Value};
+use graphql_parser::query::{
+    Definition, Directive, Document, OperationDefinition, Selection, Value,
+};
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 use serde_json::Value as JsonValue;
 
@@ -12,6 +14,8 @@ use std::sync::Arc;
 
 #[path = "introspection_disabled/document.rs"]
 mod document;
+#[path = "introspection_disabled/variable_usage.rs"]
+mod variable_usage;
 
 pub(crate) mod cache {
     /// Compatibility cache for runners built without introspection.
@@ -35,14 +39,39 @@ pub(crate) mod cache {
     }
 }
 
+pub(super) fn needs_collections(document: &Document<'_, String>) -> bool {
+    document.definitions.iter().any(|definition| {
+        let selections = match definition {
+            Definition::Fragment(_) => return true,
+            Definition::Operation(OperationDefinition::Query(operation)) => {
+                &operation.selection_set
+            }
+            Definition::Operation(OperationDefinition::Mutation(operation)) => {
+                &operation.selection_set
+            }
+            Definition::Operation(OperationDefinition::Subscription(operation)) => {
+                &operation.selection_set
+            }
+            Definition::Operation(OperationDefinition::SelectionSet(selections)) => selections,
+        };
+        selections.items.iter().any(|selection| {
+            !matches!(
+                selection,
+                Selection::Field(field)
+                    if matches!(field.name.as_str(), "__typename" | "__schema" | "__type")
+            )
+        })
+    })
+}
+
 pub(crate) fn execute(
-    query: &str,
+    document: &Document<'_, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
     operation_name: Option<&str>,
     collections: &[Arc<CollectionVersion>],
     limits: QueryLimits,
 ) -> Result<JsonValue> {
-    execute_inner(query, variables, operation_name, collections, limits)
+    execute_inner(document, variables, operation_name, collections, limits)
         .map(|execution| execution.data)
 }
 
@@ -53,14 +82,14 @@ struct Execution {
 }
 
 fn execute_inner(
-    query: &str,
+    document: &Document<'_, String>,
     variables: Option<&RapidHashMap<String, JsonValue>>,
     operation_name: Option<&str>,
     collections: &[Arc<CollectionVersion>],
     limits: QueryLimits,
 ) -> Result<Execution> {
-    let document = crate::query_parse::parse_document(query)?;
-    let validated = document::validate(&document, collections, limits)?;
+    let validated = document::validate(document, collections, limits)?;
+    variable_usage::check(&validated)?;
     let operations = &validated.operations;
     let fragments = &validated.fragments;
     if operations.is_empty() {

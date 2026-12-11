@@ -7,6 +7,154 @@ use crate::limits::QueryLimits;
 use schema::CollectionVersion;
 use std::sync::Arc;
 
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn cyclic_sets_keep_their_own_variable_positions() {
+    let collections: Vec<_> = crate::sdl_parse::parse_sdl(
+        r#"type A { name: String peer: B @relation(name: "ab") }
+           type B { name: String peer: A @relation(name: "ba") }
+           type X { name: String peer: Y @relation(name: "xy") }
+           type Y { name: String peer: X @relation(name: "yx") }"#,
+    )
+    .unwrap()
+    .into_iter()
+    .map(Arc::new)
+    .collect();
+    let member = |name: &str| {
+        collections
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap()
+            .collection_set
+            .as_ref()
+            .unwrap()
+    };
+    assert_eq!(member("B").relative_id, member("Y").relative_id);
+    assert_ne!(member("B").collection_set_id, member("Y").collection_set_id);
+    for (source, target, wrong) in [("A", "B", "Y"), ("X", "Y", "B")] {
+        let query = format!(
+            "query($f: {target}FilterArg, $o: {target}OrderArg) {{ {source}(order: {{peer: $o}}) {{ peer(filter: $f) {{ name }} }} }}"
+        );
+        let document = graphql_parser::parse_query::<String>(&query).unwrap();
+        check_document(&document, &collections).expect("same-set filter and order positions");
+        let query = query.replace(&format!("{target}FilterArg"), &format!("{wrong}FilterArg"));
+        let document = graphql_parser::parse_query::<String>(&query).unwrap();
+        let error = check_document(&document, &collections).expect_err("foreign set filter");
+        assert_eq!(
+            error.to_string(),
+            format!("Variable \"$f\" of type \"{wrong}FilterArg\" used in position expecting type \"{target}FilterArg\".")
+        );
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn chunk_and_delimited_selectors_keep_native_variable_positions() {
+    let collections: Vec<_> = crate::sdl_parse::parse_sdl(
+        r#"
+        type Article {
+            body: String @chunk
+            body_v: [Float32!] @embedding(fields: ["body"], provider: "openai", model: "m", url: "http://e") @index(vector: {dimensions: 3})
+        }
+        type Stats__Daily { totals__value: [Int!] }
+        type Stats { label: String }
+        "#,
+    )
+    .unwrap()
+    .into_iter()
+    .map(Arc::new)
+    .collect();
+    let chunk = collections
+        .iter()
+        .find(|collection| collection.chunk_of.is_some())
+        .unwrap();
+    for (root, selection, actual, expected) in [
+        (
+            "Article",
+            "SIMILARITY(body_v: {vector: $v})",
+            "[String!]!",
+            "[Float32!]!",
+        ),
+        (
+            chunk.name.as_str(),
+            "COUNT(body_v: {limit: $v})",
+            "String",
+            "Int",
+        ),
+        (
+            "Stats__Daily",
+            "SUM(totals__value: {order: $v})",
+            "String",
+            "Ordering",
+        ),
+        (
+            "Stats__Daily",
+            "SIMILARITY(totals__value: {vector: $v})",
+            "[String!]!",
+            "[Int!]!",
+        ),
+    ] {
+        let query = format!("query($v: {actual}) {{ {root} {{ {selection} }} }}");
+        let document = graphql_parser::parse_query::<String>(&query).unwrap();
+        let error = check_document(&document, &collections).expect_err("wrong selector variable");
+        assert_eq!(
+            error.to_string(),
+            format!("Variable \"$v\" of type \"{actual}\" used in position expecting type \"{expected}\"."),
+            "{query}"
+        );
+        let query = format!("query($v: {expected}) {{ {root} {{ {selection} }} }}");
+        let document = graphql_parser::parse_query::<String>(&query).unwrap();
+        check_document(&document, &collections).expect("compatible selector variable");
+    }
+}
+
+#[cfg(not(feature = "introspection"))]
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn colliding_selector_names_keep_their_argument_context() {
+    let collections: Vec<_> = crate::sdl_parse::parse_sdl(
+        "type A { b: [Int!] b__c: [Int!] } type A__b { n: Int c: [Float32!] }",
+    )
+    .unwrap()
+    .into_iter()
+    .map(Arc::new)
+    .collect();
+    for (selection, correct, wrong) in [
+        ("A { SUM(b: {order: $v}) }", "Ordering", "[A__bOrderArg]"),
+        (
+            "SUM(A__b: {order: $v, field: n})",
+            "[A__bOrderArg]",
+            "Ordering",
+        ),
+        (
+            "A { COUNT(b: {filter: $v}) }",
+            "NotNullIntFilterArg",
+            "A__bFilterArg",
+        ),
+        (
+            "A { SIMILARITY(b__c: {vector: $v}) }",
+            "[Int!]!",
+            "[Float32!]!",
+        ),
+        (
+            "A__b { SIMILARITY(c: {vector: $v}) }",
+            "[Float32!]!",
+            "[Int!]!",
+        ),
+    ] {
+        let query = format!("query($v: {correct}) {{ {selection} }}");
+        let document = graphql_parser::parse_query::<String>(&query).unwrap();
+        check_document(&document, &collections).expect("the actual selector owns the argument");
+        let query = format!("query($v: {wrong}) {{ {selection} }}");
+        let document = graphql_parser::parse_query::<String>(&query).unwrap();
+        let error = check_document(&document, &collections).expect_err("colliding selector type");
+        assert_eq!(
+            error.to_string(),
+            format!("Variable \"$v\" of type \"{wrong}\" used in position expecting type \"{correct}\".")
+        );
+    }
+}
+
 fn check_document(
     document: &graphql_parser::query::Document<'_, String>,
     collections: &[Arc<CollectionVersion>],

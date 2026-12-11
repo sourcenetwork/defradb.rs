@@ -57,8 +57,8 @@ fn browser_operator_positions_match_every_native_operator_field() {
         }
     }
     assert_eq!(
-        positions.output_type("Commit", "signature").as_deref(),
-        Some("Signature")
+        positions.output_shape("Commit", "signature"),
+        OutputShape::Object("Signature".into())
     );
     let document =
         graphql_parser::parse_query::<String>("query($n: Int = 1) { User(limit: $n) { _docID } }")
@@ -110,8 +110,8 @@ fn browser_object_positions_match_every_native_object_field() {
                 continue;
             }
             assert_eq!(
-                positions.output_type(parent, name).as_deref(),
-                Some(output),
+                positions.output_shape(parent, name),
+                OutputShape::Object(output.into()),
                 "{parent}.{name}"
             );
             compared += 1;
@@ -121,4 +121,38 @@ fn browser_object_positions_match_every_native_object_field() {
         compared >= 12,
         "collection, commit and journal object fields are inspected"
     );
+    for parent in [
+        "User",
+        "Commit",
+        "Signature",
+        "DocumentArrivalPage",
+        "DocumentArrival",
+        "DocumentUpdatePage",
+        "DocumentUpdate",
+        "JsonConflict",
+    ] {
+        let Some(MetaType::Object { fields, .. }) = registry.types.get(parent) else {
+            panic!("expected {parent} in the native registry");
+        };
+        for (name, field) in fields {
+            if !name.starts_with("__")
+                && matches!(
+                    registry
+                        .types
+                        .get(MetaTypeName::concrete_typename(&field.ty)),
+                    Some(MetaType::Scalar { .. } | MetaType::Enum { .. })
+                )
+            {
+                assert_eq!(
+                    positions.output_shape(parent, name),
+                    OutputShape::Leaf,
+                    "{parent}.{name}"
+                );
+            }
+        }
+        assert_eq!(
+            positions.output_shape(parent, "noSuchField"),
+            OutputShape::Unknown
+        );
+    }
 }
