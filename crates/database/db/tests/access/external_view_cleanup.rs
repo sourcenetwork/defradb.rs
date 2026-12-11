@@ -12,9 +12,9 @@ use defra_core::{ActionStatus, RequestContext};
 use regolith::sync::{Event, SegQueue};
 use schema::{CollectionVersion, QuerySource};
 use storage::corekv::{
-    private::Sealed, Key, RetryAttempt, RetryAttemptError, RetryAttemptFn, RetryAttemptFuture,
-    RetryAttemptIO, RetryAttemptValue, RetryOptions, RetryTxn, Store, TransactionConflict, Txn,
-    TxnCallbacks,
+    intercept_retry_writes, private::Sealed, Key, RetryAttempt, RetryAttemptError, RetryAttemptFn,
+    RetryAttemptFuture, RetryAttemptIO, RetryAttemptValue, RetryOptions, RetryTxn, Store,
+    TransactionConflict, Txn, TxnCallbacks,
 };
 use storage::keys::systemstore::ViewAcpRegistrationKey;
 use storage::RegolithStore;
@@ -158,8 +158,12 @@ pub(super) struct LostCommitAnswer {
 
 impl LostCommitAnswer {
     pub(super) fn new(lands: bool) -> Self {
+        Self::with_store(RegolithStore::in_memory().unwrap(), lands)
+    }
+
+    pub(super) fn with_store(inner: RegolithStore, lands: bool) -> Self {
         Self {
-            inner: RegolithStore::in_memory().unwrap(),
+            inner,
             armed: AtomicBool::new(false),
             lands,
         }
@@ -167,6 +171,18 @@ impl LostCommitAnswer {
 
     pub(super) fn arm(&self) {
         self.armed.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn is_armed(&self) -> bool {
+        self.armed.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn is_checkpoint_write(key: &[u8], value: Option<&[u8]>) -> bool {
+        value.is_some() && Self::is_checkpoint_key(key)
+    }
+
+    fn is_checkpoint_key(key: &[u8]) -> bool {
+        key.starts_with(b"s/view-outcome/batch/") || key.starts_with(b"s/view-outcome/cleanup/")
     }
 }
 
@@ -192,15 +208,55 @@ impl Store for LostCommitAnswer {
         attempt: RetryAttempt,
     ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
         if self.armed.swap(false, Ordering::SeqCst) {
+            let journal = Arc::new(AtomicBool::new(false));
+            let saw_journal = journal.clone();
+            let saw_delete = AtomicBool::new(false);
+            let attempt = intercept_retry_writes(
+                attempt,
+                Arc::new(move |key: &[u8], value: Option<&[u8]>| {
+                    if value.is_none() && Self::is_checkpoint_key(key) {
+                        // Acknowledgment may park cleanup in the same transaction.
+                        saw_delete.store(true, Ordering::SeqCst);
+                        saw_journal.store(false, Ordering::SeqCst);
+                    } else if Self::is_checkpoint_write(key, value)
+                        && !saw_delete.load(Ordering::SeqCst)
+                    {
+                        saw_journal.store(true, Ordering::SeqCst);
+                    }
+                    Ok(())
+                }),
+            );
             if !self.lands {
-                return self
+                let result = self
                     .inner
-                    .transact_retry(options, Box::new(LostAfterRun { inner: attempt }))
+                    .transact_retry(
+                        options,
+                        Box::new(LostAfterRun {
+                            inner: attempt,
+                            journal: journal.clone(),
+                        }),
+                    )
                     .await;
+                if journal.load(Ordering::SeqCst) {
+                    self.arm();
+                }
+                return result;
             }
-            self.inner
-                .transact_retry(options, Box::new(LostCompletion { inner: attempt }))
-                .await?;
+            let value = self
+                .inner
+                .transact_retry(
+                    options,
+                    Box::new(LostCompletion {
+                        inner: attempt,
+                        journal: journal.clone(),
+                    }),
+                )
+                .await;
+            if journal.load(Ordering::SeqCst) {
+                self.arm();
+                return value;
+            }
+            value?;
             return Err(RetryAttemptError::Storage(
                 storage::Error::CommitIndeterminate(Box::new(storage::Error::Other(
                     "the commit's answer was lost".into(),
@@ -217,16 +273,25 @@ impl Store for LostCommitAnswer {
 
 struct LostCompletion {
     inner: RetryAttempt,
+    journal: Arc<AtomicBool>,
 }
 
 impl RetryAttemptFn for LostCompletion {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
-        Box::pin(async move { self.inner.run(&mut NoCompletionTxn { inner: retry }).await })
+        Box::pin(async move {
+            self.inner
+                .run(&mut NoCompletionTxn {
+                    inner: retry,
+                    journal: &self.journal,
+                })
+                .await
+        })
     }
 }
 
 struct NoCompletionTxn<'a> {
     inner: &'a mut dyn RetryTxn,
+    journal: &'a AtomicBool,
 }
 
 impl Sealed for NoCompletionTxn<'_> {}
@@ -262,6 +327,9 @@ impl RetryTxn for NoCompletionTxn<'_> {
         io: Box<dyn RetryAttemptIO>,
         mut callbacks: TxnCallbacks,
     ) -> storage::corekv::Result<()> {
+        if self.journal.load(Ordering::SeqCst) {
+            return self.inner.finish_attempt_io(io, callbacks);
+        }
         callbacks.run_before_commit()?;
         // The commit can land, but its completion is never dispatched.
         self.inner.finish_attempt_io(io, TxnCallbacks::new(false))
@@ -272,12 +340,16 @@ impl RetryTxn for NoCompletionTxn<'_> {
 /// store commits it.
 struct LostAfterRun {
     inner: RetryAttempt,
+    journal: Arc<AtomicBool>,
 }
 
 impl RetryAttemptFn for LostAfterRun {
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
-            self.inner.run(retry).await?;
+            let value = self.inner.run(retry).await?;
+            if self.journal.load(Ordering::SeqCst) {
+                return Ok(value);
+            }
             Err(RetryAttemptError::Storage(
                 storage::Error::CommitIndeterminate(Box::new(storage::Error::Other(
                     "the commit's answer was lost".into(),
@@ -379,8 +451,7 @@ fn an_add_view_whose_commit_did_not_land_ends_its_refresh_action() {
     .unwrap();
 }
 
-/// A provider that applies a registration list and loses the answer still
-/// leaves nothing registered when the AddView fails.
+/// A provider receipt identifies the applied list even if its answer was lost.
 #[test]
 #[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
 fn a_lost_registration_answer_undoes_every_object_the_provider_holds() {
@@ -397,6 +468,29 @@ fn a_lost_registration_answer_undoes_every_object_the_provider_holds() {
         assert_eq!(remote.owner(&ids[0]), None);
         assert_eq!(remote.owner(&ids[1]), None);
         assert_eq!(remote.registered_objects(), 0);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
+fn a_refused_view_registration_does_not_undo_a_same_actor_registration_from_a_twin() {
+    workers::block_on(async {
+        let ids = view_ids(TWO_VIEWS).await;
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let remote = RemoteAcp::new();
+        remote.race_registration(&ids[0]);
+        remote.refuse_held.store(true, Ordering::SeqCst);
+        let node = node(store.clone(), gate(&remote, store), true).await;
+
+        let error = add_view(&node.registry, TWO_VIEWS).await.unwrap_err();
+
+        assert!(
+            error.to_string().contains("is registered already"),
+            "{error}"
+        );
+        assert_eq!(remote.owner(&ids[0]), Some(alice()));
+        assert_eq!(remote.owner(&ids[1]), None);
     })
     .unwrap();
 }
