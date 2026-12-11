@@ -11,7 +11,10 @@ starts at least one worker. Cores of unknown kind only count toward the total.
 
 What must never happen: the quota does not cap the result, efficiency cores
 fail to absorb a set-aside they can hold, a hybrid topology starts more workers
-than it has performance cores, or the result falls to zero.
+than it has performance cores, or the result falls to zero. When efficiency
+falls short, performance must give up exactly the uncovered share before the
+quota cap and floor. When there are no performance cores, the count is exactly
+the usable CPUs less the set-aside, with a floor of one.
 
 Every count here is in units as `auto_count` counts them: one per core, or the
 core's logical CPUs when SMT siblings are used.
@@ -107,17 +110,16 @@ theorem efficiency_absorbs (performance efficiency unknown quota setAside : Nat)
   simp only [Nat.min_eq_left left]
   exact Nat.max_eq_right hybrid
 
--- Promise: when efficiency cores cannot cover the set-aside, the performance cores give up the rest, with a floor of one worker.
+-- Promise: when efficiency cores cannot cover the set-aside, performance gives up exactly the rest before the quota cap and the floor of one.
 theorem performance_gives_rest (performance efficiency unknown quota setAside : Nat)
     (hybrid : 0 < performance) (shortfall : efficiency < setAside) :
-    count performance efficiency unknown quota setAside <=
-      Nat.max 1 (performance - (setAside - efficiency)) := by
-  -- Efficiency contributes every core; subtract the uncovered share from performance.
+    count performance efficiency unknown quota setAside =
+      Nat.max 1
+        (Nat.min (performance - (setAside - efficiency))
+          (usable (all performance efficiency unknown) quota - setAside)) := by
+  -- Efficiency contributes every core; the cap and floor then act on the exact remainder.
   unfold count candidate keptFromPerformance keptFromEfficiency
   simp only [hybrid, if_true, Nat.min_eq_left (Nat.le_of_lt shortfall)]
-  -- The quota can only lower the candidate, and the same floor applies to both sides.
-  exact Nat.max_le.2
-    ⟨Nat.le_max_left 1 _, Nat.le_trans (Nat.min_le_left _ _) (Nat.le_max_right 1 _)⟩
 
 -- Promise: with no performance core the count is the usable CPUs less the set-aside, with a floor of one as on the homogeneous path.
 theorem no_performance (efficiency unknown quota setAside : Nat) :

@@ -8,9 +8,10 @@
 \*
 \* What must never happen: the count is zero, it exceeds what the quota leaves
 \* after the set-aside (or one if nothing is left), a hybrid chip starts more
-\* workers than it has performance cores, efficiency cores fail to absorb a set-aside they can
-\* hold, or a chip with no performance core is sized differently from the
-\* homogeneous path.
+\* workers than it has performance cores, or efficiency cores fail to absorb
+\* a set-aside they can hold. On an efficiency shortfall, performance cores
+\* must give up exactly the uncovered share before the cap and floor. A chip
+\* with no performance cores must use the homogeneous count.
 \*
 \* The configuration bounds every input to a small range, so TLC checks these
 \* promises over every small topology, quota and set-aside in that range, not
@@ -54,8 +55,11 @@ KeptFromPerformance ==
 \* The worker candidate before the quota cap and the minimum-one floor.
 Candidate ==
   IF performance > 0 /\ Bug # "hybrid"
-    \* A hybrid gives up the remaining set-aside unless that subtraction is broken.
-    THEN IF Bug = "performance" THEN performance ELSE Sub(performance, KeptFromPerformance)
+    \* A hybrid gives up the remaining set-aside. One bug skips the
+    \* subtraction; another charges performance for the full set-aside.
+    THEN CASE Bug = "performance" -> performance
+           [] Bug = "overPerformance" /\ setAside > efficiency -> Sub(performance, setAside)
+           [] OTHER -> Sub(performance, KeptFromPerformance)
     \* The homogeneous base starts from all cores.
     ELSE Sub(All, setAside)
 \* The candidate the quota caps, unless that guard is broken.
@@ -95,10 +99,10 @@ INV_EfficiencyAbsorbs ==
   ~(performance > 0 /\ setAside <= efficiency /\ Sub(Usable, setAside) >= performance)
     \/ count = performance
 \* Promise: when efficiency cores cannot cover the set-aside, performance cores
-\* give up the rest, with a floor of one worker.
+\* give up exactly the rest before applying the quota cap and the floor of one.
 INV_PerformanceGivesRest ==
   ~(performance > 0 /\ setAside > efficiency)
-    \/ count <= Max(1, Sub(performance, setAside - efficiency))
+    \/ count = Max(1, Min(Sub(performance, setAside - efficiency), Sub(Usable, setAside)))
 \* Promise: without performance cores, use the usable CPUs less the set-aside, with a floor of one.
 INV_NoPerformance == performance # 0 \/ count = Max(1, Sub(Usable, setAside))
 ====
