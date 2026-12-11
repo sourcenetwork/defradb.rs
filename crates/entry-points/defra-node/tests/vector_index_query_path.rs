@@ -114,14 +114,38 @@ fn protected_similarity_pages_count_only_authorized_documents() {
             .collect();
         assert_eq!(titles, ["n8", "n7", "n6"]);
     }
-    let response = node
-        .execute_request(
-            QueryRequest::new(format!("query @explain(type: execute) {query}"))
-                .with_identity(Some(identity::Did::new(reader).unwrap())),
-        )
-        .await;
+    // The reader wrote the first ten documents and the owner the last ten, so
+    // the nearest candidates overall (n19, n18, ...) are all the owner's: the
+    // reader's page is the ten it wrote, from n9 up.
+    //
+    // The explain must run as the reader. Anonymous, the read check hides every
+    // row and the scan falls back to reading the collection, which names no
+    // vector index and reports a document fetch per row read. A routed page
+    // reads only the rows it hands over, so its counts are the page itself and
+    // it names the index.
+    let reader_request = QueryRequest::new(format!("query @explain(type: execute) {query}"))
+        .with_identity(Some(identity::Did::new(reader.to_owned()).unwrap()));
+    let response = node.execute_request(reader_request).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    assert!(vector_index(&response.data.unwrap()).is_none());
+    let explain = response.data.unwrap_or(Value::Null);
+    assert!(
+        vector_index(&explain).is_some(),
+        "a protected collection must use the vector index\n{explain:#}"
+    );
+    // A routed explain counts only the rows the read check let through, never
+    // the hidden candidates, and reports the same number of index entries as
+    // document fetches. A fallback reads every document (20 exist), so a count
+    // below that is what a routed scan alone reports.
+    let fetched = total(&explain, "docFetches");
+    assert!(
+        fetched < 20,
+        "a routed page must not read the whole collection: {fetched} fetched\n{explain:#}"
+    );
+    assert_eq!(
+        total(&explain, "indexFetches"),
+        fetched,
+        "a routed scan reports the index entries of the rows that survived\n{explain:#}"
+    );
     let anonymous = node.execute(query).await;
     assert!(anonymous.errors.is_empty(), "{:?}", anonymous.errors);
     assert!(anonymous.data.unwrap()["Note"]

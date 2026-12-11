@@ -103,6 +103,10 @@ pub struct ScanNode {
     vector_returned: RapidHashSet<String>,
     /// Whether the exhaustive fallback has been opened.
     vector_fell_back: bool,
+    /// The rows the read checks above this scan let through, when they can
+    /// hide candidates it cannot see. A routed page is full when this reaches
+    /// `k`, not when the scan has emitted `k` candidates.
+    vector_page: Option<crate::planner::vector_routing::AcceptedRows>,
     /// Whether to show deleted documents
     show_deleted: bool,
     /// Current document
@@ -156,6 +160,7 @@ impl ScanNode {
             vector_k: 0,
             vector_returned: RapidHashSet::new(),
             vector_fell_back: false,
+            vector_page: None,
             show_deleted: false,
             current_doc: Doc::default(),
             docs: Vec::new(),
@@ -200,6 +205,14 @@ impl ScanNode {
     /// Draw this scan's candidates from a vector index.
     pub fn with_vector_route(mut self, route: VectorRoute) -> Self {
         self.vector_route = Some(route);
+        self
+    }
+
+    /// Set the read checks above this scan, whose accepted-row count says
+    /// whether a routed page is full. Without them a page is `k` emitted
+    /// candidates; with them it is `k` rows that cleared the checks.
+    pub fn with_vector_page(mut self, page: crate::planner::vector_routing::AcceptedRows) -> Self {
+        self.vector_page = Some(page);
         self
     }
 
@@ -294,6 +307,12 @@ impl ScanNode {
         // Only once a stream is actually open, so an explain never names an
         // index for a scan that fell through to reading the whole collection.
         self.vector_indexed = true;
+        // The read checks above this scan decide what the page's `k` rows are,
+        // so they are told what to count now that this scan really streams from
+        // the index: rows that cleared them, not rows it emitted.
+        if let Some(page) = &self.vector_page {
+            page.set_target(route.k);
+        }
         Ok(true)
     }
 
@@ -315,7 +334,7 @@ impl ScanNode {
         let (Some(route), Some(fetcher)) = (self.vector_route.clone(), self.fetcher.clone()) else {
             return Ok(false);
         };
-        if self.vector_fell_back || !self.vector_exhausted || self.emitted >= route.k {
+        if self.vector_fell_back || !self.vector_exhausted || !self.page_is_short(route.k) {
             return Ok(false);
         }
 
@@ -323,6 +342,7 @@ impl ScanNode {
             collection = %self.collection.name,
             index_id = route.index_id,
             emitted = self.emitted,
+            accepted = self.vector_page.as_ref().map(|page| page.count()),
             wanted = route.k,
             returned = self.vector_returned.len(),
             "vector index exhausted before the page filled, reading the collection"
@@ -337,6 +357,15 @@ impl ScanNode {
                 .await?,
         );
         self.vector_fell_back = true;
+        // The page below is now the whole collection's, not the index's, so the
+        // filter pulls whatever it needs again: leaving a target here would pin
+        // it to one check in flight for the rest of the scan.
+        if let Some(page) = &self.vector_page {
+            page.clear_target();
+        }
+        // A fallen-back scan reads the collection; naming the index would
+        // describe a search that never served the page.
+        self.vector_indexed = false;
         Ok(true)
     }
 
@@ -358,16 +387,35 @@ impl ScanNode {
             .map(|index| index.name.as_str())
     }
 
+    /// Whether the routed page still owes rows `k`.
+    ///
+    /// A page is `k` emitted candidates, or under read checks that can hide
+    /// them, `k` rows those checks let through.
+    fn page_is_short(&self, k: usize) -> bool {
+        match &self.vector_page {
+            Some(page) => page.count() < k,
+            None => self.emitted < k,
+        }
+    }
+
     /// Whether a short page is worth asking the index to widen for.
     ///
     /// Counted at this scan, which is sound only because the planner refuses to
     /// route a query whose rows can be rejected above it: an `OrderNode` blocks
     /// and consumes everything, so widening cannot be driven by the consumer
-    /// still pulling.
+    /// still pulling. A routed scan under a document policy or an app read
+    /// check is the exception: rows it emits can be dropped above it, so a
+    /// page is full when those checks accepted `k` rows, not when this scan
+    /// emitted `k`. [`AcceptedRows`](crate::planner::vector_routing::AcceptedRows)
+    /// carries that count.
     fn wants_more_candidates(&self) -> bool {
-        self.vector_route
-            .as_ref()
-            .is_some_and(|route| !self.vector_exhausted && self.emitted < route.k)
+        let Some(route) = self.vector_route.as_ref() else {
+            return false;
+        };
+        if self.vector_exhausted {
+            return false;
+        }
+        self.page_is_short(route.k)
     }
 
     pub fn with_doc_ids(mut self, doc_ids: Vec<String>) -> Self {
@@ -635,8 +683,14 @@ impl PlanNode for ScanNode {
 
                 if self.vector_route.is_some() {
                     match (doc.doc_id(), self.vector_fell_back) {
-                        // Already returned by the routed phase.
-                        (Some(doc_id), true) if self.vector_returned.contains(doc_id) => continue,
+                        // Already returned by the routed phase: the fallback
+                        // re-read a row the page already had, so its read is
+                        // taken back off the counters the explain shows.
+                        (Some(doc_id), true) if self.vector_returned.contains(doc_id) => {
+                            self.exec_info.docs_fetched -= 1;
+                            self.exec_info.fields_fetched -= doc.stored_field_count as u64;
+                            continue;
+                        }
                         (Some(doc_id), false) => {
                             self.vector_returned.insert(doc_id.to_string());
                         }
