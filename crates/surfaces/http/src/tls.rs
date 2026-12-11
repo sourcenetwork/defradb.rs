@@ -25,9 +25,17 @@ impl TlsConfig {
                     crate::HttpError::Operation(format!("TLS configuration: {error}"))
                 })?,
         );
-        // The HTTP API speaks HTTP/2 or HTTP/1.1 by ALPN; the hub's carriers
-        // have no ALPN, since pinc frames the stream after the upgrade.
-        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        // The HTTP API speaks HTTP/2 or HTTP/1.1 by ALPN when built with
+        // `http2`, otherwise HTTP/1.1; the hub's carriers have no ALPN, since
+        // pinc frames the stream after the upgrade.
+        #[cfg(feature = "http2")]
+        {
+            config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        }
+        #[cfg(not(feature = "http2"))]
+        {
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        }
         Ok(Self(Arc::new(config)))
     }
 

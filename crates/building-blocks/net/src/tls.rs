@@ -12,7 +12,9 @@ use regolith::sync::{Lazy, Notify, OnceCell};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::{RootCertStore, SupportedProtocolVersion};
+use rustls::RootCertStore;
+#[cfg(any(test, feature = "connect"))]
+use rustls::SupportedProtocolVersion;
 
 pub use futures_rustls::client::TlsStream as ClientTlsStream;
 pub use futures_rustls::server::TlsStream as ServerTlsStream;
@@ -50,7 +52,9 @@ pub enum Version {
 
 /// A root certificate a client trusts besides the system's.
 #[derive(Debug, Clone)]
-pub struct Certificate(CertificateDer<'static>);
+pub struct Certificate(
+    #[cfg_attr(not(any(test, feature = "connect")), allow(dead_code))] CertificateDer<'static>,
+);
 
 impl Certificate {
     pub fn from_der(der: &[u8]) -> crate::Result<Self> {
@@ -85,6 +89,7 @@ pub fn provider() -> Arc<CryptoProvider> {
 }
 
 /// What a client's TLS configuration is built from.
+#[cfg(any(test, feature = "connect"))]
 #[derive(Debug, Clone)]
 pub(crate) struct ClientTls {
     pub(crate) system_roots: bool,
@@ -94,6 +99,7 @@ pub(crate) struct ClientTls {
     pub(crate) alpn: Vec<Vec<u8>>,
 }
 
+#[cfg(any(test, feature = "connect"))]
 impl Default for ClientTls {
     fn default() -> Self {
         Self {
@@ -101,7 +107,10 @@ impl Default for ClientTls {
             roots: Vec::new(),
             min: None,
             max: None,
+            #[cfg(feature = "http2")]
             alpn: vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            #[cfg(not(feature = "http2"))]
+            alpn: vec![b"http/1.1".to_vec()],
         }
     }
 }
@@ -341,10 +350,12 @@ pub async fn client_config_with(extra_ca: Option<&Path>) -> crate::Result<Arc<Cl
     Ok(Arc::new(config))
 }
 
+#[cfg(any(test, feature = "connect"))]
 impl ClientTls {
     /// Checks version bounds and added certificates without loading the system
     /// root store, so plain HTTP builders fail fast on bad TLS settings while
     /// avoiding OS certificate I/O until an HTTPS connection is opened.
+    #[cfg(feature = "client")]
     pub(crate) fn validate(&self) -> Result<(), TlsError> {
         if self.versions().is_empty() {
             return Err(TlsError::NoVersion);
@@ -402,6 +413,7 @@ impl ClientTls {
     }
 }
 
+#[cfg(any(test, feature = "connect"))]
 struct LazyTlsInner {
     spec: ClientTls,
     built: OnceCell<Result<TlsConnector, TlsError>>,
@@ -409,9 +421,11 @@ struct LazyTlsInner {
 
 /// Builds a client's [`TlsConnector`] on the first TLS dial so plain HTTP
 /// clients never pay to load the system root certificates.
+#[cfg(any(test, feature = "connect"))]
 #[derive(Clone)]
 pub(crate) struct LazyTls(Arc<LazyTlsInner>);
 
+#[cfg(any(test, feature = "connect"))]
 impl LazyTls {
     pub(crate) fn new(spec: ClientTls) -> Self {
         Self(Arc::new(LazyTlsInner {
@@ -420,6 +434,7 @@ impl LazyTls {
         }))
     }
 
+    #[cfg(feature = "connect")]
     pub(crate) async fn get(&self) -> Result<TlsConnector, TlsError> {
         self.get_with(&SYSTEM_ROOTS, |loader| {
             spawn_loader_thread(loader, system_roots)
