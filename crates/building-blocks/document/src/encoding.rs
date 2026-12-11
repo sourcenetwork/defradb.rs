@@ -537,19 +537,20 @@ fn from_hex_digit(b: u8) -> Option<u8> {
     }
 }
 
-/// Convert a f64 to a JSON value, returning an error for non-finite values.
+/// Convert an f64 to JSON, rejecting NaN and infinity in Go's error wording.
 ///
-/// This matches Go's encoding/json behavior which rejects NaN and Infinity.
-fn float64_to_json(f: f64) -> Result<serde_json::Value> {
-    if !f.is_finite() {
-        return Err(Error::NonFiniteFloat(go_non_finite(f).to_owned()));
+/// `i64::MAX as f64` rounds up to 2^63. The signed integer range therefore
+/// ends strictly below 2^63, which is emitted as an unsigned integer.
+/// Negative zero retains its sign instead of being cast to an integer.
+pub fn float64_to_json(f: f64) -> Result<serde_json::Value> {
+    const TWO_POW_63: u64 = 1_u64 << 63;
+    const END: f64 = TWO_POW_63 as f64;
+
+    if f == END {
+        return Ok(serde_json::Value::from(TWO_POW_63));
     }
-    // Match Go's json.Marshal behavior: float64 values that are whole numbers
-    // are serialized without a decimal point (e.g., float64(21.0) → "21").
-    if f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
-        return Ok(serde_json::Value::Number(serde_json::Number::from(
-            f as i64,
-        )));
+    if (-END..END).contains(&f) && f.fract() == 0.0 && !(f == 0.0 && f.is_sign_negative()) {
+        return Ok(serde_json::Value::from(f as i64));
     }
     serde_json::Number::from_f64(f)
         .map(serde_json::Value::Number)

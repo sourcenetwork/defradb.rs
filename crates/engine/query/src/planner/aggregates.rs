@@ -15,6 +15,22 @@ use crate::planner::PlanNode;
 use super::builder::Planner;
 
 impl Planner {
+    pub(in crate::planner) fn stored_field_is_float(
+        &self,
+        collection_name: &str,
+        field_name: Option<&str>,
+    ) -> bool {
+        let Some(field_name) = field_name else {
+            return false;
+        };
+        self.get_collection(collection_name)
+            .is_some_and(|collection| {
+                collection
+                    .field_by_name(field_name)
+                    .is_some_and(|field| field.kind.is_float())
+            })
+    }
+
     /// Add SimilarityNode(s) to the plan for each _similarity field in the select.
     ///
     /// Each one scores the document's vector field against the query vector
@@ -221,7 +237,17 @@ impl Planner {
                         plan = Box::new(node);
                     }
                     AggregateType::Sum => {
-                        let mut node = SumNode::new(plan, mapping.clone(), field_index, agg_index);
+                        let float = select.group_by.is_some()
+                            && !is_array_aggregate
+                            && agg.targets.first().is_some_and(|target| {
+                                matches!(target.host_name.as_str(), "" | "GROUP")
+                                    && self.stored_field_is_float(
+                                        &select.collection_name,
+                                        target.field_name.as_deref(),
+                                    )
+                            });
+                        let mut node = SumNode::new(plan, mapping.clone(), field_index, agg_index)
+                            .with_float(float);
                         if is_array_aggregate {
                             node = node.with_child_aggregate_source(
                                 array_field_index,

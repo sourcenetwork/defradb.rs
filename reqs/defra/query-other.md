@@ -199,6 +199,19 @@ Null sorts below every value: `_gt: null` matches only docs with a non-null valu
 
 `[Float!]`, `[Float]`, `[String!]` and `[String]` fields return null, `[]`, or the stored elements in order, preserving precision (`0.00000000001`, `-0.00000000001`), empty strings and null elements in nillable arrays.
 
+# `defra.query.float_json_boundary`: Exact JSON numbers at the signed integer boundary
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["query.float-json-boundary", "query.float-json-boundary-volcano"]
+
+When a client stores `9223372036854775808.0` in a `Float` field and selects that field, the result has the exact JSON integer value `9223372036854775808`, not `9223372036854775807`. For a stored `Float` value of `-0.0`, the result remains negative zero rather than becoming an unsigned or positive zero.
+
+For `SUM` over a grouped `Float` field, a group containing one `9223372036854775808.0` value and a group containing two `4611686018427387904.0` values both return the same finite floating-point number, `9223372036854775808.0`, rather than saturating at `9223372036854775807`.
+
+A group containing `9223372036854775808.0` and `-4611686018427387904.0` returns the signed integer `4611686018427387904`: the unsigned projection did not make the operand fractional. A group containing `1.25` twice still returns `2.5`. Both cases apply with compiled queries enabled or disabled.
+
+A grouped `SUM` of a single `Int` at `9223372036854775807` still returns that signed integer. A whole `Float` looking like an integer in JSON does not change its declared field kind.
+
 # `go.query.inline_array.non-nillable.scalar-required`: Non-nillable DateTime, Blob and JSON fields
 
 - **Parents:** ["go.query.inline_array.non-nillable"]

@@ -14,6 +14,7 @@ pub(crate) fn add_aggregate_nodes(
     mut plan: Box<dyn PlanNode>,
     select: &Select,
     mapping: &DocumentMapping,
+    collection: &schema::CollectionVersion,
 ) -> Result<Box<dyn PlanNode>> {
     for field in &select.fields {
         if let Requestable::Aggregate(agg) = field {
@@ -82,7 +83,17 @@ pub(crate) fn add_aggregate_nodes(
                     plan = Box::new(node);
                 }
                 AggregateType::Sum => {
-                    let mut node = SumNode::new(plan, mapping.clone(), field_index, agg_index);
+                    let float = select.group_by.is_some()
+                        && agg.targets.first().is_some_and(|target| {
+                            matches!(target.host_name.as_str(), "" | "GROUP")
+                                && target
+                                    .field_name
+                                    .as_deref()
+                                    .and_then(|name| collection.field_by_name(name))
+                                    .is_some_and(|field| field.kind.is_float())
+                        });
+                    let mut node = SumNode::new(plan, mapping.clone(), field_index, agg_index)
+                        .with_float(float);
                     if let Some(ref filter) = target_filter {
                         node = node.with_filter(filter.clone());
                     }

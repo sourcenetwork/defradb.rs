@@ -43,6 +43,11 @@ pub trait AggregateOp: Send + Sync + 'static {
     /// Initialize accumulator state
     fn init_accumulator() -> Self::Accumulator;
 
+    /// Initialize a grouped aggregate with the declared precision of its source.
+    fn init_accumulator_as(_float: bool) -> Self::Accumulator {
+        Self::init_accumulator()
+    }
+
     /// Accumulate a value from a document field
     fn accumulate(acc: &mut Self::Accumulator, value: Option<&JsonValue>);
 
@@ -89,6 +94,7 @@ where
     started: bool,
     /// Whether we're in grouped mode (source provides group docs)
     grouped_mode: bool,
+    grouped_float: bool,
     /// Optional filter to apply to group documents
     aggregate_filter: Option<Filter>,
     /// Optional limit/offset to apply to group documents
@@ -124,6 +130,7 @@ where
             done: false,
             started: false,
             grouped_mode: false,
+            grouped_float: false,
             aggregate_filter: None,
             aggregate_limit: None,
             child_aggregate_source: None,
@@ -140,6 +147,12 @@ where
         aggregate_index: usize,
     ) -> Self {
         Self::new_with_field(source, document_mapping, 0, aggregate_index)
+    }
+
+    /// Use the stored Float field's rendering rule for this grouped total.
+    pub(crate) fn with_float(mut self, float: bool) -> Self {
+        self.grouped_float = float;
+        self
     }
 
     pub fn with_child_aggregate_source(mut self, group_index: usize, field_name: String) -> Self {
@@ -263,7 +276,7 @@ where
             if let Some(group_docs) = self.source.current_group_docs() {
                 self.grouped_mode = true;
                 let filtered = self.filter_and_limit_docs(group_docs);
-                let mut acc = Op::init_accumulator();
+                let mut acc = Op::init_accumulator_as(self.grouped_float);
                 for doc in &filtered {
                     if Op::REQUIRES_FIELD_INDEX {
                         Op::accumulate(&mut acc, doc.get(self.field_index));
