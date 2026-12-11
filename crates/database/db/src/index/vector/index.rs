@@ -62,6 +62,24 @@ pub struct VectorIndex {
     replicated: bool,
 }
 
+/// Removes every stored key of vector index `index_id` over
+/// `collection_short_id`, without constructing an engine: what is deleted is
+/// named by a collection, an index and an epoch, so parameters a legacy
+/// definition may hold as invalid must not stand in the way.
+pub(crate) async fn clear_index_epoch<T>(
+    txn: &mut T,
+    collection_short_id: u32,
+    index_id: u32,
+) -> storage::corekv::Result<()>
+where
+    T: Reader + Writer + MaybeSend,
+{
+    KvNodeStore::new(txn, collection_short_id, index_id, LIVE_EPOCH)
+        .clear()
+        .await
+        .map_err(into_storage)
+}
+
 impl VectorIndex {
     /// Fails when the description is not a vector index, or carries parameters
     /// that would let one index creation do unbounded work.

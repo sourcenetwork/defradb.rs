@@ -38,17 +38,45 @@ use storage::keys::systemstore::{
 use tracing::instrument;
 pub use truncate::TruncateError;
 
-/// Helper to delete all keys with a given prefix from a namespace view.
+/// Helper to delete all keys with a given prefix from a namespace view, a
+/// bounded page at a time: the iterator closes before its page is deleted and
+/// the scan resumes after the last key, so the keys held are a page rather
+/// than every key under the prefix.
 pub(super) async fn delete_prefix(store: &NamespaceView, prefix: Vec<u8>) -> Result<()> {
-    let opts = IterOptions::new().with_prefix(prefix);
-    let mut iter = store.iterator(opts).await.map_err(Error::from)?;
-    let mut keys_to_delete = Vec::new();
-    while let Some(pair) = iter.next().await.map_err(Error::Storage)? {
-        keys_to_delete.push(pair.key.to_vec());
-    }
-    iter.close().await.map_err(Error::Storage)?;
-    for key in keys_to_delete {
-        store.delete(&key).await.map_err(Error::from)?;
+    let mut after: Option<Vec<u8>> = None;
+    loop {
+        let mut opts = IterOptions::new()
+            .with_prefix(prefix.clone())
+            .with_keys_only(true);
+        if let Some(after) = &after {
+            let mut start = after.clone();
+            start.push(0);
+            opts = opts.with_start(start);
+        }
+        let mut keys_to_delete = Vec::new();
+        {
+            let mut iter = store.iterator(opts).await.map_err(Error::from)?;
+            while keys_to_delete.len() < crate::index::pages::PAGE_ITEMS {
+                let Some(pair) = iter.next().await.map_err(Error::Storage)? else {
+                    break;
+                };
+                keys_to_delete.push(pair.key.to_vec());
+            }
+            iter.close().await.map_err(Error::Storage)?;
+        }
+        if keys_to_delete.is_empty() {
+            break;
+        }
+        for key in &keys_to_delete {
+            store.delete(key).await.map_err(Error::from)?;
+        }
+        if keys_to_delete.len() < crate::index::pages::PAGE_ITEMS {
+            break;
+        }
+        after = keys_to_delete.pop();
+        // A large index is several pages, so let another task run rather than
+        // holding one worker for the whole sweep.
+        workers::yield_now().await;
     }
     Ok(())
 }

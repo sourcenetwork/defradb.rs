@@ -8,6 +8,9 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // Testo sees the counter's value; the database lifecycle fixture
+            // also checks that cleanup keeps the exact original pending keys.
+            { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },

@@ -10,6 +10,8 @@
 \* reads each planned document's position record (where its entry is now)
 \* and its live value, moves the entry, rewrites the record, and truncates
 \* the log through P. Two drains can run at once.
+\* This model's log is dense (no selective sweep). TruncateIndexCleanup.tla
+\* models cleanup leaving gaps, then a drain taking the retained rows only.
 \*
 \* Until a drain catches up, a read through the index skips the stored
 \* entries of owed documents (those still in the log) and checks those

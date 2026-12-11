@@ -25,5 +25,6 @@ mod query;
 mod searchable_encryption;
 mod signature;
 mod subscription;
+mod truncate_deferred_indexes;
 mod txn;
 mod view;

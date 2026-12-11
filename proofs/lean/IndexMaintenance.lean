@@ -1,1 +1,2 @@
 import IndexMaintenance.Core
+import IndexMaintenance.Truncate
