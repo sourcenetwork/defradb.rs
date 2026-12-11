@@ -456,6 +456,13 @@ On a deferred vector index a created, updated or deleted document is reflected b
 
 The listed index's `Execution.Pending` reports how many pending writes a deferred index holds: the stored entries, or inside a transaction the entries that transaction sees. Outside a transaction, a listing reads every collection's build states and pending counts from one snapshot.
 
+# `defra.index.vector.drop_pending_entries`: Dropping a vector index reclaims its pending entries
+
+- **Parents:** ["go.index.vector"]
+- **Scenarios:** ["vector_drop_pending::dropping_a_vector_index_reclaims_its_pending_entries"]
+
+Dropping a vector index removes it from the collection's index list. When the drop's storage cleanup finishes, none of that index's stored build entries, deferred writes, or DiskANN pending-log entries remain. The pending log's append position is left unchanged, and other indexes keep their definitions and stored entries.
+
 # `defra.index.owed_reindex.resume`: A migration's reindex that stops part way resumes
 
 - **Parents:** ["go.index.backfill"]

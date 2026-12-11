@@ -436,6 +436,123 @@ fn dropping_the_index_removes_every_key() {
     .unwrap()
 }
 
+/// Keys under `prefix`, read back through a fresh transaction.
+async fn count_keys(store: &RegolithStore, prefix: Vec<u8>) -> usize {
+    let read = txn(store).await;
+    let mut iter = read
+        .iterator(
+            storage::corekv::IterOptions::default()
+                .with_prefix(prefix)
+                .with_keys_only(true),
+        )
+        .await
+        .unwrap();
+    let mut count = 0;
+    while iter.next().await.unwrap().is_some() {
+        count += 1;
+    }
+    iter.close().await.unwrap();
+    count
+}
+
+/// A build holding five epoch keys and five pending-log entries with a
+/// hole at position 3. Returns the two families' prefixes.
+async fn build_with_pending_log(store: &RegolithStore, index: &VectorIndex) -> (Vec<u8>, Vec<u8>) {
+    let id = index.description().id;
+    for entry in 0..6u8 {
+        let mut write = txn(store).await;
+        {
+            let mut build = KvNodeStore::new(&mut write, COLLECTION, id, 0);
+            if entry < 5 {
+                build.put_aux(1, &[entry], b"aux").await.unwrap();
+            }
+            build.append_pending_log(&[entry]).await.unwrap();
+        }
+        write.commit().await.unwrap();
+    }
+    let mut write = txn(store).await;
+    KvNodeStore::new(&mut write, COLLECTION, id, 0)
+        .truncate_pending_log(3, 3)
+        .await
+        .unwrap();
+    write.commit().await.unwrap();
+    let epoch = storage::keys::datastore::vector_epoch_prefix(COLLECTION, id, 0);
+    let log = storage::keys::datastore::vector_pending_log(COLLECTION, id, 0)
+        .entry_prefix()
+        .to_vec();
+    assert_eq!(count_keys(store, epoch.clone()).await, 5);
+    assert_eq!(count_keys(store, log.clone()).await, 5);
+    (epoch, log)
+}
+
+/// A drop pages through the index in bounded transactions. The pending log
+/// lies outside the epoch prefix, so paging that prefix alone left one entry
+/// per deferred write behind for good. Each page removes at most its limit,
+/// across both families, and reports exactly what it removed.
+#[test]
+fn a_paged_drop_removes_the_pending_log_within_each_page() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let index = index();
+        let (epoch, log) = build_with_pending_log(&store, &index).await;
+
+        let mut after = None;
+        let mut pages = Vec::new();
+        loop {
+            let before =
+                count_keys(&store, epoch.clone()).await + count_keys(&store, log.clone()).await;
+            let mut write = txn(&store).await;
+            let (removed, last) = index
+                .remove_page(&mut write, after.as_deref(), 2)
+                .await
+                .unwrap();
+            write.commit().await.unwrap();
+            let gone = before
+                - count_keys(&store, epoch.clone()).await
+                - count_keys(&store, log.clone()).await;
+            assert_eq!(removed, gone, "a page reports exactly what it removed");
+            pages.push(removed);
+            if removed < 2 {
+                break;
+            }
+            after = last;
+        }
+
+        // The third page crosses into the log; the fourth visits 2 and 4
+        // and must count the two stored rows, not the span of positions.
+        assert_eq!(pages, [2, 2, 2, 2, 2, 0]);
+        assert_eq!(count_keys(&store, epoch).await, 0, "the build's keys go");
+        assert_eq!(
+            count_keys(&store, log).await,
+            0,
+            "every pending entry goes with the index"
+        );
+    })
+    .unwrap()
+}
+
+/// Removing the whole index at once removes the same two families.
+#[test]
+fn remove_all_removes_the_pending_log() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let index = index();
+        let (epoch, log) = build_with_pending_log(&store, &index).await;
+
+        let mut write = txn(&store).await;
+        index.remove_all(&mut write).await.unwrap();
+        write.commit().await.unwrap();
+
+        assert_eq!(count_keys(&store, epoch).await, 0, "the build's keys go");
+        assert_eq!(
+            count_keys(&store, log).await,
+            0,
+            "every pending entry goes with the index"
+        );
+    })
+    .unwrap()
+}
+
 /// IVF_FLAT's aux keyspace is a second full copy of the corpus, since a list
 /// entry holds the vector rather than a small code, so leaking it on drop
 /// would leak the whole corpus again rather than a handful of centroids.

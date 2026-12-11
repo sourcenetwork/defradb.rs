@@ -99,6 +99,104 @@ impl<'txn, T> KvNodeStore<'txn, T> {
 /// not defined for every backend.
 const CLEAR_BATCH: usize = 1024;
 
+impl<T> KvNodeStore<'_, T>
+where
+    T: Reader + Writer + MaybeSend,
+{
+    /// Removes this build's first `limit` keys (at least one) after `after`:
+    /// its epoch keys in key order, then, once none is left, its pending log's
+    /// entries in position order, both counted against the one `limit`.
+    /// Returns how many it removed and the last of them, as
+    /// `CollectionIndex::remove_page` does, so a caller clears a large build in
+    /// bounded transactions by passing that key back; fewer than `limit` means
+    /// none is left after `after`.
+    ///
+    /// These are every key family a build writes, listed here once. The scan
+    /// covers the whole epoch prefix rather than the node prefix, which is what
+    /// makes "every key" true: the aux space holds a partitioned kind's
+    /// centroids, codebooks and inverted lists, and a graph kind's adjacency,
+    /// and none of it is under the node prefix. Leaving it behind corrupts a
+    /// reindex, because a surviving trained-state marker makes the engine
+    /// append to lists built from centroids that are gone. The pending log
+    /// sits outside the epoch prefix, because regolith classifies a log by its
+    /// key's family, and only a truncation removes its entries; leaving them
+    /// behind leaks one entry per deferred write on a drop. A prefix rather
+    /// than a per-kind sweep covers a kind added later without anyone
+    /// remembering to add it here.
+    ///
+    /// The pending log keeps its head, which regolith never rewinds; only its
+    /// entries go.
+    pub async fn remove_page(
+        &mut self,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<(usize, Option<Vec<u8>>)> {
+        let limit = limit.max(1);
+        let log = self.pending_log_keys();
+        let in_log = after.is_some_and(|after| after.starts_with(log.entry_prefix()));
+        let (mut removed, mut last) = (0, None);
+        if !in_log {
+            let keys = self.page(self.epoch_prefix(), after, limit).await?;
+            for key in &keys {
+                self.txn.delete(key).await?;
+            }
+            removed = keys.len();
+            last = keys.last().cloned();
+            if removed == limit {
+                return Ok((removed, last));
+            }
+        }
+        let entries = self
+            .page(
+                log.entry_prefix().to_vec(),
+                after.filter(|_| in_log),
+                limit - removed,
+            )
+            .await?;
+        // Only the positions still there: each one in a range costs a delete.
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for key in &entries {
+            let at = entry_position(&log, key)?;
+            match runs.last_mut() {
+                Some((_, through)) if *through + 1 == at => *through = at,
+                _ => runs.push((at, at)),
+            }
+        }
+        for (first, through) in runs {
+            self.txn.truncate_log(&log, first..=through).await?;
+        }
+        Ok((removed + entries.len(), entries.last().cloned().or(last)))
+    }
+
+    /// Up to `limit` keys under `prefix` after `after`.
+    async fn page(
+        &self,
+        prefix: Vec<u8>,
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<Vec<u8>>> {
+        let mut options = IterOptions::default()
+            .with_prefix(prefix)
+            .with_keys_only(true);
+        if let Some(after) = after {
+            let mut start = after.to_vec();
+            start.push(0);
+            options = options.with_start(start);
+        }
+        let mut keys = Vec::new();
+        let mut iter = self.txn.iterator(options).await?;
+        while keys.len() < limit {
+            let Some(pair) = iter.next().await? else {
+                break;
+            };
+            self.read();
+            keys.push(pair.key);
+        }
+        iter.close().await?;
+        Ok(keys)
+    }
+}
+
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 impl<T> VectorNodeStore for KvNodeStore<'_, T>
@@ -207,52 +305,19 @@ where
         Ok(true)
     }
 
-    /// Removes every key of this epoch, in batches, so the memory held is
-    /// bounded by the batch size rather than by the number of nodes.
-    ///
-    /// The scan is over the whole epoch prefix rather than the node prefix,
-    /// which is what makes "every key" true: the aux space holds a partitioned
-    /// kind's centroids, codebooks and inverted lists, and a graph kind's
-    /// adjacency, and none of it is under the node prefix. Leaving it behind
-    /// corrupts a reindex, because a surviving trained-state marker makes the
-    /// engine append to lists built from centroids that are gone, and leaks the
-    /// whole aux keyspace on a drop, because nothing else ever removes it.
-    ///
-    /// Prefix rather than a per-kind sweep so a kind added later is covered
-    /// without anyone remembering to add it here.
-    ///
-    /// The pending log keeps its head, which regolith never rewinds; only its
-    /// entries go.
+    /// Removes every key of this build, in batches, so the memory held is
+    /// bounded by the batch size rather than by the number of nodes: the same
+    /// families, in the same order, as a paged drop through
+    /// [`KvNodeStore::remove_page`].
     async fn clear(&mut self) -> Result<()> {
+        let mut after = None;
         loop {
-            let mut batch = Vec::new();
-            {
-                let mut iter = self
-                    .txn
-                    .iterator(IterOptions::default().with_prefix(self.epoch_prefix()))
-                    .await?;
-                while let Some(pair) = iter.next().await? {
-                    self.read();
-                    batch.push(pair.key);
-                    if batch.len() >= CLEAR_BATCH {
-                        break;
-                    }
-                }
+            let (removed, last) = self.remove_page(after.as_deref(), CLEAR_BATCH).await?;
+            if removed < CLEAR_BATCH {
+                return Ok(());
             }
-            if batch.is_empty() {
-                break;
-            }
-            for key in batch {
-                self.txn.delete(&key).await?;
-            }
+            after = last;
         }
-        if let Some(tail) = self.pending_log_tail().await? {
-            let head = self.pending_log_head().await?;
-            if tail <= head {
-                self.truncate_pending_log(tail, head).await?;
-            }
-        }
-        Ok(())
     }
 
     async fn get_aux(&self, kind: u8, key: &[u8]) -> Result<Option<Bytes>> {
