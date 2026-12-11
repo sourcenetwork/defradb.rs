@@ -1,5 +1,5 @@
 //! A sweep's marks against roots published after it marked, and the cost of
-//! a sweep while a writer publishes.
+//! a sweep while writers publish.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -7,8 +7,8 @@ use std::sync::Arc;
 use prolly::{tree::DEFAULT_TARGET, Hash, Tree};
 
 use super::{
-    all_roots, entries, entry, mark, node_keys, publish, sweep, LiveRoots, LiveRootsFuture,
-    ProllyNodes, NODES_PER_SWEEP, TREE,
+    all_roots, entries, entry, mark, node_keys, publish, publish_tree, sweep, LiveRoots,
+    LiveRootsFuture, ProllyNodes, NODES_PER_SWEEP, TREE,
 };
 use crate::backends::RegolithStore;
 use crate::corekv::{engine_retry_options, RetryAttemptIO};
@@ -194,10 +194,11 @@ fn a_root_published_after_the_mark_keeps_the_nodes_it_adds() {
         )
         .await
         .unwrap();
+        assert_eq!(report.transactions, 1, "the page has garbage to delete");
         assert_eq!(
             roots.0.load(Ordering::SeqCst),
             1,
-            "one attempt: nothing re-ran it"
+            "one attempt for the delete transaction: nothing re-ran it"
         );
         assert_eq!(
             report.caught_up,
@@ -335,15 +336,18 @@ impl LiveRoots for CountedRoots {
     }
 }
 
-/// Sweeps of 1,024-key pages over a 200,000-entry tree, alone and while a
-/// writer on another thread edits and publishes it, with a pause of 0 to
-/// 100 ms between publications. Run with `--run-ignored only --no-capture`.
+/// Sweeps over a 200,000-entry tree, in pages of 1,024 keys and of
+/// [`NODES_PER_SWEEP`], alone and while writers on other threads edit and
+/// publish: one writer on the swept tree with a pause of 10, 1 or 0 ms
+/// between publications, or that writer and 3 or 15 more, each editing a
+/// tree of its own. Run with `--run-ignored only --no-capture`.
 #[test]
 #[ignore]
-fn bench_sweep_while_a_writer_publishes() {
+fn bench_sweep_while_writers_publish() {
     const BUILD: u32 = 200_000;
-    const PAGE: usize = 1024;
+    const OWN: u32 = 1_000;
     const RUN: std::time::Duration = std::time::Duration::from_secs(5);
+    const ROWS: [(usize, u64); 7] = [(0, 0), (1, 10), (1, 1), (4, 1), (16, 1), (1, 0), (4, 0)];
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let mut tree = workers::block_on(async {
         let mut owner = ProllyNodes::new(Arc::clone(&store), engine_retry_options(5));
@@ -354,83 +358,117 @@ fn bench_sweep_while_a_writer_publishes() {
         tree
     })
     .unwrap();
-    let pauses = [None, Some(0), Some(1), Some(10), Some(100)];
     let next = Arc::new(std::sync::atomic::AtomicU32::new(BUILD));
-    for pause in pauses {
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let published = Arc::new(AtomicUsize::new(0));
-        let writer = pause.map(|pause| {
-            let (store, stop, published, next) = (
-                Arc::clone(&store),
-                Arc::clone(&stop),
-                Arc::clone(&published),
-                Arc::clone(&next),
-            );
-            // The writer edits the live tree: earlier runs reclaimed the
-            // nodes only older roots named.
-            let mut tree = tree;
-            std::thread::spawn(move || {
-                let mut owner = ProllyNodes::new(store, engine_retry_options(5));
-                while !stop.load(Ordering::SeqCst) {
-                    workers::block_on(async {
-                        let (key, value) = entry(next.fetch_add(1, Ordering::SeqCst));
-                        tree.insert(&mut owner, key, value).await.unwrap();
-                        if owner.publish(TREE, &[tree.root().unwrap()]).await.is_ok() {
-                            published.fetch_add(1, Ordering::SeqCst);
+    for page_size in [1024, NODES_PER_SWEEP] {
+        for (writers, pause) in ROWS {
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let published = Arc::new(AtomicUsize::new(0));
+            // The first writer edits the swept tree: earlier rows reclaimed
+            // the nodes only older roots named.
+            let swept = (writers > 0).then(|| {
+                let (store, stop, published, next) = (
+                    Arc::clone(&store),
+                    Arc::clone(&stop),
+                    Arc::clone(&published),
+                    Arc::clone(&next),
+                );
+                std::thread::spawn(move || {
+                    let mut owner = ProllyNodes::new(store, engine_retry_options(5));
+                    while !stop.load(Ordering::SeqCst) {
+                        workers::block_on(async {
+                            let (key, value) = entry(next.fetch_add(1, Ordering::SeqCst));
+                            tree.insert(&mut owner, key, value).await.unwrap();
+                            if owner.publish(TREE, &[tree.root().unwrap()]).await.is_ok() {
+                                published.fetch_add(1, Ordering::SeqCst);
+                            }
+                        })
+                        .unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(pause));
+                    }
+                    tree
+                })
+            });
+            let others: Vec<_> = (1..writers)
+                .map(|writer| {
+                    let (store, stop, published) = (
+                        Arc::clone(&store),
+                        Arc::clone(&stop),
+                        Arc::clone(&published),
+                    );
+                    std::thread::spawn(move || {
+                        let name = format!("writer-{writer}").into_bytes();
+                        let mut owner = ProllyNodes::new(store, engine_retry_options(5));
+                        let mut own = workers::block_on(async {
+                            let own = Tree::build(&mut owner, DEFAULT_TARGET, (0..OWN).map(entry))
+                                .await
+                                .unwrap();
+                            publish_tree(&mut owner, &name, &[own.root().unwrap()]).await;
+                            own
+                        })
+                        .unwrap();
+                        let mut n = OWN;
+                        while !stop.load(Ordering::SeqCst) {
+                            workers::block_on(async {
+                                let (key, value) = entry(n);
+                                own.insert(&mut owner, key, value).await.unwrap();
+                                if owner.publish(&name, &[own.root().unwrap()]).await.is_ok() {
+                                    published.fetch_add(1, Ordering::SeqCst);
+                                }
+                            })
+                            .unwrap();
+                            n += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(pause));
                         }
                     })
-                    .unwrap();
-                    std::thread::sleep(std::time::Duration::from_millis(pause));
-                }
-                tree
-            })
-        });
-        let roots = Arc::new(CountedRoots(AtomicUsize::new(0)));
-        let (sweeps, pages, failed, remarked) = workers::block_on(async {
-            let began = web_time::Instant::now();
-            let (mut sweeps, mut pages, mut failed, mut remarked) = (0, 0, 0, (0, 0));
-            let mut start = None;
-            let mut sweep = None;
-            while began.elapsed() < RUN {
-                let marks = match &mut sweep {
-                    Some(marks) => marks,
-                    None => sweep.insert(ProllyNodes::mark(&*store).await.unwrap()),
-                };
-                match ProllyNodes::reclaim_with_roots(
-                    &*store,
-                    Arc::clone(&roots),
-                    marks,
-                    start.clone(),
-                    PAGE,
-                )
-                .await
-                {
-                    Ok(page) => {
-                        pages += 1;
-                        remarked.0 += page.caught_up;
-                        remarked.1 += page.remarked;
-                        start = page.next_start;
-                        if start.is_none() {
-                            sweeps += 1;
-                            sweep = None;
+                })
+                .collect();
+            let roots = Arc::new(CountedRoots(AtomicUsize::new(0)));
+            let (sweeps, pages, failed, transactions) = workers::block_on(async {
+                let began = web_time::Instant::now();
+                let (mut sweeps, mut pages, mut failed, mut transactions) = (0, 0, 0, 0);
+                let mut start = None;
+                let mut sweep = None;
+                while began.elapsed() < RUN {
+                    let marks = match &mut sweep {
+                        Some(marks) => marks,
+                        None => sweep.insert(ProllyNodes::mark(&*store).await.unwrap()),
+                    };
+                    match ProllyNodes::reclaim_with_roots(
+                        &*store,
+                        Arc::clone(&roots),
+                        marks,
+                        start.clone(),
+                        page_size,
+                    )
+                    .await
+                    {
+                        Ok(page) => {
+                            pages += 1;
+                            transactions += page.transactions;
+                            start = page.next_start;
+                            if start.is_none() {
+                                sweeps += 1;
+                                sweep = None;
+                            }
                         }
+                        Err(_) => failed += 1,
                     }
-                    Err(_) => failed += 1,
                 }
+                (sweeps, pages, failed, transactions)
+            })
+            .unwrap();
+            stop.store(true, Ordering::SeqCst);
+            if let Some(writer) = swept {
+                tree = writer.join().unwrap();
             }
-            (sweeps, pages, failed, remarked)
-        })
-        .unwrap();
-        stop.store(true, Ordering::SeqCst);
-        if let Some(writer) = writer {
-            tree = writer.join().unwrap();
+            for writer in others {
+                writer.join().unwrap();
+            }
+            println!(
+                "BENCH page={page_size} writers={writers} pause={pause}ms {sweeps} sweeps, {pages} pages, {failed} failed pages, {transactions} delete transactions, {} delete attempts, {} publishes in {RUN:?}",
+                roots.0.load(Ordering::SeqCst),
+                published.load(Ordering::SeqCst)
+            );
         }
-        println!(
-            "BENCH pause={pause:?}ms {sweeps} sweeps, {pages} pages, {failed} failed pages, {} delete attempts, {} nodes caught up and {} remarked in the transaction per page, {} publishes in {RUN:?}",
-            roots.0.load(Ordering::SeqCst),
-            remarked.0 / pages.max(1),
-            remarked.1 / pages.max(1),
-            published.load(Ordering::SeqCst)
-        );
     }
 }

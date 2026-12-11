@@ -53,6 +53,12 @@ const ROOTS_PREFIX: &[u8] = b"x/prolly-roots/";
 /// How many node keys one bounded sweep examines before it resumes.
 pub const NODES_PER_SWEEP: usize = 8192;
 
+/// How many node keys the node's scheduled reclaim examines per page. A
+/// page's delete transaction reads the live roots validated, so a short page
+/// keeps its window small enough to commit under about 2,700 publications a
+/// second.
+pub const NODES_PER_PAGE: usize = 64;
+
 /// A node put and not yet written: its encoding, and the put generation of
 /// its latest put (`ProllyNodes::published` keeps it when that is newer than
 /// the publication's).
