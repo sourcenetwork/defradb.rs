@@ -460,7 +460,7 @@ pub(crate) fn build_plan(
         }
 
         // Add aggregate nodes
-        plan = add_aggregate_nodes(plan, select, &mapping)?;
+        plan = add_aggregate_nodes(plan, select, &mapping, collection)?;
 
         // Add OrderByNode for sorting (after grouping/aggregation)
         if let Some(ref order_by) = select.order_by {
@@ -503,7 +503,7 @@ pub(crate) fn build_plan(
 
         // Add aggregate nodes
         // Without GROUP BY, aggregates return a single row for the entire result
-        plan = add_aggregate_nodes(plan, select, &mapping)?;
+        plan = add_aggregate_nodes(plan, select, &mapping, collection)?;
 
         // Add LimitNode (AFTER aggregates, matching Go behavior)
         // Note: limit=0 means "no limit" in Go DefraDB, so we convert Some(0) to None
