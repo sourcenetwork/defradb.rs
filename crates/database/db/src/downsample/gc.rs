@@ -226,7 +226,7 @@ where
             .get_commits(&CommitsQueryOptions {
                 doc_id: Some(source_doc_id.clone()),
                 height_start: Some(1),
-                height_end: Some(latest_source_priority + 1),
+                height_end: latest_source_priority.checked_add(1),
                 ..Default::default()
             })
             .await

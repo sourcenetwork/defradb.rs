@@ -21,4 +21,22 @@ pub(super) const PROPERTIES: &[Property] = &[
         tiers: &[Boundary],
         bound_by: "",
     },
+    Property {
+        family: "Governed merge contract",
+        name: "INV_NoPublicationBeforeDurable / INV_DiscardClears / INV_AttemptIsolation / INV_DrainCommittedWaiters / INV_PublishCommittedKeys / LIVE_DurableHandoff",
+        axis: Tla,
+        anchor: "crates/database/db/src/merge/merge_handler/mod.rs record_wakes, clear_wakes, with_fresh_wakes, release_committed_composite; crates/database/db/src/merge/merge_handler/composite.rs applied_wake_keys; crates/database/db/src/merge/merge_handler/batch.rs run_attempt, try_batch_merge; crates/database/db/src/merge/merge_handler/dispatch.rs redrive_deferred; crates/database/db/src/merge/governance/judge.rs release_merged_composite, release_merged_composite_keys; crates/database/db/src/merge/governance/view.rs DbMergeView; crates/database/db/src/chunk/replace_late.rs mark_late_chunk_merged",
+        model_ref: "MC_DependencyCommit_{Green,Red_PublishEarly,Red_KeepAborted,Red_WaitersAtGrant,Red_DropLinked,Red_DropImmutable,Red_SkipFallback}.cfg",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/merge/collection_history_control.rs collection_commit_releases_an_immutable_field_waiter, a_batch_commit_releases_an_immutable_field_waiter, a_batch_commit_releases_a_waiter_registered_after_its_grant, a_discarded_batch_keeps_an_immutable_field_waiter_deferred, attempts_do_not_share_wake_keys; crates/database/db/tests/merge/chunk_embedding_switch.rs late_old_gen_chunk_waits_for_unmerged_source_cid_and_redrives_after_batch_commit",
+    },
+    Property {
+        family: "Governed merge contract",
+        name: "DependencyCommit.record_other_attempt / discard_other_attempt / retry_has_no_old_keys / take_requires_commit / take_committed_once / take_other_attempt",
+        axis: Lean,
+        anchor: "crates/database/db/src/merge/merge_handler/mod.rs record_wakes, with_fresh_wakes, clear_wakes, release_committed_composite; crates/database/db/src/merge/merge_handler/composite.rs applied_wake_keys; crates/database/db/src/merge/merge_handler/batch.rs run_attempt",
+        model_ref: "DependencyCommit.lean",
+        tiers: &[Contract],
+        bound_by: "crates/database/db/tests/merge/collection_history_control.rs attempts_do_not_share_wake_keys, a_discarded_batch_keeps_an_immutable_field_waiter_deferred, a_batch_commit_releases_a_waiter_registered_after_its_grant",
+    },
 ];

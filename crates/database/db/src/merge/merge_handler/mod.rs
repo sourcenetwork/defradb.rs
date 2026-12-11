@@ -166,6 +166,18 @@ where
     /// (pushlog + gossip + retries) don't fan out duplicate cross-peer
     /// fetches.
     prefetched_dek_cids: Arc<CidSet>,
+    /// Field blocks a collection block already read and judged, so the
+    /// composite merge uses those bytes instead of reading them again: a link
+    /// that passed once must not fail its second read after a sibling
+    /// committed.
+    pub(crate) judged_field_blocks: Arc<rapidhash::RapidHashMap<Cid, bytes::Bytes>>,
+    /// The wake keys of composites merged inside one attempt's transaction, by
+    /// CID: the merge computes them while the bytes it judged are at hand, and
+    /// the after-commit callback releases them without reading storage again.
+    /// Each attempt gets its own map, cleared when it starts, so a discarded
+    /// attempt's keys cannot reach another's commit.
+    pub(crate) recorded_wakes:
+        Arc<kovan_map::HopscotchMap<Cid, Vec<crate::merge::governance::WaitKey>, RandomState>>,
     /// Composites a merge validator deferred, by the CIDs they await.
     pub(crate) deferred: Arc<crate::merge::governance::DeferredMerges>,
     /// Composites a merge validator rejected. A reject rests on present bytes
@@ -206,6 +218,8 @@ where
             local_keys_only: self.local_keys_only,
             prefetched_dek_cids: Arc::clone(&self.prefetched_dek_cids),
             deferred: Arc::clone(&self.deferred),
+            judged_field_blocks: Arc::clone(&self.judged_field_blocks),
+            recorded_wakes: Arc::clone(&self.recorded_wakes),
             rejected_governed: Arc::clone(&self.rejected_governed),
             redriven_sink: Arc::clone(&self.redriven_sink),
         }
@@ -217,6 +231,73 @@ where
     S: Store,
     B: blockstore::Blockstore,
 {
+    /// The bytes of `cid`, from the field blocks a collection walk already
+    /// judged when it judged this one, so a second read cannot fail a link
+    /// that passed.
+    pub(crate) async fn cached_block_bytes(
+        &self,
+        cid: &Cid,
+    ) -> blockstore::Result<Option<bytes::Bytes>> {
+        if let Some(data) = self.judged_field_blocks.get(cid) {
+            return Ok(Some(data.clone()));
+        }
+        self.blockstore.get(cid).await
+    }
+
+    /// [`Self::cached_block_bytes`], refusing a block this node does not hold.
+    pub(super) async fn cached_block(&self, cid: &Cid) -> std::result::Result<Block, MergeError> {
+        let bytes = self
+            .cached_block_bytes(cid)
+            .await
+            .map_err(|error| MergeError::Storage(error.to_string()))?
+            .ok_or_else(|| MergeError::Storage(format!("block {cid} not found in blockstore")))?;
+        Block::from_dag_cbor(&bytes).map_err(|error| MergeError::BlockDecode(error.to_string()))
+    }
+
+    /// Record the wake keys of a composite that merged inside the caller's
+    /// transaction, for the after-commit callback.
+    pub(crate) fn record_wakes(&self, cid: Cid, keys: Vec<crate::merge::governance::WaitKey>) {
+        self.recorded_wakes.insert(cid, keys);
+    }
+
+    /// How many composites have wake keys recorded for them.
+    #[cfg(test)]
+    pub(crate) fn recorded_wake_count(&self) -> usize {
+        self.recorded_wakes.len()
+    }
+
+    /// Forget the wake keys an earlier attempt recorded: they describe merges
+    /// whose transaction was discarded.
+    pub(crate) fn clear_wakes(&self) {
+        self.recorded_wakes.clear();
+    }
+
+    /// This handler with an empty wake-key map of its own, for one attempt.
+    pub(crate) fn with_fresh_wakes(&self) -> Self {
+        let mut handler = self.clone();
+        handler.recorded_wakes = Arc::new(HopscotchMap::with_hasher(RandomState::default()));
+        handler
+    }
+
+    /// Release a committed composite using the keys from the merge itself.
+    /// Paths that did not record keys (such as replace-late chunk merges)
+    /// still release all dependency kinds through the normal lookup.
+    async fn release_committed_composite(&self, cid: &Cid) {
+        if let Some(keys) = self.recorded_wakes.remove(cid) {
+            self.release_merged_composite_keys(cid, keys);
+        } else {
+            self.release_merged_composite(cid, None).await;
+        }
+    }
+
+    /// A handler that reads the field blocks a collection walk already judged
+    /// from `fields` instead of the blockstore.
+    fn with_judged_field_blocks(&self, fields: rapidhash::RapidHashMap<Cid, bytes::Bytes>) -> Self {
+        let mut handler = self.clone();
+        handler.judged_field_blocks = Arc::new(fields);
+        handler
+    }
+
     /// Return a driver that commits at most one history page per call.
     /// Callers must reschedule `MergeOutcome::Yielded`; ordinary handlers keep
     /// working on the document's worker, yielding between committed pages.
@@ -354,6 +435,8 @@ where
             local_keys_only: false,
             prefetched_dek_cids: Arc::new(cid_set()),
             deferred: Arc::new(Default::default()),
+            judged_field_blocks: Arc::new(rapidhash::RapidHashMap::default()),
+            recorded_wakes: Arc::new(HopscotchMap::with_hasher(RandomState::default())),
             rejected_governed: Arc::new(cid_set()),
             redriven_sink: Arc::new(regolith::sync::OnceCell::new()),
         }

@@ -58,6 +58,9 @@ where
         &mut self,
         retry: &mut dyn storage::corekv::RetryTxn,
     ) -> Result<MergeOutcome, MergeError> {
+        // The previous attempt's transaction is gone; its wake keys describe
+        // merges that never committed.
+        self.handler.clear_wakes();
         self.handler.reset_retry_dek_prefetch_request();
         let io = retry
             .begin_attempt_io()
@@ -148,7 +151,7 @@ where
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));
             for cid in &merged_composites {
-                handler.release_merged_composite(cid, None).await;
+                handler.release_committed_composite(cid).await;
             }
             for action in actions {
                 if let Err(error) = action.run().await {
@@ -303,7 +306,8 @@ where
                     Arc::clone(&retry_deks),
                     Arc::clone(&prefetch_requested),
                 )
-                .with_retry_inputs(Arc::clone(&retry_inputs));
+                .with_retry_inputs(Arc::clone(&retry_inputs))
+                .with_fresh_wakes();
             handler.history_mode = history_mode;
             let attempt = MergeRetryAttempt {
                 handler,

@@ -456,6 +456,13 @@ pub fn decode_priority_varint(buf: &[u8]) -> u64 {
     n
 }
 
+/// The priority of a block extending a parent at `parent`: strictly higher,
+/// and never `u64::MAX`, which is reserved so that no head can be given a
+/// successor and none may be emitted as one. `None` when `parent` has none.
+pub(crate) fn next_block_priority(parent: u64) -> Option<u64> {
+    parent.checked_add(1).filter(|&next| next != u64::MAX)
+}
+
 pub(crate) fn priority_index_key(doc_short_id: u64, priority: u64, cid: Cid) -> Vec<u8> {
     HeadstorePriorityKey::new(doc_short_id, priority, cid).bytes()
 }
@@ -657,5 +664,16 @@ mod prepared_signature_tests {
                 field: Some(field),
             } if doc_id == hex::encode(identity.encode()) && field == "secret"
         ));
+    }
+
+    /// Neither the reserved height nor the one below it has a successor:
+    /// `checked_add(1)` alone would let `MAX - 1` produce the reserved
+    /// `u64::MAX`, which a peer-chosen block could then occupy.
+    #[test]
+    fn the_reserved_priority_and_its_predecessor_have_no_successor() {
+        assert_eq!(next_block_priority(u64::MAX), None);
+        assert_eq!(next_block_priority(u64::MAX - 1), None);
+        assert_eq!(next_block_priority(u64::MAX - 2), Some(u64::MAX - 1));
+        assert_eq!(next_block_priority(0), Some(1));
     }
 }

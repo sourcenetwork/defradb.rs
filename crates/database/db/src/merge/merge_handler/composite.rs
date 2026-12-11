@@ -242,6 +242,12 @@ where
             return Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED));
         }
 
+        // A reserved priority is decidable from the block alone, so reject it
+        // before identity resolution can defer it as merely unresolved.
+        if payload.priority == u64::MAX {
+            return Err(MergeError::UnadvanceablePriority);
+        }
+
         let doc_id_str = match self.resolve_composite_doc_id_merge(cid, block, depth).await {
             Ok(doc_id) => doc_id,
             Err(error) => {
@@ -280,6 +286,9 @@ where
         doc_id: &str,
         mode: CompositeMergeMode,
     ) -> std::result::Result<CompositeMergePreparation, MergeError> {
+        if payload.priority == u64::MAX {
+            return Err(MergeError::UnadvanceablePriority);
+        }
         if mode.is_standalone() {
             tracing::info!(
                 %cid,
@@ -1039,6 +1048,12 @@ where
         pending_field_block_finalizations: &SegQueue<PendingFieldBlockFinalization>,
         depth: usize,
     ) -> std::result::Result<MergeOutcome, MergeError> {
+        // A reserved priority is decidable from the block alone, so judge it
+        // before identity resolution can defer it and before the history walk
+        // can report its ancestry as merely incomplete.
+        if payload.priority == u64::MAX {
+            return Err(MergeError::UnadvanceablePriority);
+        }
         if self.history_mode {
             return self
                 .history_turn(
@@ -1226,6 +1241,33 @@ where
         Ok(MergeOutcome::terminal_skip(MergeOutcome::ALREADY_MERGED))
     }
 
+    /// The wait keys this merge releases: the blocks it links and the
+    /// `@immutable` fields its set applies.
+    fn applied_wake_keys(
+        &self,
+        context: &CompositeMergeContext<'_, '_>,
+        state: &CompositeMergeState,
+        block: &Block,
+    ) -> Vec<WaitKey> {
+        let mut keys: Vec<WaitKey> = crate::merge::governance::block_link_keys(block).collect();
+        let Some(collection) = context.collection.as_ref() else {
+            return keys;
+        };
+        let schema = collection.schema();
+        keys.extend(
+            state
+                .field_values
+                .iter()
+                .filter(|(name, _)| {
+                    crate::merge::governance::is_immutable_scalar_field(schema, name)
+                })
+                .filter_map(|(name, value)| {
+                    WaitKey::immutable_field(&schema.name, name, value).ok()
+                }),
+        );
+        keys
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn process_composite_delta_in_txn_body(
         &self,
@@ -1399,6 +1441,11 @@ where
                 .await?;
 
                 batch_merged.insert(*cid, ());
+                // The keys this merge wakes are taken from the values it
+                // applied, not read again: a waiter filed later in the same
+                // batch is still released by this commit, and no read stands
+                // between the commit and the wake-up it owes.
+                self.record_wakes(*cid, self.applied_wake_keys(&context, &state, block));
 
                 if !state.linked_field_cids.is_empty() {
                     pending_field_block_finalizations.push(PendingFieldBlockFinalization {

@@ -142,6 +142,9 @@ where
                 std::mem::discriminant(delta)
             )));
         };
+        if field_delta.priority == u64::MAX {
+            return Err(MergeError::UnadvanceablePriority);
+        }
         tracing::debug!(
             cid = %cid,
             field_name = %field_delta.field_name,

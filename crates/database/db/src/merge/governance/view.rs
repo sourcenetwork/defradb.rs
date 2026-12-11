@@ -146,7 +146,7 @@ where
     }
 
     async fn load(&self, cid: &Cid) -> Result<Option<Block>, String> {
-        match self.handler.blockstore.get(cid).await {
+        match self.handler.cached_block_bytes(cid).await {
             Ok(Some(data)) => Block::from_dag_cbor(&data)
                 .map(Some)
                 .map_err(|error| error.to_string()),

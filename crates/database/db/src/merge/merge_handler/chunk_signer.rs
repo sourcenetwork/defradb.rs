@@ -326,8 +326,7 @@ where
                 continue;
             }
             let Some(data) = self
-                .blockstore
-                .get(&link.link)
+                .cached_block_bytes(&link.link)
                 .await
                 .map_err(|error| MergeError::Storage(error.to_string()))?
             else {

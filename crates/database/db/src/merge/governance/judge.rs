@@ -29,6 +29,16 @@ pub(crate) enum Judgement {
     },
 }
 
+/// The keys of the blocks `block` links: a composite waiting on one of them
+/// is released once `block` merges.
+pub(crate) fn block_link_keys(block: &Block) -> impl Iterator<Item = WaitKey> + '_ {
+    block
+        .links
+        .iter()
+        .flatten()
+        .map(|link| WaitKey::Block(link.link))
+}
+
 impl<S, B> DbMergeHandler<S, B>
 where
     S: Store,
@@ -184,12 +194,7 @@ where
                 &loaded
             }
         };
-        Ok(block
-            .links
-            .iter()
-            .flatten()
-            .map(|link| WaitKey::Block(link.link))
-            .collect())
+        Ok(block_link_keys(block).collect())
     }
 
     /// Release composites waiting on a collection version that was just
@@ -197,6 +202,20 @@ where
     pub(crate) fn release_collection_version(&self, version_id: &str) {
         self.deferred
             .release(vec![WaitKey::CollectionVersion(version_id.to_owned())]);
+    }
+
+    /// [`Self::release_merged_composite`] with the linked-block and immutable
+    /// keys already computed from the bytes the merge judged: after a commit,
+    /// a read that fails would silently drop the wake-up a waiting composite
+    /// needs.
+    pub(crate) fn release_merged_composite_keys(&self, cid: &Cid, merged_keys: Vec<WaitKey>) {
+        self.deferred.forget(cid);
+        let mut keys = vec![WaitKey::Composite(*cid)];
+        if self.deferred.awaits_documents() {
+            keys.push(WaitKey::Document(document::DocID::new_v0(*cid).to_string()));
+        }
+        keys.extend(merged_keys);
+        self.deferred.release(keys);
     }
 
     async fn immutable_field_keys(
@@ -209,8 +228,7 @@ where
             Some(block) => block,
             None => {
                 let Some(data) = self
-                    .blockstore
-                    .get(cid)
+                    .cached_block_bytes(cid)
                     .await
                     .map_err(|error| MergeError::Storage(error.to_string()))?
                 else {
@@ -237,9 +255,10 @@ where
             if !is_immutable_block && !is_immutable_scalar_field(schema, &link.name) {
                 continue;
             }
+            // A collection walk that judged this field hands its bytes on, so
+            // a second read cannot drop the wake-up a commit owes.
             let Some(data) = self
-                .blockstore
-                .get(&link.link)
+                .cached_block_bytes(&link.link)
                 .await
                 .map_err(|error| MergeError::Storage(error.to_string()))?
             else {
@@ -370,7 +389,7 @@ where
             if !visited.insert(ancestor) {
                 continue;
             }
-            let data = match self.blockstore.get(&ancestor).await {
+            let data = match self.cached_block_bytes(&ancestor).await {
                 Ok(Some(data)) => data,
                 Ok(None) => return Ok(Some(ancestor)),
                 Err(error) => return Err(MergeError::Storage(error.to_string())),

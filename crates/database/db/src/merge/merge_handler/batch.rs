@@ -152,6 +152,10 @@ where
         for requested in &self.prefetch_requested {
             requested.store(false, std::sync::atomic::Ordering::Release);
         }
+        // The previous attempt's transaction is gone, and Regolith re-enters
+        // this attempt object after failing its callbacks: its wake keys
+        // describe merges that never committed.
+        self.handler.clear_wakes();
 
         let io = retry
             .begin_attempt_io()
@@ -252,7 +256,7 @@ where
                 .merged_collections
                 .extend(merged_collections.iter().map(|cid| (*cid, ())));
             for cid in &merged_composites {
-                handler.release_merged_composite(cid, None).await;
+                handler.release_committed_composite(cid).await;
             }
             for action in actions {
                 if let Err(error) = action.run().await {
@@ -437,7 +441,9 @@ where
 
         let result = loop {
             let attempt = BatchMergeRetryAttempt {
-                handler: self.with_retry_inputs(Arc::clone(&retry_inputs)),
+                handler: self
+                    .with_retry_inputs(Arc::clone(&retry_inputs))
+                    .with_fresh_wakes(),
                 blocks: blocks.to_vec(),
                 retry_deks: retry_deks.clone(),
                 prefetch_requested: prefetch_requested.clone(),
