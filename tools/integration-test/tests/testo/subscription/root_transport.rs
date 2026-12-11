@@ -30,6 +30,44 @@ fn multiple_root_subscriptions_keep_plain_json_transport() {
 
 #[test]
 #[mantra_macros::req_test("defra.events.subscription.roots")]
+fn root_fragment_cycle_and_budget_errors_keep_plain_json_transport() {
+    let limit = query::QueryLimits::default().max_fragment_nesting;
+    let mut deep = "subscription { ...F0 }".to_owned();
+    for depth in 0..limit {
+        deep.push_str(&format!(
+            " fragment F{depth} on Subscription {{ ...F{} }}",
+            depth + 1,
+        ));
+    }
+    deep.push_str(&format!(
+        " fragment F{limit} on Subscription {{ Doc {{ label }} }}"
+    ));
+    scenario(
+        integration_test::scenario_id!(),
+        [
+            (
+                "subscription { ...Loop } fragment Loop on Subscription { ...Loop }".into(),
+                "parse error: Cannot spread fragment \"Loop\" within itself.".into(),
+            ),
+            (
+                deep,
+                format!("parse error: query nests fragments more than {limit} deep; raise the node's api.query_max_fragment_nesting (--query-max-fragment-nesting) to allow it"),
+            ),
+        ].map(|(query, message)| SubscriptionRequest {
+            request: Some(query.into()),
+            expected_http_error: Some(SubscriptionHttpError {
+                operation_name: None,
+                transport: SubscriptionTransport::Json,
+                message,
+            }),
+            ..Default::default()
+        }),
+    )
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.events.subscription.roots")]
 fn inline_depth_and_missing_roots_keep_sse_error_responses() {
     let depth = query::QueryLimits::default().max_fragment_nesting + 1;
     let deep = format!(

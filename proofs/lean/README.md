@@ -10,8 +10,8 @@ The proof split is intentional:
 
 Subscription root routing (`SubscriptionRootOpen`):
 
-- `similarity_refused`, `semantic_error_stays_streamed`: no axioms.
-- `invalid_root_count_stays_plain`: `[propext]`.
+- `similarity_refused`, `underscore_is_collection`, `encrypted_refused`, `unknown_collection_refused`, `existing_underscore_opens`, `semantic_error_stays_streamed`, `inline_stays_streamed`, `unknown_underscore_message`, `ambiguous_operations_refused`: no axioms.
+- `accepted_has_scope`, `invalid_root_count_stays_plain`, `cyclic_stays_plain`, `over_budget_stays_plain`, `selected_kind_exactly_one`: `[propext]`.
 
 Run:
 

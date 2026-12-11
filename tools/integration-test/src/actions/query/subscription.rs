@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use testo::prelude::*;
 
+#[path = "subscription_error_sse.rs"]
+mod error_sse;
+
 /// How long reading a subscription waits for each event it still expects.
 const EVENT_WAIT: Duration = Duration::from_secs(10);
 /// How long it waits for one more event when it expects no count.
@@ -311,6 +314,14 @@ impl SubscriptionRequest {
                     .map_err(|error| Failure::operation(error.to_string()))?;
                 return check.check_body(&body);
             }
+            let body = state
+                .block_on(
+                    edge.spawn(error_sse::read_sse_error(response))
+                        .within(EVENT_WAIT),
+                )
+                .map_err(|error| Failure::operation(error.to_string()))?
+                .map_err(|error| Failure::operation(error.to_string()))?;
+            return check.check_body(&body);
         }
         if !response.status().is_success() {
             let text = state
@@ -321,17 +332,6 @@ impl SubscriptionRequest {
         }
         let (sender, responses) = async_channel::unbounded();
         let reader = edge.spawn(read_events(response, sender));
-        if let Some(check) = &self.expected_http_error {
-            let first = state.block_on(workers::timeout(EVENT_WAIT, responses.recv()));
-            reader.abort();
-            return match first {
-                Ok(Ok(Ok(value))) => check.check_body(&value),
-                Ok(Ok(Err(error))) => Err(Failure::operation(error)),
-                _ => Err(Failure::operation(
-                    "expected an SSE next event with a GraphQL error".into(),
-                )),
-            };
-        }
         // The stream's open check sends a refusal as its first event, before
         // any update; a valid stream sends nothing until one. An open that
         // expects a refusal waits for it as long as for any expected event,
