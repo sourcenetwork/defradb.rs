@@ -45,8 +45,8 @@ fn a_large_edit_embeds_all_its_chunks_in_bounded_batches() {
 #[test]
 #[mantra_macros::req_test("defra.chunk.embed.batches")]
 fn a_failed_call_of_a_write_embeds_no_text_twice() {
-    // The second page's call is asked three times, all three fail, so its
-    // texts stay owed on their own.
+    // Entries land on requests in arrival order: the only request left in
+    // flight takes all three fails, so its texts stay owed on their own.
     let initial = chunks_of(1, "music");
     let edited = chunks_of(512, "rivers");
     let expected: Vec<_> = edited.iter().map(|chunk| embedding_input(chunk)).collect();

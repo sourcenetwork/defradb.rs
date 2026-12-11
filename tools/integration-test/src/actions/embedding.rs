@@ -456,12 +456,13 @@ fn decimal_with_commas(value: u32) -> String {
 /// being a character, naming the limit, and report the limit in its metadata;
 /// `unreportedLimit` refuses the same way but reports no metadata limit;
 /// `refusalNamesLimit` makes that refusal name the limit. `outcomes` scripts
-/// the run's calls one by one: entry `n` decides what the `n`th call after the
-/// script was installed does (entry 0 is the first), and every call past the
-/// end of the script answers. A `fail` entry throws the call away and answers
-/// none of its texts, so a call after it is asked for them again; three of
-/// them in a row end the call the client's three attempts belong to; a `delay`
-/// entry answers its call that many milliseconds late.
+/// the run's requests one by one, in arrival order: entry `n` decides what the
+/// `n`th request after the script was installed does (entry 0 is the first),
+/// and every request past the end of the script answers. A `fail` entry throws
+/// the request away and answers none of its texts, so it is asked for them
+/// again, and three of them in a row end one request's attempts only when that
+/// request is the only one in flight; a `delay` entry answers its request that
+/// many milliseconds late.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EmbeddingModel {
