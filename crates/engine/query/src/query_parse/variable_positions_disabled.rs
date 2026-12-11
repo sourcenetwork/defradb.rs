@@ -233,8 +233,41 @@ impl<'a> Positions<'a> {
         }
     }
 
+    pub(crate) fn has_complete_output(&self, parent: &str) -> bool {
+        matches!(
+            parent,
+            "Query"
+                | "Mutation"
+                | "Subscription"
+                | "Commit"
+                | "Signature"
+                | "DocumentArrivalPage"
+                | "DocumentArrival"
+                | "DocumentUpdatePage"
+                | "DocumentUpdate"
+                | "JsonConflict"
+                | "__Schema"
+                | "__Type"
+                | "__Field"
+                | "__InputValue"
+                | "__EnumValue"
+                | "__Directive"
+        ) || self.collections.contains_key(parent)
+    }
+
+    pub(crate) fn has_field_argument(&self, parent: &str, field: &str, argument: &str) -> bool {
+        match (parent, field) {
+            ("Query", "__type") => argument == "name",
+            ("__Type", "fields" | "inputFields" | "enumValues")
+            | ("__Field" | "__Directive", "args") => argument == "includeDeprecated",
+            _ => self
+                .field(parent, field)
+                .is_some_and(|position| position.args.iter().any(|(name, _)| name == argument)),
+        }
+    }
+
     fn query_field(&self, name: &str) -> Option<FieldPosition> {
-        if let Some(collection) = self.collections.get(name) {
+        if let Some(collection) = self.collections.get(name).filter(|c| !c.is_embedded_only) {
             return Some(FieldPosition {
                 return_type: Some(collection.name.clone()),
                 args: select_args(&collection.name),
@@ -270,11 +303,16 @@ impl<'a> Positions<'a> {
                     ("field".into(), "String!".into()),
                 ],
             }),
-            "COUNT" => Some(FieldPosition {
+            "_placeholder" if self.collections.is_empty() => Some(FieldPosition {
+                return_type: None,
+                args: vec![],
+            }),
+            "COUNT" if !self.collections.is_empty() => Some(FieldPosition {
                 return_type: None,
                 args: self
                     .collections
                     .values()
+                    .filter(|collection| !collection.is_embedded_only)
                     .map(|collection| {
                         (
                             collection.name.clone(),
@@ -283,11 +321,12 @@ impl<'a> Positions<'a> {
                     })
                     .collect(),
             }),
-            "SUM" | "AVG" | "MIN" | "MAX" => Some(FieldPosition {
+            "SUM" | "AVG" | "MIN" | "MAX" if !self.collections.is_empty() => Some(FieldPosition {
                 return_type: None,
                 args: self
                     .collections
                     .values()
+                    .filter(|collection| !collection.is_embedded_only)
                     .map(|collection| {
                         (
                             collection.name.clone(),
@@ -305,7 +344,7 @@ impl<'a> Positions<'a> {
     }
 
     fn subscription_field(&self, name: &str) -> Option<FieldPosition> {
-        if let Some(collection) = self.collections.get(name) {
+        if let Some(collection) = self.collections.get(name).filter(|c| !c.is_embedded_only) {
             return Some(FieldPosition {
                 return_type: Some(collection.name.clone()),
                 args: select_args(&collection.name),
@@ -320,6 +359,9 @@ impl<'a> Positions<'a> {
     fn mutation_field(&self, name: &str) -> Option<FieldPosition> {
         let (prefix, collection_name) = name.split_once('_')?;
         let collection = self.collections.get(collection_name)?;
+        if collection.is_embedded_only || collection.is_generated() {
+            return None;
+        }
         let input = format!("{}MutationInputArg", collection.name);
         let filter = format!("{}FilterArg", collection.name);
         let args = match prefix {
@@ -442,7 +484,7 @@ impl<'a> Positions<'a> {
                     args: Vec::new(),
                 });
             }
-            "_docID" | "_deleted" => {
+            "_docID" | "_deleted" if collection.query.is_none() => {
                 return Some(FieldPosition {
                     return_type: None,
                     args: Vec::new(),
@@ -451,6 +493,9 @@ impl<'a> Positions<'a> {
             _ => {}
         }
 
+        if name == "_docID" {
+            return None;
+        }
         let field = collection.field_by_name(name)?;
         if let Some((target, is_array)) = self.relation_target(&field.kind, collection) {
             Some(FieldPosition {

@@ -160,3 +160,67 @@ fn browser_object_positions_match_every_native_object_field() {
         );
     }
 }
+
+#[test]
+fn browser_document_output_tables_cover_the_native_registry() {
+    let mut view = CollectionVersion::new("UserView", "view", "view", vec![]);
+    view.query = Some(schema::QuerySource::new(serde_json::json!({})));
+    let mut embedded = CollectionVersion::new("Embedded", "embedded", "embedded", vec![]);
+    embedded.is_embedded_only = true;
+    let collections = [
+        Arc::new(CollectionVersion::new("User", "user", "user", vec![])),
+        Arc::new(view),
+        Arc::new(embedded),
+    ];
+    for collections in [&[][..], collections.as_slice()] {
+        let schema = crate::runner::introspection::build_introspection_schema(collections).unwrap();
+        let registry = schema.registry();
+        let positions = Positions::new(collections);
+        for (parent, ty) in &registry.types {
+            let MetaType::Object { fields, .. } = ty else {
+                continue;
+            };
+            assert!(positions.has_complete_output(parent), "{parent}");
+            for (name, field) in fields {
+                if name == "__typename" {
+                    continue;
+                }
+                let output = MetaTypeName::concrete_typename(&field.ty);
+                let expected = match registry.types.get(output) {
+                    Some(MetaType::Object { .. }) => OutputShape::Object(output.into()),
+                    Some(MetaType::Scalar { .. } | MetaType::Enum { .. }) => OutputShape::Leaf,
+                    _ => panic!("{parent}.{name} has unclassified native output {output}"),
+                };
+                assert_eq!(
+                    positions.output_shape(parent, name),
+                    expected,
+                    "{parent}.{name}"
+                );
+                for argument in field.args.keys() {
+                    assert!(
+                        positions.has_field_argument(parent, name, argument),
+                        "{parent}.{name}({argument})"
+                    );
+                }
+                assert!(!positions.has_field_argument(parent, name, "notARegisteredArgument"));
+            }
+            assert_eq!(
+                positions.output_shape(parent, "notARegisteredField"),
+                OutputShape::Unknown
+            );
+        }
+    }
+    let positions = Positions::new(&collections);
+    for (parent, field) in [
+        ("Query", "Embedded"),
+        ("Subscription", "Embedded"),
+        ("Mutation", "add_Embedded"),
+        ("UserView", "_docID"),
+    ] {
+        assert_eq!(
+            positions.output_shape(parent, field),
+            OutputShape::Unknown,
+            "{parent}.{field}"
+        );
+    }
+}

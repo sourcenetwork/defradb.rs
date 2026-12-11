@@ -27,6 +27,7 @@ pub(super) fn validate<'document, 'source>(
         operations: Vec::new(),
     };
     let mut operation_names = RapidHashSet::new();
+    let mut has_anonymous = false;
     for definition in &document.definitions {
         match definition {
             Definition::Fragment(fragment) => {
@@ -39,10 +40,17 @@ pub(super) fn validate<'document, 'source>(
                             "operation {name} is defined twice"
                         )));
                     }
+                } else {
+                    has_anonymous = true;
                 }
                 validated.operations.push(operation);
             }
         }
+    }
+    if has_anonymous && validated.operations.len() > 1 {
+        return Err(QueryError::introspection(
+            "document contains multiple operations",
+        ));
     }
     let mut types = built_in_types();
     types.extend(collections.iter().map(|collection| collection.name.clone()));
@@ -53,7 +61,7 @@ pub(super) fn validate<'document, 'source>(
             Definition::Fragment(fragment) => {
                 validate_directives(&fragment.directives, "FRAGMENT_DEFINITION")?;
                 let TypeCondition::On(condition) = &fragment.type_condition;
-                known_type(condition, &types)?;
+                fragment_condition(condition, &types, &positions)?;
                 (&fragment.selection_set, condition.as_str())
             }
             Definition::Operation(operation) => match operation {
@@ -88,11 +96,23 @@ pub(super) fn validate<'document, 'source>(
 }
 
 fn validate_directives(directives: &[Directive<'_, String>], location: &str) -> Result<()> {
+    let (mut skip_seen, mut include_seen) = (false, false);
     for directive in directives {
         match directive.name.as_str() {
             "skip" | "include"
                 if matches!(location, "FIELD" | "FRAGMENT_SPREAD" | "INLINE_FRAGMENT") =>
             {
+                let seen = if directive.name == "skip" {
+                    &mut skip_seen
+                } else {
+                    &mut include_seen
+                };
+                if std::mem::replace(seen, true) {
+                    return Err(QueryError::introspection(format!(
+                        "Duplicate directive \"{}\"",
+                        directive.name,
+                    )));
+                }
                 if !matches!(
                     directive.arguments.as_slice(),
                     [(name, graphql_parser::query::Value::Boolean(_) | graphql_parser::query::Value::Variable(_))]
@@ -121,10 +141,19 @@ fn validate_directives(directives: &[Directive<'_, String>], location: &str) -> 
     Ok(())
 }
 
-fn known_type(name: &str, types: &RapidHashSet<String>) -> Result<()> {
+fn fragment_condition(
+    name: &str,
+    types: &RapidHashSet<String>,
+    positions: &Positions<'_>,
+) -> Result<()> {
     if !types.contains(name) {
         return Err(QueryError::introspection(format!(
             "Unknown type \"{name}\""
+        )));
+    }
+    if !positions.has_complete_output(name) {
+        return Err(QueryError::introspection(format!(
+            "Fragment cannot condition non composite type \"{name}\""
         )));
     }
     Ok(())
@@ -165,23 +194,50 @@ fn validate_selections(
                                 "Field \"__typename\" must not have a selection since type \"String!\" has no subfields.",
                             ));
                         }
+                        continue;
                     }
-                    if !field.selection_set.items.is_empty() {
-                        let output = parent.as_deref().map_or(OutputShape::Unknown, |parent| {
-                            positions.output_shape(parent, &field.name)
-                        });
-                        match output {
-                            OutputShape::Leaf => {
-                                return Err(QueryError::introspection(format!(
+                    let has_children = !field.selection_set.items.is_empty();
+                    let output = parent.as_deref().map_or(OutputShape::Unknown, |parent| {
+                        positions.output_shape(parent, &field.name)
+                    });
+                    if let Some(parent) = parent.as_deref() {
+                        if output == OutputShape::Unknown && positions.has_complete_output(parent) {
+                            return Err(QueryError::introspection(format!(
+                                "Unknown field \"{}\" on type \"{parent}\".",
+                                field.name,
+                            )));
+                        }
+                        if output != OutputShape::Unknown {
+                            for (argument, _) in &field.arguments {
+                                if !positions.has_field_argument(parent, &field.name, argument) {
+                                    return Err(QueryError::introspection(format!(
+                                        "Unknown argument \"{argument}\" on field \"{}\" of type \"{parent}\".",
+                                        field.name,
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    match output {
+                        OutputShape::Leaf if has_children => {
+                            return Err(QueryError::introspection(format!(
                                     "Field \"{}\" must not have a selection because it has no subfields.",
                                     field.name,
                                 )));
-                            }
-                            OutputShape::Object(name) => {
-                                pending.push((&field.selection_set, Some(name)));
-                            }
-                            OutputShape::Unknown => pending.push((&field.selection_set, None)),
                         }
+                        OutputShape::Object(name) => {
+                            if !has_children {
+                                return Err(QueryError::introspection(format!(
+                                        "Field \"{}\" of type \"{name}\" must have a selection of subfields",
+                                        field.name,
+                                    )));
+                            }
+                            pending.push((&field.selection_set, Some(name)));
+                        }
+                        OutputShape::Unknown if has_children => {
+                            pending.push((&field.selection_set, None))
+                        }
+                        _ => {}
                     }
                 }
                 Selection::FragmentSpread(spread) => {
@@ -197,13 +253,14 @@ fn validate_selections(
                                 ))
                             })?;
                     let TypeCondition::On(condition) = &fragment.type_condition;
+                    fragment_condition(condition, types, positions)?;
                     compatible(parent.as_deref(), condition, Some(&spread.fragment_name))?;
                 }
                 Selection::InlineFragment(fragment) => {
                     validate_directives(&fragment.directives, "INLINE_FRAGMENT")?;
                     let output = match &fragment.type_condition {
                         Some(TypeCondition::On(condition)) => {
-                            known_type(condition, types)?;
+                            fragment_condition(condition, types, positions)?;
                             compatible(parent.as_deref(), condition, None)?;
                             Some(condition.clone())
                         }

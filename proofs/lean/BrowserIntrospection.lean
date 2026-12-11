@@ -256,4 +256,30 @@ theorem ordinary_depth_is_selected (selectedDeep otherDeep : Bool) :
     depthFails false selectedDeep otherDeep = selectedDeep := by
   simp [depthFails]
 
+-- Treat a missing field as absent only in a complete field table.
+def fieldKnownOrUnclassified (complete found : Bool) : Bool := !complete || found
+
+-- An incomplete lookup must not reject a potentially valid field.
+theorem incomplete_output_is_not_missing : fieldKnownOrUnclassified false false = true := by
+  rfl
+
+-- Only a complete lookup may reject an absent field.
+theorem complete_output_rejects_missing : fieldKnownOrUnclassified true false = false := by
+  rfl
+
+-- Every operation after the first requires a name, as does the first if there is another.
+def anonymousAllowed (operationCount : Nat) (hasAnonymous : Bool) : Prop :=
+  hasAnonymous = false ∨ operationCount ≤ 1
+
+-- One anonymous operation is valid, but two operations cannot include one.
+theorem anonymous_requires_single_operation :
+    anonymousAllowed 1 true ∧ ¬ anonymousAllowed 2 true := by
+  simp [anonymousAllowed]
+
+-- A directive name is unique within the one list on its selection.
+theorem repeated_directive_not_unique (name : String) (names : List String)
+    (seen : name ∈ names) : ¬ (name :: names).Nodup := by
+  intro unique
+  exact (List.nodup_cons.mp unique).1 seen
+
 end BrowserIntrospection

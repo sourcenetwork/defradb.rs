@@ -5,6 +5,15 @@ pub(super) const CRATES: &str = "query";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Browser introspection",
+        name: "UnknownFieldRefused / UnknownArgumentRefused / ObjectChildrenRequired / CompositeCondition / CompositeBeforeCompatibility / AnonymousMustBeAlone / UniqueDirective / NoFalseRefusal",
+        axis: Tla,
+        anchor: "crates/engine/query/src/runner/introspection_disabled/document.rs validate, validate_selections, validate_directives, fragment_condition; crates/engine/query/src/query_parse/variable_positions_disabled.rs Positions::has_complete_output, Positions::has_field_argument",
+        model_ref: "MC_BrowserDocumentReview_*.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/query/src/runner/browser_validation_tests.rs document_guards_validate_hidden_fields_and_fragment_conditions, non_composite_fragment_condition_precedes_parent_compatibility, typename_directive_validation_is_a_documented_browser_exception",
+    },
+    Property {
+        family: "Browser introspection",
         name: "OrdinaryParity / IntrospectionDepth / IntrospectionWidth",
         axis: Tla,
         anchor: "crates/engine/query/src/query_parse/variable_positions_disabled.rs check; crates/engine/query/src/query_parse/parser.rs parse_operation_document; crates/engine/query/src/runner/introspection_disabled.rs execute_inner",
@@ -59,7 +68,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "Browser introspection",
-        name: "INV_KnownName / INV_AllowedLocation / INV_NoFalseRefusal / INV_ValidArgument",
+        name: "INV_KnownName / INV_AllowedLocation / INV_NoFalseRefusal / INV_ValidArgument / INV_UnselectedValidated / INV_SkippedValidated",
         axis: Tla,
         anchor: "crates/engine/query/src/runner/introspection_disabled/document.rs validate_directives",
         model_ref: "MC_BrowserDirectiveLocation_*.cfg",

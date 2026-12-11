@@ -225,6 +225,107 @@ fn unselected_operations_still_validate_directive_arguments_and_meta_field_shape
 
 #[test]
 #[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn document_guards_validate_hidden_fields_and_fragment_conditions() {
+    workers::block_on(async {
+        let runner = runner();
+        for (query, selected, diagnostic) in [
+            ("query A { __typename } query B { bogus }", Some("A"), "Unknown field \"bogus\" on type \"Query\""),
+            ("{ __typename ...F @skip(if: true) } fragment F on Query { bogus }", None, "Unknown field \"bogus\" on type \"Query\""),
+            ("query A { __typename } query B { User { bogus } }", Some("A"), "Unknown field \"bogus\" on type \"User\""),
+            ("query A { __typename } query B { User(bogus: 1) { _docID } }", Some("A"), "Unknown argument \"bogus\" on field \"User\""),
+            ("{ __typename ... on Query @skip(if: true) { _commits } }", None, "Field \"_commits\" of type \"Commit\" must have a selection"),
+            ("query A { __typename } query B { User }", Some("A"), "Field \"User\" of type \"User\" must have a selection"),
+            ("query A { __typename } query B { __schema { ...F } } fragment F on __Type { name }", Some("A"), "can never be of type \"__Type\""),
+            (r#"query A { __typename } query B { __type(name: "Query") { types } }"#, Some("A"), "Unknown field \"types\" on type \"__Type\""),
+            (r#"query A { __typename } query B { __type(name: "Query") { ...K } } fragment K on __TypeKind { __typename }"#, Some("A"), "cannot condition non composite type \"__TypeKind\""),
+            ("{ __typename } query A { __typename }", Some("A"), "document contains multiple operations"),
+            ("{ __typename ... @skip(if: false) @skip(if: false) { k: __typename } }", None, "Duplicate directive \"skip\""),
+        ] {
+            let mut request = QueryRequest::new(query);
+            if let Some(name) = selected {
+                request = request.with_operation_name(name);
+            }
+            let response = runner.execute(request).await;
+            assert!(response.errors.iter().any(|error| error.message.contains(diagnostic)), "{query}: {response:?}");
+        }
+        let request = QueryRequest::new(r#"
+            query A { kind: __typename @include(if: true) extra: __typename @include(if: true) }
+            query B { User(limit: 1) { _version { heads(filter: {height: {_eq: 1}}) { signature { identity } } } }
+                      __type(name: "User") { fields(includeDeprecated: true) { args(includeDeprecated: true) { type { name } } } } }
+        "#).with_operation_name("A");
+        let response = runner.execute(request).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(response.data, Some(json!({"kind": "Query", "extra": "Query"})));
+    }).unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn typename_directive_validation_is_a_documented_browser_exception() {
+    workers::block_on(async {
+        let runner = runner();
+        for suffix in [
+            "",
+            "(if: 123)",
+            "(if: true, if: false)",
+            "(if: false, extra: true)",
+            "(if: $missing)",
+        ] {
+            let query =
+                format!("query A {{ __typename }} query B {{ k: __typename @skip{suffix} }}");
+            let result = runner
+                .execute(QueryRequest::new(query).with_operation_name("A"))
+                .await;
+            #[cfg(feature = "introspection")]
+            {
+                assert!(result.errors.is_empty(), "{result:?}");
+                assert_eq!(result.data, Some(json!({"__typename": "Query"})));
+            }
+            #[cfg(not(feature = "introspection"))]
+            {
+                let error = &result
+                    .errors
+                    .first()
+                    .expect("browser document error")
+                    .message;
+                let expected = if suffix == "(if: $missing)" {
+                    "Variable \"$missing\" is not defined by operation \"B\""
+                } else {
+                    "@skip requires a boolean if argument"
+                };
+                assert!(error.ends_with(expected), "{result:?}");
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[cfg(not(feature = "introspection"))]
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
+fn non_composite_fragment_condition_precedes_parent_compatibility() {
+    workers::block_on(async {
+        let runner = runner();
+        for query in [
+            r#"query A { __typename } query B { __type(name: "Query") { ...K } } fragment K on __TypeKind { __typename }"#,
+            r#"fragment K on __TypeKind { __typename } query A { __typename } query B { __type(name: "Query") { ...K } }"#,
+            r#"query A { __typename } query B { __type(name: "Query") { ... on __TypeKind { __typename } } }"#,
+        ] {
+            let request = QueryRequest::new(query).with_operation_name("A");
+            let response = runner.execute(request).await;
+            assert_eq!(response.errors.len(), 1, "{query}: {response:?}");
+            assert_eq!(
+                response.errors[0].message,
+                "introspection error: Fragment cannot condition non composite type \"__TypeKind\"",
+                "{query}",
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.wasm.schema_introspection")]
 fn known_fragment_types_in_unselected_operations_remain_valid() {
     workers::block_on(async {
         let runner = runner();
