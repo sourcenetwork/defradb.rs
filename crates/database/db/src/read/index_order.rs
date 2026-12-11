@@ -73,6 +73,7 @@ pub(crate) fn resolve_bound(
 pub(crate) async fn resolve_in_order<F, Fut, E>(
     doc_short_ids: &[u64],
     bound: Option<usize>,
+    budget: &mut workers::Budget,
     mut lookup: F,
 ) -> Result<Vec<(String, u64)>, E>
 where
@@ -85,6 +86,7 @@ where
         if pairs.len() >= wanted {
             break;
         }
+        budget.spend(1).await;
         if let Some(doc_id) = lookup(short_id).await? {
             pairs.push((doc_id, short_id));
         }
@@ -182,7 +184,8 @@ mod tests {
 
     fn resolved_page(bound: Option<usize>, offset: u64, limit: Option<u64>) -> Vec<String> {
         let short_ids: Vec<u64> = (1..=8).collect();
-        let pairs = workers::block_on(resolve_in_order(&short_ids, bound, lookup))
+        let mut budget = workers::Budget::new(64);
+        let pairs = workers::block_on(resolve_in_order(&short_ids, bound, &mut budget, lookup))
             .unwrap()
             .unwrap();
         let mut page: Vec<String> = pairs.into_iter().map(|(id, _)| id).collect();
@@ -208,7 +211,8 @@ mod tests {
     fn bounded_resolution_stops_at_offset_plus_limit_mapped_ids() {
         let short_ids: Vec<u64> = (1..=8).collect();
         let mut looked_up = Vec::new();
-        let pairs = workers::block_on(resolve_in_order(&short_ids, Some(3), |id| {
+        let mut budget = workers::Budget::new(64);
+        let pairs = workers::block_on(resolve_in_order(&short_ids, Some(3), &mut budget, |id| {
             looked_up.push(id);
             lookup(id)
         }))

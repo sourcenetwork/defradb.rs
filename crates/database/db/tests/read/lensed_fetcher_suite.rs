@@ -1,6 +1,9 @@
 use db::read::lensed::fetcher::*;
-use document::Document;
+use defra_core::RequestContext;
+use document::{Document, NormalValue};
 use lens::TargetedHistoryLink;
+use query::mutator::DocMutator;
+use query::runner::DocFetcher;
 use rapidhash::RapidHashMap;
 use serde_json::Value;
 use std::sync::Arc;
@@ -152,6 +155,49 @@ fn a_projected_read_by_id_reads_each_identity_and_version_once() {
             "a key was read more than once: {reads:?}"
         );
         let _ = fetcher.take_txn().await.unwrap().discard();
+    })
+    .unwrap()
+}
+
+/// The explicit-transaction lens wrapper forwards the scan budget to the
+/// collection stream instead of starting a fresh slice on every pull.
+#[test]
+fn lensed_stream_forwards_the_scan_budget() {
+    workers::block_on(async {
+        use crate::common::schema::{test_schema, USERS_SDL};
+        use db::AutoCommitMutator;
+        use storage::RegolithStore;
+
+        let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+        db.add_collection(&RequestContext::ambient(), USERS_SDL)
+            .await
+            .unwrap();
+        let mutator = AutoCommitMutator::new(db.clone());
+        let mut ids = Vec::new();
+        for index in 0..5 {
+            let mut doc = Document::new(test_schema());
+            doc.set("name", NormalValue::String(format!("user-{index}")))
+                .unwrap();
+            ids.push(mutator.create("Users", doc).await.unwrap().doc_id);
+        }
+        for id in &ids {
+            mutator.delete("Users", id).await.unwrap();
+        }
+
+        let txn = db.new_txn(false).await.unwrap();
+        let fetcher = LensedDocFetcher::new(db, txn, Arc::new(lens::MemoryTransformStore::new()));
+        let mut stream = fetcher
+            .stream_all_with_deleted("Users", false)
+            .await
+            .unwrap();
+        let mut budget = workers::Budget::new(2);
+        {
+            let mut next = std::pin::pin!(stream.next_with_budget(&mut budget));
+            assert!(futures::poll!(next.as_mut()).is_pending());
+        }
+        stream.close().await.unwrap();
+        drop(stream);
+        fetcher.take_txn().await.unwrap().discard().unwrap();
     })
     .unwrap()
 }

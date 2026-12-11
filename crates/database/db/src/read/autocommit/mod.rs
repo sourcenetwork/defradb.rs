@@ -704,6 +704,20 @@ where
         Ok(pulled)
     }
 
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> query::error::Result<Option<(Document, bool)>> {
+        let pulled = match self.inner.as_mut() {
+            Some(inner) => inner.next_with_budget(budget).await?,
+            None => None,
+        };
+        if pulled.is_none() {
+            self.close_inner_then_release().await?;
+        }
+        Ok(pulled)
+    }
+
     async fn close(&mut self) -> query::error::Result<()> {
         self.close_inner_then_release().await
     }
