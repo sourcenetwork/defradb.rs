@@ -1,11 +1,133 @@
 //! `client index new` prints the public JSON shape shared with Go's CLI.
 
-use integration_test::actions::shared::{IndexField, IndexSpec};
-use integration_test::actions::{AddCollection, ListIndexes, NewIndex};
-use integration_test::m;
-use integration_test::test_case::TestCase;
 use integration_test::ClientType;
-use serde_json::json;
+use integration_test::actions::shared::{IndexField, IndexSpec};
+use integration_test::actions::{
+    AddCollection, AddNACActorRelationship, Close, ListIndexes, NewIndex, Start, TxnBegin,
+};
+use integration_test::m;
+use integration_test::scenario::{Common, DEFAULT_NODE};
+use integration_test::test_case::{State, TestCase};
+use serde_json::{Value, json};
+use testo::prelude::Multiplier;
+
+const LISTING_SCHEMA: &str = r#"
+    type Book @index(name: "by_year", includes: [{field: "year", direction: DESC}]) {
+        year: Int
+    }
+"#;
+
+fn listed_fields() -> Value {
+    json!([{"Name": "year", "Descending": true}])
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.cli.new-output")]
+fn http_index_listings_omit_kind_description_fields() {
+    let state = testo::action::execute(
+        State::default(),
+        &ClientType::RustHttp.apply(&[AddCollection {
+            sdl: LISTING_SCHEMA.into(),
+            ..Default::default()
+        }
+        .into()]),
+    );
+    let url = state.url_on(DEFAULT_NODE).unwrap();
+    let edge = edge::on_demand().unwrap().clone();
+    state
+        .block_on(edge.clone().spawn(async move {
+            let client = net::http::Client::new(edge);
+            for (path, pointer) in [
+                ("collections/Book/indexes", "/0/Description"),
+                ("collections/indexes", "/Book/0/Description"),
+            ] {
+                let response = client
+                    .get(format!("{url}/api/v0/{path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status().as_u16(), 200, "{path}");
+                let listing = response.json::<Value>().await.unwrap();
+                let description = listing.pointer(pointer).expect("listed index description");
+                assert_eq!(description["Name"], "by_year", "{path}");
+                assert_eq!(description["Fields"], listed_fields(), "{path}");
+                assert_eq!(
+                    description["KindDescription"],
+                    json!({"Unique": false}),
+                    "{path}"
+                );
+            }
+        }))
+        .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.cli.new-output")]
+fn http_txn_index_listing_for_permitted_member_omits_kind_description_fields() {
+    let as_identity = |seed| Common {
+        identity_seed: Some(seed),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::RustHttp]),
+        actions: vec![
+            Close {
+                keep_data: true,
+                ..Default::default()
+            }
+            .into(),
+            Start {
+                enable_nac: true,
+                common: as_identity(1),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: LISTING_SCHEMA.into(),
+                common: as_identity(1),
+                ..Default::default()
+            }
+            .into(),
+            AddNACActorRelationship {
+                relation: "get-collection".into(),
+                target_identity_seed: Some(2),
+                common: as_identity(1),
+                ..Default::default()
+            }
+            .into(),
+            AddNACActorRelationship {
+                relation: "list-index".into(),
+                target_identity_seed: Some(2),
+                common: as_identity(1),
+                ..Default::default()
+            }
+            .into(),
+            TxnBegin {
+                read_only: true,
+                common: as_identity(2),
+                ..Default::default()
+            }
+            .into(),
+            ListIndexes {
+                collection: "Book".into(),
+                txn: Some(0),
+                common: as_identity(2),
+                expected_data: json!({"indexes": [m::object(json!({
+                    "Description": m::object(json!({
+                        "Name": "by_year",
+                        "Fields": listed_fields(),
+                        "KindDescription": {"Unique": false},
+                    })),
+                }))]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
 
 #[test]
 #[mantra_macros::req_test("defra.index.cli.new-output")]
