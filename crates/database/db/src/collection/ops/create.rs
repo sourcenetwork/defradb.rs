@@ -183,7 +183,9 @@ where
 
         let commitments = schema::Commitments::of(&schema);
         let mut field_cids = Vec::with_capacity(sorted_fields.len());
+        let mut field_budget = workers::Budget::new(16);
         for field in &sorted_fields {
+            field_budget.spend(1).await;
             // Generate field block with priority=1 (matches Go)
             match schema::generate_field_block_with_priority_and_heads(
                 field,
@@ -392,10 +394,12 @@ where
             .collect();
 
         let mut finalized_schemas = Vec::with_capacity(schemas.len());
+        let mut budget = workers::Budget::new(4);
 
         for schema in schemas {
             let finalized = self.create_collection_with_txn(txn, schema).await?;
             finalized_schemas.push(finalized);
+            budget.spend(1).await;
         }
 
         // Build old_collection_id -> new_collection_id mapping
@@ -487,9 +491,11 @@ where
         }
 
         let mut collections = Vec::with_capacity(finalized_schemas.len());
+        let mut index_budget = workers::Budget::new(16);
         for schema in &finalized_schemas {
             collections
                 .push(Collection::load_index_actions(schema.clone(), &txn.systemstore()?).await?);
+            index_budget.spend(1).await;
         }
         let cache = std::sync::Arc::clone(&self.collections);
         txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {

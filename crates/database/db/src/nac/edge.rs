@@ -175,13 +175,14 @@ async fn decide(grants: &NacManager<MemoryZanzibarStore>, named: Vec<Did>) -> Op
     if identities.contains(&unnamed) {
         return None;
     }
+    let mut budget = workers::Budget::new(16);
     let mut decided = Decided {
         enabled,
         named: RapidHashMap::with_capacity(identities.len()),
-        unnamed: held(grants, &unnamed).await?,
+        unnamed: held(grants, &unnamed, &mut budget).await?,
     };
     for identity in identities {
-        let permissions = held(grants, &identity).await?;
+        let permissions = held(grants, &identity, &mut budget).await?;
         decided.named.insert(identity, permissions);
     }
     Some(decided)
@@ -191,9 +192,11 @@ async fn decide(grants: &NacManager<MemoryZanzibarStore>, named: Vec<Did>) -> Op
 async fn held(
     grants: &NacManager<MemoryZanzibarStore>,
     identity: &Did,
+    budget: &mut workers::Budget,
 ) -> Option<RapidHashSet<NodePermission>> {
     let mut held = RapidHashSet::new();
     for &permission in NodePermission::all() {
+        budget.spend(1).await;
         if grants
             .nac
             .check_permission(identity, permission)

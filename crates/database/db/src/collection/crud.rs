@@ -581,7 +581,9 @@ impl Collection {
         iter.close().await.map_err(Error::Storage)?;
 
         let mut docs = Vec::new();
+        let mut budget = workers::Budget::new(64);
         for (doc_short_id, doc) in entries {
+            budget.spend(1).await;
             if let Some(hydrated) = self
                 .hydrate(datastore, systemstore, doc_short_id, doc, show_deleted)
                 .await?
@@ -611,7 +613,9 @@ impl Collection {
         show_deleted: bool,
     ) -> Result<Vec<(u64, Document, bool)>> {
         let mut docs = Vec::with_capacity(doc_short_ids.len());
+        let mut budget = workers::Budget::new(64);
         for &doc_short_id in doc_short_ids {
+            budget.spend(1).await;
             let Some(bytes) = datastore
                 .get(&self.doc_key(doc_short_id))
                 .await

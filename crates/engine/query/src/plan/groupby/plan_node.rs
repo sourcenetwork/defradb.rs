@@ -25,10 +25,15 @@ impl PlanNode for GroupByNode {
         self.source.start().await?;
         self.started = true;
 
-        // Buffer all documents from scan (storage order)
+        // Buffer all documents from scan (storage order). A materialized
+        // source (explicit `_docID`s) returns its rows without yielding, so
+        // this loop spends the budget itself rather than drain them all in
+        // one poll.
         let mut all_docs: Vec<Doc> = Vec::new();
+        let mut budget = workers::Budget::new(64);
         while self.source.next().await? {
             all_docs.push(self.source.value().deep_clone());
+            budget.spend(1).await;
         }
 
         // Determine group key ordering.
@@ -58,19 +63,19 @@ impl PlanNode for GroupByNode {
 
                 if let Some(&idx) = group_map.get(&key) {
                     self.groups[idx].1.docs.push(doc);
-                    continue;
+                } else {
+                    let idx = self.groups.len();
+                    let representative = doc.deep_clone();
+                    group_map.insert(key.clone(), idx);
+                    self.groups.push((
+                        key,
+                        DocumentGroup {
+                            docs: vec![doc],
+                            representative,
+                        },
+                    ));
                 }
-
-                let idx = self.groups.len();
-                let representative = doc.deep_clone();
-                group_map.insert(key.clone(), idx);
-                self.groups.push((
-                    key,
-                    DocumentGroup {
-                        docs: vec![doc],
-                        representative,
-                    },
-                ));
+                budget.spend(1).await;
             }
 
             return Ok(());
@@ -127,6 +132,7 @@ impl PlanNode for GroupByNode {
                     ordered_keys.push(child_key);
                 }
             }
+            budget.spend(1).await;
         }
 
         // Pre-create groups in the determined order
@@ -141,6 +147,7 @@ impl PlanNode for GroupByNode {
                     representative: Doc::default(),
                 },
             ));
+            budget.spend(1).await;
         }
 
         // Populate groups with docs in scan order
@@ -153,6 +160,7 @@ impl PlanNode for GroupByNode {
                 }
                 group.docs.push(doc);
             }
+            budget.spend(1).await;
         }
 
         Ok(())
@@ -174,17 +182,10 @@ impl PlanNode for GroupByNode {
         self.current_doc = self.groups[self.position].1.representative.deep_clone();
 
         // Populate _group field(s) — one per alias
-        let group_docs = &self.groups[self.position].1.docs;
-        for alias in &self.group_aliases {
-            let group_array = self.build_group_array(
-                group_docs,
-                alias.index,
-                alias.filter.as_ref(),
-                alias.order.as_ref(),
-                alias.limit.as_ref(),
-                alias.doc_ids.as_deref(),
-            );
-            self.current_doc.set(alias.index, group_array);
+        for alias_idx in 0..self.group_aliases.len() {
+            let group_index = self.group_aliases[alias_idx].index;
+            let group_array = self.build_group_array(self.position, alias_idx).await;
+            self.current_doc.set(group_index, group_array);
         }
 
         self.position += 1;

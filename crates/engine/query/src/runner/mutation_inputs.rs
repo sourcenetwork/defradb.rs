@@ -182,6 +182,7 @@ where
 
         // Apply filter to find matching documents
         let mut matching_ids = Vec::new();
+        let mut budget = workers::Budget::new(64);
         for doc in &all_docs {
             // Convert Document to fields array for filter matching
             let plan_doc = document_to_plan_doc(doc, &mapping)?;
@@ -192,6 +193,7 @@ where
                     matching_ids.push(id.to_string());
                 }
             }
+            budget.spend(1).await;
         }
 
         Ok(Some(matching_ids))

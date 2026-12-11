@@ -207,7 +207,9 @@ impl PlanNode for DeleteNode {
                     }
                 }
 
+                let mut delete_budget = workers::Budget::new(8);
                 for (doc_id_str, doc_id) in parsed_ids {
+                    delete_budget.spend(1).await;
                     let result = self
                         .mutator
                         .delete_as(&self.context, &self.collection_name, &doc_id)
@@ -232,19 +234,25 @@ impl PlanNode for DeleteNode {
             } else {
                 // No doc_ids - fetch documents and optionally filter
                 let all_docs = self.fetcher.get_all(&self.collection_name).await?;
-                let mut docs_to_delete: Vec<document::Document> = Vec::new();
-
-                for doc in all_docs {
-                    if let Some(ref filter) = self.filter {
+                let docs_to_delete: Vec<document::Document> = if let Some(ref filter) = self.filter
+                {
+                    let mut matching = Vec::new();
+                    let mut filter_budget = workers::Budget::new(64);
+                    for doc in all_docs {
                         let plan_doc = document_to_plan_doc(&doc, &self.document_mapping)?;
-                        if !filter.matches(plan_doc.fields(), &self.document_mapping)? {
-                            continue;
+                        if filter.matches(plan_doc.fields(), &self.document_mapping)? {
+                            matching.push(doc);
                         }
+                        filter_budget.spend(1).await;
                     }
-                    docs_to_delete.push(doc);
-                }
+                    matching
+                } else {
+                    all_docs
+                };
 
+                let mut delete_budget = workers::Budget::new(8);
                 for storage_doc in &docs_to_delete {
+                    delete_budget.spend(1).await;
                     if let Some(id) = storage_doc.id() {
                         let doc_id = DocID::from_string(&id.to_string()).map_err(|e| {
                             QueryError::execution(format!("Invalid DocID '{}': {}", id, e))

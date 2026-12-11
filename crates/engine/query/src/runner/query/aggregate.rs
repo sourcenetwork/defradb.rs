@@ -7,7 +7,7 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
-use crate::document::{documents_to_plan_docs, DocumentMapping};
+use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
 use crate::mapper::{Requestable, Select};
@@ -74,7 +74,12 @@ where
         let mapping = plan::build_mapping(select, collection)?;
 
         // Convert storage documents to values for aggregation
-        let mut plan_docs = documents_to_plan_docs(&docs, &mapping)?;
+        let mut budget = workers::Budget::new(64);
+        let mut plan_docs = Vec::with_capacity(docs.len());
+        for doc in &docs {
+            plan_docs.push(document_to_plan_doc(doc, &mapping)?);
+            budget.spend(1).await;
+        }
 
         let app_identity = identity.clone();
         // Apply ACP filtering when the collection is policy-backed.
@@ -99,6 +104,7 @@ where
                         }
                     }
                 }
+                budget.spend(1).await;
             }
             plan_docs = filtered;
         }
@@ -112,6 +118,7 @@ where
             if may_read {
                 readable.push(doc);
             }
+            budget.spend(1).await;
         }
         plan_docs = readable;
 
@@ -142,6 +149,7 @@ where
                         if filter.matches(&fields, &mapping)? {
                             matching.push(doc);
                         }
+                        budget.spend(1).await;
                     }
                     matching
                 } else {

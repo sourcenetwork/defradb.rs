@@ -770,14 +770,20 @@ where
                     .or(current.resolved_doc_ids.as_ref())
                     .cloned()
                     .unwrap_or_default();
-                if mutation.mutation_type == MutationType::Upsert
-                    && (matching.len() != ids.len() || matching.iter().any(|id| !ids.contains(id)))
-                {
-                    return Err(QueryError::execution(
-                        "upsert target changed after key preparation",
-                    ));
+                let matching_set: rapidhash::RapidHashSet<&str> =
+                    matching.iter().map(String::as_str).collect();
+                if mutation.mutation_type == MutationType::Upsert {
+                    let ids_set: rapidhash::RapidHashSet<&str> =
+                        ids.iter().map(String::as_str).collect();
+                    if matching.len() != ids.len()
+                        || matching.iter().any(|id| !ids_set.contains(id.as_str()))
+                    {
+                        return Err(QueryError::execution(
+                            "upsert target changed after key preparation",
+                        ));
+                    }
                 }
-                ids.retain(|id| matching.contains(id));
+                ids.retain(|id| matching_set.contains(id.as_str()));
                 current.resolved_doc_ids = Some(ids.clone());
                 if current.acp_filtered_doc_ids.is_some() {
                     current.acp_filtered_doc_ids = Some(ids.clone());
@@ -1118,6 +1124,7 @@ where
 
             let mut results = Vec::new();
             let mut result_doc_ids = Vec::new();
+            let mut budget = workers::Budget::new(64);
 
             while plan.next().await.map_err(map_doc_not_found)? {
                 let doc = plan.value();
@@ -1126,6 +1133,7 @@ where
                 }
                 let json = self.doc_to_json(doc, &mapping)?;
                 results.push(json);
+                budget.spend(1).await;
             }
 
             Ok((results, result_doc_ids))

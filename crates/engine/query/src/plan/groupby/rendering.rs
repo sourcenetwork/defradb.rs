@@ -3,7 +3,7 @@ use serde_json::Value as JsonValue;
 use std::fmt::Write;
 
 use crate::document::{DocumentMapping, RenderKey};
-use crate::mapper::{AggregateType, Filter, Limit, OrderBy, OrderDirection};
+use crate::mapper::{AggregateType, OrderDirection};
 use crate::plan::aggregate::{Extreme, Extremum};
 use crate::planner::Doc;
 
@@ -14,15 +14,19 @@ impl GroupByNode {
     /// Build a JSON array of documents for the _group field.
     ///
     /// Each alias can have its own filter, order, limit, and docID filter.
-    pub(super) fn build_group_array(
-        &self,
-        docs: &[Doc],
-        group_index: usize,
-        alias_filter: Option<&Filter>,
-        alias_order: Option<&OrderBy>,
-        alias_limit: Option<&Limit>,
-        alias_doc_ids: Option<&[String]>,
+    pub(super) async fn build_group_array(
+        &mut self,
+        group_position: usize,
+        alias_idx: usize,
     ) -> JsonValue {
+        let docs = &self.groups[group_position].1.docs;
+        let alias = &self.group_aliases[alias_idx];
+        let group_index = alias.index;
+        let alias_filter = alias.filter.as_ref();
+        let alias_order = alias.order.as_ref();
+        let alias_limit = alias.limit.as_ref();
+        let alias_doc_ids = alias.doc_ids.as_deref();
+
         // Get the child mapping for _group to determine which fields to render
         let child_mapping = self.document_mapping.child_at(group_index);
         let render_keys = if let Some(mapping) = child_mapping {
@@ -46,48 +50,61 @@ impl GroupByNode {
             && self.inner_group_by_fields.is_empty()
             && nested_group_index.is_none()
         {
-            return Self::render_docs_with_keys(
-                docs.iter(),
+            return Self::render_docs_with_keys_cooperative(
+                docs,
+                None,
                 render_keys,
                 self.collection_name.as_deref(),
-            );
+            )
+            .await;
         }
 
-        let mut docs_to_render: Vec<&Doc> = if alias_filter.is_some() || alias_doc_ids.is_some() {
+        let mut selected_indices: Vec<usize> = if alias_filter.is_some() || alias_doc_ids.is_some()
+        {
             let docid_idx = self
                 .document_mapping
                 .first_index_of_name("_docID")
                 .unwrap_or(0);
-            docs.iter()
-                .filter(|d| {
-                    if let Some(filter) = alias_filter {
-                        if !filter
-                            .matches(d.fields(), &self.document_mapping)
-                            .unwrap_or(false)
-                        {
-                            return false;
-                        }
+            let mut budget = workers::Budget::new(64);
+            let mut filtered = Vec::new();
+            for (idx, d) in docs.iter().enumerate() {
+                budget.spend(1).await;
+                if let Some(filter) = alias_filter {
+                    if !filter
+                        .matches(d.fields(), &self.document_mapping)
+                        .unwrap_or(false)
+                    {
+                        continue;
                     }
+                }
 
-                    if let Some(doc_ids) = alias_doc_ids {
-                        return matches!(
-                            d.fields().get(docid_idx),
-                            Some(Some(JsonValue::String(id))) if doc_ids.contains(id)
-                        );
+                if let Some(doc_ids) = alias_doc_ids {
+                    if !matches!(
+                        d.fields().get(docid_idx),
+                        Some(Some(JsonValue::String(id))) if doc_ids.contains(id)
+                    ) {
+                        continue;
                     }
+                }
 
-                    true
-                })
-                .collect()
+                filtered.push(idx);
+            }
+            filtered
         } else {
-            docs.iter().collect()
+            (0..docs.len()).collect()
         };
 
         if let Some(order) = alias_order {
-            docs_to_render.sort_by(|a, b| {
+            if selected_indices.len() >= 64 {
+                workers::yield_now().await;
+            }
+            let mapping = &self.document_mapping;
+            selected_indices.sort_by(|&ai, &bi| {
+                let a = &docs[ai];
+                let b = &docs[bi];
                 for cond in &order.conditions {
                     if let Some(field_name) = cond.fields.first() {
-                        if let Some(idx) = self.document_mapping.first_index_of_name(field_name) {
+                        if let Some(idx) = mapping.first_index_of_name(field_name) {
                             let val_a = a.get(idx);
                             let val_b = b.get(idx);
                             let cmp = Self::compare_field_values(val_a, val_b);
@@ -112,12 +129,12 @@ impl GroupByNode {
                 (Some(0), _) => {}
                 (Some(l), o) => {
                     if o > 0 {
-                        docs_to_render.drain(..o.min(docs_to_render.len()));
+                        selected_indices.drain(..o.min(selected_indices.len()));
                     }
-                    docs_to_render.truncate(l);
+                    selected_indices.truncate(l);
                 }
                 (None, o) if o > 0 => {
-                    docs_to_render.drain(..o.min(docs_to_render.len()));
+                    selected_indices.drain(..o.min(selected_indices.len()));
                 }
                 _ => {}
             }
@@ -125,21 +142,25 @@ impl GroupByNode {
 
         // Check if we need to sub-group docs (inner groupBy)
         if !self.inner_group_by_fields.is_empty() {
+            let docs_to_render: Vec<&Doc> = selected_indices.iter().map(|&i| &docs[i]).collect();
             return self.build_subgrouped_array(&docs_to_render, child_mapping);
         }
 
         // Check if child_mapping has a nested _group that requires sub-grouping
         if let Some((mapping, inner_group_index)) = child_mapping.zip(nested_group_index) {
+            let docs_to_render: Vec<&Doc> = selected_indices.iter().map(|&i| &docs[i]).collect();
             // Nested _group: sub-group the docs and produce nested arrays
             return self.build_nested_group_array(&docs_to_render, mapping, inner_group_index);
         }
 
         // Simple case: no nested _group, just render fields
-        Self::render_docs_with_keys(
-            docs_to_render.iter().copied(),
+        Self::render_docs_with_keys_cooperative(
+            docs,
+            Some(&selected_indices),
             render_keys,
             self.collection_name.as_deref(),
         )
+        .await
     }
 
     /// Build a sub-grouped _group array using inner_group_by_fields.
@@ -556,20 +577,55 @@ impl GroupByNode {
         render_keys: &[crate::document::RenderKey],
         type_name: Option<&str>,
     ) -> JsonValue {
-        enum PreparedValueSource {
-            Field(usize),
-            Static(JsonValue),
-        }
-
-        struct PreparedRenderField {
-            key: String,
-            source: PreparedValueSource,
-        }
-
+        let template = RenderTemplate::new(render_keys, type_name);
         let docs = docs.into_iter();
         let mut array = Vec::with_capacity(docs.size_hint().0);
+        array.extend(docs.map(|doc| template.render(doc)));
+        JsonValue::Array(array)
+    }
 
-        let mut prepared_fields: Vec<PreparedRenderField> = Vec::with_capacity(render_keys.len());
+    /// [`Self::render_docs_with_keys`] over `docs` (or the ones `indices`
+    /// picks, in that order), yielding every 64 rendered members so a single
+    /// large group does not hold its worker.
+    async fn render_docs_with_keys_cooperative(
+        docs: &[Doc],
+        indices: Option<&[usize]>,
+        render_keys: &[crate::document::RenderKey],
+        type_name: Option<&str>,
+    ) -> JsonValue {
+        let template = RenderTemplate::new(render_keys, type_name);
+        let count = indices.map_or(docs.len(), <[usize]>::len);
+        let mut array = Vec::with_capacity(count);
+        let mut budget = workers::Budget::new(64);
+        for pos in 0..count {
+            budget.spend(1).await;
+            array.push(template.render(&docs[indices.map_or(pos, |idxs| idxs[pos])]));
+        }
+        JsonValue::Array(array)
+    }
+}
+
+/// Where a rendered field's value comes from.
+enum PreparedValueSource {
+    Field(usize),
+    Static(JsonValue),
+}
+
+struct PreparedRenderField {
+    key: String,
+    source: PreparedValueSource,
+}
+
+/// The fields a group member renders, sorted by key, with an object holding
+/// each key to clone per member.
+struct RenderTemplate {
+    fields: Vec<PreparedRenderField>,
+    object: serde_json::Map<String, JsonValue>,
+}
+
+impl RenderTemplate {
+    fn new(render_keys: &[RenderKey], type_name: Option<&str>) -> RenderTemplate {
+        let mut fields: Vec<PreparedRenderField> = Vec::with_capacity(render_keys.len());
         for render_key in render_keys {
             if render_key.key == "GROUP" {
                 continue;
@@ -585,38 +641,37 @@ impl GroupByNode {
                 PreparedValueSource::Field(render_key.index)
             };
 
-            if let Some(existing_field) = prepared_fields
-                .iter_mut()
-                .find(|field| field.key == render_key.key)
+            if let Some(existing_field) =
+                fields.iter_mut().find(|field| field.key == render_key.key)
             {
                 existing_field.source = source;
             } else {
-                prepared_fields.push(PreparedRenderField {
+                fields.push(PreparedRenderField {
                     key: render_key.key.clone(),
                     source,
                 });
             }
         }
 
-        prepared_fields.sort_by(|left, right| left.key.cmp(&right.key));
+        fields.sort_by(|left, right| left.key.cmp(&right.key));
 
-        let mut template = serde_json::Map::new();
-        for field in &prepared_fields {
-            template.insert(field.key.clone(), JsonValue::Null);
+        let mut object = serde_json::Map::new();
+        for field in &fields {
+            object.insert(field.key.clone(), JsonValue::Null);
         }
+        RenderTemplate { fields, object }
+    }
 
-        for doc in docs {
-            let mut obj = template.clone();
-            for (value_slot, field) in obj.values_mut().zip(&prepared_fields) {
-                *value_slot = match &field.source {
-                    PreparedValueSource::Field(index) => {
-                        doc.get(*index).cloned().unwrap_or(JsonValue::Null)
-                    }
-                    PreparedValueSource::Static(value) => value.clone(),
-                };
-            }
-            array.push(JsonValue::Object(obj));
+    fn render(&self, doc: &Doc) -> JsonValue {
+        let mut obj = self.object.clone();
+        for (value_slot, field) in obj.values_mut().zip(&self.fields) {
+            *value_slot = match &field.source {
+                PreparedValueSource::Field(index) => {
+                    doc.get(*index).cloned().unwrap_or(JsonValue::Null)
+                }
+                PreparedValueSource::Static(value) => value.clone(),
+            };
         }
-        JsonValue::Array(array)
+        JsonValue::Object(obj)
     }
 }

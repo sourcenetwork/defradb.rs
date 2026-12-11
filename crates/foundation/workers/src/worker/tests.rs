@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -20,6 +20,7 @@ fn tuning(monitored: bool) -> Tuning {
     Tuning {
         inbox_batch: 8,
         run_batch: 8,
+        turn_slice: Duration::from_millis(1),
         io_budget: 8,
         idle_spin: Duration::ZERO,
         stuck_after: Duration::from_millis(10),
@@ -226,6 +227,47 @@ fn yield_now_lets_the_other_ready_tasks_run_first() {
     let _second = spawn_local(async move { b.borrow_mut().push("b") }).unwrap();
     settle(&mut worker);
     assert_eq!(*order.borrow(), vec!["a1", "b", "a2"]);
+}
+
+/// A task that yields after every short poll never trips the stuck-poll
+/// monitor, so the turn's time slice is what lets a job sent meanwhile in:
+/// the round ends once a poll starts a slice after the first, not after the
+/// whole run batch.
+#[test]
+fn a_turn_ends_its_run_batch_once_its_time_slice_is_spent() {
+    let clock = Arc::new(ManualClock::default());
+    let (mut worker, shared) = worker_with(clock.clone(), true);
+    let slice = micros(tuning(true).turn_slice);
+    let polls = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let sent = Rc::new(RefCell::new(None));
+    let spinner = {
+        let (polls, stop, sent, shared) =
+            (polls.clone(), stop.clone(), sent.clone(), shared.clone());
+        async move {
+            while !stop.load(Ordering::Acquire) {
+                if polls.fetch_add(1, Ordering::Relaxed) == 0 {
+                    let (polls, stop) = (polls.clone(), stop.clone());
+                    *sent.borrow_mut() = Some(job(&shared, None, move || async move {
+                        stop.store(true, Ordering::Release);
+                        polls.load(Ordering::Relaxed)
+                    }));
+                }
+                clock.advance(slice / 2);
+                yield_now().await;
+            }
+        }
+    };
+    let mut spinning = worker.spawn(spinner).unwrap();
+    settle(&mut worker);
+    assert_eq!(ready(&mut spinning), Some(Ok(())));
+    let waited = ready(sent.borrow_mut().as_mut().expect("the job was sent"))
+        .expect("the job ran")
+        .unwrap();
+    // Polls start at 0, ½ and 1 slice: the third ends the round, and the
+    // next round takes the job in behind the spinner's fourth poll.
+    assert_eq!(waited, 4, "the job waited for the slice, not the run batch");
+    assert!(waited < tuning(true).run_batch);
 }
 
 #[test]

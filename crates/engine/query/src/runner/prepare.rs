@@ -322,13 +322,15 @@ where
                 .or_encryption(mutation.encryption())
                 .with_creator(identity.as_ref().map(ToString::to_string));
             if mutation.mutation_type == MutationType::Add {
-                let docs = self
-                    .build_create_inputs(mutation, collection)?
-                    .into_iter()
-                    .map(|input| {
-                        input.to_document_with_schema_and_time(collection, Some(request_time))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let mut prep_budget = workers::Budget::new(32);
+                let inputs = self.build_create_inputs(mutation, collection)?;
+                let mut docs = Vec::with_capacity(inputs.len());
+                for input in inputs {
+                    docs.push(
+                        input.to_document_with_schema_and_time(collection, Some(request_time))?,
+                    );
+                    prep_budget.spend(1).await;
+                }
                 // Every chunk of a new document is new, so ask for their
                 // vectors now instead of in a wave after a wasted attempt.
                 let mut seen = rapidhash::RapidHashSet::default();
@@ -411,7 +413,9 @@ where
                         );
                     }
                 } else {
+                    let mut prep_budget = workers::Budget::new(16);
                     for doc in &mut docs {
+                        prep_budget.spend(1).await;
                         if mutation.mutation_type == MutationType::Update {
                             // A relation filter already chose these IDs
                             // through the planner; a stored document cannot
