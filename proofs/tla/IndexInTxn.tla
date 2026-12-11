@@ -53,21 +53,7 @@
 \*                                                 DbTransactionRegistry::add_encrypted_index_as
 \*                                                 and its siblings (route a txn, for every client)
 \*   crates/surfaces/http/src/handlers/encrypted_index.rs  the x-defradb-tx context
-\* Views follow them too. AddView stages its view collections in the
-\* caller's transaction, and building its materialized views (and
-\* bootstrapping its downsamples) is the follow-up work, run at commit and
-\* awaited. RefreshViews stages nothing; its rebuild is the follow-up work,
-\* run at commit from what the transaction committed. An AddView whose
-\* multi-type SDL fails part way is rolled back to its savepoint:
-\*   crates/database/db/src/collection/ops/create.rs        DB::stage_new_collections
-\*   crates/database/db/src/txn/registry/views.rs           add_view_in_txn and
-\*                                                 refresh_views_in_txn (route a txn)
-\*   crates/database/db/src/view/client/mod.rs              add_view and refresh_views_as
-\*   crates/surfaces/http/src/handlers/views.rs             the x-defradb-tx context
-\* HTTP operation traits return HttpError and delegate to private _message
-\* helpers containing their original bodies. Routes unwrap only that legacy
-\* relay before the existing status mapping. No transaction, authority, index
-\* work, permission order or publication step moves.
+\* View materialization has a different boundary, modeled by ViewInTxn.
 EXTENDS Naturals
 
 CONSTANTS
@@ -89,7 +75,7 @@ VARIABLES
   listed,     \* the client listed the indexes in the transaction
   outcome,    \* "open", "committed" or "discarded"
   visible,    \* other clients can see the change
-  workRan,    \* the backfill (or entry removal, view build, view rebuild) has run
+  workRan,    \* the backfill (or entry removal) has run
   returned,   \* the client's commit call has returned
   wrote,      \* the client wrote a document in its transaction before the change
   sawWrite,   \* the follow-up work saw that document
@@ -113,8 +99,7 @@ Init ==
   /\ outcome = "open" /\ visible = FALSE /\ workRan = FALSE /\ returned = FALSE
   /\ wrote = FALSE /\ sawWrite = FALSE /\ leftover = FALSE
 
-\* The client writes a document in its transaction before the change, as a
-\* RefreshViews scenario adds a document and then asks for the rebuild.
+\* The client writes a document in its transaction before changing the index.
 WriteDoc ==
   \* only before the change, once, while the transaction is open
   /\ outcome = "open" /\ ~staged /\ ~wrote
@@ -210,8 +195,7 @@ INV_BuiltWhenCommitReturns ==
   (returned /\ outcome = "committed" /\ staged) => workRan
 
 \* Follow-up work that ran saw every document the transaction wrote before
-\* the change: a RefreshViews in a transaction rebuilds from what it
-\* committed, the documents it added included.
+\* the index change, so its entries account for those documents.
 INV_WorkSeesTxnWrites == (workRan /\ wrote) => sawWrite
 
 \* A commit never carries the half-written definition of a change that

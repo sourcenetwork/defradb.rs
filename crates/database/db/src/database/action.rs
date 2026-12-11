@@ -285,6 +285,35 @@ where
         Ok(())
     }
 
+    pub(crate) async fn fail_action_retrying(
+        self: &Arc<Self>,
+        lease: ActionExecutionLease,
+        reason: &str,
+    ) -> Result<()>
+    where
+        S: 'static,
+    {
+        let collection_id = lease.collection_id().to_owned();
+        let action = lease.action();
+        let subject = lease.subject().to_owned();
+        let failure = reason.to_owned();
+        self.transact_db(move |txn| {
+            let collection_id = collection_id.clone();
+            let subject = subject.clone();
+            let failure = failure.clone();
+            Box::pin(async move {
+                let systemstore = txn.systemstore()?;
+                stage_action_failure(&systemstore, &collection_id, action, &subject, &failure)
+                    .await?;
+                let [_, _, progress] = action_record_keys(&collection_id, action, &subject);
+                delete_keys(&systemstore, &[progress]).await
+            })
+        })
+        .await?;
+        self.publish_failed_action(&lease, reason);
+        Ok(())
+    }
+
     pub(crate) fn publish_failed_action(&self, lease: &ActionExecutionLease, reason: &str) {
         self.publish_action(ActionExecution {
             collection_id: lease.collection_id().to_string(),
@@ -299,15 +328,23 @@ where
     pub async fn complete_action(&self, lease: ActionExecutionLease) -> Result<()> {
         let txn = self.new_txn(false).await?;
         let systemstore = txn.systemstore()?;
-        delete_keys(
-            &systemstore,
-            &action_record_keys(lease.collection_id(), lease.action(), lease.subject()),
-        )
-        .await?;
+        self.stage_action_completion(&systemstore, &lease).await?;
         drop(systemstore);
         txn.commit().await?;
         self.publish_completed_action(&lease);
         Ok(())
+    }
+
+    pub(crate) async fn stage_action_completion(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        lease: &ActionExecutionLease,
+    ) -> Result<()> {
+        delete_keys(
+            systemstore,
+            &action_record_keys(lease.collection_id(), lease.action(), lease.subject()),
+        )
+        .await
     }
 
     /// Announce that the action of `lease` completed, once the commit that
@@ -337,6 +374,37 @@ where
         .await?;
         drop(systemstore);
         txn.commit().await
+    }
+
+    /// [`Self::clear_action`] under the node's retry policy: a conflict takes
+    /// the whole clear again, as it does for [`Self::fail_action_retrying`].
+    /// Nothing re-drives a clear once its caller is gone, so the one attempt
+    /// [`Self::clear_action`] makes would leave the record of a cancelled
+    /// action behind for good.
+    pub(crate) async fn clear_action_retrying(
+        self: &Arc<Self>,
+        collection_id: &str,
+        action: Action,
+        subject: &str,
+    ) -> Result<()>
+    where
+        S: 'static,
+    {
+        let collection_id = collection_id.to_owned();
+        let subject = subject.to_owned();
+        self.transact_db(move |txn| {
+            let collection_id = collection_id.clone();
+            let subject = subject.clone();
+            Box::pin(async move {
+                let systemstore = txn.systemstore()?;
+                delete_keys(
+                    &systemstore,
+                    &action_record_keys(&collection_id, action, &subject),
+                )
+                .await
+            })
+        })
+        .await
     }
 
     /// [`Self::list_actions_as`] in [`defra_core::RequestContext::ambient`].

@@ -2,6 +2,7 @@
 //! refresh itself.
 
 mod cache_replace;
+pub(crate) mod cleanup;
 mod client;
 pub(crate) mod ops;
 mod selection;

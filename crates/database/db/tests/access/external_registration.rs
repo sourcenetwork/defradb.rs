@@ -11,10 +11,16 @@ use acp::{DocumentACP, DocumentPermission, Identity};
 use db::{
     AutoCommitMutator, DbCollectionProvider, DbTransactionRegistry, LensedAutoCommitFetcher, DB,
 };
+use defra_core::{Action, ActionStatus};
+use events::{Bus, ChannelBus, EventName};
 use identity::Did;
 use query::{QueryExecutor, QueryRequest, QueryRunner};
 use regolith::sync::{HopscotchMap, SegQueue};
+use storage::corekv::Key;
+use storage::keys::systemstore::CollectionNameKey;
 use storage::RegolithStore;
+
+use crate::common::failing_write_store::FailingWriteStore;
 
 pub(super) const POLICY: &str = "remote-policy";
 pub(super) const RESOURCE: &str = "users";
@@ -52,6 +58,12 @@ pub(super) struct RemoteAcp {
     /// The next relationship write is applied and then fails, as when the
     /// answer is lost on the way back.
     pub(super) lose_answer: AtomicBool,
+    /// Unregister and archive calls the node made, whether or not they
+    /// reached a working provider.
+    pub(super) unregister_attempts: AtomicUsize,
+    /// The bearer each unregister attempt presented for its actor, `None`
+    /// when it presented none.
+    pub(super) unregister_bearers: regolith::sync::SegQueue<Option<String>>,
     /// A registration is refused: its creator's credentials are missing.
     pub(super) refuse_registration: AtomicBool,
     /// A registration is answered with an error that does not say whether
@@ -84,6 +96,8 @@ pub(super) struct RemoteAcp {
     pub(super) journal: regolith::sync::OnceCell<Arc<dyn acp::OwedJournal>>,
     /// Run once an exact observation has its answer, before it returns.
     pub(super) observing: HopscotchMap<(), ObserveHook, rapidhash::fast::RandomState>,
+    /// Run after a registration request has landed.
+    registration_hook: HopscotchMap<(), RegistrationHook, rapidhash::fast::RandomState>,
     /// How long a submission of an owed change on each document takes.
     pub(super) slow_submits:
         HopscotchMap<String, std::time::Duration, rapidhash::fast::RandomState>,
@@ -112,6 +126,8 @@ pub(super) struct RemoteAcp {
 pub(super) type ObserveHook =
     Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
+pub(super) type RegistrationHook = Arc<dyn Fn() + Send + Sync>;
+
 impl RemoteAcp {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -124,6 +140,8 @@ impl RemoteAcp {
             owner_lookups: AtomicUsize::new(0),
             strict: AtomicBool::new(false),
             lose_answer: AtomicBool::new(false),
+            unregister_attempts: AtomicUsize::new(0),
+            unregister_bearers: SegQueue::new(),
             refuse_registration: AtomicBool::new(false),
             garble_registration: AtomicBool::new(false),
             garbled: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
@@ -139,6 +157,7 @@ impl RemoteAcp {
             spellings: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
             journal: regolith::sync::OnceCell::new(),
             observing: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
+            registration_hook: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
             slow_submits: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
             submissions: AtomicUsize::new(0),
             lists: SegQueue::new(),
@@ -178,6 +197,10 @@ impl RemoteAcp {
             Some(error) => self.garbled.insert((), error.to_string()),
             None => self.garbled.remove(&()),
         };
+    }
+
+    pub(super) fn on_registration(&self, hook: RegistrationHook) {
+        self.registration_hook.insert((), hook);
     }
 
     /// The node holds `did`'s key.
@@ -317,6 +340,13 @@ impl RemoteAcp {
         }
         self.owners.get(doc_id)
     }
+
+    pub(super) fn registered_objects(&self) -> usize {
+        self.owners
+            .keys()
+            .filter(|doc_id| !self.archived.contains_key(doc_id))
+            .count()
+    }
 }
 
 #[async_trait::async_trait]
@@ -358,6 +388,9 @@ impl DocumentACP for RemoteAcp {
         }
         self.owners.insert(doc_id.to_string(), identity.clone());
         self.registrations.fetch_add(1, Ordering::SeqCst);
+        if let Some(hook) = self.registration_hook.get(&()) {
+            hook();
+        }
         Ok(())
     }
 
@@ -403,6 +436,9 @@ impl DocumentACP for RemoteAcp {
                 self.owners
                     .insert(object.object_id.to_string(), identity.clone());
                 self.registrations.fetch_add(1, Ordering::SeqCst);
+            }
+            if let Some(hook) = self.registration_hook.get(&()) {
+                hook();
             }
             if self.lose_list_answer.swap(false, Ordering::SeqCst) {
                 return Err(acp::RegistrationFailure::new(
@@ -573,6 +609,9 @@ impl DocumentACP for RemoteAcp {
         _resource_name: &str,
         doc_id: &str,
     ) -> acp::Result<()> {
+        self.unregister_attempts.fetch_add(1, Ordering::SeqCst);
+        self.unregister_bearers
+            .push(defra_core::RequestContext::ambient().bearer_token_for(actor.as_str()));
         self.reachable()?;
         if self.owner(doc_id).as_ref() != Some(actor) {
             return Err(acp::Error::NotOwner {
@@ -639,6 +678,7 @@ impl DocumentACP for RemoteAcp {
         _resource_name: &str,
         doc_id: &str,
     ) -> acp::Result<()> {
+        self.unregister_attempts.fetch_add(1, Ordering::SeqCst);
         self.reachable()?;
         // A provider that archives on delete keeps the object until its
         // archive lands, as vera.rs does.
@@ -749,6 +789,186 @@ async fn create_in_txn(runner: &Runner, identity: Did, name: &str) -> String {
     // The registration may fail after the durable commit; the document stays.
     let _ = runner.commit_txn(&handle).await;
     doc_id
+}
+
+#[test]
+fn creating_a_branchable_view_settles_its_external_registration() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let remote = RemoteAcp::new();
+        let node = node(store.clone(), gate(&remote, store), true).await;
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(alice().to_string()));
+        let views = node.registry.add_view(
+            &context,
+            "Users { name }",
+            r#"type UserView @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#,
+            None,
+            Default::default(),
+        ).await.unwrap();
+        assert_eq!(remote.owner(&views[0].collection_id), Some(alice()));
+        assert_eq!(remote.registrations.load(Ordering::SeqCst), 1);
+        assert!(node.db.get_collection("UserView").unwrap().is_some());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_failed_branchable_view_undoes_its_external_registration() {
+    branchable_materialized_view_refresh(true);
+}
+
+#[test]
+fn a_branchable_view_completes_one_action_across_registration_attempts() {
+    branchable_materialized_view_refresh(false);
+}
+
+fn branchable_materialized_view_refresh(refuse_write: bool) {
+    workers::block_on(async move {
+        let armed = Arc::new(AtomicBool::new(false));
+        let refused = Arc::clone(&armed);
+        let view_name = CollectionNameKey::new("UserView").bytes();
+        let store = Arc::new(FailingWriteStore::in_memory(Arc::new(move |key, value| {
+            if refused.load(Ordering::SeqCst)
+                && value.is_some()
+                && key.strip_prefix(b"s") == Some(&view_name[..])
+            {
+                return Err(storage::Error::Other("view name write refused".into()));
+            }
+            Ok(())
+        })));
+        let remote = RemoteAcp::new();
+        let requested = Arc::clone(&armed);
+        remote.on_registration(Arc::new(move || requested.store(refuse_write, Ordering::SeqCst)));
+        let acp: Arc<dyn DocumentACP> =
+            Arc::new(acp::ExternalDocumentAcp::new(remote.clone(), store.clone()));
+        let mut db = DB::open_from_arc(store).await.unwrap();
+        let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
+        db.set_event_bus(bus.clone());
+        let db = Arc::new(db);
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            r#"type Users @policy(id: "remote-policy", resource: "users") { name: String }"#,
+        )
+        .await
+        .unwrap();
+        db.set_document_acp(acp);
+        let registry = Arc::new(DbTransactionRegistry::new(Arc::clone(&db)));
+        let context = defra_core::RequestContext::default()
+            .with_identity(Some(alice().to_string()));
+        let mut events = bus.subscribe(&[EventName::ActionExecution]);
+        let result = registry
+            .add_view(
+                &context,
+                "Users { name }",
+                r#"type UserView @materialized(if: true) @branchable @policy(id: "remote-policy", resource: "users") { name: String }"#,
+                None,
+                Default::default(),
+            )
+            .await;
+        let visible = db.get_collection("UserView").unwrap().is_some();
+        let (status, collection_id) = if refuse_write {
+            assert!(result.unwrap_err().to_string().contains("view name write refused"));
+            assert!(!visible);
+            assert_eq!(remote.registered_objects(), 0);
+            let actions = db.list_actions().await.unwrap();
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].status, ActionStatus::ERRORED);
+            (ActionStatus::ERRORED, actions[0].collection_id.clone())
+        } else {
+            let views = result.unwrap();
+            assert!(visible);
+            assert_eq!(remote.owner(&views[0].collection_id), Some(alice()));
+            assert!(db.list_actions().await.unwrap().is_empty());
+            (ActionStatus::COMPLETED, views[0].collection_id.clone())
+        };
+        assert_eq!(remote.registrations.load(Ordering::SeqCst), 1);
+        for status in [ActionStatus::IN_PROGRESS, status] {
+            let event = events.try_recv().unwrap();
+            let execution = event.as_action_execution().unwrap();
+            assert_eq!(execution.collection_id, collection_id);
+            assert_eq!(execution.action, Action::REFRESH_DATASTORE);
+            assert_eq!(execution.status, status);
+        }
+        assert!(events.try_recv().is_err());
+    })
+    .unwrap();
+}
+
+/// A view's refresh announces COMPLETED only once its transaction commits:
+/// an attempt that conflicts at commit and is run again announces nothing.
+#[test]
+fn a_view_attempt_that_conflicts_at_commit_announces_completion_once() {
+    use storage::corekv::{Store as _, Writer as _};
+    workers::block_on(async {
+        let fired = Arc::new(AtomicBool::new(false));
+        // Weak, as the store owns this callback: a strong reference would keep
+        // the store alive past the test.
+        let cell: Arc<regolith::sync::OnceCell<std::sync::Weak<FailingWriteStore>>> =
+            Arc::new(regolith::sync::OnceCell::new());
+        let status_prefix = storage::keys::systemstore::ActionStatusKey::prefix();
+        let (trigger, rival_store) = (Arc::clone(&fired), Arc::clone(&cell));
+        let store = Arc::new(FailingWriteStore::in_memory(Arc::new(move |key, value| {
+            let is_status = key
+                .strip_prefix(b"s")
+                .is_some_and(|key| key.starts_with(&status_prefix));
+            // The attempt that holds the lease clears the action record: commit a
+            // rival write to that key first, so this attempt conflicts at commit.
+            if value.is_none() && is_status && !trigger.swap(true, Ordering::SeqCst) {
+                let store = rival_store.get().unwrap().upgrade().unwrap();
+                let key = key.to_vec();
+                std::thread::spawn(move || {
+                    workers::block_on(async move {
+                        let txn = store.new_txn(false).await.unwrap();
+                        txn.set_shared(&key, b"rival").await.unwrap();
+                        txn.commit().await.unwrap();
+                    })
+                    .unwrap();
+                })
+                .join()
+                .unwrap();
+            }
+            Ok(())
+        })));
+        cell.set(Arc::downgrade(&store)).ok();
+        let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
+        let mut db = DB::open_from_arc(store).await.unwrap();
+        db.set_event_bus(Arc::clone(&bus));
+        let db = Arc::new(db);
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type Users { name: String }",
+        )
+        .await
+        .unwrap();
+        let mut events = bus.subscribe(&[EventName::ActionExecution]);
+        let registry = Arc::new(DbTransactionRegistry::new(Arc::clone(&db)));
+        registry
+            .add_view(
+                &defra_core::RequestContext::default(),
+                "Users { name }",
+                "type UserView @materialized(if: true) { name: String }",
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(fired.load(Ordering::SeqCst), "the rival write never ran");
+        let mut statuses = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            let execution = event.as_action_execution().unwrap();
+            statuses.push((execution.action, execution.status));
+        }
+        assert_eq!(
+            statuses,
+            vec![
+                (Action::REFRESH_DATASTORE, ActionStatus::IN_PROGRESS),
+                (Action::REFRESH_DATASTORE, ActionStatus::COMPLETED),
+            ],
+            "a conflicting attempt must not announce completion"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

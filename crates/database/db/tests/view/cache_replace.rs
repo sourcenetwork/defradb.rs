@@ -1,9 +1,39 @@
-use super::ReplaceViewCache;
+use super::replace_cache_rows;
 use crate::DB;
+use datastore::BasicTxn;
 use std::sync::Arc;
-use storage::corekv::{transact, Key, RetryAttemptFn, RetryAttemptFuture, RetryOptions, RetryTxn};
+use storage::corekv::{
+    transact, Key, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryOptions, RetryTxn,
+};
 use storage::keys::datastore::ViewCacheKey;
 use storage::RegolithStore;
+
+/// One cache replacement as its own retried transaction.
+struct ReplaceViewCache {
+    collection_id: u32,
+    rows: Vec<Vec<u8>>,
+    crdts: storage::Crdts,
+}
+
+impl RetryAttemptFn for ReplaceViewCache {
+    fn run<'attempt>(
+        &'attempt mut self,
+        retry: &'attempt mut dyn RetryTxn,
+    ) -> RetryAttemptFuture<'attempt> {
+        Box::pin(async move {
+            let io = retry.begin_attempt_io()?;
+            let txn = BasicTxn::from_retry_attempt_io(io, 0, self.crdts.clone());
+            replace_cache_rows(&txn.datastore(), self.collection_id, &self.rows)
+                .await
+                .map_err(|error| crate::error::retry_io_error(crate::Error::Datastore(error)))?;
+            let (io, callbacks) = txn
+                .into_retry_attempt()
+                .map_err(|error| crate::error::retry_io_error(crate::Error::Datastore(error)))?;
+            retry.finish_attempt_io(io, callbacks)?;
+            Ok(Box::new(()) as RetryAttemptValue)
+        })
+    }
+}
 
 struct OverlappingRefresh {
     store: Arc<RegolithStore>,

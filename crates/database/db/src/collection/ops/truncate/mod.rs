@@ -107,7 +107,9 @@ where
         let doc_count = match truncated {
             Ok(doc_count) => doc_count,
             Err(error) => {
-                if let Err(action_error) = self.fail_action(action, &error.to_string()).await {
+                if let Err(action_error) =
+                    self.fail_action_retrying(action, &error.to_string()).await
+                {
                     tracing::error!(
                         error = %action_error,
                         collection_id,
