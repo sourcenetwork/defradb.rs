@@ -52,6 +52,9 @@ pub fn add_indexed_collection(sdl: Text, node: Option<&str>) -> Actions {
     .into()
 }
 
+/// The arguments of a selection that keeps only the passages above zero.
+pub const SCORING: &str = "filter: {_alias: {score: {_gt: 0}}}";
+
 /// The chunks of `Article__body_chunk`, each with its BM25 score for `term`,
 /// under `arguments`.
 pub fn passages_matching(arguments: &str, term: &str, expected: Value) -> Actions {

@@ -4,7 +4,7 @@ use super::{PlanResult, Planner};
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::mapper::{OrderDirection, Requestable, Select};
-use crate::plan::grouped_similarity::GroupedSimilarityNode;
+use crate::plan::grouped_similarity::{GroupedSimilarityNode, PageLimits, ZeroScore};
 
 impl Planner {
     pub(super) fn plan_grouped_similarity(
@@ -56,11 +56,15 @@ impl Planner {
         }
 
         let mut scores = group.fields.iter().filter_map(|field| match field {
-            Requestable::Similarity(similarity) => Some(similarity.output_name()),
-            Requestable::FullTextSearch(fulltext) => Some(fulltext.output_name()),
+            Requestable::Similarity(similarity) => {
+                Some((similarity.output_name(), ZeroScore::Ranked))
+            }
+            Requestable::FullTextSearch(fulltext) => {
+                Some((fulltext.output_name(), ZeroScore::NotScored))
+            }
             _ => None,
         });
-        let Some(score_name) = scores.next() else {
+        let Some((score_name, zero_score)) = scores.next() else {
             return Ok(None);
         };
         if scores.next().is_some()
@@ -120,8 +124,11 @@ impl Planner {
             parent_index,
             score_index,
             list_index,
-            group_limit,
-            member_limit,
+            PageLimits {
+                groups: group_limit,
+                members: member_limit,
+            },
+            zero_score,
         ));
         Ok(Some(plan))
     }

@@ -1175,8 +1175,10 @@ a single `GROUP` selection with its own positive `limit` and
 `order: {_alias: {score: DESC}}` returns articles ordered by their best visible
 passage, where the inner score alias names a `BM25` selection on the chunk
 `text`. Each article returns up to the inner limit of scored passages, best
-first, and an article with no scored passage is left out. Both limits apply
-even when one article has enough passages to fill the whole result by itself.
+first, and an article with no scored passage is left out, a passage holding none
+of the query's terms scoring zero and so not counting as scored. Both limits
+apply even when one article has enough passages to fill the whole result by
+itself.
 
 # `defra.chunk.fts.access`: A reader scores only the passages they may read
 

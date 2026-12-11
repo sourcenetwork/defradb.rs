@@ -4,14 +4,11 @@ use integration_test::actions::Actions;
 use serde_json::json;
 
 use super::embed_support::paragraph;
-use super::fts_support::{indexed_schema, passages_matching_on, scoring};
+use super::fts_support::{indexed_schema, passages_matching_on, scoring, SCORING};
 use super::support::{
     add_article_on, eventually, replicated_pair_with, update_article_on, without_default_node,
     CHUNKS,
 };
-
-/// The arguments that keep only the passages scoring above zero.
-const SCORING: &str = "filter: {_alias: {score: {_gt: 0}}}";
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.fts.replicate")]

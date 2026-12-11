@@ -15,7 +15,7 @@ fn a_source_filter_keeps_only_the_matching_articles_passages() {
     TestCase::from_actions(vec![
         add_indexed_collection(indexed_schema(), None),
         add_article_about("rivers", &["rivers"], None),
-        add_article_about("rivers again", &["rivers"], None),
+        add_article_about("rivers again", &["music"], None),
         add_article_about("undescribed", &["engines"], None),
         Request {
             request: format!(

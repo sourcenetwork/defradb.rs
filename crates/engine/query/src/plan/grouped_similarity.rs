@@ -18,11 +18,28 @@ pub(crate) struct GroupedSimilarityNode {
     parent_index: usize,
     score_index: usize,
     list_index: usize,
-    group_limit: usize,
-    member_limit: usize,
+    limits: PageLimits,
+    zero_score: ZeroScore,
     rows: VecDeque<Doc>,
     current: Doc,
     exec_info: ExecInfo,
+}
+
+/// How many articles a page keeps and how many passages each keeps.
+#[derive(Clone, Copy)]
+pub(crate) struct PageLimits {
+    pub(crate) groups: usize,
+    pub(crate) members: usize,
+}
+
+/// What a score of zero means to the ranking.
+#[derive(Clone, Copy)]
+pub(crate) enum ZeroScore {
+    /// Zero is a score like any other, as a vector similarity's is.
+    Ranked,
+    /// Zero means the passage was not scored, as `BM25` reports for a passage
+    /// holding none of the query's terms.
+    NotScored,
 }
 
 type BookRank = (DescendingScore, String);
@@ -62,8 +79,8 @@ impl GroupedSimilarityNode {
         parent_index: usize,
         score_index: usize,
         list_index: usize,
-        group_limit: usize,
-        member_limit: usize,
+        limits: PageLimits,
+        zero_score: ZeroScore,
     ) -> Self {
         let members = source.document_map().clone();
         Self {
@@ -73,8 +90,8 @@ impl GroupedSimilarityNode {
             parent_index,
             score_index,
             list_index,
-            group_limit,
-            member_limit,
+            limits,
+            zero_score,
             rows: VecDeque::new(),
             current: Doc::default(),
             exec_info: ExecInfo::default(),
@@ -95,7 +112,7 @@ impl GroupedSimilarityNode {
                     continue;
                 }
                 ranks.remove(&(*previous, book.to_owned()));
-            } else if ranks.len() == self.group_limit
+            } else if ranks.len() == self.limits.groups
                 && ranks.last().is_some_and(|(last_score, last_book)| {
                     (score, book) >= (*last_score, last_book.as_str())
                 })
@@ -104,7 +121,7 @@ impl GroupedSimilarityNode {
             }
             by_book.insert(book.to_owned(), score);
             ranks.insert((score, book.to_owned()));
-            if ranks.len() > self.group_limit {
+            if ranks.len() > self.limits.groups {
                 if let Some((_, evicted)) = ranks.pop_last() {
                     by_book.remove(&evicted);
                 }
@@ -116,6 +133,10 @@ impl GroupedSimilarityNode {
     fn rank<'row>(&self, row: &'row Doc) -> Option<(&'row str, DescendingScore)> {
         let parent = row.get(self.parent_index)?.as_str()?;
         let score = row.get(self.score_index)?.as_f64()?;
+        // A passage the query did not score cannot lead or fill an article's page.
+        if matches!(self.zero_score, ZeroScore::NotScored) && score <= 0.0 {
+            return None;
+        }
         // Both signs of zero tie in a similarity score.
         Some((parent, DescendingScore(score + 0.0)))
     }
@@ -133,7 +154,7 @@ impl GroupedSimilarityNode {
                 continue;
             };
             if let Some(passages) = books.get_mut(book) {
-                insert_passage(passages, row, score, self.member_limit);
+                insert_passage(passages, row, score, self.limits.members);
             }
         }
         for (_, book) in leaders {

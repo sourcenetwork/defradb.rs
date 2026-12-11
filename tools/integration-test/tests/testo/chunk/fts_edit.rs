@@ -8,7 +8,9 @@ use integration_test::test_case::TestCase;
 use serde_json::json;
 
 use super::embed_support::paragraph;
-use super::fts_support::{add_indexed_collection, indexed_schema};
+use super::fts_support::{
+    add_indexed_collection, indexed_schema, passages_matching, scoring, SCORING,
+};
 use super::support::{add_article, CHUNKS};
 
 const PARAGRAPHS: usize = 40;
@@ -41,31 +43,9 @@ fn read_chunks(common: Common, expected: serde_json::Value) -> Actions {
     .into()
 }
 
-/// The passages whose score for `term` is above zero, with that score.
-fn scoring_passages(term: &str, expected: serde_json::Value) -> Actions {
-    Request {
-        request: format!(
-            r#"query {{ {CHUNKS}(filter: {{_alias: {{score: {{_gt: 0}}}}}}) {{
-                text
-                score: BM25(query: "{term}", fields: ["text"])
-            }} }}"#
-        )
-        .into(),
-        expected_data: json!({ CHUNKS: expected }),
-        common: Common {
-            unordered_documents: vec![format!("/data/{CHUNKS}")],
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .into()
-}
-
+/// The passages scoring above zero for `term`, as `[paragraph EDITED]`.
 fn one_passage(verb: &str) -> serde_json::Value {
-    json!([{
-        "text": paragraph(EDITED, verb, EDITED + 1 == PARAGRAPHS),
-        "score": m::positive(),
-    }])
+    json!([scoring(EDITED, verb, EDITED + 1 == PARAGRAPHS)])
 }
 
 #[test]
@@ -81,7 +61,7 @@ fn editing_one_paragraph_reindexes_only_its_chunk() {
             },
             json!({ "target": [{ "_docID": m::unique("ids") }], "others": m::nonempty() }),
         ),
-        scoring_passages("talks", one_passage("talks")),
+        passages_matching(SCORING, "talks", one_passage("talks")),
         UpdateDoc {
             collection: "Article".into(),
             doc_id: Text::reference("article"),
@@ -89,8 +69,8 @@ fn editing_one_paragraph_reindexes_only_its_chunk() {
             ..Default::default()
         }
         .into(),
-        scoring_passages("talks", json!([])),
-        scoring_passages("walks", one_passage("walks")),
+        passages_matching(SCORING, "talks", json!([])),
+        passages_matching(SCORING, "walks", one_passage("walks")),
         read_chunks(
             Common {
                 unordered: vec!["/data/others".into()],

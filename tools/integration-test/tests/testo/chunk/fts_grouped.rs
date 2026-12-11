@@ -6,7 +6,7 @@ use integration_test::m;
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::fts_support::{add_indexed_collection, indexed_schema, not_scoring, scoring};
+use super::fts_support::{add_indexed_collection, indexed_schema, scoring};
 use super::rank_support::{add_article, body_about};
 use super::support::CHUNKS;
 
@@ -24,8 +24,12 @@ fn article(title: &str, topics: &[&str]) -> Actions {
 fn grouped_bm25_limits_the_articles_and_orders_their_passages() {
     TestCase::from_actions(vec![
         add_indexed_collection(indexed_schema(), None),
-        article("weak", &["rivers", "engines"]),
-        article("strong", &["rivers rivers", "engines"]),
+        article("weak", &["rivers"]),
+        article(
+            "strong",
+            &["rivers rivers rivers", "rivers rivers", "rivers"],
+        ),
+        article("none", &["engines engines", "engines"]),
         Request {
             request: format!(
                 r#"query {{ {CHUNKS}(groupBy: [_sourceID], limit: 1) {{
@@ -39,8 +43,8 @@ fn grouped_bm25_limits_the_articles_and_orders_their_passages() {
             .into(),
             expected_data: json!({ CHUNKS: [
                 { "book": m::r("strong"), "passages": [
-                    scoring(0, "rivers rivers", false),
-                    not_scoring(1, "engines", true),
+                    scoring(0, "rivers rivers rivers", false),
+                    scoring(1, "rivers rivers", false),
                 ] },
             ] }),
             ..Default::default()
@@ -56,10 +60,14 @@ fn grouped_bm25_shows_a_matching_passage_for_each_article() {
     TestCase::from_actions(vec![
         add_indexed_collection(indexed_schema(), None),
         article("weak", &["rivers"]),
-        article("strong", &["rivers rivers"]),
+        article(
+            "strong",
+            &["rivers rivers rivers", "rivers rivers", "rivers"],
+        ),
+        article("none", &["engines"]),
         Request {
             request: format!(
-                r#"query {{ {CHUNKS}(groupBy: [_sourceID], limit: 2) {{
+                r#"query {{ {CHUNKS}(groupBy: [_sourceID], limit: 3) {{
                     _sourceID
                     GROUP(limit: 1, order: {{_alias: {{score: DESC}}}}) {{
                         text
@@ -71,7 +79,7 @@ fn grouped_bm25_shows_a_matching_passage_for_each_article() {
             // The best passage leads, so "strong" comes first whatever its docID.
             expected_data: json!({ CHUNKS: [
                 { "_sourceID": m::r("strong"), "GROUP": [
-                    scoring(0, "rivers rivers", true),
+                    scoring(0, "rivers rivers rivers", false),
                 ] },
                 { "_sourceID": m::r("weak"), "GROUP": [
                     scoring(0, "rivers", true),
