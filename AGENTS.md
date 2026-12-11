@@ -97,7 +97,8 @@ crates/
 │   ├── document/           # Document handling
 │   ├── identity/           # Identity and JWT management
 │   ├── net/                # HTTP, TLS and gRPC on nuclei sockets: server loop, HTTP client, gRPC channel
-│   └── chunk-split/        # @chunk splitter
+│   ├── chunk-split/        # @chunk splitter
+│   └── car/                # Backup archives: zstd-framed CARv1, records, seek table
 └── foundation/
     ├── edge/               # The network runtime behind a narrow handle
     ├── events/             # Pub/sub event bus (subscriptions)

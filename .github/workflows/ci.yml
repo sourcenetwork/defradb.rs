@@ -200,6 +200,7 @@ jobs:
               feature_checks: want('feature-checks'),
               feature_tests: want('feature-tests'),
               wasm: want('wasm'),
+              car_format: want('car-format'),
               lean: want('lean'),
               conformance: want('conformance'),
               integration: want('integration'),
@@ -703,6 +704,8 @@ jobs:
         run: cargo clippy -p defra-wasm --target wasm32-unknown-unknown --no-default-features --all-targets -- -D warnings
       - name: Check Vera provider interfaces and delegation (wasm32)
         run: cargo check -p vera --target wasm32-unknown-unknown --lib
+      - name: Check the backup codec builds without zstd (wasm32)
+        run: cargo check -p car --target wasm32-unknown-unknown
       - name: Install wasm-pack
         run: command -v wasm-pack >/dev/null 2>&1 || cargo install wasm-pack --locked
       - name: Build WASM
@@ -728,6 +731,51 @@ jobs:
             exit 1
           fi
           grep -qE "^test result: ok\. [1-9][0-9]* passed" wasm-test.log
+
+  # A backup file is a CAR a go-car reader must accept and a zstd reader must
+  # decompress: the sample the crate writes is decompressed with `zstd -d` and
+  # listed with go-car's `car`, and the block count must be the one the sample
+  # test asserts. Cheap on purpose: one test, one Go install, no node.
+  car-format:
+    name: CAR format check
+    needs: ci-scope
+    if: ${{ !cancelled() && !failure() && fromJson(needs.ci-scope.outputs.run).car_format }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: actions/setup-go@v7
+        with:
+          # The go-car command module declares `go 1.23.10`.
+          go-version: '1.26'
+      - name: Install zstd
+        run: command -v zstd >/dev/null 2>&1 || sudo apt-get install -y zstd
+      - name: Install go-car
+        run: go install github.com/ipld/go-car/cmd/car@v0.0.0-20251008063306-8a3d8c3186dd
+      - name: Write the sample backup
+        env:
+          CAR_SAMPLE_OUT: ${{ runner.temp }}/sample.car
+        run: cargo nextest run --cargo-profile super-dev -p car --test sample
+      - name: Check the file is a zstd CAR go-car reads
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/sample.car"
+          zstd -d -c "$file" > "$file.car"
+          "$(go env GOPATH)/bin/car" verify "$file.car"
+          listed="$("$(go env GOPATH)/bin/car" ls "$file.car" | wc -l)"
+          expected="$(cat "$file.sections")"
+          test "$listed" = "$expected"
+          # The one root go-car reads is the backup header record's CID, the
+          # one the sample wrote beside the file.
+          root="$("$(go env GOPATH)/bin/car" root "$file.car")"
+          test "$root" = "$(cat "$file.root")"
+          # Joining independent frames is the format's point, so a one-frame
+          # sample would prove nothing.
+          frames="$(cat "$file.frames")"
+          test "$frames" -gt 1
 
   lean-conformance:
     name: Lean Conformance
@@ -1230,6 +1278,7 @@ jobs:
       - build
       - feature-tests
       - wasm-check
+      - car-format
       - lean-conformance
       - conformance
       - integration
@@ -1321,6 +1370,7 @@ jobs:
           RUN_FEATURE_CHECKS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_checks }}
           RUN_FEATURE_TESTS: ${{ fromJson(needs.ci-scope.outputs.run || '{}').feature_tests }}
           RUN_WASM: ${{ fromJson(needs.ci-scope.outputs.run || '{}').wasm }}
+          RUN_CAR_FORMAT: ${{ fromJson(needs.ci-scope.outputs.run || '{}').car_format }}
           RUN_LEAN: ${{ fromJson(needs.ci-scope.outputs.run || '{}').lean }}
           RUN_CONFORMANCE: ${{ fromJson(needs.ci-scope.outputs.run || '{}').conformance }}
           RUN_INTEGRATION: ${{ fromJson(needs.ci-scope.outputs.run || '{}').integration }}
@@ -1340,6 +1390,7 @@ jobs:
           BUILD: ${{ needs.build.result }}
           FEATURE_TESTS: ${{ needs.feature-tests.result }}
           WASM: ${{ needs.wasm-check.result }}
+          CAR_FORMAT: ${{ needs.car-format.result }}
           LEAN: ${{ needs.lean-conformance.result }}
           CONFORMANCE: ${{ needs.conformance.result }}
           INTEGRATION: ${{ needs.integration.result }}
@@ -1375,6 +1426,7 @@ jobs:
           check "Build & Test" "$BUILD" "$FULL"
           check "Feature tests" "$FEATURE_TESTS" "$RUN_FEATURE_TESTS"
           check "WASM Build Check" "$WASM" "$RUN_WASM"
+          check "CAR format check" "$CAR_FORMAT" "$RUN_CAR_FORMAT"
           check "Lean Conformance" "$LEAN" "$RUN_LEAN"
           check "Conformance" "$CONFORMANCE" "$RUN_CONFORMANCE"
           check "Integration" "$INTEGRATION" "$RUN_INTEGRATION"
