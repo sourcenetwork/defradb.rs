@@ -3,6 +3,9 @@
 \* response carries its assigned ID, kind and fields both at the legacy top
 \* level and in the kind config. The CLI prints that response unchanged.
 \* No layer may discard those fields or turn a descending field into ascending.
+\* This models ordered and vector creation through the CLI. Full-text
+\* creation is not exposed by that command; its HTTP-only wire shape is
+\* checked by the dynamic full-text create scenario.
 \* Rust: crates/entry-points/cli/src/commands/client/index.rs IndexNewArgs::execute;
 \* crates/entry-points/cli/src/commands/client/http_client/index.rs
 \* HttpClient::index_create_description_with_build_mode;
@@ -24,7 +27,7 @@ KindFields(fields) == IF kind = "ordered" THEN fields
                      ELSE [i \in 1..Len(fields) |-> fields[i].name]
 \* Two distinct fields expose lost order as well as lost direction.
 Init == /\ phase = "request"
-        \* Each supported Go kind must keep its own configuration.
+        \* Each kind this CLI command can create keeps its own configuration.
         /\ kind \in {"ordered", "vector"}
         \* The first requested field is ascending.
         /\ requested = IF kind = "ordered"

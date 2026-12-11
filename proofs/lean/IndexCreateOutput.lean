@@ -2,6 +2,8 @@
 An index response carries the same fields in its legacy top level and its
 kind configuration. Ordered fields retain direction; vectors retain names.
 The CLI forwards the wire response without projecting away ID or kind.
+Full-text creation is outside this CLI path. Its separate HTTP response
+shape is checked by the dynamic full-text create scenario.
 This models the HTTP go_description serializer, the CLI's index_fields
 parser and IndexNewArgs::execute in crates/entry-points/cli.
 The HTTP go_create_index handler and IndexAdapter preserve stored fields;

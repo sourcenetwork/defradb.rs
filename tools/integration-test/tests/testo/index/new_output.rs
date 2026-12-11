@@ -117,6 +117,53 @@ fn client_index_new_preserves_vector_configuration() {
 
 #[test]
 #[mantra_macros::req_test("defra.index.cli.new-output")]
+fn client_index_new_accepts_explicit_case_insensitive_directions() {
+    let fields = json!([
+        {"Name": "title", "Descending": false},
+        {"Name": "author", "Descending": false},
+        {"Name": "year", "Descending": true},
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::Cli]),
+        actions: vec![
+            AddCollection {
+                sdl: "type Book { title: String author: String year: Int }".into(),
+                ..Default::default()
+            }
+            .into(),
+            NewIndex {
+                collection: "Book".into(),
+                index: IndexSpec {
+                    name: "by_title_author_year".into(),
+                    fields: ["title:ASC", "author:asc", "year:desc"]
+                        .into_iter()
+                        .map(|name| IndexField {
+                            name: name.into(),
+                            descending: false,
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                expected_data: json!({
+                    "Name": "by_title_author_year",
+                    "ID": 1,
+                    "Fields": fields,
+                    "Kind": 0,
+                    "KindDescription": {"Unique": false, "Fields": fields},
+                    "Unique": false,
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.index.cli.new-output")]
 fn malformed_index_field_directions_are_refused() {
     TestCase {
         id: integration_test::scenario_id!(),
