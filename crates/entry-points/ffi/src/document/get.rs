@@ -30,8 +30,9 @@ pub unsafe fn defra_document_get(
         let target = call.target().clone();
         ffi_async!(target &target, {
             document::DocID::from_string(&doc_id).map_err(|e| e.to_string())?;
-            call.check_node_access(NodePermission::DocumentRead).await?;
             let collection = call.collection().await?;
+            call.check_collection_access(&collection.collection_id, NodePermission::DocumentRead)
+                .await?;
             let fields: Vec<&str> = std::iter::once("_docID")
                 .chain(
                     collection

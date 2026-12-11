@@ -138,6 +138,42 @@ pub trait NacManagerApi: defra_core::thread_bounds::MaybeSendSync {
     fn edge_refresh_owed(&self) -> storage::corekv::OnCommit {
         storage::corekv::OnCommit::Async(storage::corekv::make_async_callback(|| async {}))
     }
+    /// [`Self::decide`] evaluated against `collection:<collection_id>`, in one
+    /// evaluation (node arm first, then the collection's own relations).
+    async fn decide_collection(
+        &self,
+        _collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<NodeDecision> {
+        self.decide(identity, permissions).await
+    }
+    /// [`Self::decide_collection`] through the given transaction, in one
+    /// evaluation: the default provider cannot bind it and answers from its
+    /// own store.
+    async fn decide_collection_in_txn(
+        &self,
+        _view: datastore::NamespaceView,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<NodeDecision> {
+        self.decide_collection(collection_id, identity, permissions)
+            .await
+    }
+    /// Decide collection-scoped `permissions` in order through the given
+    /// transaction, in one evaluation. `None` means the provider cannot bind,
+    /// or NAC is inactive when `require_active` is set.
+    async fn decide_collection_bound_in_txn(
+        &self,
+        _view: datastore::NamespaceView,
+        _collection_id: &str,
+        _identity: &Did,
+        _permissions: &[NodePermission],
+        _require_active: bool,
+    ) -> crate::Result<Option<NodeDecision>> {
+        Ok(None)
+    }
     /// [`Self::decide`] through the given transaction, in one evaluation: the
     /// default provider cannot bind it and answers from its own store.
     async fn decide_in_txn(
@@ -560,6 +596,69 @@ where
         drop(scoped);
         // A scope that fails to commit fails the decision, as it does when
         // each permission is read in a scope of its own.
+        scope
+            .commit()
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        decided
+    }
+
+    /// [`Self::decide`] evaluated against `collection:<collection_id>`: one
+    /// evaluation, node arm first. When the edge's node snapshot already
+    /// grants every requested permission on the node arm, returns `Granted`
+    /// without reading storage; otherwise evaluates `collection:<collection_id>`
+    /// in one read scope.
+    pub async fn decide_collection(
+        &self,
+        collection_id: &str,
+        identity: &Did,
+        permissions: &[NodePermission],
+    ) -> crate::Result<NodeDecision> {
+        if permissions.is_empty() {
+            return Ok(NodeDecision::Granted);
+        }
+        // Node arm first: if the in-memory edge snapshot grants every
+        // requested permission on the node object, the collection check's
+        // first union arm short-circuits to yes without touching storage.
+        if let Some(grants) = self.edge.current() {
+            let outcomes = grants.check_all(identity, permissions).await;
+            if outcomes.len() == permissions.len()
+                && outcomes.iter().all(|outcome| matches!(outcome, Ok(true)))
+            {
+                return Ok(NodeDecision::Granted);
+            }
+        }
+        let scope = self
+            .nac
+            .begin_scope(true)
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        let Some(scope) = scope else {
+            return NodeDecision::from_outcomes(
+                permissions,
+                checked(
+                    self.nac
+                        .check_collection_in_order(collection_id, identity, permissions)
+                        .await,
+                ),
+            );
+        };
+        let scoped = self.scoped(scope.store());
+        scoped
+            .nac
+            .load()
+            .await
+            .map_err(|error| Error::Acp(error.to_string()))?;
+        let decided = NodeDecision::from_outcomes(
+            permissions,
+            checked(
+                scoped
+                    .nac
+                    .check_collection_in_order(collection_id, identity, permissions)
+                    .await,
+            ),
+        );
+        drop(scoped);
         scope
             .commit()
             .await

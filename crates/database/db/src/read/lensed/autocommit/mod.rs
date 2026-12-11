@@ -86,6 +86,10 @@ impl<S> DocFetcher for LensedAutoCommitFetcher<S>
 where
     S: Store + 'static,
 {
+    fn nac_enabled(&self) -> bool {
+        self.db.nac_manager().is_some()
+    }
+
     async fn get_document_updates(
         &self,
         options: &query::fetcher::DocumentUpdateOptions,

@@ -41,6 +41,9 @@ where
     ) -> Result<Value> {
         let mut variables = plan.variables(super::executor::convert_variables(&request.variables));
         let mut result = Map::new();
+        // The caller the steps are authorized as: the one the request names,
+        // or the one its context names when it names none.
+        let nac_actor = super::turn::request_actor(request);
         for step in &plan.steps {
             let parsed = plan.parse_step(step, &variables, self.query_limits)?;
             validate_operation(
@@ -50,6 +53,32 @@ where
                 request.filter_origin == FilterOrigin::Request,
             )
             .await?;
+            let require_authority = request.context.transactional_authority_required();
+            if require_authority || fetcher.nac_enabled() {
+                let step_checks = super::nac_scope::checks_for_operation(
+                    &parsed,
+                    self.effective_provider().as_ref(),
+                )
+                .await?;
+                if let Some(refusal) = self
+                    .refused_by_node_access(
+                        fetcher,
+                        &nac_actor,
+                        &step_checks,
+                        require_authority,
+                        false,
+                    )
+                    .await
+                {
+                    let message = refusal
+                        .errors
+                        .into_iter()
+                        .next()
+                        .map(|error| error.message)
+                        .unwrap_or_else(|| "not authorized to perform operation".to_owned());
+                    return Err(QueryError::permission_denied(message));
+                }
+            }
             let ParsedOperation::Query {
                 mut selects,
                 exhaustive,
@@ -84,6 +113,9 @@ where
         let mut result = Map::new();
         let mut created_ids = RapidHashMap::default();
         let provider = self.effective_provider();
+        // The caller each step is authorized as, with the same precedence as
+        // preparation: the request's identity, then its context's.
+        let nac_actor = super::turn::request_actor(write.request);
         for step in &plan.steps {
             let parsed = plan.parse_step(step, &variables, self.query_limits)?;
             validate_operation(
@@ -93,6 +125,29 @@ where
                 write.request.filter_origin == FilterOrigin::Request,
             )
             .await?;
+            let require_authority = write.request.context.transactional_authority_required();
+            if require_authority || write.fetcher.nac_enabled() {
+                let step_checks =
+                    super::nac_scope::checks_for_operation(&parsed, provider.as_ref()).await?;
+                if let Some(refusal) = self
+                    .refused_by_node_access(
+                        write.fetcher.as_ref(),
+                        &nac_actor,
+                        &step_checks,
+                        require_authority,
+                        false,
+                    )
+                    .await
+                {
+                    let message = refusal
+                        .errors
+                        .into_iter()
+                        .next()
+                        .map(|error| error.message)
+                        .unwrap_or_else(|| "not authorized to perform operation".to_owned());
+                    return Err(QueryError::permission_denied(message));
+                }
+            }
             let ParsedOperation::Mutation { mutations, .. } = parsed else {
                 return Err(QueryError::parse(
                     "@export requires a query or mutation field in a data operation",

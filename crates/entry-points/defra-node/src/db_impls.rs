@@ -106,15 +106,7 @@ impl DbSchemaOps {
         fields: Vec<schema::IndexedFieldDescription>,
     ) -> Result<schema::IndexDescription> {
         self.database
-            .check_node_access_as(context, acp::nac::NodePermission::IndexCreate)
-            .await
-            .map_err(Error::from)?;
-        self.database
-            .check_node_access_as(context, acp::nac::NodePermission::IndexList)
-            .await
-            .map_err(Error::from)?;
-        self.database
-            .ensure_ordinary_index(collection, name, fields)
+            .ensure_ordinary_index_as(context, collection, name, fields)
             .await
             .map_err(Error::from)
     }

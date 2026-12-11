@@ -62,6 +62,7 @@ pub(super) struct ReindexPage {
     pub(super) persist_migrations: bool,
     pub(super) lens_store: Arc<dyn TransformStore>,
     pub(super) collections: Arc<EpochedCollections>,
+    pub(super) auth: Option<crate::access::nac::CollectionTxnAuth>,
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -70,6 +71,10 @@ impl Page for ReindexPage {
     type Output = Step;
 
     async fn run(&mut self, txn: &mut BasicTxn, size: usize) -> Result<Step> {
+        if let Some(auth) = &self.auth {
+            auth.check_in_txn(txn.acpstore(), self.collection.collection_id())
+                .await?;
+        }
         self.step(&txn.datastore(), &txn.systemstore(), size).await
     }
 }

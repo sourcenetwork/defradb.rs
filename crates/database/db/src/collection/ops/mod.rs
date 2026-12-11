@@ -15,7 +15,7 @@ mod prune_history;
 pub(crate) mod purge;
 mod resolve;
 mod select;
-pub(crate) use select::select;
+pub(crate) use select::{select, selector_access_targets};
 mod truncate;
 pub(crate) mod version;
 pub(crate) use version::{

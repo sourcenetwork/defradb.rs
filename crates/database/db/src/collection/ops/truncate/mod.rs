@@ -47,7 +47,7 @@ where
             .truncate_target(context, name, filter.is_some())
             .await?;
         let filter = filter.map(conditions).transpose()?;
-        self.truncate(&collection, filter.as_ref()).await
+        self.truncate(context, &collection, filter.as_ref()).await
     }
 
     /// [`Self::truncate_collection_as`] with the filter a GraphQL
@@ -61,7 +61,7 @@ where
         let collection = self
             .truncate_target(context, name, filter.is_some())
             .await?;
-        self.truncate(&collection, filter).await
+        self.truncate(context, &collection, filter).await
     }
 
     /// The collection `name`, once the caller may truncate it and the
@@ -74,11 +74,14 @@ where
         name: &str,
         filtered: bool,
     ) -> std::result::Result<Collection, TruncateError> {
-        self.check_node_access_as(context, acp::nac::NodePermission::CollectionTruncate)
-            .await?;
-        let collection = self
-            .get_collection(name)?
-            .ok_or_else(|| Error::CollectionNotFound(name.to_owned()))?;
+        let collection = self.get_collection(name)?;
+        self.check_collection_or_node_access_as(
+            context,
+            collection.as_ref().map(|col| col.collection_id()),
+            acp::nac::NodePermission::CollectionTruncate,
+        )
+        .await?;
+        let collection = collection.ok_or_else(|| Error::CollectionNotFound(name.to_owned()))?;
         crate::chunk::ensure_admin_changeable(collection.schema())?;
         if filtered && context.txn().is_some() {
             return Err(TruncateError::FilteredInTransaction);
@@ -90,6 +93,7 @@ where
     /// shows while it runs and records if it fails.
     async fn truncate(
         self: &Arc<Self>,
+        context: &RequestContext,
         collection: &Collection,
         filter: Option<&query::Filter>,
     ) -> std::result::Result<(), TruncateError> {
@@ -101,8 +105,8 @@ where
             .register_action(collection_id, crate::Action::TRUNCATE)
             .await?;
         let truncated = match filter {
-            Some(filter) => self.truncate_matching(collection, filter).await,
-            None => self.truncate_all(collection).await,
+            Some(filter) => self.truncate_matching(context, collection, filter).await,
+            None => self.truncate_all(context, collection).await,
         };
         let doc_count = match truncated {
             Ok(doc_count) => doc_count,

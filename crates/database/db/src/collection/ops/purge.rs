@@ -51,9 +51,11 @@ where
     where
         S: 'static,
     {
-        let collection = self
-            .get_collection(name)?
-            .ok_or_else(|| Error::CollectionNotFound(name.to_string()))?;
+        let Some(collection) = self.get_collection(name)? else {
+            self.check_node_access_as(context, acp::nac::NodePermission::CollectionTruncate)
+                .await?;
+            return Err(Error::CollectionNotFound(name.to_string()));
+        };
         let db = Arc::clone(self);
         let context = context.clone();
         let doc_ids = doc_ids.to_vec();
@@ -66,15 +68,16 @@ where
                     doc_ids.clone(),
                 );
                 Box::pin(async move {
-                    db.check_node_access_in_txn(
-                        &context,
-                        txn.acpstore()?,
-                        acp::nac::NodePermission::CollectionTruncate,
-                    )
-                    .await?;
                     let collection = txn
                         .load_collection_for_write_attempt(collection.name(), &collection)
                         .await?;
+                    db.check_collection_access_in_txn(
+                        &context,
+                        txn.acpstore()?,
+                        collection.collection_id(),
+                        acp::nac::NodePermission::CollectionTruncate,
+                    )
+                    .await?;
                     db.purge_documents(txn, &collection, &doc_ids, AcpObjects::Release)
                         .await
                 })

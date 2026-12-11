@@ -262,9 +262,26 @@ where
             return Some(current_collection.clone());
         }
 
-        collections_map
-            .get(target_collection_id)
-            .cloned()
+        let by_collection_set = match &relation_field.kind {
+            schema::FieldKind::SelfRef { relative_id, .. } => current_collection
+                .collection_set
+                .as_ref()
+                .and_then(|p_set| {
+                    collections_map.values().find_map(|collection| {
+                        collection
+                            .collection_set
+                            .as_ref()
+                            .is_some_and(|set| {
+                                set.collection_set_id == p_set.collection_set_id
+                                    && set.relative_id.to_string() == *relative_id
+                            })
+                            .then(|| collection.clone())
+                    })
+                }),
+            _ => None,
+        };
+        by_collection_set
+            .or_else(|| collections_map.get(target_collection_id).cloned())
             .or_else(|| {
                 collections_map.values().find_map(|collection| {
                     (collection.collection_id == target_collection_id

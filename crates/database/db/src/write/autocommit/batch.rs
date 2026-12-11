@@ -156,12 +156,13 @@ where
     async fn check_attempt_node_access(
         &self,
         context: &RequestContext,
+        collection_id: Option<&str>,
         permission: acp::nac::NodePermission,
     ) -> query::error::Result<()> {
         let Some(inputs) = &self.prepared_inputs else {
             return self
                 .db
-                .check_node_access_as(context, permission)
+                .check_collection_or_node_access_as(context, collection_id, permission)
                 .await
                 .map_err(|error| query::error::QueryError::permission_denied(error.to_string()));
         };
@@ -170,8 +171,12 @@ where
             .and_then(|value| identity::Did::new(value).ok())
             .unwrap_or_else(identity::Did::wildcard);
         // The operation's Go order is one request, decided in one call.
-        let exact_request = serde_json::to_vec(&(identity.to_string(), permission.as_str()))
-            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        let exact_request = serde_json::to_vec(&(
+            identity.to_string(),
+            collection_id.map(str::to_owned),
+            permission.as_str(),
+        ))
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
         let request = query::prepared::PreparedInputRequest::new(
             query::prepared::PreparedInputKind::NodePermission,
             exact_request,
@@ -488,17 +493,34 @@ where
                 self.creates
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             });
-        self.check_attempt_node_access(context, acp::nac::NodePermission::DocumentUpdate)
-            .await?;
-
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+            match get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name)
+                .await
+            {
+                Ok(found) => found,
+                Err(error) => {
+                    self.check_attempt_node_access(
+                        context,
+                        None,
+                        acp::nac::NodePermission::DocumentUpdate,
+                    )
+                    .await?;
+                    return Err(error);
+                }
+            };
+        self.check_attempt_node_access(
+            context,
+            Some(collection.collection_id()),
+            acp::nac::NodePermission::DocumentUpdate,
+        )
+        .await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 context,
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentUpdate,
             )
             .await
@@ -609,17 +631,34 @@ where
         mut doc: Document,
         mut modified_fields: RapidHashSet<String>,
     ) -> query::error::Result<UpdateResult> {
-        self.check_attempt_node_access(context, acp::nac::NodePermission::DocumentUpdate)
-            .await?;
-
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+            match get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name)
+                .await
+            {
+                Ok(found) => found,
+                Err(error) => {
+                    self.check_attempt_node_access(
+                        context,
+                        None,
+                        acp::nac::NodePermission::DocumentUpdate,
+                    )
+                    .await?;
+                    return Err(error);
+                }
+            };
+        self.check_attempt_node_access(
+            context,
+            Some(collection.collection_id()),
+            acp::nac::NodePermission::DocumentUpdate,
+        )
+        .await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 context,
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentUpdate,
             )
             .await
@@ -787,17 +826,34 @@ where
         collection_name: &str,
         doc_id: &DocID,
     ) -> query::error::Result<DeleteResult> {
-        self.check_attempt_node_access(context, acp::nac::NodePermission::DocumentDelete)
-            .await?;
-
         let (collection, datastore, systemstore, index_manager) =
-            get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name).await?;
+            match get_collection_with_index_manager_query(&*self.shared_txn()?, collection_name)
+                .await
+            {
+                Ok(found) => found,
+                Err(error) => {
+                    self.check_attempt_node_access(
+                        context,
+                        None,
+                        acp::nac::NodePermission::DocumentDelete,
+                    )
+                    .await?;
+                    return Err(error);
+                }
+            };
+        self.check_attempt_node_access(
+            context,
+            Some(collection.collection_id()),
+            acp::nac::NodePermission::DocumentDelete,
+        )
+        .await?;
         let datastore =
             crate::txn::bind_projection(datastore, context, self.prepared_inputs.as_ref());
         self.db
-            .check_node_access_in_txn(
+            .check_collection_access_in_txn(
                 context,
                 systemstore.sibling(storage::namespace::Namespace::Acpstore),
+                collection.collection_id(),
                 acp::nac::NodePermission::DocumentDelete,
             )
             .await

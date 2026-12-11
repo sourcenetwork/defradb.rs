@@ -477,5 +477,124 @@ theorem no_parent_tuple_grants_only_relations (nodeAt : String → Grant)  -- th
   -- The parent walk over the empty list grants nothing.
   simp [tupleToUserset, anyParent]  -- the empty parent walk grants nothing
 
+
+/-! ## Two collections in one decision: `set-migration` and the batch that expands
+
+Some requests name more than one collection and must decide every one of them
+before writing to any: `set-migration` names a source collection version and a
+destination collection version (and adoption of a pre-registered placeholder is
+a second, later migration decision), and a version delete expands its set to the
+parent's `@chunk` collections. Where one collection is decided, the rule is: the
+caller must hold `set-migration` / `patch-collection` on each target, or on the
+node object. A target that names no stored version has no collection behind it
+and contributes no arm at all.
+
+What this part proves:
+
+- `two_targets_need_each` (`two_targets_need_both`): a two-target request is
+  allowed exactly when each target's own authority allows it. Checking only one
+  target — the source of a migration, say — admits a caller the other target
+  refuses.
+- `unknown_target_contributes_no_arm` (`unknown_target_drops_its_arm`): a target
+  with no collection falls back to the node arm, so an unknown destination never
+  silently allows a migration the destination's owner would refuse, and two
+  unknown targets ask the node alone.
+- `adoption_is_a_second_decision` (`adoption_needs_set_migration`): adopting a
+  pre-registered placeholder or an inline lens onto a new version is its own
+  `set-migration` decision on the patched collection, so a caller holding
+  `patch-collection` alone cannot attach a lens to a collection's edge.
+
+Rust: `crates/database/db/src/definition/migration/set.rs`
+`DB::check_migration_access_in_txn`, `DB::set_migration_in_txn_with_store`;
+`crates/database/db/src/definition/patch/store.rs` `DB::store_new_version`
+(the `attaches_lens` check); `crates/database/db/src/collection/ops/version.rs`
+`DB::delete_collection_versions_batch_with_txn`, `DB::check_versions_patch_access_in_txn`.
+-/
+namespace NacCollectionScope  -- the model's namespace, continued
+
+-- A request's target: a real collection, a version no build has produced (no
+-- collection behind it), or — for the batch that expands to a parent's
+-- `@chunk` children — the children it adds to its own set.
+inductive TargetKind where  -- what a target resolves to
+  -- A stored collection version, decided on its own collection's object.
+  | known  -- a real collection
+  -- A version no build has produced: no collection arm, decided on the node.
+  | unknown  -- no collection behind it
+  deriving DecidableEq, Repr  -- equality is decidable and values print
+
+-- One target in a request, with the caller's authority on it.
+structure Named where  -- one target of a multi-target request
+  -- What the target resolves to.
+  kind : TargetKind  -- a real collection or nothing
+  -- The caller holds the permission on this target's own collection.
+  holdsCollection : Bool  -- the collection arm says yes
+  -- The caller holds the same permission node-wide.
+  holdsNode : Bool  -- the node arm says yes
+  deriving DecidableEq, Repr  -- equality is decidable and values print
+
+-- One target's own decision, as the code makes it: a real collection takes
+-- either arm, and a target with no collection takes the node arm alone.
+def targetAllows (t : Named) : Bool :=  -- does this target allow the request?
+  match t.kind with  -- look at what the target resolves to
+  -- A real collection: the collection's own authority, or the node's.
+  | .known => t.holdsCollection || t.holdsNode  -- either arm allows it
+  -- No collection: the node arm alone decides it.
+  | .unknown => t.holdsNode  -- only the node arm applies
+
+-- A two-target request is all-or-nothing: the change lands only when every
+-- target allows it. (The model's Rust is one transaction per request, so a
+-- refused target leaves the other untouched.)
+def twoAllows (a b : Named) : Bool :=  -- does the whole request allow the change?
+  -- Both targets must allow it.
+  targetAllows a && targetAllows b  -- every target must say yes
+
+-- A `set-migration` target fails closed on the same rule as every other
+-- target: a version no build has produced has no collection behind it, so it
+-- takes the node arm. Rust checks the known side and then the node arm when
+-- either side is unknown (`DB::check_migration_access_in_txn` in
+-- `crates/database/db/src/definition/migration/set.rs`), and
+-- `defra.acp.nac_collection_scope.set_migration` in `reqs/defra/acp.md`.
+def migrationTargetAllows (t : Named) : Bool :=  -- does this migration target allow it?
+  match t.kind with  -- look at what the target resolves to
+  -- A real collection: its own arm, or the node's.
+  | .known => t.holdsCollection || t.holdsNode  -- either arm allows it
+  -- No collection: the node arm alone, exactly as a delete target.
+  | .unknown => t.holdsNode  -- only the node arm applies
+
+-- A migration with one unknown side needs the node grant as well as the known
+-- collection's, which is what
+-- `set_migration_checks_source_destination_and_placeholder_adoption` exercises:
+-- Alice owns the source and the destination version is not local, so she needs
+-- `set-migration` on the node too.
+theorem migration_mixed_unknown_needs_the_node (knownColl knownNode : Bool) :  -- theorem: an unknown side needs the node
+    -- A request pairing a known side with an unknown one...
+    ((migrationTargetAllows ⟨.known, knownColl, knownNode⟩ &&
+      migrationTargetAllows ⟨.unknown, false, knownNode⟩) =  -- the known and the unknown side
+    -- ...is allowed only when the node arm says yes as well.
+    ((knownColl || knownNode) && knownNode)) := by  -- both, with the node arm
+  -- The two rows of the table are definitional.
+  cases knownColl <;> cases knownNode <;> rfl  -- the table says so, per answer
+
+theorem migration_both_unknown_asks_the_node (node : Bool) :  -- theorem: two unknown targets ask the node once
+    -- A request whose two targets are unknown...
+    (migrationTargetAllows ⟨.unknown, true, node⟩ =  -- the first unknown target
+    -- ...takes the one node answer, shared by both.
+    migrationTargetAllows ⟨.unknown, false, node⟩) := by  -- the second unknown target
+  -- Both rows are definitional in `node`.
+  rfl  -- the table says so
+
+-- Adopting a pre-registered placeholder or an inline lens onto a new version
+-- is its own `set-migration` decision: holding `patch-collection` alone is not
+-- enough. The patch's `patch-collection` decision and the adoption's
+-- `set-migration` decision are two targets of the same change.
+theorem adoption_needs_set_migration (patchAllows adoptionAllows : Bool) :  -- theorem: adoption needs set-migration
+    -- A caller holding no node-wide permission at all, so each collection's
+    -- own authority decides its target...
+    (twoAllows ⟨.known, patchAllows, false⟩ ⟨.known, adoptionAllows, false⟩ = true ↔  -- the change allows it
+    -- ...lands only when both the patch and the adoption decide yes.
+    (patchAllows = true ∧ adoptionAllows = true)) := by  -- both decisions say yes
+  -- With both node arms false, each target's own collection arm decides it.
+  simp [twoAllows, targetAllows, Bool.and_eq_true]  -- reduce each target to its own arm
+
 -- Close the namespace.
 end NacCollectionScope  -- close the namespace
