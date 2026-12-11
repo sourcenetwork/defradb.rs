@@ -24,6 +24,7 @@ struct Lists {
     away: AtomicBool,
     /// The provider takes no list.
     no_lists: bool,
+    certificate: Option<acp::VeraRegistrationReceipt>,
 }
 
 impl Lists {
@@ -109,6 +110,26 @@ impl VeraProvider for Lists {
         }
         self.held.fetch_add(objects.len(), Ordering::SeqCst);
         Ok(())
+    }
+
+    async fn register_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+    ) -> std::result::Result<Option<acp::VeraRegistrationReceipt>, ProviderError> {
+        if let [object] = objects {
+            self.register_object(
+                token,
+                object.policy_id,
+                object.resource,
+                object.object_id,
+                object.relationships,
+            )
+            .await?;
+        } else {
+            self.register_objects(token, objects).await?;
+        }
+        Ok(self.certificate)
     }
 
     async fn archive_object(
@@ -298,4 +319,48 @@ async fn a_provider_that_takes_no_list_is_sent_each_alone() {
         .unwrap();
     assert!(provider.lists().is_empty());
     assert_eq!(provider.singles(), docs);
+}
+
+#[nuclei::test]
+async fn legacy_view_registration_succeeds_without_claiming_creation() {
+    let provider = Arc::new(Lists {
+        no_lists: true,
+        ..Lists::default()
+    });
+    let docs = ids(3);
+    let answer = acp_of(&provider)
+        .register_view_objects(&owner(), &objects(&docs))
+        .await;
+    answer.result.unwrap();
+    assert!(answer.created.is_empty());
+    assert!(answer.receipts.is_empty());
+    assert_eq!(answer.unattributed, vec![0, 1, 2]);
+    assert_eq!(provider.singles(), docs);
+}
+
+#[nuclei::test]
+async fn view_registration_keeps_the_receipt_for_the_created_prefix_after_refusal() {
+    let docs = ids(3);
+    let receipt = acp::VeraRegistrationReceipt {
+        deployment: 7,
+        submission: [19; 32],
+        revision: 21,
+        sequence: 3,
+    };
+    let provider = Arc::new(Lists {
+        certificate: Some(receipt),
+        ..Lists::refusing(&docs[1])
+    });
+    let answer = acp_of(&provider)
+        .register_view_objects(&owner(), &objects(&docs))
+        .await;
+    let Err(acp::Error::Registration(failure)) = answer.result else {
+        panic!("expected the second registration to fail");
+    };
+    assert_eq!(failure.index, 1);
+    assert_eq!(answer.created, vec![0]);
+    assert_eq!(answer.receipts, vec![(0, receipt)]);
+    assert!(answer.unattributed.is_empty());
+    assert_eq!(provider.lists(), vec![docs.clone()]);
+    assert_eq!(provider.singles(), docs[..2]);
 }

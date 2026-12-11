@@ -103,6 +103,20 @@ impl VeraRsProvider {
     /// Submits `data` and returns its verified receipt, a refusal included,
     /// for a caller that answers a refusal itself.
     pub(super) async fn confirm_tx(&self, data: Bytes) -> crate::Result<ConfirmedSubmission> {
+        self.confirm_submission(data, true).await
+    }
+
+    /// A creation receipt must come from a new execution, not an identical
+    /// request that was pending before this caller acquired the worker.
+    pub(super) async fn confirm_fresh_tx(&self, data: Bytes) -> crate::Result<ConfirmedSubmission> {
+        successful(self.confirm_submission(data, false).await?)
+    }
+
+    async fn confirm_submission(
+        &self,
+        data: Bytes,
+        adopt_identical: bool,
+    ) -> crate::Result<ConfirmedSubmission> {
         self.admitted().await?;
         let mut worker = nuclei::time::timeout(self.sync_timeout, self.worker.clone().lock_owned())
             .await
@@ -120,22 +134,30 @@ impl VeraRsProvider {
                 .resolve_pending(worker, wire, Note::Keep, Start::Ask)
                 .await?;
             worker = recovered;
-            if retry {
+            if adopt_identical && retry {
                 return Ok(confirmed);
             }
         }
-        let (worker, wire) = self
-            .edge
-            .spawn_blocking(move || {
-                let wire = worker.prepare(ACP_ADDRESS, data)?.to_vec();
-                Ok::<_, ProviderError>((worker, wire))
-            })
-            .await
-            .map_err(unavailable)??;
+        let (worker, wire) = self.journal_native(worker, data).await?;
         let (_, confirmed) = self
             .resolve_pending(worker, wire, Note::Skip, Start::Send)
             .await?;
         Ok(confirmed)
+    }
+
+    /// Persist the exact signed request in the worker's existing journal.
+    pub(super) async fn journal_native(
+        &self,
+        mut worker: OwnedMutexGuard<NativeWorker>,
+        data: Bytes,
+    ) -> crate::Result<(OwnedMutexGuard<NativeWorker>, Vec<u8>)> {
+        self.edge
+            .spawn_blocking(move || {
+                let wire = worker.prepare(ACP_ADDRESS, data)?.to_vec();
+                Ok((worker, wire))
+            })
+            .await
+            .map_err(unavailable)?
     }
 
     /// Drives the journaled request `wire` to its acknowledged receipt,

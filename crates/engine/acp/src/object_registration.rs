@@ -56,3 +56,23 @@ impl From<RegistrationFailure> for Error {
         Self::Registration(Box::new(failure))
     }
 }
+
+/// A registration result plus provider evidence attributable to this call.
+pub struct ViewRegistrationAnswer {
+    pub result: crate::Result<()>,
+    /// Positions this call created, not objects that were already held.
+    pub created: Vec<usize>,
+    /// Positions for which the provider cannot attribute the registration.
+    pub unattributed: Vec<usize>,
+    /// Exact certified Vera submissions, indexed by the objects they created.
+    pub receipts: Vec<(usize, VeraRegistrationReceipt)>,
+}
+
+/// The identity of a verified successful Vera execution, not replay authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VeraRegistrationReceipt {
+    pub deployment: u64,
+    pub submission: [u8; 32],
+    pub revision: u64,
+    pub sequence: u64,
+}

@@ -140,7 +140,7 @@ pub(crate) struct OwedAcpRegistration {
     schemas: Vec<CollectionVersion>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RegisteredAcpObject {
     policy_id: String,
     resource: String,
@@ -153,14 +153,35 @@ impl RegisteredAcpObject {
     }
 }
 
-/// A registration that failed, with the objects the provider registered
-/// before the one that failed, which the caller must undo if it gives up.
+#[derive(Default)]
+pub(crate) struct ViewRegistrationEvidence {
+    pub(crate) created: Vec<RegisteredAcpObject>,
+    pub(crate) unattributed: Vec<RegisteredAcpObject>,
+    pub(crate) receipts: Vec<(RegisteredAcpObject, acp::VeraRegistrationReceipt)>,
+}
+
+/// A registration that failed, with its evidence kept for cleanup.
 pub(crate) struct PartialRegistration {
     pub(crate) error: Error,
-    pub(crate) registered: Vec<RegisteredAcpObject>,
+    pub(crate) evidence: ViewRegistrationEvidence,
 }
 
 impl OwedAcpRegistration {
+    pub(crate) fn cleanup_candidates(&self) -> Vec<RegisteredAcpObject> {
+        self.schemas
+            .iter()
+            .filter(|schema| schema.is_branchable)
+            .filter_map(|schema| {
+                let policy = schema.policy.as_ref()?;
+                Some(RegisteredAcpObject {
+                    policy_id: policy.id.clone(),
+                    resource: policy.resource_name.clone(),
+                    object_id: schema.collection_id.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// The collections whose ACP objects it registers.
     pub(crate) fn object_ids(&self) -> Vec<String> {
         self.schemas
@@ -205,11 +226,10 @@ impl OwedAcpRegistration {
             .map_err(|partial| partial.error)
     }
 
-    /// [`Self::run`], answering on failure which objects the provider
-    /// registered before the one that failed.
+    /// [`Self::run`], preserving the provider's attribution on either outcome.
     pub(crate) async fn run_keeping_prefix(
         self,
-    ) -> std::result::Result<Vec<RegisteredAcpObject>, Box<PartialRegistration>> {
+    ) -> std::result::Result<ViewRegistrationEvidence, Box<PartialRegistration>> {
         let creator = self.creator;
         let schemas = self.schemas;
         let restoration = self.shared_transport_sentinel;
@@ -235,13 +255,13 @@ impl OwedAcpRegistration {
                         let verified = acp
                             .verify_transport_sentinel(query)
                             .await
-                            .map_err(|error| (error, Vec::new()))?;
+                            .map_err(|error| (error, ViewRegistrationEvidence::default()))?;
                         if !matching || !verified {
                             return Err((
                                 acp::Error::PermissionDenied(
                                     "shared transport sentinel evidence does not match".into(),
                                 ),
-                                Vec::new(),
+                                ViewRegistrationEvidence::default(),
                             ));
                         }
                         continue;
@@ -252,7 +272,7 @@ impl OwedAcpRegistration {
                         schema,
                     )
                     .await
-                    .map_err(|error| (error, Vec::new()))?
+                    .map_err(|error| (error, ViewRegistrationEvidence::default()))?
                     {
                         if !owed.contains(&object) {
                             owed.push(object);
@@ -265,33 +285,44 @@ impl OwedAcpRegistration {
                     }
                 }
                 if owed.is_empty() {
-                    Ok(Vec::new())
+                    Ok(ViewRegistrationEvidence::default())
                 } else {
-                    match acp.register_objects(&creator, &owed).await {
-                        Ok(()) => Ok(registered),
+                    let answer = acp.register_view_objects(&creator, &owed).await;
+                    let resolve = |indices: Vec<usize>| {
+                        indices
+                            .into_iter()
+                            .filter_map(|index| registered.get(index).cloned())
+                            .collect()
+                    };
+                    let evidence = ViewRegistrationEvidence {
+                        created: resolve(answer.created),
+                        unattributed: resolve(answer.unattributed),
+                        receipts: answer
+                            .receipts
+                            .into_iter()
+                            .filter_map(|(index, receipt)| {
+                                Some((registered.get(index)?.clone(), receipt))
+                            })
+                            .collect(),
+                    };
+                    match answer.result {
+                        Ok(()) => Ok(evidence),
                         Err(error) => {
-                            let held = registered_after_failure(
-                                acp.as_ref(),
-                                &creator,
-                                &registered,
-                                &error,
-                            )
-                            .await;
                             let error = match error {
                                 acp::Error::Registration(failure) => failure.error,
                                 error => error,
                             };
-                            Err((error, held))
+                            Err((error, evidence))
                         }
                     }
                 }
             },
         )
         .await
-        .map_err(|(error, registered)| {
+        .map_err(|(error, evidence)| {
             Box::new(PartialRegistration {
                 error: Error::from(error),
-                registered,
+                evidence,
             })
         })
     }
@@ -314,10 +345,13 @@ impl OwedAcpRegistration {
                 let mut first_error = None;
                 for object in objects {
                     if let Err(error) = acp
-                        .unregister_doc_object(
-                            &object.policy_id,
-                            &object.resource,
-                            &object.object_id,
+                        .undo_attributed_view_registration(
+                            &creator,
+                            acp::AcpObject::new(
+                                &object.policy_id,
+                                &object.resource,
+                                &object.object_id,
+                            ),
                         )
                         .await
                     {
@@ -333,35 +367,6 @@ impl OwedAcpRegistration {
         .await
         .map_err(Error::from)
     }
-}
-
-/// The objects the provider holds for `creator` after a registration request
-/// failed. A provider that applied a list and lost its answer cannot report a
-/// prefix; ownership is read back for every object before cleanup decides.
-async fn registered_after_failure(
-    acp: &dyn acp::DocumentACP,
-    creator: &identity::Did,
-    candidates: &[RegisteredAcpObject],
-    failure: &acp::Error,
-) -> Vec<RegisteredAcpObject> {
-    let creator = acp.canonical_actor(creator);
-    let prefix = match failure {
-        acp::Error::Registration(failure) => Some(failure.index),
-        _ => None,
-    };
-    let mut held = Vec::new();
-    for (index, object) in candidates.iter().enumerate() {
-        match acp
-            .get_doc_owner(&object.policy_id, &object.resource, &object.object_id)
-            .await
-        {
-            Ok(Some(owner)) if acp.canonical_actor(&owner) == creator => held.push(object.clone()),
-            Ok(_) => {}
-            Err(_) if prefix.is_none_or(|prefix| index < prefix) => held.push(object.clone()),
-            Err(_) => {}
-        }
-    }
-    held
 }
 
 /// Database transaction wrapper.

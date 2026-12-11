@@ -91,14 +91,7 @@ impl VeraRsProvider {
                 .await?;
             worker = recovered;
         }
-        let wire = self
-            .edge
-            .spawn_blocking(move || {
-                let wire = worker.prepare(ACP_ADDRESS, data)?.to_vec();
-                Ok::<_, ProviderError>(wire)
-            })
-            .await
-            .map_err(unavailable)??;
+        let (_, wire) = self.journal_native(worker, data).await?;
         let tx = NativeTx::decode_wire(&wire).map_err(unavailable)?;
         Ok(format!("{:#x}", tx.tx_id().0))
     }

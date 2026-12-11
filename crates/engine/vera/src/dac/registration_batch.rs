@@ -11,14 +11,128 @@
 //! provider what it holds before it sends anything again
 //! (`proofs/tla/RegistrationBatch.tla`).
 
-use acp::{AcpObject, RegistrationFailure};
+use acp::{AcpObject, RegistrationFailure, VeraRegistrationReceipt, ViewRegistrationAnswer};
 use identity::Did;
 
-use super::{provider_err, VeraDocumentACP};
+use super::{provider_err, registration_err, VeraDocumentACP};
 use crate::provider::{ProviderError, MAX_REGISTRATIONS_PER_REQUEST};
 use crate::{PolicyAction, PolicyCommand};
 
 impl VeraDocumentACP {
+    pub(super) async fn register_view_listed(
+        &self,
+        identity: &Did,
+        objects: &[AcpObject<'_>],
+    ) -> ViewRegistrationAnswer {
+        let mut answer = ViewRegistrationAnswer {
+            result: Ok(()),
+            created: Vec::new(),
+            unattributed: Vec::new(),
+            receipts: Vec::new(),
+        };
+        answer.result = self
+            .register_view_batches(identity, objects, &mut answer)
+            .await;
+        answer
+    }
+
+    async fn register_view_batches(
+        &self,
+        identity: &Did,
+        objects: &[AcpObject<'_>],
+        answer: &mut ViewRegistrationAnswer,
+    ) -> acp::Result<()> {
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let token = self
+            .create_bearer_token(identity.as_str())
+            .await
+            .map_err(|error| RegistrationFailure::new(0, error))?;
+        for (chunk, listed) in objects.chunks(MAX_REGISTRATIONS_PER_REQUEST).enumerate() {
+            let offset = chunk * MAX_REGISTRATIONS_PER_REQUEST;
+            if listed.len() > 1
+                && listed.iter().all(|object| {
+                    self.admit_for(identity.as_str(), &token, &command(object))
+                        .is_ok()
+                })
+            {
+                match self.send_view_batch(&token, listed).await {
+                    Ok(receipt) => {
+                        record_receipt(answer, offset..offset + listed.len(), receipt);
+                        continue;
+                    }
+                    Err(error @ ProviderError::Unavailable(_)) => {
+                        answer.unattributed.extend(offset..offset + listed.len());
+                        return Err(RegistrationFailure::new(offset, provider_err(error)).into());
+                    }
+                    Err(_) => {}
+                }
+            }
+            for (index, object) in listed.iter().enumerate() {
+                let index = offset + index;
+                let token = if objects.len() == 1 {
+                    token.clone()
+                } else {
+                    self.create_bearer_token(identity.as_str())
+                        .await
+                        .map_err(|error| RegistrationFailure::new(index, error))?
+                };
+                self.admit_for(identity.as_str(), &token, &command(object))
+                    .map_err(|error| RegistrationFailure::new(index, error))?;
+                match self
+                    .send_view_batch(&token, std::slice::from_ref(object))
+                    .await
+                {
+                    Ok(receipt) => record_receipt(answer, index..index + 1, receipt),
+                    Err(error) => {
+                        if matches!(error, ProviderError::Unavailable(_)) {
+                            answer.unattributed.push(index);
+                        }
+                        return Err(RegistrationFailure::new(
+                            index,
+                            registration_err(object.object_id, error),
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn send_view_batch(
+        &self,
+        token: &str,
+        objects: &[AcpObject<'_>],
+    ) -> crate::Result<Option<VeraRegistrationReceipt>> {
+        let owned: Vec<_> = objects
+            .iter()
+            .map(|object| {
+                (
+                    [object.policy_id, object.resource, object.object_id].map(str::to_owned),
+                    object.relationships.to_vec(),
+                )
+            })
+            .collect();
+        let token = token.to_owned();
+        self.remote(move |provider| async move {
+            let refs: Vec<_> = owned
+                .iter()
+                .map(
+                    |([policy_id, resource, object_id], relationships)| AcpObject {
+                        policy_id,
+                        resource,
+                        object_id,
+                        relationships,
+                    },
+                )
+                .collect();
+            provider.register_view_objects(&token, &refs).await
+        })
+        .await
+    }
+
     /// Register `objects` to `identity` in order, as lists where the token
     /// the node acts for `identity` with covers every one of them.
     pub(super) async fn register_listed(
@@ -102,6 +216,21 @@ impl VeraDocumentACP {
             .map_err(|error| RegistrationFailure::new(offset + index, error))?;
         }
         Ok(())
+    }
+}
+
+fn record_receipt(
+    answer: &mut ViewRegistrationAnswer,
+    indices: std::ops::Range<usize>,
+    receipt: Option<VeraRegistrationReceipt>,
+) {
+    if let Some(receipt) = receipt {
+        answer.created.extend(indices.clone());
+        answer
+            .receipts
+            .extend(indices.map(|index| (index, receipt)));
+    } else {
+        answer.unattributed.extend(indices);
     }
 }
 

@@ -1,25 +1,96 @@
 //! An unreadable action record cannot turn uncertainty into a false failure.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use acp::DocumentACP;
 use db::{CollectionSelector, DbTransactionRegistry, DB};
 use defra_core::{ActionStatus, RequestContext};
 use events::{Bus, ChannelBus, EventName};
+use regolith::sync::Event;
+use storage::corekv::{IterOptions, Store};
 
 use super::common::status_read_failure::StatusReadFailure;
-use super::external_registration::RemoteAcp;
+use super::external_registration::{alice, RemoteAcp};
 use super::external_view_cleanup::{
-    add_view, materialized_view, LostCommitAnswer, ONE_MATERIALIZED_VIEW,
+    add_view, as_alice, materialized_view, LostCommitAnswer, LIVE_VIEW, ONE_MATERIALIZED_VIEW,
 };
 
-async fn add_view_outcome(lands: bool, fail_status_read: bool) {
-    let inner = Arc::new(LostCommitAnswer::new(lands));
-    let store = Arc::new(if fail_status_read {
-        StatusReadFailure::new(inner.clone())
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    Read,
+    ReadAndReconcile,
+}
+
+fn outcome_store(
+    inner: Arc<LostCommitAnswer>,
+    fault: Fault,
+) -> Arc<StatusReadFailure<LostCommitAnswer>> {
+    Arc::new(match fault {
+        Fault::None => StatusReadFailure::without_read_failure(inner),
+        Fault::Read => StatusReadFailure::new(inner),
+        Fault::ReadAndReconcile => StatusReadFailure::with_reconcile_failure(inner),
+    })
+}
+
+fn outcome_inner(lands: bool, disk: Option<&tempfile::TempDir>) -> Arc<LostCommitAnswer> {
+    Arc::new(match disk {
+        Some(disk) => {
+            LostCommitAnswer::with_store(storage::RegolithStore::open(disk.path()).unwrap(), lands)
+        }
+        None => LostCommitAnswer::new(lands),
+    })
+}
+
+async fn reopened_outcome(
+    store: Arc<StatusReadFailure<LostCommitAnswer>>,
+    path: &Path,
+    lands: bool,
+    parked_cleanup: bool,
+) {
+    assert_eq!(store.reconcile_injected(), 1);
+    store.close().await.unwrap();
+    drop(store);
+    let store = Arc::new(storage::RegolithStore::open(path).unwrap());
+    let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
+    let mut events = bus.subscribe(&[EventName::ActionExecution]);
+    let mut reopened = DB::open_from_arc(store.clone()).await.unwrap();
+    reopened.set_event_bus(bus);
+    let reopened = Arc::new(reopened);
+    reopened.resume_view_actions().await.unwrap();
+    let actions = reopened.list_actions().await.unwrap();
+    if lands {
+        assert!(actions.is_empty(), "{actions:?}");
     } else {
-        StatusReadFailure::without_read_failure(inner.clone())
-    });
+        assert_eq!(actions.len(), 1, "{actions:?}");
+        assert_eq!(actions[0].status, ActionStatus::ERRORED, "{actions:?}");
+        assert_eq!(
+            actions[0].reason,
+            "view execution was interrupted before its outcome could be recorded"
+        );
+    }
+    let message = events.try_recv().unwrap();
+    let event = message.as_action_execution().unwrap();
+    assert_eq!(event.status, expected_statuses(lands)[1]);
+    if lands {
+        assert!(reopened.get_collection("UserView").unwrap().is_some());
+    }
+    let txn = store.new_txn(true).await.unwrap();
+    let mut parked = txn
+        .iterator(IterOptions::new().with_prefix(b"s/view-outcome/cleanup/".to_vec()))
+        .await
+        .unwrap();
+    assert_eq!(parked.next().await.unwrap().is_some(), parked_cleanup);
+    parked.close().await.unwrap();
+    txn.discard();
+}
+
+async fn add_view_outcome(lands: bool, fault: Fault) {
+    let disk = (fault == Fault::ReadAndReconcile).then(|| tempfile::tempdir().unwrap());
+    let inner = outcome_inner(lands, disk.as_ref());
+    let store = outcome_store(inner.clone(), fault);
     let remote = RemoteAcp::new();
     let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
     let mut database = DB::open_from_arc(store.clone()).await.unwrap();
@@ -37,9 +108,11 @@ async fn add_view_outcome(lands: bool, fail_status_read: bool) {
     )));
     let registry = DbTransactionRegistry::new(db.clone());
     let armed = Arc::new(AtomicBool::new(false));
+    let arm_store = Arc::downgrade(&inner);
+    drop(inner);
     remote.on_registration(Arc::new(move || {
         if !armed.swap(true, Ordering::SeqCst) {
-            inner.arm();
+            arm_store.upgrade().unwrap().arm();
         }
     }));
     let mut events = bus.subscribe(&[EventName::ActionExecution]);
@@ -48,7 +121,17 @@ async fn add_view_outcome(lands: bool, fail_status_read: bool) {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("answer was lost"), "{error}");
-    assert_eq!(store.injected(), usize::from(fail_status_read));
+    assert_eq!(store.injected(), usize::from(fault != Fault::None));
+    if fault == Fault::ReadAndReconcile {
+        assert_eq!(remote.registered_objects(), 1);
+        drop(registry);
+        drop(db);
+        reopened_outcome(store, disk.as_ref().unwrap().path(), lands, !lands).await;
+        if lands {
+            assert_eq!(remote.registered_objects(), 1);
+        }
+        return;
+    }
     assert_eq!(db.get_collection("UserView").unwrap().is_some(), lands);
     assert_eq!(remote.registered_objects(), usize::from(lands));
     let mut statuses = Vec::new();
@@ -68,13 +151,10 @@ async fn add_view_outcome(lands: bool, fail_status_read: bool) {
     }
 }
 
-async fn refresh_outcome(lands: bool, fail_status_read: bool) {
-    let inner = Arc::new(LostCommitAnswer::new(lands));
-    let store = Arc::new(if fail_status_read {
-        StatusReadFailure::new(inner.clone())
-    } else {
-        StatusReadFailure::without_read_failure(inner.clone())
-    });
+async fn refresh_outcome(lands: bool, fault: Fault) {
+    let disk = (fault == Fault::ReadAndReconcile).then(|| tempfile::tempdir().unwrap());
+    let inner = outcome_inner(lands, disk.as_ref());
+    let store = outcome_store(inner.clone(), fault);
     let bus: Arc<dyn Bus> = Arc::new(ChannelBus::new());
     let mut database = DB::open_from_arc(store.clone()).await.unwrap();
     database.set_event_bus(bus.clone());
@@ -92,12 +172,18 @@ async fn refresh_outcome(lands: bool, fail_status_read: bool) {
     .unwrap();
     let mut events = bus.subscribe(&[EventName::ActionExecution]);
     inner.arm();
+    drop(inner);
     let error = db
         .refresh_views(CollectionSelector::all())
         .await
         .unwrap_err();
     assert!(error.to_string().contains("answer was lost"), "{error}");
-    assert_eq!(store.injected(), usize::from(fail_status_read));
+    assert_eq!(store.injected(), usize::from(fault != Fault::None));
+    if fault == Fault::ReadAndReconcile {
+        drop(db);
+        reopened_outcome(store, disk.as_ref().unwrap().path(), lands, false).await;
+        return;
+    }
     let mut statuses = Vec::new();
     while let Ok(event) = events.try_recv() {
         statuses.push(event.as_action_execution().unwrap().status);
@@ -129,35 +215,286 @@ fn expected_statuses(lands: bool) -> Vec<ActionStatus> {
 #[test]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn a_landed_add_view_is_not_failed_when_its_action_read_fails() {
-    workers::block_on(add_view_outcome(true, true)).unwrap();
+    workers::block_on(add_view_outcome(true, Fault::Read)).unwrap();
 }
 
 #[test]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn an_unlanded_add_view_settles_when_its_action_read_fails() {
-    workers::block_on(add_view_outcome(false, true)).unwrap();
+    workers::block_on(add_view_outcome(false, Fault::Read)).unwrap();
 }
 
 #[test]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn a_landed_refresh_is_not_failed_when_its_action_read_fails() {
-    workers::block_on(refresh_outcome(true, true)).unwrap();
+    workers::block_on(refresh_outcome(true, Fault::Read)).unwrap();
 }
 
 #[test]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn an_unlanded_refresh_settles_when_its_action_read_fails() {
-    workers::block_on(refresh_outcome(false, true)).unwrap();
+    workers::block_on(refresh_outcome(false, Fault::Read)).unwrap();
 }
 
 #[test]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn a_landed_add_view_reports_completion_without_commit_callbacks() {
-    workers::block_on(add_view_outcome(true, false)).unwrap();
+    workers::block_on(add_view_outcome(true, Fault::None)).unwrap();
 }
 
 #[test]
 #[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
 fn a_landed_refresh_reports_completion_without_commit_callbacks() {
-    workers::block_on(refresh_outcome(true, false)).unwrap();
+    workers::block_on(refresh_outcome(true, Fault::None)).unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
+fn an_unlanded_add_view_recovers_after_both_outcome_paths_fail() {
+    workers::block_on(add_view_outcome(false, Fault::ReadAndReconcile)).unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
+fn an_unlanded_refresh_recovers_after_both_outcome_paths_fail() {
+    workers::block_on(refresh_outcome(false, Fault::ReadAndReconcile)).unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
+fn a_landed_add_view_recovers_after_both_outcome_paths_fail() {
+    workers::block_on(add_view_outcome(true, Fault::ReadAndReconcile)).unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
+fn a_landed_refresh_recovers_after_both_outcome_paths_fail() {
+    workers::block_on(refresh_outcome(true, Fault::ReadAndReconcile)).unwrap();
+}
+
+#[derive(Default)]
+struct HoldRefresh {
+    armed: AtomicBool,
+    started: Event,
+    release: Event,
+}
+
+impl db::ActionStartGate for HoldRefresh {
+    fn enter<'gate>(
+        &'gate self,
+        _collection: &'gate str,
+        _action: db::Action,
+    ) -> db::ActionStartWait<'gate> {
+        Box::pin(async move {
+            if self.armed.load(Ordering::SeqCst) {
+                self.started.set();
+                self.release.wait().await;
+            }
+        })
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.atomic_materialization.actions.indeterminate")]
+fn view_maintenance_leaves_a_live_action_batch_alone() {
+    workers::block_on(async {
+        let gate = Arc::new(HoldRefresh::default());
+        let db = Arc::new(
+            DB::open_with_options(
+                storage::RegolithStore::in_memory().unwrap(),
+                db::database::DbOptions::default().with_action_start_gate(gate.clone()),
+            )
+            .await
+            .unwrap(),
+        );
+        db.add_collection(&RequestContext::ambient(), "type Users { name: String }")
+            .await
+            .unwrap();
+        db.create_view_collections_as(
+            &RequestContext::ambient(),
+            vec![materialized_view()],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        gate.armed.store(true, Ordering::SeqCst);
+        let (refresh, ()) = futures::join!(db.refresh_views(CollectionSelector::all()), async {
+            gate.started.wait().await;
+            db.resume_view_actions().await.unwrap();
+            let actions = db.list_actions().await.unwrap();
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].status, ActionStatus::IN_PROGRESS);
+            gate.release.set();
+        });
+        refresh.unwrap();
+        assert!(db.list_actions().await.unwrap().is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_registration_answer_cannot_identify_which_same_actor_attempt_created_an_object() {
+    workers::block_on(async {
+        let remote = RemoteAcp::new();
+        let actor = alice();
+        let objects = [acp::AcpObject::new("remote-policy", "users", "view")];
+
+        let first = remote.register_objects(&actor, &objects).await;
+        let second = remote.register_objects(&actor, &objects).await;
+
+        assert!(matches!(first, Ok(())));
+        assert!(matches!(second, Ok(())));
+        assert_eq!(remote.registered_objects(), 1);
+        assert_eq!(
+            remote
+                .get_doc_owner("remote-policy", "users", "view")
+                .await
+                .unwrap(),
+            Some(actor)
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn local_zanzibar_view_registration_shares_the_view_commit() {
+    workers::block_on(async {
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::open_from_arc(store.clone()).await.unwrap());
+        let zanzibar = Arc::new(acp::PersistentZanzibarStore::from_store(store));
+        let provider = Arc::new(acp::ZanzibarDocumentACP::new(zanzibar.clone()));
+        db.set_dac_policies(Arc::new(db::DacPolicies::local(zanzibar)));
+        db.set_document_acp(provider.clone());
+        let context = as_alice();
+        let policy = db
+            .add_dac_policy_as(
+                &context,
+                "name: Views\nresources:\n  - name: users\n    relations:\n      - name: reader\n        types: [actor]\n    permissions:\n      - name: read\n        expr: reader\n",
+            )
+            .await
+            .unwrap();
+        db.add_collection(&context, "type Users { name: String }")
+            .await
+            .unwrap();
+        let registry = DbTransactionRegistry::new(db.clone());
+        let sdl = format!(
+            r#"type UserView @branchable @policy(id: "{policy}", resource: "users") {{ name: String }}"#
+        );
+        for commit in [false, true] {
+            let id = registry.begin_as(&context, false).await.unwrap();
+            let request = context.clone().with_txn(Some(id.as_str().parse().unwrap()));
+            let views = registry
+                .add_view(&request, "Users { name }", &sdl, None, Default::default())
+                .await
+                .unwrap();
+            let object = &views[0].collection_id;
+            assert_eq!(provider.get_doc_owner(&policy, "users", object).await.unwrap(), None);
+            if commit {
+                registry.commit_as(&context, &id).await.unwrap();
+            } else {
+                registry.discard_as(&context, &id).await.unwrap();
+            }
+            assert_eq!(db.get_collection("UserView").unwrap().is_some(), commit);
+            assert_eq!(
+                provider.get_doc_owner(&policy, "users", object).await.unwrap(),
+                commit.then(alice),
+            );
+        }
+    })
+    .unwrap();
+}
+
+async fn standalone_cleanup_is_owed(store: &storage::RegolithStore) -> bool {
+    standalone_cleanup(store).await.is_some()
+}
+
+async fn standalone_cleanup(store: &storage::RegolithStore) -> Option<serde_json::Value> {
+    let txn = store.new_txn(true).await.unwrap();
+    let mut iter = txn
+        .iterator(IterOptions::new().with_prefix(b"s/view-outcome/cleanup/".to_vec()))
+        .await
+        .unwrap();
+    let owed = iter.next().await.unwrap();
+    iter.close().await.unwrap();
+    txn.discard();
+    owed.map(|entry| serde_json::from_slice(&entry.value).unwrap())
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
+fn a_live_view_keeps_unattributed_cleanup_owed_without_a_refresh_action() {
+    workers::block_on(async {
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let remote = RemoteAcp::new();
+        remote.lose_list_answer.store(true, Ordering::SeqCst);
+        remote.omit_lost_view_receipt.store(true, Ordering::SeqCst);
+        let node = super::external_registration::node(
+            store.clone(),
+            super::external_registration::gate(&remote, store.clone()),
+            true,
+        )
+        .await;
+        let sdl = format!(
+            "{LIVE_VIEW}\n{}",
+            LIVE_VIEW.replace("UserView", "OtherView")
+        );
+
+        let error = add_view(&node.registry, &sdl).await.unwrap_err();
+
+        assert!(error.to_string().contains("answer was lost"), "{error}");
+        assert!(standalone_cleanup_is_owed(&store).await);
+        assert!(node.db.get_collection("UserView").unwrap().is_none());
+        assert!(node.db.list_actions().await.unwrap().is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
+fn explicit_view_abort_keeps_cleanup_owed_if_the_provider_cannot_undo_it() {
+    workers::block_on(async {
+        let store = Arc::new(storage::RegolithStore::in_memory().unwrap());
+        let remote = RemoteAcp::new();
+        let receipt = acp::VeraRegistrationReceipt {
+            deployment: 7,
+            submission: [19; 32],
+            revision: 21,
+            sequence: 3,
+        };
+        remote.single_view_receipt.set(receipt).unwrap();
+        let node = super::external_registration::node(
+            store.clone(),
+            super::external_registration::gate(&remote, store.clone()),
+            true,
+        )
+        .await;
+        let context = as_alice();
+        let txn = node.registry.begin_as(&context, false).await.unwrap();
+        let request = context
+            .clone()
+            .with_txn(Some(txn.as_str().parse().unwrap()));
+        node.registry
+            .add_view(
+                &request,
+                "Users { name }",
+                LIVE_VIEW,
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(standalone_cleanup_is_owed(&store).await);
+
+        remote.down.store(true, Ordering::SeqCst);
+        node.registry.discard_as(&context, &txn).await.unwrap();
+        let cleanup = standalone_cleanup(&store).await.unwrap();
+        assert_eq!(
+            cleanup["AwaitingAuthority"]["receipts"][0][1],
+            serde_json::to_value(receipt).unwrap(),
+        );
+        assert!(node.db.get_collection("UserView").unwrap().is_none());
+        assert!(node.db.list_actions().await.unwrap().is_empty());
+    })
+    .unwrap();
 }

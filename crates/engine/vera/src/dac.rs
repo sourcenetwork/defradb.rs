@@ -642,6 +642,14 @@ impl DocumentACP for VeraDocumentACP {
         Ok(self.register_listed(identity, objects).await?)
     }
 
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[acp::AcpObject<'_>],
+    ) -> acp::ViewRegistrationAnswer {
+        self.register_view_listed(identity, objects).await
+    }
+
     async fn is_doc_registered(
         &self,
         policy_id: &str,

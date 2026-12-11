@@ -5,24 +5,73 @@ use acp::nac::NodePermission;
 use query::error::QueryError;
 use query::mutator::DocMutator;
 use query::txn::TxnTurn;
-use rapidhash::RapidHashSet;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::CollectionVersion;
 use storage::corekv::{IterOptions, Iterator as KvIterator, OnAbort, OnCommit};
 use storage::keys::systemstore::ViewAcpRegistrationKey;
 use storage::keys::view_acp_cleanup::ViewAcpCleanupSequenceKey;
 
-use crate::database::action::{ActionExecutionLease, ViewActionOutcome};
+use crate::database::action::{ActionExecutionLease, ViewActionOutcome, ViewCleanupCheckpoint};
 use crate::downsample::BootstrapInputs;
 use crate::txn::{
     may_have_committed, view_acp_cleaned_value, view_acp_cleanup_token, view_acp_cleanup_value,
     view_acp_durable_token, DbTxn, LentTxn, OwedAcpRegistration, RegisteredAcpObject,
-    ViewAcpCleanupClaim, ViewAcpCleanupToken, ViewAcpRegistrationInput,
+    ViewAcpCleanupClaim, ViewAcpCleanupToken, ViewAcpRegistrationInput, ViewRegistrationEvidence,
 };
 
 #[derive(Clone, Default)]
 struct PreparedViewRegistrations {
     inputs: Vec<ViewAcpRegistrationInput>,
     owned: RapidHashSet<RegisteredAcpObject>,
+    unattributed: RapidHashSet<RegisteredAcpObject>,
+    receipts: RapidHashMap<RegisteredAcpObject, acp::VeraRegistrationReceipt>,
+    standalone_cleanup: Option<u64>,
+}
+
+impl PreparedViewRegistrations {
+    fn record(&mut self, evidence: ViewRegistrationEvidence) {
+        for object in evidence.created {
+            self.unattributed.remove(&object);
+            self.owned.insert(object);
+        }
+        for object in evidence.unattributed {
+            self.owned.remove(&object);
+            self.receipts.remove(&object);
+            self.unattributed.insert(object);
+        }
+        self.receipts.extend(
+            evidence
+                .receipts
+                .into_iter()
+                .filter(|(object, _)| self.owned.contains(object)),
+        );
+    }
+
+    fn receipts(&self) -> Vec<(RegisteredAcpObject, acp::VeraRegistrationReceipt)> {
+        self.receipts
+            .iter()
+            .map(|(object, receipt)| (object.clone(), *receipt))
+            .collect()
+    }
+
+    fn cleanup_checkpoint(&self, creator: &identity::Did) -> ViewCleanupCheckpoint {
+        if !self.unattributed.is_empty() {
+            ViewCleanupCheckpoint::AwaitingEvidence {
+                creator: creator.to_string(),
+                candidates: self.unattributed.iter().cloned().collect(),
+                owned: self.owned.iter().cloned().collect(),
+                receipts: self.receipts(),
+            }
+        } else if !self.owned.is_empty() {
+            ViewCleanupCheckpoint::AwaitingAuthority {
+                creator: creator.to_string(),
+                objects: self.owned.iter().cloned().collect(),
+                receipts: self.receipts(),
+            }
+        } else {
+            ViewCleanupCheckpoint::None
+        }
+    }
 }
 
 struct ViewAcpCleanupClaimGuard<S>
@@ -81,8 +130,26 @@ where
             .any(|col| col.downsample_interval.is_some())
             .then(BootstrapInputs::new);
         let mut registered = PreparedViewRegistrations::default();
-        let mut actions = None;
+        let mut actions: Option<Arc<Vec<ActionExecutionLease>>> = None;
+        let mut checkpoint_needed = false;
         let result = loop {
+            if checkpoint_needed {
+                if let Some(actions) = actions.as_deref() {
+                    let cleanup = creator
+                        .as_ref()
+                        .map_or(ViewCleanupCheckpoint::None, |creator| {
+                            registered.cleanup_checkpoint(creator)
+                        });
+                    if let Err(error) = self
+                        .db
+                        .checkpoint_view_action_attempt(actions, true, cleanup)
+                        .await
+                    {
+                        break Err(Error::ViewBuild(Box::new(error)));
+                    }
+                }
+                checkpoint_needed = false;
+            }
             let result = self
                 .add_view_attempt(
                     context,
@@ -96,7 +163,10 @@ where
             match result {
                 Err(Error::ViewRefreshActionInput(ids)) => {
                     match self.db.register_refresh_actions_for(&ids).await {
-                        Ok(leases) => actions = Some(Arc::new(leases)),
+                        Ok(leases) => {
+                            actions = Some(Arc::new(leases));
+                            checkpoint_needed = true;
+                        }
                         Err(error) => break Err(Error::ViewBuild(Box::new(error))),
                     }
                 }
@@ -108,20 +178,67 @@ where
                                 .into(),
                         ));
                     };
-                    match OwedAcpRegistration::new(
+                    let registration = OwedAcpRegistration::new(
                         context,
                         provider.clone(),
                         creator.clone(),
                         input.schemas.clone(),
-                    )
-                    .run_keeping_prefix()
-                    .await
-                    {
-                        Ok(objects) => registered.owned.extend(objects),
-                        Err(partial) => {
-                            registered.owned.extend(partial.registered);
-                            break Err(partial.error);
+                    );
+                    if actions.is_none() && registered.standalone_cleanup.is_none() {
+                        match self.db.allocate_view_action_batch().await {
+                            Ok(id) => registered.standalone_cleanup = Some(id),
+                            Err(error) => break Err(Error::ViewBuild(Box::new(error))),
                         }
+                    }
+                    let cleanup = ViewCleanupCheckpoint::AwaitingEvidence {
+                        creator: creator.to_string(),
+                        candidates: registered
+                            .unattributed
+                            .iter()
+                            .cloned()
+                            .chain(registration.cleanup_candidates())
+                            .collect(),
+                        owned: registered.owned.iter().cloned().collect(),
+                        receipts: registered.receipts(),
+                    };
+                    let leases = actions.as_deref().map(Vec::as_slice);
+                    if let Err(error) = self
+                        .db
+                        .checkpoint_view_registration(
+                            leases,
+                            registered.standalone_cleanup,
+                            cleanup,
+                        )
+                        .await
+                    {
+                        break Err(Error::ViewBuild(Box::new(error)));
+                    }
+                    let provider_error = match registration.run_keeping_prefix().await {
+                        Ok(evidence) => {
+                            registered.record(evidence);
+                            None
+                        }
+                        Err(partial) => {
+                            registered.record(partial.evidence);
+                            Some(partial.error)
+                        }
+                    };
+                    if let Err(error) = self
+                        .db
+                        .checkpoint_view_registration(
+                            leases,
+                            registered.standalone_cleanup,
+                            registered.cleanup_checkpoint(&creator),
+                        )
+                        .await
+                    {
+                        tracing::warn!(%error, "view registration evidence could not be checkpointed");
+                        break Err(
+                            provider_error.unwrap_or_else(|| Error::ViewBuild(Box::new(error)))
+                        );
+                    }
+                    if let Some(error) = provider_error {
+                        break Err(error);
                     }
                     input.replace_in(&mut registered.inputs);
                 }
@@ -166,32 +283,79 @@ where
                 if let Some(actions) = actions.as_ref() {
                     match self.db.reconcile_view_actions(actions, &reason).await {
                         Ok(ViewActionOutcome::Failed) => actions_settled = true,
-                        Ok(ViewActionOutcome::Completed) => return result,
+                        Ok(ViewActionOutcome::Completed) => {
+                            self.db.finish_view_action_batch(actions, false).await;
+                            return result;
+                        }
                         Err(action_error) => {
                             tracing::warn!(%error, error = %action_error, "AddView action outcome could not be reconciled; keeping its registrations");
                             return result;
                         }
                     }
+                } else if let Some(id) = registered.standalone_cleanup {
+                    match self.db.standalone_view_cleanup_is_owed(id).await {
+                        Ok(true) => {}
+                        Ok(false) => return result,
+                        Err(outcome_error) => {
+                            tracing::warn!(%outcome_error, "could not resolve standalone view outcome; keeping its cleanup obligation");
+                            return result;
+                        }
+                    }
                 }
             }
-            if let Some(creator) = &creator {
+            let cleaned = if let Some(creator) = &creator {
                 self.db
                     .abandon_view_acp_registrations(
                         context,
                         creator,
-                        registered.owned.into_iter().collect(),
+                        registered.owned.iter().cloned().collect(),
                     )
-                    .await;
+                    .await
+            } else {
+                registered.owned.is_empty()
+            };
+            if cleaned {
+                registered.owned.clear();
+                registered.receipts.clear();
             }
-            if let Some(actions) = actions.filter(|_| !actions_settled) {
-                let actions =
-                    Arc::into_inner(actions).expect("AddView attempt released its actions");
-                for action in actions {
-                    if let Err(action_error) = self.db.fail_action(action, &reason).await {
-                        tracing::error!(error = %action_error, "Failed to record AddView refresh action error");
+            if let Some(actions) = actions.as_deref() {
+                if !actions_settled {
+                    if let Err(action_error) =
+                        self.db.reconcile_view_actions(actions, &reason).await
+                    {
+                        tracing::error!(%error, error = %action_error, "failed to record AddView refresh action error");
+                        return result;
                     }
                 }
+                let mut park_cleanup = !cleaned || !registered.unattributed.is_empty();
+                if let Some(creator) = &creator {
+                    if let Err(error) = self
+                        .db
+                        .checkpoint_view_action_attempt(
+                            actions,
+                            false,
+                            registered.cleanup_checkpoint(creator),
+                        )
+                        .await
+                    {
+                        tracing::warn!(%error, "view cleanup outcome could not be checkpointed");
+                        park_cleanup = true;
+                    }
+                }
+                self.db
+                    .finish_view_action_batch(actions, park_cleanup)
+                    .await;
+            } else if let (Some(id), Some(creator)) = (registered.standalone_cleanup, &creator) {
+                if let Err(error) = self
+                    .db
+                    .checkpoint_standalone_view_cleanup(id, registered.cleanup_checkpoint(creator))
+                    .await
+                {
+                    tracing::warn!(%error, "standalone view cleanup outcome is still owed");
+                }
             }
+        } else if let Some(actions) = actions.as_deref() {
+            self.db.finish_view_action_batch(actions, false).await;
         }
         result
     }
@@ -211,12 +375,13 @@ where
             return true;
         }
         let Some(provider) = self.document_acp() else {
-            return true;
+            return false;
         };
         let mut remaining = objects;
+        let mut complete = true;
         loop {
             if remaining.is_empty() {
-                return true;
+                return complete;
             }
             match self.claim_view_acp_cleanup(remaining.clone()).await {
                 Ok(claimed) => {
@@ -235,10 +400,12 @@ where
                     )
                     .await
                     {
+                        complete = false;
                         tracing::warn!(%error, "failed to undo an incomplete AddView's ACP registration");
                     }
                     if let Err(error) = self.finish_view_acp_cleanup(&claimed_objects, token).await
                     {
+                        complete = false;
                         tracing::warn!(%error, "failed to clear an incomplete AddView's ACP cleanup claim");
                     }
                     drop(guard);
@@ -253,7 +420,7 @@ where
                     );
                     remaining.retain(|object| !done.contains(object));
                     if waiting.is_empty() {
-                        return true;
+                        return complete;
                     }
                     self.wait_for_view_acp_cleanup(&waiting).await;
                 }
@@ -307,18 +474,41 @@ where
                                 None,
                             )
                             .await?;
+                            if let Some(id) = registered.standalone_cleanup {
+                                let db = db.clone();
+                                txn.on_commit(OnCommit::Async(Box::new(move || {
+                                    Box::pin(async move {
+                                        if let Err(error) = db.checkpoint_standalone_view_cleanup(
+                                            id, ViewCleanupCheckpoint::None,
+                                        ).await {
+                                            tracing::warn!(%error, "committed view cleanup retirement is still owed");
+                                        }
+                                    })
+                                })))?;
+                            }
                             if let Some(creator) = creator.filter(|_| !registered.owned.is_empty())
                             {
                                 let db = db.clone();
                                 let request = request.clone();
                                 txn.on_abort(OnAbort::Async(Box::new(move || {
                                     Box::pin(async move {
-                                        db.abandon_view_acp_registrations(
+                                        let mut registered = registered;
+                                        let cleaned = db.abandon_view_acp_registrations(
                                             &request,
                                             &creator,
-                                            registered.owned.into_iter().collect(),
+                                            registered.owned.iter().cloned().collect(),
                                         )
                                         .await;
+                                        if cleaned {
+                                            registered.owned.clear();
+                                        }
+                                        if let Some(id) = registered.standalone_cleanup {
+                                            if let Err(error) = db.checkpoint_standalone_view_cleanup(
+                                                id, registered.cleanup_checkpoint(&creator),
+                                            ).await {
+                                                tracing::warn!(%error, "aborted view cleanup outcome is still owed");
+                                            }
+                                        }
                                     })
                                 })))?;
                             }
@@ -334,6 +524,7 @@ where
                 .await;
         }
 
+        let standalone_cleanup = registered.standalone_cleanup;
         let registered = Arc::new(registered.inputs);
         self.db
             .transact_db_with_txn(move |txn| {
@@ -357,6 +548,10 @@ where
                     .await?;
                     txn.prepare_view_collection_registrations(&registered)
                         .await?;
+                    if let Some(id) = standalone_cleanup {
+                        db.retire_standalone_view_cleanup(&txn.systemstore()?, id)
+                            .await?;
+                    }
                     if let Some(actions) = actions {
                         {
                             let systemstore = txn.systemstore()?;

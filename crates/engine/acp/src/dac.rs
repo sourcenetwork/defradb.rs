@@ -625,6 +625,33 @@ pub trait DocumentACP: MaybeSendSync {
         Ok(())
     }
 
+    /// Register view objects and report only creations attributable to this call.
+    /// A legacy success says the objects are usable, not who created them.
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[AcpObject<'_>],
+    ) -> crate::ViewRegistrationAnswer {
+        crate::ViewRegistrationAnswer {
+            result: self.register_objects(identity, objects).await,
+            created: Vec::new(),
+            unattributed: (0..objects.len()).collect(),
+            receipts: Vec::new(),
+        }
+    }
+
+    /// Undo an attributed view registration in the serving request. Success
+    /// means removal was confirmed. Implementations must not leave a command
+    /// in flight on error; a provider with ambiguous cleanup replies needs
+    /// its durable command journal instead.
+    async fn undo_attributed_view_registration(
+        &self,
+        _actor: &Did,
+        _object: AcpObject<'_>,
+    ) -> Result<()> {
+        Err(Error::UnsupportedArchive)
+    }
+
     /// Register an ACP object with creator as owner.
     ///
     /// Documents use `id = docID`; branchable collections use

@@ -754,6 +754,31 @@ impl VeraProvider for VeraRsProvider {
         Ok(())
     }
 
+    async fn register_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+    ) -> crate::Result<Option<acp::VeraRegistrationReceipt>> {
+        let calldata = if let [object] = objects {
+            let command = policy_cmd::typed(&crate::PolicyCommand {
+                policy_id: object.policy_id,
+                resource: object.resource,
+                object_id: object.object_id,
+                action: crate::PolicyAction::register(object.relationships),
+            })?;
+            policy_cmd::calldata(token, object.policy_id, &command)?
+        } else {
+            registration_list::calldata(token, objects)?
+        };
+        let confirmed = self.confirm_fresh_tx(calldata).await?;
+        Ok(Some(acp::VeraRegistrationReceipt {
+            deployment: self.deployment,
+            submission: confirmed.receipt.tx_hash.0,
+            revision: confirmed.revision,
+            sequence: confirmed.sequence,
+        }))
+    }
+
     async fn archive_object(
         &self,
         bearer_token: &str,

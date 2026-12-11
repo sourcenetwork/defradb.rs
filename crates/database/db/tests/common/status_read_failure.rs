@@ -1,4 +1,4 @@
-//! Fail one action-status read after a store reports an uncertain commit.
+//! Fail action-outcome observation after a store reports an uncertain commit.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -14,6 +14,8 @@ use storage::keys::systemstore::ActionStatusKey;
 struct Fault {
     armed: AtomicBool,
     injected: AtomicUsize,
+    reconcile_armed: AtomicBool,
+    reconcile_injected: AtomicUsize,
 }
 
 pub struct StatusReadFailure<S>
@@ -23,6 +25,7 @@ where
     inner: Arc<S>,
     fault: Arc<Fault>,
     fail_status_read: bool,
+    fail_reconcile: bool,
 }
 
 impl<S> StatusReadFailure<S>
@@ -34,6 +37,7 @@ where
             inner,
             fault: Arc::default(),
             fail_status_read: true,
+            fail_reconcile: false,
         }
     }
 
@@ -42,11 +46,23 @@ where
             inner,
             fault: Arc::default(),
             fail_status_read: false,
+            fail_reconcile: false,
+        }
+    }
+
+    pub fn with_reconcile_failure(inner: Arc<S>) -> Self {
+        Self {
+            fail_reconcile: true,
+            ..Self::new(inner)
         }
     }
 
     pub fn injected(&self) -> usize {
         self.fault.injected.load(Ordering::SeqCst)
+    }
+
+    pub fn reconcile_injected(&self) -> usize {
+        self.fault.reconcile_injected.load(Ordering::SeqCst)
     }
 }
 
@@ -77,6 +93,12 @@ where
         options: RetryOptions,
         attempt: RetryAttempt,
     ) -> std::result::Result<RetryAttemptValue, RetryAttemptError> {
+        if self.fail_reconcile && self.fault.reconcile_armed.swap(false, Ordering::SeqCst) {
+            self.fault.reconcile_injected.fetch_add(1, Ordering::SeqCst);
+            return Err(RetryAttemptError::Storage(storage::Error::Other(
+                "the action reconciliation transaction failed".into(),
+            )));
+        }
         let outcome = self.inner.transact_retry(options, attempt).await;
         if self.fail_status_read
             && matches!(&outcome, Err(RetryAttemptError::Storage(error))
@@ -108,6 +130,7 @@ impl Reader for StatusReadTxn {
             && self.fault.armed.swap(false, Ordering::SeqCst)
         {
             self.fault.injected.fetch_add(1, Ordering::SeqCst);
+            self.fault.reconcile_armed.store(true, Ordering::SeqCst);
             return Err(storage::Error::Other("the action state read failed".into()));
         }
         self.inner.get(key).await

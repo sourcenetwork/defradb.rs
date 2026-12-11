@@ -3,9 +3,9 @@
 //! This module contains operations for refreshing and managing
 //! materialized view caches.
 
-use crate::database::action::ActionExecutionLease;
+use crate::database::action::{ActionExecutionLease, ViewCleanupCheckpoint};
 use crate::error::{Error, Result};
-use crate::txn::{may_have_committed, LentTxn};
+use crate::txn::LentTxn;
 #[cfg(not(target_arch = "wasm32"))]
 use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use schema::CollectionSelector;
@@ -122,6 +122,8 @@ where
         S: 'static,
     {
         let actions = self.register_refresh_actions(&options).await?;
+        self.checkpoint_view_action_attempt(&actions, true, ViewCleanupCheckpoint::None)
+            .await?;
         let actions = Arc::new(actions);
         let claimed = Arc::new(
             actions
@@ -167,32 +169,32 @@ where
             })
             .await;
         let actions = Arc::into_inner(actions).expect("view refresh attempt released its actions");
+        if actions.is_empty() {
+            return result;
+        }
         if let Err(error) = &result {
-            if may_have_committed(error) {
-                if let Err(action_error) = self
-                    .reconcile_view_actions(&actions, &error.to_string())
-                    .await
-                {
-                    tracing::error!(error = %action_error, "view refresh action outcome could not be reconciled");
-                }
-                return result;
-            }
-            for action in actions {
-                if let Err(action_error) = self.fail_action(action, &error.to_string()).await {
-                    tracing::error!(
-                        error = %action_error,
-                        "Failed to record view refresh action error"
-                    );
+            match self
+                .reconcile_view_actions(&actions, &error.to_string())
+                .await
+            {
+                Ok(_) => self.finish_view_action_batch(&actions, false).await,
+                Err(action_error) => {
+                    tracing::error!(error = %action_error, "view refresh action outcome could not be reconciled")
                 }
             }
+        } else {
+            self.finish_view_action_batch(&actions, false).await;
         }
         result
     }
 
     async fn register_refresh_actions(
-        &self,
+        self: &Arc<Self>,
         options: &CollectionSelector,
-    ) -> Result<Vec<ActionExecutionLease>> {
+    ) -> Result<Vec<ActionExecutionLease>>
+    where
+        S: 'static,
+    {
         let ids = self
             .get_all_active_collections_internal()?
             .into_iter()
@@ -203,24 +205,38 @@ where
     }
 
     pub(crate) async fn register_refresh_actions_for(
-        &self,
+        self: &Arc<Self>,
         ids: &[String],
-    ) -> Result<Vec<ActionExecutionLease>> {
+    ) -> Result<Vec<ActionExecutionLease>>
+    where
+        S: 'static,
+    {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
 
-        let txn = self.new_txn(false).await?;
-        let systemstore = txn.systemstore()?;
-        let mut actions = Vec::new();
-        for id in ids {
-            actions.push(
-                self.stage_action(&systemstore, id, crate::Action::REFRESH_DATASTORE, "")
-                    .await?,
-            );
-        }
-        drop(systemstore);
-        txn.commit().await?;
+        let batch = self.allocate_view_action_batch().await?;
+        let ids = Arc::new(ids.to_vec());
+        let db = self.clone();
+        let actions = self
+            .transact_db(move |txn| {
+                let db = db.clone();
+                let ids = ids.clone();
+                Box::pin(async move {
+                    let systemstore = txn.systemstore()?;
+                    let mut actions = Vec::new();
+                    for id in ids.iter() {
+                        actions.push(
+                            db.stage_action(&systemstore, id, crate::Action::REFRESH_DATASTORE, "")
+                                .await?,
+                        );
+                    }
+                    db.stage_view_action_batch(&systemstore, batch, &mut actions)
+                        .await?;
+                    Ok(actions)
+                })
+            })
+            .await?;
         for action in &actions {
             self.publish_started_action(action);
         }

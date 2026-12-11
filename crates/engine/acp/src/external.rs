@@ -994,46 +994,31 @@ where
         identity: &Did,
         objects: &[crate::AcpObject<'_>],
     ) -> Result<()> {
-        let owner = self.provider.canonical_actor(identity);
-        let facts: Vec<RecoveryFact> = objects
-            .iter()
-            .map(|object| {
-                RecoveryFact::registered(
-                    object.policy_id,
-                    object.resource,
-                    object.object_id,
-                    owner.clone(),
-                )
-            })
-            .collect();
-        self.recovery_prepare(&facts)
+        self.register_batch_with_recovery(identity, objects, false)
             .await
-            .map_err(|error| crate::RegistrationFailure::new(0, error))?;
-        let sent = self.provider.register_objects(identity, objects).await;
-        // The objects before a failure are registered. After a refusal the
-        // rest are not: the one refused, and the ones after it that were not
-        // tried. A provider that could not be reached may have taken the
-        // one it stopped at and every one after it, so their intents stay.
-        let (registered, answered) = match &sent {
-            Ok(()) => (facts.len(), facts.len()),
-            Err(Error::Registration(failure)) => {
-                let answered = if matches!(failure.error, Error::ProviderUnavailable(_)) {
-                    failure.index
-                } else {
-                    facts.len()
-                };
-                (failure.index, answered)
-            }
-            Err(Error::ProviderUnavailable(_)) => (0, 0),
-            Err(_) => (0, facts.len()),
-        };
-        let answers: Vec<(&RecoveryFact, bool)> = facts[..answered.min(facts.len())]
-            .iter()
-            .enumerate()
-            .map(|(index, fact)| (fact, index < registered))
-            .collect();
-        self.recovery_answered(&answers).await;
-        sent
+            .result
+    }
+
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[crate::AcpObject<'_>],
+    ) -> crate::ViewRegistrationAnswer {
+        self.register_batch_with_recovery(identity, objects, true)
+            .await
+    }
+
+    async fn undo_attributed_view_registration(
+        &self,
+        actor: &Did,
+        object: crate::AcpObject<'_>,
+    ) -> Result<()> {
+        self.recorded(
+            RecoveryFact::unregistered(object.policy_id, object.resource, object.object_id),
+            self.provider
+                .undo_attributed_view_registration(actor, object),
+        )
+        .await
     }
 
     async fn register_doc_object(

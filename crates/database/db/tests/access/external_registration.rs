@@ -107,6 +107,8 @@ pub(super) struct RemoteAcp {
     refused_objects: Set<String>,
     /// The next list is applied and its answer lost.
     pub(super) lose_list_answer: AtomicBool,
+    pub(super) omit_lost_view_receipt: AtomicBool,
+    pub(super) single_view_receipt: regolith::sync::OnceCell<acp::VeraRegistrationReceipt>,
     /// Documents another settler registers to the caller just before the
     /// next registration request reaches the provider.
     raced: SegQueue<String>,
@@ -163,6 +165,8 @@ impl RemoteAcp {
             lists: SegQueue::new(),
             refused_objects: set(),
             lose_list_answer: AtomicBool::new(false),
+            omit_lost_view_receipt: AtomicBool::new(false),
+            single_view_receipt: regolith::sync::OnceCell::new(),
             raced: SegQueue::new(),
             refuse_held: AtomicBool::new(false),
             archives: AtomicBool::new(false),
@@ -354,16 +358,8 @@ impl RemoteAcp {
     }
 }
 
-#[async_trait::async_trait]
-impl DocumentACP for RemoteAcp {
-    async fn register_doc_object(
-        &self,
-        identity: &Did,
-        _policy_id: &str,
-        _resource_name: &str,
-        doc_id: &str,
-        _relationships: &[acp::DerivedRelationship],
-    ) -> acp::Result<()> {
+impl RemoteAcp {
+    fn register_one(&self, identity: &Did, doc_id: &str) -> acp::Result<bool> {
         self.submissions.fetch_add(1, Ordering::SeqCst);
         self.reachable()?;
         self.others_register(identity);
@@ -380,7 +376,10 @@ impl DocumentACP for RemoteAcp {
         if self.garble_registration.load(Ordering::SeqCst) {
             return Err(acp::Error::Storage("code 13".into()));
         }
-        if let Some(owner) = self.owners.get(doc_id) {
+        if let Some(owner) = self
+            .owners
+            .insert_if_absent(doc_id.to_owned(), identity.clone())
+        {
             if owner != *identity {
                 return Err(acp::Error::DocumentAlreadyRegistered(doc_id.into()));
             }
@@ -389,83 +388,133 @@ impl DocumentACP for RemoteAcp {
                     "Vera: transaction error: {doc_id} is registered already"
                 )));
             }
-            return Ok(());
+            return Ok(false);
         }
-        self.owners.insert(doc_id.to_string(), identity.clone());
         self.registrations.fetch_add(1, Ordering::SeqCst);
         if let Some(hook) = self.registration_hook.get(&()) {
             hook();
         }
-        Ok(())
+        Ok(true)
+    }
+}
+
+#[async_trait::async_trait]
+impl DocumentACP for RemoteAcp {
+    async fn register_doc_object(
+        &self,
+        identity: &Did,
+        _policy_id: &str,
+        _resource_name: &str,
+        doc_id: &str,
+        _relationships: &[acp::DerivedRelationship],
+    ) -> acp::Result<()> {
+        self.register_one(identity, doc_id).map(|_| ())
     }
 
-    /// A list applied all or none, as vera.rs applies one; a refused list is
-    /// sent again one registration at a time, as the vera.rs provider does.
     async fn register_objects(
         &self,
         identity: &Did,
         objects: &[acp::AcpObject<'_>],
     ) -> acp::Result<()> {
-        if objects.len() < 2 {
-            for (index, object) in objects.iter().enumerate() {
-                self.register_doc_object(
-                    identity,
-                    object.policy_id,
-                    object.resource,
-                    object.object_id,
-                    &[],
-                )
-                .await
-                .map_err(|error| acp::RegistrationFailure::new(index, error))?;
+        self.register_view_objects(identity, objects).await.result
+    }
+
+    async fn register_view_objects(
+        &self,
+        identity: &Did,
+        objects: &[acp::AcpObject<'_>],
+    ) -> acp::ViewRegistrationAnswer {
+        let mut answer = acp::ViewRegistrationAnswer {
+            result: Ok(()),
+            created: Vec::new(),
+            unattributed: Vec::new(),
+            receipts: Vec::new(),
+        };
+        if objects.len() >= 2 {
+            self.submissions.fetch_add(1, Ordering::SeqCst);
+            self.lists.push(
+                objects
+                    .iter()
+                    .map(|object| object.object_id.to_owned())
+                    .collect(),
+            );
+            if let Err(error) = self.reachable() {
+                answer.result = Err(acp::RegistrationFailure::new(0, error).into());
+                return answer;
             }
-            return Ok(());
-        }
-        self.submissions.fetch_add(1, Ordering::SeqCst);
-        self.lists.push(
-            objects
-                .iter()
-                .map(|object| object.object_id.to_string())
-                .collect(),
-        );
-        self.reachable()
-            .map_err(|error| acp::RegistrationFailure::new(0, error))?;
-        self.others_register(identity);
-        let takes = !self.refuse_registration.load(Ordering::SeqCst)
-            && !self.garble_registration.load(Ordering::SeqCst)
-            && objects.iter().all(|object| {
-                !self.refused_objects.contains_key(object.object_id)
-                    && !self.owners.contains_key(object.object_id)
-            });
-        if takes {
-            for object in objects {
-                self.owners
-                    .insert(object.object_id.to_string(), identity.clone());
-                self.registrations.fetch_add(1, Ordering::SeqCst);
+            self.others_register(identity);
+            let takes = !self.refuse_registration.load(Ordering::SeqCst)
+                && !self.garble_registration.load(Ordering::SeqCst)
+                && objects.iter().all(|object| {
+                    !self.refused_objects.contains_key(object.object_id)
+                        && !self.owners.contains_key(object.object_id)
+                });
+            if takes {
+                for (index, object) in objects.iter().enumerate() {
+                    match self
+                        .owners
+                        .insert_if_absent(object.object_id.to_owned(), identity.clone())
+                    {
+                        None => {
+                            answer.created.push(index);
+                            self.registrations.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Some(owner) if owner == *identity => {}
+                        Some(_) => {
+                            answer.result = Err(acp::RegistrationFailure::new(
+                                index,
+                                acp::Error::DocumentAlreadyRegistered(object.object_id.into()),
+                            )
+                            .into());
+                            return answer;
+                        }
+                    }
+                }
+                if let Some(hook) = self.registration_hook.get(&()) {
+                    hook();
+                }
+                if self.lose_list_answer.swap(false, Ordering::SeqCst) {
+                    // The fixture provider can still attribute the effects
+                    // through its receipt even when the command answer is lost.
+                    answer.result = Err(acp::RegistrationFailure::new(
+                        0,
+                        acp::Error::ProviderUnavailable("the answer was lost".into()),
+                    )
+                    .into());
+                    if self.omit_lost_view_receipt.load(Ordering::SeqCst) {
+                        answer.unattributed = std::mem::take(&mut answer.created);
+                    }
+                }
+                return answer;
             }
-            if let Some(hook) = self.registration_hook.get(&()) {
-                hook();
-            }
-            if self.lose_list_answer.swap(false, Ordering::SeqCst) {
-                return Err(acp::RegistrationFailure::new(
-                    0,
-                    acp::Error::ProviderUnavailable("the answer was lost".into()),
-                )
-                .into());
-            }
-            return Ok(());
         }
         for (index, object) in objects.iter().enumerate() {
-            self.register_doc_object(
-                identity,
-                object.policy_id,
-                object.resource,
-                object.object_id,
-                &[],
-            )
-            .await
-            .map_err(|error| acp::RegistrationFailure::new(index, error))?;
+            match self.register_one(identity, object.object_id) {
+                Ok(true) => {
+                    answer.created.push(index);
+                    if objects.len() == 1 {
+                        if let Some(receipt) = self.single_view_receipt.get() {
+                            answer.receipts.push((index, *receipt));
+                        }
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    answer.result = Err(acp::RegistrationFailure::new(index, error).into());
+                    break;
+                }
+            }
         }
-        Ok(())
+        answer
+    }
+
+    async fn undo_attributed_view_registration(
+        &self,
+        _actor: &Did,
+        object: acp::AcpObject<'_>,
+    ) -> acp::Result<()> {
+        self.unregister_doc_object(object.policy_id, object.resource, object.object_id)
+            .await
     }
 
     async fn is_doc_registered(

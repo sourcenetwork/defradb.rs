@@ -377,6 +377,28 @@ pub trait VeraProvider: MaybeSendSync {
         ))
     }
 
+    /// Register a view batch and return fresh, attributable creation evidence.
+    /// Older providers still execute the same registration without attribution.
+    async fn register_view_objects(
+        &self,
+        token: &str,
+        objects: &[acp::AcpObject<'_>],
+    ) -> crate::Result<Option<acp::VeraRegistrationReceipt>> {
+        if let [object] = objects {
+            self.register_object(
+                token,
+                object.policy_id,
+                object.resource,
+                object.object_id,
+                object.relationships,
+            )
+            .await?;
+        } else {
+            self.register_objects(token, objects).await?;
+        }
+        Ok(None)
+    }
+
     async fn archive_object(
         &self,
         bearer_token: &str,

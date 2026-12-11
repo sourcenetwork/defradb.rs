@@ -24,6 +24,7 @@ fn entries_survive_a_reopen_and_a_new_worker_starts_with_no_floor() {
     journal
         .record(&Confirmation {
             height: 99,
+            success: Some(false),
             ..confirmation(1)
         })
         .unwrap();
@@ -32,6 +33,7 @@ fn entries_survive_a_reopen_and_a_new_worker_starts_with_no_floor() {
     let journal = Journal::open(directory.path(), 3).unwrap();
     assert_eq!(journal.sequences().collect::<Vec<_>>(), vec![0, 1, 2]);
     assert_eq!(journal.entry(1).unwrap().height, 99);
+    assert_eq!(journal.entry(1).unwrap().success, Some(false));
     assert_eq!(journal.entry(2).unwrap(), confirmation(2));
     assert_eq!(journal.floor(), None, "the floor is set only when created");
 }

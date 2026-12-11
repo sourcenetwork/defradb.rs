@@ -77,12 +77,13 @@ impl NativeWorker {
             .ok_or_else(|| failure("no pending request"))?
             .to_vec();
         let submission = NativeTx::decode_wire(&wire).map_err(failure)?.tx_id().0;
-        response.verify(submission, trusted).map_err(failure)?;
+        let receipt = response.verify(submission, trusted).map_err(failure)?;
         self.confirmed
             .record(&Confirmation {
                 sequence: self.next_sequence(),
                 submission,
                 height: response.revision.height,
+                success: Some(receipt.success()),
                 wire,
             })
             .map_err(failure)?;
