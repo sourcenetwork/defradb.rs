@@ -390,6 +390,14 @@ fn merging_from_any_critical_block_matches_a_full_replay() {
     assert!(checked > 100, "only {checked} merges had a critical block");
 }
 
+#[test]
+fn a_base_span_checks_the_signed_index_width() {
+    let limit = isize::MAX as usize;
+    assert_eq!(BaseSpan::checked(0).map(|span| span.0), Some(0));
+    assert_eq!(BaseSpan::checked(limit).map(|span| span.0), Some(limit));
+    assert!(BaseSpan::checked(limit + 1).is_none());
+}
+
 /// A stored text that is not what the blocks leave, or a block that already
 /// builds on the one merged, sends the caller to a full replay.
 #[test]
@@ -442,7 +450,7 @@ fn a_merge_over_a_long_text_splits_its_span_only_where_edits_land() {
         block(2, &[1], vec![ins(500_000, "x"), del(10, 5)]),
         block(3, &[1], vec![ins(999_999, "y"), del(0, 1)]),
     ];
-    let (tree, _) = build(&after, Some(base)).unwrap();
+    let (tree, _) = build(&after, BaseSpan::checked(base)).unwrap();
     assert!(tree.nodes.len() <= 12, "{} nodes", tree.nodes.len());
 
     let mut current = String::new();
