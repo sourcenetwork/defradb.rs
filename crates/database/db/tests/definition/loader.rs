@@ -14,6 +14,7 @@ use storage::corekv::Key;
 use storage::keys::systemstore::CollectionID;
 use storage::keys::systemstore::CollectionKey;
 use storage::keys::systemstore::CollectionNameKey;
+use storage::keys::systemstore::CollectionVersionKey;
 use storage::RegolithStore;
 
 #[test]
@@ -318,4 +319,100 @@ fn test_set_migration_placeholder_persists_short_id_mapping() {
         );
     })
     .unwrap()
+}
+
+#[test]
+fn startup_removes_orphaned_version_index_entries() {
+    workers::block_on(async {
+        let store = RegolithStore::in_memory().unwrap();
+        let db = DB::new(store.clone()).unwrap();
+        let context = defra_core::RequestContext::ambient();
+        let collection = db
+            .add_collection(&context, "type Users { name: String }")
+            .await
+            .unwrap()
+            .remove(0);
+        let orphan_version_id = "bafyorphanversion";
+
+        let txn = db.new_txn(false).await.unwrap();
+        let orphan_key = CollectionVersionKey::new(&collection.collection_id, orphan_version_id);
+        txn.systemstore()
+            .unwrap()
+            .set(&orphan_key.bytes(), b"1")
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        drop(db);
+        let db = DB::open(store).await.unwrap();
+
+        let txn = db.new_txn(true).await.unwrap();
+        let stored = txn
+            .systemstore()
+            .unwrap()
+            .get(&orphan_key.bytes())
+            .await
+            .unwrap();
+        txn.discard().unwrap();
+        assert!(stored.is_none(), "the orphaned version index entry remains");
+    })
+    .unwrap();
+}
+
+#[test]
+fn linking_a_migration_placeholder_removes_its_old_version_index() {
+    workers::block_on(async {
+        let context = defra_core::RequestContext::ambient();
+        let sdl = "type Users { age: Int }";
+        let patch =
+            r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"name","Kind":"String"}}]"#;
+
+        let author = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        author.add_collection(&context, sdl).await.unwrap();
+        author
+            .patch_collection(&context, patch, None)
+            .await
+            .unwrap();
+        let patched_version = author
+            .get_collection("Users")
+            .unwrap()
+            .unwrap()
+            .version_id()
+            .to_string();
+
+        let peer = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
+        peer.add_collection(&context, sdl).await.unwrap();
+        peer.set_migration(
+            LensConfig::new(
+                "missing-source",
+                &patched_version,
+                LensModule::from_bytes(b"\0asm\x01\0\0\0".to_vec()),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+        peer.patch_collection(&context, patch, None).await.unwrap();
+        peer.delete_collection_version(&patched_version, &[])
+            .await
+            .unwrap();
+
+        let txn = peer.new_txn(true).await.unwrap();
+        let systemstore = txn.systemstore().unwrap();
+        let stale_key = CollectionVersionKey::new(ORPHAN_COLLECTION_ID, patched_version.as_str());
+        let stale = systemstore.get(&stale_key.bytes()).await.unwrap();
+        let definition = systemstore
+            .get(&CollectionKey::new(&patched_version).bytes())
+            .await
+            .unwrap();
+        drop(systemstore);
+        txn.discard().unwrap();
+
+        assert!(definition.is_none());
+        assert!(
+            stale.is_none(),
+            "the linked placeholder left its old version index behind"
+        );
+    })
+    .unwrap();
 }

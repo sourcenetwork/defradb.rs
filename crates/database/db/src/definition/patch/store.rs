@@ -198,6 +198,7 @@ where
         // When set_migration is called before patch_collection, it creates a placeholder
         // with previous_version.transform set. We need to copy that transform to preserve
         // the migration link.
+        let mut replaced_version_index_collection_id = None;
         let placeholder_transform = {
             let systemstore = txn.systemstore()?;
             let placeholder_key = CollectionKey::new(&new_version_id);
@@ -222,6 +223,9 @@ where
                         "patch_collection: found existing version"
                     );
                     if placeholder.is_placeholder {
+                        if placeholder.collection_id != collection_id {
+                            replaced_version_index_collection_id = Some(placeholder.collection_id);
+                        }
                         // Found a placeholder - extract its transform
                         placeholder.previous_version.and_then(|pv| pv.transform)
                     } else {
@@ -480,6 +484,15 @@ where
                 .set(&old_version_index_key.bytes(), b"1")
                 .await
                 .map_err(Error::from)?;
+
+            if let Some(previous_collection_id) = replaced_version_index_collection_id {
+                let stale_index_key =
+                    CollectionVersionKey::new(previous_collection_id, &new_version_id);
+                systemstore
+                    .delete(&stale_index_key.bytes())
+                    .await
+                    .map_err(Error::from)?;
+            }
 
             if let Some(lens) = &committed_migration {
                 lens.write(&txn.blockstore()?, &systemstore).await?;

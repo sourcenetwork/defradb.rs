@@ -608,8 +608,9 @@ where
         self.check_index_format().await?;
         self.initialize_migrations().await?;
         self.migrate_document_parts().await?;
-        // Counters move into their document part, so they need the part IDs the step above gives
-        // collections written before part IDs existed.
+        crate::definition::version_index_repair::repair_orphaned_collection_version_indexes(self)
+            .await?;
+        // Counters need the part IDs migrate_document_parts assigns to older collections.
         self.maybe_migrate_counter_accumulators().await?;
         // Before the backfills resume, so one a crash stopped under the other way of
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
