@@ -29,6 +29,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use document::Document;
 use lens::{TargetedHistoryLink, TransformStore};
+use query::function_fields::FunctionFields;
 use query::runner::{DocFetcher, FetchByIdsResult};
 use storage::corekv::Store;
 
@@ -85,6 +86,9 @@ where
     /// are known. General query fetches leave this unset.
     projection: Option<rapidhash::RapidHashSet<String>>,
     prepared_inputs: Option<query::prepared::PreparedInputMemo>,
+    /// The function fields the documents it returns carry: those of the
+    /// request it reads for, none for a fetcher no request scoped.
+    function_fields: FunctionFields,
 }
 
 impl<S> LensedDocFetcher<S>
@@ -139,6 +143,7 @@ where
             caches,
             projection: None,
             prepared_inputs: None,
+            function_fields: FunctionFields::None,
         }
     }
 
@@ -173,6 +178,7 @@ where
             caches: self.caches.clone(),
             projection: self.projection.clone(),
             prepared_inputs: self.prepared_inputs.clone(),
+            function_fields: self.function_fields.clone(),
         }
     }
 
@@ -216,6 +222,31 @@ impl<S> DocFetcher for LensedDocFetcher<S>
 where
     S: Store + 'static,
 {
+    fn computing<'a>(&'a self, fields: &FunctionFields) -> Option<Box<dyn DocFetcher + 'a>> {
+        let mut scoped = self.stream_clone();
+        scoped.function_fields = fields.clone();
+        Some(Box::new(scoped))
+    }
+
+    async fn compute_function_fields(
+        &self,
+        collection_name: &str,
+        document: Document,
+    ) -> query::error::Result<Document> {
+        let (collection, _, _) = crate::collection::loader::get_collection_with_lazy_load_query(
+            &*self.shared_txn()?,
+            collection_name,
+        )
+        .await?;
+        super::functions::apply_function_fields_authorized(
+            document,
+            collection.schema(),
+            &self.lens_store,
+            &self.function_fields,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn change_node_admin_relationship(
         &self,
@@ -805,7 +836,7 @@ where
             caller_identity.cloned(),
         )
         .with_prepared_inputs(self.prepared_inputs.clone());
-        versioned_fetcher
+        let document = versioned_fetcher
             .get_document_at_cid(cid, expected_doc_id, collection.clone())
             .await
             .map_err(|error| match error {
@@ -814,7 +845,12 @@ where
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
                 error => query::error::QueryError::execution(error.to_string()),
-            })
+            })?;
+        // A CID read reconstructs a document the caller may not be allowed to
+        // read, and no permission check has run yet: the query path admits the
+        // caller's documents first and computes their function fields, so a
+        // document nobody may read is never transformed.
+        Ok(document)
     }
 
     async fn get_document_at_anchor(
@@ -824,7 +860,7 @@ where
         anchor: query::fetcher::HistoricalAnchor<'_>,
         reader: Option<&identity::Did>,
     ) -> query::error::Result<query::fetcher::AnchoredDocument> {
-        crate::read::versioned::VersionedFetcher::with_kms(
+        let anchored = crate::read::versioned::VersionedFetcher::with_kms(
             Some(self.shared_txn()?),
             self.db.kms(),
             reader.cloned(),
@@ -832,7 +868,23 @@ where
         .with_prepared_inputs(self.prepared_inputs.clone())
         .get_document_at_anchor(collection, doc_id, anchor)
         .await
-        .map_err(crate::event::updates::query_error)
+        .map_err(crate::event::updates::query_error)?;
+        // The document at an anchor is read from history, which stores only
+        // stored fields: a request that selects a function field of it needs
+        // it computed here, as `get_document_at_cid` does.
+        match anchored {
+            query::fetcher::AnchoredDocument::At(document) => {
+                let document = super::functions::apply_function_fields_authorized(
+                    *document,
+                    collection,
+                    &self.lens_store,
+                    &self.function_fields,
+                )
+                .await?;
+                Ok(query::fetcher::AnchoredDocument::At(Box::new(document)))
+            }
+            other => Ok(other),
+        }
     }
 
     async fn get_documents_at_cid(
@@ -850,7 +902,7 @@ where
             caller_identity.cloned(),
         )
         .with_prepared_inputs(self.prepared_inputs.clone());
-        versioned_fetcher
+        let read = versioned_fetcher
             .get_documents_at_cid(
                 cid,
                 expected_doc_id,
@@ -864,7 +916,11 @@ where
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
                 error => query::error::QueryError::execution(error.to_string()),
-            })
+            })?;
+        // A CID read hands out the reconstructed documents untransformed: the
+        // query path admits the caller's documents first and computes their
+        // function fields, so a document nobody may read is never transformed.
+        Ok(read)
     }
 
     async fn get_view_cache_items(&self, collection_id: u32) -> query::error::Result<Vec<Bytes>> {
@@ -890,7 +946,9 @@ where
             return Ok(None);
         }
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
-        if has_migrations {
+        // The raw stream hands out stored documents: it neither migrates them
+        // nor computes their function fields, which this fetcher must do.
+        if has_migrations || super::functions::declares_function_field(collection.schema()) {
             return Ok(None);
         }
         crate::read::sagax_raw::open_txn_raw_collection_stream(
@@ -924,7 +982,9 @@ where
             return Ok(None);
         }
         let (_, has_migrations) = self.load_versions_and_check_migrations(&collection).await?;
-        if has_migrations {
+        // The raw stream hands out stored documents: it neither migrates them
+        // nor computes their function fields, which this fetcher must do.
+        if has_migrations || super::functions::declares_function_field(collection.schema()) {
             return Ok(None);
         }
         crate::read::sagax_raw::open_txn_raw_index_stream(

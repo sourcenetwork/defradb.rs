@@ -24,6 +24,9 @@ pub enum Error {
     #[error("cannot set relation from secondary side. Name: {0}")]
     CannotSetRelationFromSecondarySide(String),
 
+    #[error("cannot write function field. Name: {0}")]
+    FunctionFieldWrite(String),
+
     #[error("field name cannot be empty")]
     EmptyFieldName,
 

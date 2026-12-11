@@ -1,6 +1,6 @@
 //! Field description for collection schemas
 
-use crate::{CType, FieldKind, Result, SchemaError};
+use crate::{CType, FieldKind, FunctionDescription, Result, SchemaError};
 use serde::{Deserialize, Serialize};
 
 /// Default function for serde to return CType::None (matches Go's zero value).
@@ -73,6 +73,10 @@ pub struct FieldDescription {
         skip_serializing_if = "Option::is_none"
     )]
     pub policy_relation: Option<String>,
+
+    /// The registered Lens transform that computes this virtual field.
+    #[serde(rename = "Function", default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<FunctionDescription>,
 }
 
 impl FieldDescription {
@@ -94,6 +98,7 @@ impl FieldDescription {
             size: 0, // 0 means no constraint (matches Go)
             immutable: false,
             policy_relation: None,
+            function: None,
         }
     }
 
@@ -139,6 +144,12 @@ impl FieldDescription {
         self
     }
 
+    /// Mark this field as computed by the Lens transform `transform`.
+    pub fn with_function(mut self, transform: impl Into<String>) -> Self {
+        self.function = Some(FunctionDescription::new(transform));
+        self
+    }
+
     /// Returns true if this is a secondary (non-primary) relation field.
     ///
     /// Secondary relation fields are local-only and do not get saved in the blockstore.
@@ -164,6 +175,51 @@ impl FieldDescription {
                 crdt_type: self.crdt_type.to_string().to_lowercase(),
                 field_kind: self.kind.graphql_type_name().to_string(),
             });
+        }
+
+        if let Some(function) = &self.function {
+            if function.transform.trim().is_empty() {
+                return Err(SchemaError::InvalidFunctionField {
+                    field_name: self.name.clone(),
+                    reason: "the transform CID must not be empty".to_string(),
+                });
+            }
+            if cid::Cid::try_from(function.transform.as_str()).is_err() {
+                return Err(SchemaError::InvalidFunctionField {
+                    field_name: self.name.clone(),
+                    reason: "the transform must be a valid CID".to_string(),
+                });
+            }
+            if !self.kind.is_scalar() && !matches!(self.kind, FieldKind::ScalarArray(_)) {
+                return Err(SchemaError::InvalidFunctionField {
+                    field_name: self.name.clone(),
+                    reason: "only scalar and scalar-array fields can be computed".to_string(),
+                });
+            }
+            if self.crdt_type != CType::LwwRegister {
+                return Err(SchemaError::InvalidFunctionField {
+                    field_name: self.name.clone(),
+                    reason: "function fields do not have a stored CRDT value".to_string(),
+                });
+            }
+            if self.default_value.is_some() {
+                return Err(SchemaError::InvalidFunctionField {
+                    field_name: self.name.clone(),
+                    reason: "function fields cannot have a default value".to_string(),
+                });
+            }
+            if self.immutable {
+                return Err(SchemaError::InvalidFunctionField {
+                    field_name: self.name.clone(),
+                    reason: "function fields are never written".to_string(),
+                });
+            }
+            if self.relation_name.is_some() {
+                return Err(SchemaError::InvalidFunctionField {
+                    field_name: self.name.clone(),
+                    reason: "function fields cannot be relations".to_string(),
+                });
+            }
         }
 
         if self.immutable {
@@ -383,6 +439,36 @@ mod tests {
             !json.contains("Immutable"),
             "false immutable metadata must be omitted for Go-compatible schema JSON"
         );
+    }
+
+    #[test]
+    fn function_field_requires_a_valid_transform_cid() {
+        let field = FieldDescription::new(
+            "1",
+            "displayName",
+            FieldKind::string(),
+            crate::CType::LwwRegister,
+        )
+        .with_function("not-a-cid");
+
+        assert!(matches!(
+            field.validate(),
+            Err(SchemaError::InvalidFunctionField { field_name, reason })
+                if field_name == "displayName" && reason == "the transform must be a valid CID"
+        ));
+    }
+
+    #[test]
+    fn function_field_accepts_a_scalar_lww_register() {
+        let field = FieldDescription::new(
+            "1",
+            "displayName",
+            FieldKind::string(),
+            crate::CType::LwwRegister,
+        )
+        .with_function("bafyreiabmrtgxy5dgotuc53gfaamuqhlzugyeetzbuv7s3x6ufmlr5ylga");
+
+        field.validate().unwrap();
     }
 
     #[test]

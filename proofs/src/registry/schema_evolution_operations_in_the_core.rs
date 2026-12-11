@@ -86,6 +86,35 @@ pub(super) const PROPERTIES: &[Property] = &[
         bound_by: "crates/foundation/defra-core/tests/lens_block_id.rs every_module_and_argument_value_counts, an_empty_lens_has_gos_config_block_cid",
     },
     Property {
+        // A peer merges a version only after registering its transform, an
+        // answer is the transform of the document it was read from (a
+        // create's, an update's or an upsert's response included), no computed
+        // value is stored, a misfit output is a query error, a request that
+        // does not reference a function field runs no transform and is not
+        // failed by it, a gated collection's answer discloses no value, and a
+        // document the caller may not read is never transformed, while a
+        // top-level aggregate computes the field of every document it admits.
+        family: "Schema-evolution operations in the core",
+        name: "INV_TransformBeforeVersion / INV_AnswerOfStored / INV_ReadNoWrite / INV_KindFits / INV_UnreferencedRunsNone / INV_UnreferencedNotFailed / INV_NoGatedDisclosure / INV_NoHiddenTransform / INV_FailedWriteRollsBack / INV_FilterReadsStaged",
+        axis: Tla,
+        anchor: "crates/database/db/src/read/lensed/functions.rs apply_function_fields, apply_function_fields_authorized; crates/engine/query/src/plan/function_field.rs AuthorizedFunctionFields, declared_function_fields, extend_mapping; crates/engine/query/src/plan/permission_filter.rs PermissionFilterNode::next, wrap_computing; crates/engine/query/src/runner/plan.rs split_function_field_filter, split_function_field_filter_parts, partition_conditions, build_plan; crates/engine/query/src/function_fields.rs FunctionFields::of_select, FunctionFields::of_source; crates/engine/query/src/runner/query/select.rs execute_select_internal, function_fields_of; crates/engine/query/src/runner/query/aggregate.rs execute_top_level_aggregate; crates/engine/query/src/runner/explain/execute.rs execute_explain_with_vars; crates/engine/query/src/runner/prepare_fetcher.rs PreparationFetcher; crates/engine/query/src/plan/mutation/update.rs refresh_function_fields; crates/engine/query/src/plan/mutation/response_fields.rs fill_response_function_fields, computed_document; crates/database/db/src/collection/value.rs put_document_value; crates/database/db/src/merge/merge_handler/definition.rs field_definition_to_description; crates/surfaces/p2p-adapter/src/transport_version_syncer.rs sync",
+        model_ref: "MC_QueryFunctionFields_{Green,Red_NoTransform,Red_StaleResponse,Red_PersistVirtual,Red_NoKindCheck,Red_ComputeUnreferenced,Red_DiscloseHidden,Red_DiscloseGuest,Red_ComputeHidden,Red_CommitFailed,Red_FilterCommitted,Red_AggregateMissing}.cfg",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/issues/t_3516.rs a_hidden_document_is_never_transformed, a_policy_aggregate_computes_the_documents_the_caller_may_read, a_function_transform_synced_with_its_collection_version_answers_on_the_peer, updates_and_cid_reads_answer_function_fields_of_their_document, a_transform_output_that_misfits_the_kind_is_a_query_error, a_failing_transform_fails_only_requests_that_reference_its_field, a_later_mutation_filters_on_a_staged_function_field, a_view_computes_the_function_fields_its_query_references; crates/database/db/tests/merge/field_definition_overlay.rs a_partial_field_block_clears_a_removed_function_link; crates/database/db/tests/read/lensed_functions.rs a_read_that_references_no_function_field_runs_no_transform; crates/engine/query/src/function_fields_tests.rs a_view_filter_literal_is_not_a_function_field_reference",
+    },
+    Property {
+        // Computing a function field updates only that virtual map entry and
+        // leaves the stored document fields, including their writeability,
+        // unchanged; a field the request does not reference is not set.
+        family: "Schema-evolution operations in the core",
+        name: "QueryFunctionFields.setComputed_preserves_other / setComputed_reads_value / setComputed_idempotent / computed_not_writable / other_writable / unreferenced_unchanged / referenced_reads_value / writeResponse_reads_transform / gatedError_discloses_nothing / partition_preserves / flatten_preserves / disjunction_not_split / alias_reads_renamed_field / hidden_neither_runs_nor_answers / unreferenced_neither_runs_nor_answers / admitted_runs_and_answers",
+        axis: Lean,
+        anchor: "crates/database/db/src/read/lensed/functions.rs apply_function_fields; crates/building-blocks/document/src/document.rs Document::set_virtual, Document::set",
+        model_ref: "QueryFunctionFields (lake build)",
+        tiers: &[Boundary],
+        bound_by: "tools/integration-test/tests/testo/issues/t_3516.rs function_fields_are_available_to_selection_filter_and_order, function_fields_require_registered_transforms_and_are_read_only",
+    },
+    Property {
         // #2517: a document saved at another version is stored with that
         // version's layout only when it is a real definition of the same
         // collection; a placeholder (often in the orphan collection) is

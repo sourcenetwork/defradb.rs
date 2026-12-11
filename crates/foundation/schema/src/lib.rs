@@ -18,6 +18,7 @@ mod error;
 mod field;
 mod field_kind;
 mod field_rename;
+mod function;
 mod index;
 mod kept;
 mod policy;
@@ -64,6 +65,7 @@ pub use field_rename::{
     carried_embedding, carried_fulltext, carried_index, carry_field_renames, field_renames,
     fulltext_index_name, FULLTEXT_INDEX_PREFIX,
 };
+pub use function::FunctionDescription;
 pub use index::{
     DiskAnnParams, DistanceMetric, EncryptedIndexDescription, EncryptedIndexType,
     FullTextIndexDescription, HnswParams, IndexDescription, IndexKind, IndexedFieldDescription,

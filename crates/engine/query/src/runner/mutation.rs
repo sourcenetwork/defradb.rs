@@ -972,6 +972,7 @@ where
                     AddNode::new(&mutation.collection_name, mutator.clone(), mapping.clone())
                         .with_context(context.clone())
                         .with_collection(collection.clone())
+                        .with_fetcher(fetcher.clone())
                         .with_request_time(request_time)
                         .with_inputs(inputs)
                         .with_prepared_documents(prepared.map(|p| p.creates.clone())),
@@ -1016,7 +1017,18 @@ where
                     .as_ref()
                     .filter(|filter| !filter.has_relation_filters())
                 {
-                    node = node.with_filter(filter.clone());
+                    // The select that resolved the filter decided its
+                    // conditions on a function field, on the computed values
+                    // of the documents the caller may read, so only the stored
+                    // ones are checked again here. A write that named its
+                    // documents by ID resolved nothing, so its whole predicate
+                    // is checked against the document it updates.
+                    let decided = resolved_doc_ids.is_some();
+                    if let Some(recheck) =
+                        crate::runner::plan::recheck_filter(filter, &collection, decided)
+                    {
+                        node = node.with_filter(recheck);
+                    }
                 }
 
                 Box::new(node)
@@ -1054,6 +1066,7 @@ where
                     UpsertNode::new(&mutation.collection_name, mutator.clone(), mapping.clone())
                         .with_context(context.clone())
                         .with_collection(collection.clone())
+                        .with_fetcher(fetcher.clone())
                         .with_request_time(request_time)
                         .with_prepared_writes(prepared.cloned());
                 if let Some(doc_id) = named_doc_id.clone() {

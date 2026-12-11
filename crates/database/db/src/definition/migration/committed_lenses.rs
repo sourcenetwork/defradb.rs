@@ -435,8 +435,11 @@ where
         let txn = self.new_txn(false).await?;
         write_lens_config(&txn.systemstore()?, &id, &config).await?;
         txn.commit().await?;
-        self.register_committed_lens(id, config).await;
-        Ok(())
+        // The config is saved either way, so a registration that fails now is
+        // retried when the lens is next used; but the caller merges the schema
+        // version only once the lens is usable, so a version whose lens cannot
+        // be registered on this node is not stored as if it could be.
+        self.register_committed_lens_checked(id, config).await
     }
 
     /// Reload persisted lens configs from the systemstore into the lens store.
@@ -532,6 +535,20 @@ where
     /// Registers a lens whose config this database has durably committed. The
     /// commit stands whatever happens here: a registration that fails is
     /// reported and owed, and runs again when the lens is next used.
+    /// [`Self::register_committed_lens`], reporting a registration failure to
+    /// the caller instead of leaving it owed: a path that gates something on
+    /// the lens being usable must not treat a failed compile as registered.
+    pub(crate) async fn register_committed_lens_checked(
+        &self,
+        id: TransformId,
+        config: LensConfig,
+    ) -> Result<()> {
+        self.lens_store()
+            .add_with_id(id, config)
+            .await
+            .map_err(|error| Error::Lens(error.to_string()))
+    }
+
     pub(crate) async fn register_committed_lens(&self, id: TransformId, config: LensConfig) {
         if let Err(error) = self.lens_store().add_with_id(id.clone(), config).await {
             tracing::warn!(

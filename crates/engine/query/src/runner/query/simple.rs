@@ -35,9 +35,15 @@ where
         fetcher: &dyn DocFetcher,
         collection: &Arc<CollectionVersion>,
         identity: Option<Did>,
+        function_fields: &crate::function_fields::FunctionFields,
     ) -> Result<JsonValue> {
         // Build document mapping first (needed for both paths)
-        let mapping = plan::build_mapping(select, collection)?;
+        let mut mapping = plan::build_mapping(select, collection)?;
+        // A materialized source is converted through this mapping, and a
+        // policy-gated collection's transform reads the whole stored document:
+        // extend it before the rows are read, so later fields come from the
+        // same snapshot the stored ones were read in.
+        plan::materialized_mapping(&mut mapping, collection, function_fields);
 
         // A fetcher-backed scan streams documents one at a time, so it honours
         // show_deleted, the scan filter, and a downstream limit without ever
@@ -138,9 +144,13 @@ where
             source,
             mapping.clone(),
             collection,
-            acp_filter,
-            app_read,
-            self.query_limits,
+            plan::PlanAccess {
+                acp_filter,
+                app_read,
+                query_limits: self.query_limits,
+                function_fields,
+                computing: Some(fetcher),
+            },
         )?;
 
         let outcome = async {

@@ -183,6 +183,10 @@ where
                     &existing,
                 )
                 .map_err(Error::SchemaValidation)?;
+                // A function field's transform, like a view's, must be a lens
+                // this transaction can read: the same prerequisite the
+                // autocommit path checks, so a staged lens still counts.
+                db.require_lens_transforms(txn, &collections).await?;
 
                 owned.begin_operation_statement()?;
                 let txn = owned.alone()?;

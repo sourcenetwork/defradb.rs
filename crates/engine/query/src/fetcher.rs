@@ -363,6 +363,28 @@ pub trait DocFetcher: MaybeSendSync {
         Ok(provider)
     }
 
+    /// This fetcher computing `fields` in the documents it returns, for one
+    /// request. A fetcher computes no function field it was not asked for,
+    /// so a transform runs only for a request that references its field.
+    /// None when the fetcher computes no function fields.
+    fn computing<'a>(
+        &'a self,
+        _fields: &crate::function_fields::FunctionFields,
+    ) -> Option<Box<dyn DocFetcher + 'a>> {
+        None
+    }
+
+    /// Compute the function fields this fetcher was scoped to on `document`.
+    /// Callers use this for a document staged by an earlier statement, which
+    /// storage reads cannot see.
+    async fn compute_function_fields(
+        &self,
+        _collection_name: &str,
+        document: Document,
+    ) -> Result<Document> {
+        Ok(document)
+    }
+
     /// Get all documents from a collection (excludes deleted documents).
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>>;
 
