@@ -10,3 +10,6 @@ mod connection;
 mod process;
 
 pub use process::serve;
+
+#[cfg(test)]
+pub(crate) use connection::Connection;

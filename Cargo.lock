@@ -7013,6 +7013,8 @@ dependencies = [
  "async-trait",
  "bytes",
  "crypto",
+ "db",
+ "defra-core",
  "edge",
  "futures",
  "identity",
@@ -7028,6 +7030,7 @@ dependencies = [
  "schema",
  "serde_json",
  "sqlparser",
+ "storage",
  "thiserror 2.0.21",
  "tracing",
 ]

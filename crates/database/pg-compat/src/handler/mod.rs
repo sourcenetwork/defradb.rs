@@ -46,6 +46,8 @@ pub struct DefraQueryHandler {
     parser: Arc<DefraQueryParser>,
     schema_manager: Option<Arc<dyn SchemaManager>>,
     ddl_metadata: Atom<DdlMetadata>,
+    #[cfg(test)]
+    join_visits: std::sync::atomic::AtomicUsize,
 }
 
 impl DefraQueryHandler {
@@ -61,6 +63,8 @@ impl DefraQueryHandler {
             parser,
             schema_manager,
             ddl_metadata: Atom::new(DdlMetadata::default()),
+            #[cfg(test)]
+            join_visits: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
