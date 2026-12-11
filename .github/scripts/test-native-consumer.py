@@ -321,18 +321,31 @@ class Tests(unittest.TestCase):
         harness.write_text(SDK + HARNESS)
         sdk.write_text(SDK.replace('vera-domain = "0.1.2"', 'vera-domain="0.1.2"  # published') + LIGHT_CLIENT)
         self.assertEqual(driver.revision(self.root), PIN)
-        for extra in (
-            '[dev-dependencies]\nvera-client="0.1.1"\n',
+        # A dev-dependency may declare the same crate again at the same version, with a features
+        # list, so a test can build the crate's test-only API. Any other form stays refused.
+        for accepted in (
             '[dev-dependencies]\n"vera-client" = "0.1.2"\n',
             '[dev-dependencies]\nvera-client = { version = "0.1.2" }\n',
             '[dev-dependencies]\nvera-client.version = "0.1.2"\n',
             '[dev-dependencies.vera-client]\nversion = "0.1.2"\n',
+            '[dev-dependencies]\nsdk = { version = "0.1.2", "package" = \'vera-domain\' }\n',
+            '[dev-dependencies]\nvera-domain = { version = "0.1.2", features = ["testing"] }\n',
+        ):
+            sdk.write_text(SDK + LIGHT_CLIENT + accepted)
+            with self.subTest(accepted=accepted):
+                self.assertEqual(driver.revision(self.root), PIN)
+        for extra in (
+            '[dev-dependencies]\nvera-client="0.1.1"\n',
             "[target.'cfg(unix)'.dependencies]\nvera-client = { workspace = true }\n",
             '[workspace.dependencies]\nvera-client = "^0.1.2"\n',
             '[dev-dependencies]\nsdk = { package = "vera-client", version = "9.9.9" }\n',
-            '[dev-dependencies]\nsdk = { version = "0.1.2", "package" = \'vera-domain\' }\n',
             '[dev-dependencies]\nsdk.package = "vera-modules"\nsdk.version = "9.9.9"\n',
             '[dev-dependencies.sdk]\npackage = "vera-client"\nversion = "9.9.9"\n',
+            '[dev-dependencies]\nvera-domain = { version = "0.1.2", features = "testing" }\n',
+            '[dev-dependencies]\nvera-domain = { version = "0.1.2", features = [1] }\n',
+            '[dev-dependencies]\nvera-domain = { version = "0.1.2", default-features = false }\n',
+            '[dev-dependencies]\nvera-domain = { version = "0.1.2", path = "../vera-domain" }\n',
+            '[dev-dependencies]\nvera-domain = { version = "0.1.2", git = "' + URL + '", rev = "' + PIN + '" }\n',
         ):
             sdk.write_text(SDK + LIGHT_CLIENT + extra)
             with self.subTest(extra=extra), self.assertRaises(ValueError):

@@ -43,7 +43,9 @@ mod assignments;
 mod audience_tests;
 mod create_policy;
 mod exact_relationship;
+mod foreign;
 mod genesis;
+mod lineage;
 mod owed_request;
 mod reach;
 #[cfg(test)]
@@ -59,6 +61,7 @@ mod terms;
 mod transport_tests;
 mod verified;
 
+pub use foreign::{ForeignProvider, HomeStateListener};
 pub use genesis::GenesisSource;
 use terms::Follower;
 use verified::{verified, ProofReadError};
@@ -83,6 +86,26 @@ pub struct VeraRsProvider {
     light_client_observability: Arc<AtomicU64>,
     _light_client_observer: edge::Service,
     edge: edge::Edge,
+}
+
+/// What a policy record of `id` says, once its bytes are the record of that
+/// ID.
+fn policy_info(id: &str, bytes: Option<&[u8]>) -> crate::Result<Option<ProviderPolicyInfo>> {
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let record: PolicyRecord = serde_json::from_slice(bytes)
+        .map_err(|e| ProviderError::Query(format!("policy JSON: {e}")))?;
+    if record.policy.id.as_str() != id {
+        return Err(ProviderError::Query(
+            "policy record identity mismatch".into(),
+        ));
+    }
+    Ok(Some(ProviderPolicyInfo {
+        id: id.to_owned(),
+        name: record.policy.name,
+        raw_policy: Some(record.raw_policy),
+    }))
 }
 
 fn derive_ws_url(rpc_url: &str) -> String {
@@ -713,6 +736,10 @@ impl VeraProvider for VeraRsProvider {
         self.create_policy_with(policy_yaml, nonce).await
     }
 
+    async fn create_policy_pending(&self, policy_id: &str) -> crate::Result<bool> {
+        self.pending_policy_create(policy_id).await
+    }
+
     async fn register_object(
         &self,
         bearer_token: &str,
@@ -946,21 +973,42 @@ impl VeraProvider for VeraRsProvider {
                 .map_err(|e| ProviderError::Query(format!("policy proof: {e}")))
             })
             .await?;
-        let Some(bytes) = proof.value.as_deref() else {
-            return Ok(None);
-        };
-        let record: PolicyRecord = serde_json::from_slice(bytes)
-            .map_err(|e| ProviderError::Query(format!("policy JSON: {e}")))?;
-        if record.policy.id.as_str() != id {
-            return Err(ProviderError::Query(
-                "policy record identity mismatch".into(),
-            ));
-        }
-        Ok(Some(ProviderPolicyInfo {
-            id,
-            name: record.policy.name,
-            raw_policy: Some(record.raw_policy),
-        }))
+        policy_info(&id, proof.value.as_deref())
+    }
+
+    /// [`Self::query_policy`] fetched now rather than answered from a record
+    /// verified earlier. A policy another client made on this deployment
+    /// changes the state root, but the light client still holds the root
+    /// before it until it verifies a newer head, and its cache answers this
+    /// policy as absent at that older revision.
+    async fn query_policy_current(
+        &self,
+        policy_id: &str,
+    ) -> crate::Result<Option<ProviderPolicyInfo>> {
+        let id = hex::encode(Self::policy_id_to_bytes32(policy_id)?);
+        let key = acp_light_client::cache::keys::policy_key(&id);
+        let value = self
+            .admitted_read(ReadScope::Unscoped, || async {
+                let minimum = self
+                    .light_client
+                    .header_chain()
+                    .fresh_state()
+                    .map_err(|error| {
+                        ProviderError::Query(format!("current policy state: {error}"))
+                    })?
+                    .height;
+                verified(self.light_client.header_chain(), || async {
+                    self.light_client
+                        .proof_client()
+                        .fetch_and_verify_record(acp_light_client::ModuleId::Acp, &key, minimum)
+                        .await
+                        .map(|response| response.record.value.map(|value| value.to_vec()))
+                        .map_err(|error| ProviderError::Query(format!("policy proof: {error}")))
+                })
+                .await
+            })
+            .await?;
+        policy_info(&id, value.as_deref())
     }
 
     async fn query_object_owner(
@@ -1228,6 +1276,10 @@ impl VeraProvider for VeraRsProvider {
                 .as_ref()
                 .map_or_else(String::new, |state| format_root(state.module_state_root)),
             cache_entries: self.light_client.cache().len(),
+            owner_cache_entries: 0,
+            owner_cache_bytes: 0,
+            owner_cache_hits: 0,
+            owner_cache_misses: 0,
             last_invalidation_height,
             connected: sync.is_some(),
             owed_replays: self.follower.follow.owed_replays(),

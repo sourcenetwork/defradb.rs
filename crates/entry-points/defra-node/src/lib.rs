@@ -62,6 +62,8 @@ mod embedded_vera_devices;
 #[cfg(feature = "embedded-vera")]
 mod embedded_vera_switch;
 mod error;
+#[cfg(all(feature = "vera", not(target_arch = "wasm32")))]
+mod foreign_policies;
 #[cfg(feature = "managed-p2p")]
 mod managed_p2p;
 mod network;
@@ -188,6 +190,8 @@ pub use storage::WipeTarget;
 pub use telemetry::{ConflictMetricsSnapshot, RetryLayerSnapshot};
 #[cfg(feature = "otel")]
 pub use telemetry::{TelemetryConfig, TelemetryHandle};
+#[cfg(feature = "vera")]
+pub use vera::ForeignHome;
 #[cfg(feature = "vera")]
 pub use vera_config::{VeraActor, VeraConfig};
 /// The embedded Vera host's types: a deployment's key material, the
