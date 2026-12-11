@@ -225,19 +225,16 @@ where
         Ok(result)
     }
 
-    /// Drop a topic whose subscription a newer replicator change superseded.
+    /// Drop a topic whose subscription a newer replicator change superseded,
+    /// unless another live replicator still names its collection: the topic is
+    /// shared, and only the last replicator naming it may take it away.
     async fn undo_superseded_subscription(&self, collection_id: &str) {
         tracing::debug!(
             collection_id = %collection_id,
             "Undoing an auto-subscription a newer replicator change superseded"
         );
-        if let Err(error) = self.unsubscribe_collection(collection_id).await {
-            tracing::warn!(
-                collection_id = %collection_id,
-                error = %error,
-                "Failed to undo a superseded auto-subscription"
-            );
-        }
+        self.unsubscribe_orphaned_collections(&[collection_id.to_owned()])
+            .await;
     }
 
     /// Apply the exact disk record left by a removal committed at `generation`.
@@ -267,18 +264,29 @@ where
                 .remove_peer_at(peer_id.as_str(), generation),
         };
 
-        // The transaction's deleted row names what it owned; when that row
-        // could not be decoded, the live entry this same fenced update
-        // displaced is the only record of it, taken from the update rather
-        // than read again so a newer entry cannot supply it. A transport that
-        // shares this registry (pinc) applied the update first, so its
-        // displaced record is the one that holds it.
-        if !removed_collections.is_empty() {
-            self.unsubscribe_orphaned_collections(removed_collections)
-                .await;
-        } else if let Some(displaced) = update.into_displaced().or(transport_displaced) {
-            self.unsubscribe_orphaned_collections(&displaced.collections)
-                .await;
+        // The transaction's deleted row names what it owned on disk. The live
+        // entry this same fenced update displaced names what was live, which
+        // can differ: an add committed on disk and not yet applied live, or a
+        // row that could not be decoded. Both are candidates; the orphan check
+        // keeps any a live replicator still names. The displaced entry is
+        // taken from the update rather than read again so a newer entry cannot
+        // supply it. A transport that shares this registry (pinc) applied the
+        // update first, so its displaced record is the one that holds it.
+        let displaced = update.into_displaced().or(transport_displaced);
+        match displaced {
+            Some(displaced) => {
+                let mut candidates = displaced.collections;
+                for collection_id in removed_collections {
+                    if !candidates.contains(collection_id) {
+                        candidates.push(collection_id.clone());
+                    }
+                }
+                self.unsubscribe_orphaned_collections(&candidates).await;
+            }
+            None => {
+                self.unsubscribe_orphaned_collections(removed_collections)
+                    .await;
+            }
         }
         Ok(())
     }
@@ -356,57 +364,75 @@ where
     /// Unsubscribe from collection topics that no longer have any replicators.
     async fn unsubscribe_orphaned_collections(&self, collections: &[String]) {
         for collection_id in collections {
-            let remaining = match self.runtime.transport.list_replicators().await {
-                Ok(reps) => reps.iter().any(|r| r.collections.contains(collection_id)),
-                Err(e) => {
-                    tracing::warn!(
-                        collection_id = %collection_id,
-                        error = %e,
-                        "Failed to list replicators while checking orphaned collections, \
-                         keeping subscription as a safety measure"
-                    );
-                    true
-                }
-            };
-
-            if !remaining {
-                let removed = match self.unsubscribe_collection(collection_id).await {
-                    Ok(removed) => removed,
-                    Err(e) => {
-                        tracing::warn!(
-                            collection_id = %collection_id,
-                            error = %e,
-                            "Failed to unsubscribe from orphaned collection"
-                        );
-                        continue;
-                    }
-                };
-                // An add for this collection can apply between the check above
-                // and the unsubscribe committing. The add registers its peer
-                // before it returns, so reading the registry again after the
-                // commit sees it: put back the topic this cleanup took away
-                // rather than leave a collection a live replicator names
-                // without the subscription it had. A topic that was not
-                // subscribed stays so: adds that do not auto-subscribe never
-                // asked for one.
-                if removed && self.collection_is_replicated(collection_id).await {
-                    tracing::debug!(
-                        collection_id = %collection_id,
-                        "A replicator registered while the orphan was unsubscribed; restoring the subscription"
-                    );
-                    if let Err(e) = self.subscribe_collection(collection_id).await {
-                        tracing::warn!(
-                            collection_id = %collection_id,
-                            error = %e,
-                            "Failed to restore a subscription an add registered for"
-                        );
-                    }
-                }
+            if !self.collection_is_replicated(collection_id).await {
+                self.release_orphaned_collection(collection_id).await;
             }
         }
     }
 
-    /// Whether any live replicator still names `collection_id`. A registry that
+    /// Take away the subscription of a collection no live replicator named
+    /// when it was checked, and hand it back when a replicator registered for
+    /// the collection meanwhile.
+    ///
+    /// An add can apply between that check and the unsubscribe committing. The
+    /// add registers its peer before it returns, so reading the registry again
+    /// after the commit sees it, and the subscription this cleanup took away is
+    /// put back. What it took away is the durable subscription it found before
+    /// unsubscribing, or a topic the transport removed; a collection that had
+    /// neither stays unsubscribed, as adds that do not auto-subscribe never
+    /// asked for one. A removal of that add's peer can apply and finish its own
+    /// cleanup before the restore commits, so the owner is read once more after
+    /// the restore and the subscription is taken away again when it is gone. A
+    /// removal applying after that read runs its cleanup after the restore
+    /// committed, and finds the subscription itself.
+    async fn release_orphaned_collection(&self, collection_id: &str) {
+        loop {
+            let desired = match self.is_collection_subscribed(collection_id).await {
+                Ok(desired) => desired,
+                Err(e) => {
+                    tracing::warn!(
+                        collection_id = %collection_id,
+                        error = %e,
+                        "Failed to read whether an orphaned collection is subscribed; \
+                         going by the transport's answer alone"
+                    );
+                    false
+                }
+            };
+            // The durable removal commits before the transport is called, so
+            // a failed or timed-out transport call still owes the re-check.
+            let removed = match self.unsubscribe_collection(collection_id).await {
+                Ok(removed) => removed,
+                Err(e) => {
+                    tracing::warn!(
+                        collection_id = %collection_id,
+                        error = %e,
+                        "Failed to unsubscribe from orphaned collection"
+                    );
+                    false
+                }
+            };
+            if !(desired || removed) || !self.collection_is_replicated(collection_id).await {
+                return;
+            }
+            tracing::debug!(
+                collection_id = %collection_id,
+                "A replicator registered while the orphan was unsubscribed; restoring the subscription"
+            );
+            if let Err(e) = self.subscribe_collection(collection_id).await {
+                tracing::warn!(
+                    collection_id = %collection_id,
+                    error = %e,
+                    "Failed to restore a subscription an add registered for"
+                );
+            }
+            if self.collection_is_replicated(collection_id).await {
+                return;
+            }
+        }
+    }
+
+    /// Whether any live replicator names `collection_id`. A registry that
     /// cannot be read answers yes, which keeps a subscription.
     async fn collection_is_replicated(&self, collection_id: &str) -> bool {
         match self.runtime.transport.list_replicators().await {
@@ -417,7 +443,7 @@ where
                 tracing::warn!(
                     collection_id = %collection_id,
                     error = %error,
-                    "Failed to re-check replicators after unsubscribing, restoring the subscription"
+                    "Failed to list replicators; keeping the collection's subscription"
                 );
                 true
             }

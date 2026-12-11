@@ -302,3 +302,37 @@ fn a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions() {
     )
     .execute();
 }
+
+/// An add that replaces the peer's collections waits between its durable write
+/// and its live apply while a full removal commits. The removal deletes the
+/// add's row, which names only the new collection, and displaces the live
+/// record, which names the old one; the old collection's subscription is
+/// cleaned up too, and the delayed add stays out.
+#[test]
+#[mantra_macros::req_test("defra.net.replicator.remove_add_race.stale_cleanup")]
+fn a_full_removal_cleans_up_the_live_collections_a_pending_add_replaced() {
+    race(
+        integration_test::scenario_id!(),
+        vec![
+            add(&["Users"]),
+            AddCollectionSubscription {
+                collections: vec!["Users".into()],
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        HeldChange::Add,
+        add(&["Notes"]),
+        vec![DeleteReplicator {
+            target: "db1".into(),
+            collections: Vec::new(),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into()],
+        json!([]),
+        Some(json!({"collections": []})),
+    )
+    .execute();
+}

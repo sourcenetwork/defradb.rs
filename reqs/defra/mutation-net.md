@@ -463,9 +463,9 @@ Denying a peer while a removal of another of its collections waits removes it fr
 # `defra.net.replicator.remove_add_race.stale_cleanup`: A stale removal still cleans up its subscriptions
 
 - **Parents:** ["defra.net.replicator.remove_add_race"]
-- **Scenarios:** ["net::simple::replicator::remove_race::a_stale_partial_removal_still_cleans_up_its_orphaned_subscription", "net::simple::replicator::remove_race::a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions"]
+- **Scenarios:** ["net::simple::replicator::remove_race::a_stale_partial_removal_still_cleans_up_its_orphaned_subscription", "net::simple::replicator::remove_race::a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions", "net::simple::replicator::remove_race::a_full_removal_cleans_up_the_live_collections_a_pending_add_replaced"]
 
-A removal that commits before a newer one, and applies after it, still unsubscribes the collections its own durable transaction removed: for a partial removal the collections it requested, for a full removal every collection that transaction deleted. A collection a newer change has registered again keeps the subscription it had; one that was not subscribed stays unsubscribed.
+A removal that commits before a newer one, and applies after it, still unsubscribes the collections its own durable transaction removed: for a partial removal the collections it requested, for a full removal every collection that transaction deleted. A removal that displaces the live replicator also unsubscribes every collection that record named, so a full removal that deleted the row of an add not yet applied, which names only the add's collections, leaves none of the replaced collections subscribed. A collection a newer change has registered again keeps the subscription it had, and loses it again when that replicator is removed before the cleanup finishes; one that was not subscribed stays unsubscribed.
 
 # `defra.net.replicator.remove_add_race.chunk_pairing`: A removal leaves no unfiltered chunk collection
 

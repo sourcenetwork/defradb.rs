@@ -694,17 +694,32 @@ impl Blockstore for ConflictOnceBlockstore {
 }
 
 /// Holds one transport call until a test releases it, so another replicator
-/// change can run while it waits.
+/// change can run while it waits. By default every call is held; a hook made
+/// with [`CallHook::holding_call`] holds only the call at that index.
 #[derive(Clone, Default)]
 pub(crate) struct CallHook {
     arrived: Arc<AtomicBool>,
     released: Arc<AtomicBool>,
+    calls: Arc<AtomicUsize>,
+    only_call: Option<usize>,
 }
 
 impl CallHook {
+    /// Hold only the call at `index`, counting from 0; the others pass.
+    pub(crate) fn holding_call(index: usize) -> Self {
+        Self {
+            only_call: Some(index),
+            ..Self::default()
+        }
+    }
+
     /// Announce the call and wait for the release, in bounded steps so a test
     /// that forgets to release fails its own timeout rather than hanging.
     pub(crate) async fn arrive_and_wait(&self) {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.only_call.is_some_and(|only| only != call) {
+            return;
+        }
         self.arrived.store(true, Ordering::SeqCst);
         while !self.released.load(Ordering::SeqCst) {
             crate::rt::time::sleep(Duration::from_millis(1)).await;
@@ -758,6 +773,8 @@ pub(crate) struct NoopTransport {
     subscribe_hook: Option<Arc<CallHook>>,
     /// Holds `unsubscribe` calls before their topic is dropped.
     unsubscribe_hook: Option<Arc<CallHook>>,
+    /// Holds `list_replicators` after it read the registry, before it answers.
+    list_replicators_hook: Option<Arc<CallHook>>,
     /// The newest generation each peer's live record was applied at, so a
     /// fenced snapshot can be refused as stale.
     replicator_generations: Arc<Atom<rapidhash::RapidHashMap<String, u64>>>,
@@ -823,6 +840,7 @@ impl NoopTransport {
             subscribed: Arc::new(Atom::new(Vec::new())),
             subscribe_hook: None,
             unsubscribe_hook: None,
+            list_replicators_hook: None,
             replicator_generations: Arc::new(Atom::new(rapidhash::RapidHashMap::new())),
             publish_open: Arc::new(AtomicBool::new(true)),
             published: Arc::new(Atom::new(Vec::new())),
@@ -885,6 +903,19 @@ impl NoopTransport {
         )
     }
 
+    /// Hold the `list_replicators` call at `index` after it read the registry,
+    /// until the hook is released.
+    pub(crate) fn hold_list_replicators_call(self, index: usize) -> (Self, Arc<CallHook>) {
+        let hook = Arc::new(CallHook::holding_call(index));
+        (
+            Self {
+                list_replicators_hook: Some(Arc::clone(&hook)),
+                ..self
+            },
+            hook,
+        )
+    }
+
     /// The topics currently subscribed.
     pub(crate) fn subscribed_topic_strings(&self) -> Vec<String> {
         self.subscribed
@@ -892,6 +923,12 @@ impl NoopTransport {
             .iter()
             .map(DefraTopic::topic_string)
             .collect()
+    }
+
+    /// Drop every topic without a call, as a join that failed leaves the
+    /// transport holding none while the subscription stays desired.
+    pub(crate) fn forget_topics(&self) {
+        self.subscribed.store(Vec::new());
     }
 
     fn set_connected_peers(&self, peers: Vec<PeerId>) {
@@ -1208,7 +1245,7 @@ impl P2PTransport for NoopTransport {
 
     async fn list_replicators(&self) -> crate::Result<Vec<ReplicatorInfo>> {
         let filters = self.replicator_filters.peek(|filters| filters.clone());
-        Ok(self.replicators.peek(|replicators| {
+        let replicators: Vec<ReplicatorInfo> = self.replicators.peek(|replicators| {
             replicators
                 .iter()
                 .map(|(peer_id, collections)| {
@@ -1220,7 +1257,11 @@ impl P2PTransport for NoopTransport {
                     )
                 })
                 .collect()
-        }))
+        });
+        if let Some(hook) = &self.list_replicators_hook {
+            hook.arrive_and_wait().await;
+        }
+        Ok(replicators)
     }
 
     async fn get_replicator(&self, peer_id: &PeerId) -> crate::Result<Option<ReplicatorInfo>> {
