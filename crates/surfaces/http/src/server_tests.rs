@@ -9,7 +9,11 @@ const OVERSIZED: usize = 64;
 const LIMIT: u64 = 8;
 
 fn server(config: ServerConfig) -> Server {
-    Server::with_config(MockQueryExecutor::new(), config, edge::testing::edge()).with_client_arc(
+    server_on(config, edge::testing::edge())
+}
+
+fn server_on(config: ServerConfig, edge: edge::Edge) -> Server {
+    Server::with_config(MockQueryExecutor::new(), config, edge).with_client_arc(
         std::sync::Arc::new(MockClient::new().without_document_acp()),
     )
 }
@@ -313,4 +317,137 @@ async fn router_construction_includes_extra_routes_without_a_transform() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+fn gated_graphql_request(
+    entered: std::sync::Arc<regolith::sync::Event>,
+    release: std::sync::Arc<regolith::sync::Event>,
+) -> Request<Body> {
+    let stream = async_stream::stream! {
+        entered.set();
+        release.wait().await;
+        yield Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(
+            br#"{"query":"{__typename}"}"#,
+        ));
+    };
+    Request::builder()
+        .method(Method::POST)
+        .uri("/api/v0/graphql")
+        .header("content-type", "application/json")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+/// A bound that passes only once the runtime runs out of work. These tests run
+/// on a paused clock, which moves only while every task is idle: a request
+/// that can reach its handler has done so before the bound passes, and a
+/// request still waiting when it passes is parked, whatever the machine's load.
+/// The requests they spawn carry no deadline of their own (an edge task's
+/// default is shorter than this bound), so the jump cannot end them first.
+const UNTIL_IDLE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+#[test]
+#[mantra_macros::req_test("defra.http.max_concurrent_requests")]
+fn concurrency_limit_holds_second_request_until_first_releases() {
+    edge::testing::paused(|edge| async move {
+        let router = server_on(
+            ServerConfig {
+                max_concurrent_requests: 1,
+                request_timeout: 0,
+                ..Default::default()
+            },
+            edge.clone(),
+        )
+        .router()
+        .expect("router builds");
+
+        let entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let release = std::sync::Arc::new(regolith::sync::Event::new());
+        let first = edge
+            .spawn(
+                router
+                    .clone()
+                    .oneshot(gated_graphql_request(entered.clone(), release.clone())),
+            )
+            .within(std::time::Duration::MAX);
+        entered.wait().await;
+
+        let second_entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let open = std::sync::Arc::new(regolith::sync::Event::new());
+        open.set();
+        let second = edge
+            .spawn(router.oneshot(gated_graphql_request(second_entered.clone(), open)))
+            .within(std::time::Duration::MAX);
+        assert!(
+            nuclei::time::timeout(UNTIL_IDLE, second_entered.wait())
+                .await
+                .is_err(),
+            "second request reached its handler while the single concurrency permit was held"
+        );
+
+        release.set();
+        assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+        assert_eq!(second.await.unwrap().unwrap().status(), StatusCode::OK);
+        assert!(second_entered.is_set());
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.http.max_concurrent_requests")]
+fn cancelled_waiter_does_not_leak_concurrency_permit() {
+    edge::testing::paused(|edge| async move {
+        let router = server_on(
+            ServerConfig {
+                max_concurrent_requests: 1,
+                request_timeout: 0,
+                ..Default::default()
+            },
+            edge.clone(),
+        )
+        .router()
+        .expect("router builds");
+
+        let entered = std::sync::Arc::new(regolith::sync::Event::new());
+        let release = std::sync::Arc::new(regolith::sync::Event::new());
+        let first = edge
+            .spawn(
+                router
+                    .clone()
+                    .oneshot(gated_graphql_request(entered.clone(), release.clone())),
+            )
+            .within(std::time::Duration::MAX);
+        entered.wait().await;
+
+        let mut waiter = Box::pin(
+            router.clone().oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/health-check")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        );
+        assert!(
+            nuclei::time::timeout(UNTIL_IDLE, waiter.as_mut())
+                .await
+                .is_err(),
+            "queued waiter was answered while the single concurrency permit was held"
+        );
+        drop(waiter);
+
+        release.set();
+        assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+
+        let third = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/health-check")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(third.status(), StatusCode::OK);
+    });
 }

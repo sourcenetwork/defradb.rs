@@ -1,23 +1,34 @@
 //! Opens a client connection for the pool: a name looked up, a nuclei
-//! socket connected, TLS negotiated (HTTP/2 or HTTP/1.1 by ALPN), through
-//! the system's proxy when one applies.
+//! socket connected, TLS negotiated (HTTP/2 or HTTP/1.1 by ALPN, HTTP/1.1
+//! alone without the `http2` feature), through the system's proxy when one
+//! applies.
 
+#[cfg(feature = "client")]
 use std::future::{poll_fn, Future};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::pin::{pin, Pin};
+use std::pin::pin;
+#[cfg(feature = "client")]
+use std::pin::Pin;
+#[cfg(feature = "client")]
 use std::sync::Arc;
+#[cfg(feature = "client")]
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use http::Uri;
+#[cfg(feature = "client")]
 use hyper_util::client::legacy::connect::proxy::Tunnel;
+#[cfg(feature = "client")]
 use hyper_util::client::proxy::matcher::Matcher;
 use nuclei::net::TcpStream;
 use rustls::pki_types::ServerName;
+#[cfg(feature = "client")]
 use tower_service::Service;
 
-use crate::stream::{ClientStream, Conn, Stream};
+#[cfg(feature = "client")]
+use crate::stream::Conn;
+use crate::stream::{ClientStream, Stream};
 use crate::tls::{ClientTls, LazyTls, TlsConnector};
 use crate::ConnectError;
 
@@ -30,9 +41,11 @@ pub(crate) mod error;
 const FALLBACK_DELAY: Duration = Duration::from_millis(300);
 
 /// Boxed future returned by [`Resolve::resolve`].
+#[cfg(feature = "client")]
 pub type ResolveFuture<E> = Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, E>> + Send>>;
 
 /// Resolves a host name and port to socket addresses for an HTTP client.
+#[cfg(feature = "client")]
 pub trait Resolve: Send + Sync {
     type Error;
 
@@ -51,12 +64,12 @@ pub async fn connect(uri: &Uri) -> crate::Result<ClientStream> {
         tls,
         connect_timeout: None,
         tcp_keepalive: TcpKeepaliveConfig::default(),
+        #[cfg(feature = "client")]
         proxies: None,
+        #[cfg(feature = "client")]
         resolver: None,
     };
-    Ok(ClientStream(
-        connector.connect(uri.clone()).await?.into_stream(),
-    ))
+    Ok(ClientStream(connector.connect_direct(uri).await?.0))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,10 +105,13 @@ pub(crate) struct Connector {
     pub(crate) tls: LazyTls,
     pub(crate) connect_timeout: Option<Duration>,
     pub(crate) tcp_keepalive: TcpKeepaliveConfig,
+    #[cfg(feature = "client")]
     pub(crate) proxies: Option<Arc<Matcher>>,
+    #[cfg(feature = "client")]
     pub(crate) resolver: Option<Arc<dyn Resolve<Error = io::Error>>>,
 }
 
+#[cfg(feature = "client")]
 impl Service<Uri> for Connector {
     type Response = Conn;
     type Error = ConnectError;
@@ -112,6 +128,22 @@ impl Service<Uri> for Connector {
 }
 
 impl Connector {
+    async fn connect_direct(self, dst: &Uri) -> Result<(Stream, bool), ConnectError> {
+        // Prepare TLS before opening the socket that carries it, so a slow
+        // first load of the system roots cannot outlast the server's
+        // handshake deadline on an already open connection.
+        let tls = match is_https(dst) {
+            true => Some(self.tls.get().await?),
+            false => None,
+        };
+        let stream = self.socket(dst).await?;
+        match tls {
+            Some(connector) => Self::tls_stream(connector, stream, dst).await,
+            None => Ok((stream, false)),
+        }
+    }
+
+    #[cfg(feature = "client")]
     async fn connect(self, dst: Uri) -> Result<Conn, ConnectError> {
         // Prepare TLS before opening the socket that carries it, so a slow
         // first load of the system roots cannot outlast the server's
@@ -127,7 +159,10 @@ impl Connector {
         let Some(intercept) = intercept else {
             let stream = self.socket(&dst).await?;
             return match tls {
-                Some(connector) => Self::tls(connector, stream, &dst).await,
+                Some(connector) => {
+                    let (stream, h2) = Self::tls_stream(connector, stream, &dst).await?;
+                    Ok(Conn::new(stream, h2, false))
+                }
                 None => Ok(Conn::new(stream, false, false)),
             };
         };
@@ -155,7 +190,8 @@ impl Connector {
             .map_err(|source| ConnectError::Proxy {
                 source: Box::new(source),
             })?;
-        Self::tls(connector, tunneled.into_stream(), &dst).await
+        let (stream, h2) = Self::tls_stream(connector, tunneled.into_stream(), &dst).await?;
+        Ok(Conn::new(stream, h2, false))
     }
 
     /// A nuclei socket to `dst`'s host, on the first address it resolves to
@@ -168,12 +204,7 @@ impl Connector {
         let connecting = async {
             let addresses: Vec<SocketAddr> = match host.parse::<IpAddr>() {
                 Ok(ip) => vec![SocketAddr::new(ip, port)],
-                Err(_) => match &self.resolver {
-                    Some(resolver) => resolver.resolve(host.to_owned(), port).await?,
-                    None => nuclei::net::lookup_host((host.to_owned(), port))
-                        .await?
-                        .collect(),
-                },
+                Err(_) => self.resolve_host(host, port).await?,
             };
             if addresses.is_empty() {
                 return Err(io::Error::new(
@@ -194,11 +225,25 @@ impl Connector {
         }
     }
 
-    async fn tls(connector: TlsConnector, stream: Stream, dst: &Uri) -> Result<Conn, ConnectError> {
+    async fn resolve_host(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        #[cfg(feature = "client")]
+        if let Some(resolver) = &self.resolver {
+            return resolver.resolve(host.to_owned(), port).await;
+        }
+        Ok(nuclei::net::lookup_host((host.to_owned(), port))
+            .await?
+            .collect())
+    }
+
+    async fn tls_stream(
+        connector: TlsConnector,
+        stream: Stream,
+        dst: &Uri,
+    ) -> Result<(Stream, bool), ConnectError> {
         let name = ServerName::try_from(host(dst)?.to_owned())?;
         let tls = connector.connect(name, stream).await?;
         let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
-        Ok(Conn::new(Stream::Tls(Box::new(tls)), h2, false))
+        Ok((Stream::Tls(Box::new(tls)), h2))
     }
 }
 
