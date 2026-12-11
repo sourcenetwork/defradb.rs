@@ -47,6 +47,18 @@ pub struct AdmissionSpec {
     pub max_doc_sync_request_doc_ids: Option<usize>,
 }
 
+/// A node's `embedding.provider`, `embedding.model` and `embedding.url`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeEmbedding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 /// How a Rust node paces the initial replay it sends a newly added
 /// replicator: a per-peer bucket of `burst` documents refilled at `rate` per
 /// second. Live pushes and what the node receives keep their own limits.
@@ -100,6 +112,9 @@ pub struct NewNode {
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
+    /// The node's embedding defaults; boxed, so the action enum stays small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Box<NodeEmbedding>>,
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
@@ -161,7 +176,7 @@ pub struct NewNode {
     pub admission: Option<Box<AdmissionSpec>>,
     /// A Rust node that paces its initial replays as given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replay_pacing: Option<ReplayPacing>,
+    pub replay_pacing: Option<Box<ReplayPacing>>,
     /// A Rust node whose app read validator refuses every read of this
     /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -352,6 +367,7 @@ impl Op for NewNode {
         probe.commit_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_txn_retries = None;
+        probe.embedding = None;
         probe.deferred_index_sweep_ms = None;
         probe.vector_memory_budget = None;
         probe.query_timeout_secs = None;
@@ -390,6 +406,18 @@ impl Op for NewNode {
                 Self::name(),
                 state.client_type()
             )));
+        }
+        if self.embedding.is_some() && state.client_type() == ClientType::GoHttp {
+            return Err(Failure::unsupported(format!(
+                "{} argument embedding under {:?}: Go has no node embedding defaults",
+                Self::name(),
+                state.client_type()
+            )));
+        }
+        if self.embedding.is_some() && self.process.is_some() {
+            return Err(Failure::unsupported(
+                "embedding requires a Rust node hosted by the test harness",
+            ));
         }
         self.check_own_process(state.client_type())?;
         self.check_process()?;
@@ -474,6 +502,9 @@ impl Op for NewNode {
             Err(failure) => return Err(failure),
         };
         let local_links = self.local_links(state)?;
+        let (embedding_provider, embedding_model, configured_embedding_url) =
+            self.embedding_defaults(&start);
+        let embedding_url = embedding_url.or(configured_embedding_url);
         let store = start.store;
         let data = self.expected_data.get("configWarnings").map(|_| {
             json!({
@@ -507,10 +538,9 @@ impl Op for NewNode {
                 .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),
-            replay_pacing: self.replay_pacing.clone(),
+            replay_pacing: self.replay_pacing.as_deref().cloned(),
             refused_reads: self.refuse_reads.clone(),
             genesis_read_access: self.genesis_read_access.as_deref().cloned(),
-            embedding_url,
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
@@ -529,6 +559,9 @@ impl Op for NewNode {
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
             max_txn_retries,
+            embedding_provider,
+            embedding_model,
+            embedding_url,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_memory_budget,
             query_timeout: self.query_timeout_secs.map(Duration::from_secs),
@@ -593,6 +626,10 @@ struct CliStart {
     pinc_allowed_peers: Vec<String>,
     /// Warnings about ignored or migrated config keys.
     ignored_keys: Vec<String>,
+    /// The node-level embedding defaults the CLI loaded.
+    embedding_provider: Option<String>,
+    embedding_model: Option<String>,
+    embedding_url: Option<String>,
     /// How many blocks it merges in one go; `None` keeps the harness's default.
     max_merge_depth: Option<usize>,
     /// `--development`; `None` keeps the harness's default.
@@ -687,6 +724,11 @@ fn cli_config_start(
         bootstrap_peers: config.net.peers.clone(),
         pinc_allowed_peers: config.net.pinc_allowed_peers,
         ignored_keys: config.ignored_keys,
+        embedding_provider: (!config.embedding.provider.is_empty())
+            .then(|| config.embedding.provider.clone()),
+        embedding_model: (!config.embedding.model.is_empty())
+            .then(|| config.embedding.model.clone()),
+        embedding_url: (!config.embedding.url.is_empty()).then(|| config.embedding.url.clone()),
         max_merge_depth: Some(config.datastore.max_merge_depth),
         development: Some(config.development),
         node_acp_owner: config.acp.node_owner.clone(),
@@ -727,6 +769,26 @@ impl NewNode {
             config.max_links = max;
         }
         Ok(Some(crate::nodes::NodeLinks { side, config }))
+    }
+
+    /// The node-level embedding defaults: what the scenario names, else what
+    /// the CLI's loader read from its config and flags.
+    fn embedding_defaults(
+        &self,
+        start: &CliStart,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let embedding = self.embedding.as_deref();
+        (
+            embedding
+                .and_then(|embedding| embedding.provider.clone())
+                .or_else(|| start.embedding_provider.clone()),
+            embedding
+                .and_then(|embedding| embedding.model.clone())
+                .or_else(|| start.embedding_model.clone()),
+            embedding
+                .and_then(|embedding| embedding.url.clone())
+                .or_else(|| start.embedding_url.clone()),
+        )
     }
 
     /// Starts the Vera node the test's later nodes share for document ACP,
@@ -936,6 +998,9 @@ impl NewNode {
             bootstrap_peers: Vec::new(),
             pinc_allowed_peers: Vec::new(),
             ignored_keys: Vec::new(),
+            embedding_provider: None,
+            embedding_model: None,
+            embedding_url: None,
             development: None,
             node_acp_owner: None,
             max_merge_depth: None,
@@ -1244,6 +1309,44 @@ mod tests {
             ..Default::default()
         };
         assert!(NewNode::check_own_process_node(ClientType::GoHttp, &go).is_ok());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.node")]
+    fn cli_start_args_supply_embedding_defaults() {
+        let start = cli_config_start(
+            None,
+            &[
+                "--embedding-provider",
+                "ollama",
+                "--embedding-model",
+                "nomic-embed-text",
+                "--embedding-url",
+                "http://localhost:11434/api",
+            ],
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(start.embedding_provider.as_deref(), Some("ollama"));
+        assert_eq!(start.embedding_model.as_deref(), Some("nomic-embed-text"));
+        assert_eq!(
+            start.embedding_url.as_deref(),
+            Some("http://localhost:11434/api")
+        );
+
+        let node = NewNode {
+            embedding: Some(Box::new(NodeEmbedding {
+                provider: Some("openai".into()),
+                model: None,
+                url: None,
+            })),
+            ..Default::default()
+        };
+        let (provider, model, url) = node.embedding_defaults(&start);
+        assert_eq!(provider.as_deref(), Some("openai"));
+        assert_eq!(model.as_deref(), Some("nomic-embed-text"));
+        assert_eq!(url.as_deref(), Some("http://localhost:11434/api"));
     }
 
     /// A CLI-configured node keeps a port its flags name, `defradb start`'s

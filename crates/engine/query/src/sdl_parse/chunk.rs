@@ -203,6 +203,7 @@ impl SdlParser<'_> {
                 continue;
             };
             let embedded = take_embedded_fields(parent, &spec.field)?;
+            let embedding_defaults = parent.directives.embedding_defaults.clone();
             parent.directives.chunked_fields.push(ChunkedField {
                 field_name: spec.field.clone(),
                 max_chars: spec.config.max_chars,
@@ -260,6 +261,7 @@ impl SdlParser<'_> {
                             collection: spec.parent.clone(),
                             field_name: spec.field.clone(),
                         }),
+                        embedding_defaults,
                         ..ParsedTypeDirectives::default()
                     },
                     is_interface: false,

@@ -8807,6 +8807,7 @@ version = "0.5.0"
 dependencies = [
  "cid",
  "defra-core",
+ "mantra-macros",
  "multihash",
  "proptest",
  "rapidhash",

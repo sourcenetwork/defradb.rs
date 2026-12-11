@@ -341,6 +341,29 @@ impl State {
             .and_then(|slot| slot.spec.merge_hold.clone())
     }
 
+    /// Node `name` starts next with no node embedding defaults; refused where
+    /// the restart would keep them (`NodeSpec::fixed_embedding_defaults`).
+    pub fn drop_embedding_defaults(&mut self, name: &str) -> crate::Result<()> {
+        let client = self.client_type();
+        let slot = self
+            .nodes
+            .0
+            .get_mut(name)
+            .ok_or_else(|| Failure::operation(format!("no node {name} to restart")))?;
+        if let Some(reason) = slot
+            .spec
+            .fixed_embedding_defaults(client, slot.node.is_some())
+        {
+            return Err(Failure::unsupported(format!(
+                "Restart argument withoutEmbeddingDefaults on node {name}: {reason}"
+            )));
+        }
+        slot.spec.embedding_provider = None;
+        slot.spec.embedding_model = None;
+        slot.spec.embedding_url = None;
+        Ok(())
+    }
+
     /// Restart node `name`: start it again when it is stopped; stop and start
     /// it when it keeps its data; leave an in-memory node as it is, as Go's
     /// harness does.

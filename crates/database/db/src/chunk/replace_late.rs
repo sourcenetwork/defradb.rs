@@ -430,7 +430,7 @@ where
         let mut first_miss = None;
         let embeddings = &collection.schema().vector_embeddings;
         if !embeddings.is_empty() {
-            let config = self.db.options().embedding_config();
+            let config = self.db.options().embedding_config_for(collection.schema());
             for embedding in embeddings {
                 if let Err(missing) =
                     crate::search::embedding::resolve_embedding_config_checked(embedding, &config)
@@ -438,6 +438,7 @@ where
                     let missing = match missing {
                         crate::search::embedding::MissingEmbeddingConfig::Url => "URL",
                         crate::search::embedding::MissingEmbeddingConfig::Model => "model",
+                        crate::search::embedding::MissingEmbeddingConfig::Provider => "provider",
                     };
                     return Err(MergeError::MergeFailed(format!(
                         "late chunk replacement needs an embedding {missing}. Field: {}.{}",

@@ -11,45 +11,60 @@ impl Node {
         Ok(db::embed_text(self.embedding_config(), text, model).await?)
     }
 
-    /// Run dense-search v1 over an arbitrary collection. A request that
-    /// names no `max_tokens` takes the vector field's `maxTokens`, so the
-    /// query text is cut as the field's documents are; on a parent whose
-    /// `@chunk` field carries the embedding, that is the chunk collection's.
+    /// Run dense-search v1 over an arbitrary collection. The query text
+    /// embeds as the vector field's documents do: with the provider, model
+    /// and URL its `@embedding` resolves through its collection's defaults
+    /// and then the node's, cut to its `maxTokens` unless the request names a
+    /// limit. A request naming another provider or model is refused. On a
+    /// parent whose `@chunk` field carries the embedding, the field is the
+    /// chunk collection's.
     pub async fn hybrid_search_dense(
         &self,
         request: &DenseHybridSearchRequest,
     ) -> Result<DenseHybridSearchResponse> {
-        let field_limit = match request.max_tokens {
-            Some(_) => None,
-            None => {
-                self.vector_field_max_tokens(&request.collection_name, &request.vector_field)?
-            }
+        let Some((defaults, field)) =
+            self.vector_field_embedding(&request.collection_name, &request.vector_field)?
+        else {
+            return Ok(db::hybrid_search_dense(
+                self.runner.as_ref(),
+                self.embedding_config(),
+                None,
+                request,
+            )
+            .await?);
         };
-        let request = match field_limit {
-            Some(tokens) => &DenseHybridSearchRequest {
-                max_tokens: Some(tokens),
-                ..request.clone()
-            },
-            None => request,
-        };
-        Ok(db::hybrid_search_dense(self.runner.as_ref(), self.embedding_config(), request).await?)
+        let config = self
+            .embedding_config()
+            .clone()
+            .with_collection_defaults(&defaults);
+        Ok(db::hybrid_search_dense(self.runner.as_ref(), &config, Some(&field), request).await?)
     }
 
-    /// The `maxTokens` of embedding `field` on `collection`, or on the chunk
-    /// collection that holds it when `collection` has no such field.
-    fn vector_field_max_tokens(&self, collection: &str, field: &str) -> Result<Option<u32>> {
+    /// Embedding `field` of `collection`, or of the chunk collection that
+    /// holds it when `collection` has no such field, with the defaults of
+    /// the collection that holds it.
+    fn vector_field_embedding(
+        &self,
+        collection: &str,
+        field: &str,
+    ) -> Result<
+        Option<(
+            schema::VectorEmbeddingDefaults,
+            schema::VectorEmbeddingDescription,
+        )>,
+    > {
         let Some(collection) = self.get_collection(collection)? else {
             return Ok(None);
         };
-        let limit_of = |version: &schema::CollectionVersion| {
+        let embedding_of = |version: &schema::CollectionVersion| {
             version
                 .vector_embeddings
                 .iter()
                 .find(|embedding| embedding.field_name == field)
-                .and_then(|embedding| embedding.max_tokens)
+                .map(|embedding| (version.vector_embedding_defaults.clone(), embedding.clone()))
         };
         if collection.field_by_name(field).is_some() {
-            return Ok(limit_of(&collection));
+            return Ok(embedding_of(&collection));
         }
         let mut chunks = Vec::new();
         for name in collection.chunk_collection_names() {
@@ -57,7 +72,7 @@ impl Node {
         }
         Ok(collection
             .chunk_embedding(field, &chunks)
-            .and_then(limit_of))
+            .and_then(embedding_of))
     }
 }
 

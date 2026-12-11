@@ -57,8 +57,6 @@ pub struct NodeSpec {
     pub genesis_read_access: Option<crate::actions::GenesisReadAccessSpec>,
     /// The most blocks of one history a merge takes in one go; `None` keeps the default.
     pub max_merge_depth: Option<usize>,
-    /// The model URL the node embeds with when an `@embedding` gives none.
-    pub embedding_url: Option<String>,
     pub accept_truncate: Option<bool>,
     pub expected_truncate_filters: Vec<serde_json::Value>,
     /// The node was configured through the Rust CLI's loader, from a
@@ -119,6 +117,10 @@ pub struct NodeSpec {
     /// How many times the node re-runs a transaction that lost a race, if
     /// not the default.
     pub max_txn_retries: Option<u32>,
+    /// Embedding settings inherited by collections created on this node.
+    pub embedding_provider: Option<String>,
+    pub embedding_model: Option<String>,
+    pub embedding_url: Option<String>,
     pub deferred_index_sweep: Option<Duration>,
     /// The bytes the node's vector indexes may keep in memory between
     /// searches, if not the default.
@@ -314,6 +316,30 @@ impl NodeSpec {
             Some(binary) => binary == ProcessBinary::Rust,
             None => self.needs_rust_node(),
         }
+    }
+
+    /// Why a restart cannot start this node without its node embedding
+    /// defaults, if it cannot: only a Rust node the harness hosts reads them
+    /// from this spec. A node in a process of its own starts from its own
+    /// flags and config, and a running in-memory node restarts in place,
+    /// keeping the defaults it was built with.
+    pub fn fixed_embedding_defaults(
+        &self,
+        client: ClientType,
+        running: bool,
+    ) -> Option<&'static str> {
+        if client == ClientType::GoHttp {
+            return Some("Go has no node embedding defaults");
+        }
+        if self.process.is_some()
+            || (self.own_process && matches!(client, ClientType::RustHttp | ClientType::Cli))
+        {
+            return Some("a node in a process of its own starts from its own flags and config");
+        }
+        if running && self.dir.is_none() {
+            return Some("a running in-memory node restarts in place, keeping its defaults");
+        }
+        None
     }
 }
 
@@ -733,6 +759,12 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(retries) = spec.max_txn_retries {
         builder = builder.with_max_txn_retries(retries);
+    }
+    if let Some(provider) = &spec.embedding_provider {
+        builder = builder.with_embedding_provider(provider.clone());
+    }
+    if let Some(model) = &spec.embedding_model {
+        builder = builder.with_embedding_model(model.clone());
     }
     builder = builder
         .with_store_tuning(spec.store_tuning)
@@ -1487,4 +1519,63 @@ trait UpdateCallback: FnOnce(&mut EventLog) {}
 impl<CallbackImplementation> UpdateCallback for CallbackImplementation where
     CallbackImplementation: FnOnce(&mut EventLog) + ?Sized
 {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A restart drops the node embedding defaults only where the node it
+    /// starts reads them from its spec: a persistent hosted node, or a
+    /// stopped in-memory one.
+    #[test]
+    fn only_a_hosted_node_restarts_without_its_embedding_defaults() {
+        let dir = Some(Arc::new(TempDir::new().unwrap()));
+        let persistent = NodeSpec {
+            dir: dir.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            persistent.fixed_embedding_defaults(ClientType::InProcess, true),
+            None
+        );
+        assert_eq!(
+            persistent.fixed_embedding_defaults(ClientType::Cli, true),
+            None
+        );
+        assert!(persistent
+            .fixed_embedding_defaults(ClientType::GoHttp, true)
+            .is_some());
+
+        let in_memory = NodeSpec::default();
+        assert_eq!(
+            in_memory.fixed_embedding_defaults(ClientType::InProcess, false),
+            None
+        );
+        assert!(in_memory
+            .fixed_embedding_defaults(ClientType::InProcess, true)
+            .is_some());
+
+        let process = NodeSpec {
+            dir: dir.clone(),
+            process: Some(ProcessBinary::Rust),
+            ..Default::default()
+        };
+        assert!(process
+            .fixed_embedding_defaults(ClientType::InProcess, true)
+            .is_some());
+
+        let own_process = NodeSpec {
+            dir,
+            own_process: true,
+            ..Default::default()
+        };
+        assert!(own_process
+            .fixed_embedding_defaults(ClientType::RustHttp, true)
+            .is_some());
+        assert_eq!(
+            own_process.fixed_embedding_defaults(ClientType::InProcess, true),
+            None
+        );
+    }
 }

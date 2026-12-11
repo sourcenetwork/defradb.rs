@@ -9,9 +9,6 @@ use schema::VectorEmbeddingDescription;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434/api";
-const DEFAULT_OPENAI_URL: &str = "https://api.openai.com/v1";
-
 /// Generate and set embedding vectors on a document based on the collection's
 /// vector embedding configuration.
 ///
@@ -130,10 +127,17 @@ fn embedding_keys(
                 );
                 continue;
             }
+            Err(MissingEmbeddingConfig::Provider) => {
+                warn!(
+                    field = %embedding.field_name,
+                    "embedding provider is empty, skipping embedding generation"
+                );
+                continue;
+            }
         };
 
         let input = EmbeddingInput {
-            provider: embedding.provider.clone(),
+            provider: resolved_config.provider.to_string(),
             url: resolved_config.url.to_string(),
             model: resolved_config.model.to_string(),
             api_key: embedding_config.api_key.clone(),
@@ -256,9 +260,10 @@ pub(crate) fn prepared_embedding_request(
         resolve_embedding_config_checked(embedding, config).map_err(|missing| match missing {
             MissingEmbeddingConfig::Url => "embedding URL is empty".to_string(),
             MissingEmbeddingConfig::Model => "embedding model is empty".to_string(),
+            MissingEmbeddingConfig::Provider => "embedding provider is empty".to_string(),
         })?;
     let request = PreparedEmbeddingRequest {
-        provider: embedding.provider.clone(),
+        provider: resolved.provider.to_string(),
         url: resolved.url.to_string(),
         model: resolved.model.to_string(),
         api_key: config.api_key.clone(),
@@ -331,16 +336,14 @@ impl EmbeddingInput {
     }
 }
 
-/// Embed free-form text using DefraDB's v1 embedding contract.
-///
-/// This expects an OpenAI-compatible `/embeddings` endpoint and sends:
-/// `{ "model": "...", "input": "..." }`.
+/// Embed free-form text with the node's embedding provider, as a query
+/// naming no provider does.
 pub async fn embed_text(
     embedding_config: &EmbeddingClientConfig,
     text: &str,
     model: Option<&str>,
 ) -> DbResult<Vec<f64>> {
-    embed_text_with_provider(embedding_config, "openai", text, model).await
+    embed_text_with_provider(embedding_config, "", text, model).await
 }
 
 /// Embed query text in `provider`'s request form, as document embeddings are
@@ -371,17 +374,8 @@ pub async fn embed_text_with_provider(
 }
 
 /// A query text's embedding, through the process's embedding service on
-/// its network runtime: never cached, so each query asks its provider. A
-/// field's `maxTokens` cuts the query text as it cuts the field's documents.
-pub(crate) async fn embed_query(
-    embedding_config: &EmbeddingClientConfig,
-    provider: &str,
-    text: &str,
-    model: Option<&str>,
-    max_tokens: Option<u32>,
-) -> Result<Vec<f64>, EmbeddingCallError> {
-    let input = query_input(embedding_config, provider, text, model, max_tokens)
-        .map_err(EmbeddingCallError::final_error)?;
+/// its network runtime: never cached, so each query asks its provider.
+pub(crate) async fn embed_query(input: EmbeddingInput) -> Result<Vec<f64>, EmbeddingCallError> {
     crate::remote_inputs::shared_embeddings()
         .get(crate::remote_inputs::Embedding::query(input))
         .await
@@ -389,27 +383,120 @@ pub(crate) async fn embed_query(
         .map_err(crate::remote_inputs::embedding_error)
 }
 
-/// What a query's text embeds with: the endpoint the config names and the
-/// model the query names, else the config's.
-fn query_input(
+/// What a query over the vector field `field` embeds its text with: the
+/// settings the field's documents were embedded with
+/// ([`resolve_embedding_config_checked`]), so the query vector and the stored
+/// ones come from one provider and model. A query naming another provider or
+/// model is refused, since its vector could not be compared with the field's.
+/// A query may send to another endpoint, which then gets no API key; the
+/// field's `maxTokens` cuts the text unless the query names a limit.
+pub(crate) fn field_query_input(
+    field: &VectorEmbeddingDescription,
+    embedding_config: &EmbeddingClientConfig,
+    named: QuerySettings<'_>,
+    text: &str,
+) -> Result<EmbeddingInput, String> {
+    let resolved =
+        resolve_embedding_config_checked(field, embedding_config).map_err(|missing| {
+            format!(
+            "{missing}: vector field {} has no complete embedding settings to embed the query with",
+            field.field_name
+        )
+        })?;
+    let differs = |kind: &str, named: Option<&str>, field_value: &str| {
+        named
+            .map(str::trim)
+            .filter(|named| !named.is_empty() && *named != field_value)
+            .map(|named| {
+                format!(
+                    "the query names embedding {kind} {named}, but vector field {} is embedded \
+                     with {field_value}: vectors from another {kind} cannot be compared",
+                    field.field_name
+                )
+            })
+    };
+    if let Some(refusal) = differs("provider", named.provider, resolved.provider)
+        .or_else(|| differs("model", named.model, resolved.model))
+    {
+        return Err(refusal);
+    }
+    let url = named
+        .url
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .unwrap_or(resolved.url);
+    // The node's credential goes only where the field's documents go. The
+    // same normalized form the request itself uses, so an override differing
+    // only by whitespace or a trailing slash keeps it.
+    let api_key = if inputs::embeddings::normalized_embedding_url(url)
+        == inputs::embeddings::normalized_embedding_url(resolved.url)
+    {
+        embedding_config.api_key.clone()
+    } else {
+        String::new()
+    };
+    Ok(EmbeddingInput {
+        provider: resolved.provider.to_string(),
+        url: url.to_string(),
+        model: resolved.model.to_string(),
+        api_key,
+        max_tokens: named
+            .max_tokens
+            .or(field.max_tokens)
+            .filter(|tokens| *tokens > 0),
+        text: text.to_string(),
+        generation: None,
+    })
+}
+
+/// The provider, model, endpoint and input limit a query names, each unset
+/// when it names none.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct QuerySettings<'a> {
+    pub provider: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub url: Option<&'a str>,
+    pub max_tokens: Option<u32>,
+}
+
+/// What a query's text embeds with when it searches no vector field: the
+/// endpoint the config names and the model the query names, else the
+/// config's.
+pub(crate) fn query_input(
     embedding_config: &EmbeddingClientConfig,
     provider: &str,
     text: &str,
     model: Option<&str>,
     max_tokens: Option<u32>,
 ) -> Result<EmbeddingInput, &'static str> {
-    let url = embedding_config.url.trim();
-    if url.is_empty() {
-        return Err("embedding URL is empty");
-    }
     let model = model
         .map(str::trim)
         .filter(|model| !model.is_empty())
         .or_else(|| {
             let default_model = embedding_config.model.trim();
             (!default_model.is_empty()).then_some(default_model)
-        })
-        .ok_or("embedding model is empty")?;
+        });
+    // The same fallbacks a write takes: a provider named by the model or the
+    // endpoint, and a known provider's endpoint when none is configured.
+    let configured = embedding_config.url.trim();
+    let provider = match (provider.trim(), embedding_config.provider.trim()) {
+        // An endpoint nothing identifies takes the OpenAI-compatible form a
+        // query has always used.
+        ("", "") => schema::infer_provider(model.unwrap_or_default(), configured).unwrap_or(
+            match configured {
+                "" => "",
+                _ => "openai",
+            },
+        ),
+        ("", node) => node,
+        (named, _) => named,
+    };
+    // A missing URL is reported before a missing model, as it always was.
+    let url = match configured {
+        "" => schema::default_url(provider).ok_or("embedding URL is empty")?,
+        url => url,
+    };
+    let model = model.ok_or("embedding model is empty")?;
     Ok(EmbeddingInput {
         provider: provider.to_string(),
         url: url.to_string(),
@@ -438,10 +525,13 @@ pub enum MissingEmbeddingConfig {
     Url,
     #[error("embedding model is empty")]
     Model,
+    #[error("embedding provider is empty")]
+    Provider,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ResolvedEmbeddingConfig<'a> {
+    pub provider: &'a str,
     pub url: &'a str,
     pub model: &'a str,
 }
@@ -452,32 +542,38 @@ pub fn resolve_embedding_config<'a>(
 ) -> crate::Result<ResolvedEmbeddingConfig<'a>> {
     resolve_embedding_config_checked(embedding, embedding_config).map_err(crate::Error::from)
 }
+
+/// What `embedding` asks its provider with: the bundle of the nearest layer
+/// naming a setting (the field, the collection's defaults in
+/// `embedding_config.collection`, then the node's), as
+/// `VectorEmbeddingDescription::with_defaults` resolves it. A missing setting
+/// is reported in the order this check always used: the URL, then the
+/// model, then the provider.
 pub(crate) fn resolve_embedding_config_checked<'a>(
     embedding: &'a VectorEmbeddingDescription,
     embedding_config: &'a EmbeddingClientConfig,
 ) -> Result<ResolvedEmbeddingConfig<'a>, MissingEmbeddingConfig> {
-    let url = if !embedding.url.is_empty() {
-        embedding.url.as_str()
-    } else if !embedding_config.url.is_empty() {
-        embedding_config.url.as_str()
-    } else {
-        match embedding.provider.as_str() {
-            "ollama" => DEFAULT_OLLAMA_URL,
-            "openai" => DEFAULT_OPENAI_URL,
-            _ => return Err(MissingEmbeddingConfig::Url),
-        }
-    };
-
-    let model = if embedding.model.is_empty() {
-        embedding_config.model.as_str()
-    } else {
-        embedding.model.as_str()
-    };
-    if model.is_empty() {
+    let resolved = schema::resolve_settings(
+        embedding.settings(),
+        embedding_config.collection.settings(),
+        embedding_config.node_settings(),
+    );
+    if resolved.url.is_empty() {
+        return Err(MissingEmbeddingConfig::Url);
+    }
+    if resolved.model.is_empty() {
         return Err(MissingEmbeddingConfig::Model);
     }
-
-    Ok(ResolvedEmbeddingConfig { url, model })
+    // A bundle that names no supported provider cannot be embedded: the
+    // request would reach no endpoint in a known form.
+    if resolved.provider.is_empty() {
+        return Err(MissingEmbeddingConfig::Provider);
+    }
+    Ok(ResolvedEmbeddingConfig {
+        provider: resolved.provider,
+        url: resolved.url,
+        model: resolved.model,
+    })
 }
 
 impl From<EmbeddingCallError> for Error {
@@ -489,6 +585,105 @@ impl From<EmbeddingCallError> for Error {
 #[cfg(test)]
 #[path = "../../tests/common/http.rs"]
 mod test_http;
+
+#[cfg(test)]
+mod query_input_tests {
+    use super::*;
+
+    fn config(provider: &str, model: &str, url: &str) -> EmbeddingClientConfig {
+        EmbeddingClientConfig {
+            provider: provider.into(),
+            url: url.into(),
+            model: model.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.query")]
+    fn a_query_without_a_url_takes_the_providers_endpoint() {
+        let node = config("ollama", "nomic-embed-text", "");
+        let input = query_input(&node, &node.provider, "rivers", None, None).unwrap();
+        assert_eq!(input.url, "http://localhost:11434/api");
+        assert_eq!(input.provider, "ollama");
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.query")]
+    fn a_query_without_a_provider_or_url_infers_both_from_the_model() {
+        let node = config("", "text-embedding-3-small", "");
+        let input = query_input(&node, "", "rivers", None, None).unwrap();
+        assert_eq!(input.provider, "openai");
+        assert_eq!(input.url, "https://api.openai.com/v1");
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.query")]
+    fn a_query_without_a_provider_takes_the_nodes() {
+        let node = config("ollama", "my-model", "");
+        let input = query_input(&node, "", "rivers", None, None).unwrap();
+        assert_eq!(input.provider, "ollama");
+        assert_eq!(input.url, "http://localhost:11434/api");
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.query")]
+    fn a_query_naming_nothing_known_still_needs_a_url() {
+        let node = config("", "my-model", "");
+        assert_eq!(
+            query_input(&node, "", "rivers", None, None).err(),
+            Some("embedding URL is empty")
+        );
+    }
+
+    /// With neither a URL nor a model, the URL is reported, as before
+    /// shared defaults.
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.query")]
+    fn a_query_with_no_url_or_model_reports_the_url() {
+        let node = config("", "", "");
+        assert_eq!(
+            query_input(&node, "", "rivers", None, None).err(),
+            Some("embedding URL is empty")
+        );
+    }
+
+    /// A query over a vector field takes the bundle the field resolves to,
+    /// not the node's provider: the collection's OpenAI model on an Ollama
+    /// node queries OpenAI at its default endpoint.
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.query")]
+    fn a_field_query_takes_the_collections_bundle_over_the_nodes_provider() {
+        let field =
+            VectorEmbeddingDescription::new("title_v", "", "").with_fields(vec!["title".into()]);
+        let config = config("ollama", "nomic-embed-text", "http://localhost:11434")
+            .with_collection_defaults(&schema::VectorEmbeddingDefaults {
+                model: "text-embedding-3-small".into(),
+                ..Default::default()
+            });
+        let input = field_query_input(&field, &config, QuerySettings::default(), "rivers").unwrap();
+        assert_eq!(input.provider, "openai");
+        assert_eq!(input.model, "text-embedding-3-small");
+        assert_eq!(input.url, "https://api.openai.com/v1");
+    }
+
+    /// A field with nothing to embed with reports the missing setting, in
+    /// the order a write does.
+    #[test]
+    #[mantra_macros::req_test("defra.embedding.defaults.query")]
+    fn a_field_query_with_no_settings_reports_the_url() {
+        let field = VectorEmbeddingDescription::new("title_v", "", "");
+        let error = field_query_input(
+            &field,
+            &config("", "", ""),
+            QuerySettings::default(),
+            "rivers",
+        )
+        .err()
+        .unwrap();
+        assert!(error.starts_with("embedding URL is empty"), "{error}");
+    }
+}
 
 #[cfg(test)]
 mod prepared_input_tests {

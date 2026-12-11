@@ -367,6 +367,10 @@ pub struct StartArgs {
     #[arg(long, env = "DEFRA_EMBEDDING_URL")]
     pub embedding_url: Option<String>,
 
+    /// Embedding provider name used when the schema leaves it empty
+    #[arg(long, env = "DEFRA_EMBEDDING_PROVIDER")]
+    pub embedding_provider: Option<String>,
+
     /// Embedding model name used when schema model is empty
     #[arg(long, env = "DEFRA_EMBEDDING_MODEL")]
     pub embedding_model: Option<String>,
@@ -809,6 +813,9 @@ impl StartArgs {
         }
         if let Some(ref url) = self.embedding_url {
             config.embedding.url = url.clone();
+        }
+        if let Some(ref provider) = self.embedding_provider {
+            config.embedding.provider = provider.clone();
         }
         if let Some(ref model) = self.embedding_model {
             config.embedding.model = model.clone();

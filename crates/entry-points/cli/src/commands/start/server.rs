@@ -103,7 +103,13 @@ impl Node {
             match std::env::var(&config.embedding.api_key_env) {
                 Ok(value) => value,
                 Err(std::env::VarError::NotPresent) => {
-                    if !config.embedding.url.is_empty() || !config.embedding.model.is_empty() {
+                    // Ollama's requests never carry a bearer, so its missing
+                    // key is no warning.
+                    if config.embedding.provider != "ollama"
+                        && (!config.embedding.provider.is_empty()
+                            || !config.embedding.url.is_empty()
+                            || !config.embedding.model.is_empty())
+                    {
                         warn!(
                             env_var = %config.embedding.api_key_env,
                             "embedding API key env var is not set; requests will be sent without Authorization header"
@@ -121,6 +127,7 @@ impl Node {
             }
         };
         db_options = db_options
+            .with_embedding_provider(config.embedding.provider.clone())
             .with_embedding_url(config.embedding.url.clone())
             .with_embedding_model(config.embedding.model.clone())
             .with_embedding_api_key(embedding_api_key);

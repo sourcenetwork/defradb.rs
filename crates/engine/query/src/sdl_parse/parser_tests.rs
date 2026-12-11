@@ -1491,6 +1491,122 @@ fn test_embedding_directive_parses_config() {
 }
 
 #[test]
+fn a_field_naming_its_provider_takes_no_model_from_its_collection() {
+    let sdl = r#"
+        type Document @embedding(model: "nomic-embed-text") {
+            content: String
+            content_v: [Float32!] @embedding(provider: "openai", fields: ["content"])
+        }
+    "#;
+
+    let collections = SdlParser::new(sdl).parse().unwrap();
+    // Only what the SDL states is stored.
+    let stored = &collections[0].vector_embeddings[0];
+    assert_eq!(
+        (
+            stored.provider.as_str(),
+            stored.model.as_str(),
+            stored.url.as_str()
+        ),
+        ("openai", "", "")
+    );
+    assert_eq!(
+        collections[0].vector_embedding_defaults.model,
+        "nomic-embed-text"
+    );
+    assert_eq!(collections[0].vector_embedding_defaults.url, "");
+
+    // A field naming any setting is its own bundle: the collection's model is
+    // not mixed into it, and its provider supplies the endpoint.
+    let resolved = schema::with_resolved_embeddings(
+        &collections[0],
+        &schema::VectorEmbeddingDefaults::default(),
+    );
+    let embedding = &resolved.vector_embeddings[0];
+    assert_eq!(embedding.provider, "openai");
+    assert_eq!(embedding.model, "");
+    assert_eq!(embedding.url, "https://api.openai.com/v1");
+}
+
+#[test]
+fn node_defaults_do_not_change_the_stored_collection() {
+    let sdl = r#"
+        type Document {
+            content: String
+            content_v: [Float32!] @embedding(fields: ["content"])
+        }
+    "#;
+    let collections = SdlParser::new(sdl).parse().unwrap();
+    let stored = &collections[0].vector_embeddings[0];
+    assert_eq!((stored.provider.as_str(), stored.model.as_str()), ("", ""));
+
+    let model_a = schema::VectorEmbeddingDefaults {
+        provider: "openai".into(),
+        model: "model-a".into(),
+        url: String::new(),
+    };
+    let resolved = schema::with_resolved_embeddings(&collections[0], &model_a);
+    assert_eq!(resolved.vector_embeddings[0].model, "model-a");
+    assert_eq!(resolved.version_id, collections[0].version_id);
+}
+
+#[test]
+fn a_type_level_embedding_warns_about_field_arguments() {
+    let sdl = r#"
+        type Document @embedding(model: "nomic-embed-text", fields: ["content"], template: "x") {
+            content: String
+        }
+    "#;
+
+    let output = parse_sdl_with_warnings(sdl).unwrap();
+    let ignored: Vec<_> = output
+        .warnings
+        .iter()
+        .filter_map(|warning| match warning {
+            ParseWarning::UnknownDirectiveArgument {
+                directive_name,
+                argument_name,
+                field_name: None,
+                ..
+            } if directive_name == "embedding" => Some(argument_name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ignored, ["fields", "template"]);
+    assert_eq!(
+        output.collections[0].vector_embedding_defaults.model,
+        "nomic-embed-text"
+    );
+}
+
+/// `maxTokens` is a field setting the type-level form drops too, so it is
+/// reported rather than silently lost.
+#[test]
+fn a_type_level_embedding_warns_about_max_tokens() {
+    let sdl = r#"
+        type Document @embedding(model: "nomic-embed-text", maxTokens: 512) {
+            content: String
+        }
+    "#;
+
+    let output = parse_sdl_with_warnings(sdl).unwrap();
+    let ignored: Vec<_> = output
+        .warnings
+        .iter()
+        .filter_map(|warning| match warning {
+            ParseWarning::UnknownDirectiveArgument {
+                directive_name,
+                argument_name,
+                field_name: None,
+                ..
+            } if directive_name == "embedding" => Some(argument_name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ignored, ["maxTokens"]);
+}
+
+#[test]
 fn test_embedding_directive_unknown_argument_emits_warning() {
     let sdl = r#"
         type Document {
