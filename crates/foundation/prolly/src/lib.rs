@@ -11,8 +11,16 @@
 //!
 //! `proofs/lean/ProllyTree.lean` proves chunking, history independence, the
 //! one-pass [`Builder`], the windowed edit walked up to the root with the
-//! single-child collapse, [`diff()`]'s walk and the node encoding. The sync
-//! protocol this tree serves is modeled in `proofs/tla/ProllySync.tla`.
+//! single-child collapse, [`diff()`]'s walk and the node encoding.
+//!
+//! `proofs/lean/ProllyRemoteWalk.lean` proves that a completed run of
+//! [`RemoteWalk`]'s abstract walk reports what [`diff()`] does, under its store
+//! assumptions. It does not cover the page and frontier protocol (the work
+//! budget, the reservation, a dropped call) and does not prove the walk ends;
+//! `proofs/tla/ProllyRemoteWalk.tla` models that protocol, and the Rust tests
+//! run the walk to its end.
+//!
+//! The sync protocol this tree serves is modeled in `proofs/tla/ProllySync.tla`.
 
 pub mod build;
 pub mod cache;
@@ -23,6 +31,7 @@ mod edit;
 pub mod error;
 pub mod hash;
 pub mod node;
+pub mod remote_walk;
 pub mod store;
 pub mod tree;
 
@@ -33,5 +42,6 @@ pub use diff::{diff, Difference};
 pub use error::{Error, Result};
 pub use hash::Hash;
 pub use node::{Item, Node, MAX_CHUNK_BYTES};
+pub use remote_walk::{Fault, Occupancy, Progress, RemoteWalk, MAX_LEVEL};
 pub use store::{MemStore, Store};
 pub use tree::Tree;
