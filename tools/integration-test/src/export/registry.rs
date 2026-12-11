@@ -114,6 +114,7 @@ registry! {
     AddReplicator => [v("replicator.add")],
     AddView => [v("view.add")],
     Await => [v("schema.awaitPatch")],
+    CorruptCollectionDefinition => [v("collection.corruptDefinition")],
     Benchmark => [v("query.benchmarkIndex")],
     Close => [v("node.stopForRestart").all(&["keepData"]).implied(&[("keepData", "true")]), v("node.close")],
     ConfigureMigration => [v("migration.set")],
