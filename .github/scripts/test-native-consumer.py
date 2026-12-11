@@ -321,8 +321,8 @@ class Tests(unittest.TestCase):
         harness.write_text(SDK + HARNESS)
         sdk.write_text(SDK.replace('vera-domain = "0.1.2"', 'vera-domain="0.1.2"  # published') + LIGHT_CLIENT)
         self.assertEqual(driver.revision(self.root), PIN)
-        # A dev-dependency may declare the same crate again at the same version, with a features
-        # list, so a test can build the crate's test-only API. Any other form stays refused.
+        # A dependency may also select features or disable default-features at the same published
+        # version. Any other form (source overrides, non-bool default-features, etc.) stays refused.
         for accepted in (
             '[dev-dependencies]\n"vera-client" = "0.1.2"\n',
             '[dev-dependencies]\nvera-client = { version = "0.1.2" }\n',
@@ -330,6 +330,7 @@ class Tests(unittest.TestCase):
             '[dev-dependencies.vera-client]\nversion = "0.1.2"\n',
             '[dev-dependencies]\nsdk = { version = "0.1.2", "package" = \'vera-domain\' }\n',
             '[dev-dependencies]\nvera-domain = { version = "0.1.2", features = ["testing"] }\n',
+            '[dev-dependencies]\nvera-domain = { version = "0.1.2", default-features = false }\n',
         ):
             sdk.write_text(SDK + LIGHT_CLIENT + accepted)
             with self.subTest(accepted=accepted):
@@ -343,7 +344,8 @@ class Tests(unittest.TestCase):
             '[dev-dependencies.sdk]\npackage = "vera-client"\nversion = "9.9.9"\n',
             '[dev-dependencies]\nvera-domain = { version = "0.1.2", features = "testing" }\n',
             '[dev-dependencies]\nvera-domain = { version = "0.1.2", features = [1] }\n',
-            '[dev-dependencies]\nvera-domain = { version = "0.1.2", default-features = false }\n',
+            '[dev-dependencies]\nvera-domain = { version = "0.1.2", default-features = "false" }\n',
+            '[dev-dependencies]\nvera-domain = { version = "0.1.2", optional = true }\n',
             '[dev-dependencies]\nvera-domain = { version = "0.1.2", path = "../vera-domain" }\n',
             '[dev-dependencies]\nvera-domain = { version = "0.1.2", git = "' + URL + '", rev = "' + PIN + '" }\n',
         ):

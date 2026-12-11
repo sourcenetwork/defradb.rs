@@ -56,6 +56,10 @@ assert_present cli pinc
 # transport.
 assert_absent defra-node pinc
 assert_absent db pinc --no-default-features --features native
+# Vera clients stay off arkworks (vera-client default features).
+assert_absent defra-node ark-bls12-381
+assert_absent defra-node ark-ff
+assert_absent defra-node ark-bls12-381 --features embedded-vera
 
 # Lean local-ACP + native host. No Vera, no Wasmtime, no transport. Its TLS
 # stack runs on AWS-LC, which offers the hybrid key exchange.
