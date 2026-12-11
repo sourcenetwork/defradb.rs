@@ -45,7 +45,5 @@ pub(crate) fn forget_cached_collections<S>(txn: &DbTxn<S>)
 where
     S: Store,
 {
-    for name in txn.cached_collection_names() {
-        txn.uncache_collection(&name);
-    }
+    txn.invalidate_cached_collections();
 }

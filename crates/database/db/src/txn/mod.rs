@@ -89,6 +89,42 @@ pub(crate) struct OwedAcpRegistration {
     schemas: Vec<CollectionVersion>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RegisteredAcpObject {
+    policy_id: String,
+    resource: String,
+    object_id: String,
+}
+
+impl RegisteredAcpObject {
+    pub(crate) fn new(policy_id: String, resource: String, object_id: String) -> Self {
+        Self {
+            policy_id,
+            resource,
+            object_id,
+        }
+    }
+
+    pub(crate) fn policy_id(&self) -> &str {
+        &self.policy_id
+    }
+
+    pub(crate) fn resource(&self) -> &str {
+        &self.resource
+    }
+
+    pub(crate) fn object_id(&self) -> &str {
+        &self.object_id
+    }
+}
+
+/// A registration that failed, with the objects the provider registered
+/// before the one that failed, which the caller must undo if it gives up.
+pub(crate) struct PartialRegistration {
+    pub(crate) error: Error,
+    pub(crate) registered: Vec<RegisteredAcpObject>,
+}
+
 impl OwedAcpRegistration {
     /// The collections whose ACP objects it registers.
     pub(crate) fn object_ids(&self) -> Vec<String> {
@@ -99,7 +135,57 @@ impl OwedAcpRegistration {
             .collect()
     }
 
+    fn new(
+        context: &defra_core::RequestContext,
+        acp: Arc<dyn acp::DocumentACP>,
+        creator: identity::Did,
+        schemas: Vec<CollectionVersion>,
+    ) -> Self {
+        let request_bearer_token = context.bearer_token_for(creator.as_str());
+        Self {
+            acp,
+            creator,
+            request_bearer_token,
+            shared_transport_sentinel: context.shared_transport_sentinel().cloned(),
+            schemas,
+        }
+    }
+
+    fn has_work(&self) -> bool {
+        self.shared_transport_sentinel.is_some()
+            || self
+                .schemas
+                .iter()
+                .any(|schema| schema.is_branchable && schema.policy.is_some())
+    }
+
+    fn matches_schemas(&self, schemas: &[CollectionVersion]) -> bool {
+        fn targets(
+            schemas: &[CollectionVersion],
+        ) -> impl Iterator<Item = (&str, bool, Option<&schema::PolicyDescription>)> {
+            schemas.iter().map(|schema| {
+                (
+                    schema.collection_id.as_str(),
+                    schema.is_branchable,
+                    schema.policy.as_ref(),
+                )
+            })
+        }
+        targets(&self.schemas).eq(targets(schemas))
+    }
+
     pub(crate) async fn run(self) -> Result<()> {
+        self.run_keeping_prefix()
+            .await
+            .map(|_| ())
+            .map_err(|partial| partial.error)
+    }
+
+    /// [`Self::run`], answering on failure which objects the provider
+    /// registered before the one that failed.
+    pub(crate) async fn run_keeping_prefix(
+        self,
+    ) -> std::result::Result<Vec<RegisteredAcpObject>, Box<PartialRegistration>> {
         let creator = self.creator;
         let schemas = self.schemas;
         let restoration = self.shared_transport_sentinel;
@@ -112,6 +198,7 @@ impl OwedAcpRegistration {
                 // registered together: an external provider applies them as
                 // one list. One that two schemas name is registered once.
                 let mut owed: Vec<acp::AcpObject<'_>> = Vec::new();
+                let mut registered = Vec::new();
                 for schema in &schemas {
                     if let Some(query) = &restoration {
                         let matching = schemas.len() == 1
@@ -121,9 +208,27 @@ impl OwedAcpRegistration {
                             && schema.policy.as_ref().is_some_and(|policy| {
                                 policy.id == query.policy && policy.resource_name == query.resource
                             });
-                        if !matching || !acp.verify_transport_sentinel(query).await? {
-                            return Err(acp::Error::PermissionDenied(
-                                "shared transport sentinel evidence does not match".into(),
+                        // Local evidence settles a mismatch before the
+                        // provider is asked: its error would otherwise
+                        // replace the refusal the evidence already decides.
+                        if !matching {
+                            return Err((
+                                acp::Error::PermissionDenied(
+                                    "shared transport sentinel evidence does not match".into(),
+                                ),
+                                Vec::new(),
+                            ));
+                        }
+                        let verified = acp
+                            .verify_transport_sentinel(query)
+                            .await
+                            .map_err(|error| (error, Vec::new()))?;
+                        if !verified {
+                            return Err((
+                                acp::Error::PermissionDenied(
+                                    "shared transport sentinel evidence does not match".into(),
+                                ),
+                                Vec::new(),
                             ));
                         }
                         continue;
@@ -133,19 +238,110 @@ impl OwedAcpRegistration {
                         Some(&creator),
                         schema,
                     )
-                    .await?
+                    .await
+                    .map_err(|error| (error, Vec::new()))?
                     {
                         if !owed.contains(&object) {
                             owed.push(object);
+                            registered.push(RegisteredAcpObject {
+                                policy_id: object.policy_id.to_owned(),
+                                resource: object.resource.to_owned(),
+                                object_id: object.object_id.to_owned(),
+                            });
                         }
                     }
                 }
-                acp.register_objects(&creator, &owed)
-                    .await
-                    .map_err(|error| match error {
-                        acp::Error::Registration(failure) => failure.error,
-                        other => other,
-                    })
+                if owed.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    match acp.register_objects(&creator, &owed).await {
+                        Ok(()) => Ok(registered),
+                        Err(acp::Error::Registration(failure)) => {
+                            registered.truncate(failure.index);
+                            Err((failure.error, registered))
+                        }
+                        Err(error) => Err((error, Vec::new())),
+                    }
+                }
+            },
+        )
+        .await
+        .map_err(|(error, registered)| {
+            Box::new(PartialRegistration {
+                error: Error::from(error),
+                registered,
+            })
+        })
+    }
+
+    /// Unregister `objects` for `creator` with the authority the caller's
+    /// record holds, as an owed registration presents its own
+    /// (`ExternalDocumentAcp::presenting`): a delegation is presented bound to
+    /// a request only when it was recorded that way, and every other shape as
+    /// the plain bearer it is. `None` presents nothing: the node has no
+    /// authority for the DID and the provider refuses the call.
+    pub(crate) async fn unregister_with_authority(
+        acp: Arc<dyn acp::DocumentACP>,
+        creator: identity::Did,
+        objects: Vec<RegisteredAcpObject>,
+        authority: Option<acp::OwedAuthority>,
+        request_bound: bool,
+    ) -> Result<()> {
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let token = match authority {
+            Some(acp::OwedAuthority::Delegation { token }) => Some(token),
+            Some(acp::OwedAuthority::NodeKey) | None => None,
+        };
+        let context = match (token, request_bound) {
+            (Some(token), true) => defra_core::RequestContext::default()
+                .with_request_delegation(creator.to_string(), token),
+            (token, _) => {
+                defra_core::RequestContext::default().with_bearer(Some(creator.to_string()), token)
+            }
+        };
+        Self::unregister(&context, acp, creator, objects).await
+    }
+
+    pub(crate) async fn unregister(
+        context: &defra_core::RequestContext,
+        acp: Arc<dyn acp::DocumentACP>,
+        creator: identity::Did,
+        objects: Vec<RegisteredAcpObject>,
+    ) -> Result<()> {
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let request_bearer_token = context.bearer_token_for(creator.as_str());
+        acp::with_request_bearer(
+            &acp,
+            Some(creator.to_string()),
+            request_bearer_token,
+            |acp| async move {
+                for object in objects {
+                    match acp
+                        .archive_doc_object(
+                            &creator,
+                            &object.policy_id,
+                            &object.resource,
+                            &object.object_id,
+                        )
+                        .await
+                    {
+                        Ok(()) => {}
+                        Err(acp::Error::UnsupportedArchive) => {
+                            acp.unregister_doc_object(
+                                &object.policy_id,
+                                &object.resource,
+                                &object.object_id,
+                            )
+                            .await?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok::<(), acp::Error>(())
             },
         )
         .await
@@ -960,6 +1156,12 @@ where
         self.catalog.remove(name);
     }
 
+    /// Drops cached collection definitions while keeping the staged creations
+    /// this transaction still needs for validation.
+    pub(crate) fn invalidate_cached_collections(&self) {
+        self.catalog.invalidate();
+    }
+
     /// The collection `name` as this transaction has it cached, without
     /// loading it: the pinned version when one carries that name.
     pub fn cached_collection(&self, name: &str) -> Option<Collection> {
@@ -996,13 +1198,19 @@ where
     }
 
     /// Mark a collection as created inside this transaction.
-    pub fn mark_collection_created(&self, collection_id: impl Into<String>) {
-        self.catalog.mark_created(collection_id.into());
+    pub fn mark_collection_created(&self, collection: &Collection) {
+        self.catalog.mark_created(collection);
     }
 
     /// Check whether a collection was created inside this transaction.
     pub fn was_collection_created(&self, collection_id: &str) -> bool {
         self.catalog.was_created(collection_id)
+    }
+
+    /// The downsample collections created inside this transaction, which the
+    /// database's own catalog does not hold until the commit.
+    pub(crate) fn created_downsamples(&self) -> Vec<Collection> {
+        self.catalog.created_downsamples()
     }
 
     /// Load the collection and its index-action state from this transaction's
@@ -1145,14 +1353,33 @@ where
         if schemas.is_empty() {
             return;
         }
-        let request_bearer_token = context.bearer_token_for(creator.as_str());
-        self.catalog.owe(OwedAcpRegistration {
-            acp,
-            creator,
-            request_bearer_token,
-            shared_transport_sentinel: context.shared_transport_sentinel().cloned(),
-            schemas,
-        });
+        self.catalog
+            .owe(OwedAcpRegistration::new(context, acp, creator, schemas));
+    }
+
+    /// Settle local registrations in the view attempt. An external provider
+    /// must be called by the request after the attempt has released its reads.
+    async fn prepare_view_collection_registrations(
+        &self,
+        prepared: &[Vec<CollectionVersion>],
+    ) -> Result<()> {
+        for mut registration in self.catalog.take_owed() {
+            if !registration.has_work() {
+                continue;
+            }
+            if let Some(scoped) = registration.acp.bind_transaction(self.acpstore()?) {
+                registration.acp = scoped;
+                registration.run().await?;
+            } else if !prepared
+                .iter()
+                .any(|input| registration.matches_schemas(input))
+            {
+                // Inputs belong to this request only, so its creator, provider,
+                // bearer and sentinel are fixed across all attempts.
+                return Err(Error::ViewCollectionAcpInput(registration.schemas));
+            }
+        }
+        Ok(())
     }
 
     /// Run the staged collection ACP registrations whose ACP joins this

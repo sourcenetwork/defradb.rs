@@ -4,6 +4,7 @@
 
 use std::future::{poll_fn, Future};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -55,11 +56,12 @@ where
     }
 
     /// The first pass after open is a sweep: requests made before a crash are gone.
-    pub(crate) async fn settle<S>(&mut self, db: &DB<S>, kinds: &[Box<dyn Drive<S>>])
+    pub(crate) async fn settle<S>(&mut self, db: &Arc<DB<S>>, kinds: &[Box<dyn Drive<S>>])
     where
         S: Store + 'static,
     {
         let targets = self.run(db, kinds, Scope::Sweep).await;
+        db.resume_view_acp_cleanup().await;
         self.settle_reindexes(db, kinds, true).await;
         if targets > 0 {
             tracing::info!(targets, "owed work waited at open; doing it");
@@ -86,7 +88,7 @@ where
     /// Runs the pass a wake calls for. Returns whether it was the sweep.
     pub(crate) async fn serve<S>(
         &mut self,
-        db: &DB<S>,
+        db: &Arc<DB<S>>,
         kinds: &[Box<dyn Drive<S>>],
         wake: Wake,
     ) -> bool
@@ -96,6 +98,7 @@ where
         match wake {
             Wake::Sweep => {
                 self.run(db, kinds, Scope::Sweep).await;
+                db.resume_view_acp_cleanup().await;
                 self.settle_reindexes(db, kinds, true).await;
                 true
             }

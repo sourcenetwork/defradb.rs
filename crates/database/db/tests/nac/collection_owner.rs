@@ -852,30 +852,17 @@ fn a_views_collections_record_their_owner() {
             .await
             .unwrap();
 
-        let select = query::parse_query_with_limits(
-            "query { Orders { total } }",
-            None,
-            query::QueryLimits::default(),
-        )
-        .unwrap()
-        .remove(0);
-        let mut view = query::parse_sdl("type Totals { total: Int }")
-            .unwrap()
-            .remove(0);
-        view.query = Some(schema::QuerySource::new(query::select_to_go_json(&select)));
-
-        // Through the view call the HTTP edge runs, not the low-level create.
+        // Through the view call the HTTP edge runs, not the low-level create,
+        // in the explicit transaction the context names.
         let registry = DbTransactionRegistry::new(Arc::clone(&node.db));
         let handle = registry.begin_as(&acting(ALICE), false).await.unwrap();
         let created = registry
-            .add_view_in_txn(
-                &acting(ALICE),
-                handle.as_str(),
-                vec![view],
+            .add_view(
+                &acting(ALICE).with_txn(Some(handle.as_str().parse().unwrap())),
+                "Orders { total }",
+                "type Totals { total: Int }",
                 None,
-                Some(did(ALICE)),
-                Vec::new(),
-                Vec::new(),
+                Default::default(),
             )
             .await
             .unwrap();

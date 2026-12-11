@@ -271,8 +271,9 @@ where
         }
 
         // Add to transaction's cache
-        txn.cache_collection(Collection::new(schema.clone(), txn.crdts().clone()));
-        txn.mark_collection_created(collection_id.clone());
+        let collection = Collection::new(schema.clone(), txn.crdts().clone());
+        txn.cache_collection(collection.clone());
+        txn.mark_collection_created(&collection);
 
         tracing::info!(
             collection_name = %name,

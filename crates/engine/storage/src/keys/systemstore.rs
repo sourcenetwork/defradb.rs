@@ -21,6 +21,9 @@ pub const AT_REST_REWRITE_KEY: &[u8] = b"/system/at_rest_rewrite";
 /// Start of every owed-reindex key; the collection ID follows.
 pub const REINDEX_OWED_PREFIX: &[u8] = b"/reindex/owed/";
 
+/// Start of every durable view ACP cleanup key; the object ID follows.
+pub const VIEW_ACP_CLEANUP_PREFIX: &[u8] = b"/view/acp-cleanup/";
+
 /// The starts of every key a transaction's collection view is read from: a
 /// collection's name, definition, versions and short ID (`/collection/`),
 /// its index actions (`/a/`) and its owed reindex. A transaction counts its
@@ -78,6 +81,31 @@ impl InvalidSchemaVersion {
             "the committed schema version is not an eight-byte non-negative counter \
              ({length} bytes); the store was written by another build"
         )
+    }
+}
+
+/// A view ACP object whose registration must be undone after an AddView that
+/// did not commit. The key is the object ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewAcpCleanupKey {
+    pub object_id: String,
+}
+
+impl ViewAcpCleanupKey {
+    pub fn new(object_id: impl Into<String>) -> Self {
+        Self {
+            object_id: object_id.into(),
+        }
+    }
+
+    pub fn prefix() -> Vec<u8> {
+        VIEW_ACP_CLEANUP_PREFIX.to_vec()
+    }
+}
+
+impl Key for ViewAcpCleanupKey {
+    fn bytes(&self) -> Vec<u8> {
+        [VIEW_ACP_CLEANUP_PREFIX, self.object_id.as_bytes()].concat()
     }
 }
 
@@ -837,6 +865,13 @@ impl Key for IndexIDSequenceKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_cleanup_key_lives_under_its_prefix() {
+        let key = ViewAcpCleanupKey::new("view-id").bytes();
+        assert!(key.starts_with(ViewAcpCleanupKey::prefix().as_slice()));
+        assert!(key.ends_with(b"view-id"));
+    }
 
     /// Every key a collection view is read from counts as a catalog key: a
     /// collection's name, definition, versions and short ID, its index

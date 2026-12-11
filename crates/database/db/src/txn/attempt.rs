@@ -104,10 +104,10 @@ where
     fn run<'a>(&'a mut self, retry: &'a mut dyn RetryTxn) -> RetryAttemptFuture<'a> {
         Box::pin(async move {
             let io = retry.begin_attempt_io()?;
-            let txn: LentTxn<S> = Arc::new(self.db.new_db_txn(
+            let mut txn: LentTxn<S> = Arc::new(self.db.new_db_txn(
                 datastore::BasicTxn::from_retry_attempt_io(io, 0, self.db.crdts().clone()),
             ));
-            let value = (self.run)(&txn)
+            let value = (self.run)(&mut txn)
                 .await
                 .map_err(|error| RetryAttemptError::Abort(Box::new(error)))?;
             let txn = Arc::try_unwrap(txn).map_err(|_| {
