@@ -577,6 +577,82 @@ fn a_legacy_view_attempt_survives_a_miss_but_accepts_its_exact_handoff() {
 
 #[test]
 #[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
+fn a_deleted_worker_handoff_is_retired_from_its_durable_db_receipt_after_reopen() {
+    workers::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let provider = RemoteAcp::new();
+        let journal = acp::ViewJournalId::from_bytes([8; 16]);
+        provider.view_journal.set(journal).unwrap();
+        let id = acp::AppAttemptId::from_bytes([9; 16]);
+        let receipt = acp::VeraRegistrationReceipt {
+            deployment: 7, submission: [17; 32], revision: 19,
+            execution_block: Some([23; 32]), sequence: 3,
+        };
+        let handoff = acp::ViewRegistrationHandoff { id, receipt, created: true };
+        {
+            let store = Arc::new(storage::RegolithStore::open(directory.path()).unwrap());
+            let node = super::external_registration::node(
+                store.clone(), super::external_registration::gate(&provider, store.clone()), false,
+            ).await;
+            let object = serde_json::json!({
+                "policy_id": "remote-policy", "resource": "users", "object_id": "released-view"
+            });
+            let cleanup = serde_json::json!({
+                "AwaitingEvidence": {
+                    "creator": alice().to_string(),
+                    "candidates": [&object],
+                    "owned": [],
+                    "attempts": [{"id": id, "objects": [&object], "handoff": null, "dispatch": {"Released": journal}}],
+                }
+            });
+            let txn = node.db.new_txn(false).await.unwrap();
+            let key = [b"/view-outcome/cleanup/".as_slice(), &1_u64.to_be_bytes()].concat();
+            txn.systemstore().unwrap().set(&key, &serde_json::to_vec(&cleanup).unwrap()).await.unwrap();
+            txn.commit().await.unwrap();
+            provider.view_handoffs.insert(id, handoff);
+            provider.lose_view_ack.store(true, Ordering::SeqCst);
+
+            let error = node.db.resume_view_actions().await.unwrap_err();
+            assert!(error.to_string().contains("handoff acknowledgment lost"), "{error}");
+            assert!(!provider.view_handoffs.contains_key(&id));
+            let cleanup = standalone_cleanup(&store).await.unwrap();
+            assert_eq!(
+                cleanup["AwaitingEvidence"]["attempts"][0]["handoff"],
+                serde_json::to_value(handoff).unwrap()
+            );
+            drop(node);
+            store.close().await.unwrap();
+        }
+        let store = Arc::new(storage::RegolithStore::open(directory.path()).unwrap());
+        {
+            let replacement = RemoteAcp::new();
+            replacement.view_journal.set(acp::ViewJournalId::from_bytes([10; 16])).unwrap();
+            let node = super::external_registration::node(
+                store.clone(), super::external_registration::gate(&replacement, store.clone()), false,
+            ).await;
+            node.db.resume_view_actions().await.unwrap();
+            assert_eq!(replacement.view_ack_calls.load(Ordering::SeqCst), 0);
+            let cleanup = standalone_cleanup(&store).await.unwrap();
+            assert_eq!(cleanup["AwaitingEvidence"]["attempts"][0]["id"], serde_json::to_value(id).unwrap());
+            assert_eq!(
+                cleanup["AwaitingEvidence"]["attempts"][0]["handoff"],
+                serde_json::to_value(handoff).unwrap()
+            );
+        }
+        let node = super::external_registration::node(
+            store.clone(), super::external_registration::gate(&provider, store.clone()), false,
+        ).await;
+        node.db.resume_view_actions().await.unwrap();
+        let cleanup = standalone_cleanup(&store).await.unwrap();
+        assert_eq!(cleanup["AwaitingAuthority"]["receipts"][0][1], serde_json::to_value(receipt).unwrap());
+        assert!(!provider.view_handoffs.contains_key(&id));
+        assert_eq!(provider.view_ack_calls.load(Ordering::SeqCst), 2);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.view.add_checks.acp_cleanup.partial")]
 fn a_live_view_keeps_unattributed_cleanup_owed_without_a_refresh_action() {
     workers::block_on(async {
         let store = Arc::new(storage::RegolithStore::in_memory().unwrap());

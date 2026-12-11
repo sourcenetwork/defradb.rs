@@ -112,6 +112,8 @@ pub(super) struct RemoteAcp {
     pub(super) view_journal: regolith::sync::OnceCell<acp::ViewJournalId>,
     pub(super) view_handoffs:
         HopscotchMap<acp::AppAttemptId, acp::ViewRegistrationHandoff, rapidhash::fast::RandomState>,
+    pub(super) lose_view_ack: AtomicBool,
+    pub(super) view_ack_calls: AtomicUsize,
     /// Documents another settler registers to the caller just before the
     /// next registration request reaches the provider.
     raced: SegQueue<String>,
@@ -176,6 +178,8 @@ impl RemoteAcp {
             single_view_receipt: regolith::sync::OnceCell::new(),
             view_journal: regolith::sync::OnceCell::new(),
             view_handoffs: HopscotchMap::with_hasher(rapidhash::fast::RandomState::default()),
+            lose_view_ack: AtomicBool::new(false),
+            view_ack_calls: AtomicUsize::new(0),
             raced: SegQueue::new(),
             refuse_held: AtomicBool::new(false),
             archives: AtomicBool::new(false),
@@ -600,7 +604,15 @@ impl DocumentACP for RemoteAcp {
         &self,
         handoff: acp::ViewRegistrationHandoff,
     ) -> acp::Result<()> {
-        assert_eq!(self.view_handoffs.remove(&handoff.id), Some(handoff));
+        self.view_ack_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(retained) = self.view_handoffs.remove(&handoff.id) {
+            assert_eq!(retained, handoff);
+            if self.lose_view_ack.swap(false, Ordering::SeqCst) {
+                return Err(acp::Error::ProviderUnavailable(
+                    "handoff acknowledgment lost".into(),
+                ));
+            }
+        }
         Ok(())
     }
 

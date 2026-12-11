@@ -505,12 +505,30 @@ where
         let mut resolved = RapidHashSet::default();
         let mut verified = RapidHashSet::default();
         let mut examined = RapidHashSet::default();
+        let journal = provider.view_journal_id();
         for attempt in &mut attempts {
             examined.extend(attempt.objects.iter().cloned());
-            if matches!(attempt.dispatch, Some(ViewRegistrationPhase::Released(journal))
-                if provider.view_journal_id() != Some(journal))
+            if matches!(attempt.dispatch, Some(ViewRegistrationPhase::Released(origin))
+                if journal != Some(origin))
             {
                 continue;
+            }
+            if let Some(handoff) = attempt.handoff {
+                if handoff.id != attempt.id {
+                    return Err(Error::Other(
+                        "durable view registration handoff named a different attempt".into(),
+                    ));
+                }
+                // The origin can replay a lost ack using evidence already owned by the DB.
+                if matches!(attempt.dispatch, Some(ViewRegistrationPhase::Released(_)))
+                    && provider
+                        .acknowledge_view_registration(handoff)
+                        .await
+                        .is_ok()
+                {
+                    resolved.insert(attempt.id);
+                    continue;
+                }
             }
             match provider.view_registration_outcome(attempt.id).await? {
                 acp::ViewRegistrationLookup::Pending | acp::ViewRegistrationLookup::Unbound => {}
@@ -525,6 +543,9 @@ where
                         receipts.retain(|(object, _)| !attempt.objects.contains(object));
                     }
                     attempt.handoff = Some(handoff);
+                    if attempt.dispatch.is_none() {
+                        attempt.dispatch = journal.map(ViewRegistrationPhase::Released);
+                    }
                     if handoff.created {
                         for object in &attempt.objects {
                             if !owned.contains(object) {
@@ -542,25 +563,26 @@ where
                 }
             }
         }
-        if verified.is_empty() {
+        if verified.is_empty() && resolved.is_empty() {
             return Ok(false);
         }
-        attempts.retain(|attempt| !resolved.contains(&attempt.id));
-        self.checkpoint_standalone_view_cleanup(
-            standalone,
-            ViewCleanupCheckpoint::AwaitingEvidence {
-                creator: creator.clone(),
-                candidates: candidates.clone(),
-                owned: owned.clone(),
-                receipts: receipts.clone(),
-                attempts: attempts.clone(),
-            },
-        )
-        .await?;
-        for attempt in &attempts {
-            if let Some(handoff) = attempt.handoff.filter(|_| verified.contains(&attempt.id)) {
-                provider.acknowledge_view_registration(handoff).await?;
-                resolved.insert(attempt.id);
+        if !verified.is_empty() {
+            self.checkpoint_standalone_view_cleanup(
+                standalone,
+                ViewCleanupCheckpoint::AwaitingEvidence {
+                    creator: creator.clone(),
+                    candidates: candidates.clone(),
+                    owned: owned.clone(),
+                    receipts: receipts.clone(),
+                    attempts: attempts.clone(),
+                },
+            )
+            .await?;
+            for attempt in &attempts {
+                if let Some(handoff) = attempt.handoff.filter(|_| verified.contains(&attempt.id)) {
+                    provider.acknowledge_view_registration(handoff).await?;
+                    resolved.insert(attempt.id);
+                }
             }
         }
         attempts.retain(|attempt| !resolved.contains(&attempt.id));
