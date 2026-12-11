@@ -3,6 +3,7 @@
 mod composite_index;
 mod errors;
 mod filter_index;
+mod fragment_path;
 mod in_filter;
 mod page_info;
 mod paging;

@@ -25,11 +25,21 @@ The planted bug: a check written `limit < count` instead of
 A selection is a tree: a field, a fragment spread whose fragment holds a
 selection, or two selections side by side.
 
+For `_cursor` and `_pageInfo`, each call to flatten a selection starts
+with the ordinary fragments still on the path. These fields do not
+count as spreads. The cursor's flattening finishes before page info is
+flattened, so the two passes start at the same enclosing depth. In
+`walk_eq`, `d` is that inherited depth; after one sibling finishes the
+next starts at the same `d`, not at the depth its sibling reached.
+
 Rust anchors: `FragmentPath::check_nesting` and its callers in
 `parse_selection_to_selects`, `parse_selection_to_mutations` and
 `parse_selection_set` (`crates/engine/query/src/query_parse/limits.rs`,
 `crates/engine/query/src/query_parse/parser.rs`), and `collect_root_fields`
-(`crates/engine/query/src/subscription.rs`), which keep the same bound.
+(`crates/engine/query/src/subscription.rs`) keep the same bound.
+In `crates/engine/query/src/query_parse/cursor.rs`, `parse_cursor_wrapper`
+and `parse_page_info_selection` forward the same path to `collect_fields`,
+which checks before entering a spread and removes it on return.
 -/
 
 namespace FragmentNesting
