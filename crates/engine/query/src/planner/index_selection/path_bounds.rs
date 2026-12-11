@@ -37,6 +37,7 @@ type PathMaxBound = fn(NormalValue) -> Bound;
 /// never reads them.
 fn path_top(path: &JsonPath, markers: bool, past_max: PathMaxBound) -> Bound {
     if markers || path.0.last() != Some(&JsonPathPart::Index) {
+        // A bound only: PathMax is a prefix of every leaf at the path, so it is never stored.
         past_max(at_path(path, JsonScalarValue::PathMax))
     } else {
         Bound::Exclusive(at_path(path, JsonScalarValue::EmptyArray))

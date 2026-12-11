@@ -23,9 +23,11 @@ pub enum JsonScalarValue {
     String(String),
     /// Sentinel value for path lower bound (comes before all values for a path)
     /// Used for constraining range scans to a specific JSON path.
+    /// Never stored in an index key.
     PathMin,
     /// Sentinel value for path upper bound (comes after all values for a path)
     /// Used for constraining range scans to a specific JSON path.
+    /// Never stored in an index key.
     PathMax,
     /// Index-only marker under an empty array: its path is the array's path
     /// plus an index, the path the array's elements would have. It is never a
