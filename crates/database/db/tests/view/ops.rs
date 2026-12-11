@@ -173,7 +173,7 @@ fn get_inactive_is_allowed_when_no_inactive_view_is_selected() {
 fn refreshing_a_selected_inactive_view_is_refused() {
     workers::block_on(async {
         // A patch makes a second version active and leaves the first inactive.
-        let db = with_view("InactiveView").await;
+        let db = std::sync::Arc::new(with_view("InactiveView").await);
         db.patch_collection(
             &defra_core::RequestContext::default(),
             r#"[{"op":"add","path":"/InactiveView/Fields/-","value":{"Name":"note","Kind":"String"}}]"#,

@@ -145,3 +145,65 @@ fn concurrent_loads_publish_every_context_into_one_snapshot() {
     })
     .unwrap()
 }
+
+#[test]
+fn history_load_error_fails_closed_and_never_caches_no_migrations() {
+    use query::fetcher::DocFetcher;
+    use storage::corekv::Key;
+    use storage::keys::systemstore::{CollectionKey, CollectionVersionKey};
+
+    workers::block_on(async {
+        let (db, fetcher) = fetcher();
+        let version = db
+            .add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type Users { name: String }",
+            )
+            .await
+            .unwrap()
+            .remove(0);
+
+        // Plant a corrupt historical version entry in the collection's version
+        // index so loading the collection's history fails with a storage/decode error.
+        let corrupt_vid = "corrupt-version-id";
+        let txn = db.new_txn(false).await.unwrap();
+        let sys = txn.systemstore().unwrap();
+        sys.set(
+            &CollectionVersionKey::new(&version.collection_id, corrupt_vid).bytes(),
+            b"1",
+        )
+        .await
+        .unwrap();
+        sys.set(&CollectionKey::new(corrupt_vid).bytes(), b"{not-valid-json")
+            .await
+            .unwrap();
+        drop(sys);
+        txn.commit().await.unwrap();
+
+        let collection = db.get_collection("Users").unwrap().unwrap();
+        let err = fetcher.load_migration_context(&collection).await;
+        assert!(
+            err.is_err(),
+            "load_migration_context must fail closed on history load error"
+        );
+        assert_eq!(
+            snapshot(&fetcher.migration_cache).1,
+            0,
+            "history load error must never cache (false, None)"
+        );
+
+        let stream_err = fetcher
+            .open_raw_collection_stream("Users", &version.version_id, false, false, None)
+            .await;
+        assert!(
+            stream_err.is_err(),
+            "open_raw_collection_stream must fail closed when migration history fails to load"
+        );
+        assert_eq!(
+            snapshot(&fetcher.migration_cache).1,
+            0,
+            "raw stream check must never cache (false, None) on error"
+        );
+    })
+    .unwrap()
+}

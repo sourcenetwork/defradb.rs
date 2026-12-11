@@ -93,6 +93,7 @@ mod dac {
         mod with_cid_shared_field;
     }
     mod owed_drain_retry;
+    mod query_fast_path;
     mod register_and_delete;
     mod register_and_read;
     mod register_and_update;
@@ -153,6 +154,7 @@ mod nac {
     mod add_p2p_document;
     mod add_p2p_replicator;
     mod add_view;
+    mod collection_scope;
     mod connect_p2p_peer;
     mod core_decision;
     mod create_collection_grant;

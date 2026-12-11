@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod arrivals;
+pub mod competing_store;
 pub mod counting_store;
 pub mod failing_write_store;
 pub mod fixture;

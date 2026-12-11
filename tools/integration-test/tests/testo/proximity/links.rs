@@ -3,8 +3,9 @@
 //! replicator to a peer reached only over a link replicates.
 
 use integration_test::actions::{
-    Actions, ActivePeers, AddCollection, AddDoc, AddReplicator, ConnectPeers, LinkInRange,
-    LinkOutOfRange, LocalLinksSpec, NewNode, PeerInfo, PeerPath, Request, UpdateDoc,
+    Actions, ActivePeers, AddCollection, AddDoc, AddReplicator, ConnectPeers, LinkCutNextOpen,
+    LinkFailNextOpen, LinkHandles, LinkInRange, LinkOutOfRange, LinkReportedAgain, LocalLinksSpec,
+    NewNode, PeerInfo, PeerPath, Request, UpdateDoc,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Eventually, Text};
@@ -136,6 +137,7 @@ fn a_node_with_room_for_no_links_does_not_build() {
 #[mantra_macros::req_test("defra.proximity.open.both_dial")]
 #[mantra_macros::req_test("defra.proximity.path.dial_by_id")]
 #[mantra_macros::req_test("defra.proximity.path.private")]
+#[mantra_macros::req_test("defra.proximity.host.handles")]
 fn nodes_in_range_link_and_connect_over_the_link() {
     let mut actions = pair();
     actions.extend([
@@ -186,6 +188,131 @@ fn a_device_that_advertises_one_node_and_proves_another_gets_no_link() {
         // itself, it links.
         in_range("db0", "db2"),
         path("db0", "db2", Some("link")),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.proximity.host.handles")]
+fn a_link_reported_under_a_handle_already_open_is_refused_and_the_open_link_goes_on() {
+    let mut actions = pair();
+    actions.extend([
+        in_range("db0", "db1"),
+        path("db0", "db1", Some("link")),
+        LinkHandles {
+            target: "db1".into(),
+            expected_data: json!({ "links": [m::same("link")] }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        LinkReportedAgain {
+            target: "db1".into(),
+            expected_data: json!({ "taken": false }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        ConnectPeers {
+            target: "db1".into(),
+            by_id: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        path("db0", "db1", Some("link")),
+        // The same link, not a new one the radio opened after the first
+        // closed: the devices stay in range, so a closed link would be
+        // replaced.
+        LinkHandles {
+            target: "db1".into(),
+            expected_data: json!({ "links": [m::same("link")] }),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.proximity.host.handles")]
+fn a_link_closed_before_the_node_takes_it_is_asked_for_again() {
+    let mut actions = pair();
+    actions.extend([
+        // db0's first link closes as it is reported; only db0 sees db1, so
+        // no link db1 opens can stand in for the one db0 must ask for again.
+        LinkCutNextOpen {
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        LinkInRange {
+            target: "db1".into(),
+            one_way: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        path("db0", "db1", Some("link")),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.proximity.host.reports")]
+fn a_failed_open_is_asked_for_again() {
+    let mut actions = pair();
+    actions.extend([
+        // db0's radio cannot reach db1 the first time: the failed open
+        // releases its place, and db0 asks again while db1 is in range. Only
+        // db0 sees db1, so no link db1 opens stands in for it.
+        LinkFailNextOpen {
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        LinkInRange {
+            target: "db1".into(),
+            one_way: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        path("db0", "db1", Some("link")),
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.proximity.host.reports")]
+fn a_device_shut_for_a_lie_links_once_lost_and_seen_again_at_once() {
+    let mut actions = pair();
+    actions.extend(linked_node("db2", "peer2"));
+    actions.extend([
+        // db0 shuts db1's device for advertising db2's peer id.
+        LinkInRange {
+            target: "db1".into(),
+            one_way: true,
+            advertised_as: Some("db2".into()),
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        path("db0", "db1", None),
+        // Lost and seen again, advertising its own peer id, back to back:
+        // the loss counts though the sighting after it replaced it before
+        // db0 looked, and the device links. Only db0 sees db1 again, so the
+        // link is the one db0 asks for, never one db1 opens.
+        LinkInRange {
+            target: "db1".into(),
+            one_way: true,
+            lost_first: true,
+            common: on("db0"),
+            ..Default::default()
+        }
+        .into(),
+        path("db0", "db1", Some("link")),
     ]);
     TestCase::from_actions(actions).execute();
 }

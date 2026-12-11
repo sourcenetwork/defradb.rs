@@ -48,9 +48,11 @@
 \*
 \*   | Model            | Rust                                                     |
 \*   |------------------|----------------------------------------------------------|
-\*   | OpenOut          | LinkTable::pump and opened for a request; local_link/bridge.rs      |
-\*   |                  | Node::link_event sends the hello (HostEvent::Opened)     |
-\*   | OpenIn           | LinkTable::opened with no request; the same hello        |
+\*   | OpenOut          | LinkTable::pump, then LinkTable::opened for              |
+\*   |                  | Opening::Asked; local_link/bridge.rs Node::link_opened   |
+\*   |                  | sends the hello                                          |
+\*   | OpenIn           | LinkTable::opened for Opening::Accepted; the same hello  |
+\*   |                  | from Node::link_opened                                   |
 \*   | Hello            | local_link/bridge.rs LinkBridge::hello, LinkTable::claimed          |
 \*   | Proof            | local_link/bridge.rs Node::link_bytes (Message::Proof), local_link/proof.rs    |
 \*   |                  | Handshake::check, Node::link_proved, LinkTable::proved   |

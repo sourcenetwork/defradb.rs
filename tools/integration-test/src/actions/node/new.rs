@@ -208,6 +208,12 @@ pub struct NewNode {
     /// place of the process's shared hubs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinc_hubs: Vec<Text>,
+    /// The certificate this node trusts besides the system's roots for a
+    /// `wss://` hub carrier, as the PEM path a `StartCliHub { ws_tls: true }`
+    /// captured at `/ca`. Boxed to keep `Actions` within clippy's
+    /// `large_enum_variant` bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinc_hub_ca: Option<Box<Text>>,
     /// A Rust node whose pinc peer id comes from this seed
     /// (`scenario::identity::peer_id`), so a hub can list it before it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,6 +327,7 @@ impl Op for NewNode {
         probe.go_config = None;
         probe.go_datastore = false;
         probe.pinc_hubs = Vec::new();
+        probe.pinc_hub_ca = None;
         probe.peer_key_seed = None;
         probe.relay_hub = false;
         probe.default_pinc_bind = false;
@@ -489,6 +496,7 @@ impl Op for NewNode {
                 .iter()
                 .map(|hub| hub.as_str().to_owned())
                 .collect(),
+            pinc_hub_ca: self.pinc_hub_ca.as_ref().map(|ca| ca.as_str().into()),
             peer_key: self
                 .peer_key_seed
                 .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
