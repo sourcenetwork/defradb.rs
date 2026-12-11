@@ -995,12 +995,16 @@ impl P2PTransport for NoopTransport {
         if let Some(hook) = &self.unsubscribe_hook {
             hook.arrive_and_wait().await;
         }
+        // Whether the topic was subscribed, as pinc answers. Assigned, not
+        // accumulated: a lost CAS runs the closure again.
+        let mut was_subscribed = false;
         self.subscribed.rcu(|topics| {
+            was_subscribed = topics.contains(&topic);
             let mut next = topics.clone();
             next.retain(|live| live != &topic);
             next
         });
-        Ok(true)
+        Ok(was_subscribed)
     }
 
     async fn publish(
@@ -1147,7 +1151,7 @@ impl P2PTransport for NoopTransport {
         info: Option<ReplicatorInfo>,
         generation: u64,
         _is_removal: bool,
-    ) -> crate::Result<()> {
+    ) -> crate::Result<Option<ReplicatorInfo>> {
         // A snapshot older than the newest applied is refused, as a live
         // registry does.
         if self
@@ -1155,7 +1159,7 @@ impl P2PTransport for NoopTransport {
             .peek(|generations| generations.get(peer_id.as_str()).copied())
             .is_some_and(|applied| applied > generation)
         {
-            return Ok(());
+            return Ok(None);
         }
         self.replicator_generations.rcu(|generations| {
             let mut next = generations.clone();
@@ -1183,7 +1187,9 @@ impl P2PTransport for NoopTransport {
                 });
             }
         }
-        Ok(())
+        // This double keeps collections apart from the coordinator's registry,
+        // so the coordinator's own update is the one that displaces a record.
+        Ok(None)
     }
 
     async fn delete_replicator(&self, peer_id: &PeerId) -> crate::Result<()> {

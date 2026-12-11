@@ -89,23 +89,25 @@ pub(super) const PROPERTIES: &[Property] = &[
         family: "B3 filtered replication",
         name: "INV_CapsMatchSnapshot / INV_OrphansCleaned: reordered removals prune capabilities and clean up every orphaned subscription their durable transactions removed",
         axis: Tla,
-        anchor: "crates/database/p2p/src/explicit_replay.rs ExplicitReplayCapabilityCache::retain_at; crates/database/p2p/src/sync/coordinator/replicators.rs replace_replicator_info_at, unsubscribe_orphaned_collections",
-        model_ref: "MC_ReplicatorRemovalSnapshots_{Green,Red_Delta,Red_StaleCleanup}.cfg; MC_ReplicatorRemovalCleanup_{Green,Red_LiveCleanup}.cfg",
+        anchor: "crates/database/p2p/src/explicit_replay.rs ExplicitReplayCapabilityCache::retain_at; crates/database/p2p/src/sync/coordinator/replicators.rs replace_replicator_info_at, unsubscribe_orphaned_collections; crates/database/pinc/src/transport.rs set_replicator_info_at",
+        model_ref: "MC_ReplicatorRemovalSnapshots_{Green,Red_Delta,Red_StaleCleanup}.cfg; MC_ReplicatorRemovalCleanup_{Green,Green_UnreadableRow,Red_LiveCleanup,Red_CoordinatorDisplaced}.cfg",
         tiers: &[Boundary],
-        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/remove_race.rs a_stale_partial_removal_still_cleans_up_its_orphaned_subscription, a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions; crates/database/p2p/src/explicit_replay.rs removal_snapshots_prune_capabilities_in_either_apply_order",
+        bound_by: "tools/integration-test/tests/testo/net/simple/replicator/remove_race.rs a_stale_partial_removal_still_cleans_up_its_orphaned_subscription, a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions; crates/database/p2p/src/explicit_replay.rs removal_snapshots_prune_capabilities_in_either_apply_order; crates/surfaces/p2p-adapter/tests/pinc_peer.rs deny_removes_a_replicator_after_an_unreadable_stored_row, a_full_removal_unsubscribes_an_unreadable_stored_row",
     },
     Property {
         // An add subscribes its collections one at a time and an orphan
         // cleanup reads before it unsubscribes, so a newer change can apply in
         // between: the add keeps a topic only while its record is still live,
-        // and the cleanup restores a topic a newer add registered for.
+        // and the cleanup restores a topic it removed that a newer add
+        // registered for, and never one an add that does not auto-subscribe
+        // never had.
         family: "B3 filtered replication",
-        name: "INV_SubscriptionsMatchLive: a collection topic exists exactly while a live replicator record names the collection, whichever change applies last",
+        name: "INV_SubscriptionsMatchLive / INV_NoTopicNobodyAskedFor: a collection topic an add subscribed exists exactly while a live replicator record names the collection, whichever change applies last, and an orphan cleanup subscribes no topic nobody asked for",
         axis: Tla,
         anchor: "crates/database/p2p/src/sync/coordinator/replicators.rs create_replicator_info_at, unsubscribe_orphaned_collections, collection_is_replicated; crates/database/p2p/src/access/registry.rs ReplicatorRegistry::names_collection_at",
-        model_ref: "MC_ReplicatorSubscriptionFence_{Green,Red_NoAddFence,Red_NoOrphanRecheck}.cfg",
+        model_ref: "MC_ReplicatorSubscriptionFence_{Green,Green_NoAutoSubscribe,Red_NoAddFence,Red_NoOrphanRecheck,Red_RestoresUnremoved}.cfg",
         tiers: &[Boundary],
-        bound_by: "crates/database/p2p/src/sync/coordinator/replicators_tests.rs an_add_does_not_subscribe_a_collection_a_newer_removal_took_away, an_orphan_cleanup_restores_a_topic_a_newer_add_registered_for",
+        bound_by: "crates/database/p2p/src/sync/coordinator/replicators_tests.rs an_add_does_not_subscribe_a_collection_a_newer_removal_took_away, an_orphan_cleanup_restores_a_topic_a_newer_add_registered_for, an_orphan_cleanup_does_not_subscribe_a_collection_nobody_subscribed",
     },
     Property {
         // The registry applies the newest durable generation, remembers a

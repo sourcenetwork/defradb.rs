@@ -88,3 +88,44 @@ async fn an_orphan_cleanup_restores_a_topic_a_newer_add_registered_for() {
         .replicators()
         .names_collection_at("users", peer.as_str(), 3));
 }
+
+/// An add that does not auto-subscribe applies while the orphan cleanup of an
+/// older removal waits in its unsubscribe of a collection nobody subscribed:
+/// the cleanup removed nothing, so it has nothing to put back, and the
+/// collection stays unsubscribed live and across a restart.
+#[nuclei::test]
+async fn an_orphan_cleanup_does_not_subscribe_a_collection_nobody_subscribed() {
+    let (transport, hook) = NoopTransport::new().hold_unsubscribes();
+    let first = PeerId::new("first-peer".to_string());
+    let second = PeerId::new("second-peer".to_string());
+    let coordinator = coordinator(transport.clone()).await;
+
+    coordinator
+        .create_replicator_info_at(&first, users(&first), false, 1)
+        .await
+        .unwrap();
+    assert!(transport.subscribed_topic_strings().is_empty());
+
+    let removed = vec!["users".to_string()];
+    let removal = coordinator.replace_replicator_info_at(&first, None, 2, &removed);
+    let add = async {
+        assert!(
+            hook.wait_until_arrived().await,
+            "the cleanup never reached its unsubscribe"
+        );
+        coordinator
+            .create_replicator_info_at(&second, users(&second), false, 1)
+            .await
+            .unwrap();
+        hook.release();
+    };
+    let (removal, ()) = futures::future::join(removal, add).await;
+    removal.unwrap();
+
+    let desired = coordinator.get_subscribed_collections().await.unwrap();
+    assert!(
+        transport.subscribed_topic_strings().is_empty() && desired.is_empty(),
+        "an orphan cleanup subscribed a collection nobody subscribed: topics={:?} desired={desired:?}",
+        transport.subscribed_topic_strings()
+    );
+}

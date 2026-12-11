@@ -389,9 +389,12 @@ where
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))
         } else {
+            // Without a coordinator nothing subscribes, so the displaced
+            // record has no topics to clean up.
             self.transport
                 .set_replicator_info_at(peer_id, info, incarnation, true)
                 .await
+                .map(drop)
                 .map_err(|error| P2PError::transport(error.to_string()))
         }
     }
@@ -901,6 +904,7 @@ where
                         false,
                     )
                     .await
+                    .map(drop)
                     .map_err(|error| P2PError::transport(error.to_string()))?,
                 None => self
                     .transport

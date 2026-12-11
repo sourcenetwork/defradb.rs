@@ -124,12 +124,17 @@ async fn remove_replicator_pairs_an_old_chunk_record_before_live_apply() {
     local.shutdown.shutdown().await;
 }
 
-/// A deny removes the live replicator even when the durable row it deletes is
-/// unreadable; the stored row is already gone, so leaving the live entry would
-/// restore a replicator the node no longer has.
-#[nuclei::test]
-#[mantra_macros::req_test("defra.net.replicator.remove_add_race.deny")]
-async fn deny_removes_a_replicator_after_an_unreadable_stored_row() {
+/// How a test takes a replicator away.
+#[derive(Clone, Copy, Debug)]
+enum Removal {
+    Deny,
+    RemoveAll,
+}
+
+/// Takes away a replicator of `users` whose stored row cannot be decoded, and
+/// returns whether it is still live and which collections stay durably
+/// subscribed, the set a restart joins again.
+async fn remove_after_an_unreadable_stored_row(removal: Removal) -> (bool, Vec<String>) {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let database = Arc::new(db::DB::open_from_arc(Arc::clone(&store)).await.unwrap());
     let local = start_peer_with_database(
@@ -152,26 +157,80 @@ async fn deny_removes_a_replicator_after_an_unreadable_stored_row() {
         .replicators()
         .set_replicator_info(p2p::ReplicatorInfo::from_raw(
             peer_id.clone(),
-            vec!["collection".into()],
+            vec!["users".into()],
             Vec::new(),
         ));
-
     local
-        .ops
-        .deny_peer(&TransportPeerId::new(peer_id.clone()).unwrap())
+        .coordinator
+        .subscribe_collection("users")
         .await
         .unwrap();
-    assert!(
-        local
-            .coordinator
-            .replicators()
-            .get_replicator_info(&peer_id)
-            .is_none(),
-        "the live replicator must not survive a completed deny"
-    );
+
+    match removal {
+        Removal::Deny => local
+            .ops
+            .deny_peer(&TransportPeerId::new(peer_id.clone()).unwrap())
+            .await
+            .unwrap(),
+        Removal::RemoveAll => {
+            let remote_addr = remote
+                .ops
+                .shareable_address()
+                .await
+                .expect("remote address")
+                .expect("remote has a shareable address");
+            local
+                .ops
+                .remove_replicator(Vec::new(), Some(&remote_addr))
+                .await
+                .unwrap();
+        }
+    }
+    let live = local
+        .coordinator
+        .replicators()
+        .get_replicator_info(&peer_id)
+        .is_some();
+    let subscribed = local
+        .coordinator
+        .get_subscribed_collections()
+        .await
+        .unwrap();
 
     remote.shutdown.shutdown().await;
     local.shutdown.shutdown().await;
+    (live, subscribed)
+}
+
+/// A deny removes the live replicator even when the durable row it deletes is
+/// unreadable, and unsubscribes the collections that replicator named; the
+/// stored row is already gone, so leaving either would restore a replicator,
+/// or a subscription, the node no longer has.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.replicator.remove_add_race.deny")]
+async fn deny_removes_a_replicator_after_an_unreadable_stored_row() {
+    let (live, subscribed) = remove_after_an_unreadable_stored_row(Removal::Deny).await;
+    assert!(
+        !live,
+        "the live replicator must not survive a completed deny"
+    );
+    assert!(
+        subscribed.is_empty(),
+        "a deny left the unreadable replicator's collections subscribed: {subscribed:?}"
+    );
+}
+
+/// A full removal of a replicator whose stored row is unreadable unsubscribes
+/// the collections its live record named, as it does for a readable row.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.replicator.remove_add_race.deny")]
+async fn a_full_removal_unsubscribes_an_unreadable_stored_row() {
+    let (live, subscribed) = remove_after_an_unreadable_stored_row(Removal::RemoveAll).await;
+    assert!(!live, "the live replicator must not survive a full removal");
+    assert!(
+        subscribed.is_empty(),
+        "a full removal left the unreadable replicator's collections subscribed: {subscribed:?}"
+    );
 }
 
 /// The endpoint accepts before `start` returns, so a block merged or served

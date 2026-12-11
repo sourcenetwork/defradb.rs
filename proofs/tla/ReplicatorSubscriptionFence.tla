@@ -1,7 +1,8 @@
 ---- MODULE ReplicatorSubscriptionFence ----
-\* Story. A replicator's collection topic must be subscribed exactly while some
-\* live replicator record names that collection. Two paths can break that, and
-\* each is fixed by one check:
+\* Story. A collection topic a replicator add subscribed must stay subscribed
+\* exactly while some live replicator record names that collection, and an
+\* orphan cleanup must never subscribe a topic nobody asked for. Three paths can
+\* break that, and each is fixed by one check:
 \*
 \*  - an add that applied its live record subscribes its collections one at a
 \*    time; a newer removal can apply in between, so the topic of a collection
@@ -9,7 +10,11 @@
 \*  - a removal's orphan cleanup reads that no live record names a collection
 \*    and then unsubscribes it; an add can apply in between, so the topic must
 \*    be restored when the registry, read again after the unsubscribe, names it
-\*    (OrphanRecheck).
+\*    (OrphanRecheck);
+\*  - that restore puts back only a topic the unsubscribe removed: an add that
+\*    does not auto-subscribe (pinc's, `auto_subscribe = false`) asked for no
+\*    topic, so restoring one it never had subscribes a collection nobody
+\*    subscribed (RestoreOnlyRemoved).
 \*
 \* The add writes its live record before it subscribes, and an add whose record
 \* write was superseded does not subscribe at all, so the model orders the two
@@ -18,12 +23,14 @@
 \*
 \* Rust: crates/database/p2p/src/sync/coordinator/replicators.rs
 \* create_replicator_info_at (the fence after subscribe_collection) and
-\* unsubscribe_orphaned_collections (the re-check after unsubscribe_collection);
+\* unsubscribe_orphaned_collections (the re-check after unsubscribe_collection,
+\* taken only when it reports a removed topic);
 \* crates/database/p2p/src/access/registry.rs names_collection_at.
 EXTENDS Naturals
 
-\* Turn either rule off to reproduce its failure.
-CONSTANTS AddFence, OrphanRecheck
+\* Turn any rule off to reproduce its failure. AutoSubscribe is the input:
+\* whether the add subscribes the collections it names.
+CONSTANTS AddFence, OrphanRecheck, RestoreOnlyRemoved, AutoSubscribe
 
 \* The one collection the scenario adds and removes.
 Collection == "c"
@@ -71,12 +78,13 @@ AddApply ==
              /\ add' = [add EXCEPT !.phase = "done"])
     /\ UNCHANGED <<disk, diskGen, subscribed, rem>>
 
-\* The add subscribes the collection after applying its record. A newer removal
-\* can have applied in between, so with the fence the topic is kept only while
-\* the live registry still names the collection.
+\* The add subscribes the collection after applying its record, when it
+\* auto-subscribes. A newer removal can have applied in between, so with the
+\* fence the topic is kept only while the live registry still names the
+\* collection.
 AddSubscribe ==
     /\ add.phase = "applied"
-    /\ IF AddFence /\ Collection \notin live
+    /\ IF ~AutoSubscribe \/ (AddFence /\ Collection \notin live)
        THEN subscribed' = subscribed
        ELSE subscribed' = subscribed \cup {Collection}
     /\ add' = [add EXCEPT !.phase = "done"]
@@ -113,13 +121,17 @@ OrphanCheck ==
 
 \* The orphan cleanup commits the unsubscribe. Read again after that commit,
 \* the registry can name the collection because an add applied in between; with
-\* the re-check the topic is then restored.
+\* the re-check the topic is then restored, but only one the unsubscribe
+\* removed.
 OrphanCommit ==
     /\ rem.phase = "checked"
-    /\ subscribed' = (subscribed \ {Collection})
-                       \cup (IF OrphanRecheck /\ Collection \in live
-                             THEN {Collection}
-                             ELSE {})
+    /\ LET removed == Collection \in subscribed
+       IN subscribed' = (subscribed \ {Collection})
+                          \cup (IF /\ OrphanRecheck
+                                   /\ Collection \in live
+                                   /\ (removed \/ ~RestoreOnlyRemoved)
+                                THEN {Collection}
+                                ELSE {})
     /\ rem' = [rem EXCEPT !.phase = "done"]
     /\ UNCHANGED <<disk, diskGen, live, liveGen, add>>
 
@@ -133,8 +145,14 @@ Spec == Init /\ [][Next]_vars
 \* Neither change is between its steps.
 Quiet == add.phase \in {"idle", "done"} /\ rem.phase \in {"idle", "done"}
 
-\* At rest the topic is subscribed exactly while a live record names it.
+\* At rest, when adds auto-subscribe, the topic is subscribed exactly while a
+\* live record names it.
 INV_SubscriptionsMatchLive ==
-    Quiet => (Collection \in subscribed <=> Collection \in live)
+    (Quiet /\ AutoSubscribe) => (Collection \in subscribed <=> Collection \in live)
+
+\* When adds do not auto-subscribe, nothing here asked for the topic, so it is
+\* never subscribed.
+INV_NoTopicNobodyAskedFor ==
+    ~AutoSubscribe => Collection \notin subscribed
 
 ====

@@ -786,7 +786,7 @@ impl P2PTransport for PincTransport {
         info: Option<ReplicatorInfo>,
         generation: u64,
         is_removal: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<ReplicatorInfo>> {
         if is_removal {
             let remaining = info
                 .as_ref()
@@ -794,18 +794,16 @@ impl P2PTransport for PincTransport {
             self.explicit_replay_capabilities
                 .retain_at(peer_id.as_str(), remaining, generation);
         }
-        match info {
+        let update = match info {
             Some(mut info) => {
                 info.id = peer_id.to_string();
-                let _ = self.replicators.set_replicator_info_at(info, generation);
+                self.replicators.set_replicator_info_at(info, generation)
             }
-            None => {
-                let _ = self
-                    .replicators
-                    .remove_peer_at(peer_id.as_str(), generation);
-            }
-        }
-        Ok(())
+            None => self
+                .replicators
+                .remove_peer_at(peer_id.as_str(), generation),
+        };
+        Ok(update.into_displaced())
     }
 
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()> {

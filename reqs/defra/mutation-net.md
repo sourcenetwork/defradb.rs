@@ -455,17 +455,17 @@ A removal that commits after an add removes its requested collections and their 
 # `defra.net.replicator.remove_add_race.deny`: A deny during a removal leaves no replicator
 
 - **Parents:** ["defra.net.replicator.remove_add_race"]
-- **Scenarios:** ["net::simple::replicator::remove_race::a_deny_during_a_partial_removal_leaves_no_replicator", "pinc_peer::deny_removes_a_replicator_after_an_unreadable_stored_row"]
-- **Scope:** "In-process: denying a stream peer is an embedder operation with no HTTP or CLI surface"
+- **Scenarios:** ["net::simple::replicator::remove_race::a_deny_during_a_partial_removal_leaves_no_replicator", "pinc_peer::deny_removes_a_replicator_after_an_unreadable_stored_row", "pinc_peer::a_full_removal_unsubscribes_an_unreadable_stored_row"]
+- **Scope:** "In-process: denying a stream peer is an embedder operation with no HTTP or CLI surface. The unreadable stored row is a `defra-p2p-adapter` crate test: no client can write a replicator row that does not decode"
 
-Denying a peer while a removal of another of its collections waits removes it from both the live and the restored state, and a delayed older change cannot restore it. A stored row that cannot be read no longer keeps the live entry alive through the deny.
+Denying a peer while a removal of another of its collections waits removes it from both the live and the restored state, and a delayed older change cannot restore it. A stored row that cannot be read no longer keeps the live entry alive through the deny, and a deny or a full removal of that peer still unsubscribes the collections its live replicator named.
 
 # `defra.net.replicator.remove_add_race.stale_cleanup`: A stale removal still cleans up its subscriptions
 
 - **Parents:** ["defra.net.replicator.remove_add_race"]
 - **Scenarios:** ["net::simple::replicator::remove_race::a_stale_partial_removal_still_cleans_up_its_orphaned_subscription", "net::simple::replicator::remove_race::a_stale_full_removal_still_cleans_up_its_orphaned_subscriptions"]
 
-A removal that commits before a newer one, and applies after it, still unsubscribes the collections its own durable transaction removed: for a partial removal the collections it requested, for a full removal every collection that transaction deleted. A collection a newer change has registered again keeps its subscription.
+A removal that commits before a newer one, and applies after it, still unsubscribes the collections its own durable transaction removed: for a partial removal the collections it requested, for a full removal every collection that transaction deleted. A collection a newer change has registered again keeps the subscription it had; one that was not subscribed stays unsubscribed.
 
 # `defra.net.replicator.remove_add_race.chunk_pairing`: A removal leaves no unfiltered chunk collection
 

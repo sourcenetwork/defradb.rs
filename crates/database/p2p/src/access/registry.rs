@@ -12,12 +12,14 @@ use crate::replicator::ReplicatorInfo;
 /// The most removal tombstones the registry keeps.
 ///
 /// A tombstone is the watermark a removal leaves behind, and peer IDs reach it
-/// from outside: removing a peer that never replicated still records one. The
-/// bound keeps that history from growing with every peer an operator removes;
-/// past it the oldest watermark is dropped, exactly as if that removal had
-/// happened before the process started. The peers map itself stays, so a peer
-/// this process replicates to keeps its watermark however many others are
-/// removed.
+/// from outside: removing a peer that never replicated still records one,
+/// unless the removal is at incarnation 0, whose watermark refuses nothing.
+/// The bound keeps that history from growing with every peer an operator
+/// removes; past it the oldest watermark is dropped. An add of that peer
+/// committed before its removal and applied after the drop then restores it
+/// live, though its stored row is gone, until the next change or restart. The
+/// peers map itself stays, so a peer this process replicates to keeps its
+/// watermark however many others are removed.
 const MAX_REMOVAL_TOMBSTONES: usize = 4096;
 
 #[derive(Clone, Debug)]
@@ -108,6 +110,14 @@ impl FencedUpdate {
     pub fn displaced(&self) -> Option<&ReplicatorInfo> {
         match self {
             Self::Applied(displaced) => displaced.as_ref(),
+            Self::Superseded => None,
+        }
+    }
+
+    /// The record the applied snapshot displaced, taken by value.
+    pub fn into_displaced(self) -> Option<ReplicatorInfo> {
+        match self {
+            Self::Applied(displaced) => displaced,
             Self::Superseded => None,
         }
     }
@@ -267,8 +277,14 @@ impl ReplicatorRegistry {
             }
             let mut replicators = current.clone();
             let displaced = replicators.peers.remove(peer_id).map(|stored| stored.info);
-            // Assigned, not added: a lost CAS runs this closure again.
-            evicted = usize::from(replicators.record_removal(peer_id, generation));
+            // A watermark of 0 refuses no snapshot, so recording one would
+            // only evict a watermark that does. Assigned, not added: a lost
+            // CAS runs this closure again.
+            evicted = if generation == 0 {
+                0
+            } else {
+                usize::from(replicators.record_removal(peer_id, generation))
+            };
             outcome = FencedUpdate::Applied(displaced);
             replicators
         });
@@ -995,6 +1011,32 @@ mod tests {
             )
             .is_applied());
         assert!(registry.is_replicator("users", &live));
+    }
+
+    /// Removals at incarnation 0, which a partial removal of a peer with no
+    /// stored row reports, refuse nothing, so they must not push a real
+    /// watermark out of the bound and let a delayed add restore its peer.
+    #[test]
+    fn removals_at_generation_zero_do_not_evict_a_watermark() {
+        let registry = ReplicatorRegistry::new();
+        let peer = random_peer_id();
+        let users = ReplicatorInfo::from_raw(peer.clone(), vec!["users".into()], vec![]);
+
+        assert!(registry
+            .set_replicator_info_at(users.clone(), 10)
+            .is_applied());
+        assert!(registry.remove_peer_at(&peer, 11).is_applied());
+        for index in 0..MAX_REMOVAL_TOMBSTONES {
+            assert!(registry
+                .remove_peer_at(&format!("absent-{index}"), 0)
+                .is_applied());
+        }
+
+        assert!(
+            !registry.set_replicator_info_at(users, 10).is_applied(),
+            "a delayed add at 10 restored a peer removed at 11"
+        );
+        assert_eq!(registry.removal_tombstones_evicted(), 0);
     }
 
     #[test]

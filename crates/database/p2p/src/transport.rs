@@ -689,13 +689,18 @@ pub trait P2PTransport: Clone + Send + Sync + 'static {
     /// generation 8 add arriving after a generation 9 removal would restore the
     /// peer (and `create_replicator_info` would drop every field but the
     /// collections), yet report success.
+    ///
+    /// Returns the live record this snapshot displaced, when the transport
+    /// keeps one and the snapshot applied. A transport that shares its registry
+    /// with the coordinator applies the update first, so this is the only
+    /// place the displaced record is seen.
     async fn set_replicator_info_at(
         &self,
         _peer_id: &PeerId,
         _info: Option<ReplicatorInfo>,
         _generation: u64,
         _is_removal: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<ReplicatorInfo>> {
         Err(crate::error::Error::Transport(
             "this transport has no fenced replicator registry; \
              set_replicator_info_at must be overridden"

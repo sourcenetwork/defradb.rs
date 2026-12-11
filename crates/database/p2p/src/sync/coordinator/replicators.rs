@@ -251,7 +251,8 @@ where
         generation: u64,
         removed_collections: &[String],
     ) -> Result<()> {
-        self.runtime
+        let transport_displaced = self
+            .runtime
             .transport
             .set_replicator_info_at(peer_id, info.clone(), generation, true)
             .await?;
@@ -269,17 +270,16 @@ where
         // The transaction's deleted row names what it owned; when that row
         // could not be decoded, the live entry this same fenced update
         // displaced is the only record of it, taken from the update rather
-        // than read again so a newer entry cannot supply it.
-        let mut old_collections = removed_collections.to_vec();
-        if old_collections.is_empty() {
-            old_collections = update
-                .displaced()
-                .map(|displaced| displaced.collections.clone())
-                .unwrap_or_default();
+        // than read again so a newer entry cannot supply it. A transport that
+        // shares this registry (pinc) applied the update first, so its
+        // displaced record is the one that holds it.
+        if !removed_collections.is_empty() {
+            self.unsubscribe_orphaned_collections(removed_collections)
+                .await;
+        } else if let Some(displaced) = update.into_displaced().or(transport_displaced) {
+            self.unsubscribe_orphaned_collections(&displaced.collections)
+                .await;
         }
-
-        self.unsubscribe_orphaned_collections(&old_collections)
-            .await;
         Ok(())
     }
 
@@ -370,20 +370,26 @@ where
             };
 
             if !remaining {
-                if let Err(e) = self.unsubscribe_collection(collection_id).await {
-                    tracing::warn!(
-                        collection_id = %collection_id,
-                        error = %e,
-                        "Failed to unsubscribe from orphaned collection"
-                    );
-                    continue;
-                }
+                let removed = match self.unsubscribe_collection(collection_id).await {
+                    Ok(removed) => removed,
+                    Err(e) => {
+                        tracing::warn!(
+                            collection_id = %collection_id,
+                            error = %e,
+                            "Failed to unsubscribe from orphaned collection"
+                        );
+                        continue;
+                    }
+                };
                 // An add for this collection can apply between the check above
                 // and the unsubscribe committing. The add registers its peer
                 // before it returns, so reading the registry again after the
-                // commit sees it: put the topic back rather than leave a
-                // collection a live replicator names without a subscription.
-                if self.collection_is_replicated(collection_id).await {
+                // commit sees it: put back the topic this cleanup took away
+                // rather than leave a collection a live replicator names
+                // without the subscription it had. A topic that was not
+                // subscribed stays so: adds that do not auto-subscribe never
+                // asked for one.
+                if removed && self.collection_is_replicated(collection_id).await {
                     tracing::debug!(
                         collection_id = %collection_id,
                         "A replicator registered while the orphan was unsubscribed; restoring the subscription"
