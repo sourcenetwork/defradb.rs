@@ -78,6 +78,12 @@ pub const DEFAULT_BROADCAST_PENDING_BYTES: usize = 64 * 1024 * 1024;
 /// `RATE_LIMITED_MESSAGE` (#1088 W1) so its retry ladder keeps the doc queued.
 pub const DEFAULT_MAX_PENDING_DAGS: usize = 1000;
 
+/// Default bound on the forward frontier one pending root may hold: the
+/// distinct absent links a peer names in the blocks it pushes. The registry's
+/// reverse index allocates an entry per frontier CID, so without this bound a
+/// peer chooses the size of an index that outlives its connection.
+pub const DEFAULT_MAX_PENDING_FRONTIER_PER_ROOT: usize = 1024;
+
 /// Default byte budget for one peer's deferred gossip heads: room for a
 /// million Shinzo Log heads, measured at 653 bytes each (record key and value
 /// plus its sender scope's head entry, #2489).
@@ -152,6 +158,13 @@ pub struct SyncConfig {
     /// missing-link push forever).
     pub max_pending_dags: usize,
 
+    /// Maximum distinct absent links one pending root keeps resident. A wider
+    /// DAG is admitted and completed a window at a time: the reverse index
+    /// charges memory per link, and the frontier is the peer's choice, so only
+    /// this many are indexed until arriving blocks refill the window. Values
+    /// below 1 are normalized to 1.
+    pub max_pending_frontier_per_root: usize,
+
     /// How long an unacknowledged pending-DAG entry lives before it is
     /// evicted (`PendingDag::is_expired`); an acknowledged entry never
     /// expires. Values below one second are normalized to one second.
@@ -192,6 +205,7 @@ impl Default for SyncConfig {
             rate_limit_backoff: default_rate_limit_backoff(),
             push_send_timeout: DEFAULT_PUSH_SEND_TIMEOUT,
             max_pending_dags: DEFAULT_MAX_PENDING_DAGS,
+            max_pending_frontier_per_root: DEFAULT_MAX_PENDING_FRONTIER_PER_ROOT,
             pending_dag_ttl: super::pending::PENDING_DAG_TTL,
             gossip_deferral_peer_bytes: DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES,
             gossip_deferral_total_bytes: DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES,

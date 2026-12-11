@@ -7,7 +7,7 @@
 //! the fetcher, the pushlog admission, the pending retry and the DocSync
 //! re-merge directly, on the production code paths.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -44,11 +44,19 @@ struct Plan {
     times: usize,
 }
 
+/// Pause once after a presence check takes its snapshot but before it returns.
+struct PresencePause {
+    claimed: AtomicBool,
+    checked: regolith::sync::Notify,
+    resume: regolith::sync::Notify,
+}
+
 /// `DefraBlockstore` with one fault that can be planted on a stored block,
 /// and counters of every `get` and `has`.
 struct FaultyBlockstore {
     inner: Arc<DefraBlockstore<RegolithStore>>,
     plan: AtomOption<Plan>,
+    presence_pause: AtomOption<(Cid, Arc<PresencePause>)>,
     present_gets: AtomicUsize,
     gets: AtomicUsize,
     hases: AtomicUsize,
@@ -60,6 +68,7 @@ impl FaultyBlockstore {
         Arc::new(Self {
             inner: Arc::new(DefraBlockstore::new(store, true)),
             plan: AtomOption::none(),
+            presence_pause: AtomOption::none(),
             present_gets: AtomicUsize::new(0),
             gets: AtomicUsize::new(0),
             hases: AtomicUsize::new(0),
@@ -84,6 +93,16 @@ impl FaultyBlockstore {
 
     fn heal(&self) {
         self.plan.store_none();
+    }
+
+    fn pause_presence(&self, cid: Cid) -> Arc<PresencePause> {
+        let pause = Arc::new(PresencePause {
+            claimed: AtomicBool::new(false),
+            checked: regolith::sync::Notify::new(),
+            resume: regolith::sync::Notify::new(),
+        });
+        self.presence_pause.store_some((cid, Arc::clone(&pause)));
+        pause
     }
 
     fn reset_counts(&self) {
@@ -136,7 +155,20 @@ impl Blockstore for FaultyBlockstore {
 
     async fn has(&self, cid: &Cid) -> blockstore::Result<bool> {
         self.hases.fetch_add(1, Ordering::SeqCst);
-        self.inner.has(cid).await
+        let present = self.inner.has(cid).await?;
+        let pause = self
+            .presence_pause
+            .load()
+            .as_deref()
+            .and_then(|(target, pause)| {
+                (*target == *cid && !pause.claimed.swap(true, Ordering::Relaxed))
+                    .then(|| Arc::clone(pause))
+            });
+        if let Some(pause) = pause {
+            pause.checked.notify_one();
+            pause.resume.notified().await;
+        }
+        Ok(present)
     }
 
     async fn delete(&self, cid: &Cid) -> blockstore::Result<()> {
@@ -616,6 +648,20 @@ fn lww(field: &str) -> (Cid, Vec<u8>) {
     (block.generate_cid().unwrap(), block.to_dag_cbor().unwrap())
 }
 
+fn history_link(priority: u64, parent: Cid) -> (Cid, Vec<u8>) {
+    let block = Block::new(
+        CrdtDelta::Lww(LwwDeltaPayload {
+            field_name: "history".to_string(),
+            priority,
+            collection_version_id: "schema1".to_string(),
+            data: vec![priority as u8],
+        }),
+        vec![parent],
+        vec![],
+    );
+    (block.generate_cid().unwrap(), block.to_dag_cbor().unwrap())
+}
+
 fn composite(priority: u64, links: &[(&str, Cid)]) -> (Cid, Vec<u8>) {
     let block = Block::new(
         CrdtDelta::Composite(CompositeDeltaPayload {
@@ -827,6 +873,10 @@ fn a_restore_walk_over_an_unreadable_child_is_counted() {
         after.resync_persisted_pending_dags().await;
 
         assert_eq!(after.pending_dag_missing(&root), vec![root]);
+        assert!(
+            after.pending_dag_snapshot(&root).unwrap().omitted_links,
+            "a failed restore walk leaves the frontier unknown"
+        );
         assert!(dag_ready(&mut events).is_empty());
         assert_eq!(
             after.diagnostics().snapshot().missing_link_walks.errors,
@@ -926,6 +976,92 @@ fn a_root_read_fault_in_the_push_sweep_still_acks_the_registered_head() {
         assert!(manager.pending_dag_snapshot(&root).is_some());
         assert_eq!(manager.pending_dag_missing(&root), vec![root]);
         assert!(dag_ready(&mut events).is_empty());
+    })
+    .unwrap();
+}
+
+/// A refill whose root read fails publishes the unknown frontier, and the root
+/// stays eligible: the omitted leaf is still admitted at capacity.
+#[test]
+fn failed_refill_still_admits_the_off_window_leaf() {
+    workers::block_on(async {
+        let blockstore = FaultyBlockstore::new();
+        let (manager, _events) = SyncManager::new(
+            blockstore.clone(),
+            Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+            crate::sync::manager::SyncConfig {
+                max_pending_dags: 1,
+                max_pending_frontier_per_root: 1,
+                ..crate::sync::manager::SyncConfig::default()
+            },
+        );
+        let (leaf_a, leaf_a_bytes) = lww("a");
+        let (leaf_b, leaf_b_bytes) = lww("b");
+        let (root, root_bytes) = composite(1, &[("a", leaf_a), ("b", leaf_b)]);
+        blockstore.put(&root, &root_bytes).await.unwrap();
+        blockstore.put(&leaf_a, &leaf_a_bytes).await.unwrap();
+        // `leaf_b` stays absent, so a successful walk names it."
+
+        // Register the root with a truncated frontier, then make the refill's
+        // root read fail once.
+        let mut dag = crate::sync::manager::PendingDag {
+            doc_id: "doc1".to_string(),
+            collection_id: "collection1".to_string(),
+            head_priority: None,
+            creator: "creator".to_string(),
+            missing: Default::default(),
+            omitted_links: false,
+            source_peer: Some("peer-1".to_string()),
+            alternate_providers: Vec::new(),
+            is_explicit_replicator: false,
+            explicit_replay_authorization: None,
+            is_recovery_registered: true,
+            inserted_at: web_time::Instant::now(),
+            attempts: 0,
+            fetch_failures: 0,
+            last_fetch_error: None,
+            next_retry_at: crate::rt::time::Instant::now(),
+            key_arrival_pending: false,
+            dispatches: 0,
+            incomplete_attempts: 0,
+            merge_continuation: false,
+            estimates: Default::default(),
+            origin: crate::sync::manager::pending::PendingOrigin::Push,
+            storage_blocker: None,
+        };
+        dag.missing.insert(leaf_a);
+        dag.missing.insert(leaf_b);
+        assert!(manager.insert_pending_dag_for_test(root, dag));
+        assert!(manager.pending_dag_snapshot(&root).unwrap().omitted_links);
+
+        blockstore.fail(root, Fault::Storage);
+        let _ = manager.retry_pending_dag(&root).await;
+        blockstore.heal();
+        assert!(
+            manager.pending_dag_snapshot(&root).unwrap().omitted_links,
+            "a failed refill is not proof the frontier is complete"
+        );
+
+        // The off-window leaf must still be admitted at capacity.
+        let result = manager
+            .process_pushlog(
+                &PushLogBroadcast::new(
+                    "doc1".to_string(),
+                    Bytes::from(leaf_b.to_bytes()),
+                    "collection1".to_string(),
+                    "creator".to_string(),
+                    Bytes::copy_from_slice(&leaf_b_bytes),
+                ),
+                Some("peer-1"),
+                true,
+                None,
+            )
+            .await;
+        assert!(
+            !matches!(result, Err(Error::PendingDagCapacity { .. })),
+            "the omitted leaf is still a dependency: {result:?}"
+        );
+        assert!(blockstore.has(&leaf_b).await.expect("stored"));
     })
     .unwrap();
 }
@@ -1037,4 +1173,406 @@ fn a_local_read_fault_in_the_car_size_check_is_not_the_providers_failure() {
         })
         .unwrap();
     }
+}
+
+// ----- Frontier omission -----
+
+/// A fresh push whose walk failed keeps the root eligible, so a nested
+/// dependency the walk could not name is still admitted at capacity.
+#[test]
+fn failed_push_walk_still_admits_nested_dependency() {
+    workers::block_on(async {
+        let blockstore = FaultyBlockstore::new();
+        let (manager, _events) = SyncManager::new(
+            blockstore.clone(),
+            Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+            crate::sync::manager::SyncConfig {
+                max_pending_dags: 1,
+                max_pending_frontier_per_root: 1,
+                ..crate::sync::manager::SyncConfig::default()
+            },
+        );
+        let (field, field_bytes) = lww("name");
+        let (nested, nested_bytes) = lww("nested");
+        // The sibling links to `nested`, which is absent: only a walk that
+        // reads the sibling can name it.
+        let (sibling, sibling_bytes) = composite(1, &[("nested", nested)]);
+        let root = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: "schema1".to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![
+                DAGLink::new("name", field),
+                DAGLink::new("sibling", sibling),
+            ],
+        );
+        let root_bytes = root.to_dag_cbor().unwrap();
+        let root_cid = root.generate_cid().unwrap();
+        blockstore.put(&root_cid, &root_bytes).await.unwrap();
+        // `field` is genuinely absent, so the window never empties and the
+        // post-registration self-advance does not refill it.
+        blockstore.put(&sibling, &sibling_bytes).await.unwrap();
+        let _ = &field_bytes;
+
+        // The walk sees the leaf but fails on the stored sibling.
+        blockstore.fail(sibling, Fault::Storage);
+        push(&manager, "doc1", root_cid, &root_bytes).await;
+        assert!(
+            manager
+                .pending_dag_snapshot(&root_cid)
+                .unwrap()
+                .omitted_links,
+            "a failed walk leaves the frontier unknown"
+        );
+        blockstore.heal();
+
+        // A leaf nested under the sibling is a dependency of this DAG.
+        let result = manager
+            .process_pushlog(
+                &PushLogBroadcast::new(
+                    "doc1".to_string(),
+                    Bytes::from(nested.to_bytes()),
+                    "collection1".to_string(),
+                    "creator1".to_string(),
+                    Bytes::copy_from_slice(&nested_bytes),
+                ),
+                Some("peer-1"),
+                true,
+                None,
+            )
+            .await;
+        assert!(
+            result.is_ok(),
+            "a failed walk does not prove the block is unrelated: {result:?}"
+        );
+        assert!(blockstore.has(&nested).await.expect("stored"));
+    })
+    .unwrap();
+}
+
+/// A read fault in one root does not mask a dependency another root names.
+#[test]
+fn unreadable_root_does_not_mask_another_roots_dependency() {
+    workers::block_on(async {
+        let blockstore = FaultyBlockstore::new();
+        let (manager, _events) = SyncManager::new(
+            blockstore.clone(),
+            Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+            crate::sync::manager::SyncConfig {
+                max_pending_dags: 2,
+                max_pending_frontier_per_root: 1,
+                ..crate::sync::manager::SyncConfig::default()
+            },
+        );
+        let (resident, resident_bytes) = lww("resident");
+        let (healthy_leaf, healthy_bytes) = lww("healthy");
+        // The healthy root's window keeps the resident leaf; `healthy_leaf` is
+        // off-window, so only its walk names it.
+        let (healthy_root, healthy_root_bytes) =
+            composite(1, &[("resident", resident), ("healthy", healthy_leaf)]);
+
+        // The roots are visited in CID order, so pick a faulty root that sorts
+        // first: the masked case is the one where its fault is seen before the
+        // healthy root can answer.
+        let mut chosen = None;
+        for n in 0..256 {
+            let (leaf, leaf_bytes) = lww(&format!("faulty{n}"));
+            let (root, root_bytes) = composite(1, &[("faulty", leaf)]);
+            if root < healthy_root {
+                chosen = Some((leaf, leaf_bytes, root, root_bytes));
+                break;
+            }
+        }
+        let (faulty_leaf, faulty_bytes, faulty_root, faulty_root_bytes) =
+            chosen.expect("a faulty root sorting before the healthy one");
+        assert!(
+            faulty_root < healthy_root,
+            "the faulted root is visited first"
+        );
+
+        blockstore
+            .put(&healthy_root, &healthy_root_bytes)
+            .await
+            .unwrap();
+        blockstore
+            .put(&faulty_root, &faulty_root_bytes)
+            .await
+            .unwrap();
+        // `healthy_leaf` is genuinely absent, so the healthy root's walk names
+        // it as the dependency it is.
+        blockstore.put(&resident, &resident_bytes).await.unwrap();
+        blockstore.put(&faulty_leaf, &faulty_bytes).await.unwrap();
+
+        // Both roots carry a truncated window, so both are searched.
+        let dag = |doc: &str, peer: &str, leaf: Cid| {
+            let mut dag = crate::sync::manager::PendingDag {
+                doc_id: doc.to_string(),
+                collection_id: "collection1".to_string(),
+                head_priority: None,
+                creator: "creator".to_string(),
+                missing: Default::default(),
+                omitted_links: true,
+                source_peer: Some(peer.to_string()),
+                alternate_providers: Vec::new(),
+                is_explicit_replicator: false,
+                explicit_replay_authorization: None,
+                is_recovery_registered: true,
+                inserted_at: web_time::Instant::now(),
+                attempts: 0,
+                fetch_failures: 0,
+                last_fetch_error: None,
+                next_retry_at: crate::rt::time::Instant::now(),
+                key_arrival_pending: false,
+                dispatches: 0,
+                incomplete_attempts: 0,
+                merge_continuation: false,
+                estimates: Default::default(),
+                origin: crate::sync::manager::pending::PendingOrigin::Push,
+                storage_blocker: None,
+            };
+            dag.missing.insert(leaf);
+            dag
+        };
+        assert!(
+            manager.insert_pending_dag_for_test(faulty_root, dag("doc1", "peer-1", faulty_leaf))
+        );
+        assert!(manager.insert_pending_dag_for_test(healthy_root, dag("doc2", "peer-2", resident)));
+        blockstore.hash_on_read(true);
+        blockstore.fail(faulty_root, Fault::Storage);
+
+        let result = manager
+            .process_pushlog(
+                &PushLogBroadcast::new(
+                    "doc2".to_string(),
+                    Bytes::from(healthy_leaf.to_bytes()),
+                    "collection1".to_string(),
+                    "creator2".to_string(),
+                    Bytes::copy_from_slice(&healthy_bytes),
+                ),
+                Some("peer-2"),
+                true,
+                None,
+            )
+            .await;
+        assert!(
+            result.is_ok(),
+            "the healthy root's match admits the block, not the other root's fault: {result:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// An arrival that is stored but whose child's subtree is not complete keeps a
+/// waiting root eligible, so the child's missing leaf is still admitted.
+#[test]
+fn advance_with_a_stored_child_admits_its_missing_leaf() {
+    workers::block_on(async {
+        let blockstore = FaultyBlockstore::new();
+        let (manager, _events) = SyncManager::new(
+            blockstore.clone(),
+            Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+            crate::sync::manager::SyncConfig {
+                max_pending_dags: 1,
+                max_pending_frontier_per_root: 4,
+                ..crate::sync::manager::SyncConfig::default()
+            },
+        );
+        let (leaf, leaf_bytes) = lww("leaf");
+        // `arriving` links to a stored child; that child links to `leaf`, which
+        // is absent, so the child's subtree is not complete.
+        let (child, child_bytes) = composite(1, &[("leaf", leaf)]);
+        let (arriving, arriving_bytes) = composite(1, &[("child", child)]);
+        let (sibling, sibling_bytes) = lww("sibling");
+        let (root, root_bytes) = composite(1, &[("arriving", arriving), ("sibling", sibling)]);
+        blockstore.put(&root, &root_bytes).await.unwrap();
+        blockstore.put(&arriving, &arriving_bytes).await.unwrap();
+        blockstore.put(&child, &child_bytes).await.unwrap();
+        let _ = (&leaf_bytes, &sibling_bytes, &root_bytes);
+
+        // A known frontier with both children absent, and no omission yet.
+        let mut dag = crate::sync::manager::PendingDag {
+            doc_id: "doc1".to_string(),
+            collection_id: "collection1".to_string(),
+            head_priority: None,
+            creator: "creator".to_string(),
+            missing: Default::default(),
+            omitted_links: false,
+            source_peer: Some("peer-1".to_string()),
+            alternate_providers: Vec::new(),
+            is_explicit_replicator: false,
+            explicit_replay_authorization: None,
+            is_recovery_registered: true,
+            inserted_at: web_time::Instant::now(),
+            attempts: 0,
+            fetch_failures: 0,
+            last_fetch_error: None,
+            next_retry_at: crate::rt::time::Instant::now(),
+            key_arrival_pending: false,
+            dispatches: 0,
+            incomplete_attempts: 0,
+            merge_continuation: false,
+            estimates: Default::default(),
+            origin: crate::sync::manager::pending::PendingOrigin::Push,
+            storage_blocker: None,
+        };
+        dag.missing.insert(arriving);
+        dag.missing.insert(sibling);
+        assert!(manager.insert_pending_dag_for_test(root, dag));
+
+        // The real arrival path: `arriving` lands, its stored child keeps the
+        // window from emptying, so nothing else records uncertainty.
+        manager
+            .retry_pending_dags_waiting_on(&arriving)
+            .await
+            .unwrap();
+        assert!(
+            !manager
+                .pending_dag_snapshot(&root)
+                .unwrap()
+                .missing
+                .is_empty(),
+            "a sibling keeps the window open"
+        );
+        assert!(
+            manager.pending_dag_snapshot(&root).unwrap().omitted_links,
+            "a stored child's subtree is not known complete"
+        );
+
+        let result = manager
+            .process_pushlog(
+                &PushLogBroadcast::new(
+                    "doc1".to_string(),
+                    Bytes::from(leaf.to_bytes()),
+                    "collection1".to_string(),
+                    "creator1".to_string(),
+                    Bytes::copy_from_slice(&leaf_bytes),
+                ),
+                Some("peer-1"),
+                true,
+                None,
+            )
+            .await;
+        assert!(
+            result.is_ok(),
+            "the stored child's missing leaf is still a dependency: {result:?}"
+        );
+        assert!(blockstore.has(&leaf).await.expect("stored"));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_child_arrival_during_frontier_publication_keeps_its_parent_askable() {
+    workers::block_on(async {
+        let blockstore = FaultyBlockstore::new();
+        let (manager, mut events) = SyncManager::new(
+            blockstore.clone(),
+            Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+            crate::sync::manager::SyncConfig {
+                max_pending_dags: 1,
+                max_pending_frontier_per_root: 2,
+                ..crate::sync::manager::SyncConfig::default()
+            },
+        );
+        let (oldest, oldest_bytes) = lww("history");
+        let (racing, racing_bytes) = history_link(2, oldest);
+        let (current, current_bytes) = history_link(3, racing);
+        let (sibling, sibling_bytes) = lww("sibling");
+        let (root, root_bytes) = composite(1, &[("history", current), ("sibling", sibling)]);
+        push(&manager, "doc1", root, &root_bytes).await;
+        assert_eq!(manager.pending_dag_count(), 1);
+        assert!(!manager.pending_dag_snapshot(&root).unwrap().omitted_links);
+
+        let pause = blockstore.pause_presence(racing);
+        let advance = push(&manager, "doc1", current, &current_bytes);
+        let arrive = async {
+            pause.checked.notified().await;
+            // Deliver an already requested block through the validated
+            // block-sync store and arrival paths; the new waiter is not yet
+            // visible when this notification runs.
+            assert!(manager
+                .store_sync_block(&racing, &racing_bytes)
+                .await
+                .unwrap());
+            manager
+                .retry_pending_dags_waiting_on(&racing)
+                .await
+                .unwrap();
+            pause.resume.notify_one();
+        };
+        crate::rt::time::timeout(std::time::Duration::from_secs(5), async {
+            futures::join!(advance, arrive);
+        })
+        .await
+        .expect("the scheduled child arrival and publication both finish");
+
+        assert!(!manager.pending_dag_missing(&root).contains(&oldest));
+        assert!(dag_ready(&mut events).is_empty());
+        // The root still owns the last slot. The unindexed history block
+        // must enter even though publication raced and no link was skipped.
+        push(&manager, "doc1", oldest, &oldest_bytes).await;
+        assert!(blockstore.has(&oldest).await.unwrap());
+        assert!(
+            dag_ready(&mut events).is_empty(),
+            "the sibling is still missing"
+        );
+        push(&manager, "doc1", sibling, &sibling_bytes).await;
+        // The ordinary clock retry reconciles the stale waiter and confirms
+        // the complete DAG before handing it to merge.
+        let mut ready = dag_ready(&mut events);
+        if ready.is_empty() {
+            assert!(manager.retry_pending_dag(&root).await.unwrap());
+            ready = dag_ready(&mut events);
+        }
+        assert_eq!(ready, vec![root]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_negative_probe_rechecks_a_waiter_published_while_suspended() {
+    workers::block_on(async {
+        let blockstore = FaultyBlockstore::new();
+        let (manager, mut events) = SyncManager::new(
+            blockstore.clone(),
+            Arc::new(crate::sync::peer_state::PeerStateTracker::new()),
+            crate::sync::manager::SyncConfig {
+                max_pending_dags: 1,
+                max_pending_frontier_per_root: 2,
+                ..crate::sync::manager::SyncConfig::default()
+            },
+        );
+        let (child, child_bytes) = lww("history");
+        let (parent, parent_bytes) = history_link(2, child);
+        let (sibling, sibling_bytes) = lww("sibling");
+        let (root, root_bytes) = composite(1, &[("history", parent), ("sibling", sibling)]);
+        push(&manager, "doc1", root, &root_bytes).await;
+        assert!(!manager.pending_dag_missing(&root).contains(&child));
+
+        let pause = blockstore.pause_presence(parent);
+        let admit_child = push(&manager, "doc1", child, &child_bytes);
+        let publish_waiter = async {
+            pause.checked.notified().await;
+            push(&manager, "doc1", parent, &parent_bytes).await;
+            assert!(manager.pending_dag_missing(&root).contains(&child));
+            pause.resume.notify_one();
+        };
+        crate::rt::time::timeout(std::time::Duration::from_secs(5), async {
+            futures::join!(admit_child, publish_waiter);
+        })
+        .await
+        .expect("the negative probe resumes after the waiter is indexed");
+
+        assert!(blockstore.has(&child).await.unwrap());
+        assert!(
+            dag_ready(&mut events).is_empty(),
+            "sibling is not stored yet"
+        );
+        push(&manager, "doc1", sibling, &sibling_bytes).await;
+        assert_eq!(dag_ready(&mut events), vec![root]);
+    })
+    .unwrap();
 }

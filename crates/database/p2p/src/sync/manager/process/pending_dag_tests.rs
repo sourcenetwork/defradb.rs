@@ -54,6 +54,7 @@ fn pending_dag_from(doc_id: &str, source_peer: Option<&str>, inserted_at: Instan
         head_priority: None,
         creator: "creator".to_string(),
         missing: RapidHashSet::new(),
+        omitted_links: false,
         source_peer: source_peer.map(str::to_owned),
         alternate_providers: Vec::new(),
         is_explicit_replicator: false,
@@ -757,6 +758,164 @@ fn pending_dag_peer_quota_preserves_capacity_for_other_sources() {
     assert_eq!(manager.pending_dag_count(), 3);
 }
 
+/// A root's frontier is bounded: an arriving block may not extend it past the
+/// limit, so one root cannot grow the reverse index without limit.
+#[test]
+fn a_pending_root_frontier_is_bounded() {
+    let manager = test_manager_with_config(SyncConfig {
+        max_pending_frontier_per_root: 3,
+        ..SyncConfig::default()
+    });
+    let root = test_cid(0);
+    let mut dag = pending_dag("bounded", Instant::now());
+    dag.missing.insert(test_cid(1));
+    assert!(manager.insert_pending_dag(root, dag));
+
+    // Eight new links against a limit of three: the frontier stops at three.
+    let arriving: Vec<Cid> = (2..10).map(test_cid).collect();
+    manager
+        .pending_dags
+        .update(|p| p.advance_waiters(&test_cid(1), &arriving, false));
+    let frontier = manager.pending_dag_snapshot(&root).unwrap().missing.len();
+    assert_eq!(frontier, 3, "the frontier stops at its bound");
+
+    // The arriving link leaves the frontier, so three of the eight candidates
+    // are admitted: those three, and only those, are indexed.
+    let indexed = (2..10)
+        .map(test_cid)
+        .filter(|cid| {
+            !manager
+                .pending_dags
+                .read(|p| p.waiting_roots(cid))
+                .is_empty()
+        })
+        .count();
+    assert_eq!(indexed, 3, "only the links the bound admitted are indexed");
+}
+
+/// A wide head is accepted, keeps only a window of its links resident, and
+/// completes as the leaves actually arrive — one window at a time.
+#[nuclei::test]
+async fn wide_head_recovers_in_bounded_windows() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let blockstore = Arc::new(DefraBlockstore::new(store, true));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, mut events) = SyncManager::new(
+        blockstore,
+        peer_state,
+        SyncConfig {
+            max_pending_frontier_per_root: 1,
+            ..SyncConfig::default()
+        },
+    );
+
+    // A root linking two leaves directly, both absent at admission.
+    let (leaf_a, leaf_a_bytes) = lww_leaf("a");
+    let (leaf_b, leaf_b_bytes) = lww_leaf("b");
+    let block = DefraBlock::new(
+        CrdtDelta::Composite(CompositeDeltaPayload {
+            collection_version_id: "schema1".to_string(),
+            priority: 1,
+            status: 1,
+        }),
+        vec![],
+        vec![DAGLink::new("a", leaf_a), DAGLink::new("b", leaf_b)],
+    );
+    let root_cid = block.generate_cid().expect("root cid");
+    let root_bytes = block.to_dag_cbor().expect("root bytes");
+    manager
+        .blockstore
+        .put(&root_cid, &root_bytes)
+        .await
+        .expect("root");
+
+    let mut dag = pending_dag("wide", Instant::now());
+    dag.missing.extend([leaf_a, leaf_b]);
+    assert!(
+        manager.insert_pending_dag(root_cid, dag),
+        "a wide head is admitted"
+    );
+    let resident = manager.pending_dag_missing(&root_cid);
+    assert_eq!(resident.len(), 1, "one link is resident at a time");
+
+    // Deliver the leaf the window actually holds, so the assertion below is
+    // about a refill rather than an unchanged window.
+    let indexed = resident[0];
+    let indexed_bytes = if indexed == leaf_a {
+        &leaf_a_bytes
+    } else {
+        &leaf_b_bytes
+    };
+    manager
+        .blockstore
+        .put(&indexed, indexed_bytes)
+        .await
+        .expect("indexed leaf");
+    let completed = manager
+        .retry_pending_dags_waiting_on(&indexed)
+        .await
+        .expect("indexed leaf arrival");
+    assert!(completed.is_empty(), "the DAG is not complete");
+    let remaining = if indexed == leaf_a { leaf_b } else { leaf_a };
+    assert_eq!(
+        manager.pending_dag_missing(&root_cid),
+        vec![remaining],
+        "the window refilled with the remaining leaf"
+    );
+    assert!(events.try_recv().is_err(), "no DagReady yet");
+
+    // The last leaf arrives and the root completes.
+    let remaining = if indexed == leaf_a { leaf_b } else { leaf_a };
+    let remaining_bytes = if remaining == leaf_a {
+        &leaf_a_bytes
+    } else {
+        &leaf_b_bytes
+    };
+    manager
+        .blockstore
+        .put(&remaining, remaining_bytes)
+        .await
+        .expect("remaining leaf");
+    let completed = manager
+        .retry_pending_dags_waiting_on(&remaining)
+        .await
+        .expect("remaining leaf arrival");
+    assert_eq!(completed, vec![root_cid], "the wide DAG completes");
+    match events.try_recv().expect("DagReady event") {
+        SyncEvent::DagReady {
+            root_cid: event_root,
+            ..
+        } => assert_eq!(event_root, root_cid),
+        other => panic!("expected DagReady, got {other:?}"),
+    }
+}
+
+/// Retry republishes a frontier through the same bound.
+#[test]
+fn retry_keeps_the_expanded_frontier_bounded() {
+    let config = SyncConfig {
+        max_pending_frontier_per_root: 1,
+        ..SyncConfig::default()
+    };
+    let manager = test_manager_with_config(config);
+    let root = test_cid(0);
+    let mut dag = pending_dag("retry", Instant::now());
+    dag.missing.insert(test_cid(1));
+    assert!(manager.insert_pending_dag(root, dag));
+    // The child reveals two more absent links.
+    assert!(manager.update_pending_dag_missing_if_current(
+        &root,
+        manager.pending_dag_snapshot(&root).unwrap().inserted_at,
+        [test_cid(2), test_cid(3)].into_iter().collect(),
+    ));
+    let dag = manager.pending_dag_snapshot(&root).unwrap();
+    assert_eq!(dag.missing.len(), 1, "replacement keeps the window");
+    assert!(
+        dag.omitted_links,
+        "an oversized replacement still reports its omission"
+    );
+}
+
 #[test]
 fn pending_dag_reverse_index_tracks_frontier_lifecycle() {
     let manager = test_manager();
@@ -779,7 +938,7 @@ fn pending_dag_reverse_index_tracks_frontier_lifecycle() {
 
     assert!(manager
         .pending_dags
-        .update(|p| p.advance_waiters(&shared, &[next]))
+        .update(|p| p.advance_waiters(&shared, &[next], false))
         .is_empty());
     assert!(waiting_roots(&shared).is_empty());
     assert_eq!(
@@ -1580,5 +1739,113 @@ async fn at_global_cap_a_genuinely_new_head_is_shed() {
     assert_eq!(
         manager.diagnostics().snapshot().pending_dag_capacity_shed,
         1
+    );
+}
+
+/// Advancing a full window retains existing links, fills free slots in
+/// discovery order, and records omitted dependencies for later lookup.
+#[test]
+fn a_skipped_refill_records_the_omission() {
+    let manager = test_manager_with_config(SyncConfig {
+        max_pending_frontier_per_root: 2,
+        ..SyncConfig::default()
+    });
+    let root = test_cid(0);
+    let arrival = test_cid(1);
+    let mut links = [test_cid(2), test_cid(3), test_cid(4)];
+    links.sort();
+    let [skipped, indexed, retained] = links;
+    let mut dag = pending_dag("incremental", Instant::now());
+    dag.missing.extend([arrival, retained]);
+    assert!(manager.insert_pending_dag(root, dag));
+    assert!(
+        !manager.pending_dag_snapshot(&root).unwrap().omitted_links,
+        "both known links fit the window"
+    );
+
+    // The arrival reveals two lower CIDs, but only one free slot. Discovery
+    // order, not CID order, decides which takes that slot.
+    manager
+        .pending_dags
+        .update(|p| p.advance_waiters(&arrival, &[indexed, skipped], false));
+    let dag = manager.pending_dag_snapshot(&root).unwrap();
+    assert_eq!(dag.missing.len(), 2);
+    assert!(dag.missing.contains(&retained) && dag.missing.contains(&indexed));
+    assert!(dag.omitted_links, "the skipped link is recorded");
+
+    // A replacement that fits exactly ends the omission.
+    manager.update_pending_dag_missing_if_current(
+        &root,
+        dag.inserted_at,
+        [skipped, retained].into_iter().collect(),
+    );
+    assert!(
+        !manager.pending_dag_snapshot(&root).unwrap().omitted_links,
+        "everything fits again"
+    );
+}
+
+/// An undecidable dependency lookup is an error the caller retries, not the
+/// answer "nothing waits on this block".
+#[nuclei::test]
+async fn an_unreadable_root_is_not_a_missing_dependency() {
+    let manager = test_manager_with_config(SyncConfig {
+        max_pending_frontier_per_root: 1,
+        ..SyncConfig::default()
+    });
+    let root = test_cid(0);
+    // A truncated root, so it is a candidate for an omitted link.
+    let mut dag = pending_dag("unreadable", Instant::now());
+    dag.missing.extend([test_cid(1), test_cid(2)]);
+    assert!(manager.insert_pending_dag(root, dag));
+    assert!(manager.pending_dag_snapshot(&root).unwrap().omitted_links);
+
+    // The root's own block is not present, so the walk cannot answer.
+    assert!(
+        manager.awaits_block(&test_cid(9)).await.is_err(),
+        "an unreadable root is an inconclusive lookup, not a negative answer"
+    );
+}
+
+/// An arrival whose own links could not be established removes itself from the
+/// window, and the root stays eligible for what that arrival links.
+#[test]
+fn an_inconclusive_advance_keeps_the_root_eligible() {
+    let manager = test_manager_with_config(SyncConfig {
+        max_pending_frontier_per_root: 4,
+        ..SyncConfig::default()
+    });
+    let root = test_cid(0);
+    let mut dag = pending_dag("inconclusive", Instant::now());
+    dag.missing.insert(test_cid(1));
+    dag.missing.insert(test_cid(2));
+    assert!(manager.insert_pending_dag(root, dag));
+    assert!(!manager.pending_dag_snapshot(&root).unwrap().omitted_links);
+
+    // `test_cid(1)` arrives but its links could not be read. The window keeps
+    // `test_cid(2)`, so no refill runs and nothing else records the omission.
+    let emptied = manager
+        .pending_dags
+        .update(|p| p.advance_waiters(&test_cid(1), &[], true));
+    assert!(emptied.is_empty(), "the window is not empty");
+    let dag = manager.pending_dag_snapshot(&root).unwrap();
+    assert_eq!(dag.missing.len(), 1, "the sibling stays resident");
+    assert!(
+        dag.omitted_links,
+        "an unread arrival's links are unknown, not absent"
+    );
+
+    // A known-complete arrival does not raise the flag.
+    let other = test_cid(10);
+    let mut dag = pending_dag("complete", Instant::now());
+    dag.missing.insert(test_cid(11));
+    dag.missing.insert(test_cid(12));
+    assert!(manager.insert_pending_dag(other, dag));
+    manager
+        .pending_dags
+        .update(|p| p.advance_waiters(&test_cid(11), &[], false));
+    assert!(
+        !manager.pending_dag_snapshot(&other).unwrap().omitted_links,
+        "a complete arrival says what it adds"
     );
 }

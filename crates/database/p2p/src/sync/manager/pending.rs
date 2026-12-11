@@ -50,6 +50,10 @@ pub struct PendingDag {
     /// CIDs still missing (gets smaller as blocks arrive via block sync)
     #[allow(dead_code)] // Used for tracking block-sync progress
     pub missing: RapidHashSet<Cid>,
+    /// Whether the window may omit a dependency, because a link did not fit
+    /// or a read could not establish the complete frontier. The window's
+    /// length alone cannot distinguish those cases from a complete frontier.
+    pub omitted_links: bool,
     /// The peer that originally provided this DAG (e.g. DocSync reply sender).
     /// Always included in the block-sync provider list during retries so the
     /// blocks can be fetched even if the peer isn't in connected_peers().
@@ -117,6 +121,9 @@ impl PendingDag {
 #[derive(Debug, Default, Clone)]
 pub(super) struct PendingDagRegistry {
     roots: RapidHashMap<Cid, Arc<PendingDag>>,
+    /// How many of one root's absent links are resident at once. Zero means the
+    /// default window, so a default-constructed registry still works.
+    frontier_limit: usize,
     waiters: RapidHashMap<Cid, Arc<RapidHashSet<Cid>>>,
     roots_by_source: RapidHashMap<Arc<str>, usize>,
     current_by_source_scope: RapidHashMap<Arc<Scope>, HeadVersion>,
@@ -200,7 +207,18 @@ impl PendingDagRegistry {
         self.roots.get_mut(root_cid).map(Arc::make_mut)
     }
 
-    pub(super) fn insert(&mut self, root_cid: Cid, dag: PendingDag) -> Option<PendingDag> {
+    pub(super) fn insert(&mut self, root_cid: Cid, mut dag: PendingDag) -> Option<PendingDag> {
+        // Only a window of the walk is ever resident: the rest of a wide DAG is
+        // refilled from the blocks that arrive. Sorting first makes the window a
+        // deterministic prefix rather than whichever links hashed first.
+        let limit = self.frontier_limit.max(1);
+        if dag.missing.len() > limit {
+            let mut window: Vec<Cid> = dag.missing.iter().copied().collect();
+            window.sort();
+            window.truncate(limit);
+            dag.missing = window.into_iter().collect();
+            dag.omitted_links = true;
+        }
         let previous = self.remove(&root_cid);
         for missing_cid in &dag.missing {
             Arc::make_mut(self.waiters.entry(*missing_cid).or_default()).insert(root_cid);
@@ -268,11 +286,45 @@ impl PendingDagRegistry {
             .unwrap_or_default()
     }
 
+    /// Replace `root_cid`'s frontier, keeping at most `limit` links: the rest
+    /// stay unindexed, and the arriving blocks refill this window as they are
+    /// walked, so a wide DAG makes progress a window at a time.
+    /// [`replace_missing`](Self::replace_missing) with the omission decided by
+    /// the caller, for a frontier a failed walk produced.
+    pub(super) fn replace_missing_omitting(
+        &mut self,
+        root_cid: &Cid,
+        missing: RapidHashSet<Cid>,
+        omitted: bool,
+    ) -> bool {
+        let replaced = self.replace_missing(root_cid, missing);
+        if replaced && omitted {
+            if let Some(dag) = self.roots.get_mut(root_cid) {
+                Arc::make_mut(dag).omitted_links = true;
+            }
+        }
+        replaced
+    }
+
     pub(super) fn replace_missing(&mut self, root_cid: &Cid, missing: RapidHashSet<Cid>) -> bool {
+        let limit = self.frontier_limit.max(1);
         let Some(previous) = self.roots.get(root_cid).map(|dag| dag.missing.clone()) else {
             return false;
         };
 
+        // The window is a prefix of the walk: the remaining links are not
+        // indexed yet, and a later refill brings them into view. The omission is
+        // decided from the walk as a whole and published with the window, so the
+        // truncated call below cannot clear what this one recorded.
+        let omitted = missing.len() > limit;
+        let missing = if omitted {
+            let mut window: Vec<Cid> = missing.iter().copied().collect();
+            window.sort();
+            window.truncate(limit);
+            window.into_iter().collect()
+        } else {
+            missing
+        };
         for missing_cid in previous.difference(&missing) {
             self.remove_waiter(missing_cid, root_cid);
         }
@@ -280,7 +332,9 @@ impl PendingDagRegistry {
             Arc::make_mut(self.waiters.entry(*missing_cid).or_default()).insert(*root_cid);
         }
         if let Some(dag) = self.roots.get_mut(root_cid) {
-            Arc::make_mut(dag).missing = missing;
+            let dag = Arc::make_mut(dag);
+            dag.omitted_links = omitted;
+            dag.missing = missing;
         }
         true
     }
@@ -296,11 +350,17 @@ impl PendingDagRegistry {
         self.waiters.contains_key(missing_cid)
     }
 
+    /// Advancing a root's frontier on an arrival. `inconclusive` is set when
+    /// the arrival's links could not be established — a failed read, or a child
+    /// whose subtree is not known complete — because then the root must stay
+    /// eligible for a dependency this advance cannot name.
     pub(super) fn advance_waiters(
         &mut self,
         received_cid: &Cid,
         newly_missing: &[Cid],
+        inconclusive: bool,
     ) -> Vec<Cid> {
+        let frontier_limit = self.frontier_limit.max(1);
         let waiting_roots: Vec<Cid> = self
             .waiters
             .remove(received_cid)
@@ -315,7 +375,22 @@ impl PendingDagRegistry {
             if !dag.missing.remove(received_cid) {
                 continue;
             }
+            // An arrival whose contents could not be read (or whose subtree is
+            // not known to be complete) says nothing about what it links: the
+            // root must stay eligible for a dependency this advance cannot name.
+            if inconclusive {
+                dag.omitted_links = true;
+            }
+
+            // Keep the remaining resident links and add newly found links
+            // in discovery order until the window fills.
             for missing_cid in newly_missing {
+                if dag.missing.len() >= frontier_limit {
+                    // A skipped link is an omission: this root may wait on a
+                    // CID the window does not name.
+                    dag.omitted_links = true;
+                    break;
+                }
                 if dag.missing.insert(*missing_cid) {
                     Arc::make_mut(self.waiters.entry(*missing_cid).or_default()).insert(root_cid);
                 }
@@ -347,6 +422,15 @@ impl PendingDagRegistry {
 pub(super) struct SharedPendingDags(Atom<PendingDagRegistry>);
 
 impl SharedPendingDags {
+    /// A registry whose roots each keep at most `frontier_limit` absent links
+    /// resident.
+    pub(super) fn with_frontier_limit(frontier_limit: usize) -> Self {
+        Self(regolith::sync::Atom::new(PendingDagRegistry {
+            frontier_limit: frontier_limit.max(1),
+            ..PendingDagRegistry::default()
+        }))
+    }
+
     pub(super) fn read<R>(&self, f: impl ReadCallback<R>) -> R {
         self.0.peek(f)
     }

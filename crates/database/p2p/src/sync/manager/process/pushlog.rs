@@ -378,18 +378,13 @@ where
 
         let announced_block_kind = announced_block_kind(&msg.block);
         let head_priority = announced_block_kind.priority();
-        // Shed only a genuinely new head that would consume a pending-DAG
-        // slot. A durably owned root acks below without registering anything,
-        // and a head that links its scope's current root takes over that
-        // root's slot; a sender that reads the at-capacity nack as success
-        // would otherwise drop them for good. A descendant carries no such
-        // obligation of its own: `can_process_pushlog` admits it only while a
-        // registered root waits on it, so unawaited bytes stay inside the cap.
-        // A head the map has no place for still enters while a durable record
-        // alone can own it.
-        if !self.can_process_pushlog(cid)
-            && !self.persisted.contains(cid)
-            && !self.scope_head_is_refresh_or_newer(
+        // An already owned head, one taking over its scope's slot, or one
+        // that fits in the durable store alone need not compete for a new
+        // resident slot. For other pushes at capacity, either the resident
+        // window or a stored DAG must name the block as a dependency.
+        let cheap = self.can_process_pushlog(cid)
+            || self.persisted.contains(cid)
+            || self.scope_head_is_refresh_or_newer(
                 *cid,
                 announced_block_kind.parents(),
                 sender_peer,
@@ -397,7 +392,7 @@ where
                 &msg.doc_id,
                 head_priority,
             )
-            && !(announced_block_kind != AnnouncedBlockKind::Descendant
+            || (announced_block_kind != AnnouncedBlockKind::Descendant
                 && self.admits_durable_only(
                     *cid,
                     announced_block_kind.parents(),
@@ -405,23 +400,8 @@ where
                     &msg.collection_id,
                     &msg.doc_id,
                     head_priority,
-                ))
-        {
-            self.diagnostics.record_pending_dag_capacity_shed();
-            tracing::warn!(
-                cid = %cid,
-                doc_id = %msg.doc_id,
-                collection_id = %msg.collection_id,
-                source_peer = ?sender_peer,
-                max = self.max_pending_dags,
-                "Pending DAGs at capacity, shedding PushLog before block verification"
-            );
-            return Err(Error::PendingDagCapacity {
-                max: self.max_pending_dags,
-            });
-        }
-
-        // Verify CID matches block content before storing (finding 06-29).
+                ));
+        // Verify identity before doing any fallback DAG walk or storing bytes.
         if let Err(e) = verify_block_cid(cid, &msg.block) {
             let p2p_err = crate::error::blockstore_verify_to_p2p(e, cid);
             tracing::warn!(
@@ -430,6 +410,23 @@ where
                 "PushLog block failed CID verification, discarding"
             );
             return Err(p2p_err);
+        }
+
+        // `awaits_block` propagates an inconclusive read as a retryable
+        // deferral, not as evidence that the block is unrelated.
+        if !cheap && !self.awaits_block(cid).await? {
+            self.diagnostics.record_pending_dag_capacity_shed();
+            tracing::warn!(
+                cid = %cid,
+                doc_id = %msg.doc_id,
+                collection_id = %msg.collection_id,
+                source_peer = ?sender_peer,
+                max = self.max_pending_dags,
+                "Pending DAGs at capacity, shedding unawaited PushLog"
+            );
+            return Err(Error::PendingDagCapacity {
+                max: self.max_pending_dags,
+            });
         }
 
         // Store the block (marked as unmerged in P2P mode)
@@ -477,12 +474,12 @@ where
             self.emit_sync_error(cid, &e)?;
             return Err(e);
         }
-        let missing = frontier_or_unknown(
-            *cid,
-            find_all_missing_links(self.blockstore.as_ref(), &msg.block, &self.diagnostics).await,
-            &self.diagnostics,
-        );
-
+        let walk =
+            find_all_missing_links(self.blockstore.as_ref(), &msg.block, &self.diagnostics).await;
+        // A failed walk says nothing about the whole frontier: the root stays
+        // eligible for a link it could not enumerate.
+        let omitted_links = walk.is_err();
+        let missing = frontier_or_unknown(*cid, walk, &self.diagnostics);
         if missing.is_empty() {
             tracing::debug!(
                 ?cid,
@@ -596,6 +593,7 @@ where
                         head_priority,
                         creator: msg.creator.clone(),
                         missing: missing.iter().cloned().collect(),
+                        omitted_links,
                         source_peer: sender_peer.map(str::to_owned),
                         alternate_providers: Vec::new(),
                         is_explicit_replicator,
@@ -1771,6 +1769,204 @@ pub(super) mod tests {
         ));
     }
 
+    /// A dependency outside the resident window is still a dependency: at
+    /// capacity it enters, while an unrelated block is still shed.
+    #[nuclei::test]
+    async fn capacity_admits_a_dependency_outside_the_resident_window() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let peer_state = Arc::new(PeerStateTracker::new());
+        let config = SyncConfig {
+            max_pending_dags: 1,
+            max_pending_frontier_per_root: 1,
+            ..SyncConfig::default()
+        };
+        let (manager, _events) = SyncManager::new(blockstore.clone(), peer_state, config);
+
+        // A root linking two leaves: only one is resident.
+        let (leaf_a, leaf_a_block) = create_lww_block("a");
+        let (leaf_b, leaf_b_block) = create_lww_block("b");
+        let block = defra_core::Block::new(
+            defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+                collection_version_id: "collection1".to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![
+                defra_core::DAGLink::new("a", leaf_a),
+                defra_core::DAGLink::new("b", leaf_b),
+            ],
+        );
+        let (root_cid, root_block) = (
+            block.generate_cid().expect("root cid"),
+            block.to_dag_cbor().expect("root bytes"),
+        );
+        manager
+            .process_pushlog(
+                &make_broadcast("doc123", root_cid, root_block, "collection1"),
+                Some("peer-1"),
+                false,
+                None,
+            )
+            .await
+            .expect("fill pending DAG registry");
+
+        // Whichever leaf is not resident is the off-window dependency.
+        let resident = manager.pending_dag_missing(&root_cid);
+        assert_eq!(resident.len(), 1, "one link is resident");
+        let (off_window, off_window_block) = if resident[0] == leaf_a {
+            (leaf_b, &leaf_b_block)
+        } else {
+            (leaf_a, &leaf_a_block)
+        };
+        assert!(!resident.contains(&off_window));
+
+        manager
+            .process_pushlog(
+                &make_broadcast(
+                    "doc123",
+                    off_window,
+                    off_window_block.clone(),
+                    "collection1",
+                ),
+                Some("peer-1"),
+                false,
+                None,
+            )
+            .await
+            .expect("an off-window dependency must still enter at capacity");
+        assert!(blockstore
+            .has(&off_window)
+            .await
+            .expect("stored dependency"));
+
+        // An unrelated block at the same capacity is still shed.
+        let (unrelated, unrelated_block) = create_lww_block("unrelated");
+        let result = manager
+            .process_pushlog(
+                &make_broadcast("doc999", unrelated, unrelated_block, "collection1"),
+                Some("peer-2"),
+                false,
+                None,
+            )
+            .await;
+        assert!(matches!(result, Err(Error::PendingDagCapacity { max: 1 })));
+    }
+
+    /// A window can fill again while links are still unindexed: the omitted
+    /// leaf is still a dependency and still enters at capacity.
+    #[nuclei::test]
+    async fn capacity_admits_an_omitted_leaf_after_the_window_refills() {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let peer_state = Arc::new(PeerStateTracker::new());
+        let config = SyncConfig {
+            max_pending_dags: 1,
+            max_pending_frontier_per_root: 2,
+            ..SyncConfig::default()
+        };
+        let (manager, _events) = SyncManager::new(blockstore.clone(), peer_state, config);
+
+        // The window initially holds both fields. The first field has two
+        // absent parents, only one of which will fit when that field arrives.
+        let ancestors = ["left", "right"].map(|value| {
+            let block = Block::new(
+                CrdtDelta::Lww(LwwDeltaPayload {
+                    field_name: "history".to_string(),
+                    priority: 1,
+                    collection_version_id: "collection1".to_string(),
+                    data: value.as_bytes().to_vec(),
+                }),
+                vec![],
+                vec![],
+            );
+            (block.generate_cid().unwrap(), block.to_dag_cbor().unwrap())
+        });
+        let field = Block::new(
+            CrdtDelta::Lww(LwwDeltaPayload {
+                field_name: "history".to_string(),
+                priority: 2,
+                collection_version_id: "collection1".to_string(),
+                data: b"current".to_vec(),
+            }),
+            ancestors.iter().map(|(cid, _)| *cid).collect(),
+            vec![],
+        );
+        let field_cid = field.generate_cid().unwrap();
+        let field_bytes = field.to_dag_cbor().unwrap();
+        let (sibling, _) = create_lww_block("sibling");
+        let block = defra_core::Block::new(
+            defra_core::CrdtDelta::Composite(defra_core::CompositeDeltaPayload {
+                collection_version_id: "collection1".to_string(),
+                priority: 1,
+                status: 1,
+            }),
+            vec![],
+            vec![
+                DAGLink::new("history", field_cid),
+                DAGLink::new("sibling", sibling),
+            ],
+        );
+        let (root_cid, root_block) = (
+            block.generate_cid().expect("root cid"),
+            block.to_dag_cbor().expect("root bytes"),
+        );
+        manager
+            .process_pushlog(
+                &make_broadcast("doc123", root_cid, root_block, "collection1"),
+                Some("peer-1"),
+                false,
+                None,
+            )
+            .await
+            .expect("fill pending DAG registry");
+
+        // The arrival fills its old place with one parent. The other field
+        // keeps its place, leaving the second parent off-window.
+        manager
+            .process_pushlog(
+                &make_broadcast("doc123", field_cid, field_bytes, "collection1"),
+                Some("peer-1"),
+                false,
+                None,
+            )
+            .await
+            .expect("resident field");
+
+        let resident = manager.pending_dag_missing(&root_cid);
+        assert_eq!(resident.len(), 2, "the window filled again");
+        assert!(resident.contains(&sibling), "the sibling kept its place");
+        let (omitted, omitted_bytes) = ancestors
+            .into_iter()
+            .find(|(cid, _)| !resident.contains(cid))
+            .expect("one parent was omitted");
+        manager
+            .process_pushlog(
+                &make_broadcast("doc123", omitted, omitted_bytes, "collection1"),
+                Some("peer-1"),
+                false,
+                None,
+            )
+            .await
+            .expect("an omitted parent must still enter at capacity");
+        assert!(blockstore
+            .has(&omitted)
+            .await
+            .expect("stored omitted parent"));
+
+        let (unrelated, unrelated_block) = create_lww_block("unrelated");
+        let result = manager
+            .process_pushlog(
+                &make_broadcast("doc999", unrelated, unrelated_block, "collection1"),
+                Some("peer-2"),
+                false,
+                None,
+            )
+            .await;
+        assert!(matches!(result, Err(Error::PendingDagCapacity { max: 1 })));
+    }
+
     #[nuclei::test]
     async fn pending_capacity_sheds_unrelated_blocks_but_accepts_missing_dependency() {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
@@ -1795,16 +1991,10 @@ pub(super) mod tests {
             .expect("fill pending DAG registry");
         assert!(events.try_recv().is_err());
 
-        let (rejected_cid, _rejected_block) = create_lww_block("rejected");
-        let allocation_heavy_garbage = vec![0xff; 4 * 1024 * 1024];
+        let (rejected_cid, rejected_block) = create_lww_block("rejected");
         let result = manager
             .process_pushlog(
-                &make_broadcast(
-                    "doc456",
-                    rejected_cid,
-                    allocation_heavy_garbage,
-                    "collection1",
-                ),
+                &make_broadcast("doc456", rejected_cid, rejected_block, "collection1"),
                 Some("peer-2"),
                 false,
                 None,

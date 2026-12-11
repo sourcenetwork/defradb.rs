@@ -472,6 +472,17 @@ To learn which blocks of a DAG it still misses, a defradb.rs node walks the bloc
 
 A node holding none of a document with 11 updates, told of its next head, fetches the whole DAG from its peer and converges on it. Its `missing_link_walks.completed`, `missing_link_walks.blocks` and `missing_link_walks.blocks_max` are then at least one, and `missing_link_walks.preempted` and `missing_link_walks.errors` are zero.
 
+# `defra.net.sync.pending_frontier`: Wide document heads catch up through bounded pending windows
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pending_frontier::ordinary_document_heads_refill_their_own_pending_windows"]
+
+A Rust receiver accepts document heads even when their valid DAGs name more absent links than `SyncConfig::max_pending_frontier_per_root`. Each pending root has its own limit. A successful full walk rebuilds the window with the lowest missing CIDs. Between rebuilds, an arrival removes its own CID from the window, keeps the other resident links, and fills free places in discovery order. If some dependencies could not be listed, the receiver remembers to check the stored DAG for them: a correctly identified block outside the window can still enter while the pending-root registry is full. The receiver does not hand off a head to merge until it knows the entire DAG is available.
+
+A local read that cannot establish the missing links leaves recovery unresolved; it does not prove either readiness or that a particular block is absent. The retry fetch can use live provider evidence for an absent link outside the resident window. A clock dispatch returns its source peer's reservation before waiting for the document's local heads, then uses one opening DAG walk for both provider discovery and the first fetch request. This does not limit later walks needed to verify blocks after fetching.
+
+The native scenario fills one and then two root slots using ordinary documents through local stores. It checks admission, refill and merge handoff at both capacities, and checks isolation between the two roots. Storage uncertainty, provider choice and permit timing require deterministic crate-level fixtures; the receiver-pull proof registry names those tests.
+
 # `defra.net.replicator.list`: A replicator with no collections is listed
 
 - **Parents:** ["go.net.replicator"]

@@ -261,6 +261,12 @@ pub enum Error {
         max: usize,
     },
 
+    /// A pending-DAG lookup that decides admission could not be completed, so
+    /// the block was neither admitted nor ruled out. Callers retry or defer it
+    /// durably rather than treating it as unrelated or as a storage failure.
+    #[error("pending DAG admission lookup was inconclusive")]
+    PendingDagLookupInconclusive,
+
     /// A gossip head refused at admission could not be kept durably and was
     /// dropped; the node reported it with a `p2p-gossip-head-dropped` event
     /// (#2489).

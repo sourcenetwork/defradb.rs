@@ -499,9 +499,95 @@ where
         }
     }
 
-    /// Return whether a PushLog can proceed without decoding its block. At
-    /// capacity, blocks awaited by existing roots must still enter so those
-    /// roots can complete and free their slots.
+    /// The peer tracker, for a fetch that discovers providers from its own walk.
+    pub(crate) fn peer_state_arc(&self) -> Arc<crate::sync::peer_state::PeerStateTracker> {
+        self.peer_state.clone()
+    }
+
+    /// Whether some registered root is waiting on `cid` — the resident window
+    /// first, then the stored roots' own DAGs, so a dependency outside a
+    /// bounded window still enters at capacity and its root can complete.
+    pub(super) async fn awaits_block(&self, cid: &Cid) -> crate::error::Result<bool> {
+        let Some(mut roots) = self.pending_dags.read(|pending| {
+            if pending.has_waiters(cid) {
+                return None;
+            }
+            Some(
+                pending
+                    .iter()
+                    .filter(|(_, dag)| dag.omitted_links || !dag.missing.is_empty())
+                    .map(|(root, dag)| (*root, Arc::clone(dag)))
+                    .collect::<Vec<_>>(),
+            )
+        }) else {
+            return Ok(true);
+        };
+        // A deterministic visit order: admission must not depend on hashing.
+        roots.sort_unstable_by_key(|(root, _)| *root);
+        // A fault in one root does not settle the question for the others: a
+        // match from any root admits the block, so remember the first fault and
+        // report it only if no root matched.
+        let mut first_error = None;
+        let mut window = Vec::new();
+        for (root, dag) in roots {
+            // An arrival may have stored a block while an older view of its
+            // absence was still being published. Even a non-truncated window
+            // is exhaustive only while every indexed block is still absent.
+            // Probe only the bounded window, and walk the root only if the
+            // probe finds a stale entry or cannot establish its absence.
+            if !dag.omitted_links {
+                window.clear();
+                window.extend(dag.missing.iter().copied());
+                if self
+                    .blockstore
+                    .has_many(&window)
+                    .await
+                    .is_ok_and(|present| !present.into_iter().any(|present| present))
+                {
+                    continue;
+                }
+            }
+            let data = match self.blockstore.get(&root).await {
+                Ok(Some(data)) => data,
+                Ok(None) => {
+                    first_error.get_or_insert_with(|| {
+                        crate::error::Error::from_blockstore(blockstore::Error::NotFound(
+                            "pending root block is missing".into(),
+                        ))
+                    });
+                    continue;
+                }
+                Err(error) => {
+                    first_error.get_or_insert_with(|| crate::error::Error::from_blockstore(error));
+                    continue;
+                }
+            };
+            // A failed walk leaves the dependency question unresolved.
+            match find_all_missing_links(self.blockstore.as_ref(), &data, &self.diagnostics).await {
+                Ok(walk) => {
+                    if walk.contains(cid) {
+                        return Ok(true);
+                    }
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        // The probe can observe an absent parent and suspend before returning.
+        // Its arrival may have indexed this CID since that observation.
+        if self.pending_dags.read(|pending| pending.has_waiters(cid)) {
+            return Ok(true);
+        }
+        match first_error {
+            // Neither admitted nor ruled out: the caller must retry or defer,
+            // never treat this as a refusal that loses the block.
+            Some(_) => Err(crate::error::Error::PendingDagLookupInconclusive),
+            None => Ok(false),
+        }
+    }
+
+    /// Check the resident registry without walking a stored DAG.
     pub(super) fn can_process_pushlog(&self, cid: &Cid) -> bool {
         self.evict_expired();
         self.pending_dags.read(|pending| {
@@ -634,18 +720,32 @@ where
         // directly) so the `encryption` link stays excluded here too, Go
         // never serves that block over Bitswap (#976), so treating it as
         // "absent" would strand the frontier on a CID that never arrives.
+        // `has` proves presence, not that a child's subtree is complete, and a
+        // failed read or link parse proves nothing at all: in every one of those
+        // cases the advance cannot name everything this arrival adds, so it must
+        // not claim to have named it.
         let mut absent_links: Vec<Cid> = Vec::new();
+        let mut inconclusive = true;
         if let Ok(Some(data)) = self.blockstore.get(cid).await {
-            for link in extract_ipld_links(&data).unwrap_or_default() {
-                if !matches!(self.blockstore.has(&link).await, Ok(true)) {
-                    absent_links.push(link);
+            if let Ok(links) = extract_ipld_links(&data) {
+                inconclusive = false;
+                for link in links {
+                    match self.blockstore.has(&link).await {
+                        Ok(true) => {
+                            // Present is not complete: a stored child may itself
+                            // still be missing a leaf.
+                            inconclusive = true;
+                        }
+                        Ok(false) => absent_links.push(link),
+                        Err(_) => inconclusive = true,
+                    }
                 }
             }
         }
 
         let emptied = self
             .pending_dags
-            .update(|pending| pending.advance_waiters(cid, &absent_links));
+            .update(|pending| pending.advance_waiters(cid, &absent_links, inconclusive));
 
         let mut completed = Vec::new();
         for root_cid in emptied {
@@ -746,6 +846,26 @@ where
             }
         }
         admission
+    }
+
+    /// [`update_pending_dag_missing_if_current`], recording that the walk that
+    /// produced this frontier did not establish it.
+    fn update_pending_dag_missing_if_current_with_omission(
+        &self,
+        root_cid: &Cid,
+        inserted_at: Instant,
+        missing: RapidHashSet<Cid>,
+        omitted: bool,
+    ) -> bool {
+        self.pending_dags.update(|pending| {
+            if pending
+                .get(root_cid)
+                .is_none_or(|dag| dag.inserted_at != inserted_at)
+            {
+                return false;
+            }
+            pending.replace_missing_omitting(root_cid, missing.clone(), omitted)
+        })
     }
 
     fn update_pending_dag_missing_if_current(
@@ -869,6 +989,7 @@ where
                         head_priority: None,
                         creator: metadata.creator.unwrap_or_default().to_string(),
                         missing: RapidHashSet::new(),
+                        omitted_links: false,
                         source_peer: metadata.sender_peer.map(str::to_string),
                         alternate_providers: Vec::new(),
                         is_explicit_replicator: metadata.is_explicit_replicator,
@@ -1113,26 +1234,28 @@ where
 
         self.diagnostics.record_missing_link_retry();
 
-        // Recursively check ALL missing links at every depth of the DAG.
-        // This is critical for multi-level DAGs like Collection → Composite → LWW
-        // where a single-level check would declare the DAG "ready" prematurely.
-        // A root that is gone is missing itself, and a local fault reading the
-        // root or a block below it leaves the frontier unknown: either way the
-        // frontier is `[root]`, the receiver clock keeps the root and retries
-        // it after its backoff, and a sweep over other roots goes on.
-        let walk = match self.blockstore.get(root_cid).await {
+        // Rebuild from the entire DAG. A missing root or an unreadable block
+        // leaves the frontier unknown: keep `[root]` as a retry marker and
+        // let the receiver clock retry after backoff.
+        let (walk, walk_failed) = match self.blockstore.get(root_cid).await {
             Ok(Some(block_data)) => {
-                find_all_missing_links(self.blockstore.as_ref(), &block_data, &self.diagnostics)
-                    .await
+                let walk = find_all_missing_links(
+                    self.blockstore.as_ref(),
+                    &block_data,
+                    &self.diagnostics,
+                )
+                .await;
+                let failed = walk.is_err();
+                (walk, failed)
             }
             Ok(None) => {
                 tracing::warn!(
                     root_cid = %root_cid,
                     "Root block not found in blockstore during retry; it is missing"
                 );
-                Ok(vec![*root_cid])
+                (Ok(vec![*root_cid]), true)
             }
-            Err(e) => Err(Error::from_blockstore(e)),
+            Err(e) => (Err(Error::from_blockstore(e)), true),
         };
         let missing = frontier_or_unknown(*root_cid, walk, &self.diagnostics);
 
@@ -1150,10 +1273,11 @@ where
                 "Still missing blocks for DAG"
             );
             // Update the pending info with new missing CIDs (preserve original inserted_at).
-            if !self.update_pending_dag_missing_if_current(
+            if !self.update_pending_dag_missing_if_current_with_omission(
                 root_cid,
                 info.inserted_at,
                 missing.into_iter().collect(),
+                walk_failed,
             ) {
                 tracing::debug!(
                     root_cid = %root_cid,
@@ -1369,13 +1493,20 @@ where
                 continue;
             }
 
-            let missing = match &data {
-                Some(data) => frontier_or_unknown(
-                    root_cid,
-                    find_all_missing_links(self.blockstore.as_ref(), data, &self.diagnostics).await,
-                    &self.diagnostics,
-                ),
-                None => vec![root_cid],
+            // A record whose walk cannot be established is not known to be
+            // complete: the root must stay eligible for an omitted link.
+            let (missing, omitted_links) = match &data {
+                Some(data) => {
+                    let walk =
+                        find_all_missing_links(self.blockstore.as_ref(), data, &self.diagnostics)
+                            .await;
+                    let omitted = walk.is_err();
+                    (
+                        frontier_or_unknown(root_cid, walk, &self.diagnostics),
+                        omitted,
+                    )
+                }
+                None => (vec![root_cid], true),
             };
             let head_priority = decoded_head_priority.or(record.head_priority);
 
@@ -1407,6 +1538,7 @@ where
                 head_priority,
                 creator: record.creator.clone(),
                 missing: missing.iter().copied().collect(),
+                omitted_links,
                 source_peer: record.source_peer.clone(),
                 alternate_providers: record
                     .alternate_providers
