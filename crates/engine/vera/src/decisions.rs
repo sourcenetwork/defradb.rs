@@ -54,7 +54,7 @@ pub(crate) fn config(request_timeout: Duration) -> inputs::Config {
 impl inputs::Source for RemoteDecisions {
     type Key = DecisionKey;
     type Group = ();
-    type Value = bool;
+    type Value = (bool, bool);
     type Error = Arc<ProviderError>;
 
     fn name(&self) -> &'static str {
@@ -67,18 +67,19 @@ impl inputs::Source for RemoteDecisions {
         &'a self,
         _group: &'a (),
         keys: &'a [DecisionKey],
-    ) -> MaybeBoxFuture<'a, inputs::Answers<bool, Arc<ProviderError>>> {
+    ) -> MaybeBoxFuture<'a, inputs::Answers<Self::Value, Arc<ProviderError>>> {
         Box::pin(async move {
             let mut answers = Vec::with_capacity(keys.len());
             for key in keys {
                 let answer = self
                     .provider
-                    .verify_access(
+                    .verify_access_for_cache(
                         &key.policy,
                         &key.resource,
                         &key.object,
                         &key.permission,
                         &key.actor,
+                        key.state.as_deref(),
                     )
                     .await
                     .map_err(Arc::new);
@@ -103,7 +104,10 @@ impl inputs::Source for RemoteDecisions {
     }
 
     /// Only a decision keyed by a verified state is exact enough to cache.
-    fn cache_bytes(&self, key: &DecisionKey, _value: &bool) -> Option<usize> {
+    fn cache_bytes(&self, key: &DecisionKey, &(_, cacheable): &Self::Value) -> Option<usize> {
+        if !cacheable {
+            return None;
+        }
         key.state.as_ref().map(|state| {
             key.actor.len()
                 + key.policy.len()
