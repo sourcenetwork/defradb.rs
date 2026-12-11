@@ -49,6 +49,20 @@ where
         Ok(Some((processed, is_deleted)))
     }
 
+    async fn next_with_budget(
+        &mut self,
+        budget: &mut workers::Budget,
+    ) -> query::error::Result<Option<(Document, bool)>> {
+        let Some((doc, is_deleted)) = self.inner.next_with_budget(budget).await? else {
+            return Ok(None);
+        };
+        let processed = self
+            .fetcher
+            .process_document_query(doc, &self.collection, &self.datastore, self.has_migrations)
+            .await?;
+        Ok(Some((processed, is_deleted)))
+    }
+
     fn index_fetches(&self) -> u64 {
         self.inner.index_fetches()
     }

@@ -9,6 +9,7 @@ mod counting;
 mod historical_relation;
 mod index_composite_in_order;
 mod index_entries_outside;
+mod index_scan_budget;
 mod index_selectivity;
 mod index_string_timestamp;
 mod lensed_autocommit_stream_suite;
