@@ -1295,6 +1295,7 @@ async fn coordinator_with_live_pending_dag(
 }
 
 #[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.sync.quarantine.status")]
 async fn test_rejected_merge_quarantines_and_leaves_block_unmerged() {
     use crate::sync::pending_store::PendingDagStorage;
 
@@ -1348,6 +1349,7 @@ async fn test_rejected_merge_quarantines_and_leaves_block_unmerged() {
 }
 
 #[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.sync.quarantine.status")]
 async fn terminal_merge_error_quarantines_and_releases_pending_slot() {
     use crate::sync::pending_store::PendingDagStorage;
 
@@ -1385,6 +1387,7 @@ async fn terminal_merge_error_quarantines_and_releases_pending_slot() {
 }
 
 #[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.sync.quarantine.status")]
 async fn batched_terminal_merge_error_quarantines_and_releases_pending_slot() {
     use crate::sync::pending_store::PendingDagStorage;
 
@@ -3235,6 +3238,7 @@ async fn batched_merge_records_each_outcome_for_sender() {
 }
 
 #[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.sync.quarantine.status")]
 async fn peer_details_follows_a_pending_root_into_quarantine() {
     let store = Arc::new(RegolithStore::in_memory().unwrap());
     let blockstore = Arc::new(DefraBlockstore::new(store, true));

@@ -477,6 +477,114 @@ A node fetching a document's DAG from the peer that pushed it has, while the fet
 
 A node holding none of a document with 11 updates, told of its next head, fetches the whole DAG from its peer (the peer's `car_served_cids` is at least one) and converges on it. Its `pending_dag_fetch_slots.limit` is then 4, and `pending_dag_fetch_slots.held` comes back to zero.
 
+# `defra.net.sync.quarantine`: Retained P2P merge rejection evidence
+
+- **Parents:** ["defra.net"]
+
+# `defra.net.sync.quarantine.status`: Rejected roots move from live work to quarantine
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::a_quarantined_root_still_uses_its_peers_share", "p2p::sync::coordinator::access_tests::sync_status_surfaces_quarantine_counters", "p2p::sync::pending_store::tests::quarantined_root_is_absent_from_live_load_all", "p2p::sync::manager::process::pending_dag::tests::quarantine_pending_dag_moves_live_record_and_clears_in_memory_entry", "p2p::sync::manager::process::pending_dag::tests::quarantine_pending_dag_dedupes_gauge_on_repeat_rejection", "p2p::sync::manager::process::pending_dag::tests::quarantine_pending_dag_synthesizes_record_when_no_durable_record_exists", "p2p::sync::manager::process::pending_dag::tests::dropping_undecodable_evidence_preserves_other_root_count", "p2p::sync::replication::tests::test_rejected_merge_quarantines_and_leaves_block_unmerged", "p2p::sync::replication::tests::terminal_merge_error_quarantines_and_releases_pending_slot", "p2p::sync::replication::tests::batched_terminal_merge_error_quarantines_and_releases_pending_slot", "p2p::sync::replication::tests::continuation_tests::rejected_continuation_releases_slot_and_quarantines_without_marking", "p2p::sync::replication::tests::peer_details_follows_a_pending_root_into_quarantine"]
+
+When a merge is rejected for good, the root stops counting as live work in `p2p status`. `quarantined_pending_dags` counts distinct roots with retained evidence, not the number of rejections.
+
+# `defra.net.sync.quarantine.admission`: Quarantine keeps the root's admission
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::a_quarantined_root_still_uses_its_peers_share", "quarantine::retained_evidence_returns_the_capacity_reply", "p2p::sync::pending_store::tests::quarantine_moves_the_root_and_counts_it_once", "p2p::sync::pending_store::tests::quarantine_removal_returns_capacity_once", "p2p::sync::pending_store::tests::repeat_quarantine_of_unreadable_paid_evidence_returns_capacity", "p2p::sync::pending_store::tests::repeat_quarantine_preserves_durable_slot"]
+
+Retaining evidence for a pushed root admitted for recovery keeps its slot and one place in the pushing peer's share, even after repeated rejection. If that is the peer's last place, a push of another root needing recovery is refused with `at capacity: receiver is saturated, back off`, even with no live pending roots. Removing the last claim returns the admission once.
+
+# `defra.net.sync.quarantine.bounds`: Limits on retained evidence
+
+- **Parents:** ["defra.net.sync.quarantine"]
+
+# `defra.net.sync.quarantine.bounds.count`: Quarantine holds at most 1,024 records
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::installation_keeps_the_newest_evidence_within_both_bounds", "quarantine::writes_evict_oldest_eligible_evidence_and_protect_replacements", "p2p::sync::pending_store::tests::quarantine_is_bounded_and_drops_the_oldest", "p2p::sync::pending_store::tests::legacy_eviction_keeps_newest_by_stamp_then_key", "p2p::sync::manager::process::pending_dag::tests::install_bounds_legacy_quarantine"]
+
+The receiver retains at most 1,024 quarantine records after a write, startup or resync, even when more would fit in the byte budget.
+
+# `defra.net.sync.quarantine.bounds.bytes`: Stored keys and values share a 4 MiB budget
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::installation_keeps_the_newest_evidence_within_both_bounds", "quarantine::writes_evict_oldest_eligible_evidence_and_protect_replacements", "quarantine::incoming_key_decides_eviction_at_the_byte_limit", "quarantine::stamping_a_slot_decides_eviction_at_the_byte_limit", "p2p::sync::pending_store::tests::quarantine_is_bounded_and_drops_the_oldest", "p2p::sync::pending_store::tests::incoming_key_counts_toward_the_write_budget", "p2p::sync::pending_store::tests::a_replacement_evicts_another_record_not_itself", "p2p::sync::pending_store::tests::slot_stamp_preserves_quarantine_byte_budget", "p2p::sync::manager::process::pending_dag::tests::install_trims_fresh_quarantine_by_bytes_alone"]
+
+The stored keys and values of all retained evidence together occupy at most 4 MiB after a write, startup or resync. A write counts the incoming key as well as the value, including any space needed to record a slot. An exact fit needs no eviction for space.
+
+# `defra.net.sync.quarantine.bounds.eviction`: The oldest eligible evidence goes first
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::installation_keeps_the_newest_evidence_within_both_bounds", "quarantine::writes_evict_oldest_eligible_evidence_and_protect_replacements", "quarantine::writes_evict_unreadable_evidence_before_epoch_evidence", "p2p::sync::pending_store::tests::eviction_drops_unreadable_evidence_before_epoch_evidence", "p2p::sync::pending_store::tests::quarantine_is_bounded_and_drops_the_oldest", "p2p::sync::pending_store::tests::legacy_eviction_keeps_newest_by_stamp_then_key", "p2p::sync::pending_store::tests::parent_stamp_eviction_preserves_child_capacity", "p2p::sync::manager::process::pending_dag::tests::resync_does_not_restore_evicted_quarantine_leftover", "p2p::sync::manager::process::pending_dag::tests::install_bounds_legacy_quarantine", "p2p::sync::manager::process::pending_dag::tests::install_trims_fresh_quarantine_by_bytes_alone"]
+
+When either limit is exceeded, the receiver discards eligible evidence oldest first until the remainder fits. Evidence with an unreadable timestamp goes before any readable timestamp, including zero. For equal quarantine times the lower stored key goes first.
+
+# `defra.net.sync.quarantine.bounds.replacement`: A replacement cannot evict itself
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::writes_evict_oldest_eligible_evidence_and_protect_replacements", "p2p::sync::pending_store::tests::a_replacement_evicts_another_record_not_itself", "p2p::sync::pending_store::tests::legacy_eviction_keeps_newest_by_stamp_then_key"]
+
+When replacing evidence that fits by itself, the receiver excludes that root from eviction, even if it is the oldest.
+
+# `defra.net.sync.quarantine.bounds.oversized`: Oversized writes spare other evidence
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::oversized_rejection_preserves_other_evidence", "quarantine::oversized_repush_keeps_the_retained_evidence_charge", "p2p::sync::pending_store::tests::oversized_legacy_stamp_preserves_other_evidence"]
+
+If a record's key and value cannot fit by themselves, even after just adding a slot to existing evidence, the receiver discards the oversized record. Other roots keep their evidence and admissions. The affected root keeps its admission only while a live record or retained evidence still claims it.
+
+# `defra.net.sync.quarantine.bounds.legacy`: Stored oversized evidence is excluded before pruning
+
+- **Parents:** ["defra.net.sync.quarantine.bounds"]
+- **Scenarios:** ["quarantine::installation_discards_oversized_legacy_evidence_between_eligible_rows", "p2p::sync::pending_store::tests::retention_discards_oversized_middle_row_without_evicting_valid_evidence", "p2p::sync::manager::process::pending_dag::tests::install_bounds_raw_quarantine_bytes"]
+
+On startup and resync the receiver discards any stored record that exceeds the byte budget by itself before counting or sizing the remaining records. Evidence that fits together survives regardless of where the oversized record falls in age order.
+
+# `defra.net.sync.quarantine.expiry`: Outdated evidence is removed on start and resync
+
+- **Parents:** ["defra.net.sync.quarantine"]
+- **Scenarios:** ["quarantine::expiry_preserves_recent_evidence_and_returns_the_expired_admission", "quarantine::steady_state_resync_expires_evidence_aged_after_installation", "p2p::sync::pending_store::tests::expired_quarantine_returns_capacity", "p2p::sync::pending_store::tests::a_zero_cutoff_keeps_epoch_evidence_but_not_an_unreadable_time", "p2p::sync::pending_store::tests::expiry_preserves_unreadable_live_capacity", "p2p::sync::pending_store::tests::slotless_repush_returns_its_slot_after_evidence_expires", "p2p::sync::pending_store::tests::legacy_slotless_evidence_keeps_live_slot_until_expiry", "p2p::sync::pending_store::tests::expiry_preserves_admitted_repush", "p2p::sync::pending_store::tests::retention_keeps_same_second_refresh", "p2p::sync::pending_store::tests::rewrites::retention_keeps_identical_rewrites", "p2p::sync::pending_store::tests::repush_survives_unreadable_evidence_expiry", "p2p::sync::pending_store::tests::unreadable_paid_evidence_returns_its_original_capacity", "p2p::sync::manager::process::pending_dag::tests::resync_expires_quarantined_leftover_without_redriving"]
+
+At startup and during resync the receiver discards evidence older than seven days or with an unreadable quarantine time. A retention pass cannot remove evidence refreshed after it selected the old record, even if the same rejection recurs in the same second. Expiry returns the admission only if the expired evidence was the root's last claim.
+
+# `defra.net.sync.quarantine.repush`: Re-pushing a quarantined root
+
+- **Parents:** ["defra.net.sync.quarantine"]
+
+# `defra.net.sync.quarantine.repush.admission`: A re-push requires a paid admission
+
+- **Parents:** ["defra.net.sync.quarantine.repush"]
+- **Scenarios:** ["quarantine::a_repush_holds_its_admission_until_both_claims_are_removed", "quarantine::gossip_drops_an_unpaid_repush_without_covering_the_root", "quarantine::an_unpaid_slot_cannot_admit_a_repush", "quarantine::an_unpaid_slot_returns_the_capacity_reply_on_repush", "quarantine::a_live_child_needs_a_fresh_charge_for_an_unpaid_parent", "p2p::sync::pending_store::tests::an_unpaid_parent_requires_fresh_capacity_for_its_child", "p2p::sync::pending_store::tests::quarantine_repush_reuses_its_charge", "p2p::sync::pending_store::tests::slotless_leftover_repush_requires_capacity", "p2p::sync::pending_store::tests::evidence_with_a_slot_but_no_payer_cannot_admit_a_repush", "p2p::sync::pending_store::tests::a_slotless_parent_cannot_pay_for_its_child", "p2p::sync::pending_store::tests::slotless_leftover_inherits_paid_parent", "p2p::sync::pending_store::tests::unreadable_paid_evidence_returns_its_original_capacity", "p2p::sync::pending_store::tests::gossip::slotless_evidence_cannot_defer_an_unpaid_repush", "p2p::sync::pending_store::tests::gossip::gossip_reuses_a_paid_admission_without_releasing_it", "p2p::sync::pending_store::tests::gossip::a_slotless_repush_mark_cannot_cover_a_root"]
+
+A re-push can reuse the root's paid admission. Otherwise it must acquire a slot and a place in a peer's share, including by inheriting an eligible parent's admission, or receive `at capacity: receiver is saturated, back off`. Neither retained evidence alone nor a gossip deferral paid for only in bytes qualifies as an admitted re-push.
+A slot with no readable payer is not a paid admission. The receiver refuses to reuse it rather than registering an uncharged live root.
+A live child cannot inherit an unpaid parent's admission. It must acquire fresh capacity. If that fails, the parent remains registered.
+
+# `defra.net.sync.quarantine.repush.recovery`: Resync restores admitted re-pushes
+
+- **Parents:** ["defra.net.sync.quarantine.repush"]
+- **Scenarios:** ["quarantine::a_repush_holds_its_admission_until_both_claims_are_removed", "p2p::sync::pending_store::tests::a_sweep_retires_legacy_leftovers", "p2p::sync::manager::process::pending_dag::tests::resync_deletes_live_leftover_of_quarantined_root_without_redriving", "p2p::sync::manager::process::pending_dag::tests::resync_does_not_restore_evicted_quarantine_leftover", "p2p::sync::manager::process::pending_dag::tests::resync_keeps_admitted_repush_of_quarantined_root", "p2p::sync::manager::process::pending_dag::tests::resync_cleanup_preserves_concurrent_repush", "p2p::sync::manager::process::pending_dag::tests::pushlog_repush_of_legacy_leftover_remains_recoverable", "p2p::sync::manager::process::pending_dag::tests::resync_priority_upgrade_does_not_revive_quarantined_root"]
+
+Resync keeps an admitted re-push recoverable, including one admitted while resync is in progress. It does not retry a rejected merge just because an earlier version left a live record beside the evidence.
+
+# `defra.net.sync.quarantine.repush.removal`: The last claim releases the admission
+
+- **Parents:** ["defra.net.sync.quarantine.repush"]
+- **Scenarios:** ["quarantine::a_repush_holds_its_admission_until_both_claims_are_removed", "p2p::sync::pending_store::tests::quarantine_repush_reuses_its_charge", "p2p::sync::pending_store::tests::slotless_repush_returns_its_slot_after_evidence_expires", "p2p::sync::pending_store::tests::expiry_preserves_admitted_repush", "p2p::sync::pending_store::tests::repush_survives_unreadable_evidence_expiry", "p2p::sync::pending_store::tests::removing_repush_before_unreadable_evidence_expiry_returns_share_once", "p2p::sync::pending_store::tests::removing_repush_before_undecodable_slotless_evidence_returns_share_once", "p2p::sync::pending_store::tests::unreadable_paid_evidence_returns_its_original_capacity", "p2p::sync::pending_store::tests::parent_stamp_eviction_preserves_child_capacity", "p2p::sync::pending_store::tests::a_noninheriting_supersession_retires_the_parent_row"]
+
+Removing either retained evidence or an acknowledged re-push does not return capacity while the other still holds it. The receiver returns the slot and peer charge exactly once when the last claim is removed.
+
+# `defra.net.sync.quarantine.repush.ownership`: A new recovery provider does not change who paid
+
+- **Parents:** ["defra.net.sync.quarantine.repush"]
+- **Scenarios:** ["quarantine::another_provider_reuses_the_paid_slot_without_spending_its_own_share", "quarantine::resync_counts_readable_payers_without_charging_corrupt_rows", "p2p::sync::manager::process::pending_dag::tests::durable_share::a_peer_at_share_can_repush_another_peers_paid_root", "p2p::sync::manager::process::pending_dag::tests::durable_share::a_repush_keeps_the_original_payer_across_a_sweep", "p2p::sync::pending_store::tests::repush_restores_a_missing_evidence_slot_marker", "p2p::sync::pending_store::tests::a_bad_charge_does_not_hide_other_payers_during_a_sweep", "p2p::sync::pending_store::tests::repush_does_not_restore_the_marker_of_an_unused_slot", "p2p::sync::pending_store::tests::repush_refuses_evidence_naming_another_roots_slot"]
+
+The receiver's admission checks and durable store count a re-pushed root against its original payer, even after resync. Another peer can re-push the root and become its recovery provider even at its own durable share. If each peer has one place, the provider can send one fresh root either before or after the re-push. Neither peer can then send another fresh root.
+An unreadable charge does not hide other payers during resync and does not count as an anonymous payer.
+
+The store rechecks ownership and capacity during registration. It can restore a missing ownership marker only for a slot the root actually reuses. If the evidence names a slot now owned by another root, registration fails without changing either root's records, slot or peer charge. Local storage fixtures cover these cases because ordinary replication, resync and restart do not create missing or conflicting ownership markers.
+
 # `defra.net.sync.missing_link_walks`: A node's P2P status reports its local DAG walks
 
 - **Parents:** ["defra"]

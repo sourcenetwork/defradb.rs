@@ -23,8 +23,9 @@ where
     B: Blockstore + 'static,
 {
     /// Keep a refused gossip head as a durable-only pending record, owned by
-    /// `origin` for recovery. Past a byte budget, or with no durable store,
-    /// the head is dropped: counted, logged and reported as a node event.
+    /// `origin` for recovery. Past a byte budget, with no durable store, or
+    /// when a quarantined root would need a new paid admission, the head is
+    /// dropped: counted, logged and reported as a node event.
     pub(crate) async fn defer_gossip_head(
         &self,
         msg: &PushLogBroadcast,
@@ -82,8 +83,8 @@ where
             .await
             .map_err(Error::from_blockstore)?;
 
-        // No slot and no share: the byte budgets above bound these records,
-        // not the count cap and peer share that bound pushed registrations.
+        // No new slot or share: byte budgets cover ordinary deferrals. Beside
+        // quarantine evidence the store must reuse a paid admission or refuse.
         let registration = Registration {
             root: cid,
             parents: &parents,

@@ -387,6 +387,7 @@ where
         // registered root waits on it, so unawaited bytes stay inside the cap.
         // A head the map has no place for still enters while a durable record
         // alone can own it.
+        let mut retained = false;
         if !self.can_process_pushlog(cid)
             && !self.persisted.contains(cid)
             && !self.scope_head_is_refresh_or_newer(
@@ -407,18 +408,24 @@ where
                     head_priority,
                 ))
         {
-            self.diagnostics.record_pending_dag_capacity_shed();
-            tracing::warn!(
-                cid = %cid,
-                doc_id = %msg.doc_id,
-                collection_id = %msg.collection_id,
-                source_peer = ?sender_peer,
-                max = self.max_pending_dags,
-                "Pending DAGs at capacity, shedding PushLog before block verification"
-            );
-            return Err(Error::PendingDagCapacity {
-                max: self.max_pending_dags,
-            });
+            // A quarantined root is absent from the live view. Only the
+            // registration transaction can decide whether it still owns a slot.
+            retained = announced_block_kind != AnnouncedBlockKind::Descendant
+                && self.has_quarantine_evidence(cid).await?;
+            if !retained {
+                self.diagnostics.record_pending_dag_capacity_shed();
+                tracing::warn!(
+                    cid = %cid,
+                    doc_id = %msg.doc_id,
+                    collection_id = %msg.collection_id,
+                    source_peer = ?sender_peer,
+                    max = self.max_pending_dags,
+                    "Pending DAGs at capacity, shedding PushLog before block verification"
+                );
+                return Err(Error::PendingDagCapacity {
+                    max: self.max_pending_dags,
+                });
+            }
         }
 
         // Verify CID matches block content before storing (finding 06-29).
@@ -552,12 +559,11 @@ where
                 return Ok((Processed::Shown, admitted(Outcome::Covered, Vec::new())));
             }
 
-            // A peer holds at most its share of the durable records, whichever
-            // tier would hold this head: at its share the head is nacked and
-            // the sender keeps its marker. The registration below holds the
-            // share by the store's count; the view, which may lag it, nacks
-            // most such heads here, before the map takes an entry for one.
-            if self.pending_store().is_some()
+            // Even a peer at its own share can re-push a root paid for
+            // by another peer without taking a new share. If the
+            // evidence expires, the store charges a fresh admission or refuses.
+            if !retained
+                && self.pending_store().is_some()
                 && !self.durable_share_admits(
                     *cid,
                     announced_block_kind.parents(),
@@ -566,6 +572,7 @@ where
                     &msg.doc_id,
                     head_priority,
                 )
+                && !self.has_quarantine_evidence(cid).await?
             {
                 let max = self.max_persisted_pending_per_peer();
                 self.diagnostics.record_pending_dag_capacity_shed();
@@ -1039,16 +1046,47 @@ pub(super) mod tests {
             self.inner.load_all().await
         }
 
+        async fn expire_quarantined(
+            &self,
+            now_unix_secs: u64,
+            view: &Arc<PersistedView>,
+        ) -> Result<usize> {
+            self.inner.expire_quarantined(now_unix_secs, view).await
+        }
+
         async fn is_quarantined(&self, root_cid: &Cid) -> Result<bool> {
             self.inner.is_quarantined(root_cid).await
+        }
+
+        async fn restorable(&self, root_cid: &Cid) -> Result<Option<PersistedPendingDag>> {
+            self.inner.restorable(root_cid).await
+        }
+
+        async fn upgrade_head_priority(
+            &self,
+            root_cid: &Cid,
+            head_priority: u64,
+            view: &Arc<PersistedView>,
+        ) -> Result<bool> {
+            self.inner
+                .upgrade_head_priority(root_cid, head_priority, view)
+                .await
+        }
+
+        async fn quarantined_count(&self) -> Result<usize> {
+            self.inner.quarantined_count().await
         }
 
         async fn load_quarantined(&self) -> Result<Vec<(Cid, PersistedQuarantinedDag)>> {
             self.inner.load_quarantined().await
         }
 
-        async fn remove_quarantined(&self, root_cid: &Cid) -> Result<()> {
-            self.inner.remove_quarantined(root_cid).await
+        async fn remove_quarantined(
+            &self,
+            root_cid: &Cid,
+            view: &Arc<PersistedView>,
+        ) -> Result<()> {
+            self.inner.remove_quarantined(root_cid, view).await
         }
     }
 
