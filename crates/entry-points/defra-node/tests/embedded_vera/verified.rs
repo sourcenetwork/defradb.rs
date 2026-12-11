@@ -110,7 +110,7 @@ impl Deployed {
                     dialable: None,
                     start_deadline: Duration::from_secs(60),
                     stop_deadline: Duration::from_secs(30),
-                    actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
+                    actor: EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
                     rpc_listen,
                     worker_dir: worker.clone(),
                     keyring: Arc::clone(&keyring),

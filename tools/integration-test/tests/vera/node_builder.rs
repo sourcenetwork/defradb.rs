@@ -29,7 +29,9 @@ async fn node_built_with_vera_enforces_verified_document_access() {
                 genesis_id: None,
                 deployment_id: 9001,
                 actor: defra_node::VeraActor::Secp256k1Key(
-                    hex::decode(&owner.private_key_hex).expect("owner key"),
+                    hex::decode(&owner.private_key_hex)
+                        .expect("owner key")
+                        .into(),
                 ),
                 worker_dir: directory.path().join("worker"),
                 keyring,

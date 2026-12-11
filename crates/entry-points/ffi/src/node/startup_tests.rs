@@ -94,20 +94,20 @@ fn an_identity_option_that_is_not_an_identity_handle_fails() {
     assert!(error.contains("identity_ptr"), "{error}");
 }
 
+#[cfg(not(feature = "p2p"))]
 #[test]
-fn remote_document_acp_is_refused() {
-    let remote = cstr("remote");
+fn p2p_without_the_p2p_feature_fails() {
     let error = refused(NodeInitOptions {
-        document_acp_type: remote.as_ptr(),
+        disable_p2p: 0,
         ..local_options()
     });
-    assert!(error.contains("remote document ACP"), "{error}");
+    assert!(error.contains("p2p feature"), "{error}");
 }
 
 #[test]
-fn every_legacy_remote_acp_setting_is_refused() {
+#[mantra_macros::req_test("defra.node_options.vera_acp.ffi_go_chain")]
+fn every_go_chain_acp_option_is_refused() {
     let value = cstr("legacy-value");
-    let key = [1_u8];
     let cases = [
         NodeInitOptions {
             remote_dac_log_id: value.as_ptr(),
@@ -125,30 +125,42 @@ fn every_legacy_remote_acp_setting_is_refused() {
             vera_chain_id: value.as_ptr(),
             ..local_options()
         },
-        NodeInitOptions {
-            vera_signer_key: key.as_ptr(),
-            ..local_options()
-        },
-        NodeInitOptions {
-            vera_signer_key_len: 1,
-            ..local_options()
-        },
     ];
     for (slot, options) in cases.into_iter().enumerate() {
-        let error = refused(options);
-        assert!(
-            error.contains("remote document ACP options"),
-            "slot {slot}: {error}"
+        assert_eq!(
+            refused(options),
+            "not supported yet: Go's chain ACP options (remote_dac_ and vera_chain_id); for \
+             remote document ACP set document_acp_type \"vera\" and the vera_ options",
+            "slot {slot}"
         );
     }
 }
 
-#[cfg(not(feature = "p2p"))]
+/// An empty string in a Go-chain slot is what an older caller passes for
+/// "unset", so it starts a node.
 #[test]
-fn p2p_without_the_p2p_feature_fails() {
-    let error = refused(NodeInitOptions {
-        disable_p2p: 0,
+#[mantra_macros::req_test("defra.node_options.vera_acp.ffi_go_chain")]
+fn empty_go_chain_slots_are_unset() {
+    let empty = cstr("");
+    let node = node_with(NodeInitOptions {
+        remote_dac_grpc_address: empty.as_ptr(),
+        vera_chain_id: empty.as_ptr(),
         ..local_options()
     });
-    assert!(error.contains("p2p feature"), "{error}");
+    close(node);
+}
+
+#[cfg(not(feature = "vera"))]
+#[test]
+fn vera_without_the_vera_feature_fails() {
+    for acp_type in ["vera", "remote"] {
+        let acp_type = cstr(acp_type);
+        assert_eq!(
+            refused(NodeInitOptions {
+                document_acp_type: acp_type.as_ptr(),
+                ..local_options()
+            }),
+            "this build does not include Vera ACP; rebuild with the vera feature"
+        );
+    }
 }

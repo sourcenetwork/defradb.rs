@@ -114,10 +114,30 @@ fn derive_ws_url(rpc_url: &str) -> String {
         .replacen("https://", "wss://", 1)
 }
 
+/// Why text is not a deployment's consensus public key.
+#[derive(Debug, thiserror::Error)]
+pub enum ConsensusKeyError {
+    /// The text is not hex.
+    #[error("{0}")]
+    Hex(#[from] hex::FromHexError),
+    /// The bytes are not a consensus public key.
+    #[error("{0}")]
+    Key(#[from] commonware_codec::Error),
+}
+
+/// The consensus public key `encoded` spells in hex, with or without `0x`;
+/// [`ProviderError::ConsensusKey`] says why it is not one.
+pub fn decode_consensus_key(encoded: &str) -> crate::Result<ConsensusPublicKey> {
+    Ok(consensus_key(encoded)?)
+}
+
+fn consensus_key(encoded: &str) -> Result<ConsensusPublicKey, ConsensusKeyError> {
+    let bytes = hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded))?;
+    Ok(ConsensusPublicKey::decode(bytes)?)
+}
+
 fn trusted_key(encoded: &str) -> crate::Result<ConsensusPublicKey> {
-    let encoded = hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded))
-        .map_err(|e| ProviderError::Config(format!("invalid trusted consensus key: {e}")))?;
-    ConsensusPublicKey::decode(encoded)
+    consensus_key(encoded)
         .map_err(|e| ProviderError::Config(format!("invalid trusted consensus key: {e}")))
 }
 

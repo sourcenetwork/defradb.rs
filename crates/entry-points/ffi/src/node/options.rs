@@ -82,7 +82,7 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
     let node_acp_owner = non_empty(options.node_acp_owner);
     let config = defra_node::NodeConfig {
         signing,
-        document_acp: document_acp(options)?,
+        document_acp: document_acp(options, &store, identity.as_deref())?,
         max_txn_retries: positive_int(options.max_transaction_retries)
             .map(|retries| retries as u32),
         chunk_size: positive_int(options.chunk_size).map(|size| size as usize),
@@ -96,6 +96,9 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
     };
 
     let links = crate::p2p::link::from_options(options)?;
+    // A Vera node signs every block whatever `disable_signing` asks, so the
+    // options report and a call that leaves `enable_signing` unset follow it.
+    let signing_enabled = options.disable_signing == 0 || config.document_acp.is_vera();
     Ok(NodeSetup {
         links,
         store,
@@ -115,7 +118,7 @@ pub(crate) unsafe fn read(options: &NodeInitOptions) -> Result<NodeSetup, String
         .transpose()?,
         config,
         identity,
-        signing_enabled: options.disable_signing == 0,
+        signing_enabled,
         searchable_encryption_key: key_bytes(
             options.searchable_encryption_key,
             options.searchable_encryption_key_len,
@@ -175,10 +178,8 @@ unsafe fn reject_unsupported(options: &NodeInitOptions) -> Result<(), String> {
             non_empty(options.remote_dac_log_id).is_some()
                 || non_empty(options.remote_dac_grpc_address).is_some()
                 || non_empty(options.remote_dac_comet_rpc_address).is_some()
-                || non_empty(options.vera_chain_id).is_some()
-                || !options.vera_signer_key.is_null()
-                || options.vera_signer_key_len != 0,
-            "remote document ACP options (remote_dac_ and vera_) must be unset",
+                || non_empty(options.vera_chain_id).is_some(),
+            GO_CHAIN_ACP,
         ),
     ];
     match unsupported.iter().find(|(set, _)| *set) {
@@ -187,24 +188,44 @@ unsafe fn reject_unsupported(options: &NodeInitOptions) -> Result<(), String> {
     }
 }
 
-/// The document ACP `document_acp_type` names.
+/// The document ACP `document_acp_type` names: local, or a Vera node the
+/// `vera_` fields configure ("remote" is Go's name for it).
 ///
 /// # Safety
 ///
 /// As for [`read`].
-unsafe fn document_acp(options: &NodeInitOptions) -> Result<defra_node::DocumentAcpConfig, String> {
+#[cfg_attr(not(feature = "vera"), allow(unused_variables))]
+unsafe fn document_acp(
+    options: &NodeInitOptions,
+    store: &StoreLocation,
+    identity: Option<&IdentityState>,
+) -> Result<defra_node::DocumentAcpConfig, String> {
     match go_string(options.document_acp_type).to_lowercase().as_str() {
+        "" | "local" if super::vera::any_set(options) => Err(
+            "the vera_ options are set but document_acp_type is \"local\"; set it to \"vera\""
+                .to_string(),
+        ),
         "" | "local" => Ok(defra_node::DocumentAcpConfig::Local),
-        "remote" => Err(format!("not supported yet: {REMOTE_DOCUMENT_ACP}")),
+        #[cfg(feature = "vera")]
+        "vera" | "remote" => Ok(defra_node::DocumentAcpConfig::Vera(super::vera::config(
+            options, store, identity,
+        )?)),
+        #[cfg(not(feature = "vera"))]
+        "vera" | "remote" => {
+            Err("this build does not include Vera ACP; rebuild with the vera feature".to_string())
+        }
         "none" => Err("not supported yet: document_acp_type \"none\"".to_string()),
         other => Err(format!(
-            "unknown document_acp_type '{}'. Supported: local",
+            "unknown document_acp_type '{}'. Supported: local, vera",
             other
         )),
     }
 }
 
-const REMOTE_DOCUMENT_ACP: &str = "remote document ACP (use document_acp_type \"local\")";
+/// Go's remote document ACP runs on its chain, which this implementation has
+/// no client for; its remote document ACP is a Vera node.
+const GO_CHAIN_ACP: &str = "Go's chain ACP options (remote_dac_ and vera_chain_id); \
+     for remote document ACP set document_acp_type \"vera\" and the vera_ options";
 
 /// A key the caller passed as a buffer and its length, or `None` for none.
 ///

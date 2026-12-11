@@ -143,7 +143,7 @@ impl SharedVera {
             consensus_key: self.consensus_key.clone(),
             genesis_id: None,
             deployment_id: self.deployment_id,
-            actor: defra_node::VeraActor::Secp256k1Key(actor_key.to_vec()),
+            actor: defra_node::VeraActor::Secp256k1Key(actor_key.to_vec().into()),
             worker_dir: home.join("worker"),
             keyring,
             tuning: vera::AcpTuning::default(),

@@ -83,7 +83,7 @@ fn a_foreign_creators_row_is_registered_by_the_receiving_node_and_its_changes_fo
         let directory = tempfile::tempdir().unwrap();
         let node = starting_with(
             directory.path(),
-            EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
+            EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
             Vec::new(),
             None,
             |builder| {

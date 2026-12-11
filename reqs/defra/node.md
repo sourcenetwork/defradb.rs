@@ -171,3 +171,50 @@ A node's compiled queries and remembered queries describe committed definitions 
 A remembered query whose execution fails or times out reports that error once. It is never re-run from scratch, so a caller sees one error and one attempt, not two, and a timeout is not doubled. A collection's lens history that cannot be read fails the read rather than being served without its migrations.
 
 Query compilation never changes an answer or an error: the rows, their order, their field values and every error are the same on a node with compiled queries on and on one with them off.
+
+# `defra.node_options.vera_acp`: A C host decides document ACP on a Vera node
+
+- **Parents:** ["defra.node_options"]
+- **Scope:** "FFI only: `defradb start` and `NodeBuilder::with_vera` configure the same Vera document ACP, and testo has no FFI client"
+
+A C host started with `document_acp_type` `"vera"` decides document ACP on the Vera node its `vera_` options name, as `defradb start --document-acp-type vera` does: every access read is verified against the deployment's consensus key, policies and registrations are submitted by the node's Vera worker, and `defra_node_options` reports `DocumentACPType` as `remote`. Go's `"remote"` names the same thing.
+
+# `defra.node_options.vera_acp.ffi_config`: The vera_ options configure the Vera node
+
+- **Parents:** ["defra.node_options.vera_acp"]
+- **Scenarios:** ["node::vera_tests::the_vera_options_configure_document_acp_on_a_vera_node", "node::vera_tests::remote_is_gos_name_for_vera", "node::vera_tests::the_rpc_address_scheme_is_kept_in_lowercase", "node::vera_tests::the_worker_keeps_its_journal_under_the_store_by_default", "node::vera_tests::the_node_identity_owns_the_policies_without_a_signer_key", "node::vera_node_tests::a_c_host_decides_document_acp_on_a_vera_node"]
+
+`vera_rpc_address` is the Vera node's JSON-RPC address, an `http` or `https` URL whose scheme may be in any case and is kept in lowercase, `vera_consensus_key` its deployment's consensus key in hex, `vera_deployment_id` the deployment in decimal, and `vera_genesis_id`, optional, its genesis identifier as 32 bytes in hex with or without `0x`. The node's policies are owned by `vera_signer_key`, a raw 32-byte secp256k1 private key, or when it is null by the `identity_ptr` identity's secp256k1 key. The Vera worker journals its submissions in `vera_worker_dir`, or `<db_path>/vera-worker` when that is empty, and keeps its signing key in the host keyring (`peer_keyring_get` and `peer_keyring_set`) when one is set, else in a file keyring at `<worker dir>/keys` unlocked by `DEFRA_KEYRING_SECRET`.
+
+Identities other than the policies' owner act on the node's documents under their own authority: for an identity whose secp256k1, Ed25519 or P-256 key the library holds, the node signs that identity's Vera delegation itself, so it creates documents, reads what its relationships grant, and grants relationships on documents it owns, with no token from the host.
+
+# `defra.node_options.vera_acp.ffi_refused`: Vera options that cannot work fail the start
+
+- **Parents:** ["defra.node_options.vera_acp"]
+- **Scenarios:** ["node::vera_tests::each_required_vera_option_is_named_when_missing", "node::vera_tests::malformed_vera_options_are_refused", "node::vera_tests::the_policies_need_a_secp256k1_owner", "node::vera_tests::an_in_memory_node_names_its_worker_directory", "node::vera_tests::the_worker_key_needs_a_keyring", "node::vera_tests::a_host_keyring_needs_both_callbacks", "node::vera_keyring::tests::the_keyring_directory_is_created_only_when_the_node_uses_it", "node::vera_tests::a_start_refused_for_an_option_leaves_no_keyring_directory", "node::vera_tests::a_worker_dir_that_is_a_file_is_refused", "node::vera_tests::vera_options_without_vera_document_acp_are_refused"]
+
+`defra_node_new` fails, and no node starts, with:
+- `<field> is required for document_acp_type "vera"` when `vera_rpc_address`, `vera_consensus_key` or `vera_deployment_id` is null or empty;
+- `vera_deployment_id '<value>' is not a deployment number in decimal`;
+- `vera_rpc_address: <cause>` for text that is not a URL, `vera_rpc_address: the scheme is <scheme>, not http or https` for a URL the Vera client cannot reach, `vera_rpc_address: the address must start with <scheme>://` for an http or https URL written without `//`, and `vera_rpc_address: the address holds a space or a control character` for one with a space or control character inside it;
+- `vera_consensus_key: <cause>` for text that is not a consensus public key in hex, with or without `0x`;
+- `vera_genesis_id: <n> bytes, not 32`, or `vera_genesis_id: <hex error>` for text that is not hex;
+- `vera_signer_key must be a 32-byte secp256k1 private key, got <n> bytes`, also when `vera_signer_key` is set and `vera_signer_key_len` is 0 or less: the `identity_ptr` identity owns the policies only when `vera_signer_key` is null;
+- `vera_signer_key is not a secp256k1 private key: <cause>` for 32 bytes that are not one, such as all zeros;
+- `document_acp_type "vera" needs vera_signer_key or a secp256k1 identity_ptr to own the node's Vera policies` with neither set, `document_acp_type "vera" requires a secp256k1 identity or vera_signer_key; the identity's key is <type>` for another key type, `document_acp_type "vera" needs the identity's secp256k1 private key, which the host keeps; pass it as vera_signer_key` for a secp256k1 identity whose key the host keeps (a remote signer), and `document_acp_type "vera" cannot sign with a bearer token identity; pass vera_signer_key` for an identity a bearer token stands for;
+- `vera_worker_dir is required for a node whose store is in memory: the Vera worker's journal must survive restarts`;
+- `vera_worker_dir: <path> is not a directory` when the worker directory, `vera_worker_dir` or the store's `vera-worker`, exists and is not a directory;
+- `peer_keyring_get and peer_keyring_set must be set together` when only one of the two is set;
+- `the Vera worker keeps its signing key in a keyring: set peer_keyring_get and peer_keyring_set, or DEFRA_KEYRING_SECRET to unlock a file keyring at <worker dir>/keys` with no keyring;
+- `the vera_ options are set but document_acp_type is "local"; set it to "vera"` when a `vera_` option other than `vera_chain_id` is set without choosing Vera.
+
+A start refused for one of these options creates no file keyring: the `<worker dir>/keys` directory is created only when the node first uses the keyring, after every option is read. A start that fails later, at the Vera node, keeps the worker's journal and keyring, which a later start reuses.
+
+A library built without the `vera` feature fails `"vera"` and `"remote"` with `this build does not include Vera ACP; rebuild with the vera feature`.
+
+# `defra.node_options.vera_acp.ffi_go_chain`: Go's chain ACP options stay refused
+
+- **Parents:** ["defra.node_options.vera_acp"]
+- **Scenarios:** ["node::startup_tests::every_go_chain_acp_option_is_refused", "node::startup_tests::empty_go_chain_slots_are_unset"]
+
+`remote_dac_log_id`, `remote_dac_grpc_address`, `remote_dac_comet_rpc_address` and `vera_chain_id` configure Go's chain ACP, which this implementation has no client for. Any of them set to a non-empty string fails `defra_node_new` with `not supported yet: Go's chain ACP options (remote_dac_ and vera_chain_id); for remote document ACP set document_acp_type "vera" and the vera_ options`. An empty string is unset.

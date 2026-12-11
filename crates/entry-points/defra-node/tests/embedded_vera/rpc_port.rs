@@ -14,7 +14,7 @@ fn a_held_port_is_a_lost_port() {
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let refused = super::starting(
             directory.path(),
-            defra_node::EmbeddedVeraActor::Secp256k1Key(vec![42; 32]),
+            defra_node::EmbeddedVeraActor::Secp256k1Key(vec![42; 32].into()),
             Vec::new(),
             Some(held.local_addr().unwrap()),
         )
