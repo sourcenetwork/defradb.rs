@@ -17,6 +17,9 @@ type TruncateCall = (String, Option<Filter>);
 /// A NAC relationship the mock holds: the relation and its target actor.
 type NacRelationship = (String, String);
 
+/// A collection NAC relationship the mock holds: collection, relation, target actor.
+type NacCollectionRelationship = (String, String, String);
+
 /// Mock executor for testing HTTP routes with pattern-matched query responses.
 #[derive(Debug, Clone)]
 pub struct MockQueryExecutor {
@@ -25,6 +28,10 @@ pub struct MockQueryExecutor {
     truncated: Arc<Atom<Vec<TruncateCall>>>,
     /// The NAC relationships added, oldest first.
     nac_relationships: Arc<Atom<Vec<NacRelationship>>>,
+    /// The collection NAC relationships added, oldest first.
+    nac_collection_relationships: Arc<Atom<Vec<NacCollectionRelationship>>>,
+    /// The transaction ID (if any) forwarded to each collection NAC relationship call.
+    nac_collection_txns: Arc<Atom<Vec<Option<String>>>>,
     /// The identity each executed request acted as, oldest first.
     callers: Arc<Atom<Vec<Option<identity::Did>>>>,
     /// The node access control the core decides with, if any: none refuses
@@ -129,6 +136,8 @@ impl MockQueryExecutor {
             schema_sdl: schema.into(),
             truncated: Arc::default(),
             nac_relationships: Arc::default(),
+            nac_collection_relationships: Arc::default(),
+            nac_collection_txns: Arc::default(),
             callers: Arc::default(),
             node_access: None,
         }
@@ -149,6 +158,16 @@ impl MockQueryExecutor {
     /// The NAC relationships added, oldest first.
     pub fn nac_relationships(&self) -> Vec<NacRelationship> {
         self.nac_relationships.load_clone()
+    }
+
+    /// The collection NAC relationships currently held, oldest first.
+    pub fn nac_collection_relationships(&self) -> Vec<NacCollectionRelationship> {
+        self.nac_collection_relationships.load_clone()
+    }
+
+    /// The transaction ID forwarded to each collection NAC relationship call, oldest first.
+    pub fn nac_collection_txns(&self) -> Vec<Option<String>> {
+        self.nac_collection_txns.load_clone()
     }
 
     /// The identity each executed request acted as, oldest first.
@@ -232,6 +251,58 @@ impl QueryExecutor for MockQueryExecutor {
             }
             existed
         }))
+    }
+
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &defra_core::RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> query::Result<bool> {
+        let txn = context.txn().map(|id| id.to_string());
+        crate::mock::update_vec(&self.nac_collection_txns, |txns| txns.push(txn.clone()));
+        let entry = (
+            collection.to_owned(),
+            relation.to_owned(),
+            target_actor.to_owned(),
+        );
+        Ok(crate::mock::update_vec(
+            &self.nac_collection_relationships,
+            |held| {
+                let existed = held.contains(&entry);
+                if !existed {
+                    held.push(entry.clone());
+                }
+                existed
+            },
+        ))
+    }
+
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &defra_core::RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> query::Result<bool> {
+        let txn = context.txn().map(|id| id.to_string());
+        crate::mock::update_vec(&self.nac_collection_txns, |txns| txns.push(txn.clone()));
+        let entry = (
+            collection.to_owned(),
+            relation.to_owned(),
+            target_actor.to_owned(),
+        );
+        Ok(crate::mock::update_vec(
+            &self.nac_collection_relationships,
+            |held| match held.iter().position(|item| item == &entry) {
+                Some(index) => {
+                    held.remove(index);
+                    true
+                }
+                None => false,
+            },
+        ))
     }
 
     async fn add_dac_policy_as(

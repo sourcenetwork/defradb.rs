@@ -92,6 +92,16 @@ impl Scoped<'_> {
             relation: &str,
             target: &str,
         ) -> bool;
+        fn add_nac_collection_relationship(
+            collection: &str,
+            relation: &str,
+            target_actor: &str,
+        ) -> bool;
+        fn delete_nac_collection_relationship(
+            collection: &str,
+            relation: &str,
+            target_actor: &str,
+        ) -> bool;
         fn add_collection(sdl: &str) -> Vec<schema::CollectionVersion>;
         fn add_collection_if_missing(sdl: &str) -> Vec<schema::CollectionVersion>;
         fn add_view(

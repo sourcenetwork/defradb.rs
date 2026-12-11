@@ -28,6 +28,12 @@ pub enum NodeAcpError {
     /// The target actor is neither a DID nor `*`.
     #[error("actor must be a valid did")]
     InvalidActor,
+    /// No collection name was given for a collection relationship change.
+    #[error("collection name can't be empty")]
+    CollectionNameEmpty,
+    /// The named collection does not exist.
+    #[error("collection '{0}' not found")]
+    CollectionNotFound(String),
     /// The node access control store refused or failed.
     #[error(transparent)]
     Nac(crate::nac::Error),
@@ -58,6 +64,8 @@ impl From<crate::nac::Error> for NodeAcpError {
             crate::nac::Error::TargetActorEmpty => NodeAcpError::TargetActorEmpty,
             crate::nac::Error::RelationNotInResource => NodeAcpError::RelationNotInResource,
             crate::nac::Error::InvalidActor => NodeAcpError::InvalidActor,
+            crate::nac::Error::CollectionNameEmpty => NodeAcpError::CollectionNameEmpty,
+            crate::nac::Error::CollectionNotFound(name) => NodeAcpError::CollectionNotFound(name),
             crate::nac::Error::NotAuthorized(permission) => Error::NotAuthorized {
                 permission: permission.as_str().to_owned(),
             }
@@ -72,5 +80,10 @@ impl NodeAcpError {
     /// operation again may succeed.
     pub fn is_conflict(&self) -> bool {
         matches!(self, NodeAcpError::Nac(crate::nac::Error::Conflict(_)))
+            || matches!(
+                self,
+                NodeAcpError::Db(error)
+                    if error.is_txn_conflict() || error.is_txn_retry_exhausted()
+            )
     }
 }

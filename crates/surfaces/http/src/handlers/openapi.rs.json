@@ -837,6 +837,50 @@
   },
   "openapi": "3.0.3",
   "paths": {
+    "/acp/collection/relationship": {
+      "delete": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "delete_acp_collection_relationship",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "acp"
+        ],
+        "x-defra-permission": "dynamic"
+      },
+      "post": {
+        "description": "Served by this node. No description or request body is derived yet (#3263).",
+        "operationId": "post_acp_collection_relationship",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "acp"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/acp/document/decide": {
       "post": {
         "description": "Served by this node. No description or request body is derived yet (#3263).",

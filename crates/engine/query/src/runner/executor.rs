@@ -574,6 +574,30 @@ where
             .await
     }
 
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        self.registry
+            .add_nac_collection_relationship_as(context, collection, relation, target_actor)
+            .await
+    }
+
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> crate::Result<bool> {
+        self.registry
+            .delete_nac_collection_relationship_as(context, collection, relation, target_actor)
+            .await
+    }
+
     async fn set_migration_as(
         &self,
         context: &RequestContext,

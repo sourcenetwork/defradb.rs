@@ -698,6 +698,60 @@ where
             .map_err(nac_error)
     }
 
+    async fn add_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> query::Result<bool> {
+        match context.txn() {
+            Some(id) => self
+                .change_nac_collection_relationship_in_txn(
+                    context,
+                    &id.to_string(),
+                    crate::nac::NacChange::Add,
+                    collection,
+                    relation,
+                    target_actor,
+                )
+                .await
+                .map_err(nac_txn_error),
+            None => self
+                .db
+                .add_nac_collection_relationship_as(context, collection, relation, target_actor)
+                .await
+                .map_err(nac_error),
+        }
+    }
+
+    async fn delete_nac_collection_relationship_as(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        relation: &str,
+        target_actor: &str,
+    ) -> query::Result<bool> {
+        match context.txn() {
+            Some(id) => self
+                .change_nac_collection_relationship_in_txn(
+                    context,
+                    &id.to_string(),
+                    crate::nac::NacChange::Remove,
+                    collection,
+                    relation,
+                    target_actor,
+                )
+                .await
+                .map_err(nac_txn_error),
+            None => self
+                .db
+                .delete_nac_collection_relationship_as(context, collection, relation, target_actor)
+                .await
+                .map_err(nac_error),
+        }
+    }
+
     async fn set_active_collection_version_as(
         &self,
         context: &RequestContext,
@@ -946,6 +1000,13 @@ fn nac_error(error: crate::Error) -> query::QueryError {
         false => TransactionError::operation(error.to_string()),
     }
     .into()
+}
+
+fn nac_txn_error(error: crate::Error) -> query::QueryError {
+    match error {
+        crate::Error::TransactionNotFound(message) => TransactionError::not_found(message).into(),
+        other => nac_error(other),
+    }
 }
 
 /// A refused operation inside a transaction, in the words the core gave it;
